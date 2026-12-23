@@ -270,11 +270,85 @@ fn typing_inside_and_after_a_number() {
         assert_eq!(marked, "12");
         a.read(&b);
         let value = text(&a.doc);
-        assert!(value.contains(typed) && value.contains("34"));
-        assert!(value.contains('1') && value.contains('2'));
+        assert_eq!(value.replace(typed, ""), "Intro\t34");
         let group = [a, b];
         settle(&group);
-        assert!(text(&group[0].doc).contains(typed));
+        assert_eq!(text(&group[0].doc).matches(typed).count(), 1);
+        assert_eq!(text(&group[0].doc).replace(typed, ""), "Intro\t34");
+    }
+}
+
+#[test]
+fn numbers_touching_settled_text() {
+    let bytes = Package::new("<w:p><w:r><w:t>Chapter1x</w:t></w:r></w:p>").bytes();
+    let base = seed(&bytes).encode_state_as_update_v1();
+    for (count, expected) in [(2, "Chapter34x"), (3, "Chapter56x")] {
+        let group: Vec<_> = (0..count).map(|i| Peer::new(101 + i, &base)).collect();
+        for (peer, number) in group.iter().zip(["12", "34", "56"]) {
+            let change = (StoryRange::new(BODY, 7, 8), number.to_owned());
+            assert_eq!(peer.doc.write_page_numbers(&[change]).unwrap(), 1);
+        }
+        settle(&group);
+        assert_eq!(text(&group[0].doc), expected);
+    }
+}
+
+#[test]
+fn a_letter_typed_during_undo_survives_the_losing_digits() {
+    let [mut a, b, c] = peers(&["10"]);
+    write(&a.doc, &["12"]);
+    assert!(a.undo.undo());
+    type_at(&c.doc, 7, "x");
+    b.doc
+        .create_story("header", &"h".repeat(500), "Normal", "left")
+        .unwrap();
+    write(&b.doc, &["34"]);
+    a.read(&c);
+    a.read(&b);
+    let group = [a, b, c];
+    settle(&group);
+    let value = text(&group[0].doc);
+    assert_eq!(value.matches('x').count(), 1);
+    assert_eq!(value.replace('x', ""), "Intro\t34");
+}
+
+#[test]
+fn undo_restores_letters_without_a_number_mark() {
+    let [mut a, b] = peers(&["3"]);
+    write(&a.doc, &["17"]);
+    b.read(&a);
+    type_at(&a.doc, 7, "ab");
+    write(&a.doc, &["5"]);
+    assert!(a.undo.undo());
+    assert_eq!(text(&a.doc), "Intro\t1ab7");
+    let marked: String = marks(&a.doc).into_iter().map(|(s, _)| s).collect();
+    assert_eq!(marked, "17");
+    b.doc
+        .create_story("header", &"h".repeat(500), "Normal", "left")
+        .unwrap();
+    write(&b.doc, &["34"]);
+    let group = [a, b];
+    settle(&group);
+    let value = text(&group[0].doc);
+    assert_eq!(value.matches("ab").count(), 1);
+    assert_eq!(value, text(&group[1].doc));
+}
+
+#[test]
+fn one_snapshot_per_story_per_write() {
+    for count in [1, 300] {
+        let [peer] = peers(&vec!["3"; count]);
+        for value in ["12", "4"] {
+            let changes: Vec<_> = ranges(&peer.doc)
+                .into_iter()
+                .map(|(range, _)| (range, value.to_owned()))
+                .collect();
+            crate::SNAPSHOT_DIFFS_BUILT.with(|reads| {
+                reads.set(0);
+                assert_eq!(peer.doc.write_page_numbers(&changes).unwrap(), count);
+                assert_eq!(reads.get(), 1);
+            });
+        }
     }
 }
 
@@ -782,7 +856,8 @@ fn check(doc: &EditingDoc, typed: &[usize], single: bool) {
     }
     if single {
         let (_, digits) = value.split_once('\t').unwrap();
-        assert!(matches!(digits, "10" | "12" | "34"), "{value}");
+        let digits = digits.replace(['x', 'y', 'z'], "");
+        assert!(matches!(digits.as_str(), "10" | "12" | "34"), "{value}");
     }
 }
 
@@ -807,8 +882,7 @@ fn case(base: &[u8], paths: &[&[Action]], order: &[usize]) {
         typed.push(current.matches(token).count());
         group.push(peer);
     }
-    let single =
-        typed.iter().all(|&count| count == 0) && !paths.iter().any(|path| path.contains(&Delete));
+    let single = !paths.iter().any(|path| path.contains(&Delete));
     let merged = merge(order.iter().map(|&i| group[i].state()));
     let loaded = Peer::new(701, &merged);
     check(&loaded.doc, &typed, single);
@@ -870,6 +944,109 @@ fn distinct<'a>(base: &[u8], paths: &'a [Vec<Action>], i: usize) -> Vec<(&'a [Ac
     states.into_values().collect()
 }
 
+fn embedded_value(doc: &EditingDoc) -> String {
+    let segments = doc.story_segments(BODY).unwrap();
+    let SegmentContent::OtherEmbed { payload, .. } = &segments[0].content else {
+        panic!("missing field");
+    };
+    let Any::String(display) = &payload["displayText"] else {
+        panic!("missing display text");
+    };
+    let Any::String(data) = &payload["fieldData"] else {
+        panic!("missing field data");
+    };
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    for runs in [&data["content"], &data["structuredResult"]["inline"]] {
+        assert_eq!(runs[0]["content"][0]["text"], display.as_ref());
+    }
+    display.to_string()
+}
+
+fn write_field(peer: &Peer, value: &str) -> usize {
+    let change = (StoryRange::new(BODY, 0, 1), value.to_owned());
+    peer.doc.write_page_numbers(&[change]).unwrap()
+}
+
+fn field_actions(peer: &mut Peer, path: &[Action]) {
+    for action in path {
+        match action {
+            X | Y => {
+                write_field(peer, if *action == X { "12" } else { "34" });
+            }
+            Undo => {
+                peer.undo.undo();
+            }
+            Redo => {
+                peer.undo.redo();
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn embedded_base() -> Vec<u8> {
+    let bytes = Package::new(
+        r#"<w:p><w:fldSimple w:instr="PAGEREF Silver"><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#,
+    )
+    .bytes();
+    seed(&bytes).encode_state_as_update_v1()
+}
+
+#[test]
+fn undo_publishes_the_restored_field_with_the_pop() {
+    let base = embedded_base();
+    let mut group = [Peer::new(102, &base), Peer::new(101, &base)];
+    write_field(&group[0], "12");
+    write_field(&group[1], "34");
+    exchange(&group, &[0, 1]);
+    assert_eq!(embedded_value(&group[0].doc), "12");
+    let observer = Published::observe(&group[0].doc, true);
+    assert!(group[0].undo.undo());
+    let updates = observer.take();
+    assert_eq!(updates.len(), 1);
+    group[1].doc.apply_update_v1(&updates[0]).unwrap();
+    assert_eq!(embedded_value(&group[1].doc), "99");
+    assert_eq!(group[0].state(), group[1].state());
+}
+
+#[test]
+fn embedded_interleavings() {
+    let base = embedded_base();
+    let mut paths = vec![vec![]];
+    for first in [X, Y, Undo, Redo] {
+        paths.push(vec![first]);
+        paths.extend([X, Y, Undo, Redo].map(|second| vec![first, second]));
+    }
+    for ids in [[101, 102], [102, 101]] {
+        for left in &paths {
+            for right in &paths {
+                for order in TWO {
+                    for concurrent in [false, true] {
+                        let mut group = ids.map(|id| Peer::new(id, &base));
+                        if concurrent {
+                            write_field(&group[0], "12");
+                            write_field(&group[1], "34");
+                            exchange(&group, &order);
+                        }
+                        field_actions(&mut group[0], left);
+                        field_actions(&mut group[1], right);
+                        exchange(&group, &order);
+                        settle(&group);
+                        let value = embedded_value(&group[0].doc);
+                        assert!(matches!(value.as_str(), "99" | "12" | "34"));
+                        assert_eq!(value, embedded_value(&group[1].doc));
+                        assert_eq!(write_field(&group[0], "56"), 1);
+                        settle(&group);
+                        for peer in &group {
+                            assert_eq!(embedded_value(&peer.doc), "56");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn interleavings() {
     let base = seed(&package(&["10"])).encode_state_as_update_v1();
@@ -901,14 +1078,23 @@ fn interleavings() {
         write(&b.doc, &["34"]);
         c.read(&a);
         type_at(&c.doc, 8, "x");
-        b.read(&a);
-        assert_eq!(text(&b.doc), "Intro\t34");
-        let group = [a, b, c];
+        let mut group = [a, b, c];
         exchange(&group, &order);
         settle(&group);
         let result = text(&group[0].doc);
         assert_eq!(result.matches('x').count(), 1);
         assert_eq!(result.replace('x', ""), "Intro\t34");
+        if order[0] < order[1] {
+            assert!(group[2].undo.undo());
+        } else {
+            let at = result.find('x').unwrap() as u32;
+            group[2]
+                .doc
+                .delete_range(&EditCtx::local("", ""), StoryRange::new(BODY, at, at + 1))
+                .unwrap();
+        }
+        settle(&group);
+        assert_eq!(text(&group[0].doc), "Intro\t34");
         count += 1;
         runs += 1;
     }
@@ -935,7 +1121,7 @@ fn two_rounds() {
                 exchange(&group, &order);
                 settle(&group);
                 let doc = &group[0].doc;
-                check(doc, &typed, typed[0] == 0 && next != Delete);
+                check(doc, &typed, next != Delete);
                 if typed[0] == 0 && !text(doc).ends_with('\t') {
                     write(doc, &["56"]);
                     settle(&group);

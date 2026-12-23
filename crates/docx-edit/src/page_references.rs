@@ -59,8 +59,6 @@ impl Contents {
                 let ids = self.paragraphs.entry(story).or_default();
                 if let Some(source) = identity.source
                     && source.part_uri.trim_start_matches('/') == "word/document.xml"
-                    && (scan.contents.contains(&source.paragraph_ordinal)
-                        || scan.links.contains_key(&source.paragraph_ordinal))
                 {
                     ids.insert(para_id, source.paragraph_ordinal);
                 }
@@ -87,6 +85,8 @@ struct Position {
     paragraph: u32,
     offset: u32,
     text: u32,
+    previous: Option<char>,
+    references: u32,
 }
 
 struct Entry {
@@ -94,6 +94,7 @@ struct Entry {
     bookmark: String,
     cached: String,
     after: u32,
+    next: Option<char>,
 }
 
 fn reference(instruction: &str) -> Option<String> {
@@ -121,8 +122,12 @@ struct Field {
 #[derive(Default)]
 struct Scan {
     links: HashMap<u32, Vec<(String, u32)>>,
+    pending: Vec<String>,
+    seen: HashMap<String, u32>,
+    repeated: HashMap<String, u32>,
     refused: HashSet<String>,
-    entries: HashMap<u32, Vec<Entry>>,
+    /// Marks name the paragraph, so lines with several page references are skipped.
+    entries: HashMap<u32, Entry>,
     contents: HashSet<u32>,
     stack: Vec<Field>,
     pos: Position,
@@ -151,6 +156,8 @@ impl Scan {
         let document = parse_xml(xml, "word/document.xml", &mut budget).ok()?;
         let mut scan = Self::default();
         scan.walk(document.root()?.child("w", "body")?, false, false);
+        scan.refused.extend(scan.pending.drain(..));
+        scan.seen = HashMap::new();
         Some(scan)
     }
 
@@ -167,19 +174,24 @@ impl Scan {
             return;
         };
         field.result = true;
-        field.toc = docx_parse::parse_field_instruction(&field.code).field_type == "TOC";
+        let kind = docx_parse::parse_field_instruction(&field.code).field_type;
+        field.toc = kind == "TOC";
         if field.toc {
             self.contents.extend(field.first..=self.pos.paragraph);
-        } else if !field.locked
-            && outer.iter().any(|parent| parent.toc)
-            && !outer.iter().any(|parent| parent.toc && parent.locked)
-            && let Some(bookmark) = reference(&field.code)
-        {
+        } else if kind == "PAGEREF" && outer.iter().any(|parent| parent.toc) {
+            self.pos.references += 1;
+            if field.locked || outer.iter().any(|parent| parent.toc && parent.locked) {
+                return;
+            }
+            let Some(bookmark) = reference(&field.code) else {
+                return;
+            };
             field.entry = Some(Entry {
                 start: self.pos,
                 bookmark,
                 cached: String::new(),
                 after: 0,
+                next: None,
             });
         }
     }
@@ -190,10 +202,36 @@ impl Scan {
             && !entry.cached.is_empty()
             && entry.start.paragraph == self.pos.paragraph
         {
-            self.entries
-                .entry(self.pos.paragraph)
+            self.entries.insert(self.pos.paragraph, entry);
+        }
+    }
+
+    fn bookmark(&mut self, key: String, linked: bool) {
+        let ordinal = self.pos.paragraph;
+        if self
+            .seen
+            .insert(key.clone(), ordinal)
+            .is_some_and(|p| p != ordinal)
+        {
+            self.repeated.insert(key.clone(), ordinal);
+        }
+        if linked {
+            self.links
+                .entry(ordinal)
                 .or_default()
-                .push(entry);
+                .push((key, self.pos.offset));
+        }
+    }
+
+    fn advance(&mut self, text: &str) {
+        if let Some(last) = text.chars().next_back() {
+            if let Some(entry) = self.entries.get_mut(&self.pos.paragraph)
+                && entry.next.is_none()
+            {
+                entry.next = text.chars().next();
+            }
+            self.pos.previous = Some(last);
+            self.pos.offset += utf16_len(text);
         }
     }
 
@@ -202,13 +240,10 @@ impl Scan {
         if name == "bookmarkStart"
             && let Some(key) = node.attribute(Some("w"), "name").filter(|s| !s.is_empty())
         {
-            if !in_paragraph {
-                self.refused.insert(key.to_owned());
-            } else if linked {
-                self.links
-                    .entry(self.pos.paragraph)
-                    .or_default()
-                    .push((key.to_owned(), self.pos.offset));
+            if in_paragraph {
+                self.bookmark(key.to_owned(), linked);
+            } else {
+                self.pending.push(key.to_owned());
             }
         }
         if name == "txbxContent" {
@@ -220,15 +255,18 @@ impl Scan {
                 paragraph: ordinal,
                 ..Position::default()
             };
+            for name in std::mem::take(&mut self.pending) {
+                self.bookmark(name, true);
+            }
             if self.stack.iter().any(|f| f.toc) {
                 self.contents.insert(ordinal);
             }
             self.children(node, true, false);
-            if let Some(entries) = self.entries.get_mut(&ordinal) {
-                for entry in entries {
-                    let end = entry.start.text + utf16_len(&entry.cached);
-                    entry.after = self.pos.text.saturating_sub(end);
-                }
+            if self.pos.references > 1 {
+                self.entries.remove(&ordinal);
+            } else if let Some(entry) = self.entries.get_mut(&ordinal) {
+                let end = entry.start.text + utf16_len(&entry.cached);
+                entry.after = self.pos.text.saturating_sub(end);
             }
             return;
         }
@@ -269,22 +307,23 @@ impl Scan {
             }
             "t" | "delText" => {
                 let text = node.text_content();
-                let width = utf16_len(&text);
-                self.pos.offset += width;
-                self.pos.text += width;
-                if let Some(entry) = self.stack.last_mut().and_then(|f| f.entry.as_mut())
-                    && width != 0
-                {
+                self.advance(&text);
+                self.pos.text += utf16_len(&text) - text.matches('\t').count() as u32;
+                if let Some(entry) = self.stack.last_mut().and_then(|f| f.entry.as_mut()) {
                     entry.cached.push_str(&text);
                 }
             }
-            "tab" | "cr" | "softHyphen" | "noBreakHyphen" | "sym" | "footnoteReference"
-            | "endnoteReference" | "commentReference" => self.pos.offset += 1,
+            "tab" => self.advance("\t"),
+            "softHyphen" => self.advance("\u{ad}"),
+            "noBreakHyphen" => self.advance("\u{2011}"),
+            "cr" | "sym" | "footnoteReference" | "endnoteReference" | "commentReference" => {
+                self.advance("\u{fffc}");
+            }
             "br" if !matches!(node.attribute(Some("w"), "type"), Some("page" | "column")) => {
-                self.pos.offset += 1;
+                self.advance("\u{fffc}");
             }
             "drawing" | "pict" | "object" => {
-                self.pos.offset += 1;
+                self.advance("\u{fffc}");
                 self.count_other_marks(node);
             }
             _ => self.children(node, true, linked || name == "hyperlink"),
@@ -453,16 +492,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_hyperlink_marks_come_from_the_file() {
+    fn hyperlink_and_between_paragraph_marks_come_from_the_file() {
         let scan = Scan::read(br#"<w:document><w:body>
             <w:p><w:r><w:t>Four</w:t></w:r><w:hyperlink><w:r><w:t>A&#x1F600;</w:t></w:r>
             <w:bookmarkStart w:name="Silver"/></w:hyperlink></w:p>
             <w:bookmarkStart w:name="Outside"/><w:txbxContent><w:p><w:bookmarkStart w:name="Box"/></w:p></w:txbxContent>
             <w:tbl><w:tr><w:tc><w:p><w:bookmarkStart w:name="Gold"/></w:p></w:tc></w:tr></w:tbl>
-            </w:body></w:document>"#).unwrap();
+            <w:bookmarkStart w:name="Trailing"/></w:body></w:document>"#).unwrap();
         assert_eq!(scan.links[&0], [("Silver".to_owned(), 7)]);
-        assert_eq!(scan.links.len(), 1);
-        assert!(scan.refused.contains("Outside") && scan.refused.contains("Box"));
+        assert_eq!(scan.links[&2], [("Outside".to_owned(), 0)]);
+        assert_eq!(scan.links.len(), 2);
+        assert!(scan.refused.contains("Trailing") && scan.refused.contains("Box"));
         assert!(reference(r" PAGEREF Silver \p ").is_none());
         assert!(reference(r" PAGEREF Silver \* ROMAN ").is_none());
         assert!(reference(r" PAGEREF Silver \h ").is_some());

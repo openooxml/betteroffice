@@ -7,7 +7,7 @@ use crate::seed::fixture::Package;
 use crate::{EditCtx, FormatPolicy, Position, SegmentContent, StoryRange, TableLocator};
 
 const BEGIN: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>
-    <w:r><w:instrText> TOC \h </w:instrText></w:r>
+    <w:r><w:instrText xml:space="preserve"> TOC \h </w:instrText></w:r>
     <w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
 const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
 const MARK: &str = r#"<w:bookmarkStart w:id="0" w:name="Silver"/>
@@ -18,7 +18,8 @@ const SMALL: &str = r#"<w:sectPr><w:pgSz w:w="6400" w:h="4800"/>
 fn field(value: &str) -> String {
     format!(
         r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>
-        <w:r><w:instrText> PAGE</w:instrText></w:r><w:r><w:instrText>REF Silver \h </w:instrText></w:r>
+        <w:r><w:instrText xml:space="preserve"> PAGE</w:instrText></w:r>
+        <w:r><w:instrText xml:space="preserve">REF Silver \h </w:instrText></w:r>
         <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{value}</w:t></w:r>{END}"#
     )
 }
@@ -185,9 +186,8 @@ fn locks_apply_to_the_entire_contents_field() {
 }
 
 #[test]
-fn skips_unrelated_locked_ambiguous_and_non_text_fields() {
+fn skips_unrelated_locked_unsupported_and_multiple_references() {
     let entry = field("99");
-    let table = format!("<w:tbl><w:tr><w:tc><w:p>{MARK}</w:p></w:tc></w:tr></w:tbl>");
     for contents in [
         format!("<w:p>{}</w:p>", link(&entry)),
         toc(&link(
@@ -196,12 +196,7 @@ fn skips_unrelated_locked_ambiguous_and_non_text_fields() {
         toc(&link(&entry.replace("Silver", "Missing"))),
         toc(&link(&entry.replace(r"\h", r"\p"))),
         toc(&link(&entry.replace("</w:t>", "</w:t><w:tab/>"))),
-        format!("{}{table}", toc(&link(&entry))),
-        format!(
-            "{}<w:p>{}</w:p>",
-            toc(&link(&entry)),
-            MARK.replace("\"0\"", "\"1\"")
-        ),
+        toc(&format!("{}{}", link(&entry), link(&field("98")))),
     ] {
         let xml = format!("{contents}<w:p>{MARK}</w:p>");
         let bytes = Package::new(&xml).bytes();
@@ -209,6 +204,367 @@ fn skips_unrelated_locked_ambiguous_and_non_text_fields() {
         unchanged(&engine, json!({"ok":true,"changed":0}));
         assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
     }
+}
+
+fn second_page(entry: &str) -> (EngineSession, String) {
+    let xml = format!(
+        "{}<w:p><w:pPr><w:pageBreakBefore/></w:pPr>{MARK}</w:p>{SMALL}",
+        toc(&link(entry))
+    );
+    lowering_pages::laid_out(&Package::new(&xml).bytes(), 1)
+}
+
+const NUMBER_CHANGES: [(&str, &str); 6] = [
+    ("1", "21"),
+    ("1", "12"),
+    ("4", "1004"),
+    ("21", "1"),
+    ("11", "1"),
+    ("12", "12"),
+];
+
+fn linked_entry(value: &str) -> Vec<u8> {
+    let page = field(value).replace("<w:t>", "<w:rPr><w:b/></w:rPr><w:t>");
+    let entry = link(&page);
+    Package::new(&format!(
+        "<w:p>{BEGIN}</w:p><w:p>{entry}</w:p><w:p>{END}</w:p><w:p>{MARK}</w:p>{SMALL}"
+    ))
+    .bytes()
+}
+
+#[test]
+fn browser_plan_replaces_the_linked_page_number() {
+    use crate::session::{EditSessionCore, Host};
+
+    let bytes = linked_entry("1");
+    let session = EditSessionCore::new(1, Host::deterministic());
+    session.open_docx(&bytes, true, None, None).unwrap();
+    let engine = &session.engine;
+    let _fonts = session.fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let request = lowering_pages::region_request(engine, &bytes, font);
+    renumber(engine, &request.to_string(), 21);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    for recorded in [false, true] {
+        let plan = session
+            .paragraph_save_plan_with_local_provenance(recorded)
+            .unwrap();
+        let plan: Value = serde_json::from_str(&plan).unwrap();
+        let patch = &plan["splicedParts"][0]["paragraphPatches"][0];
+        assert!(patch.is_object(), "{plan}");
+        assert_eq!(patch["ordinal"], 1, "{plan}");
+        let edit = &patch["textEdits"][0];
+        assert_eq!(edit["from"], 8);
+        assert_eq!(edit["to"], 9);
+        assert_eq!(edit["donor"], json!({"kind":"at","at":8}));
+        assert_eq!(edit["insert"][0]["text"], "21");
+    }
+}
+
+#[test]
+fn linked_page_number_plans_survive_title_edits_and_transfer() {
+    use docx_parse::paragraph_patch::DonorV1;
+
+    for (old, new) in NUMBER_CHANGES {
+        let bytes = linked_entry(old);
+        let (engine, request) = lowering_pages::laid_out(&bytes, 1);
+        let doc = engine.doc();
+        let peer = replica(&engine, 2);
+        let mut undo = doc.undo_manager();
+        let title = doc.locate(&crate::Loc::new("body", "body:p1", 2)).unwrap();
+        insert(&peer, "body", title.index, "X");
+        let start = if old == new { 9 } else { new.parse().unwrap() };
+        renumber(&engine, &request, start);
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok":true,"changed":1})
+        );
+        if old == new {
+            assert!(undo.undo());
+        }
+        peer.doc()
+            .apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        insert(&engine, "body", title.index, "X");
+        for doc in [doc, peer.doc()] {
+            assert_eq!(
+                doc.paragraphs("body").unwrap()[1].text,
+                format!("ChXapter\t{new}")
+            );
+            for plan in [
+                doc.paragraph_save_plan(),
+                doc.paragraph_save_plan_from_records(),
+            ] {
+                let part = &plan.spliced_parts[0];
+                assert!(part.legacy_paragraphs.is_empty(), "{part:?}");
+                assert_eq!(part.paragraph_patches.len(), 1, "{part:?}");
+                let edits = &part.paragraph_patches[0].text_edits;
+                assert_eq!(edits.len(), 2);
+                assert_eq!((edits[1].from, edits[1].to), (8, 8 + old.len() as u32));
+                assert_eq!(edits[1].donor, DonorV1::At { at: 8 });
+                assert_eq!(edits[1].insert.len(), 1);
+                assert_eq!(edits[1].insert[0].text, new);
+            }
+        }
+        while undo.undo() {}
+        assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+    }
+}
+
+#[test]
+fn native_save_keeps_a_refreshed_number_in_its_styled_run() {
+    let paragraph = |title: &str, number: &str| {
+        format!(
+            "<w:r><w:t>{title}</w:t></w:r><w:r><w:tab/></w:r>\
+             <w:r><w:rPr><w:b/></w:rPr><w:t>{number}</w:t></w:r>"
+        )
+    };
+    for (old, new) in NUMBER_CHANGES {
+        let bytes = Package::new(&format!("<w:p>{}</w:p>", paragraph("Chapter", old))).bytes();
+        let engine = EngineSession::new(1);
+        let doc = engine.doc();
+        crate::seed_from_docx(doc, &bytes).unwrap();
+        let peer = replica(&engine, 2);
+        let mut undo = doc.undo_manager();
+        let range = StoryRange::new("body", 8, 8 + old.len() as u32);
+        let value = if old == new { "9" } else { new };
+        let changes = [(range, value.to_owned())];
+        assert_eq!(doc.write_page_numbers(&changes).unwrap(), 1);
+        if old == new {
+            assert!(undo.undo());
+        }
+        peer.doc()
+            .apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        insert(&engine, "body", 2, "X");
+        for (doc, title) in [(doc, "ChXapter"), (peer.doc(), "Chapter")] {
+            let saved = doc.save_docx().unwrap();
+            let (_, xml) = ooxml_opc::unzip_parts(&saved.bytes)
+                .unwrap()
+                .into_iter()
+                .find(|(part, _)| part == "word/document.xml")
+                .unwrap();
+            let xml = String::from_utf8(xml).unwrap();
+            assert!(xml.contains(&paragraph(title, new)), "{xml}");
+        }
+        while undo.undo() {}
+        assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+    }
+}
+
+#[test]
+fn a_missing_number_never_takes_the_last_digit_of_the_title() {
+    for split in [false, true] {
+        let contents = toc(&link(&field("1"))).replace("Chapter", "Chapter 1");
+        let xml = format!("{contents}<w:p>{MARK}</w:p>{SMALL}");
+        let (engine, request) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+        let ctx = EditCtx::local("", "");
+        if split {
+            engine
+                .doc()
+                .split_paragraph(&ctx, Position::new("body", 9), None)
+                .unwrap();
+        } else {
+            engine
+                .doc()
+                .delete_range(&ctx, StoryRange::new("body", 10, 11))
+                .unwrap();
+        }
+        renumber(&engine, &request, 4);
+        unchanged(&engine, json!({"ok":true,"changed":0}));
+        let expected = if split { "Chapter 1" } else { "Chapter 1\t" };
+        assert_eq!(shown(&engine, "body"), expected);
+    }
+}
+
+#[test]
+fn hand_corrected_numbers_are_replaced_in_full() {
+    for append in [true, false] {
+        let (engine, _) = second_page(&field("1"));
+        if append {
+            insert(&engine, "body", 9, "2");
+        } else {
+            engine
+                .doc()
+                .replace_range(&EditCtx::local("", ""), StoryRange::new("body", 8, 9), "46")
+                .unwrap();
+        }
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok":true,"changed":1})
+        );
+        assert_eq!(shown(&engine, "body"), "Chapter\t2");
+    }
+}
+
+#[test]
+fn refresh_heals_an_undone_deletion_next_to_a_concurrent_number() {
+    let (engine, request) = second_page(&field("10"));
+    let peer = replica(&engine, 2);
+    let mut undo = engine.doc().undo_manager();
+    engine
+        .doc()
+        .delete_range(&EditCtx::local("", ""), StoryRange::new("body", 8, 10))
+        .unwrap();
+    assert!(undo.undo());
+    renumber(&peer, &request, 33);
+    assert_eq!(peer.refresh_page_numbers(), json!({"ok":true,"changed":1}));
+    engine
+        .doc()
+        .apply_update_v1(&peer.doc().encode_state_as_update_v1())
+        .unwrap();
+    assert_eq!(shown(&engine, "body"), "Chapter\t1034");
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "Chapter\t2");
+}
+
+#[test]
+fn a_suggested_replacement_leaves_both_numbers_untouched() {
+    for marked in [false, true] {
+        let (engine, request) = second_page(&field("1"));
+        if marked {
+            assert_eq!(
+                engine.refresh_page_numbers(),
+                json!({"ok":true,"changed":1})
+            );
+            renumber(&engine, &request, 4);
+        }
+        let doc = engine.doc();
+        doc.replace_range(
+            &EditCtx::local("Ann", "2026-01-02T00:00:00Z").suggesting(),
+            StoryRange::new("body", 8, 9),
+            "7",
+        )
+        .unwrap();
+        let before = doc.list_revisions().unwrap();
+        assert_eq!(before.len(), 2);
+        unchanged(&engine, json!({"ok":true,"changed":0}));
+        assert_eq!(doc.list_revisions().unwrap(), before);
+    }
+}
+
+#[test]
+fn the_bookmark_end_follows_the_text_after_a_number() {
+    let xml = format!(
+        r#"<w:p><w:bookmarkStart w:id="1" w:name="Line"/>{BEGIN}{}{END}
+        <w:r><w:t>abc</w:t></w:r><w:bookmarkEnd w:id="1"/><w:r><w:t>def</w:t></w:r></w:p>
+        <w:p>{MARK}</w:p>{SMALL}"#,
+        link(&field("99"))
+    );
+    let bytes = Package::new(&xml).bytes();
+    let (engine, _) = lowering_pages::laid_out(&bytes, 1);
+    let doc = engine.doc();
+    let end = || {
+        let paragraphs = doc.paragraphs("body").unwrap();
+        let Any::Array(marks) = &paragraphs[0].properties["bookmarks"] else {
+            panic!("missing bookmarks");
+        };
+        let Any::Map(end) = &marks[1] else { panic!() };
+        u32::try_from(end["offset"].clone()).unwrap()
+    };
+    let before = end();
+    let mut undo = doc.undo_manager();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "Chapter\t1abcdef");
+    assert_eq!(end(), before - 1);
+    assert!(undo.undo());
+    assert_eq!(end(), before);
+    assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+}
+
+#[test]
+fn a_linked_bookmark_follows_the_heading_after_enter_at_its_start() {
+    let xml = format!(
+        r#"{}<w:p><w:pPr><w:pageBreakBefore/></w:pPr>
+        <w:hyperlink w:anchor="Copper">{MARK}</w:hyperlink></w:p>{SMALL}"#,
+        toc(&link(&field("2")))
+    );
+    let (engine, request) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    let doc = engine.doc();
+    let mut at = doc.paragraph_mark_position("body:p0").unwrap();
+    at.index += 1;
+    doc.split_paragraph(&EditCtx::local("", ""), at, None)
+        .unwrap();
+    assert_eq!(layout(&engine, &request), 3);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "Chapter\t3");
+}
+
+#[test]
+fn repeated_bookmarks_use_file_order_across_paragraphs_and_cells() {
+    let paragraph = format!("<w:p>{MARK}</w:p>");
+    let cell = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>
+        <w:tr><w:tc>{paragraph}</w:tc></w:tr></w:tbl>"#
+    );
+    for (first, last) in [
+        (&paragraph, &paragraph),
+        (&cell, &paragraph),
+        (&paragraph, &cell),
+    ] {
+        for reverse in [false, true] {
+            let other = |s: &str| s.replace("w:id=\"0\"", "w:id=\"1\"");
+            let first = if reverse { other(first) } else { first.clone() };
+            let last = if reverse { last.clone() } else { other(last) };
+            let xml = format!(
+                "{}{first}<w:p><w:pPr><w:pageBreakBefore/></w:pPr>
+                <w:r><w:t>Next</w:t></w:r></w:p>{last}{SMALL}",
+                toc(&link(&field("1")))
+            );
+            let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+            assert_eq!(
+                engine.refresh_page_numbers(),
+                json!({"ok":true,"changed":1})
+            );
+            assert_eq!(shown(&engine, "body"), "Chapter\t2");
+        }
+    }
+}
+
+#[test]
+fn repeats_in_one_paragraph_use_the_later_offset() {
+    let text = "Copper lanterns and silver skies. ".repeat(80);
+    let xml = format!(
+        "{}<w:p>{MARK}<w:r><w:t>{text}</w:t></w:r>{}</w:p>{SMALL}",
+        toc(&link(&field("1"))),
+        MARK.replace("\"0\"", "\"1\"")
+    );
+    let (engine, request) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    let pages = layout(&engine, &request);
+    assert!(pages > 1);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), format!("Chapter\t{pages}"));
+}
+
+#[test]
+fn a_bookmark_between_paragraphs_starts_on_the_following_page() {
+    let xml = format!(
+        r#"{}<w:bookmarkStart w:id="0" w:name="Silver"/>
+        <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Chapter</w:t></w:r>
+        <w:bookmarkEnd w:id="0"/></w:p>{SMALL}"#,
+        toc(&link(&field("1")))
+    );
+    let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    assert_eq!(shown(&engine, "body"), "Chapter\t2");
 }
 
 #[test]

@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
+use std::ops::Range;
 
 use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
@@ -15,13 +16,14 @@ pub(super) fn read(
     paragraphs: &HashMap<String, HashMap<String, u32>>,
 ) -> References {
     let mut targets = HashMap::<String, Option<Target>>::new();
-    let mut pending = BTreeMap::new();
+    let mut pending = Vec::new();
     let txn = doc.doc.transact();
     for (story, ids) in paragraphs {
         let Some(text) = story_text(&txn, story) else {
             continue;
         };
         let diffs = text.diff(&txn, YChange::identity);
+        let mut lines = Vec::new();
         let (mut first, mut start, mut at) = (0, 0, 0);
         for (i, diff) in diffs.iter().enumerate() {
             let end = at;
@@ -29,58 +31,67 @@ pub(super) fn read(
             let Out::YMap(map) = &diff.insert else {
                 continue;
             };
-            if !is_pilcrow(map, &txn) {
-                if end == start
-                    && map_string(map, &txn, KIND_KEY)
-                        .is_some_and(|kind| crate::segments::is_block_embed(&kind))
-                {
-                    start = at;
-                    first = i + 1;
+            if is_pilcrow(map, &txn) {
+                if let Some(id) = map_string(map, &txn, PARA_ID) {
+                    lines.push((id, start, end - start, map, &diffs[first..i]));
                 }
+            } else if end != start
+                || !map_string(map, &txn, KIND_KEY)
+                    .is_some_and(|kind| crate::segments::is_block_embed(&kind))
+            {
                 continue;
             }
-            let runs = &diffs[first..i];
-            let base = start;
             start = at;
             first = i + 1;
-            let Some(id) = map_string(map, &txn, PARA_ID) else {
-                continue;
-            };
-            let mut record = |name: &str, offset| {
+        }
+        for (i, (id, base, len, map, runs)) in lines.iter().enumerate() {
+            let source = ids.get(id);
+            let mut record = |name: &str, paragraph: &str, offset| {
+                if let Some(last) = scan.repeated.get(name)
+                    && source != Some(last)
+                {
+                    return;
+                }
                 targets
                     .entry(name.to_owned())
-                    .and_modify(|stored| *stored = None)
+                    .and_modify(|stored| match stored {
+                        Some(target) if target.paragraph == paragraph => {
+                            target.offset = target.offset.max(offset);
+                        }
+                        _ => *stored = None,
+                    })
                     .or_insert_with(|| {
                         Some(Target {
-                            paragraph: id.clone(),
+                            paragraph: paragraph.to_owned(),
                             offset,
                         })
                     });
             };
-            bookmarks(map, &txn, &mut record);
-            let Some(ordinal) = ids.get(&id) else {
-                continue;
-            };
+            bookmarks(map, &txn, &mut |name, offset| record(name, id, offset));
+            let Some(ordinal) = source else { continue };
             if let Some(links) = scan.links.get(ordinal) {
                 for (name, offset) in links {
-                    record(name, (*offset).min(end - base));
+                    let (mut target, mut width, mut at) = (id, *len, *offset);
+                    for (next, _, len, _, _) in &lines[i + 1..] {
+                        if at < width || ids.contains_key(next) {
+                            break;
+                        }
+                        at -= width;
+                        target = next;
+                        width = *len;
+                    }
+                    record(name, target, at.min(width));
                 }
             }
-            if let Some(entries) = scan.entries.get(ordinal) {
-                for entry in entries {
-                    if let Some(number) = locate(story, &id, base, runs, &txn, entry) {
-                        pending
-                            .entry((story, number.range.start))
-                            .and_modify(|stored| *stored = None)
-                            .or_insert(Some((number, &entry.bookmark)));
-                    }
-                }
+            if let Some(entry) = scan.entries.get(ordinal)
+                && let Some(number) = locate(story, id, *base, runs, &txn, entry)
+            {
+                pending.push((number, &entry.bookmark));
             }
         }
     }
     let numbers = pending
-        .into_values()
-        .flatten()
+        .into_iter()
         .filter(|(_, name)| !scan.refused.contains(*name))
         .filter_map(|(number, name)| Some((number, targets.get(name)?.clone()?)))
         .collect();
@@ -109,6 +120,19 @@ fn bookmarks(map: &MapRef, txn: &impl ReadTxn, record: &mut impl FnMut(&str, u32
     }
 }
 
+struct Unit {
+    ch: Option<char>,
+    at: u32,
+    distance: u32,
+    blocked: bool,
+}
+
+impl Unit {
+    fn digit(&self) -> bool {
+        !self.blocked && self.ch.is_some_and(|ch| ch.is_ascii_digit())
+    }
+}
+
 fn locate(
     story: &str,
     id: &str,
@@ -117,82 +141,130 @@ fn locate(
     txn: &impl ReadTxn,
     entry: &Entry,
 ) -> Option<Number> {
-    let plain = |at, shown: String| Number {
-        range: StoryRange::new(story, at, at + utf16_len(&shown)),
+    let mut units = Vec::new();
+    let mut marked: Option<Range<usize>> = None;
+    let (mut at, mut distance) = (start, 0);
+    for diff in runs {
+        let deleted = diff
+            .attributes
+            .as_ref()
+            .is_some_and(|a| a.contains_key(crate::DEL));
+        if let Out::Any(Any::String(value)) = &diff.insert {
+            let first = units.len();
+            for ch in value.chars() {
+                units.push(Unit {
+                    ch: Some(ch),
+                    at,
+                    distance,
+                    blocked: deleted || ch == '\t',
+                });
+                let width = ch.len_utf16() as u32;
+                at += width;
+                if ch != '\t' {
+                    distance += width;
+                }
+            }
+            if crate::page_numbers::number(diff).is_some_and(|(key, _)| key == id) {
+                marked.get_or_insert(first..first).end = units.len();
+            }
+            continue;
+        }
+        let mut ch = Some('\u{fffc}');
+        let mut width = 0;
+        if let Out::YMap(map) = &diff.insert
+            && map_string(map, txn, KIND_KEY).as_deref() == Some("field")
+        {
+            let display = map_string(map, txn, "displayText").unwrap_or_default();
+            let range = StoryRange::new(story, at, at + 1);
+            if !deleted && let Some(number) = embedded(map, txn, entry, range, &display) {
+                return Some(number);
+            }
+            if display.is_empty() && map.contains_key(txn, "resultProjection") {
+                ch = None;
+            }
+            width = utf16_len(&display);
+        }
+        units.push(Unit {
+            ch,
+            at,
+            distance,
+            blocked: true,
+        });
+        distance += width;
+        at += out_len(&diff.insert);
+    }
+
+    let before = entry.start.previous;
+    let after = entry.next;
+    let widen = |mut span: Range<usize>| {
+        if !before.is_some_and(|ch| ch.is_ascii_digit()) {
+            while span.start > 0 && units[span.start - 1].digit() {
+                span.start -= 1;
+            }
+        }
+        if !after.is_some_and(|ch| ch.is_ascii_digit()) {
+            while units.get(span.end).is_some_and(Unit::digit) {
+                span.end += 1;
+            }
+        }
+        span
+    };
+    let span = if let Some(span) = marked {
+        widen(span)
+    } else {
+        let len = entry.cached.chars().count();
+        let find = |anchor: u32, right: bool| {
+            let i = if right {
+                units.partition_point(|u| u.distance < anchor)
+            } else if anchor == distance {
+                units.len()
+            } else {
+                units
+                    .partition_point(|u| u.distance <= anchor)
+                    .checked_sub(1)?
+            };
+            if units.get(i).map_or(distance, |u| u.distance) != anchor {
+                return None;
+            }
+            let candidate = if right {
+                i.saturating_sub(len)..i
+            } else {
+                i..(i + len).min(units.len())
+            };
+            let matched = units[candidate.clone()]
+                .iter()
+                .map(|u| u.ch)
+                .eq(entry.cached.chars().map(Some));
+            let span = widen(if matched { candidate } else { i..i });
+            let left = units[..span.start].iter().rev().find_map(|u| u.ch);
+            let right = units[span.end..].iter().find_map(|u| u.ch);
+            (left == before && right == after && !units[span.clone()].iter().any(|u| u.blocked))
+                .then_some((span, matched))
+        };
+        let left = find(entry.start.text, false);
+        let right = distance
+            .checked_sub(entry.after)
+            .and_then(|at| find(at, true));
+        match (left, right) {
+            (Some((a, _)), Some((b, _))) if a == b => a,
+            (Some((a, true)), None) | (None, Some((a, true))) => a,
+            _ => return None,
+        }
+    };
+    if span.is_empty() || units[span.clone()].iter().any(|u| u.blocked) {
+        return None;
+    }
+    let end = units.get(span.end).map_or(at, |u| u.at);
+    Some(Number {
+        range: StoryRange::new(story, units[span.start].at, end),
         field: false,
         prefix: String::new(),
         suffix: String::new(),
-        shown,
-    };
-    let marked =
-        |diff: &Diff<YChange>| crate::page_numbers::number(diff).is_some_and(|(key, _)| key == id);
-    if let Some(first) = runs.iter().position(marked) {
-        let last = runs.iter().rposition(marked)?;
-        let at = start
-            + runs[..first]
-                .iter()
-                .map(|d| out_len(&d.insert))
-                .sum::<u32>();
-        let mut shown = String::new();
-        for diff in &runs[first..=last] {
-            let Out::Any(Any::String(text)) = &diff.insert else {
-                return None;
-            };
-            shown.push_str(text);
-        }
-        return Some(plain(at, shown));
-    }
-
-    let mut text = Vec::new();
-    let mut offsets = Vec::new();
-    let mut at = start;
-    for diff in runs {
-        match &diff.insert {
-            Out::Any(Any::String(value)) => {
-                for (i, unit) in value.encode_utf16().enumerate() {
-                    if unit != u16::from(b'\t') {
-                        text.push(unit);
-                        offsets.push(Some(at + i as u32));
-                    }
-                }
-            }
-            Out::YMap(map) if map_string(map, txn, KIND_KEY).as_deref() == Some("field") => {
-                let range = StoryRange::new(story, at, at + 1);
-                let display = map_string(map, txn, "displayText").unwrap_or_default();
-                if let Some(number) = embedded(map, txn, entry, range, &display) {
-                    return Some(number);
-                }
-                text.extend(display.encode_utf16());
-                offsets.resize(text.len(), None);
-            }
-            _ => {}
-        }
-        at += out_len(&diff.insert);
-    }
-    let len = utf16_len(&entry.cached) as usize;
-    let find = |i: usize| {
-        let at = offsets.get(i).copied().flatten()?;
-        let end = i + len;
-        let units = text.get(i..end)?.iter().copied();
-        let positions = offsets[i..end].iter().copied();
-        (units.eq(entry.cached.encode_utf16()) && positions.eq((at..at + len as u32).map(Some)))
-            .then_some(at)
-    };
-    let left = find(entry.start.text as usize);
-    let right = text
-        .len()
-        .checked_sub(entry.after as usize + len)
-        .and_then(find);
-    if left.is_some() && right.is_some() && left != right {
-        return None;
-    }
-    Some(plain(left.or(right)?, entry.cached.clone()))
+        shown: units[span].iter().filter_map(|u| u.ch).collect(),
+    })
 }
 
-fn pageref<'a>(
-    data: &'a mut Value,
-    display: &str,
-) -> Option<(&'a mut Value, std::ops::Range<usize>)> {
+fn pageref<'a>(data: &'a mut Value, display: &str) -> Option<(&'a mut Value, Range<usize>)> {
     let inline = data
         .pointer_mut("/structuredResult/inline")?
         .as_array_mut()?;
@@ -287,7 +359,11 @@ fn set_result(field: &mut Value, value: &str) {
     }
 }
 
-pub(crate) fn field_update(map: &MapRef, txn: &impl ReadTxn, value: &str) -> Option<String> {
+pub(crate) fn field_update(
+    map: &MapRef,
+    txn: &impl ReadTxn,
+    value: &str,
+) -> Option<([String; 2], [String; 2])> {
     let display = map_string(map, txn, "displayText")?;
     if display == value {
         return None;
@@ -295,7 +371,8 @@ pub(crate) fn field_update(map: &MapRef, txn: &impl ReadTxn, value: &str) -> Opt
     if map_string(map, txn, KIND_KEY)?.as_str() != "field" {
         return None;
     }
-    let mut data: Value = serde_json::from_str(&map_string(map, txn, "fieldData")?).ok()?;
+    let original = map_string(map, txn, "fieldData")?;
+    let mut data: Value = serde_json::from_str(&original).ok()?;
     match data["fieldType"].as_str()? {
         "PAGEREF" => set_result(&mut data, value),
         "TOC" => {
@@ -307,5 +384,8 @@ pub(crate) fn field_update(map: &MapRef, txn: &impl ReadTxn, value: &str) -> Opt
         }
         _ => return None,
     }
-    serde_json::to_string(&data).ok()
+    Some((
+        [display, original],
+        [value.to_owned(), serde_json::to_string(&data).ok()?],
+    ))
 }

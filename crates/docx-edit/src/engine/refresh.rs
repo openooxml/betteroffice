@@ -21,14 +21,14 @@ impl EngineSession {
         contents
     }
 
-    pub fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
+    pub(crate) fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
         self.doc
             .source_index()
             .is_some_and(|source| self.contents(&source).contains(story, paragraph_id))
     }
 
     /// Updates the page numbers in contents fields in one local edit.
-    pub fn refresh_page_numbers(&self) -> Value {
+    pub(crate) fn refresh_page_numbers(&self) -> Value {
         match self.refresh() {
             Ok(changed) => json!({"ok": true, "changed": changed}),
             Err(reason) => json!({"ok": false, "reason": reason}),

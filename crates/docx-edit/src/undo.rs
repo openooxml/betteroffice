@@ -449,7 +449,7 @@ impl DocUndoManager {
         drop((restored, popped, provenance));
         if applied {
             let mut txn = self.doc.transact_mut_with("system");
-            refresh.finish(&mut txn, &self.clock.numbers);
+            refresh.finish(&mut txn, &self.clock.numbers, undoing);
             let removed = txn
                 .get_map(crate::REMOVED_STORIES)
                 .expect("removed stories root is declared");

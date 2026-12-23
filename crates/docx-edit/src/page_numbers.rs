@@ -6,8 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use yrs::types::text::{Diff, YChange};
 use yrs::types::{Attrs, DeepObservable, Delta, EntryChange, Event, PathSegment};
-use yrs::{Any, Doc, Out, ReadTxn, Subscription, Text, TextRef, Transact, TransactionMut};
+use yrs::{
+    Any, Doc, Map, MapRef, Out, ReadTxn, Subscription, Text, TextRef, Transact, TransactionMut,
+};
 
+use crate::ops::bookmarks::{Carry, Change};
+use crate::ops::{After, Chunk, ChunkKind, remove_units, snapshot_range, utf16_len};
+use crate::page_references::field_update;
+use crate::segments::utf16_byte_offset;
 use crate::{EditCtx, EditError, EditResult, EditingDoc, PARA_ID, STORIES, StoryRange};
 
 pub(crate) const MARK: &str = "pageNumber";
@@ -32,6 +38,47 @@ fn parse(value: &str) -> Option<(&str, Stamp)> {
     let (client, entry) = tail.split_once(':')?;
     let clock = clock.parse().ok()?;
     (clock < 1_u128 << 96).then_some((entry, (clock, client.parse().ok()?)))
+}
+
+pub(crate) fn ranges(txn: &impl ReadTxn, story_id: &str) -> BTreeMap<String, Vec<Range<u32>>> {
+    let mut ranges = BTreeMap::<_, Vec<_>>::new();
+    let Some(story) = crate::story_text(txn, story_id) else {
+        return ranges;
+    };
+    let diffs = story.diff(txn, YChange::identity);
+    let mut at = 0;
+    let mut marked = Vec::new();
+    for diff in &diffs {
+        if let Out::YMap(map) = &diff.insert
+            && crate::is_pilcrow(map, txn)
+        {
+            if !marked.is_empty()
+                && let Some(id) = crate::map_string(map, txn, PARA_ID)
+            {
+                for (entry, range) in marked.drain(..) {
+                    if entry == id {
+                        ranges.entry(id.clone()).or_default().push(range);
+                    }
+                }
+            }
+            marked.clear();
+            at = 0;
+            continue;
+        }
+        if at == 0
+            && let Out::YMap(map) = &diff.insert
+            && crate::map_string(map, txn, crate::KIND_KEY)
+                .is_some_and(|kind| crate::segments::is_block_embed(&kind))
+        {
+            continue;
+        }
+        let end = at + crate::out_len(&diff.insert);
+        if let Some((entry, _)) = number(diff) {
+            marked.push((entry, at..end));
+        }
+        at = end;
+    }
+    ranges
 }
 
 /// Text runs as authored, joined across internal number boundaries.
@@ -72,8 +119,12 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn has_marks(&self) -> bool {
+        *self.latest.lock().unwrap() != 0
+    }
+
     pub(crate) fn watch(&self, doc: &Doc, marked: Option<bool>) -> Watch {
-        if marked != Some(true) && *self.latest.lock().unwrap() == 0 {
+        if marked != Some(true) && !self.has_marks() {
             return Watch::default();
         }
         Watch::new(doc, marked.unwrap_or(true))
@@ -94,11 +145,11 @@ impl State {
         latest.is_some()
     }
 
-    fn stamp(&self, txn: &TransactionMut<'_>, client: u64) -> Stamp {
+    fn stamp(&self, txn: &TransactionMut<'_>) -> Stamp {
         let sum: u128 = txn.state_vector().iter().map(|(_, &n)| u128::from(n)).sum();
         let mut latest = self.latest.lock().unwrap();
         *latest = sum.max(*latest + 1);
-        (*latest, client)
+        (*latest, txn.doc().client_id().get())
     }
 
     pub(crate) fn writing(&self) -> bool {
@@ -113,7 +164,25 @@ impl State {
     }
 }
 
-type Entries = BTreeMap<String, BTreeSet<String>>;
+type Entries = BTreeMap<String, StoryEntries>;
+
+#[derive(Clone, Default)]
+struct StoryEntries {
+    text: BTreeSet<String>,
+    fields: Vec<Field>,
+}
+
+#[derive(Clone)]
+struct Field {
+    map: yrs::Hook<MapRef>,
+    before: [String; 2],
+    after: [String; 2],
+}
+
+fn set_field(map: &MapRef, txn: &mut TransactionMut<'_>, [display, data]: &[String; 2]) {
+    map.insert(txn, "displayText", display.as_str());
+    map.insert(txn, "fieldData", data.as_str());
+}
 
 #[derive(Default)]
 pub(crate) struct History(Mutex<Entries>);
@@ -212,146 +281,126 @@ impl Drop for PublishOnDrop {
     }
 }
 
-struct Change<'a> {
-    story: TextRef,
-    range: &'a StoryRange,
-    id: String,
-    value: &'a str,
-    attrs: Attrs,
-    field: Option<(yrs::MapRef, String)>,
-}
-
-fn format_mark(story: &TextRef, txn: &mut TransactionMut<'_>, range: Range<u32>, value: Any) {
-    let attrs = Attrs::from([(Arc::from(MARK), value)]);
-    story.format(txn, range.start, range.end - range.start, attrs);
-}
-
-fn resolve<'a>(
-    story: TextRef,
-    txn: &impl ReadTxn,
-    range: &'a StoryRange,
-    value: &'a str,
-) -> Option<Change<'a>> {
-    let mut at = 0;
+fn current(chunks: &[Chunk], range: &StoryRange) -> Option<String> {
     let mut current = String::new();
-    let mut first = None;
-    let mut field = None;
-    for diff in story.diff(txn, YChange::identity) {
-        let end = at + crate::out_len(&diff.insert);
-        if at < range.end && end > range.start {
-            if let Out::YMap(map) = &diff.insert
-                && at == range.start
-                && end == range.end
-            {
-                let data = crate::page_references::field_update(map, txn, value)?;
-                field = Some((map.clone(), data));
-                first = Some(Attrs::new());
-                at = end;
-                continue;
-            }
-            let Out::Any(Any::String(text)) = &diff.insert else {
-                return None;
-            };
-            let start = crate::segments::utf16_byte_offset(text, range.start.saturating_sub(at))?;
-            let stop = crate::segments::utf16_byte_offset(text, range.end.min(end) - at)?;
-            current.push_str(&text[start..stop]);
-            first.get_or_insert_with(|| diff.attributes.as_deref().cloned().unwrap_or_default());
-        } else if at >= range.end
-            && let Out::YMap(map) = &diff.insert
-            && crate::is_pilcrow(map, txn)
-        {
-            if current == value {
-                return None;
-            }
-            return Some(Change {
-                story,
-                range,
-                id: crate::map_string(map, txn, PARA_ID)?,
-                value,
-                attrs: first?,
-                field,
-            });
-        }
-        at = end;
+    for chunk in chunks.iter().take_while(|c| c.start < range.end) {
+        let ChunkKind::Text(text) = &chunk.kind else {
+            return None;
+        };
+        let start = utf16_byte_offset(text, range.start.saturating_sub(chunk.start))?;
+        let end = utf16_byte_offset(text, range.end.min(chunk.end()) - chunk.start)?;
+        current.push_str(&text[start..end]);
     }
-    None
+    Some(current)
 }
 
 impl EditingDoc {
     /// Replaces text and embedded page numbers in one undo step.
     pub(crate) fn write_page_numbers(&self, numbers: &[(StoryRange, String)]) -> EditResult<usize> {
-        let txn = self.doc.transact();
-        let mut changes = Vec::new();
-        let mut ends = BTreeMap::new();
         let mut sorted: Vec<_> = numbers.iter().collect();
-        sorted.sort_by_key(|(range, _)| range.start);
-        for (range, value) in sorted {
-            let story = crate::story_ref(&txn, &range.story)?;
-            let previous = ends.entry(&range.story).or_insert(0);
-            if range.start < *previous
-                || range.end <= range.start
-                || range.end > story.len(&txn)
-                || value.is_empty()
-                || crate::ops::text::validate_text(value).is_err()
-                || !value.chars().all(crate::ops::text::xml_character)
-            {
-                return Err(EditError::InvalidRange {
-                    start: range.start,
-                    end: range.end,
-                });
-            }
-            *previous = range.end;
-            changes.extend(resolve(story, &txn, range, value));
-        }
-        drop(txn);
-        if changes.is_empty() {
-            return Ok(0);
-        }
+        sorted.sort_unstable_by_key(|&(range, _)| (&range.story, range.start));
         let _watch = self.watch_provenance(crate::provenance::WatchKind::Unpaired);
-        let count = changes.len();
-        self.replace_page_numbers(changes);
-        Ok(count)
-    }
-
-    fn replace_page_numbers(&self, changes: Vec<Change<'_>>) {
         let mut txn = self.transact_for(&EditCtx::local("", ""));
-        for change in changes.iter().rev().filter(|change| change.field.is_none()) {
-            crate::ops::remove_units(
-                &mut txn,
-                &change.story,
-                change.range.start,
-                change.range.end - change.range.start,
-                &[],
-                crate::ops::After::Changed,
-            );
-        }
-        let stamp = self.page_numbers.stamp(&txn, self.client_id());
-        let mut shifts = BTreeMap::new();
-        let mut entries = Entries::new();
-        for change in changes {
-            let range = change.range;
-            entries
-                .entry(range.story.clone())
-                .or_default()
-                .insert(change.id.clone());
-            if let Some((field, data)) = change.field {
-                use yrs::Map;
-                field.insert(&mut txn, "displayText", change.value);
-                field.insert(&mut txn, "fieldData", data);
-                continue;
+        let mut stories = Vec::new();
+        for group in sorted.chunk_by(|a, b| a.0.story == b.0.story) {
+            let story = crate::story_ref(&txn, &group[0].0.story)?;
+            let mut end = 0;
+            for (range, value) in group {
+                if range.start < end
+                    || range.end <= range.start
+                    || range.end > story.len(&txn)
+                    || value.is_empty()
+                    || crate::ops::text::validate_text(value).is_err()
+                    || !value.chars().all(crate::ops::text::xml_character)
+                {
+                    return Err(EditError::InvalidRange {
+                        start: range.start,
+                        end: range.end,
+                    });
+                }
+                end = range.end;
             }
-            let shift = shifts.entry(&range.story).or_insert(0_i64);
-            let at = (i64::from(range.start) + *shift) as u32;
-            let mut attrs = change.attrs;
-            attrs.insert(Arc::from(MARK), mark(&change.id, stamp));
-            change
-                .story
-                .insert_with_attributes(&mut txn, at, change.value, attrs);
-            *shift = i64::from(at + crate::ops::utf16_len(change.value)) - i64::from(range.end);
+            stories.push((story, group));
+        }
+        let had_marks = self.page_numbers.has_marks();
+        let mut stamp = None;
+        let mut entries = Entries::new();
+        let mut count = 0;
+        for (story, group) in stories {
+            let chunks = snapshot_range(&story, &txn, 0, story.len(&txn));
+            let mut saved = StoryEntries::default();
+            for (range, value) in group.iter().rev() {
+                let at = range.start;
+                let i = chunks.partition_point(|c| c.end() <= at);
+                let Some(first) = chunks.get(i) else { continue };
+                if let ChunkKind::Embed(Some(map)) = &first.kind
+                    && range.end == at + 1
+                {
+                    if let Some((before, after)) = field_update(map, &txn, value) {
+                        set_field(map, &mut txn, &after);
+                        saved.fields.push(Field {
+                            map: yrs::SharedRef::hook(map),
+                            before,
+                            after,
+                        });
+                        count += 1;
+                    }
+                    continue;
+                }
+                if current(&chunks[i..], range).is_none_or(|old| old == *value) {
+                    continue;
+                }
+                let pilcrow = chunks
+                    .iter()
+                    .enumerate()
+                    .skip(i)
+                    .find_map(|(j, chunk)| match &chunk.kind {
+                        ChunkKind::Pilcrow(map) => Some((j, map)),
+                        _ => None,
+                    });
+                let Some((end, map)) = pilcrow else { continue };
+                let Some(id) = crate::map_string(map, &txn, PARA_ID) else {
+                    continue;
+                };
+                let carry = Carry::from_chunks(&story, &txn, &chunks[..end], map);
+                let mut attrs: Attrs = first
+                    .attrs
+                    .iter()
+                    .map(|(key, value)| (Arc::from(key.as_str()), value.clone()))
+                    .collect();
+                let stamp = *stamp.get_or_insert_with(|| self.page_numbers.stamp(&txn));
+                attrs.insert(Arc::from(MARK), mark(&id, stamp));
+                // With plain text before the number, yrs leaves both format items for redo.
+                if had_marks {
+                    let clear = Attrs::from([(Arc::from(MARK), Any::Null)]);
+                    story.format(&mut txn, at, range.end - at, clear);
+                }
+                let around = &chunks[i.saturating_sub(1)..];
+                remove_units(&mut txn, &story, at, range.end - at, around, After::Known);
+                story.insert_with_attributes(&mut txn, at, value, attrs);
+                if let Some(carry) = carry {
+                    // Insert first for offsets so an end just after the number stays after it.
+                    let len = utf16_len(value);
+                    let changes = [
+                        Change::Insert { at, len },
+                        Change::Remove {
+                            from: at + len,
+                            to: range.end + len,
+                        },
+                    ];
+                    carry.apply(&mut txn, &changes, &[]);
+                }
+                saved.text.insert(id);
+                count += 1;
+            }
+            if !saved.text.is_empty() || !saved.fields.is_empty() {
+                entries.insert(group[0].0.story.clone(), saved);
+            }
         }
         *self.page_numbers.pending.0.lock().unwrap() = entries;
         drop(txn);
         self.page_numbers.pending.0.lock().unwrap().clear();
+        Ok(count)
     }
 }
 
@@ -363,7 +412,7 @@ struct Restored {
 
 #[derive(Default)]
 struct StoryChanges {
-    inserted: Vec<Range<u32>>,
+    inserted: Vec<(Range<u32>, Option<String>)>,
     deleted: BTreeSet<u32>,
 }
 
@@ -384,10 +433,14 @@ impl Pop {
                 Delta::Deleted(_) => {
                     changes.deleted.insert(at);
                 }
-                Delta::Inserted(value, _) => {
+                Delta::Inserted(value, attrs) => {
                     let end = at + crate::out_len(value);
                     if matches!(value, Out::Any(Any::String(_))) {
-                        changes.inserted.push(at..end);
+                        let entry = match attrs.as_ref().and_then(|a| a.get(MARK)) {
+                            Some(Any::String(value)) => parse(value).map(|(id, _)| id.to_owned()),
+                            _ => None,
+                        };
+                        changes.inserted.push((at..end, entry));
                     }
                     at = end;
                 }
@@ -404,42 +457,52 @@ impl Pop {
         *history.0.lock().unwrap() = std::mem::take(entries);
     }
 
-    pub(crate) fn finish(&self, txn: &mut TransactionMut<'_>, state: &State) {
+    pub(crate) fn finish(&self, txn: &mut TransactionMut<'_>, state: &State, undoing: bool) {
         let restored = self.0.lock().unwrap();
-        let mut keep = Vec::new();
-        for (key, changes) in &restored.stories {
-            if changes.inserted.is_empty() {
-                continue;
-            }
-            let Some(ids) = restored.entries.get(key) else {
-                continue;
-            };
+        let mut stamp = None;
+        for (key, entries) in &restored.entries {
             let Some(story) = crate::story_text(txn, key) else {
                 continue;
             };
-            let bounds = crate::op::para_bounds(&story, txn);
-            let mut removed = 0;
-            for span in &changes.inserted {
-                let slot = bounds.partition_point(|para| para.pilcrow < span.start);
-                let Some(para) = bounds.get(slot).filter(|para| ids.contains(&para.para_id)) else {
-                    continue;
-                };
-                let range = span.start - removed..span.end - removed;
-                // A delete can fall on either edge of the restored number, including the pilcrow.
-                let mut deleted = changes.deleted.range(para.start..=para.pilcrow);
-                if deleted.next().is_some() {
-                    keep.push((story.clone(), range, para.para_id.clone()));
-                } else {
-                    let len = range.end - range.start;
-                    story.remove_range(txn, range.start, len);
-                    removed += len;
+            for field in &entries.fields {
+                if let Some(map) = field.map.get(txn)
+                    && !(map.contains_key(txn, "displayText") && map.contains_key(txn, "fieldData"))
+                {
+                    set_field(
+                        &map,
+                        txn,
+                        if undoing { &field.before } else { &field.after },
+                    );
                 }
             }
-        }
-        if !keep.is_empty() {
-            let stamp = state.stamp(txn, txn.doc().client_id().get());
-            for (story, span, id) in keep {
-                format_mark(&story, txn, span, mark(&id, stamp));
+            let Some(changes) = restored.stories.get(key) else {
+                continue;
+            };
+            let bounds = crate::op::para_bounds(&story, txn);
+            for span in changes.inserted.chunk_by(|a, b| a.0.end == b.0.start).rev() {
+                let start = span[0].0.start;
+                let slot = bounds.partition_point(|para| para.pilcrow < start);
+                let Some(para) = bounds
+                    .get(slot)
+                    .filter(|p| entries.text.contains(&p.para_id))
+                else {
+                    continue;
+                };
+                let mut deleted = changes.deleted.range(para.start..=para.pilcrow);
+                if deleted.next().is_none() {
+                    story.remove_range(txn, start, span.last().unwrap().0.end - start);
+                    continue;
+                }
+                let stamp = *stamp.get_or_insert_with(|| state.stamp(txn));
+                let attrs = Attrs::from([(Arc::from(MARK), mark(&para.para_id, stamp))]);
+                let marked = span
+                    .iter()
+                    .any(|(_, id)| id.as_ref() == Some(&para.para_id));
+                for (range, id) in span {
+                    if !marked || id.as_ref() == Some(&para.para_id) {
+                        story.format(txn, range.start, range.end - range.start, attrs.clone());
+                    }
+                }
             }
         }
     }
@@ -518,82 +581,51 @@ thread_local! {
     static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn typed<'a>(
-    mut adjacent: impl Iterator<Item = &'a Diff<YChange>>,
-    id: &str,
-    before: bool,
-) -> bool {
-    let Some(first) = adjacent.next().filter(|diff| number(diff).is_none()) else {
-        return false;
-    };
-    let Out::Any(Any::String(text)) = &first.insert else {
-        return false;
-    };
-    let edge = if before {
-        text.chars().next_back()
-    } else {
-        text.chars().next()
-    };
-    edge.is_some_and(char::is_alphanumeric)
-        || adjacent
-            .take_while(|diff| matches!(diff.insert, Out::Any(Any::String(_))))
-            .find_map(number)
-            .is_some_and(|(other, _)| other == id)
-}
-
-// Formatting a restored range can also cover a concurrent insertion inside it.
-fn owns(story: &TextRef, txn: &impl ReadTxn, mut range: Range<u32>, writer: u64) -> bool {
-    range.all(|at| {
-        crate::sticky_index(story, txn, at, yrs::Assoc::After)
-            .and_then(|position| position.id().copied())
-            .is_some_and(|id| id.client.get() == writer)
-    })
-}
-
 fn repair(story: &TextRef, txn: &mut TransactionMut<'_>, state: &State) {
     #[cfg(test)]
     SCANS.with(|count| count.set(count.get() + 1));
     let diffs = story.diff(txn, YChange::identity);
     let mut removals = Vec::new();
     let mut at = 0;
-    let mut i = 0;
     let mut latest = state.latest.lock().unwrap();
-    while i < diffs.len() {
-        let Some((id, mut winner)) = number(&diffs[i]) else {
-            at += crate::out_len(&diffs[i].insert);
-            i += 1;
-            continue;
-        };
-        let start = i;
-        while let Some((entry, stamp)) = diffs.get(i).and_then(number) {
-            if entry != id {
-                break;
+    for paragraph in diffs.split_inclusive(
+        |diff| matches!(&diff.insert, Out::YMap(map) if crate::is_pilcrow(map, txn)),
+    ) {
+        let mut chunks = Vec::new();
+        for diff in paragraph {
+            let end = at + crate::out_len(&diff.insert);
+            if let Some((id, stamp)) = number(diff) {
+                *latest = (*latest).max(stamp.0);
+                chunks.push((at..end, id, stamp));
             }
-            winner = winner.max(stamp);
-            i += 1;
+            at = end;
         }
-        *latest = (*latest).max(winner.0);
-        let mut skip = i == start + 1
-            || typed(diffs[..start].iter().rev(), id, true)
-            || typed(diffs[i..].iter(), id, false);
-        let previous = removals.len();
-        for diff in &diffs[start..i] {
-            let len = crate::out_len(&diff.insert);
-            let (_, stamp) = number(diff).unwrap();
-            if !skip {
-                if !owns(story, txn, at..at + len, stamp.1) {
-                    skip = true;
-                    removals.truncate(previous);
-                } else if stamp != winner {
-                    removals.push((at, len));
+        if chunks.len() < 2 {
+            continue;
+        }
+        let mut winners = BTreeMap::new();
+        let mut units = Vec::new();
+        for (range, id, stamp) in chunks {
+            for index in range {
+                if crate::sticky_index(story, txn, index, yrs::Assoc::After)
+                    .and_then(|position| position.id().copied())
+                    .is_some_and(|item| item.client.get() == stamp.1)
+                {
+                    let winner = winners.entry(id).or_insert(stamp);
+                    *winner = stamp.max(*winner);
+                    units.push((index, id, stamp));
                 }
             }
-            at += len;
+        }
+        for (index, id, stamp) in units {
+            if stamp < winners[id] {
+                removals.push(index);
+            }
         }
     }
     drop(latest);
-    for (at, len) in removals.into_iter().rev() {
-        story.remove_range(txn, at, len);
+    for range in removals.chunk_by(|a, b| a + 1 == *b).rev() {
+        story.remove_range(txn, range[0], range.len() as u32);
     }
 }
 

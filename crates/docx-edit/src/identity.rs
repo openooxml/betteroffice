@@ -4713,6 +4713,7 @@ impl EditingDoc {
                 .map(|(story, state)| (story.clone(), (state.fingerprint, state.comments.clone())))
                 .collect::<BTreeMap<_, _>>()
         };
+        let mut page_numbers = self.page_numbers.has_marks().then(HashMap::new);
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
                 continue;
@@ -4800,6 +4801,12 @@ impl EditingDoc {
                             metadata.prepare_patch_table_styles(story, &source);
                         }
                         let paragraph = || source_paragraph(ordinal);
+                        let numbers = page_numbers.as_mut().and_then(|stories| {
+                            stories
+                                .entry(live_story)
+                                .or_insert_with(|| crate::page_numbers::ranges(&txn, live_story))
+                                .get(key)
+                        });
                         let context = crate::paragraph_patch_plan::PatchContext {
                             ordinal,
                             package_depth: self.package_depth.get(),
@@ -4815,6 +4822,7 @@ impl EditingDoc {
                             }),
                             seeded_markers: &was.markers,
                             live_markers: &now.markers,
+                            page_numbers: numbers.map(Vec::as_slice).unwrap_or_default(),
                         };
                         let Some(seeded) = was.segments.as_deref() else {
                             unavailable();
