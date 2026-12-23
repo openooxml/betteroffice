@@ -34,9 +34,9 @@ use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META, MIGRATE_ORIGIN,
     PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES,
     ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect,
-    ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets, TextStyle,
-    TextVerticalAnchor, TransformReceipt,
+    ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets,
+    TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.4;
@@ -1346,6 +1346,35 @@ impl DeckSession {
         }
         insert_json(&shape, &mut txn, "adjustValuesJson", Some(&after))?;
         Ok(ShapeAdjustReceipt {
+            slide_id: slide_id.to_owned(),
+            shape_id: shape_id.to_owned(),
+            before,
+            after,
+        })
+    }
+
+    /// Turns a shape around its center to `degrees` clockwise. Tables and other
+    /// graphic frames have no rotation.
+    pub fn set_shape_rotation(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+        degrees: f64,
+    ) -> EditResult<ShapeRotationReceipt> {
+        let after = normalize_rotation(degrees)?;
+        let mut txn = self.transact_for(context);
+        require_shape_membership(&txn, slide_id, shape_id)?;
+        let shape = shape_ref(&txn, shape_id)?;
+        if required_string(&shape, &txn, "kind")? == "graphicFrame" {
+            return Err(EditError::InvalidGeometry(
+                "graphic frames cannot be rotated".to_owned(),
+            ));
+        }
+        self.materialize_inherited(&mut txn, slide_id, &shape)?;
+        let before = map_number(&shape, &txn, "rotationDeg").unwrap_or_default();
+        shape.insert(&mut txn, "rotationDeg", after);
+        Ok(ShapeRotationReceipt {
             slide_id: slide_id.to_owned(),
             shape_id: shape_id.to_owned(),
             before,
@@ -3787,6 +3816,16 @@ fn entry_is_deleted<T: ReadTxn>(entries: &MapRef, txn: &T, id: &str) -> bool {
         .get(txn, id)
         .and_then(|value| value.cast::<MapRef>().ok())
         .is_some_and(|entry| !entry.contains_key(txn, "id"))
+}
+
+/// Whole 60000ths of a degree in 0..360, as the file stores them.
+pub(crate) fn normalize_rotation(degrees: f64) -> EditResult<f64> {
+    if !degrees.is_finite() {
+        return Err(EditError::InvalidGeometry(
+            "rotation must be finite".to_owned(),
+        ));
+    }
+    Ok((degrees * 60_000.0).round().rem_euclid(21_600_000.0) / 60_000.0)
 }
 
 fn require_shape_kind<T: ReadTxn>(shape: &MapRef, txn: &T) -> EditResult<()> {

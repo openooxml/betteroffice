@@ -15,7 +15,7 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    is_connector_geometry, normalized_background, shape_fill, stroked_outline,
+    is_connector_geometry, normalize_rotation, normalized_background, shape_fill, stroked_outline,
     validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
@@ -298,6 +298,8 @@ pub enum EditStep {
         target: ShapeTarget,
         adjustments: BTreeMap<String, f64>,
     },
+    /// Clockwise degrees around the shape's center.
+    SetShapeRotation { target: ShapeTarget, degrees: f64 },
 }
 
 fn units(text: &str) -> usize {
@@ -534,6 +536,7 @@ enum Property {
     Fill,
     Stroke,
     Adjust,
+    Rotation,
 }
 
 enum Effect {
@@ -568,6 +571,7 @@ enum Effect {
     Fill(Option<String>),
     Stroke(ShapeStroke),
     Adjust(BTreeMap<String, f64>),
+    Rotation(f64),
 }
 
 impl Effect {
@@ -1427,6 +1431,24 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
                 effect,
             ))
         }
+        EditStep::SetShapeRotation { target, degrees } => {
+            let requested = EditTarget::Shape(target.clone());
+            let shape = top_level_shape(deck, target, &requested)?;
+            if shape.kind == ShapeKind::GraphicFrame {
+                return Err(unsupported("graphic frames cannot be rotated", &requested));
+            }
+            let degrees =
+                normalize_rotation(*degrees).map_err(|error| invalid(error, &requested))?;
+            let effect = (shape.rotation_deg != degrees).then_some(Effect::Rotation(degrees));
+            Ok(Planned::property(
+                index,
+                requested,
+                &target.slide_id,
+                Some(&shape.id),
+                Property::Rotation,
+                effect,
+            ))
+        }
     }
 }
 
@@ -1485,6 +1507,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             }
             Some(Effect::Adjust(adjustments)) => {
                 stage.set_shape_adjust(&context, slide, shape, adjustments)?;
+            }
+            Some(Effect::Rotation(degrees)) => {
+                stage.set_shape_rotation(&context, slide, shape, *degrees)?;
             }
         }
         Ok(())

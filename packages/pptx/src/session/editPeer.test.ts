@@ -158,6 +158,7 @@ async function mixed(context: Awaited<ReturnType<typeof setup>>, parity: boolean
     { method: 'setShapeFill', args: [slide, shape, '#654321'] },
     { method: 'setShapeStroke', args: [slide, shape, { color: '#abcdef', widthPt: 2 }] },
     { method: 'setShapeAdjust', args: [slide, shape, { adj: 25000 }] },
+    { method: 'setShapeRotation', args: [slide, shape, 30] },
     { method: 'bringShapeToFront', args: [slide, textbox.id] },
     { method: 'sendShapeToBack', args: [slide, textbox.id] },
     { method: 'bringShapeForward', args: [slide, textbox.id] },

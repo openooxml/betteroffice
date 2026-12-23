@@ -239,3 +239,28 @@ fn undoing_a_first_geometry_edit_returns_the_placeholder_to_inheriting() {
     let slide = String::from_utf8(parts(&saved)["ppt/slides/slide2.xml"].clone()).unwrap();
     assert_eq!(slide.matches("<a:xfrm").count(), 1);
 }
+
+#[test]
+fn turning_an_inherited_placeholder_keeps_its_layout_rectangle() {
+    let session = DeckSession::open(FIXTURE, 910).unwrap();
+    let snapshot = session.snapshot().unwrap();
+    let slide_id = snapshot.slides[1].id.clone();
+    let shape_id = snapshot.slides[1].shapes[0].id.clone();
+
+    session
+        .set_shape_rotation(&context(), &slide_id, &shape_id, 30.0)
+        .unwrap();
+
+    let reopened = DeckSession::open(&session.save().unwrap(), 911).unwrap();
+    let turned = &reopened.snapshot().unwrap().slides[1].shapes[0];
+    assert_eq!(turned.rotation_deg, 30.0);
+    assert_eq!(
+        (turned.x, turned.y, turned.width, turned.height),
+        (
+            LAYOUT_RECT.x,
+            LAYOUT_RECT.y,
+            LAYOUT_RECT.width,
+            LAYOUT_RECT.height
+        )
+    );
+}

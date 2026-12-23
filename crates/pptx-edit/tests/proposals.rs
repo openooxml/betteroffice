@@ -120,6 +120,11 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
             shape_id: added.shape_id.clone(),
             adjustments: BTreeMap::from([("adj".into(), 0.2)]),
         },
+        ProposalEdit::SetShapeRotation {
+            slide_id: first.id.clone(),
+            shape_id: added.shape_id.clone(),
+            degrees: -30.0,
+        },
         ProposalEdit::SetSlideNotes {
             slide_id: first.id.clone(),
             text: "Review the metric card".into(),

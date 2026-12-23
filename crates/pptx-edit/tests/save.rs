@@ -176,6 +176,39 @@ fn a_moved_shape_survives_reopen_and_other_parts_stay_byte_identical() {
 }
 
 #[test]
+fn a_turn_changes_only_the_rotation_attribute() {
+    let session = open_fixture();
+    let snapshot = session.snapshot().unwrap();
+    let (slide_id, shape) = first_shape_of_kind(&snapshot, ShapeKind::Shape);
+    let part = snapshot
+        .slides
+        .iter()
+        .find(|slide| slide.id == slide_id)
+        .and_then(|slide| slide.source_part_path.clone())
+        .unwrap();
+    let slide_xml = |bytes: &[u8]| String::from_utf8(parts(bytes).remove(&part).unwrap()).unwrap();
+    session
+        .set_shape_rotation(&context(), &slide_id, &shape.id, -45.0)
+        .unwrap();
+    let turned = session.save().unwrap();
+    assert_eq!(slide_xml(&turned).matches(" rot=\"18900000\"").count(), 1);
+
+    session
+        .set_shape_rotation(&context(), &slide_id, &shape.id, 0.0)
+        .unwrap();
+    assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+
+    let reopened = DeckSession::open(&turned, 9).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let (slide_id, shape) = first_shape_of_kind(&snapshot, ShapeKind::Shape);
+    assert_eq!(shape.rotation_deg, 315.0);
+    reopened
+        .set_shape_rotation(&context(), &slide_id, &shape.id, 0.0)
+        .unwrap();
+    assert!(!slide_xml(&reopened.save().unwrap()).contains(" rot="));
+}
+
+#[test]
 fn inserted_text_survives_reopen() {
     let session = open_fixture();
     let (_, _, story_id) = first_story(&session.snapshot().unwrap());

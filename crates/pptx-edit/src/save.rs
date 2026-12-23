@@ -705,9 +705,11 @@ fn shape_patch(
     let moved = materialized || (shape.x, shape.y) != (base.x, base.y);
     let resized =
         (shape.width, shape.height) != (base.width, base.height) || shape.table_structure.is_some();
-    if moved || resized {
+    let turned = shape.rotation_deg != base.rotation_deg;
+    if moved || resized || turned {
         patch.offset = moved.then_some((shape.x, shape.y));
         patch.extent = resized.then_some((shape.width, shape.height));
+        patch.rotation_deg = turned.then_some(shape.rotation_deg);
         patch.materializes = base.inherited.is_some();
         patch.inherited = source_inherited.then(|| {
             base.inherited

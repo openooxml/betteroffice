@@ -74,6 +74,7 @@ describe('PPTX collaboration replica', () => {
     right.setShapeFill(slideId, shape.shapeId, '#34A853');
     right.setShapeStroke(slideId, shape.shapeId, { color: '#202124', widthPt: 2 });
     right.setShapeAdjust(slideId, shape.shapeId, { adj: 0.25 });
+    right.setShapeRotation(slideId, shape.shapeId, 30);
     hub.resume();
 
     expect([...left.encodeStateVector()]).toEqual([...right.encodeStateVector()]);

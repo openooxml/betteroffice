@@ -151,6 +151,11 @@ pub enum ProposalEdit {
         shape_id: String,
         adjustments: BTreeMap<String, f64>,
     },
+    SetShapeRotation {
+        slide_id: String,
+        shape_id: String,
+        degrees: f64,
+    },
     SetSlideLayout {
         slide_id: String,
         layout_part_path: String,
@@ -789,6 +794,9 @@ fn resolve_edit(
         | ProposalEdit::SetShapeAdjust {
             slide_id, shape_id, ..
         }
+        | ProposalEdit::SetShapeRotation {
+            slide_id, shape_id, ..
+        }
         | ProposalEdit::ReorderShape {
             slide_id, shape_id, ..
         }
@@ -1103,6 +1111,13 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         } => {
             session.set_shape_adjust(&context, slide_id, shape_id, adjustments)?;
         }
+        ProposalEdit::SetShapeRotation {
+            slide_id,
+            shape_id,
+            degrees,
+        } => {
+            session.set_shape_rotation(&context, slide_id, shape_id, *degrees)?;
+        }
         ProposalEdit::SetSlideLayout {
             slide_id,
             layout_part_path,
@@ -1219,6 +1234,9 @@ fn target(
             slide_id, shape_id, ..
         }
         | ProposalEdit::SetShapeAdjust {
+            slide_id, shape_id, ..
+        }
+        | ProposalEdit::SetShapeRotation {
             slide_id, shape_id, ..
         } => Ok((slide_id.clone(), Some(shape_id.clone()))),
         ProposalEdit::AddTextBox { slide_id, .. }

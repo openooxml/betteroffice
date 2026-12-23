@@ -97,6 +97,7 @@ export declare class PptxDocument {
   setShapeFillJson(args: string): string
   setShapeStrokeJson(args: string): string
   setShapeAdjustJson(args: string): string
+  setShapeRotationJson(args: string): string
   undoCaptureMode(): string
   setUndoCaptureMode(mode: string): void
   addUndoBoundary(): void

@@ -61,6 +61,7 @@ fn proposal_shape_changes(proposal: &Proposal, slide_id: &str) -> Vec<ProposalSh
                 | ProposalEdit::SetShapeFill { .. }
                 | ProposalEdit::SetShapeStroke { .. }
                 | ProposalEdit::SetShapeAdjust { .. }
+                | ProposalEdit::SetShapeRotation { .. }
                 | ProposalEdit::SetStoryParagraphs { .. }
         )
     }) {
@@ -391,6 +392,9 @@ fn scoped_target<T: ReadTxn>(txn: &T, edit: &ProposalEdit) -> EditResult<(String
             slide_id, shape_id, ..
         }
         | ProposalEdit::SetShapeAdjust {
+            slide_id, shape_id, ..
+        }
+        | ProposalEdit::SetShapeRotation {
             slide_id, shape_id, ..
         }
         | ProposalEdit::ReorderShape {

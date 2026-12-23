@@ -103,6 +103,8 @@ pub struct ShapePatch {
     /// spells out and the edit did not touch are left as they are.
     pub offset: Option<(i64, i64)>,
     pub extent: Option<(i64, i64)>,
+    /// Clockwise degrees, when the edit changed them.
+    pub rotation_deg: Option<f64>,
     /// Fills in transform pieces the source never spelled out.
     pub inherited: Option<InheritedTransform>,
     /// The source spells out no transform of its own, so `inherited` also
@@ -1345,6 +1347,7 @@ fn only_placeholder_edits(shapes: &[ShapeWrite]) -> bool {
         ShapeWrite::Patch { patch, .. } => {
             patch.offset.is_none()
                 && patch.extent.is_none()
+                && patch.rotation_deg.is_none()
                 && patch.inherited.is_none()
                 && !patch.materializes
                 && patch.fill.is_none()
@@ -2126,7 +2129,7 @@ fn patch_shape(
         }
     }
     let ignored_width = ignored_frame_width(element);
-    if patch.offset.is_some() || patch.extent.is_some() {
+    if patch.offset.is_some() || patch.extent.is_some() || patch.rotation_deg.is_some() {
         patch_transform(element, patch, prefixes, part)?;
     }
     if let Some(fill) = &patch.fill {
@@ -2255,6 +2258,13 @@ fn patch_transform(
         }
         if inherited.flip_vertical {
             transform.set_attribute("flipV", "1");
+        }
+    }
+    if let Some(degrees) = patch.rotation_deg {
+        if degrees == 0.0 {
+            transform.attributes.remove("rot");
+        } else {
+            transform.set_attribute("rot", format_fixed(degrees * 60_000.0));
         }
     }
     if let Some((x, y)) = offset
