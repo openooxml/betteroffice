@@ -2494,7 +2494,6 @@ fn spill_clip(
     else {
         return cell_box.clip;
     };
-    let conventions = fx.conventions;
     let mut blank = |col: u32| {
         let neighbour = CellRef::new(at.row, col);
         merges.covering(neighbour).is_none()
