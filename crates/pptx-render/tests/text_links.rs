@@ -911,7 +911,13 @@ fn recoloring_part_of_a_field_splits_it_only_for_a_new_color() {
             text.starts_with("02<")
         }));
         assert_eq!(xml.matches("<a:fld").count(), usize::from(!new));
-        assert_eq!(xml.contains("<a:t>2024</a:t>"), !new);
+        let texts: Vec<_> = xml
+            .split("<a:t>")
+            .skip(1)
+            .map(|rest| rest.split('<').next().unwrap())
+            .collect();
+        let expected: &[&str] = if new { &["2", "02", "4"] } else { &["2024"] };
+        assert_eq!(texts, expected);
     }
 }
 
