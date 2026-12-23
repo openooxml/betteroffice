@@ -60,19 +60,20 @@ test('the menu of a contents line updates its page numbers in one undoable step'
 
   const body = await menu(page, 3);
   await expect(body.getByRole('menuitem', { name: /^Paste/ }).first()).toBeVisible();
+  await page.waitForTimeout(500);
   await expect(body.getByRole('menuitem', { name: 'Update page numbers' })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
   await (await menu(page, 1)).getByRole('menuitem', { name: 'Update page numbers' }).click();
-  await expect(line(1)).toContainText(/Copper\s*2/);
-  await expect(line(2)).toContainText(/Silver\s*3/);
+  await expect(line(1)).toContainText(/Copper\s*2\s*$/);
+  await expect(line(2)).toContainText(/Silver\s*3\s*$/);
   expect(await saved(page, info)).toEqual({ fields: ['PAGEREF Copper', 'PAGEREF Silver'], lines: ['Copper2', 'Silver3'] });
 
   await page.locator('.paged-editor__input').first().focus();
   await page.keyboard.press('ControlOrMeta+z');
-  await expect(line(1)).toContainText('98');
-  await expect(line(2)).toContainText('99');
+  await expect(line(1)).toContainText(/Copper\s*98\s*$/);
+  await expect(line(2)).toContainText(/Silver\s*99\s*$/);
   await page.keyboard.press('ControlOrMeta+Shift+z');
-  await expect(line(1)).toContainText(/Copper\s*2/);
-  await expect(line(2)).toContainText(/Silver\s*3/);
+  await expect(line(1)).toContainText(/Copper\s*2\s*$/);
+  await expect(line(2)).toContainText(/Silver\s*3\s*$/);
 });
