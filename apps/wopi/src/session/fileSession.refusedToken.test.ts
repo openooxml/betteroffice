@@ -304,43 +304,94 @@ describe("the token of a user who left", () => {
     }
   });
 
-  test("is asked again at the next save while the host refuses the editor who is there", async () => {
-    const statuses: Record<string, number> = {};
-    const h = refusingHost(statuses);
+  for (const status of [403, 404]) test(`is not used while an editor is there whom the host refuses with ${status}, only when nobody is there any more`, async () => {
+    const h = refusingHost({});
     const a = await joinEditor(h, "tok-a");
     const b = await joinEditor(h, "tok-b");
     const { session } = a;
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && token === "tok-b" && status);
     const typing = await typist(session, a);
     try {
-      typing.type("refused ");
+      typing.type("kept ");
+      await session.leave(a.user.id);
+      for (let i = 0; i < 3; i++) {
+        session.heartbeat(b.user.id);
+        await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      }
+      expect((await session.requestSave(b.user.id)).saved).toBe(false);
+      expect(new Set(putTokens(h))).toEqual(new Set(["tok-b"]));
       await session.leave(b.user.id);
-      statuses["tok-a"] = statuses["tok-b"] = 403;
-      expect((await session.requestSave(a.user.id)).saved).toBe(false);
-      delete statuses["tok-b"];
-      expect((await session.requestSave(a.user.id)).saved).toBe(true);
-      expect(putTokens(h)).toEqual(["tok-a", "tok-a", "tok-b"]);
+      expect(putTokens(h).at(-1)).toBe("tok-a");
+      expect(await saved(h, "kept")).toBe(true);
     } finally {
       typing.destroy();
       session.abandon();
     }
   });
 
-  test("comes after that of every editor who is there", async () => {
+  test("comes after a 401 behind that of every editor who is there", async () => {
     const statuses: Record<string, number> = {};
     const h = refusingHost(statuses);
     const a = await joinEditor(h, "tok-a");
     const b = await joinEditor(h, "tok-b");
-    await joinEditor(h, "tok-c");
+    const c = await joinEditor(h, "tok-c");
     const { session } = a;
     const typing = await typist(session, a);
     try {
-      typing.type("refused ");
-      for (const token of ["tok-a", "tok-b", "tok-c"]) statuses[token] = 403;
-      expect((await session.requestSave(a.user.id)).saved).toBe(false);
+      typing.type("kept ");
       await session.leave(b.user.id);
-      const before = h.calls.length;
+      statuses["tok-a"] = statuses["tok-c"] = 403;
+      expect((await session.requestSave(c.user.id)).saved).toBe(false);
+      delete statuses["tok-c"];
+      statuses["tok-a"] = 401;
+      expect((await session.requestSave(a.user.id)).saved).toBe(true);
+      expect(putTokens(h)).toEqual(["tok-c", "tok-a", "tok-c"]);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("is not used after a 401 when the host refuses the next editor with 403", async () => {
+    const h = refusingHost({});
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    await joinEditor(h, "tok-c");
+    const { session } = a;
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token === "tok-a" ? 401 : token === "tok-c" && 403));
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      await session.leave(b.user.id);
       expect((await session.requestSave(a.user.id)).saved).toBe(false);
-      expect(h.calls.slice(before).map((call) => call.token)).toEqual(["tok-a", "tok-c", "tok-b"]);
+      expect(putTokens(h)).toEqual(["tok-a", "tok-c"]);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("is kept when the host refuses it once while another editor is there", async () => {
+    const h = refusingHost({});
+    const a = await joinEditor(h, "tok-a");
+    const b = await joinEditor(h, "tok-b");
+    const c = await joinEditor(h, "tok-c");
+    const { session } = a;
+    let refused = true;
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token === "tok-a" ? 401 : refused && 403));
+    addToken(h, "tok-c", "user-c", { canWrite: false });
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      await session.leave(b.user.id);
+      expect((await session.requestSave(a.user.id)).saved).toBe(false);
+      expect(putTokens(h)).toEqual(["tok-a", "tok-b"]);
+      await session.leave(c.user.id);
+      expect(session.awaitingFlushToken).toBe(true);
+      refused = false;
+      await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      expect(await saved(h, "kept")).toBe(true);
+      expect(putTokens(h).at(-1)).toBe("tok-b");
     } finally {
       typing.destroy();
       session.abandon();
@@ -936,7 +987,7 @@ describe("the token of a user who left", () => {
     }
   });
 
-  test("is dropped as soon as another editor is there", async () => {
+  test("gives way as soon as another editor is there", async () => {
     const { h, session, statuses, calls } = await lastOneLeaves(403);
     try {
       await h.clock.advance(30_000);
