@@ -2673,6 +2673,17 @@ function restampFieldRuns(fields: ComplexField[], originals: Map<ComplexField, s
   }
 }
 
+/** Whether a text box in `value` holds content. The engine lays it out with the styles seeded beside the stories. */
+function holdsTextBoxContent(value: unknown, isTextBox = false): boolean {
+  if (!value || typeof value !== 'object' || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return false;
+  if (value instanceof Map || Array.isArray(value)) return [...value.values()].some((child) => holdsTextBoxContent(child));
+  const record = value as Record<string, unknown>;
+  const box = record.type === 'shape' ? record.textBody as { content?: unknown } | undefined
+    : isTextBox || record.type === 'textBox' ? record : undefined;
+  return (Array.isArray(box?.content) && box.content.length > 0) ||
+    Object.entries(record).some(([key, child]) => holdsTextBoxContent(child, key === 'textBox'));
+}
+
 function seedDocument(
   session: YrsSession,
   document: Document,
@@ -2725,9 +2736,12 @@ function seedDocument(
   for (const plan of context.plans) session.createStory(plan.storyId, '', 'Normal', 'left');
   for (const plan of context.plans) seedPlan(session, plan);
   const spacing = cellEdgeContextualSpacing(document, context.styleResolver);
-  const metadata = spacing
-    ? { opaqueSequences: context.opaqueSequences, cellEdgeContextualSpacing: spacing }
-    : { opaqueSequences: context.opaqueSequences };
+  const styles = holdsTextBoxContent(document.package) ? document.package.styles : undefined;
+  const metadata = {
+    opaqueSequences: context.opaqueSequences,
+    ...(spacing ? { cellEdgeContextualSpacing: spacing } : {}),
+    ...(styles ? { shapeStyles: styles } : {}),
+  };
   (session.seedOpaqueSequences as (input: readonly string[] | typeof metadata) => void)(metadata);
   session.beginOpening(options.generation);
 }

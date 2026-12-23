@@ -129,6 +129,22 @@ function styledRuns(session: YrsSession, story: string, text = 'Styled box'): Re
   return runs;
 }
 
+function styledParagraphs(session: YrsSession, story: string, text = 'Styled box'): unknown[] {
+  const paragraphs: unknown[] = [];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === 'object') {
+      const node = value as { attrs?: unknown; runs?: Record<string, unknown>[] };
+      if (Array.isArray(node.runs) && node.runs.some((run) => run.text === text)) {
+        paragraphs.push({ attrs: node.attrs, runs: node.runs.map(({ pmStart, pmEnd, ...run }) => run) });
+      }
+      Object.values(node).forEach(visit);
+    }
+  };
+  visit(session.yrsBlocksForStory(story, {}));
+  return paragraphs;
+}
+
 test('shared text-box styles match state-only and shared-bootstrap peers in body and headers', async () => {
   const bytes = fixture();
   const source = await session();
@@ -188,8 +204,25 @@ test('shared styles preserve payload strings and original bytes on both seed pat
   older.openDocx(bytes, false);
   older.loadState(legacy.encodeState());
   expect(older.yrsBlocksForStory('body', {})).toEqual(legacy.yrsBlocksForStory('body', {}));
-  expect(styledRuns(older, 'body').every((run) => run.fontFamily !== 'Courier New')).toBe(true);
+  expect(styledRuns(older, 'body').every((run) => run.fontFamily === 'Courier New')).toBe(true);
   expect((await saveYrsDocx(older, { updateModifiedDate: false })).bytes).toEqual(bytes);
+});
+
+test('a parsed document lays out its text boxes with the same styles as its bytes', async () => {
+  const bytes = fixture();
+  const source = await session();
+  source.openDocx(bytes, true);
+  const parsed = await session();
+  documentToYrs(parsed, await parseDocx(bytes.slice().buffer, { preloadFonts: false }));
+  const cold = await session();
+  cold.loadState(parsed.encodeState());
+  for (const story of source.storyIds()) {
+    const expected = styledParagraphs(source, story);
+    expect(expected.length).toBeGreaterThanOrEqual(6);
+    expect(expected[0]).toMatchObject({ attrs: { alignment: 'center', spacing: { before: 8 } } });
+    expect(styledParagraphs(parsed, story)).toEqual(expected);
+    expect(styledParagraphs(cold, story)).toEqual(expected);
+  }
 });
 
 test('edited text-box saves and Document projections contain only authored values', async () => {
