@@ -4,6 +4,7 @@ import type { YrsSession } from '@betteroffice/docx/yrs';
 import {
   deriveDisplayListSelectedCellRects,
   type DisplayListQueries,
+  type DisplayListSelectedCellRect,
   type DisplayListSelectedCellSpec,
   type DisplayListTableRegion,
 } from '@betteroffice/docx/layout/render';
@@ -56,12 +57,7 @@ export function CanvasCellSelectionOverlay({
     }
     const recompute = () => {
       const next: ProjectedCell[] = [];
-      const rects = deriveDisplayListSelectedCellRects(
-        displayListQueries.displayList,
-        specs,
-        createTableKeyResolver(positionProjection),
-        region
-      );
+      const rects = selectedCellRects(displayListQueries.displayList, specs, positionProjection, region);
       for (const rect of rects) {
         const value = projectPageLocalRect(
           host,
@@ -145,18 +141,8 @@ function selectedCellSpecs(
   if (tableKey == null || projection.tableStartForLoc(selection.head) !== tableKey) return [];
   const top = Math.min(selection.anchor.row, selection.head.row);
   const bottom = Math.max(selection.anchor.row, selection.head.row);
-  let shift = 0;
-  for (const cell of projection.tableAtStart(tableKey)?.cells ?? []) {
-    if (cell.row < top || cell.row > bottom) continue;
-    const delta = cell.gridColumn - cell.column;
-    if (delta <= 0 || (shift !== 0 && shift !== delta)) {
-      shift = 0;
-      break;
-    }
-    shift = delta;
-  }
-  const left = Math.min(selection.anchor.column, selection.head.column) - shift;
-  const right = Math.max(selection.anchor.column, selection.head.column) - shift;
+  const left = Math.min(selection.anchor.column, selection.head.column);
+  const right = Math.max(selection.anchor.column, selection.head.column);
   const specs: DisplayListSelectedCellSpec[] = [];
   for (let row = top; row <= bottom; row += 1) {
     for (let col = left; col <= right; col += 1) {
@@ -164,6 +150,37 @@ function selectedCellSpecs(
     }
   }
   return specs;
+}
+
+/** Boxes are found by a page's own vertical lines, which start later where every row on the page skips columns. */
+export function selectedCellRects(
+  list: DisplayListQueries['displayList'],
+  specs: DisplayListSelectedCellSpec[],
+  projection: YrsPositionProjection,
+  region: DisplayListTableRegion
+): DisplayListSelectedCellRect[] {
+  const keyOf = createTableKeyResolver(projection);
+  const { tableKey } = specs[0];
+  const rects = deriveDisplayListSelectedCellRects(list, specs, keyOf, region);
+  const table = projection.tableAtStart(Number(tableKey));
+  if (!table?.cells.some((cell) => cell.gridColumn !== cell.column)) return rects;
+  const tableId = list.pages
+    .flatMap((page) => page.primitives)
+    .find((p) => p.table?.tableId && keyOf(p.docStart) === tableKey)?.table?.tableId;
+  return list.pages.flatMap(({ pageIndex, primitives }) => {
+    const own = primitives.filter((p) => tableId && p.table?.tableId === tableId);
+    const lines = own.flatMap((p) =>
+      p.kind === 'line' && p.role?.startsWith('table-') && Math.abs(p.x1 - p.x2) < 0.5 ? [Math.min(p.x1, p.x2)] : []
+    );
+    const xs = lines.sort((a, b) => a - b).filter((x, i) => i === 0 || x - lines[i - 1] > 0.5);
+    const first = own.filter((p) => p.cell && p.clipGroup?.clip).sort((a, b) => a.cell!.col - b.cell!.col)[0];
+    const line = xs.findIndex((x) => Math.abs(x - (first?.clipGroup?.clip?.x ?? NaN)) < 1);
+    const skipped = line < 0 ? 0 : first.cell!.col - line;
+    const onPage = (rect: DisplayListSelectedCellRect) => rect.pageIndex === pageIndex;
+    if (skipped <= 0) return rects.filter(onPage);
+    const shifted = specs.map((spec) => (spec.col - skipped + 1 < xs.length ? { ...spec, col: spec.col - skipped } : spec));
+    return deriveDisplayListSelectedCellRects(list, shifted, keyOf, region).filter(onPage);
+  });
 }
 
 function createTableKeyResolver(

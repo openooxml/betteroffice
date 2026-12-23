@@ -102,7 +102,7 @@ export interface YrsProjectedTable extends YrsProjectedNode {
 export interface YrsProjectedCell {
   row: number;
   column: number;
-  /** The engine's column; `column` counts each row from 0, as the painted-box lookups expect. */
+  /** The engine's column; `column` leaves out the grid columns a row skips, as the published cell boxes do. */
   gridColumn: number;
   rowspan: number;
   colspan: number;
