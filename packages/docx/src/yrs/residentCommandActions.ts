@@ -1016,7 +1016,13 @@ export function preflightDocxCommand(
       !(command.inputTime !== undefined && extensionTimes.get(state) === command.inputTime))) && collapsed(resolved.range)
     ? selectedCellRanges(engine, resolved.selection.focus, paragraphs) : null;
   if ((cellDelete || paragraphs) && cellRanges !== null && selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
-  if (paragraphs && cellRanges !== null && !cellRanges.some(({ story }) => story === resolved.range.story)) cellRanges.push(resolved.range);
+  if (paragraphs && cellRanges !== null) {
+    if (!cellRanges.some(({ story }) => story === resolved.range.story)) cellRanges.push(resolved.range);
+    // A cell whose story is missing refuses every write, so it must not stop the command after the first one.
+    const stories = new Set(engine.geometryReader.storyIds());
+    const writable = cellRanges.filter(({ story }) => stories.has(story));
+    cellRanges = writable.length > 0 ? writable : [resolved.range];
+  }
   if (cellDelete && cellRanges !== null) {
     const insideLocked = cellRanges.length > 0 && storyInsideLockedBlockControl(engine, cellRanges[0]!.story);
     return { status: 'ready', prepared: {
