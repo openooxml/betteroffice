@@ -808,31 +808,57 @@ fn rejecting_a_suggested_section_change_restores_the_section() {
     let section = |json: &str| Any::from_json(json).unwrap();
     let narrow = section(r#"{"marginLeft":720}"#);
     let wide = section(r#"{"marginLeft":1440}"#);
-    for (before, after) in [
-        (None, Some(&narrow)),
-        (Some(&narrow), None),
-        (Some(&narrow), Some(&wide)),
-    ] {
-        let (doc, id) = doc_with("Ending");
-        if let Some(before) = before {
-            doc.set_paragraph_attr(&id, "sectPr", before.clone())
+    let page = Any::from("nextPage");
+    let changes = [
+        ([None, None], [Some(&narrow), Some(&page)]),
+        ([Some(&narrow), Some(&page)], [None, None]),
+        ([Some(&narrow), None], [Some(&wide), None]),
+        ([Some(&narrow), Some(&page)], [Some(&wide), None]),
+    ];
+    for (before, after) in changes {
+        for (enter, join) in [(false, false), (true, false), (true, true)] {
+            let (doc, id) = doc_with("Ending");
+            let keys = ["sectPr", "sectionBreakType"];
+            for (key, value) in keys.into_iter().zip(before) {
+                if let Some(value) = value {
+                    doc.set_paragraph_attr(&id, key, value.clone()).unwrap();
+                }
+            }
+            let delta = ParaAttrDelta {
+                other: keys
+                    .map(String::from)
+                    .into_iter()
+                    .zip(after.map(Option::<&Any>::cloned))
+                    .collect(),
+                ..ParaAttrDelta::default()
+            };
+            let change = doc
+                .set_paragraph_attrs(&sug("Ada"), &ParaSelector::One(id), &delta)
                 .unwrap();
+            if enter {
+                let split = doc
+                    .split_paragraph(&ctx(), Position::new("body", 6), None)
+                    .unwrap();
+                if join {
+                    doc.merge_paragraphs(&ctx(), &split.first_para_id, MergeDirection::Forward)
+                        .unwrap();
+                }
+            }
+            let target = ChangeTarget::Revision(change.revision_ids[0].clone());
+            doc.reject_change(&ctx(), &target).unwrap();
+            let paragraphs = doc.paragraphs("body").unwrap();
+            for (key, value) in keys.into_iter().zip(before) {
+                let held: Vec<_> = paragraphs
+                    .iter()
+                    .filter_map(|p| p.properties.get(key).filter(|held| **held != Any::Null))
+                    .collect();
+                assert_eq!(
+                    held,
+                    Vec::from_iter(value),
+                    "{before:?} {after:?} {enter} {join}"
+                );
+            }
         }
-        let delta = ParaAttrDelta {
-            other: BTreeMap::from([("sectPr".into(), after.cloned())]),
-            ..ParaAttrDelta::default()
-        };
-        let change = doc
-            .set_paragraph_attrs(&sug("Ada"), &ParaSelector::One(id), &delta)
-            .unwrap();
-        let held = || {
-            let paragraph = doc.paragraphs("body").unwrap().remove(0);
-            paragraph.properties.get("sectPr").cloned()
-        };
-        assert_eq!(held().filter(|v| *v != Any::Null).as_ref(), after);
-        let target = ChangeTarget::Revision(change.revision_ids[0].clone());
-        doc.reject_change(&ctx(), &target).unwrap();
-        assert_eq!(held().filter(|v| *v != Any::Null).as_ref(), before);
     }
 }
 

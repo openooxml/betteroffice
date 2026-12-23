@@ -387,6 +387,25 @@ fn caret_run_formatting<T: ReadTxn>(
     }
 }
 
+/// Whether a pending `pPrChange` altered the section the paragraph ends.
+fn alters_section(props: &[(String, Any)]) -> bool {
+    let Some((_, Any::Array(changes))) = props.iter().find(|(key, _)| key == PPR_CHANGE) else {
+        return false;
+    };
+    changes.iter().any(|change| {
+        let Any::Map(change) = change else {
+            return false;
+        };
+        let [previous, current] = ["previousFormatting", "currentFormatting"].map(|name| {
+            let Some(Any::Map(formatting)) = change.get(name) else {
+                return [None; 3];
+            };
+            super::SECTION_KEYS.map(|key| formatting.get(key))
+        });
+        previous != current
+    })
+}
+
 pub(crate) struct ParagraphSplit {
     receipt: SplitReceipt,
     first_is_new: bool,
@@ -475,7 +494,11 @@ impl EditingDoc {
                 index: at.index,
             })?;
         let (original, mut props) = capture_pilcrow(&orig_map, txn);
-        let section = super::has_section_mark(&orig_map, txn);
+        let second_half_empty = orig_index == at.index;
+        // Rejecting a pending change of the section needs its record, which Enter at the
+        // end of the text leaves with the first half.
+        let section = super::has_section_mark(&orig_map, txn)
+            && !(second_half_empty && alters_section(&props));
         let fresh = if section {
             props.retain(|(key, _)| !super::section_or_identity(key));
             format!("{original}~{fresh}")
@@ -499,7 +522,6 @@ impl EditingDoc {
             PPR_DEL => block_revisions[1].as_ref() != Some(value),
             _ => true,
         });
-        let second_half_empty = orig_index == at.index;
 
         let ins = revision_id
             .as_ref()
