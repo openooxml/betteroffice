@@ -5,4 +5,4 @@
 '@betteroffice/python-xlsx': patch
 ---
 
-Excel now shows the selected fill color for conditional formatting rules created in the editor.
+The fill colour of a new conditional formatting rule is saved as the background colour, the form Excel itself writes.
