@@ -120,6 +120,38 @@ describe('pptx native/wasm package parity', () => {
     });
   });
 
+  test('connectors routed between given sides match wasm', async () => {
+    await compare((presentation) => {
+      const slideId = presentation.snapshot().slides[0].id;
+      const turned = presentation.addLine(slideId, {
+        from: { x: 400_000, y: 200_000 },
+        to: { x: 600_000, y: 500_000 },
+        fromSide: 'right',
+        toSide: 'right',
+        detour: 200_000,
+      });
+      const placed = presentation.addLine(slideId, {
+        from: { x: 200_000, y: 200_000 },
+        to: { x: 600_000, y: 500_000 },
+        geometry: 'bentConnector3',
+        fromSide: 'bottom',
+        toSide: 'top',
+        adjustValues: { adj1: 1.75 },
+      });
+      const ids = [turned.shapeId, placed.shapeId];
+      const shapes = presentation.snapshot().slides[0].shapes.filter((shape) => ids.includes(shape.id));
+      expect(shapes.map((shape) => [shape.geometry, shape.rotationDeg, shape.adjustValues.adj1])).toEqual([
+        ['bentConnector3', 0, 2],
+        ['bentConnector3', 90, 1.75],
+      ]);
+      const primitives = presentation.layoutSlide(0).primitives.filter(
+        (primitive) => primitive.kind === 'shape' && ids.includes(primitive.shapeId)
+      );
+      expect(primitives).toHaveLength(2);
+      return { shapes, primitives };
+    });
+  });
+
   test('content reads and structured exports', async () => {
     await compare((presentation) => {
       const read = presentation.readContent();
