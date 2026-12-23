@@ -26,6 +26,9 @@ pub(super) enum Step {
 /// to the lowest key, so a set without cycles keeps the order kahn's sort over
 /// its cells gives it.
 pub(super) fn topo_order(graph: &DepGraph, recompute: &HashSet<Key>) -> Vec<Step> {
+    if recompute.is_empty() {
+        return Vec::new();
+    }
     let network = Network::build(graph, recompute);
     let components = Components::find(&network.reads);
     network.sequence(&components)
@@ -275,6 +278,17 @@ impl SpillLines {
                 {
                     edges.push(reader, id as u32);
                 }
+            }
+            return;
+        }
+        let mut spills = graph.sheet_spills(sheet);
+        if spills.len() <= 1 {
+            if let Some((anchor, spill)) = spills.next()
+                && spill.overlaps(&range)
+                && let Some(source) = lines.id(key(sheet, anchor))
+                && source != reader
+            {
+                edges.push(reader, source);
             }
             return;
         }
@@ -552,6 +566,22 @@ mod tests {
 
     #[test]
     fn spill_order_matches_scanning_rectangles() {
+        let mut wb = Workbook::default();
+        let mut sheet = Sheet::new("Main");
+        let anchor = CellRef::new(20, 0);
+        for row in 0..=20 {
+            put(&mut sheet, CellRef::new(row, 0), "SUM(B22:C22)");
+        }
+        sheet.set_array_formula(anchor, CellRange::new(anchor, CellRef::new(30, 1)));
+        wb.sheets.push(sheet);
+        let graph = DepGraph::build(&wb);
+        for rows in [20, 21] {
+            let set = (0..rows).map(|row| (SheetId(0), row, 0)).collect();
+            let old = scanned(&graph, &set);
+            let expected = old.sequence(&Components::find(&old.reads));
+            assert_eq!(topo_order(&graph, &set), expected);
+        }
+
         for seed in 1..=320u32 {
             let mut state = seed;
             let mut pick = |limit: u32| {
@@ -660,6 +690,14 @@ mod tests {
         let graph = DepGraph::build(&wb);
         let set = graph.formula_cells().map(|(s, c)| key(s, c)).collect();
         (graph, set)
+    }
+
+    #[test]
+    fn empty_order_skips_references() {
+        let (graph, _) = totals(xlsx_model::progress::EVERY, 2, |_| "B1".into());
+        xlsx_model::progress::set_hook(Some(|| panic!("walked references")));
+        assert!(topo_order(&graph, &HashSet::new()).is_empty());
+        xlsx_model::progress::set_hook(None);
     }
 
     #[test]

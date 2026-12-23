@@ -828,6 +828,15 @@ impl DepGraph {
         }
     }
 
+    pub(crate) fn sheet_spills(
+        &self,
+        sheet: SheetId,
+    ) -> impl ExactSizeIterator<Item = (CellRef, CellRange)> {
+        let spills = self.spills_by_sheet.get(&sheet);
+        let entries = spills.map(|s| s.edges.as_slice()).unwrap_or_default();
+        entries.iter().map(|(at, range)| (at.cell(), *range))
+    }
+
     /// each array anchor on `sheet` whose rectangle a read of `range` touches, once.
     pub(crate) fn spill_reads(
         &self,
