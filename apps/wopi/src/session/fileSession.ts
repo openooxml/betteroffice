@@ -1043,7 +1043,7 @@ export class FileSession {
     return this.#viewOnlyReason !== "lockedElsewhere" || this.#lockNeedsRecovery;
   }
 
-  /** With no editor connected, a try starts with the preferred users or the one who joined first (`inOrder`), then goes on with those whose access has not failed lately. */
+  /** With no editor connected, a try starts with the preferred users or the one who joined first (`inOrder`), then goes on with those whose access has not failed lately. While one is connected, those who left come last. */
   #pickToken(preferred: UserSession[], excluded?: Set<string>, inOrder = !excluded): UserSession | null {
     if (!this.#canUseSaveCredentials()) return null;
     const now = this.#now();
@@ -1059,7 +1059,8 @@ export class FileSession {
     }
     const usable = candidates.filter((user) => user.isEditor && user.accessToken && user.isTokenValidAt(now) && !excluded?.has(user.accessToken));
     if (inOrder && !editing) return usable[0] ?? null;
-    return usable.reduce<UserSession | null>((best, user) => (best && best.refusal <= user.refusal ? best : user), null);
+    const writers = usable.filter((user) => this.#isConnectedEditor(user));
+    return (writers.length > 0 ? writers : usable).reduce<UserSession | null>((best, user) => (best && best.refusal <= user.refusal ? best : user), null);
   }
 
   /** Gives this access, with every handle that uses it, the last turn in the next try. */
@@ -1068,12 +1069,9 @@ export class FileSession {
     for (const candidate of this.#history) if (candidate.accessToken === user.accessToken) candidate.refusal = this.#refusals;
   }
 
-  /** Skips every handle with this user's token. A 401 ends them, unless they are there and may only read for now; the others are out only if the host takes the save from another writer. A leaver's token is given up while an editor is connected. */
+  /** Skips every handle with this user's token. A 401 ends them, unless they are there and may only read for now; the others are out only if the host takes the save from another writer. */
   #refuse(user: UserSession, err: WopiHostError, tried: Set<string>, refused: UserSession[]): void {
     this.#putLast(user);
-    if (this.#connectedEditors().length > 0) {
-      for (const leaver of this.#unsavedLeavers) if (leaver.accessToken === user.accessToken) this.#unsavedLeavers.delete(leaver);
-    }
     if (err.kind === "unauthorized" && !this.#isPausedReader(user)) return this.#markTokenDead(user);
     tried.add(user.accessToken);
     refused.push(user);
@@ -1676,11 +1674,10 @@ export class FileSession {
     this.#log("warn", "no valid token for final flush, holding the session");
   }
 
-  /** An editor is connected again: their access replaces that of the users who left. */
+  /** An editor is connected again. The access of those who left stays the last resort until their edits are saved. */
   #endHold(): void {
     this.#holdPending = false;
     this.#clearTimer("hold");
-    this.#unsavedLeavers.clear();
     this.#scheduleRefresh();
   }
 
