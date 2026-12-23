@@ -751,6 +751,8 @@ impl Document {
     /// Applies a peer's Yrs update and returns whether it changed the document. The update is
     /// adopted only when it integrates completely and the session save can write the result;
     /// otherwise the error is returned and the document is unchanged.
+    /// An update with no seed structs and only shared clocks cannot reveal a seed length
+    /// mismatch, but exchanging state vectors with [`Self::encode_diff_v1`] first detects it.
     pub fn apply_update_v1(&mut self, update: &[u8]) -> Result<bool> {
         let Some(client_id) = self.client_id else {
             return Err(Error::NotCollaborative);

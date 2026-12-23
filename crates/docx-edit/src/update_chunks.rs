@@ -3,7 +3,7 @@
 //! exactly the state the whole diff carries. Item structs travel first, causally ordered, then
 //! the delete set travels alone, so the last update completes the sync.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use yrs::block::{
     BLOCK_GC_REF_NUMBER, BLOCK_ITEM_ANY_REF_NUMBER, BLOCK_ITEM_BINARY_REF_NUMBER,
@@ -21,13 +21,28 @@ use yrs::{ClientID, ID, IdSet, ReadTxn, StateVector, Update};
 
 const MAX_NESTING: u8 = 64;
 const MAX_CLIENT_ID: u64 = (1 << 53) - 1;
+const SEED_MISMATCH: &str = "this collaboration state was made from a different version of the \
+    document or of the library; save it with the version that made it";
 
-pub(crate) fn validate_peer_state_vector(bytes: &[u8]) -> crate::EditResult<()> {
+fn seed_clock(clients: &BTreeMap<u64, u32>, client: u64) -> Option<u32> {
+    if client < crate::SEED_CLIENT_START {
+        return None;
+    }
+    clients.get(&client).copied()
+}
+
+pub(crate) fn validate_peer_state_vector(
+    bytes: &[u8],
+    seed_clients: &BTreeMap<u64, u32>,
+) -> crate::EditResult<()> {
     let malformed =
         |_| crate::EditError::InvalidStateVector("malformed v1 state vector".to_owned());
     let mut scanner = Scanner::for_peer(bytes);
     for _ in 0..scanner.count().map_err(malformed)? {
-        scanner.id().map_err(malformed)?;
+        let (client, clock) = scanner.id().map_err(malformed)?;
+        if seed_clock(seed_clients, client).is_some_and(|seed| clock != seed) {
+            return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
+        }
     }
     if scanner.pos != bytes.len() {
         return Err(malformed(SplitError::Malformed));
@@ -37,24 +52,29 @@ pub(crate) fn validate_peer_state_vector(bytes: &[u8]) -> crate::EditResult<()> 
 
 pub(crate) fn validate_peer_update(
     bytes: &[u8],
-    seed_clients: &BTreeSet<u64>,
+    seed_clients: &BTreeMap<u64, u32>,
     own_client: u64,
     own_clock: u32,
+    chunk: bool,
 ) -> crate::EditResult<()> {
     let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 update".to_owned());
-    let client_limit = |client| {
-        if client == 1 || (client >= crate::SEED_CLIENT_START && !seed_clients.contains(&client)) {
+    let client_limit = |client, at| {
+        let seed = seed_clock(seed_clients, client);
+        if client == 1 || (client >= crate::SEED_CLIENT_START && seed.is_none()) {
             return Err(crate::EditError::InvalidUpdate(
                 "update names a client outside this replica's source".to_owned(),
             ));
         }
-        Ok(())
+        if seed.zip(at).is_some_and(|(limit, clock)| clock >= limit) {
+            return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
+        }
+        Ok(seed)
     };
     let mut scanner = Scanner::for_peer(bytes);
     for _ in 0..scanner.count().map_err(malformed)? {
         let count = scanner.count().map_err(malformed)?;
         let client = scanner.client().map_err(malformed)?;
-        client_limit(client)?;
+        let seed = client_limit(client, None)?;
         let mut clock = scanner.var_u32().map_err(malformed)?;
         if count == 0 {
             return Err(malformed(SplitError::Malformed));
@@ -66,8 +86,8 @@ pub(crate) fn validate_peer_update(
                 scanner.var_u32().map_err(malformed)?
             } else {
                 let block = scanner.block().map_err(malformed)?;
-                for (dependency, _) in block.dependencies.into_iter().flatten() {
-                    client_limit(dependency)?;
+                for (dependency, at) in block.dependencies.into_iter().flatten() {
+                    client_limit(dependency, Some(at))?;
                 }
                 block.len
             };
@@ -82,14 +102,21 @@ pub(crate) fn validate_peer_update(
             }
             clock = end;
         }
+        if !chunk && seed.is_some_and(|end| clock != end) {
+            return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
+        }
     }
     for _ in 0..scanner.count().map_err(malformed)? {
-        client_limit(scanner.client().map_err(malformed)?)?;
+        let client = scanner.client().map_err(malformed)?;
+        client_limit(client, None)?;
         for _ in 0..scanner.count().map_err(malformed)? {
             let start = scanner.var_u32().map_err(malformed)?;
             let len = scanner.var_u32().map_err(malformed)?;
-            if start.checked_add(len).is_none() {
-                return Err(malformed(SplitError::Malformed));
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| malformed(SplitError::Malformed))?;
+            if len != 0 {
+                client_limit(client, Some(end - 1))?;
             }
         }
     }
@@ -726,6 +753,7 @@ pub(crate) fn encode_diff_chunks_v1<T: ReadTxn>(
 
 #[cfg(test)]
 mod peer_decoder_tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use yrs::block::{ItemContent, ItemPtr, Prelim};
@@ -878,7 +906,7 @@ mod peer_decoder_tests {
 
     fn check_update(bytes: &[u8]) {
         let decoded = decode_full::<Update>(bytes);
-        let accepted = validate_peer_update(bytes, &BTreeSet::new(), u64::MAX, u32::MAX);
+        let accepted = validate_peer_update(bytes, &BTreeMap::new(), u64::MAX, u32::MAX, false);
         assert_eq!(accepted.is_ok(), decoded.is_some(), "{bytes:02x?}");
         if let Some((update, consumed)) = decoded {
             let insertions = update.insertions(true);
@@ -894,7 +922,7 @@ mod peer_decoder_tests {
     fn check_state_vector(bytes: &[u8]) {
         let decoded = decode_full::<StateVector>(bytes);
         assert_eq!(
-            validate_peer_state_vector(bytes).is_ok(),
+            validate_peer_state_vector(bytes, &BTreeMap::new()).is_ok(),
             decoded.is_some(),
             "{bytes:02x?}"
         );
@@ -1470,6 +1498,23 @@ mod tests {
                 "limit {limit}"
             );
         }
+    }
+
+    #[test]
+    fn joined_replica_accepts_a_whole_state_in_chunks() {
+        use crate::seed::fixture::{Package, para, run};
+
+        let bytes = Package::new(&para("1A000001", &run("Original"))).bytes();
+        let seed = EditingDoc::new(crate::SEED_CLIENT_START);
+        let source = EditingDoc::new(7);
+        let peer = EditingDoc::new(8);
+        source.join_seeded(&seed, bytes.clone().into(), 7).unwrap();
+        peer.join_seeded(&seed, bytes.into(), 8).unwrap();
+        write_paragraphs(&source, "A", 1);
+        let chunks = source.encode_diff_chunks_v1(&[0], 1).unwrap();
+        assert!(chunks.len() > 2);
+        peer.apply_update_chunks_v1(&chunks).unwrap();
+        assert_same(&peer, &source);
     }
 
     #[test]
