@@ -1092,8 +1092,11 @@ fn resize_omissions(
     replacement: usize,
     grid: &[Any],
 ) -> OpResult<()> {
-    let before = ("gridBefore", "widthBefore", 0);
-    for (key, width, start) in [before, ("gridAfter", "widthAfter", end)] {
+    let skips = [
+        ("gridBefore", "widthBefore", 0),
+        ("gridAfter", "widthAfter", end),
+    ];
+    for (key, width, start) in skips {
         let count = omitted_columns(row, key)?;
         let left = range.start.max(start);
         let overlap = range.end.min(start + count).saturating_sub(left);
@@ -2415,7 +2418,18 @@ impl EditingDoc {
         } else {
             target.row
         };
-        let template_row = target.row.min(data.rows.len() - 1);
+        let skips = |row: usize| -> OpResult<[usize; 2]> {
+            let row = &data.rows[row];
+            Ok([
+                omitted_columns(row, "gridBefore")?,
+                omitted_columns(row, "gridAfter")?,
+            ])
+        };
+        let mut template_row = target.row.min(data.rows.len() - 1);
+        if after && skips(template_row)? != [0, 0] {
+            template_row = boundary - 1;
+        }
+        let [skip_before, skip_after] = skips(template_row)?;
         let mut tr_pr = fresh_row_properties(data.rows[template_row].tr_pr.clone());
         tr_pr.remove(TR_INS);
         tr_pr.remove(TR_DEL);
@@ -2442,9 +2456,7 @@ impl EditingDoc {
             }
         }
 
-        let before = omitted_columns(&data.rows[template_row], "gridBefore")?;
-        let after = omitted_columns(&data.rows[template_row], "gridAfter")?;
-        for column in before..columns - after {
+        for column in skip_before..columns - skip_after {
             let covered_by_crossing_span = cell_anchors.iter().any(|anchor| {
                 anchor.row < boundary
                     && boundary < anchor.row + anchor.rowspan
@@ -3517,6 +3529,28 @@ mod tests {
                 assert_eq!(xml, offset_xml(before, after, 1000, 4000));
             }
         }
+    }
+
+    #[test]
+    fn insert_row_below_a_merged_cell_takes_the_offsets_of_the_row_above_it() {
+        let tc = |merge: &str| format!("<w:tc><w:tcPr>{merge}</w:tcPr><w:p/></w:tc>");
+        let (start, more) = (tc(r#"<w:vMerge w:val="restart"/>"#), tc("<w:vMerge/>"));
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}{}{start}</w:tr>\
+             <w:tr>{}{more}{start}</w:tr><w:tr>{}{}{more}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(3),
+            offset_xml(0, 1, 0, 1000),
+            tc(""),
+            tc(""),
+            tc(""),
+            tc(""),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let receipt = doc.insert_row(&direct(), &cell(0, 1), true).unwrap();
+        assert_eq!((receipt.rows, receipt.columns), (4, 3));
+        assert_eq!(receipt.created_story_ids.len(), 2);
+        assert_eq!(row_properties_xml(&doc, 2), "");
     }
 
     #[test]
