@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+#[cfg(feature = "raster")]
+use std::rc::Rc;
 use std::sync::PoisonError;
 
 use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
@@ -10,8 +12,40 @@ use serde_json::{Value, json};
 use crate::font::BackstopFonts;
 use crate::requirements::{engine_requirements, json_error, layout_package, render_error};
 use crate::{Document, DocumentPages, Error, ParseLimits, Result};
+#[cfg(feature = "raster")]
+use crate::{RenderOptions, RenderedPage};
 
 type RetainedDisplayList = (DisplayList, Vec<UnreadableDisplayInput>);
+
+/// A laid-out document, lent by [`Document::with_render_layout`].
+///
+/// For betteroffice-agents, no promise.
+#[cfg(feature = "raster")]
+#[doc(hidden)]
+pub struct RenderLayout<'a> {
+    pub engine: &'a docx_edit::EngineSession,
+    pub request: &'a str,
+    chains: &'a BTreeMap<String, Vec<u32>>,
+    saved: Option<Rc<DisplayList>>,
+}
+
+#[cfg(feature = "raster")]
+impl RenderLayout<'_> {
+    /// The display list that paints the pages `build` selects, or `None` when this layout cannot
+    /// paint all of them.
+    ///
+    /// For betteroffice-agents, no promise.
+    pub fn display(&self, build: &dyn Fn(usize) -> bool) -> Option<Rc<DisplayList>> {
+        if let Some(saved) = &self.saved {
+            return Some(Rc::clone(saved));
+        }
+        let (list, unreadable) = self
+            .engine
+            .retained_pages_display_list(self.chains, build)
+            .ok()?;
+        unreadable.is_empty().then(|| Rc::new(list))
+    }
+}
 
 impl Document {
     pub(crate) fn model_display_list(
@@ -52,7 +86,7 @@ impl Document {
             let (pages, _, fonts) = if self.renders_from_model() {
                 self.with_model_layout(policy, read)?
             } else {
-                self.with_saved_engine(|engine, package, _| {
+                self.with_saved_engine(&ParseLimits::default(), |engine, package, _| {
                     self.with_retained_layout(engine, package, policy, read)
                 })?
             };
@@ -79,16 +113,7 @@ impl Document {
         policy: FontPolicy,
         consume: impl FnOnce(&docx_edit::EngineSession, &BTreeMap<String, Vec<u32>>) -> Result<T>,
     ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
-        let package = layout_package(self.model())?;
-        let engine = docx_edit::EngineSession::new(1);
-        docx_edit::seed_from_parsed_docx(
-            engine.doc(),
-            self.envelope(),
-            self.original_parts.clone(),
-            self.source_bytes(),
-            self.source_depth,
-        )
-        .map_err(render_error)?;
+        let (engine, package) = self.model_engine()?;
         self.with_retained_layout(&engine, &package, policy, consume)
     }
 
@@ -107,10 +132,25 @@ impl Document {
         })
     }
 
-    fn with_saved_engine<T>(
+    fn model_engine(&self) -> Result<(docx_edit::EngineSession, Value)> {
+        let package = layout_package(self.model())?;
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(
+            engine.doc(),
+            self.envelope(),
+            self.original_parts.clone(),
+            self.source_bytes(),
+            self.source_depth,
+        )
+        .map_err(render_error)?;
+        Ok((engine, package))
+    }
+
+    fn with_saved_engine<T, E: From<Error>>(
         &self,
-        consume: impl FnOnce(&docx_edit::EngineSession, &Value, usize) -> Result<T>,
-    ) -> Result<T> {
+        limits: &ParseLimits,
+        consume: impl FnOnce(&docx_edit::EngineSession, &Value, usize) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
         let bytes = self.save()?;
         let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
             &bytes,
@@ -119,8 +159,9 @@ impl Document {
                 source_ordinals: true,
                 ..Default::default()
             },
-            &ParseLimits::default(),
-        )?;
+            limits,
+        )
+        .map_err(Error::from)?;
         docx_parse::nesting::with_nesting_stack(depth, || {
             let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
             let engine = docx_edit::EngineSession::new(1);
@@ -135,21 +176,88 @@ impl Document {
         policy: FontPolicy,
         consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
     ) -> Result<T> {
-        self.with_saved_engine(|engine, package, depth| {
+        self.with_saved_engine(&ParseLimits::default(), |engine, package, depth| {
             let (display_list, aliases, report) =
                 self.with_layout_request(engine, package, policy, |request, chains| {
-                    let output = engine
-                        .layout_document_with_regions_json(request)
-                        .map_err(render_error)?;
-                    let mut output: Value = docx_parse::json::reparse_scanned_model(&output, depth)
-                        .map_err(|error| match error {
-                            docx_parse::ParseError::Canonical(message) => Error::Render(message),
-                            error => error.into(),
-                        })?;
-                    output["fontChains"] = json!(chains);
-                    docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
+                    saved_display_list(engine, request, chains, depth)
                 })?;
             consume(&display_list, aliases, report)
+        })
+    }
+
+    /// Lays the document out and lends `probe` the layout: the model's first, and a saved copy's
+    /// when the document was changed or `probe` returns `None`. `finish` then paints pages of the display
+    /// list `probe` kept. `probe` runs under the font lock and must not render.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn with_render_layout<T, R, E: From<Error>>(
+        &self,
+        probe: impl Fn(&RenderLayout<'_>) -> std::result::Result<Option<T>, E>,
+        finish: impl FnOnce(
+            T,
+            &dyn Fn(&DisplayList, usize, f32) -> Result<RenderedPage>,
+        ) -> std::result::Result<R, E>,
+    ) -> std::result::Result<R, E> {
+        let finish = |found, aliases: BackstopFonts, report: Vec<FontSubstitution>| {
+            finish(found, &|list, page, scale| {
+                let options = RenderOptions {
+                    scale,
+                    ..RenderOptions::default()
+                };
+                crate::render::validate_scale(&options)?;
+                self.render_display_list_scaled(
+                    list,
+                    page,
+                    &options,
+                    aliases.clone(),
+                    Some(report.clone()),
+                )
+            })
+        };
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            if self.renders_from_model() {
+                let (engine, package) = self.model_engine()?;
+                let (found, aliases, report) = self.with_layout_request(
+                    &engine,
+                    &package,
+                    FontPolicy::default(),
+                    |request, chains| {
+                        engine
+                            .layout_document_with_regions_retained(request)
+                            .map_err(render_error)?;
+                        Ok(probe(&RenderLayout {
+                            engine: &engine,
+                            request,
+                            chains,
+                            saved: None,
+                        }))
+                    },
+                )?;
+                if let Some(found) = found? {
+                    return finish(found, aliases, report);
+                }
+            }
+            self.with_saved_engine(&self.parse_limits, |engine, package, depth| {
+                let (found, aliases, report) = self.with_layout_request(
+                    engine,
+                    package,
+                    FontPolicy::default(),
+                    |request, chains| {
+                        let list = saved_display_list(engine, request, chains, depth)?;
+                        Ok(probe(&RenderLayout {
+                            engine,
+                            request,
+                            chains,
+                            saved: Some(Rc::new(list)),
+                        }))
+                    },
+                )?;
+                let found =
+                    found?.ok_or_else(|| Error::Render("page could not be built".into()))?;
+                finish(found, aliases, report)
+            })
         })
     }
 
@@ -190,6 +298,24 @@ impl Document {
         drop(fonts);
         Ok((display_list?, aliases, report))
     }
+}
+
+fn saved_display_list(
+    engine: &docx_edit::EngineSession,
+    request: &str,
+    chains: &BTreeMap<String, Vec<u32>>,
+    depth: usize,
+) -> Result<DisplayList> {
+    let output = engine
+        .layout_document_with_regions_json(request)
+        .map_err(render_error)?;
+    let mut output: Value =
+        docx_parse::json::reparse_scanned_model(&output, depth).map_err(|error| match error {
+            docx_parse::ParseError::Canonical(message) => Error::Render(message),
+            error => error.into(),
+        })?;
+    output["fontChains"] = json!(chains);
+    docx_layout::build_display_list_from_layout(output).map_err(Error::Render)
 }
 
 pub(crate) fn display_font_chains(
