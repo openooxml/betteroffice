@@ -403,6 +403,7 @@ const rows: Row<Pptx>[] = [
     mutates: true,
     call: ({ doc }) => doc.setSlideLayoutJson(json({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
   },
+  { method: 'PptxDocument.setSlideHiddenJson', mutates: true, call: ({ doc }) => doc.setSlideHiddenJson(json({ slideId: slideId(doc, 0), hidden: true })) },
   { method: 'PptxDocument.setSlideNotesJson', mutates: true, call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 0), text: 'Rewritten notes' })) },
   {
     method: 'PptxDocument.setSlideNotesJson',

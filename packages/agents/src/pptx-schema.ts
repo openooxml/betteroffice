@@ -96,6 +96,9 @@ export const pptxProposalSlideEditSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setSlideBackground'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
     background: proposalBackground.nullable().describe('Solid or gradient fill with RGB hex without # or theme colors. Null removes the slide background and inherits from the layout or master.'),
   }).strict(),
+  z.object({ type: z.literal('setSlideHidden'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
+    hidden: z.boolean().describe('True leaves the slide out of the slide show; false shows it again.'),
+  }).strict(),
 ]);
 export type PptxProposalSlideEdit = z.infer<typeof pptxProposalSlideEditSchema>;
 

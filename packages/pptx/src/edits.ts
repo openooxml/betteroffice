@@ -101,6 +101,8 @@ export type PptxEditStep =
       /** The effective background, as `snapshot()` reports it. */
       expect?: { background: ShapeFill | null };
     }
+  /** Leaves the slide out of the slide show, or puts it back in. */
+  | { op: 'setSlideHidden'; target: PptxSlideTarget; hidden: boolean }
   | { op: 'setShapeRect'; target: PptxShapeTarget; rect: ShapeRect; expect?: { rect: ShapeRect } }
   | { op: 'setShapeAdjust'; target: PptxShapeTarget; adjustments: Record<string, number> }
   | {

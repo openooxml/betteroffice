@@ -89,6 +89,7 @@ impl FloatBitsWalk for pptx_edit::SlideSnapshot {
             header_footer,
             title,
             hidden,
+            hidden_edit,
             layout,
             id,
             source_part_path,
@@ -102,6 +103,7 @@ impl FloatBitsWalk for pptx_edit::SlideSnapshot {
         header_footer.float_bits(out);
         title.float_bits(out);
         hidden.float_bits(out);
+        hidden_edit.float_bits(out);
         layout.float_bits(out);
         id.float_bits(out);
         source_part_path.float_bits(out);

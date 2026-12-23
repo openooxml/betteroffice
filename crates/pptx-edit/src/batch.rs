@@ -274,6 +274,8 @@ pub enum EditStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<BackgroundGuard>,
     },
+    /// Leaves the slide out of the slide show, or puts it back in.
+    SetSlideHidden { target: SlideTarget, hidden: bool },
     SetShapeRect {
         target: ShapeTarget,
         rect: ShapeRect,
@@ -530,6 +532,7 @@ impl Claim {
 enum Property {
     Notes,
     Background,
+    Hidden,
     Rect,
     Fill,
     Stroke,
@@ -564,6 +567,7 @@ enum Effect {
     },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
+    Hidden(bool),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
@@ -661,7 +665,7 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes | Property::Background => self.slide_id.as_str(),
+            Property::Notes | Property::Background | Property::Hidden => self.slide_id.as_str(),
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))
@@ -1377,6 +1381,19 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             background,
             expect,
         } => plan_background(deck, index, target, background, expect.as_ref()),
+        EditStep::SetSlideHidden { target, hidden } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            let effect = (slide.hidden != Some(*hidden)).then_some(Effect::Hidden(*hidden));
+            Ok(Planned::property(
+                index,
+                requested,
+                &slide.id,
+                None,
+                Property::Hidden,
+                effect,
+            ))
+        }
         EditStep::SetShapeRect {
             target,
             rect,
@@ -1469,6 +1486,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {
                 stage.set_slide_background(&context, slide, background.as_deref())?;
+            }
+            Some(Effect::Hidden(hidden)) => {
+                stage.set_slide_hidden(&context, slide, *hidden)?;
             }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;

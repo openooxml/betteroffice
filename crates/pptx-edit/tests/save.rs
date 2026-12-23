@@ -1052,3 +1052,136 @@ fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
         Some("title")
     );
 }
+
+fn slide_part(session: &DeckSession, index: usize) -> String {
+    session.snapshot().unwrap().slides[index]
+        .source_part_path
+        .clone()
+        .unwrap()
+}
+
+fn hidden_slides(session: &DeckSession) -> Vec<Option<bool>> {
+    let read = session.read_content(&Default::default()).unwrap().unwrap();
+    read.slides.iter().map(|slide| slide.hidden).collect()
+}
+
+#[test]
+fn hiding_a_slide_changes_only_its_show_attribute() {
+    let session = open_fixture();
+    let part = slide_part(&session, 0);
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+    let receipt = session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    assert_eq!((receipt.before, receipt.after), (Some(false), true));
+
+    let saved = session.save().unwrap();
+    let mut expected = parts(FIXTURE);
+    let written = parts(&saved);
+    let xml = String::from_utf8(written[&part].clone()).unwrap();
+    assert_eq!(xml.matches(" show=\"0\"").count(), 1);
+    expected.insert(part.clone(), xml.into_bytes());
+    assert_eq!(written, expected);
+    let source = String::from_utf8(parts(FIXTURE)[&part].clone()).unwrap();
+    let hidden = String::from_utf8(written[&part].clone()).unwrap();
+    assert_eq!(hidden.replacen(" show=\"0\"", "", 1), source);
+
+    let reopened = DeckSession::open(&saved, 8).unwrap();
+    assert_eq!(hidden_slides(&reopened)[0], Some(true));
+    assert!(
+        hidden_slides(&reopened)[1..]
+            .iter()
+            .all(|hidden| *hidden == Some(false))
+    );
+    let slide_id = reopened.snapshot().unwrap().slides[0].id.clone();
+    let receipt = reopened
+        .set_slide_hidden(&context(), &slide_id, false)
+        .unwrap();
+    assert_eq!((receipt.before, receipt.after), (Some(true), false));
+    assert_eq!(parts(&reopened.save().unwrap()), parts(FIXTURE));
+}
+
+#[test]
+fn hiding_a_slide_undoes_syncs_and_follows_copies() {
+    let session = open_fixture();
+    let before = session.snapshot().unwrap();
+    let slide_id = before.slides[0].id.clone();
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    let hidden = session.snapshot().unwrap();
+    assert!(session.undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+    assert!(session.redo());
+    assert_eq!(session.snapshot().unwrap(), hidden);
+
+    let copy = session.duplicate_slide(&context(), &slide_id, 1).unwrap();
+    let added = session.insert_slide(&context(), 2, None).unwrap();
+    session
+        .set_slide_hidden(&context(), &added.slide_id, true)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, false)
+        .unwrap();
+    let shown = session.duplicate_slide(&context(), &slide_id, 3).unwrap();
+    assert_eq!(
+        hidden_slides(&session)[..4],
+        [Some(false), Some(true), Some(true), Some(false)]
+    );
+    let replica = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 9).unwrap();
+    assert_eq!(hidden_slides(&replica), hidden_slides(&session));
+    assert_eq!(hidden_slides(&reopen(&session)), hidden_slides(&session));
+
+    session
+        .set_slide_hidden(&context(), &copy.slide_id, false)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &shown.slide_id, true)
+        .unwrap();
+    assert_eq!(hidden_slides(&reopen(&session)), hidden_slides(&session));
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, false)
+        .unwrap();
+    assert_eq!(session.snapshot().unwrap().slides[0], before.slides[0]);
+    assert!(matches!(
+        session.set_slide_hidden(&context(), "missing", true),
+        Err(EditError::SlideNotFound(_))
+    ));
+}
+
+#[test]
+fn a_slide_hidden_with_other_edits_keeps_them_all() {
+    let session = open_fixture();
+    let (slide_id, shape_id, story_id) = first_story(&session.snapshot().unwrap());
+    session
+        .insert_text(&context(), &story_id, 0, "Hidden ", &TextStyle::default())
+        .unwrap();
+    session
+        .move_shape(&context(), &slide_id, &shape_id, 123_456, 234_567)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    let reopened = reopen(&session);
+    assert!(hidden_slides(&reopened).contains(&Some(true)));
+    let reopened = reopened.snapshot().unwrap();
+    let slide = reopened
+        .slides
+        .iter()
+        .find(|slide| slide.id == slide_id)
+        .unwrap();
+    assert!(story_text(&reopened, &story_id).starts_with("Hidden "));
+    let shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.id == shape_id)
+        .unwrap();
+    assert_eq!((shape.x, shape.y), (123_456, 234_567));
+}

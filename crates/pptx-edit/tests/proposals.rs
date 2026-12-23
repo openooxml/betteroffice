@@ -1961,6 +1961,7 @@ fn slide_property_edit(kind: &str, slide: &str, shape: &str) -> ProposalEdit {
             "type": kind, "slideId": slide, "layoutPartPath": PROPOSED_LAYOUT,
             "mapping": [[shape, 8]],
         }),
+        "setSlideHidden" => serde_json::json!({"type": kind, "slideId": slide, "hidden": true}),
         _ => serde_json::json!({
             "type": kind, "slideId": slide,
             "background": {"type": "gradient", "gradient": {"type": "linear", "angle": 90,
@@ -1972,7 +1973,7 @@ fn slide_property_edit(kind: &str, slide: &str, shape: &str) -> ProposalEdit {
 
 #[test]
 fn slide_property_variants_preview_accept_reject_and_undo() {
-    for kind in ["setSlideLayout", "setSlideBackground"] {
+    for kind in ["setSlideLayout", "setSlideBackground", "setSlideHidden"] {
         let session = DeckSession::open(SLIDE_PROPS_DECK, 550).unwrap();
         session.set_undo_capture_mode(pptx_edit::UndoCaptureMode::Manual);
         let before = session.snapshot().unwrap();
@@ -2012,6 +2013,8 @@ fn slide_property_variants_preview_accept_reject_and_undo() {
                     .index,
                 Some(4)
             );
+        } else if kind == "setSlideHidden" {
+            assert_eq!(by_id.scope.slide.hidden_edit, Some(true));
         } else {
             assert_eq!(
                 by_id.scope.slide.background.as_ref().unwrap().fill_type,

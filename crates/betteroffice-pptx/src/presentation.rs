@@ -17,10 +17,10 @@ use pptx_edit::{
     FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
-    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
-    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
-    ValidationOutcome,
+    SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope, StorySnapshot,
+    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextParagraphDraft,
+    TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode,
+    UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -631,6 +631,16 @@ impl Presentation {
     /// Sets a slide's speaker notes; empty text clears them.
     pub fn set_slide_notes(&self, context: &EditCtx, slide_id: &str, text: &str) -> Result<()> {
         Ok(self.session.set_slide_notes(context, slide_id, text)?)
+    }
+
+    /// Leaves a slide out of the slide show, or puts it back in.
+    pub fn set_slide_hidden(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        hidden: bool,
+    ) -> Result<SlideHiddenReceipt> {
+        Ok(self.session.set_slide_hidden(context, slide_id, hidden)?)
     }
 
     /// Replaces the slide's background; `None` clears the declaration so the

@@ -329,6 +329,13 @@ struct SetSlideNotesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetSlideHiddenArgs {
+    slide_id: String,
+    hidden: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
@@ -1166,6 +1173,15 @@ impl Document {
             .set_slide_notes(&local_context(), &args.slide_id, &args.text)
             .map_err(message_error)?;
         json(())
+    }
+
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideHiddenArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
+                .map_err(message_error)?,
+        )
     }
 
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {

@@ -179,6 +179,17 @@ def test_slide_notes_layout_and_background(sample_bytes):
         deck.set_slide_background(0, {"type": "solid"})
 
 
+def test_hidden_slide_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    assert _read_slide(deck)["hidden"] is False
+    assert deck.set_slide_hidden(0) is True
+    assert deck.set_slide_hidden(deck[0].id, True) is False
+    reopened = bo.Presentation.open(deck.save())
+    assert _read_slide(reopened)["hidden"] is True
+    assert reopened.set_slide_hidden(0, False) is True
+    assert _read_slide(bo.Presentation.open(reopened.save()))["hidden"] is False
+
+
 def test_picture_and_media_bytes(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     for media in deck.media():
@@ -432,6 +443,7 @@ def test_shadow_budget_controls_raster_output(sample_bytes, font_bytes):
 @pytest.mark.parametrize("method,args", [
     ("duplicate_slide", ("missing", 0)),
     ("set_slide_notes", ("missing", "Notes")),
+    ("set_slide_hidden", ("missing", True)),
     ("set_slide_background", ("missing", None)),
 ])
 def test_missing_slides_keep_rust_errors(sample_bytes, method, args):

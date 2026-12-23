@@ -260,6 +260,9 @@ pub struct SlideSnapshot {
     pub title: Option<String>,
     #[serde(default)]
     pub hidden: Option<bool>,
+    /// The visibility an edit gave the slide, where the source part has another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_edit: Option<bool>,
     #[serde(default)]
     pub layout: Option<SlideLayoutSnapshot>,
     pub id: String,
@@ -584,6 +587,15 @@ pub struct SlideBackgroundReceipt {
     pub slide_id: String,
     pub before: Option<ShapeFill>,
     pub after: Option<ShapeFill>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideHiddenReceipt {
+    pub slide_id: String,
+    /// `None` when the deck was stored before slide visibility was read.
+    pub before: Option<bool>,
+    pub after: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

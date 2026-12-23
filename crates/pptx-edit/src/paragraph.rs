@@ -762,15 +762,20 @@ pub(crate) fn is_title_placeholder(placeholder: Option<&Placeholder>) -> bool {
     })
 }
 
-pub(crate) fn slide_hidden(package: &PptxPackage, source_path: Option<&str>) -> Option<bool> {
-    match source_path {
+/// Whether a slide is left out of a slide show: `edit`, or the source part's `show`.
+pub(crate) fn slide_hidden(
+    package: &PptxPackage,
+    source_path: Option<&str>,
+    edit: Option<bool>,
+) -> Option<bool> {
+    edit.or_else(|| match source_path {
         None => Some(false),
         Some(path) => package
             .slides
             .iter()
             .find(|slide| slide.part_path == path)
             .and_then(|slide| slide.hidden),
-    }
+    })
 }
 
 pub(crate) fn shape_cascade<'a>(

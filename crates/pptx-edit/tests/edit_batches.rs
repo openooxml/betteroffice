@@ -891,6 +891,25 @@ fn shape_steps_follow_the_existing_shape_policy() {
 }
 
 #[test]
+fn hidden_batches_apply_once_and_undo() {
+    let session = open();
+    let before = read(&session);
+    let slide = before.slides[0].id.clone();
+    let step = |hidden: bool| json!({"op": "setSlideHidden", "target": {"slideId": slide}, "hidden": hidden});
+    assert_eq!(before.slides[0].hidden, Some(false));
+    assert!(!edit(&session, json!([step(false)])).unwrap().applied);
+    assert!(edit(&session, json!([step(true)])).unwrap().applied);
+    assert_eq!(read(&session).slides[0].hidden, Some(true));
+    assert!(!edit(&session, json!([step(true)])).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(read(&session).slides[0].hidden, Some(false));
+    assert_eq!(
+        refused(edit(&session, json!([step(true), step(false)]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+}
+
+#[test]
 fn adjustment_batches_validate_apply_clamp_and_undo() {
     let session = open();
     let before = read(&session);
