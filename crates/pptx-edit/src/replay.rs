@@ -361,7 +361,20 @@ impl WireOp {
                 ],
             )?,
             "addLine" if self.args.len() >= 2 => {
-                fields(&self.args[1], &["name", "from", "to", "geometry", "stroke"])?;
+                fields(
+                    &self.args[1],
+                    &[
+                        "name",
+                        "from",
+                        "to",
+                        "geometry",
+                        "stroke",
+                        "fromSide",
+                        "toSide",
+                        "detour",
+                        "adjustValues",
+                    ],
+                )?;
                 if let Some(from) = self.args[1].get("from") {
                     fields(from, &["x", "y"])?;
                 }
@@ -1636,6 +1649,73 @@ mod tests {
         assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
         assert_eq!(shape.text_stories.len(), 1);
         assert_eq!(shape.text_stories[0].plain_text(), "Service Node");
+        assert_eq!(peer.snapshot().unwrap(), worker.snapshot().unwrap());
+    }
+
+    #[test]
+    fn add_line_replay_accepts_connector_routing_fields_and_rejects_unknown_fields() {
+        let (worker, peer) = pair();
+        let slide = worker.snapshot().unwrap().slides[0].id.clone();
+        let bad = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addLine",
+                "args": [slide, {
+                    "name": "Bad",
+                    "from": {"x": 100_000, "y": 100_000},
+                    "to": {"x": 500_000, "y": 300_000},
+                    "geometry": "bentConnector3",
+                    "fromSide": "bottom",
+                    "extraField": true
+                }]
+            }
+        });
+        assert!(worker.replay_json(&bad.to_string()).is_err());
+
+        let fractional_detour = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addLine",
+                "args": [slide, {
+                    "name": "Bad Detour",
+                    "from": {"x": 100_000, "y": 100_000},
+                    "to": {"x": 500_000, "y": 300_000},
+                    "geometry": "bentConnector3",
+                    "detour": 381_000.5
+                }]
+            }
+        });
+        assert!(worker.replay_json(&fractional_detour.to_string()).is_err());
+
+        let result = apply_pair(
+            &worker,
+            &peer,
+            &json!({
+                "method": "addLine",
+                "args": [slide, {
+                    "name": "Routed",
+                    "from": {"x": 500_000, "y": 300_000},
+                    "to": {"x": 200_000, "y": 300_000},
+                    "geometry": "bentConnector3",
+                    "fromSide": "bottom",
+                    "toSide": "bottom",
+                    "detour": 381_000,
+                    "adjustValues": {"adj1": 2.5}
+                }]
+            }),
+        );
+        let shape_id = result["outcome"]["result"]["shapeId"].as_str().unwrap();
+        let shape = worker.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == shape_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(shape.geometry, "bentConnector3");
+        assert_eq!(shape.rotation_deg, 90.0);
+        assert_eq!(shape.adjust_values.get("adj1").copied(), Some(2.5));
         assert_eq!(peer.snapshot().unwrap(), worker.snapshot().unwrap());
     }
 }

@@ -13529,6 +13529,7 @@ mod tests {
                             width_pt: Some(1.5),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     },
                 )
                 .unwrap()
