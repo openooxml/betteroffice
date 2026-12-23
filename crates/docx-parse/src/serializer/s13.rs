@@ -3449,8 +3449,9 @@ fn register_image_extensions(package: &mut Package, extensions: &HashSet<String>
             ordered.push(extension.to_owned());
         }
     }
+    let declared = content_types.to_ascii_lowercase();
     for extension in ordered {
-        if content_types.contains(&format!("Extension=\"{extension}\"")) {
+        if declared.contains(&format!("extension=\"{extension}\"").to_ascii_lowercase()) {
             continue;
         }
         let content_type = image_content_type(&extension);
@@ -6416,6 +6417,37 @@ mod tests {
             String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"])
                 .contains("Id=\"rIdHeader\"")
         );
+    }
+
+    #[test]
+    fn a_new_picture_reuses_a_content_type_whose_extension_is_in_capitals() {
+        for declared in ["png", "PNG", "Png"] {
+            let mut parts = part_map(&base_package(
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
+            ));
+            let types = String::from_utf8(parts["[Content_Types].xml"].clone()).unwrap();
+            let types = types.replacen(
+                "<Default ",
+                &format!("<Default Extension=\"{declared}\" ContentType=\"image/png\"/><Default "),
+                1,
+            );
+            parts.insert("[Content_Types].xml".to_owned(), types.clone().into_bytes());
+            let original = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+            let request: S13SaveRequest = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [image_paragraph("data:image/png;base64,AQID")] },
+                "options": { "updateModifiedDate": false }
+            }))
+            .expect("request");
+            let saved = part_map(&write_docx_s13(request, &original).expect("save"));
+
+            assert_eq!(saved["word/media/image1.png"], [1, 2, 3]);
+            assert_eq!(
+                String::from_utf8_lossy(&saved["[Content_Types].xml"]),
+                types,
+                "{declared}"
+            );
+        }
     }
 
     #[test]
