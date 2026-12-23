@@ -863,13 +863,29 @@ const STRUCTURE: [&str; 31] = [
     "w:moveTo",
 ];
 
-/// The [`STRUCTURE`] elements `written` holds fewer of than `source`.
-pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str> {
+/// The text effects a save from the model may lose, which it reports but never refuses for.
+const TEXT_EFFECTS: [&str; 12] = [
+    "w14:glow",
+    "w14:shadow",
+    "w14:reflection",
+    "w14:textOutline",
+    "w14:textFill",
+    "w14:scene3d",
+    "w14:props3d",
+    "w14:ligatures",
+    "w14:numForm",
+    "w14:numSpacing",
+    "w14:stylisticSets",
+    "w14:cntxtAlts",
+];
+
+/// The `names` of elements `written` holds fewer of than `source`.
+fn fewer<'n>(names: &[&'n str], source: &str, written: &str) -> Vec<&'n str> {
     let counts = |xml: &str| {
-        let mut counts = [0u32; STRUCTURE.len()];
+        let mut counts = vec![0u32; names.len()];
         for tag in tags(xml).unwrap_or_default() {
             if !tag.end
-                && let Some(index) = STRUCTURE.iter().position(|name| *name == tag.name)
+                && let Some(index) = names.iter().position(|name| *name == tag.name)
             {
                 counts[index] += 1;
             }
@@ -877,12 +893,45 @@ pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str
         counts
     };
     let (before, after) = (counts(source), counts(written));
-    STRUCTURE
+    names
         .iter()
         .enumerate()
         .filter(|(index, _)| after[*index] < before[*index])
         .map(|(_, name)| *name)
         .collect()
+}
+
+/// The [`STRUCTURE`] elements `written` holds fewer of than `source`.
+pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str> {
+    fewer(&STRUCTURE, source, written)
+}
+
+/// [`dropped_structure`] with the [`TEXT_EFFECTS`] `written` holds fewer of.
+pub(crate) fn dropped_content(source: &str, written: &str) -> Vec<&'static str> {
+    let mut dropped = dropped_structure(source, written);
+    dropped.extend(fewer(&TEXT_EFFECTS, source, written));
+    dropped
+}
+
+/// The elements a story part written from the model alone holds fewer of than its `source`, in
+/// the whole part: one that only moved into or out of a paragraph is not among them.
+pub(crate) fn dropped_from_story(source: &str, written: &str) -> Vec<String> {
+    let root = |xml: &str| Some(tags(xml)?.first()?.name.to_owned());
+    if root(source) != root(written) {
+        return Vec::new();
+    }
+    let mut dropped: Vec<String> = dropped_content(source, written)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let outside = dropped_outside_paragraphs(source, written);
+    let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
+    for name in fewer(&outside, source, written) {
+        if !dropped.iter().any(|known| known == name) {
+            dropped.push(name.to_owned());
+        }
+    }
+    dropped
 }
 
 const REVISIONS: [&str; 2] = ["w:ins", "w:del"];
@@ -4019,6 +4068,39 @@ mod tests {
     use crate::serializer::{S13SaveRequest, write_docx_s13, write_docx_s13_with_warnings};
     use serde_json::json;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn a_story_loss_is_what_the_whole_part_holds_fewer_of() {
+        let story = |body: &str| format!("<w:document><w:body>{body}</w:body></w:document>");
+        let source = story(
+            r#"<w:bookmarkStart/><w:altChunk/><w:p><w:r><w:rPr><w14:textFill/></w:rPr></w:r></w:p>"#,
+        );
+        let moved = story("<w:altChunk/><w:p><w:bookmarkStart/><w:r/></w:p>");
+        assert_eq!(
+            dropped_outside_paragraphs(&source, &moved),
+            ["w:bookmarkStart"]
+        );
+        assert_eq!(dropped_from_story(&source, &moved), ["w14:textFill"]);
+        assert_eq!(
+            dropped_from_story(&source, &story("<w:p/>")),
+            ["w:bookmarkStart", "w14:textFill", "w:altChunk"]
+        );
+        assert!(dropped_from_story(&source, &source).is_empty());
+    }
+
+    #[test]
+    fn a_story_under_another_prefix_is_not_compared() {
+        let source = "<x:document><x:body><x:p/></x:body></x:document>";
+        let written = "<w:document><w:body><w:p/></w:body></w:document>";
+        assert!(!dropped_outside_paragraphs(source, written).is_empty());
+        assert!(dropped_from_story(source, written).is_empty());
+    }
+
+    #[test]
+    fn a_format_edit_is_not_refused_for_a_text_effect() {
+        assert!(dropped_structure("<w14:textFill/>", "").is_empty());
+        assert_eq!(dropped_content("<w14:textFill/>", ""), ["w14:textFill"]);
+    }
 
     #[test]
     fn marker_ids_resolve_namespace_aliases_in_their_scope() {
