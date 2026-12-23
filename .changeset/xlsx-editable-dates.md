@@ -4,4 +4,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-The formula bar and in-cell editor show a date cell's date and time, not its serial number.
+In the async `XlsxEditor`, F2 and the formula bar show a date, not its serial number, when typing it back gives the same value.

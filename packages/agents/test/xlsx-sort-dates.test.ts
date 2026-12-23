@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
 import { openXlsx } from '../src/xlsx';
 import { implicitFontWorkbook } from './format-fixtures';
@@ -13,8 +13,11 @@ test('XLSX sort moves date cells by their stored numbers', async () => {
   try {
     const dates = () => book.handle.rangeCells(0, 'B2:B4').map(row => row[0].input);
     expect(dates()).toEqual(['46387', '46387.604166666664', '80']);
+    const validate = spyOn(book.handle, 'validateEdits');
     const sorted = book.sortRange({ version: book.handle.version(), sheet: 'Sales', range: 'A2:C4', keys: [{ column: 'B', order: 'asc' }] });
     expect(sorted.applied).toBe(true);
+    const [step] = validate.mock.calls[0][0].steps;
+    expect(step.op === 'setCellInputs' && step.inputs.map(row => row[1])).toEqual(['46387', '46387.604166666664', '80']);
     expect(dates()).toEqual(['80', '46387', '46387.604166666664']);
   } finally {
     book.close();
