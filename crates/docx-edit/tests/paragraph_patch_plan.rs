@@ -4116,6 +4116,10 @@ fn a_control_with_two_text_elements_saves_with_a_table_patch() {
 fn unsupported_source_structures_have_typed_reason_prefixes() {
     for (content, prefix) in [
         (
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            "sdt:",
+        ),
+        (
             r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:lock w:val="contentLocked"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
             "sdt:",
         ),
