@@ -282,7 +282,7 @@ test.each(['bytes', 'parsed'])('seeding another document from %s replaces the te
     for (const story of target.storyIds()) target.deleteStory(story);
     if (route === 'bytes') target.openDocx(bytes, true);
     else await seedParsed(target, bytes);
-    for (const run of styledRuns(target, 'body')) expect(run.fontSize).toBe(size / 2);
+    expect(styledRuns(target, 'body').map((run) => run.fontSize)).toEqual(Array(6).fill(size / 2));
   }
 });
 
