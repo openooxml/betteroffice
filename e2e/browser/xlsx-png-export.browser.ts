@@ -246,7 +246,7 @@ test.describe('xlsx worker PNG pictures', () => {
       return [await load(500, 400), await load(5000, 4000)];
     }));
     expect(small).toEqual({ width: 400, height: 500, dark: [false, true, false, false] });
-    expect(large).toEqual({ width: 3663, height: 4579, dark: small.dark });
+    expect(large).toEqual({ width: 2930, height: 3662, dark: small.dark });
   });
 
   for (const [name, picture] of [

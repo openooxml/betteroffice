@@ -14,12 +14,13 @@ type PictureBytes = ArrayBuffer | Uint8Array;
 type PictureResolver = (assetId: string) => ImageBitmap | null;
 
 /**
- * The width that keeps a picture within the decoded limit. Only one side is set: the browser may turn a photo by its
- * orientation tag, and then keeps the proportions by itself.
+ * Bounds the shorter stored side so that the decoded picture stays within the limit. Only one side is set: the browser
+ * may turn a photo by its orientation tag and derives the other side itself, rounded up.
  */
-function reducedWidth(width: number, height: number): number {
+function reducedSize(width: number, height: number): ImageBitmapOptions {
   const ratio = Math.max(width, height) / Math.min(width, height);
-  return Math.max(1, Math.floor(Math.sqrt(MAX_DECODED_PICTURE_BYTES / 4 / ratio)));
+  const side = Math.max(1, Math.floor(Math.sqrt(MAX_DECODED_PICTURE_BYTES / 4 / ratio)) - 1);
+  return width > height ? { resizeHeight: side } : { resizeWidth: side };
 }
 
 export function createSheetPictures(
@@ -66,21 +67,21 @@ export function createSheetPictures(
       requests.set(assetId, 'failed');
       return;
     }
-    const blob = new Blob([buffer], { type: header.type });
     const sourceBytes = header.width * header.height * 4;
-    if (sourceBytes <= MAX_DECODED_PICTURE_BYTES) return decode(assetId, blob, sourceBytes);
+    if (sourceBytes <= MAX_DECODED_PICTURE_BYTES) return decode(assetId, buffer, type, sourceBytes);
     if (sourceBytes > MAX_SOURCE_PICTURE_BYTES) {
       requests.set(assetId, 'failed');
       return;
     }
-    const resizeWidth = reducedWidth(header.width, header.height);
-    largeDecodes = largeDecodes.then(() => decode(assetId, blob, MAX_DECODED_PICTURE_BYTES, { resizeWidth }));
+    const reduced = reducedSize(header.width, header.height);
+    largeDecodes = largeDecodes.then(() => decode(assetId, buffer, type, MAX_DECODED_PICTURE_BYTES, reduced));
     return largeDecodes;
   }
 
   async function decode(
     assetId: string,
-    blob: Blob,
+    buffer: ArrayBuffer,
+    type: string,
     estimatedBytes: number,
     options?: ImageBitmapOptions,
   ): Promise<void> {
@@ -93,7 +94,8 @@ export function createSheetPictures(
     let bitmap: ImageBitmap;
     reservedBytes += estimatedBytes;
     try {
-      bitmap = await createImageBitmap(blob, options);
+      const blob = new Blob([buffer], { type });
+      bitmap = await (options ? createImageBitmap(blob, options) : createImageBitmap(blob));
     } catch {
       if (!disposed) requests.set(assetId, 'failed');
       return;
@@ -102,7 +104,7 @@ export function createSheetPictures(
     }
 
     const size = bitmap.width * bitmap.height * 4;
-    if (disposed || bitmapBytes + reservedBytes + size > MAX_BITMAP_BYTES) {
+    if (disposed || size > MAX_DECODED_PICTURE_BYTES || bitmapBytes + reservedBytes + size > MAX_BITMAP_BYTES) {
       bitmap.close?.();
       if (!disposed) requests.set(assetId, 'failed');
       return;
