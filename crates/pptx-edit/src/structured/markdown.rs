@@ -29,6 +29,7 @@ fn render(
         lossy: BTreeSet::new(),
         diagnostics: content.diagnostics.clone(),
         shown_shapes: 0,
+        choice_of_shown: false,
         max_bytes,
         truncated: false,
         in_list: false,
@@ -538,6 +539,8 @@ struct Renderer {
     diagnostics: Vec<ExportDiagnostic>,
     /// Shapes, in reading order, that the Markdown holds or that write nothing themselves.
     shown_shapes: usize,
+    /// Whether the next shape holds the equations of a shape the Markdown shows.
+    choice_of_shown: bool,
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
@@ -1181,12 +1184,16 @@ impl Renderer {
             choice.kind == ExportShapeKind::Unknown
                 && choice.id.strip_suffix(".c") == Some(shape.id.as_str())
         });
+        let after_shown = std::mem::take(&mut self.choice_of_shown);
         let before = self.output.len();
-        if self.shape_blocks(shape, has_choice) {
+        let complete = self.shape_blocks(shape, has_choice);
+        let shown = self.output.len() > before;
+        if complete {
             self.shown_shapes += 1;
+            self.choice_of_shown = shown && has_choice;
             return self.shapes(&shape.children);
         }
-        if self.output.len() > before {
+        if shown || after_shown {
             self.shown_shapes += 1 + usize::from(has_choice);
         }
         false
