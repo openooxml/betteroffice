@@ -1695,7 +1695,12 @@ test('refreshPageNumbers sends one worker command', async () => {
   const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false} />);
   await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
   await ref.current!.refreshPageNumbers();
-  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toMatchObject([{ command: { payload: {} } }]);
+  const edits = () => requests.filter((request) => request.type === 'edit');
+  expect(edits().filter((request) => request.command.kind === 'refreshPageNumbers')).toMatchObject([{ command: { payload: {} } }]);
+  const before = edits().length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(edits()).toHaveLength(before);
 });
 
 test('font callbacks follow worker readiness and a reverted provider is reapplied after a held acknowledgement', async () => {

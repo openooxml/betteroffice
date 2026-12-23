@@ -1053,8 +1053,7 @@ export function createPeerlessShellController(initial: Options) {
     const receipt = outcome.seq === undefined ? undefined : pageNumberResults.get(outcome.seq);
     if (outcome.seq !== undefined) pageNumberResults.delete(outcome.seq);
     if (receipt) return receipt;
-    const reason = (['read-only', 'no-source', 'no-layout', 'unsettled'] as const).find(reason => reason === outcome.reason);
-    return { ok: false, reason: reason ?? 'unsupported' };
+    return { ok: false, reason: outcome.reason === 'read-only' ? 'read-only' : 'unsupported' };
   };
   const refreshPageNumbers: DocxEditorRef['refreshPageNumbers'] = async () => {
     if (mode() === 'suggesting') return { ok: false, reason: 'suggesting' };

@@ -1237,8 +1237,9 @@ function applyPreparedDocxCommand(
       engine.addUndoBoundary();
     }
     const projected = result(refreshed.ok && refreshed.changed ? 'applied' : 'noop');
+    // A refused status would cancel the text typed behind this command.
     projected.editState!.pageNumbers = { seq: command.seq, result: refreshed };
-    return refreshed.ok ? projected : { ...projected, status: 'refused', reason: refreshed.reason };
+    return projected;
   }
   if (command.kind === 'applyEdits') {
     const applied = applyCommandBatch(engine, state, command.payload);

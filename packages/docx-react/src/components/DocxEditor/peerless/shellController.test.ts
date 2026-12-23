@@ -281,7 +281,7 @@ test('refreshPageNumbers resolves the worker result and refuses modes without su
   const submit = mock(() => ({ status: 'submitted', ticket: { seq: ++seq, ack: new Promise<{ status: string; seq: number }>((resolve) => { resolveAck = resolve; }) } }));
   binding.commands = { submit } as never;
   for (const [status, result] of [
-    ['refused', { ok: false as const, reason: 'no-source' as const }],
+    ['noop', { ok: false as const, reason: 'no-source' as const }],
     ['applied', { ok: true as const, changed: 2 }],
   ] as const) {
     const pending = controller.ref.refreshPageNumbers();

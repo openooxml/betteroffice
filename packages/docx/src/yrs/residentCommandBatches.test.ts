@@ -118,6 +118,12 @@ test('refreshPageNumbers renumbers contents entries as one undo step and then ch
   expect(numbers()).toEqual(['99', '98']);
   execute(arm, command(arm, 'redo', {}));
   expect(numbers()).toEqual(['1', '1']);
+  const refresh = arm.engine.refreshPageNumbers;
+  arm.engine.refreshPageNumbers = () => ({ ok: false, reason: 'unsettled' });
+  const unsettled = execute(arm, command(arm, 'refreshPageNumbers', {}));
+  expect(unsettled.status).toBe('noop');
+  expect(unsettled.editState?.pageNumbers?.result).toEqual({ ok: false, reason: 'unsettled' });
+  arm.engine.refreshPageNumbers = refresh;
   arm.state.readOnly = true;
   const before = snapshot(arm);
   const refused = execute(arm, command(arm, 'refreshPageNumbers', {}));
