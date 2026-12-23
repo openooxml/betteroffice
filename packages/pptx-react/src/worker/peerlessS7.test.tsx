@@ -39,13 +39,13 @@ function bounded<T>(promise: Promise<T>): Promise<T> {
   })]).finally(() => clearTimeout(timer));
 }
 
-async function deck(small = false, twoSlides = false): Promise<Uint8Array> {
+async function deck(small = false, twoSlides = false, size = { cx: 9144000, cy: 5143500 }): Promise<Uint8Array> {
   const zip = new JSZip();
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const ns = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${rel}"`;
   zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>${twoSlides ? '<Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' : ''}</Types>`);
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
-  zip.file('ppt/presentation.xml', `<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/>${twoSlides ? '<p:sldId id="257" r:id="rId2"/>' : ''}</p:sldIdLst><p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+  zip.file('ppt/presentation.xml', `<p:presentation ${ns}><p:sldIdLst><p:sldId id="256" r:id="rId1"/>${twoSlides ? '<p:sldId id="257" r:id="rId2"/>' : ''}</p:sldIdLst><p:sldSz cx="${size.cx}" cy="${size.cy}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
   zip.file('ppt/_rels/presentation.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/slide" Target="slides/slide1.xml"/>${twoSlides ? `<Relationship Id="rId2" Type="${rel}/slide" Target="slides/slide2.xml"/>` : ''}</Relationships>`);
   zip.file('ppt/slides/slide1.xml', `<p:sld ${ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="6000000" cy="2400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${['alpha beta', 'x', 'alpha beta'].map((text) => `<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Liberation Sans"/></a:rPr><a:t>${text}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
   if (small) {
@@ -132,9 +132,9 @@ afterEach(async () => {
 });
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
-async function open(small = false, twoSlides = false, onError?: (error: Error) => void) {
+async function open(small = false, twoSlides = false, onError?: (error: Error) => void, size?: { cx: number; cy: number }) {
   const ready = mock((_api: PptxAsyncEditorApi) => {});
-  const bytes = await bounded(deck(small, twoSlides));
+  const bytes = await bounded(deck(small, twoSlides, size));
   const view = render(<PptxEditor fonts={[]} file={bytes} onReady={ready} onError={onError} />);
   await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
   const canvas = view.getByTestId('pptx-slide-canvas') as HTMLCanvasElement;
@@ -665,17 +665,31 @@ test('first_picture_failing_prepare_does_not_drop_second', async () => {
   expect(imageCount()).toBe(1);
 });
 
-test('eight_pictures_on_small_slide_stay_inside', async () => {
-  const { stage } = await open(true);
+async function pasteEight(stage: HTMLElement, width: number, height: number) {
   const bytes = Uint8Array.from(Buffer.from(PNG_BASE64, 'base64')).buffer;
   const prepare = spyOn(peerlessImagePreparation, 'prepare')
-    .mockResolvedValue({ bytes, contentType: 'image/png', width: 1000, height: 1000 });
+    .mockResolvedValue({ bytes, contentType: 'image/png', width, height });
   restorers.push(() => prepare.mockRestore());
   paste(stage, Array.from({ length: 8 }, (_, index) => pngFile(`p${index}.png`)), '');
   await waitFor(() => expect(pictureCommands()).toHaveLength(8));
+  return pictureCommands().map((command) =>
+    (command.payload as { rect: { x: number; y: number; width: number; height: number } }).rect);
+}
+
+test('eight_pictures_on_normal_slide_keep_the_full_step', async () => {
+  const { stage } = await open();
+  const rects = await pasteEight(stage, 1000, 1000);
+  expect(rects).toEqual(Array.from({ length: 8 }, (_, index) => ({ x: 3286125 + index * 228600,
+    y: Math.min(1285875 + index * 228600, 2571750), width: 2571750, height: 2571750 })));
+});
+
+test('eight_pictures_on_small_slide_stay_inside_and_apart', async () => {
+  const { stage } = await open(true, false, undefined, { cx: 3657600, cy: 2743200 });
+  const rects = await pasteEight(stage, 1000, 750);
   const size = client.state.size;
-  for (const command of pictureCommands()) {
-    const rect = (command.payload as { rect: { x: number; y: number; width: number; height: number } }).rect;
+  expect(size).toMatchObject({ width: 3657600, height: 2743200 });
+  expect(new Set(rects.map((rect) => `${rect.x},${rect.y}`)).size).toBe(8);
+  for (const rect of rects) {
     expect(rect.x).toBeGreaterThanOrEqual(0);
     expect(rect.y).toBeGreaterThanOrEqual(0);
     expect(rect.x + rect.width).toBeLessThanOrEqual(size.width);

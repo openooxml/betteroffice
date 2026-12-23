@@ -60,7 +60,7 @@ function requireOrigin(origin: PeerlessInsertionOrigin): void {
 const PICTURE_STEP = 228600;
 
 export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, file: File,
-  options: { offset?: number; guard?: () => Promise<PresentationCommandSelection | null> } = {}): Promise<PresentationCommandAck> {
+  options: { offset?: number; last?: number; guard?: () => Promise<PresentationCommandSelection | null> } = {}): Promise<PresentationCommandAck> {
   requireOrigin(origin);
   const prepared = await peerlessImagePreparation.prepare(file, origin.run);
   const keepSelection = options.guard ? await options.guard() : null;
@@ -73,8 +73,14 @@ export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, fil
   const height = prepared.height * scale * size.height / frame.height;
   const pictureWidth = Math.max(1, Math.round(width));
   const pictureHeight = Math.max(1, Math.round(height));
-  const rect = { x: Math.max(0, Math.min(Math.round((size.width - width) / 2) + (options.offset ?? 0) * PICTURE_STEP, size.width - pictureWidth)),
-    y: Math.max(0, Math.min(Math.round((size.height - height) / 2) + (options.offset ?? 0) * PICTURE_STEP, size.height - pictureHeight)),
+  const { offset = 0, last = 0 } = options;
+  const left = Math.round((size.width - width) / 2);
+  const top = Math.round((size.height - height) / 2);
+  // On a small slide a full step would stop both axes at the edge and put equal pictures on the same place.
+  const room = Math.max(size.width - pictureWidth - left, size.height - pictureHeight - top);
+  const shift = offset * Math.min(PICTURE_STEP, Math.floor(room / Math.max(1, last)));
+  const rect = { x: Math.max(0, Math.min(left + shift, size.width - pictureWidth)),
+    y: Math.max(0, Math.min(top + shift, size.height - pictureHeight)),
     width: pictureWidth, height: pictureHeight };
   const operation = run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
     slideId: origin.slideId, name: file.name || 'Picture', rect, inputTime: performance.now(), undoGroup: 'picture' } });

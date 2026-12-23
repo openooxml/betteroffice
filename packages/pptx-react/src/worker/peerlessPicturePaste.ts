@@ -58,7 +58,7 @@ async function process(run: PeerlessPresentation, files: readonly File[], origin
       const picture = pictures[index]!;
       const file = new File([picture.bytes], pictureName(picture.name), { type: picture.type });
       try {
-        await insertPeerlessPicture(origin, file, { offset: index, guard: () => settlePictureTarget(run, origin, blocked) });
+        await insertPeerlessPicture(origin, file, { offset: index, last: pictures.length - 1, guard: () => settlePictureTarget(run, origin, blocked) });
       } catch (error) {
         if (!run.current) return;
         if (targetChanged(error)) { report(new Error('Picture target changed')); return; }
