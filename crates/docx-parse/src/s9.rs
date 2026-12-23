@@ -581,7 +581,7 @@ pub fn absent_styles_defaults(
     };
     let rels = crate::relationships::relationship_part_path(document_path);
     if let Some((path, xml)) = find_part(parts, &rels) {
-        let document = crate::xml::parse_xml_strict(xml, path, &mut budget).ok()?;
+        let document = crate::xml::parse_xml(xml, path, &mut budget).ok()?;
         let root = document.root()?;
         if document.roots.len() != 1
             || root.local_name() != "Relationships"
@@ -1353,9 +1353,12 @@ mod tests {
         let external = format!(
             "<Relationship Id='s' Type='{strict_rel}' Target='elsewhere' TargetMode='External'/>"
         );
+        let query = "<Relationship Id='h' Type='link' Target='x?a=1&b=2' TargetMode='External'/>";
         let glossary = "word/glossary/styles.xml";
         let override_only = format!("<Override PartName='/word/styles.xml' ContentType='{mime}'/>");
         let default_only = format!("<Default Extension='other' ContentType='{mime}'/>");
+        let parameter =
+            format!("<Override PartName='/word/alt.xml' ContentType='{mime}; charset=utf-8'/>");
         let glossary_type = format!("<Override PartName='/{glossary}' ContentType='{mime}'/>");
         let wrong = "<Override PartName='/word/styles.xml' ContentType='text/xml'/>";
         let alt = Some(part("word/alt.xml", bare.as_bytes()));
@@ -1370,6 +1373,7 @@ mod tests {
             ("no relationships", "", "", None, inherited),
             ("strict document", "", "", None, inherited),
             ("relocated document", "", "", None, inherited),
+            ("stray ampersand", query, "", None, inherited),
             ("relocated dangling", &dangling, "", None, none),
             ("dangling", &dangling, "", None, none),
             ("strict dangling", &external, "", None, none),
@@ -1378,6 +1382,7 @@ mod tests {
             ("default", "", &default_only, None, none),
             ("other case", "", "", other_case, unchanged),
             ("unlinked", "", "", plain(), unchanged),
+            ("type parameter", "", &parameter, alt.clone(), none),
             ("other path", &dangling, "", alt, none),
             ("wrong type", "", wrong, plain(), unchanged),
             ("glossary", "", &glossary_type, glossary_part, none),
