@@ -86,13 +86,20 @@ function delayChecks(s: Awaited<ReturnType<typeof openShared>>, token: string) {
   return { waiting, stop: () => { delaying = false; }, deliver: async () => { for (const resolve of waiting.splice(0)) resolve(); await s.h.clock.drain(); } };
 }
 
-/** The host answers uploads with these tokens with that status. */
-function answerUploads(s: Awaited<ReturnType<typeof openShared>>, statuses: Record<string, number>) {
+/** The host answers uploads with these tokens with that status; `<token> copy` is an upload of a conflict copy. Returns the uploads answered so far. */
+function answerUploads(s: Awaited<ReturnType<typeof openShared>>, statuses: Record<string, number>): string[] {
+  const answered: string[] = [];
   const reply = s.h.host.fetch.bind(s.h.host);
   s.h.host.fetch = async (request: Request) => {
-    const status = statuses[new URL(request.url).searchParams.get("access_token") ?? ""];
-    return status && request.headers.get("X-WOPI-Override") === "PUT" ? new Response(null, { status }) : reply(request);
+    const token = new URL(request.url).searchParams.get("access_token");
+    const override = request.headers.get("X-WOPI-Override");
+    const upload = override === "PUT" ? `${token}` : override === "PUT_RELATIVE" ? `${token} copy` : "";
+    const status = statuses[upload];
+    if (!status) return reply(request);
+    answered.push(upload);
+    return new Response(null, { status });
   };
+  return answered;
 }
 
 describe("access is checked again while a document is open", () => {
@@ -240,6 +247,45 @@ describe("access is checked again while a document is open", () => {
       expect(await s.saved("kept")).toBe(true);
       expect(s.out).toEqual([]);
       expect([s.b.user.connected, s.b.user.canWrite]).toEqual([true, false]);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("one who may edit again stays when their upload was refused shortly before", async () => {
+    const s = await openShared();
+    const c = await s.join("tok-c", "edit");
+    s.only(s.a.user.id, s.b.user.id, c.user.id);
+    const statuses: Record<string, number> = { "tok-a": 503, "tok-b": 401, "tok-c": 403 };
+    answerUploads(s, statuses);
+    try {
+      s.answers["tok-b"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.type(c.user.id, "kept ").accepted).toBe(true);
+      expect((await s.session.requestSave(c.user.id)).saved).toBe(false);
+      statuses["tok-a"] = 403;
+      delete statuses["tok-c"];
+      delete s.answers["tok-b"];
+      await s.pass(AUTOSAVE_MS);
+      expect(await s.saved("kept")).toBe(true);
+      expect(s.out).not.toContain(s.b.user.id);
+      expect(s.b.user.connected).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("one who may only read any more stays when the host refuses their conflict copy with 401", async () => {
+    const s = await openShared();
+    const answered = answerUploads(s, { "tok-a": 403, "tok-b": 409, "tok-b copy": 401 });
+    try {
+      s.answers["tok-b"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.type(s.a.user.id, "kept ").accepted).toBe(true);
+      expect((await s.session.requestSave(s.a.user.id)).saved).toBe(false);
+      expect(answered).toEqual(["tok-a", "tok-b", "tok-b copy"]);
+      expect(s.out).toEqual([]);
+      expect(s.b.user.connected).toBe(true);
     } finally {
       s.end();
     }

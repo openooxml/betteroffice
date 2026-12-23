@@ -898,7 +898,7 @@ export class FileSession {
 
   /** The host accepted another writer: a refused user who may still read becomes a viewer; without an answer nothing changes; otherwise they are out. */
   #endRefused(refused: UserSession[]): void {
-    for (const user of refused) void this.#checkAccess(user, true);
+    for (const user of refused) if (!this.#isPausedReader(user)) void this.#checkAccess(user, true);
   }
 
   #syncLeader(): UserSession | null {
@@ -1071,7 +1071,7 @@ export class FileSession {
     if (this.#connectedEditors().length > 0) {
       for (const leaver of this.#unsavedLeavers) if (leaver.accessToken === user.accessToken) this.#unsavedLeavers.delete(leaver);
     }
-    if (err.kind === "unauthorized" && !(user.connected && user.writePaused)) return this.#markTokenDead(user);
+    if (err.kind === "unauthorized" && !this.#isPausedReader(user)) return this.#markTokenDead(user);
     tried.add(user.accessToken);
     refused.push(user);
   }
@@ -1096,6 +1096,11 @@ export class FileSession {
   #markLeft(user: UserSession): void {
     user.connected = false;
     if (this.dirty && user.isEditor) this.#unsavedLeavers.add(user);
+  }
+
+  /** One who may only read for now: a refused upload with their access does not end their session. */
+  #isPausedReader(user: UserSession): boolean {
+    return user.connected && user.writePaused;
   }
 
   #isConnectedEditor(user: UserSession): boolean {
@@ -1519,7 +1524,7 @@ export class FileSession {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
         if (kind === "unauthorized") {
           tried.add(candidate.accessToken);
-          this.#markTokenDead(candidate);
+          if (!this.#isPausedReader(candidate)) this.#markTokenDead(candidate);
           current = versionAtStart === null ? null : this.#pickToken([], tried);
           if (current) continue;
         }
