@@ -13,6 +13,7 @@ export interface MenuItem {
   icon?: string;
   label: string;
   shortcut?: string;
+  ariaShortcut?: string;
   checked?: boolean;
   onClick?: () => void;
   onPointerEnter?: () => void;
@@ -233,10 +234,10 @@ export function MenuDropdown({
   }, [resetMenu]);
 
   useLayoutEffect(() => {
-    if (isOpen && hiddenToolbarUnits?.some((unit) => unit.contains(triggerRef.current))) {
+    if (isOpen && (disabled || hiddenToolbarUnits?.some((unit) => unit.contains(triggerRef.current)))) {
       resetMenu();
     }
-  }, [hiddenToolbarUnits, isOpen, resetMenu]);
+  }, [disabled, hiddenToolbarUnits, isOpen, resetMenu]);
 
   const focusSubmenu = () => {
     submenuRef.current
@@ -553,6 +554,7 @@ export function MenuDropdown({
                 <button
                   type="button"
                   role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+                  aria-keyshortcuts={item.ariaShortcut}
                   aria-checked={item.checked}
                   aria-haspopup={hasSubmenu ? item.submenuRole ?? 'menu' : undefined}
                   aria-expanded={hasSubmenu ? isSubmenuOpen : undefined}

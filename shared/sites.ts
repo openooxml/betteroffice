@@ -1,4 +1,5 @@
 export const SITE = "https://betteroffice.dev";
+export const BLOG_PATH = "/blog";
 export const DOCS = "https://docs.betteroffice.dev";
 export const DEMO = "https://demo.betteroffice.dev";
 export const OPENOOXML = "https://openooxml.org";
