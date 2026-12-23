@@ -178,6 +178,7 @@ impl LinkTextColor {
         start: usize,
         text: &'a str,
         run: &'a RunProperties,
+        field: bool,
     ) -> impl Iterator<Item = Range<usize>> + 'a {
         let first = colors.partition_point(|c| c.range.end <= start);
         colors[first..]
@@ -191,7 +192,8 @@ impl LinkTextColor {
             .filter_map(move |c| {
                 let from = c.range.start.saturating_sub(start);
                 let to = c.range.end.saturating_sub(start).min(text.len());
-                (from < to && text.get(from..to).is_some()).then_some(from..to)
+                let whole = from == 0 && to == text.len();
+                (from < to && (whole || !field) && text.get(from..to).is_some()).then_some(from..to)
             })
     }
 }
@@ -3217,7 +3219,8 @@ fn apply_link_text_colors(
         }
         let text = run_text(&run);
         let properties = parse_run_properties(run.child("rPr"));
-        let ranges = LinkTextColor::ranges(colors, offset, &text, &properties);
+        let field = run.local_name() == "fld";
+        let ranges = LinkTextColor::ranges(colors, offset, &text, &properties, field);
         offset += text.len();
         let mut cursor = 0;
         for range in ranges {

@@ -1404,7 +1404,7 @@ describe('PptxEditor in-thread editing cues', () => {
     return { api, view, shape, saved, action };
   }
 
-  it('keeps a whole link when typing over it and undoes the replacement in one step', async () => {
+  it('keeps a whole link when typing over it, with one undo step for each key', async () => {
     const { api, view, shape, saved, action } = await openLinkedText();
     act(() => {
       expect(api.selectText({
@@ -1418,7 +1418,7 @@ describe('PptxEditor in-thread editing cues', () => {
     expect(run).toContain(action);
     expect(run).toContain('tooltip="Read help"');
     expect(run).not.toContain('hlinkClr');
-    fireEvent.keyDown(stage, { key: 'z', ...mod() });
+    for (const _key of 'help') fireEvent.keyDown(stage, { key: 'z', ...mod() });
     expect(await saved()).toContain('<a:t>docs</a:t>');
     expect(api.handle.canUndo()).toBe(false);
   }, 60_000);

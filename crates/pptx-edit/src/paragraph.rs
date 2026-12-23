@@ -477,6 +477,11 @@ impl<'a> SlideParents<'a> {
 
 const MAX_LINK_WORK: usize = 65_536;
 
+/// Conservatively detects text that can depend on deck order.
+pub fn has_internal_slide_links(package: &PptxPackage, slide: &SlideSnapshot) -> bool {
+    slide_link_dependencies(package, slide, &crate::links::SlideLinks::default())
+}
+
 #[doc(hidden)]
 pub fn slide_link_dependencies(
     package: &PptxPackage,

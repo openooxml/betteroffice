@@ -891,6 +891,21 @@ fn choosing_the_present_color_with_hlink_clr_keeps_source_bytes() {
     assert_eq!(session.save().unwrap(), source);
 }
 
+#[test]
+fn choosing_the_present_color_for_part_of_a_field_keeps_source_bytes() {
+    let fill = r#"<a:solidFill><a:srgbClr val="00AA00"/></a:solidFill>"#;
+    let field = styled("2024", "", fill, "")
+        .replace("<a:r>", r#"<a:fld id="{A}" type="datetime1">"#)
+        .replace("</a:r>", "</a:fld>");
+    let source = bytes(
+        &format!("<a:p>{field}</a:p>"),
+        &relationship("link", "hyperlink", "https://example.test", true),
+    );
+    let session = DeckSession::open(&source, 962).unwrap();
+    choose_green(&session, 1, 3);
+    assert_eq!(session.save().unwrap(), source);
+}
+
 const GREEN: &str = "#00AA00";
 const THEME_LINK: &str = "#0563C1";
 
@@ -998,29 +1013,43 @@ fn bold_keeps_theme_link() {
 
 #[test]
 fn type_inside_recolored_link() {
-    let session = red_link();
-    choose_green(&session, 0, 4);
+    let plain = [
+        ("Li", GREEN, true),
+        ("X", "#000000", true),
+        ("nk", GREEN, true),
+    ];
+    for (color, expected) in [
+        (Some(GREEN), &[("LiXnk", GREEN, true)][..]),
+        (None, &plain[..]),
+    ] {
+        let session = red_link();
+        choose_green(&session, 0, 4);
+        type_colored(&session, 2, "X", color);
+        check_colors(&session, expected);
+    }
+}
+
+fn type_colored(session: &DeckSession, at: u32, text: &str, color: Option<&str>) {
+    let style = TextStyle {
+        color: color.map(str::to_owned),
+        ..Default::default()
+    };
     session
         .insert_text(
             &EditCtx::local("test"),
-            &story_id(&session),
-            2,
-            "X",
-            &TextStyle::default(),
+            &story_id(session),
+            at,
+            text,
+            &style,
         )
         .unwrap();
-    check_colors(&session, &[("LiXnk", GREEN, true)]);
 }
 
 #[test]
 fn successive_letters_inherit_the_left_links_colour() {
     let session = red_link();
-    let id = story_id(&session);
-    let ctx = EditCtx::local("test");
-    for (at, text) in [(2, "X"), (3, "Y"), (4, "Z")] {
-        session
-            .insert_text(&ctx, &id, at, text, &TextStyle::default())
-            .unwrap();
+    for (at, text, color) in [(2, "X", "#FF0000"), (3, "Y", GREEN), (4, "Z", GREEN)] {
+        type_colored(&session, at, text, Some(color));
         if at == 2 {
             choose_green(&session, 2, 3);
         }

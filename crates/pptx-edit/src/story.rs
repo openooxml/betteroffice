@@ -1076,14 +1076,6 @@ impl DeckSession {
                     } else {
                         link_in_range(&diffs, index, index)
                     };
-                    if style.color.is_none()
-                        && link
-                            .as_ref()
-                            .and_then(Link::decode)
-                            .is_some_and(|mark| mark.keeps_color())
-                    {
-                        style.color = color_at(&diffs, index.saturating_sub(1)).map(str::to_owned);
-                    }
                     (typing_font(), true, link)
                 }
                 #[cfg(feature = "engine")]
