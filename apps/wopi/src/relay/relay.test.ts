@@ -550,12 +550,16 @@ describe("collab relay", () => {
     const connect = (sent: number) => {
       const log: unknown[] = [];
       const socket: RelaySocket = {
-        send: (frame) => { log.push(frame[0] === 0 ? "data" : "other"); return sent; },
+        send: (frame) => { log.push(frame[0] === 0 ? "data" : "other"); return frame.byteLength < 100 ? 1 : sent; },
         close: (code) => { log.push(code); },
         getBufferedAmount: () => 0,
       };
       relay.attach(socket, relay.resolve(a.user.id)!, a.session.baselineGeneration);
-      return { log, ask: (bytes: number) => { size = bytes; relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0))); } };
+      return {
+        log,
+        ask: (bytes: number) => { size = bytes; relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0))); },
+        drained: () => relay.drained(socket),
+      };
     };
 
     const quick = connect(1);
@@ -569,6 +573,22 @@ describe("collab relay", () => {
     announce();
     slow.ask(2 * MiB);
     expect(slow.log).toEqual(["data", "other", "data", "other", 1013]);
+
+    let now = Date.now();
+    const time = spyOn(Date, "now").mockImplementation(() => now);
+    cleanups.push(() => { time.mockRestore(); });
+    const rested = connect(-1);
+    rested.ask(2 * MiB);
+    rested.drained();
+    now += 249;
+    rested.ask(10);
+    now += 1;
+    rested.ask(14 * MiB);
+    now += 1000;
+    rested.drained();
+    now += 249;
+    rested.ask(3 * MiB);
+    expect(rested.log).toEqual(["data", "data", "data", 1013]);
 
     const large = connect(-1);
     large.ask(15 * MiB - 16);

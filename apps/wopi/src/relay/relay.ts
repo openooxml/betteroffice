@@ -50,6 +50,8 @@ const MAX_FRAME_HEADER_BYTES = 10;
  * MAX_COLLABORATION_FRAME_BYTES of unfinished work disconnects for good; closing before lets it come back.
  */
 const SLOW_DATA_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES - 1024 * 1024;
+/** This long after the last of it has left, the count starts anew. A page that reconnects waits as long. */
+const SLOW_DATA_REST_MS = 250;
 const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
 /** Client ids one socket may keep in awareness; a page announces only its own. */
@@ -77,6 +79,8 @@ interface SocketState {
   owesAwareness: boolean;
   /** Bytes of document data since the first such frame that had to wait, that one included. */
   slowData: number;
+  /** When the last frame of it that had to wait left the queue; Infinity while it waits. */
+  slowDataAt: number;
 }
 
 /** A socket out of its room that closes once the client has read its queue. */
@@ -202,6 +206,7 @@ export class CollabRelay {
       owedSync: null,
       owesAwareness: false,
       slowData: 0,
+      slowDataAt: 0,
     };
     this.#byUser.set(resolved.user.id, state);
     this.#bySocket.set(ws, state);
@@ -330,7 +335,9 @@ export class CollabRelay {
     const closing = this.#closing.get(ws);
     if (!closing) {
       const state = this.#bySocket.get(ws);
-      if (state && this.#authorize(state)) this.#answer(state);
+      if (!state || !this.#authorize(state)) return;
+      if (state.slowDataAt === Infinity && queuedBytes(ws) === 0) state.slowDataAt = Date.now();
+      this.#answer(state);
       return;
     }
     if (closing.pinged) return;
@@ -370,10 +377,12 @@ export class CollabRelay {
     try {
       const held = queuedBytes(state.ws) + (state.owedSync?.byteLength ?? 0);
       const fits = held === 0 || held + bytes + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES;
+      if (held === 0 && Date.now() - state.slowDataAt >= SLOW_DATA_REST_MS) state.slowData = 0;
       const pageTakes = !isData || state.slowData === 0 || state.slowData + bytes <= SLOW_DATA_LIMIT_BYTES;
       if (fits && pageTakes) {
         const sent = state.ws.send(frame.slice());
         if (isData && (sent === -1 || state.slowData > 0)) state.slowData += bytes;
+        if (isData && sent === -1) state.slowDataAt = Infinity;
         if (sent !== 0 && (sent !== -1 || state.slowData <= SLOW_DATA_LIMIT_BYTES)) return true;
       }
     } catch {}
