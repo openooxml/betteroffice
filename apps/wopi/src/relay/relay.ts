@@ -14,6 +14,7 @@ import {
   encodeSyncStep2,
   encodeUpdateFrame,
   stripReservedSyncEntries,
+  TOP_LEVEL_SYNC,
   type ParsedAwarenessEntry,
 } from "./frames";
 
@@ -44,9 +45,11 @@ export interface ResolvedHandle {
 const BACKPRESSURE_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES + 2 * 1024 * 1024;
 const CONTROL_FRAME_HEADROOM_BYTES = 64 * 1024;
 const MAX_FRAME_HEADER_BYTES = 10;
-/** How long a page may still work on what it has read, and what each frame counts beside its bytes. */
-const CLIENT_WORK_MS = 10_000;
-const CLIENT_FRAME_COST = 64;
+/**
+ * Document data for one connection from the first frame that had to wait. A page with more than
+ * MAX_COLLABORATION_FRAME_BYTES of unfinished work disconnects for good; closing before lets it come back.
+ */
+const SLOW_DATA_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES - 1024 * 1024;
 const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
 /** Client ids one socket may keep in awareness; a page announces only its own. */
@@ -72,9 +75,8 @@ interface SocketState {
   /** Requests that came while bytes were queued: the newest state vector, and whether awareness was asked for. */
   owedSync: Uint8Array | null;
   owesAwareness: boolean;
-  /** Bytes the page may not have worked through yet, and when it last had something to read. */
-  unread: number;
-  readingAt: number;
+  /** Bytes of document data since the first such frame that had to wait, that one included. */
+  slowData: number;
 }
 
 /** A socket out of its room that closes once the client has read its queue. */
@@ -199,8 +201,7 @@ export class CollabRelay {
       sequenceFailed: false,
       owedSync: null,
       owesAwareness: false,
-      unread: 0,
-      readingAt: Date.now(),
+      slowData: 0,
     };
     this.#byUser.set(resolved.user.id, state);
     this.#bySocket.set(ws, state);
@@ -329,9 +330,7 @@ export class CollabRelay {
     const closing = this.#closing.get(ws);
     if (!closing) {
       const state = this.#bySocket.get(ws);
-      if (!state || !this.#authorize(state)) return;
-      state.readingAt = Date.now();
-      this.#answer(state);
+      if (state && this.#authorize(state)) this.#answer(state);
       return;
     }
     if (closing.pinged) return;
@@ -364,26 +363,18 @@ export class CollabRelay {
     else this.ping(ws);
   }
 
-  /** A page with more than one largest frame of unfinished work disconnects for good; closing first lets it come back. A lone frame is always sent. */
-  #pageTakes(state: SocketState, frame: Uint8Array, queued: number): boolean {
-    const now = Date.now();
-    if (queued > 0) state.readingAt = now;
-    else if (now - state.readingAt >= CLIENT_WORK_MS) {
-      state.unread = 0;
-      state.readingAt = now;
-    }
-    return state.unread === 0 || state.unread + frame.byteLength + CLIENT_FRAME_COST <= MAX_COLLABORATION_FRAME_BYTES;
-  }
-
   #send(state: SocketState, frame: Uint8Array): boolean {
     if (!this.#authorize(state)) return false;
+    const bytes = frame.byteLength;
+    const isData = frame[0] === TOP_LEVEL_SYNC;
     try {
-      const queued = queuedBytes(state.ws);
-      const held = queued + (state.owedSync?.byteLength ?? 0);
-      const fits = queued === 0 || held + frame.byteLength + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES;
-      if (fits && this.#pageTakes(state, frame, queued) && state.ws.send(frame.slice()) !== 0) {
-        state.unread += frame.byteLength + CLIENT_FRAME_COST;
-        return true;
+      const held = queuedBytes(state.ws) + (state.owedSync?.byteLength ?? 0);
+      const fits = held === 0 || held + bytes + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES;
+      const pageTakes = !isData || state.slowData === 0 || state.slowData + bytes <= SLOW_DATA_LIMIT_BYTES;
+      if (fits && pageTakes) {
+        const sent = state.ws.send(frame.slice());
+        if (isData && (sent === -1 || state.slowData > 0)) state.slowData += bytes;
+        if (sent !== 0 && (sent !== -1 || bytes <= MAX_COLLABORATION_FRAME_BYTES)) return true;
       }
     } catch {}
     this.#close(state, 1013, "delivery dropped, reconnect");

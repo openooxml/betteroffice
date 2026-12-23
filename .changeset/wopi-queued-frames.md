@@ -2,4 +2,4 @@
 "@betteroffice/wopi": patch
 ---
 
-The page no longer reconnects endlessly on slower connections, so edits reach the host.
+On slower connections, the page no longer reconnects after every large change, so edits reach the host.
