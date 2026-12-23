@@ -379,7 +379,7 @@ fn styled_characters<'a>(
 enum TextInsertion<'a> {
     Typing,
     #[cfg(feature = "engine")]
-    Input(Option<Any>),
+    Input(Option<Any>, u32),
     WithEastAsian {
         family: Option<&'a str>,
         inherit_strike: bool,
@@ -885,6 +885,31 @@ impl DeckSession {
         )
     }
 
+    fn typing_mark(&self, story_id: &str, diffs: &[Diff<YChange>], index: u32) -> Option<Any> {
+        link_in_range(diffs, index, index).or_else(|| {
+            let state = self.typing_link.borrow();
+            let (story, end, mark) = state.as_ref()?;
+            if story != story_id || *end != index {
+                return None;
+            }
+            link_in_range(diffs, index.checked_sub(1)?, index).filter(|left| left == mark)
+        })
+    }
+
+    fn deleted_text(&self, story_id: &str, start: u32, end: u32, text: &str) {
+        let mut state = self.typing_link.borrow_mut();
+        if let Some((story, at, _)) = state.as_mut()
+            && story.as_str() == story_id
+            && *at == end
+            && text != "\n"
+            && text.chars().count() == 1
+        {
+            *at = start;
+        } else {
+            *state = None;
+        }
+    }
+
     #[cfg(feature = "engine")]
     pub(crate) fn replace_input(
         &self,
@@ -897,6 +922,9 @@ impl DeckSession {
     ) -> EditResult<TextReceipt> {
         let (start, end) = (range.start, range.end);
         validate_insertion(text, style)?;
+        if start == end && text == "\n" {
+            return self.insert_paragraph_break(context, story_id, start);
+        }
         let (link, joins) = {
             let txn = self.doc.transact();
             let story = story_ref(&txn, story_id)?;
@@ -905,7 +933,12 @@ impl DeckSession {
             let joins = markers_in(&diffs)
                 .iter()
                 .any(|(at, _)| (start..end).contains(at));
-            let link = link_in_range(&diffs, start, end).map(|mark| {
+            let link = if start == end {
+                self.typing_mark(story_id, &diffs, start)
+            } else {
+                link_in_range(&diffs, start, end)
+            };
+            let link = link.map(|mark| {
                 if color_chosen {
                     Link::with_color(&mark, style.color.as_deref(), None)
                 } else {
@@ -914,24 +947,31 @@ impl DeckSession {
             });
             (link, joins)
         };
+        if !joins && !text.contains('\n') {
+            let mode = TextInsertion::Input(link, end);
+            return self.insert_text_with_style(context, story_id, start, text, (style, mode));
+        }
+        let stage = self.stage()?;
         if joins {
-            self.delete_text_joining_paragraphs(context, story_id, start, end)?;
+            stage.delete_text_joining_paragraphs(context, story_id, start, end)?;
         } else if end > start {
-            self.delete_text(context, story_id, start, end)?;
+            stage.delete_text(context, story_id, start, end)?;
         }
         let mut offset = start;
         for (index, line) in text.split('\n').enumerate() {
             if index != 0 {
-                self.insert_paragraph_break(context, story_id, offset)?;
+                stage.insert_paragraph_break(context, story_id, offset)?;
                 offset += 1;
             }
             if !line.is_empty() {
-                let mode = TextInsertion::Input(link.clone());
-                offset = self
+                let mode = TextInsertion::Input(link.clone(), offset);
+                offset = stage
                     .insert_text_with_style(context, story_id, offset, line, (style, mode))?
                     .end;
             }
         }
+        let (_, update) = stage.staged_update(&self.doc.transact().state_vector())?;
+        self.adopt(&stage, update, crate::staging::Adoption::Typing)?;
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
             start,
@@ -1000,6 +1040,14 @@ impl DeckSession {
                 length: final_pilcrow,
             });
         }
+        #[cfg(feature = "engine")]
+        if let TextInsertion::Input(_, end) = &mode
+            && *end > index
+        {
+            story.remove_range(&mut txn, index, *end - index);
+            self.typing_link.take();
+        }
+        let length = text.encode_utf16().count() as u32;
         if !text.is_empty() {
             let mut style = style.clone();
             let diffs = story.diff(&txn, YChange::identity);
@@ -1023,7 +1071,11 @@ impl DeckSession {
             };
             let (east_asian, inherit_strike, link) = match mode {
                 TextInsertion::Typing => {
-                    let link = link_in_range(&diffs, index, index);
+                    let link = if context.origin == crate::EditOrigin::Local {
+                        self.typing_mark(story_id, &diffs, index)
+                    } else {
+                        link_in_range(&diffs, index, index)
+                    };
                     if style.color.is_none()
                         && link
                             .as_ref()
@@ -1035,7 +1087,7 @@ impl DeckSession {
                     (typing_font(), true, link)
                 }
                 #[cfg(feature = "engine")]
-                TextInsertion::Input(mark) => (typing_font(), true, mark),
+                TextInsertion::Input(mark, _) => (typing_font(), true, mark),
                 TextInsertion::WithEastAsian {
                     family,
                     inherit_strike,
@@ -1051,9 +1103,12 @@ impl DeckSession {
                 inherit_strike && !clear_strike,
                 east_asian,
             );
-            set_link(&story, &mut txn, index, text, link);
+            set_link(&story, &mut txn, index, text, link.clone());
+            if context.origin == crate::EditOrigin::Local {
+                self.typing_link
+                    .replace(link.map(|mark| (story_id.to_owned(), index + length, mark)));
+            }
         }
-        let length = text.encode_utf16().count() as u32;
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
             start: index,
@@ -1075,6 +1130,9 @@ impl DeckSession {
         let text = text_in_range(&story, &txn, start, end);
         if end > start {
             story.remove_range(&mut txn, start, end - start);
+            if context.origin == crate::EditOrigin::Local {
+                self.deleted_text(story_id, start, end, &text);
+            }
         }
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
@@ -1180,6 +1238,9 @@ impl DeckSession {
         let text = text_in_range(&story, &txn, start, end);
         if end > start {
             story.remove_range(&mut txn, start, end - start);
+            if context.origin == crate::EditOrigin::Local {
+                self.deleted_text(story_id, start, end, &text);
+            }
         }
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
@@ -1351,6 +1412,7 @@ impl DeckSession {
             (story, has_fields, properties, own_xml, inherited, attrs)
         };
         let paragraph_id = self.next_id("para");
+        self.typing_link.take();
         let mut txn = self.transact_for(context);
         let pilcrow =
             story.insert_embed_with_attributes(&mut txn, index, MapPrelim::default(), attrs);
@@ -1474,6 +1536,7 @@ impl DeckSession {
             });
         }
         story.remove_range(&mut txn, index, 1);
+        self.typing_link.take();
         Ok(())
     }
 }

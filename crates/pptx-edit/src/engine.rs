@@ -1416,8 +1416,9 @@ impl Document {
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
         if let Some(end) = args.replace_end {
-            let replace = || {
-                self.session.replace_input(
+            return self
+                .session
+                .replace_input(
                     &local_context(),
                     &args.story_id,
                     args.index..end,
@@ -1425,13 +1426,7 @@ impl Document {
                     &args.style,
                     args.color_chosen,
                 )
-            };
-            return if args.index == end {
-                replace()
-            } else {
-                self.session.with_undo_capture(replace)
-            }
-            .map_err(message_error);
+                .map_err(message_error);
         }
         self.session
             .insert_text(

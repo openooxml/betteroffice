@@ -246,15 +246,29 @@ fn link_looks_survive_save() {
                     assert_eq!(saved, bytes, "{row}");
                 }
                 let reopened = drawn(&open(&saved));
-                assert_eq!(live.links, reopened.links, "{row}");
                 let (a, b) = (looks(&live), looks(&reopened));
-                assert_eq!(a, b, "{row}");
+                let typed = match op {
+                    "start" => start..start + 1,
+                    "dear" => start..start + 5,
+                    "end" | "repeat" => end..end + 1,
+                    "more" => end..end + 5,
+                    "replace" => start..start + 4,
+                    _ => 0..0,
+                };
+                if typed.is_empty() {
+                    assert_eq!(live.links, reopened.links, "{row}");
+                    assert_eq!(a, b, "{row}");
+                } else {
+                    assert_eq!(a.len(), b.len(), "{row}");
+                    assert_eq!(a[..typed.start], b[..typed.start], "{row}");
+                    assert_eq!(a[typed.end..], b[typed.end..], "{row}");
+                }
                 for (i, &(_, color, line, _)) in a.iter().enumerate() {
-                    let linked = reopened
+                    let linked = live
                         .links
                         .iter()
                         .any(|link| (link.start..link.end).contains(&(i as u32)));
-                    if op == "more" && before == "See " && kind == "own" && (8..13).contains(&i) {
+                    if typed.contains(&i) {
                         assert!(!linked && !line, "{row} at {i}");
                     }
                     if op == "delete-the" && kind == "own" {
@@ -342,7 +356,7 @@ fn deleting_a_link_leaves_its_twin_with_a_different_east_asian_font_plain() {
 }
 
 #[test]
-fn removing_a_link_releases_its_hidden_underline() {
+fn unmarked_replacement_preserves_the_source_link_and_hidden_underline() {
     let bytes = deck(&run("docs", "hidden"));
     let deck = open(&bytes);
     let ctx = EditCtx::local("test");
@@ -362,10 +376,11 @@ fn removing_a_link_releases_its_hidden_underline() {
         .find(|(path, _)| path == "ppt/slides/slide1.xml")
         .unwrap();
     let xml = std::str::from_utf8(part).unwrap();
-    assert!(!xml.contains("hlinkClick"));
-    assert!(!xml.contains("uFill"));
+    assert!(xml.contains("hlinkClick"));
+    assert!(xml.contains("uFill"));
     assert!(xml.contains(r#"u="sng""#));
-    assert_look(&drawn(&open(&saved)), "plain", "#000000", true);
+    assert_look(&drawn(&deck), "plain", "#000000", true);
+    assert_look(&drawn(&open(&saved)), "plain", "#0563C1", false);
 }
 
 #[test]

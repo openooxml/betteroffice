@@ -3202,7 +3202,7 @@ fn segment_matches(
     live_links: bool,
 ) -> bool {
     let source = parse_run_properties(element.child("rPr"));
-    if live_links && !same_link(&source, segment.properties) {
+    if live_links && overrides_link(&source, segment.properties) {
         return false;
     }
     if element.local_name() == "br" {
@@ -3265,7 +3265,61 @@ fn build_paragraph(
     if write.properties_changed || fresh {
         apply_paragraph_properties(&mut paragraph, write, prefixes);
     }
-    let segments = run_segments(&write.runs);
+    let runs = &write.runs;
+    let source_runs = if prefixes.live_links
+        && runs.len() > 1
+        && runs.iter().any(|r| has_link(&r.properties))
+        && runs
+            .iter()
+            .any(|r| !r.text.is_empty() && !has_link(&r.properties))
+        && source_runs
+            .iter()
+            .any(|r| r.child("rPr").and_then(|p| p.child("hlinkClick")).is_some())
+    {
+        paired_runs(&unmarked_runs(runs), source_runs, theme, prefixes)
+    } else {
+        source_runs
+    };
+    let runs = paired_runs(runs, source_runs, theme, prefixes);
+    let position = paragraph
+        .children
+        .iter()
+        .position(|child| {
+            matches!(child, XmlNode::Element(element) if element.local_name() == "endParaRPr")
+        })
+        .unwrap_or(paragraph.children.len());
+    paragraph
+        .children
+        .splice(position..position, runs.into_iter().map(XmlNode::Element));
+    paragraph
+}
+
+fn unmarked_runs(runs: &[RunWrite]) -> Vec<RunWrite> {
+    let mut plain: Vec<RunWrite> = Vec::new();
+    for run in runs {
+        let mut properties = run.properties.clone();
+        properties.hyperlink_relationship_id = None;
+        properties.hyperlink_action = None;
+        properties.hyperlink_text_color = None;
+        properties.underline_no_fill = false;
+        match plain.last_mut() {
+            Some(last) if last.properties == properties => last.text.push_str(&run.text),
+            _ => plain.push(RunWrite {
+                text: run.text.clone(),
+                properties,
+            }),
+        }
+    }
+    plain
+}
+
+fn paired_runs(
+    runs: &[RunWrite],
+    mut source_runs: Vec<XmlElement>,
+    theme: Option<&Theme>,
+    prefixes: &Prefixes,
+) -> Vec<XmlElement> {
+    let segments = run_segments(runs);
     let mut front = 0;
     let mut back = 0;
     let shrinking = source_span_len(&source_runs, 0..source_runs.len())
@@ -3303,24 +3357,8 @@ fn build_paragraph(
         theme,
         prefixes,
     );
-    let mut runs: Vec<XmlNode> = Vec::with_capacity(segments.len());
-    let mut source_runs = source_runs.into_iter();
-    for element in source_runs.by_ref().take(front) {
-        runs.push(XmlNode::Element(element));
-    }
-    runs.extend(rebuilt);
-    for element in source_runs.skip(tail_start - front) {
-        runs.push(XmlNode::Element(element));
-    }
-    let position = paragraph
-        .children
-        .iter()
-        .position(|child| {
-            matches!(child, XmlNode::Element(element) if element.local_name() == "endParaRPr")
-        })
-        .unwrap_or(paragraph.children.len());
-    paragraph.children.splice(position..position, runs);
-    paragraph
+    source_runs.splice(front..tail_start, rebuilt);
+    source_runs
 }
 
 /// Target slice rebuilt onto one source run.
@@ -3340,11 +3378,11 @@ fn span_elements(
     span: Range<usize>,
     theme: Option<&Theme>,
     prefixes: &Prefixes,
-) -> Vec<XmlNode> {
+) -> Vec<XmlElement> {
     if source_runs.is_empty() {
         return segments
             .iter()
-            .map(|segment| XmlNode::Element(segment_element(segment, None, theme, prefixes)))
+            .map(|segment| segment_element(segment, None, theme, prefixes))
             .collect();
     }
     let ranges = align_span(segments, source_runs, span);
@@ -3372,9 +3410,7 @@ fn span_elements(
                 } else {
                     None
                 };
-                output.push(XmlNode::Element(segment_element(
-                    segment, template, theme, prefixes,
-                )));
+                output.push(segment_element(segment, template, theme, prefixes));
                 last_source = None;
                 offset += 1;
                 break;
@@ -3389,21 +3425,16 @@ fn span_elements(
             } else {
                 segment_element(&piece, source.child("rPr"), theme, prefixes)
             };
-            let previous = output.last_mut().and_then(|node| match node {
-                XmlNode::Element(previous)
-                    if last_source == Some(range.source)
-                        && previous.local_name() == "r"
-                        && element.local_name() == "r"
-                        && previous.child("rPr") == element.child("rPr") =>
-                {
-                    previous.child_mut("t")
-                }
-                _ => None,
-            });
-            if let Some(previous) = previous {
+            if let Some(previous) = output.last_mut()
+                && last_source == Some(range.source)
+                && previous.local_name() == "r"
+                && element.local_name() == "r"
+                && previous.child("rPr") == element.child("rPr")
+                && let Some(previous) = previous.child_mut("t")
+            {
                 previous.children.push(XmlNode::Text(piece.text.to_owned()));
             } else {
-                output.push(XmlNode::Element(element));
+                output.push(element);
             }
             last_source = Some(range.source);
             offset += length;
@@ -3839,7 +3870,7 @@ fn apply_run_properties(
         }
     }
     let source = parse_run_properties(Some(base));
-    if prefixes.live_links && !same_link(&source, properties) {
+    if prefixes.live_links && overrides_link(&source, properties) {
         if properties.hyperlink_text_color == Some(true)
             && source.hyperlink_relationship_id == properties.hyperlink_relationship_id
             && source.hyperlink_action == properties.hyperlink_action
@@ -4090,14 +4121,12 @@ fn has_link(run: &RunProperties) -> bool {
             .is_some_and(|action| !action.is_empty())
 }
 
-fn same_link(a: &RunProperties, b: &RunProperties) -> bool {
-    if !has_link(b) {
-        return !has_link(a);
-    }
-    a.hyperlink_relationship_id == b.hyperlink_relationship_id
-        && a.hyperlink_action == b.hyperlink_action
-        && a.hyperlink_text_color == b.hyperlink_text_color
-        && a.underline_no_fill == b.underline_no_fill
+fn overrides_link(source: &RunProperties, mark: &RunProperties) -> bool {
+    has_link(mark)
+        && (source.hyperlink_relationship_id != mark.hyperlink_relationship_id
+            || source.hyperlink_action != mark.hyperlink_action
+            || source.hyperlink_text_color != mark.hyperlink_text_color
+            || source.underline_no_fill != mark.underline_no_fill)
 }
 
 fn keep_link_text_color(link: &mut XmlElement, prefixes: &Prefixes) {
@@ -4127,14 +4156,9 @@ fn keep_link_text_color(link: &mut XmlElement, prefixes: &Prefixes) {
 }
 
 fn apply_link(base: &mut XmlElement, run: &RunProperties, prefixes: &Prefixes) {
-    let removing = !has_link(run);
     base.children.retain(|node| {
-        !matches!(node, XmlNode::Element(element) if element.local_name() == "hlinkClick"
-            || (removing && element.local_name() == "uFill" && element.child("noFill").is_some()))
+        !matches!(node, XmlNode::Element(element) if element.local_name() == "hlinkClick")
     });
-    if removing {
-        return;
-    }
     let mut link = XmlElement::new(prefixes.drawing("hlinkClick"));
     if let Some(id) = &run.hyperlink_relationship_id {
         link.set_attribute(prefixes.relationship("id"), id.clone());

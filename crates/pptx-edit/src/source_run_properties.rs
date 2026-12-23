@@ -794,14 +794,9 @@ fn collect_stories<'a>(
 struct LinkToken {
     token: Token,
     mark: Option<Any>,
-    color: Option<std::sync::Arc<str>>,
 }
 
-fn link_tokens(
-    body: &pptx_parse::TextBody,
-    theme: &ooxml_drawingml::Theme,
-    key: &str,
-) -> (Vec<LinkToken>, HashMap<String, String>) {
+fn link_tokens(body: &pptx_parse::TextBody, key: &str) -> (Vec<LinkToken>, HashMap<String, String>) {
     let mut tokens = Vec::new();
     let mut empty = HashMap::new();
     for (index, paragraph) in body.paragraphs.iter().enumerate() {
@@ -813,13 +808,9 @@ fn link_tokens(
                 continue;
             }
             let mark = mark.map(|link| link.attribute());
-            let color = crate::style_from_run_properties(&run.properties, Some(theme))
-                .color
-                .map(std::sync::Arc::<str>::from);
             tokens.extend(run.text.chars().map(|ch| LinkToken {
                 token: Token::Char(ch),
                 mark: mark.clone(),
-                color: color.clone(),
             }));
         }
         if fields.iter().any(Option::is_some) {
@@ -831,7 +822,6 @@ fn link_tokens(
         tokens.push(LinkToken {
             token: Token::Paragraph(index),
             mark: None,
-            color: None,
         });
     }
     (tokens, empty)
@@ -850,8 +840,6 @@ pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>)
         .collect();
     let mut patches = Vec::new();
     let mut fields = Vec::new();
-    let projection = std::cell::LazyCell::new(|| projected_links(session, &snapshot, package));
-    let mut complete = true;
     for slide in &snapshot.slides {
         let Some(part) = slide
             .source_part_path
@@ -860,9 +848,6 @@ pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>)
         else {
             continue;
         };
-        let theme = std::cell::LazyCell::new(|| {
-            pptx_parse::slide_theme(package, Some(&part.part_path), None)
-        });
         links::visit(&slide.shapes, &mut |shape, live| {
             let Some(body) = crate::target::slide_body(part, slide, shape, &live.id) else {
                 return Ok(());
@@ -876,13 +861,12 @@ pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>)
                 return Ok(());
             }
             let key = crate::table::storage_key(&session.doc.transact(), &live.id)?;
-            let (tokens, empty) = link_tokens(body, &theme, &key);
+            let (tokens, empty) = link_tokens(body, &key);
             let Some((story, replayed)) =
                 import
                     .recovery
                     .story(&session.doc, session.package(), &key)?
             else {
-                complete = false;
                 return Ok(());
             };
             if !empty.is_empty() {
@@ -907,50 +891,18 @@ pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>)
                 for (i, position) in positions.iter_mut().enumerate() {
                     position.get_or_insert(i);
                 }
-            } else if let ([source], [paragraph]) = (&body.paragraphs[..], &live.paragraphs[..])
-                && matches!(&source.runs[..], [run] if !run.text.is_empty() && !run.line_break)
-                && paragraph.preserved_xml.is_none()
-                && paragraph.source_paragraphs.is_empty()
-                && crate::paragraph::source_paragraph(body, &live.id, &paragraph.id).is_some()
-            {
-                for (unit, position) in story.units.iter().zip(&mut positions) {
-                    if matches!(unit.token, Token::Char(ch) if ch != '\n') {
-                        position.get_or_insert(0);
-                    }
-                }
             }
             let mut ranges = Vec::new();
-            let mut colors = live.paragraphs.iter().flat_map(|p| {
-                p.runs
-                    .iter()
-                    .flat_map(|run| run.text.chars().map(move |_| run.style.color.as_deref()))
-            });
-            for (i, (unit, position)) in story.units.iter().zip(positions).enumerate() {
-                if !matches!(unit.token, Token::Char(_)) {
-                    continue;
-                }
-                let color = colors.next().flatten();
-                let mark = if let Some(position) = position {
-                    let source = &tokens[position];
-                    source
-                        .mark
-                        .as_ref()
-                        .map(|mark| Link::with_color(mark, color, source.color.as_deref()))
-                } else if let Some(mark) = projection.get(&live.id).and_then(|marks| marks.get(i)) {
-                    mark.clone()
-                } else {
-                    complete = false;
-                    return Ok(());
-                };
-                if let Some(mark) = mark {
-                    append_range(&mut ranges, unit, mark);
+            for (unit, position) in story.units.iter().zip(positions) {
+                if let Some(mark) = position.and_then(|i| tokens[i].mark.as_ref()) {
+                    append_range(&mut ranges, unit, mark.clone());
                 }
             }
             patches.push((story.text.clone(), ranges));
             Ok(())
         })?;
     }
-    if !complete || patches.is_empty() {
+    if patches.is_empty() {
         return Ok(());
     }
     let json = serde_json::to_value(package).map_err(|error| EditError::Json(error.to_string()))?;
@@ -965,74 +917,6 @@ pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>)
     txn.get_or_insert_map(META)
         .insert(&mut txn, links::FILLED, true);
     Ok(())
-}
-
-/// One legacy write shares run alignment, field donors and joined XML with save.
-fn projected_links(
-    session: &DeckSession,
-    current: &DeckSnapshot,
-    package: &pptx_parse::PptxPackage,
-) -> HashMap<String, Vec<Option<Any>>> {
-    fn collect(
-        live: &[ShapeSnapshot],
-        saved: &[pptx_parse::ShapeNode],
-        marks: &mut HashMap<String, Vec<Option<Any>>>,
-    ) {
-        use pptx_parse::{GraphicFrameData, ShapeNode};
-        for (shape, node) in live.iter().zip(saved) {
-            let mut record = |story: &StorySnapshot, body: &pptx_parse::TextBody| {
-                if story.paragraphs.len() != body.paragraphs.len()
-                    || story
-                        .paragraphs
-                        .iter()
-                        .zip(&body.paragraphs)
-                        .any(|(live, saved)| {
-                            live.runs
-                                .iter()
-                                .flat_map(|run| run.text.chars())
-                                .ne(saved.runs.iter().flat_map(|run| run.text.chars()))
-                        })
-                {
-                    return;
-                }
-                let mut values = Vec::new();
-                for paragraph in &body.paragraphs {
-                    for run in &paragraph.runs {
-                        let mark = Link::from_run(&run.properties).map(|m| m.attribute());
-                        values.extend(run.text.chars().map(|_| mark.clone()));
-                    }
-                    values.push(None);
-                }
-                marks.insert(story.id.clone(), values);
-            };
-            match node {
-                ShapeNode::Group(group) => collect(&shape.children, &group.children, marks),
-                ShapeNode::Shape(source) => {
-                    if let (Some(story), Some(body)) = (shape.text_stories.first(), &source.text) {
-                        record(story, body);
-                    }
-                }
-                ShapeNode::GraphicFrame(frame) => {
-                    if let GraphicFrameData::Table(table) = &frame.data {
-                        let cells = table.rows.iter().flat_map(|row| &row.cells);
-                        for (story, cell) in shape.text_stories.iter().zip(cells) {
-                            record(story, &cell.text);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut marks = HashMap::new();
-    if let Ok(baseline) = crate::baseline_snapshot(package)
-        && let Ok(saved) = crate::save::legacy_text_projection(session, current, &baseline, package)
-    {
-        for (slide, part) in current.slides.iter().zip(&saved.slides) {
-            collect(&slide.shapes, &part.shapes, &mut marks);
-        }
-    }
-    marks
 }
 
 /// Tokenizes each source story whose values differ anywhere from what a legacy seed stored.

@@ -116,6 +116,7 @@ pub struct DeckSession {
     id_counter: AtomicU64,
     package: Arc<PptxPackage>,
     undo: RefCell<DeckUndoManager>,
+    typing_link: RefCell<Option<(String, u32, yrs::Any)>>,
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
@@ -241,6 +242,7 @@ impl DeckSession {
             id_counter: AtomicU64::new(id_counter),
             package,
             undo: RefCell::new(undo),
+            typing_link: Default::default(),
             table_edits: Default::default(),
             discarded_tables: Default::default(),
             collaborative: Default::default(),
@@ -487,10 +489,12 @@ impl DeckSession {
     }
 
     pub fn undo(&self) -> bool {
+        self.typing_link.take();
         self.undo.borrow_mut().undo()
     }
 
     pub fn redo(&self) -> bool {
+        self.typing_link.take();
         self.undo.borrow_mut().redo()
     }
 

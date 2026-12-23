@@ -3,7 +3,8 @@
 mod support;
 
 use pptx_edit::{
-    DeckSession, EditCtx, EditRequest, EditStep, TextRange, TextStyle, TextStylePatch, TextTarget,
+    DeckSession, EditCtx, EditRequest, EditStep, TextParagraphDraft, TextRange, TextRunDraft,
+    TextStyle, TextStylePatch, TextTarget,
 };
 use serde_json::Value;
 
@@ -145,9 +146,18 @@ fn edit(session: &DeckSession, step: &str) {
     };
     match step {
         "none" => {}
-        "type" => {
+        "type" | "black" => {
+            let style = TextStyle {
+                color: (step == "black").then(|| "#000000".into()),
+                ..Default::default()
+            };
+            session.insert_text(&ctx, id, 2, "X", &style).unwrap();
+        }
+        "two-calls" | "inside" => {
+            let (start, end) = if step == "inside" { (1, 3) } else { (0, 4) };
+            session.delete_text(&ctx, id, start, end).unwrap();
             session
-                .insert_text(&ctx, id, 2, "X", &TextStyle::default())
+                .insert_text(&ctx, id, start, "help", &TextStyle::default())
                 .unwrap();
         }
         "letters" => {
@@ -160,7 +170,7 @@ fn edit(session: &DeckSession, step: &str) {
                 choose(at, at + 1);
             }
         }
-        "whole" | "part" | "recolour" => {
+        "whole" | "part" | "recolour" | "typing" => {
             if step == "recolour" {
                 choose(1, 3);
             }
@@ -178,11 +188,18 @@ fn edit(session: &DeckSession, step: &str) {
                 history: Default::default(),
                 steps: vec![EditStep::ReplaceText {
                     target,
-                    text: "help".into(),
+                    text: if step == "typing" { "h" } else { "help" }.into(),
                     expect: None,
                 }],
             };
             assert!(session.apply_edits(&request).unwrap().unwrap().applied);
+            if step == "typing" {
+                for (at, letter) in [(1, "e"), (2, "l"), (3, "p")] {
+                    session
+                        .insert_text(&ctx, id, at, letter, &TextStyle::default())
+                        .unwrap();
+                }
+            }
         }
         "split" | "join" => {
             session.insert_paragraph_break(&ctx, id, 2).unwrap();
@@ -242,13 +259,16 @@ fn check(session: &DeckSession, attributes: &str, step: &str, row: &str) {
             text.push_str(piece);
         }
         let expected = match step {
-            "type" => "doXcs",
+            "type" | "black" => "doXcs",
             "letters" => "doXYZcs",
-            "whole" | "recolour" => "help",
-            "part" => "dhelps",
+            "whole" | "recolour" | "two-calls" | "typing" => "help",
+            "part" | "inside" => "dhelps",
             _ => "docs",
         };
         assert_eq!(text, expected, "{row}");
+        if step == "black" {
+            assert!(!xml.contains("hlinkClr"), "{row}: {xml}");
+        }
         if step == "split" {
             assert_eq!(xml.matches("<a:p>").count(), 2, "{row}");
         }
@@ -269,7 +289,7 @@ fn saved_links_across_edits_and_copies() {
             let source = file(place, kind, "");
             for step in [
                 "type", "letters", "whole", "part", "recolour", "split", "join", "copy", "twice",
-                "delete",
+                "delete", "two-calls", "inside", "typing", "black",
             ] {
                 let row = format!("{place} {kind} {step}");
                 let fresh = DeckSession::open(&source, 811).unwrap();
@@ -291,21 +311,66 @@ fn saved_links_across_edits_and_copies() {
     }
 }
 
-#[test]
-fn legacy_insertions_follow_the_source_run_in_a_mixed_paragraph() {
-    let runs = format!(
-        r#"<a:r><a:t>A</a:t></a:r><a:r><a:rPr><a:hlinkClick {TOOLTIP}/></a:rPr>
-        <a:t>docs</a:t></a:r><a:r><a:rPr><a:hlinkClick {JUMP}/></a:rPr><a:t>Z</a:t></a:r>"#
-    );
+fn mixed_file(runs: &str) -> Vec<u8> {
     let mut parts = ooxml_opc::unzip_parts(&file("shape", TOOLTIP, "")).unwrap();
     let (_, part) = parts.iter_mut().find(|(path, _)| path == SLIDE).unwrap();
     let mut xml = String::from_utf8(part.clone()).unwrap();
     xml.replace_range(
         xml.find("<a:r>").unwrap()..xml.find("</a:r>").unwrap() + 6,
-        &runs,
+        runs,
     );
     *part = xml.into_bytes();
-    let source = ooxml_opc::rezip_parts(&parts).unwrap();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn rewriting_both_sides_keeps_the_link_between_them() {
+    let source = mixed_file(&format!(
+        r#"<a:r><a:t>A</a:t></a:r><a:r><a:rPr><a:hlinkClick {TOOLTIP}/></a:rPr><a:t>docs</a:t></a:r><a:r><a:t>Z</a:t></a:r>"#
+    ));
+    let session = DeckSession::open(&source, 829).unwrap();
+    let story = &session.snapshot().unwrap().slides[0].shapes[0].text_stories[0].id;
+    let draft = TextParagraphDraft {
+        alignment: None,
+        bullet: None,
+        runs: vec![TextRunDraft {
+            text: "BdocsY".into(),
+            style: TextStyle::default(),
+        }],
+    };
+    session
+        .set_story_paragraphs(&EditCtx::local("user"), story, &[draft])
+        .unwrap();
+    let package = pptx_parse::parse_pptx(&session.save().unwrap()).unwrap();
+    let xml = std::str::from_utf8(package.part_bytes(SLIDE).unwrap()).unwrap();
+    assert!(xml.contains("<a:t>B</a:t>") && xml.contains("<a:t>Y</a:t>"), "{xml}");
+    assert!(
+        xml.contains(&format!(r#"<a:hlinkClick {TOOLTIP}/></a:rPr><a:t>docs</a:t>"#)),
+        "{xml}"
+    );
+}
+
+#[test]
+fn undo_restores_text_deleted_before_source_attachment() {
+    let source = file("shape", TOOLTIP, "");
+    let update = legacy_state(&source, 2.4, "none");
+    let session = DeckSession::open_from_update(&update, 830).unwrap();
+    let story = &session.snapshot().unwrap().slides[0].shapes[0].text_stories[0].id;
+    session
+        .delete_text(&EditCtx::local("user"), story, 0, 4)
+        .unwrap();
+    let session = session.attach_source_if_matching(&source).unwrap();
+    assert!(session.undo());
+    check(&session, TOOLTIP, "none", "undo after attachment");
+    assert_eq!(session.save().unwrap(), source);
+}
+
+#[test]
+fn legacy_insertions_follow_the_source_run_in_a_mixed_paragraph() {
+    let source = mixed_file(&format!(
+        r#"<a:r><a:t>A</a:t></a:r><a:r><a:rPr><a:hlinkClick {TOOLTIP}/></a:rPr>
+        <a:t>docs</a:t></a:r><a:r><a:rPr><a:hlinkClick {JUMP}/></a:rPr><a:t>Z</a:t></a:r>"#
+    ));
     let update = legacy_state(&source, 2.4, "type");
     let left = DeckSession::open_from_update_with_source(&update, &source, 827).unwrap();
     let right = DeckSession::open_from_update_with_source(&update, &source, 828).unwrap();
@@ -330,19 +395,22 @@ fn legacy_insertions_follow_the_source_run_in_a_mixed_paragraph() {
 }
 
 #[test]
-fn concurrent_split_and_source_attachment() {
+fn concurrent_split_or_copy_and_source_attachment() {
     for place in ["shape", "group", "cell"] {
         for kind in [ADDRESS, JUMP, TOOLTIP] {
             let source = file(place, kind, "");
             let update = legacy_state(&source, 2.4, "none");
-            for (a, b) in [(820, 821), (821, 820)] {
-                let left = DeckSession::open_from_update_with_source(&update, &source, a).unwrap();
-                let right = DeckSession::open_from_update(&update, b).unwrap();
-                edit(&right, "split");
-                exchange(&left, &right);
-                let right = right.attach_source_if_matching(&source).unwrap();
-                for deck in [&left, &right] {
-                    check(deck, kind, "split", place);
+            for step in ["split", "copy"] {
+                for (a, b) in [(820, 821), (821, 820)] {
+                    let left =
+                        DeckSession::open_from_update_with_source(&update, &source, a).unwrap();
+                    let right = DeckSession::open_from_update(&update, b).unwrap();
+                    edit(&right, step);
+                    exchange(&left, &right);
+                    let right = right.attach_source_if_matching(&source).unwrap();
+                    for deck in [&left, &right] {
+                        check(deck, kind, step, place);
+                    }
                 }
             }
         }

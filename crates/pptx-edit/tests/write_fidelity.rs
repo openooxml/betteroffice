@@ -2515,7 +2515,7 @@ fn a_field_in_an_edited_span_keeps_its_binding_until_its_text_changes() {
 }
 
 #[test]
-fn text_typed_at_the_end_of_a_link_is_plain() {
+fn text_typed_at_the_end_of_a_link_stays_linked() {
     let session = open();
     let story_id = linked_story(&session);
     session
@@ -2535,7 +2535,7 @@ fn text_typed_at_the_end_of_a_link_is_plain() {
     let shape = linked_shape_xml(&saved);
     assert!(
         shape.contains(&format!(
-            r#"{LINK_RUN}<a:t>the docs</a:t></a:r><a:r><a:rPr b="1" lang="en-US"/><a:t>X</a:t></a:r><a:r><a:rPr lang="en-US"/><a:t> today </a:t></a:r>"#
+            r#"{LINK_RUN}<a:t>the docs</a:t></a:r><a:r><a:rPr b="1" lang="en-US"><a:hlinkClick r:id="rId2"/></a:rPr><a:t>X</a:t></a:r><a:r><a:rPr lang="en-US"/><a:t> today </a:t></a:r>"#
         )),
         "{shape}"
     );
@@ -2545,7 +2545,7 @@ fn text_typed_at_the_end_of_a_link_is_plain() {
         vec![
             ("See ".to_owned(), None, None),
             ("the docs".to_owned(), Some("rId2".to_owned()), None),
-            ("X".to_owned(), None, Some(true)),
+            ("X".to_owned(), Some("rId2".to_owned()), Some(true)),
             (" today ".to_owned(), None, None),
             ("1".to_owned(), None, None),
         ]

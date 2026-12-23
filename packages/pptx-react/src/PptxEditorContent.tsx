@@ -526,6 +526,7 @@ export function PptxEditorContent({
   const [dragPreview, setDragPreview] = useState<ShapeDragPreview | null>(null);
   const [textBoxPreview, setTextBoxPreview] = useState<TextBoxPreview | null>(null);
   const [textStyle, setTextStyle, textStyleRef] = useSyncedState(initialStyle);
+  const colorCaret = useRef<PptxTextSelection | null>(null);
   const [zoom, setZoom, zoomRef] = useSyncedState<PptxZoom>(initialPptxZoom(initialZoom));
   const [activeTool, setActiveTool, activeToolRef] = useSyncedState<PptxEditorTool>('select');
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
@@ -1460,6 +1461,7 @@ export function PptxEditorContent({
 
   useEffect(() => {
     const handle = handleRef.current;
+    colorCaret.current = null;
     if (!handle || !selection) return;
     try {
       const current = modelRef.current;
@@ -2319,8 +2321,11 @@ export function PptxEditorContent({
       if (input.key === 'Enter' || isCharacter(input)) {
         const text = input.key === 'Enter' ? '\n' : input.key;
         const style = insertionStyle(textStyleRef.current);
-        if (start !== end && !backend) {
-          presentationReplaceText(handle, selection.storyId, start, end, text, style);
+        const chosen = colorCaret.current;
+        const colorChosen = chosen !== null && chosen === selectionRef.current &&
+          chosen.storyId === selection.storyId && chosen.focus === start && start === end;
+        if (!backend && (start !== end || (colorChosen && text !== '\n'))) {
+          presentationReplaceText(handle, selection.storyId, start, end, text, style, colorChosen);
         } else {
           if (start !== end) handle.deleteText(selection.storyId, start, end);
           if (text === '\n') handle.insertParagraphBreak(selection.storyId, start);
@@ -2355,7 +2360,10 @@ export function PptxEditorContent({
     setTextStyle((current) => ({ ...current, ...patch,
       ...(patch.strike === 'noStrike' ? { strike: undefined } : {}) }));
     if (selection) {
-      if (selection.anchor === selection.focus) return true;
+      if (selection.anchor === selection.focus) {
+        if (patch.color !== undefined) colorCaret.current = selection;
+        return true;
+      }
       handle.formatText(
         selection.storyId,
         Math.min(selection.anchor, selection.focus),

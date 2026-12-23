@@ -92,20 +92,6 @@ impl ParagraphData {
 
 type RunData = HashMap<String, Vec<ParagraphData>>;
 
-pub(crate) fn legacy_text_projection(
-    session: &DeckSession,
-    current: &DeckSnapshot,
-    baseline: &DeckSnapshot,
-    source: &PptxPackage,
-) -> EditResult<PptxPackage> {
-    let data = collect_run_data(session, current)?;
-    let origins = comment_copy_origins(&session.doc.transact())?;
-    let deck = deck_write(current, baseline, session, &HashMap::new(), &origins, &data)?;
-    let bytes = pptx_parse::write_pptx_with_edits(source, &deck)
-        .map_err(|error| EditError::Write(error.to_string()))?;
-    crate::parse_source_package(source, &bytes)
-}
-
 pub(crate) fn collect_run_data(
     session: &DeckSession,
     snapshot: &DeckSnapshot,
@@ -133,14 +119,12 @@ pub(crate) fn collect_run_data(
             for (index, fonts) in fonts.into_iter().enumerate() {
                 let links = marks.paragraph(id, index).cloned().unwrap_or_default();
                 let paragraph = &story.paragraphs[index];
-                let links_changed = marks.known()
+                let links_changed = !links.spans.is_empty()
                     && source
                         .and_then(|body| {
                             crate::paragraph::source_paragraph(body, id, &paragraph.id)
                         })
-                        .map(ParagraphLinks::from_source)
-                        .unwrap_or_default()
-                        != links;
+                        .is_none_or(|source| links.overrides(source));
                 paragraphs.push(ParagraphData {
                     fonts,
                     links,
@@ -1183,4 +1167,149 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
             content_type: pending.content_type.clone(),
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EditCtx, ProposalEdit, ProposalRequest, TextParagraphDraft, TextRunDraft, TextStyle,
+    };
+
+    #[allow(dead_code)]
+    mod support {
+        include!("../../pptx-parse/tests/support/header_footer.rs");
+    }
+
+    fn characters(bytes: &[u8]) -> Vec<(char, Option<String>)> {
+        let package = pptx_parse::parse_pptx(bytes).unwrap();
+        let mut result = Vec::new();
+        for slide in &package.slides {
+            let xml = std::str::from_utf8(package.part_bytes(&slide.part_path).unwrap()).unwrap();
+            assert!(!xml.contains("hlinkClr"), "{xml}");
+            let mut clicks = xml.split("<a:hlinkClick").skip(1);
+            let ShapeNode::Shape(shape) = &slide.shapes[0] else {
+                panic!()
+            };
+            for paragraph in &shape.text.as_ref().unwrap().paragraphs {
+                for run in &paragraph.runs {
+                    let mark = run.properties.hyperlink_text_color.map(|_| {
+                        let click = clicks.next().unwrap();
+                        let (attrs, rest) = click.split_once('>').unwrap();
+                        let children = rest.split_once("</a:hlinkClick>").map_or("", |(s, _)| s);
+                        format!("{attrs}>{children}")
+                    });
+                    if run.field_type.is_some() {
+                        result.push(('#', mark.clone()));
+                    }
+                    result.extend(run.text.chars().map(|ch| (ch, mark.clone())));
+                }
+                result.push(('¶', None));
+            }
+        }
+        result
+    }
+
+    fn edit(session: &DeckSession, story: &StorySnapshot, op: &str, i: usize, j: usize) {
+        let ctx = EditCtx::local("user");
+        let id = &story.id;
+        let (start, end) = (i as u32, j as u32);
+        let style = TextStyle::default();
+        match op {
+            "type" => {
+                session.delete_text(&ctx, id, start, end).unwrap();
+                session.insert_text(&ctx, id, start, "help", &style).unwrap();
+            }
+            "letters" => {
+                session
+                    .replace_text(&ctx, id, start, end, "h", &style)
+                    .unwrap();
+                for (offset, ch) in [(1, "e"), (2, "l"), (3, "p")] {
+                    session
+                        .insert_text(&ctx, id, start + offset, ch, &style)
+                        .unwrap();
+                }
+            }
+            "undo" => {
+                session.delete_text(&ctx, id, start, end).unwrap();
+                assert!(session.undo());
+                let slide = &session.slide_ids().unwrap()[0];
+                session.duplicate_slide(&ctx, slide, 1).unwrap();
+            }
+            "set" | "proposal" => {
+                let mut text = story.plain_text();
+                text.replace_range(j - 1..j, "Y");
+                text.replace_range(i..i + 1, "X");
+                let paragraphs = vec![TextParagraphDraft {
+                    alignment: None,
+                    bullet: None,
+                    runs: vec![TextRunDraft { text, style }],
+                }];
+                if op == "set" {
+                    session.set_story_paragraphs(&ctx, id, &paragraphs).unwrap();
+                } else {
+                    let proposal = session
+                        .propose(ProposalRequest {
+                            agent_id: "agent".into(),
+                            note: None,
+                            edits: vec![ProposalEdit::SetStoryParagraphs {
+                                story_id: id.clone(),
+                                paragraphs,
+                            }],
+                        })
+                        .unwrap();
+                    session.accept_proposal(&proposal.id, false).unwrap();
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn every_character_linked_by_the_legacy_writer_keeps_its_link() {
+        let jump = r#"action="ppaction://hlinkshowjump?jump=nextslide" r:id="""#;
+        let click = r#"<a:rPr><a:hlinkClick r:id="docs" tooltip="Help"><a:snd r:embed="chime"/></a:hlinkClick></a:rPr>"#;
+        let run = |text| format!("<a:r>{click}<a:t>{text}</a:t></a:r>");
+        for middle in [
+            run("docs"),
+            format!("{}<a:br>{click}</a:br>{}", run("do"), run("cs")),
+            support::field("slidenum", "7").replace("<a:t>", &format!("{click}<a:t>"))
+                + &run("docs"),
+            run("do") + &run("cs").replace(r#"r:id="docs""#, jump),
+        ] {
+            let xml = format!("<a:p><a:r><a:t>A</a:t></a:r>{middle}<a:r><a:t>Z</a:t></a:r></a:p>");
+            let shape = support::placeholder(2, "body", &xml, false);
+            let bytes = support::deck(&[(&shape, false)], "", "", "", None);
+            let package = pptx_parse::parse_pptx(&bytes).unwrap();
+            let baseline = baseline_snapshot(&package).unwrap();
+            let story = &baseline.slides[0].shapes[0].text_stories[0];
+            let len = story.plain_text().len();
+            for (i, j) in (0..len).flat_map(|i| (i + 1..=len).map(move |j| (i, j))) {
+                for op in ["type", "letters", "set", "proposal", "undo"] {
+                    let session = DeckSession::open(&bytes, 965).unwrap();
+                    edit(&session, story, op, i, j);
+                    let deck = deck_write(
+                        &session.snapshot().unwrap(),
+                        &baseline,
+                        &session,
+                        &HashMap::new(),
+                        &HashMap::new(),
+                        &HashMap::new(),
+                    )
+                    .unwrap();
+                    let legacy = pptx_parse::write_pptx_with_edits(&package, &deck).unwrap();
+                    let legacy = characters(&legacy);
+                    let saved = characters(&session.save().unwrap());
+                    let row = format!("{middle} {op} {i}..{j}");
+                    assert_eq!(legacy.len(), saved.len(), "{row}");
+                    for ((ch, old), (actual, new)) in legacy.into_iter().zip(saved) {
+                        assert_eq!(actual, ch, "{row}");
+                        if old.is_some() {
+                            assert_eq!(new, old, "{row} {ch}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

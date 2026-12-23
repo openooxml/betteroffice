@@ -1387,7 +1387,7 @@ describe('PptxEditor in-thread editing cues', () => {
     }
   });
 
-  it('keeps a whole link when typing over it and undoes the replacement in one step', async () => {
+  async function openLinkedText() {
     const zip = await JSZip.loadAsync(file);
     const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/);
     const target = (await Promise.all(slides.map(async (part) => ({
@@ -1400,21 +1400,46 @@ describe('PptxEditor in-thread editing cues', () => {
     const linked = await zip.generateAsync({ type: 'uint8array' });
     const { api, view, slide } = await open(false, linked);
     const shape = slide.shapes.find(({ name }) => name === textBoxName)!;
+    const saved = async () => (await JSZip.loadAsync(api.save())).file(target.path)!.async('string');
+    return { api, view, shape, saved, action };
+  }
+
+  it('keeps a whole link when typing over it and undoes the replacement in one step', async () => {
+    const { api, view, shape, saved, action } = await openLinkedText();
     act(() => {
       expect(api.selectText({
         slide: 1, shapeId: shape.id, storyId: shape.textStories[0]!.id, start: 0, end: 'docs'.length,
       })).toBe(true);
     });
     const stage = view.getByRole('application');
-    const saved = async () => (await JSZip.loadAsync(api.save())).file(target.path)!.async('string');
-    fireEvent.keyDown(stage, { key: 'X' });
+    for (const key of 'help') fireEvent.keyDown(stage, { key });
     const xml = await saved();
-    const run = xml.split('<a:r>').find((part) => part.includes('<a:t>X</a:t>'))!;
+    const run = xml.split('<a:r>').find((part) => part.includes('<a:t>help</a:t>'))!;
     expect(run).toContain(action);
     expect(run).toContain('tooltip="Read help"');
+    expect(run).not.toContain('hlinkClr');
     fireEvent.keyDown(stage, { key: 'z', ...mod() });
     expect(await saved()).toContain('<a:t>docs</a:t>');
     expect(api.handle.canUndo()).toBe(false);
+  }, 60_000);
+
+  it('uses the colour chosen at the caret inside a link', async () => {
+    const { api, view, shape, saved, action } = await openLinkedText();
+    const caret = { slide: 1, shapeId: shape.id, storyId: shape.textStories[0]!.id, start: 2, end: 2 };
+    act(() => { expect(api.selectText(caret)).toBe(true); });
+    await act(async () => {
+      expect(await api.commands.execute('textColor', { color: '#008833' })).toMatchObject({ ok: true });
+    });
+    fireEvent.keyDown(view.getByRole('application'), { key: 'X' });
+    const box = api.handle.layoutSlide(0).primitives.find((item) =>
+      item.kind === 'textBox' && item.storyId === caret.storyId);
+    if (box?.kind !== 'textBox') throw new Error('Missing link text');
+    expect(box.paragraphs[0]!.runs.find((run) => run.text === 'X')).toMatchObject({
+      color: '#008833', underline: true,
+    });
+    const run = (await saved()).split('<a:r>').find((part) => part.includes('<a:t>X</a:t>'))!;
+    expect(run).toContain(action);
+    expect(run).toContain('hlinkClr');
   }, 60_000);
 
   async function open(readOnly: boolean, source = file) {

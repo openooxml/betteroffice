@@ -8209,7 +8209,11 @@ fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle
     let linked = properties
         .hyperlink_relationship_id
         .as_deref()
-        .is_some_and(|id| !id.is_empty());
+        .is_some_and(|id| !id.is_empty())
+        || properties
+            .hyperlink_action
+            .as_deref()
+            .is_some_and(|action| !action.is_empty());
     TextStyle {
         bold: properties.bold,
         italic: properties.italic,

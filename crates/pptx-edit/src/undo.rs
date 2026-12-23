@@ -285,6 +285,7 @@ impl DeckSession {
 
     pub fn history_step(&self, redo: bool) -> EditResult<HistoryReceipt> {
         self.enable_history_receipts()?;
+        self.typing_link.take();
         let mut undo = self.undo.borrow_mut();
         let state = undo.history.as_ref().unwrap().state.clone();
         state.lock().unwrap().receipt = Some(HistoryReceipt::default());

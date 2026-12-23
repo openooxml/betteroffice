@@ -150,17 +150,30 @@ impl ParagraphLinks {
         self
     }
 
-    pub(crate) fn from_source(paragraph: &pptx_parse::TextParagraph) -> Self {
-        let mut links = Self::default();
-        for run in &paragraph.runs {
-            let mark = Link::from_run(&run.properties);
-            if run.text.is_empty() && run.field_type.as_deref() == Some("slidenum") {
-                links.fields.push(mark);
-            } else {
-                links.push(run.text.len(), mark);
+    pub(crate) fn overrides(&self, source: &pptx_parse::TextParagraph) -> bool {
+        let mut spans = self.spans.iter();
+        let mut remaining = 0;
+        let mut mark = None;
+        for run in &source.runs {
+            let mut bytes = run.text.len();
+            let link = Link::from_run(&run.properties);
+            while bytes > 0 {
+                if remaining == 0 {
+                    let Some((len, next)) = spans.next() else {
+                        return false;
+                    };
+                    remaining = *len;
+                    mark = next.as_ref();
+                }
+                if mark.is_some() && mark != link.as_ref() {
+                    return true;
+                }
+                let used = bytes.min(remaining);
+                bytes -= used;
+                remaining -= used;
             }
         }
-        links.finish()
+        (remaining > 0 && mark.is_some()) || spans.any(|(_, mark)| mark.is_some())
     }
 
     pub(crate) fn characters(&self, text: &str) -> Vec<Option<Any>> {
