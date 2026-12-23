@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::line_fit::{slice_fit_height, trailing_leading};
+use crate::line_fit::{page_break_paragraph, page_break_tail, slice_fit_height, trailing_leading};
 use crate::measure_blocks::measured_section_break_marks;
 use crate::paragraph_spacing::{get_spacing_after, get_spacing_before};
 use crate::table_row_break::{RowBreaks, first_table_fragment_height};
@@ -73,7 +73,7 @@ impl<'a> KeepRun<'a> {
                     "layoutParagraph: expected paragraph measure".into(),
                 ));
             };
-            let before = get_spacing_before(block);
+            let (before, tail) = member_spacing(measured, index, block, measure);
             let after = get_spacing_after(block);
             let trailing = paragraph_min_trailing_slice(block, measure);
             let owed = members.last().map_or(0.0, |member| member.after);
@@ -83,10 +83,7 @@ impl<'a> KeepRun<'a> {
                 trailing,
                 leading: paragraph_min_leading_slice(block, measure),
                 leading_tail: leading_slice_tail(block, measure),
-                tail: measure
-                    .lines
-                    .last()
-                    .map_or(0.0, |line| trailing_leading(block, line)),
+                tail,
                 continuation: before.max(owed) + trailing,
                 next_split: group.members.len(),
                 next_nonzero: group.members.len(),
@@ -160,7 +157,8 @@ impl<'a> KeepRun<'a> {
             ))
         } else {
             follower_contribution(
-                follower.and_then(|index| measured.get(index)),
+                measured,
+                follower,
                 owed,
                 capacity,
                 split_first_row,
@@ -408,6 +406,23 @@ fn leading_slice_tail(block: &ParagraphBlock, measure: &ParagraphExtent) -> f64 
         .map_or(0.0, |line| trailing_leading(block, line))
 }
 
+fn member_spacing(
+    measured: &[MeasuredBlock],
+    index: usize,
+    block: &ParagraphBlock,
+    measure: &ParagraphExtent,
+) -> (f64, f64) {
+    let paragraph = page_break_paragraph(measured, index);
+    if paragraph.is_some() {
+        return (0.0, page_break_tail(paragraph));
+    }
+    let tail = measure
+        .lines
+        .last()
+        .map_or(0.0, |line| trailing_leading(block, line));
+    (get_spacing_before(block), tail)
+}
+
 pub(crate) fn paragraph_min_trailing_slice(
     block: &ParagraphBlock,
     measure: &ParagraphExtent,
@@ -470,6 +485,7 @@ pub(crate) fn measure_keep_with_next_group_witnessing(
 ) -> f64 {
     let mut budget = 0.0;
     let mut owed = deferred;
+    let mut tail = 0.0;
     for (position, &index) in group.members.iter().enumerate() {
         #[cfg(test)]
         KEEP_WORK.with(|work| work.set(work.get() + 1));
@@ -478,7 +494,8 @@ pub(crate) fn measure_keep_with_next_group_witnessing(
         else {
             continue;
         };
-        let before = get_spacing_before(block);
+        let (before, member_tail) = member_spacing(measured, index, block, measure);
+        tail = member_tail;
         let before = if position == 0 {
             leading(before)
         } else {
@@ -489,32 +506,34 @@ pub(crate) fn measure_keep_with_next_group_witnessing(
         owed = get_spacing_after(block);
     }
 
-    let follower = group.follower.and_then(|index| measured.get(index));
-    match follower_contribution(follower, owed, capacity, split_first_row, every_cell_starts) {
-        Some((witness, _)) => budget += witness,
-        None => {
-            if let Some(MeasuredBlock {
-                block: LayoutBlock::Paragraph(block),
-                measure: BlockExtent::Paragraph(measure),
-            }) = group.members.last().and_then(|&index| measured.get(index))
-            {
-                budget -= measure
-                    .lines
-                    .last()
-                    .map_or(0.0, |line| trailing_leading(block, line));
-            }
-        }
+    match follower_contribution(
+        measured,
+        group.follower,
+        owed,
+        capacity,
+        split_first_row,
+        every_cell_starts,
+    ) {
+        Some((witness, _)) => budget + witness,
+        None => budget - tail,
     }
-    budget
 }
 
 fn follower_contribution(
-    follower: Option<&MeasuredBlock>,
+    measured: &[MeasuredBlock],
+    index: Option<usize>,
     owed: f64,
     capacity: f64,
     split_first_row: bool,
     every_cell_starts: bool,
 ) -> Option<(f64, f64)> {
+    let index = index?;
+    let paragraph = page_break_paragraph(measured, index);
+    if let Some((_, line)) = paragraph {
+        let tail = page_break_tail(paragraph);
+        return Some((owed + (line.line_height - tail), tail));
+    }
+    let follower = measured.get(index);
     let witness = match follower.map(|mb| &mb.measure) {
         Some(BlockExtent::Paragraph(p)) if !p.lines.is_empty() => {
             match follower.map(|mb| &mb.block) {

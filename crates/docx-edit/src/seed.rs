@@ -1404,6 +1404,10 @@ impl SourceMetadata {
         self.read.comment_writes = CommentWrites::watch(doc);
     }
 
+    pub(crate) fn styles(&self) -> StyleResolver {
+        self.styles.clone()
+    }
+
     pub(crate) fn has_style(&self, style_id: &str) -> bool {
         self.styles.style(style_id).is_some()
     }
@@ -1461,12 +1465,35 @@ impl SourceMetadata {
         ))
     }
 
-    pub(crate) fn hidden_result_run(&self, style: Option<&str>, run: &Value, text: &str) -> bool {
+    pub(crate) fn result_run_attrs(
+        &self,
+        style: Option<&str>,
+        run: &Value,
+        text: &str,
+    ) -> Option<Attrs> {
+        if !cached_run_texts(run).flat_map(str::bytes).eq(text.bytes()) {
+            return None;
+        }
         let formatting = self
             .styles
             .effective_run_formatting(style, run.get("formatting"));
-        boolean(field(formatting.as_ref(), "hidden")) == Some(true)
-            && cached_run_texts(run).flat_map(str::bytes).eq(text.bytes())
+        let mut attrs = Attrs::new();
+        for (key, attr) in [
+            ("fontFamily", "fontFamily"),
+            ("cs", "complexScript"),
+            ("rtl", "rtl"),
+            ("hidden", "hidden"),
+        ] {
+            if let Some(value) = field(formatting.as_ref(), key) {
+                let mut value = value.clone();
+                // Seeding a run drops the hint as well.
+                if let Some(fonts) = value.as_object_mut() {
+                    fonts.remove("hint");
+                }
+                attrs.insert(attr.into(), any_from_value(value).ok()?);
+            }
+        }
+        Some(attrs)
     }
 
     /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
@@ -1631,7 +1658,7 @@ impl<'de> Deserialize<'de> for OrderedValue {
 #[serde(deny_unknown_fields)]
 pub struct StyleResolver {
     enabled: bool,
-    styles: BTreeMap<String, Value>,
+    styles: Arc<BTreeMap<String, Value>>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
     doc_defaults: Option<Value>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
@@ -2517,17 +2544,19 @@ impl StyleResolver {
         let Some(definitions) = object(definitions) else {
             return Self::default();
         };
-        let mut resolver = Self {
-            enabled: true,
-            doc_defaults: definitions.get("docDefaults").cloned(),
-            ..Self::default()
-        };
+        let mut styles = BTreeMap::new();
         for style in array(definitions.get("styles")) {
             let Some(style_id) = string(field(Some(style), "styleId")) else {
                 continue;
             };
-            resolver.styles.insert(style_id.to_owned(), style.clone());
+            styles.insert(style_id.to_owned(), style.clone());
         }
+        let mut resolver = Self {
+            enabled: true,
+            styles: Arc::new(styles),
+            doc_defaults: definitions.get("docDefaults").cloned(),
+            ..Self::default()
+        };
         resolver.default_paragraph = resolver.find_default("paragraph").or_else(|| {
             resolver
                 .styles
@@ -2541,7 +2570,7 @@ impl StyleResolver {
 
     pub(crate) fn for_shape_styles(&self) -> Self {
         let mut styles = self.clone();
-        styles.styles.retain(|_, style| {
+        Arc::make_mut(&mut styles.styles).retain(|_, style| {
             matches!(
                 style.get("type").and_then(Value::as_str),
                 Some("paragraph" | "character")
@@ -6683,6 +6712,12 @@ fn project_row<'a>(
             _ => {}
         }
     }
+    if let Some(info) = field(Some(row), "structuralDeletion")
+        && !info.is_null()
+        && !attrs.contains_key("trDel")
+    {
+        attrs.insert("trDel".to_owned(), revision_attrs(info));
+    }
     if !array(field(Some(row), "propertyChanges")).is_empty() {
         attrs.insert(
             "trPrChange".to_owned(),
@@ -8884,15 +8919,22 @@ pub(crate) fn seed_blocks(
     source: Option<&SourceMetadata>,
     stories: &[(String, &[Value])],
 ) -> Result<Provenance, String> {
-    let mut context = scratch_context(
-        source
-            .map(|source| source.styles.clone())
-            .unwrap_or_default(),
-        doc.package_depth.get(),
-    );
+    let mut styles = source.map(SourceMetadata::styles).unwrap_or_default();
+    seed_styled_blocks(doc, &mut styles, stories)
+}
+
+/// [`seed_blocks`] with a style resolver the caller keeps, so many small stories share one copy
+/// of the styles and what it already resolved.
+pub(crate) fn seed_styled_blocks(
+    doc: &EditingDoc,
+    styles: &mut StyleResolver,
+    stories: &[(String, &[Value])],
+) -> Result<Provenance, String> {
+    let mut context = scratch_context(std::mem::take(styles), doc.package_depth.get());
     for (story, blocks) in stories {
         visit_story(&mut context, story.clone(), blocks, scratch_options());
     }
+    *styles = context.styles;
     doc.create_empty_stories(
         &context
             .plans
@@ -13502,6 +13544,25 @@ mod tests {
                 assert!(Arc::ptr_eq(&resolved, &styles.resolve_paragraph_style(id)));
             }
         }
+    }
+
+    #[test]
+    fn seeds_both_row_revisions_and_prefers_a_primary_deletion() {
+        let table = json!({"rows": [
+            {"cells": [], "structuralChange": {
+                "type": "tableRowInsertion", "info": {"id": 7, "author": "Alice"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralChange": {
+                "type": "tableRowDeletion", "info": {"id": 9, "author": "Bob"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralDeletion": {"id": 8, "author": "Carol"}}
+        ]});
+        let projected = project_table(&table, &StyleResolver::new(None), None, 12);
+        let rows = &projected.rows;
+        assert_eq!(rows[0].attrs["trIns"]["author"], "Alice");
+        assert_eq!(rows[0].attrs["trDel"]["author"], "Carol");
+        assert_eq!(rows[1].attrs["trDel"]["author"], "Bob");
+        assert_eq!(rows[2].attrs["trDel"]["author"], "Carol");
     }
 
     #[test]

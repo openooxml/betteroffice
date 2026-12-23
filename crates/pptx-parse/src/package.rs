@@ -17,7 +17,7 @@ use crate::model::*;
 use crate::relationships::{Relationship, parse_relationships, relationship_types};
 use crate::table_style::parse_table_styles;
 use crate::theme::{parse_background_pictures, parse_format_scheme, parse_theme};
-use crate::xml::{PRESENTATIONML_NS, ParseBudget, XmlElement, parse_xml};
+use crate::xml::{PRESENTATIONML_NS, ParseBudget, STRICT_PRESENTATIONML_NS, XmlElement, parse_xml};
 use crate::{ParseLimits, PptxError};
 
 fn column_master<'a>(
@@ -505,8 +505,6 @@ fn relationship_source(path: &str) -> Option<String> {
     let source_filename = filename.strip_suffix(".rels")?;
     Some(format!("{directory}/{source_filename}"))
 }
-
-const STRICT_PRESENTATIONML_NS: &str = "http://purl.oclc.org/ooxml/presentationml/main";
 
 fn check_presentation_root(root: &XmlElement, path: &str) -> Result<(), PptxError> {
     if root.local_name() != "presentation" {

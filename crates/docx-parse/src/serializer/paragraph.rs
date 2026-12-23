@@ -2203,6 +2203,10 @@ mod tests {
     }
 
     fn parsed(xml: &str) -> Paragraph {
+        parsed_in_story(xml, false)
+    }
+
+    fn parsed_in_story(xml: &str, in_header_footer: bool) -> Paragraph {
         let limits = crate::xml::ParseLimits::default();
         let mut budget = crate::xml::ParseBudget::new(&limits);
         let document =
@@ -2219,7 +2223,7 @@ mod tests {
             &mut budget,
             &mut ids,
             None,
-            false,
+            in_header_footer,
             0,
         )
         .unwrap()
@@ -2366,6 +2370,45 @@ mod tests {
             let saved = serialize_paragraph(&paragraph, &mut context()).unwrap();
             assert!(saved.contains(&inner), "{saved}");
         }
+    }
+
+    #[test]
+    fn only_headers_and_footers_keep_standalone_positional_tab_runs() {
+        let tab = r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>"#;
+        let line = |run: &str| format!("{}{run}{}", text_run("LEFT"), text_run("RIGHT"));
+        for extra in [
+            "",
+            tab,
+            "<w:rPr><w:b/></w:rPr>",
+            "<w:lastRenderedPageBreak/>",
+            "<w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/>",
+        ] {
+            let run = format!("<w:r>{extra}{tab}</w:r>");
+            let inner = line(&run);
+            let xml = paragraph_xml(&inner);
+            let header = parsed_in_story(&xml, true);
+            let kinds = header.content.iter().map(ParagraphContent::node_type);
+            assert!(kinds.eq(["run", "rawXml", "run"]));
+            let ParagraphContent::Inline(InlineNode::RawXml(raw)) = &header.content[1] else {
+                panic!("{:?}", header.content);
+            };
+            assert_eq!(raw.xml, run);
+            let saved = serialize_paragraph(&header, &mut context()).unwrap();
+            assert!(saved.contains(&inner), "{saved}");
+            let plain = line(&format!("<w:r>{extra}</w:r>"));
+            assert_eq!(parsed(&xml).content, parsed(&paragraph_xml(&plain)).content);
+        }
+    }
+
+    #[test]
+    fn positional_tabs_beside_text_stay_typed_in_headers() {
+        let header = |inner: &str| {
+            let xml = paragraph_xml(&format!("<w:r>{inner}</w:r>"));
+            parsed_in_story(&xml, true).content
+        };
+        let text = "<w:t>Text</w:t>";
+        assert_eq!(header(&format!("{text}<w:ptab/>")), header(text));
+        assert_eq!(header(&format!("<w:ptab/>{text}")), header(text));
     }
 
     #[test]

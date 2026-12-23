@@ -992,7 +992,10 @@ export interface XlsxExportOptions {
     includeHiddenNames?: boolean;
     /** Stored cells, 1 to 1,000,000; defaults to 100,000. */
     maxCells?: number;
-    /** Compact UTF-8 JSON bytes of the content, at most 16 MiB; defaults to 8 MiB. */
+    /**
+     * UTF-8 bytes of compact JSON including diagnostics, or of the returned Markdown.
+     * Markdown uses the smaller supplied limit. Default 8 MiB, maximum 16 MiB.
+     */
     maxBytes?: number;
 }
 /** Empty grid positions count toward `maxCells`. */
@@ -1003,8 +1006,13 @@ export interface XlsxMarkdownOptions {
     maxColumns?: number;
     /** Grid positions across all sheets; defaults to 10,000. */
     maxCells?: number;
-    /** UTF-8 bytes of Markdown; defaults to 8 MiB. */
+    /**
+     * UTF-8 bytes of Markdown shared across sheets. The smaller supplied `maxBytes` applies,
+     * defaulting to 8 MiB if neither is set.
+     */
     maxBytes?: number;
+    /** Defaults to `true`. Set to `false` to omit marker comments and leave `anchors` empty. */
+    blockMarkers?: boolean;
 }
 /** A sheet by the id edit batches take and, descriptively, its current position and name. */
 export interface XlsxSheetIdentity {
@@ -1173,7 +1181,7 @@ export interface XlsxMarkdownContent extends ExportCompletion {
     markdown: string;
     /** One per `<!-- xlsx-export:N -->` marker, in order. */
     anchors: MarkdownAnchor<XlsxAnchor>[];
-    /** The structured export's diagnostics, then what Markdown lost. */
+    /** Diagnostics from the content used to make the Markdown, then what Markdown lost. */
     diagnostics: XlsxExportDiagnostic[];
 }
 export type XlsxExportFailureCode = 'invalid-options' | 'invalid-scope' | 'limit-exceeded';
@@ -4365,7 +4373,7 @@ export interface WorkbookHandle extends CollaborationReplica {
      * flushed or published. Options it cannot honor refuse; malformed ones throw.
      */
     exportStructured(options?: XlsxExportOptions): XlsxExportResult<XlsxStructuredContent>;
-    /** {@link WorkbookHandle.exportStructured} rendered as Markdown from the same read. */
+    /** {@link WorkbookHandle.exportStructured} as Markdown; `maxBytes` then counts the Markdown. */
     exportMarkdown(options?: XlsxExportOptions, markdownOptions?: XlsxMarkdownOptions): XlsxExportResult<XlsxMarkdownContent>;
     dispose(): void;
 }
@@ -4450,7 +4458,7 @@ export declare function translateFormulasOn(handle: WorkbookHandle, items: reado
  * always give the same content. Unreadable bytes and unusable options reject.
  */
 export declare function exportXlsxStructured(bytes: Uint8Array, options?: XlsxExportOptions): Promise<XlsxStructuredContent>;
-/** {@link exportXlsxStructured} rendered as Markdown. */
+/** {@link exportXlsxStructured} as Markdown; `maxBytes` then counts the Markdown. */
 export declare function exportXlsxMarkdown(bytes: Uint8Array, options?: XlsxExportOptions, markdownOptions?: XlsxMarkdownOptions): Promise<XlsxMarkdownContent>;
 /** Renders structured content as Markdown; content that does not validate rejects. */
 export declare function renderXlsxMarkdown(content: XlsxStructuredContent, options?: XlsxMarkdownOptions): Promise<XlsxMarkdownContent>;
