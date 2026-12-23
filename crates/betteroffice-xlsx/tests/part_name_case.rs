@@ -516,7 +516,9 @@ fn a_part_with_a_name_usual_for_another_kind_is_kept() {
     assert_eq!(reopened.model(), book.model());
 
     let number = |value: u32| {
-        format!(r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1"><v>{value}</v></c></row></sheetData></worksheet>"#)
+        format!(
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1"><v>{value}</v></c></row></sheetData></worksheet>"#
+        )
     };
     let mut source = parts();
     source.retain(|(name, _)| {
