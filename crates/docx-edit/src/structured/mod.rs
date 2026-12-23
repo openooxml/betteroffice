@@ -246,6 +246,28 @@ pub struct TableRow {
     pub cells: Vec<TableCell>,
 }
 
+/// Bytes saved at each row border by clipping spans to the visible rows.
+fn span_savings(rows: &[TableRow], second_row_bytes: usize) -> impl Iterator<Item = usize> {
+    let mut due = vec![0usize; rows.len()];
+    let mut saved = 0;
+    rows.iter().enumerate().map(move |(index, row)| {
+        saved -= due[index];
+        for cell in row.cells.iter().filter(|cell| cell.row_span > 1) {
+            let mut defer = |span: u32, bytes: usize| {
+                saved += bytes;
+                if let Some(cost) = due.get_mut(index.saturating_add(span as usize - 1)) {
+                    *cost += bytes;
+                }
+            };
+            defer(2, second_row_bytes);
+            for power in 1..=cell.row_span.ilog10() {
+                defer(10u32.pow(power), 1);
+            }
+        }
+        saved
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCell {
@@ -666,6 +688,7 @@ pub(crate) struct Resolved {
     pub include_formatting: bool,
     pub max_blocks: usize,
     pub max_bytes: usize,
+    text_limit: Option<usize>,
 }
 
 impl Resolved {
@@ -695,7 +718,16 @@ impl Resolved {
             include_formatting: options.include_formatting.unwrap_or(true),
             max_blocks: max_blocks as usize,
             max_bytes: byte_limit(options.max_bytes)?,
+            text_limit: None,
         })
+    }
+
+    fn for_markdown(options: &ExportOptions, omit_hidden: bool) -> Result<Self, ExportFailure> {
+        let mut resolved = Self::new(options)?;
+        resolved.markdown = omit_hidden;
+        resolved.text_limit = Some(resolved.max_bytes);
+        resolved.max_bytes = MAX_BYTES_LIMIT as usize;
+        Ok(resolved)
     }
 }
 
@@ -715,22 +747,20 @@ impl EditingDoc {
         options: &ExportOptions,
         scope: AnchorScope,
     ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
-        self.export_content(options, scope, false)
+        self.export_resolved(Resolved::new(options), scope)
     }
 
-    fn export_content(
+    fn export_resolved(
         &self,
-        options: &ExportOptions,
+        options: Result<Resolved, ExportFailure>,
         scope: AnchorScope,
-        markdown: bool,
     ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
         let version = self.version();
         let refuse = |failure| ExportRefusal {
             version: version.clone(),
             failure,
         };
-        let mut resolved = Resolved::new(options).map_err(refuse)?;
-        resolved.markdown = markdown;
+        let resolved = options.map_err(refuse)?;
         if !walk::has_stories(self) {
             return Err(refuse(ExportFailure {
                 code: ExportFailureCode::Unsupported,
@@ -750,16 +780,15 @@ impl EditingDoc {
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
         let omit_hidden = self.unchanged_since_seeded();
-        let read = self.export_content(options, AnchorScope::Session, omit_hidden)?;
-        let rendered = markdown::render(
-            &read.content,
-            options.max_bytes,
-            Default::default(),
-            omit_hidden,
-        )
-        .map_err(|failure| ExportRefusal {
-            version: read.version.clone(),
-            failure,
+        let read = self.export_resolved(
+            Resolved::for_markdown(options, omit_hidden),
+            AnchorScope::Session,
+        )?;
+        let rendered = markdown_export(&read.content, options, omit_hidden).map_err(|failure| {
+            ExportRefusal {
+                version: read.version.clone(),
+                failure,
+            }
         })?;
         Ok(ExportRead {
             version: read.version,
@@ -773,7 +802,7 @@ pub fn export_docx_structured(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<DocxStructuredContent, ExportError> {
-    with_exported_docx(bytes, options, false, std::convert::identity)
+    with_exported_docx(bytes, Resolved::new(options), std::convert::identity)
 }
 
 /// [`export_docx_structured`] rendered as Markdown.
@@ -781,34 +810,36 @@ pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    with_exported_docx(bytes, options, true, |content| {
-        markdown_snapshot(content, options)
+    with_exported_docx(bytes, Resolved::for_markdown(options, true), |content| {
+        Ok(markdown_export(&content?, options, true)?)
     })
 }
 
-pub(crate) fn markdown_snapshot(
-    content: Result<DocxStructuredContent, ExportError>,
+fn markdown_export(
+    content: &DocxStructuredContent,
     options: &ExportOptions,
-) -> Result<MarkdownContent, ExportError> {
-    Ok(markdown::render(
-        &content?,
-        options.max_bytes,
-        Default::default(),
-        true,
-    )?)
+    omit_hidden: bool,
+) -> Result<MarkdownContent, ExportFailure> {
+    let mut rendered =
+        markdown::render(content, options.max_bytes, Default::default(), omit_hidden)?;
+    let own = content.diagnostics.len();
+    let cut = |note: &Diagnostic| note.code == DiagnosticCode::Truncated;
+    if content.truncated && rendered.diagnostics[own..].iter().any(cut) {
+        // Both stopped; the Markdown stopped first, so only its note holds.
+        rendered.diagnostics.remove(own - 1);
+    }
+    Ok(rendered)
 }
 
 pub(crate) fn with_exported_docx<T>(
     bytes: &[u8],
-    options: &ExportOptions,
-    markdown: bool,
+    options: Result<Resolved, ExportFailure>,
     finish: impl FnOnce(Result<DocxStructuredContent, ExportError>) -> T,
 ) -> T {
-    let mut resolved = match Resolved::new(options) {
+    let resolved = match options {
         Ok(resolved) => resolved,
         Err(error) => return finish(Err(error.into())),
     };
-    resolved.markdown = markdown;
     let (envelope, parts, depth) = match crate::seed::parse_docx_with_parts_scanned(bytes) {
         Ok(parsed) => parsed,
         Err(error) => return finish(Err(ExportError::parse(error))),
@@ -825,9 +856,7 @@ pub fn export_package_structured(
     parts: &[(String, Vec<u8>)],
     options: &ExportOptions,
 ) -> Result<DocxStructuredContent, ExportError> {
-    let resolved = Resolved::new(options)?;
-    let parts = source::SourceParts::new(parts.to_vec());
-    snapshot(envelope, Some(&parts), &resolved)
+    package_snapshot(envelope, parts, Resolved::new(options)?)
 }
 
 #[doc(hidden)]
@@ -836,10 +865,17 @@ pub fn export_package_markdown(
     parts: &[(String, Vec<u8>)],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    let mut resolved = Resolved::new(options)?;
-    resolved.markdown = true;
+    let content = package_snapshot(envelope, parts, Resolved::for_markdown(options, true)?)?;
+    Ok(markdown_export(&content, options, true)?)
+}
+
+fn package_snapshot(
+    envelope: docx_parse::S9WireEnvelope,
+    parts: &[(String, Vec<u8>)],
+    resolved: Resolved,
+) -> Result<DocxStructuredContent, ExportError> {
     let parts = source::SourceParts::new(parts.to_vec());
-    markdown_snapshot(snapshot(envelope, Some(&parts), &resolved), options)
+    snapshot(envelope, Some(&parts), &resolved)
 }
 
 /// The client id of the private sessions bytes and packages seed; exports never reveal it.

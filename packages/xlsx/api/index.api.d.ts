@@ -644,6 +644,7 @@ export type ChartA11yAttrs = ChartRegion;
  * hit-test and a11y builders treat its absence as "no addressable cells".
  */
 export interface DisplayList {
+    numberDecimal?: string;
     width: number;
     height: number;
     commands: DrawCmd[];
@@ -1787,7 +1788,7 @@ type CommandArgs<K extends WorkbookReplayMethod> = K extends 'propose' ? [string
 }>['args'];
 type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, {
     method: K;
-}> extends infer O ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & {
+}> extends infer O ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & (K extends 'editCell' ? Pick<O, 'numberSeparators'> : {}) & {
     args: CommandArgs<K>;
 } & WorkbookIntent & {
     target?: XlsxRangeTarget;
@@ -1988,7 +1989,7 @@ import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMark
 import type { WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandSelection, WorkbookCommandWireFrame, WorkbookEditState, WorkbookWireAck, WorkbookSharedCommand, WorkbookSharedWireAck, WorkbookCommandFrameRequest } from './commandProtocol';
 import type { Checkpoint, FrameEnvelope } from '../../../../shared/office-session/commands/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
-import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
+import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange, NumberSeparators, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
 /** @internal */
 export interface WorkbookCollaborationPipeReply {
     collabPipe?: PipeOutputBatch<AwarenessPeer>[];
@@ -2056,6 +2057,7 @@ export interface WorkbookSessionOpenOptions extends OpenWorkbookOptions {
 }
 /** @experimental */
 export interface WorkbookInitialPaintRequest {
+    numberSeparators?: NumberSeparators;
     sheet?: number;
     width: number;
     height: number;
@@ -2168,7 +2170,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     frame(viewport: Viewport, options?: WorkbookFrameOptions): WorkbookWireFrame;
     sheetView(sheet: number): WorkbookSheetView;
     cellGeometry(sheet: number, row: number, col: number): WorkbookCellGeometry;
-    cellInputs(sheet: number, range: string): WorkbookCellInputs;
+    cellInputs(sheet: number, range: string, numberSeparators?: NumberSeparators): WorkbookCellInputs;
     /** @internal Formulas, without their `=`, moved between cells as a paste moves them. */
     translateFormulas(items: readonly {
         formula: string;
@@ -2255,7 +2257,7 @@ export declare class WorkbookPeerHydrationError extends Error {
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { NumberSeparators, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 export declare const WORKBOOK_REPLAY_MUTATORS: {
@@ -2289,6 +2291,7 @@ export type WorkbookReplayOp = {
     };
 }[WorkbookReplayMethod] & {
     calculation?: WorkbookCalculationContext;
+    numberSeparators?: NumberSeparators;
 };
 export interface WorkbookReplayEnvelope {
     sequence: number;
@@ -2348,6 +2351,7 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
 }>;
 export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
 export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;
+export declare function validNumberSeparators(value: unknown): value is NumberSeparators;
 export declare function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope;
 export declare function workbookReplayRefused(result: unknown): boolean;
 export declare function applyWorkbookReplayOp(handle: WorkbookHandle, op: WorkbookReplayOp): WorkbookReplayReply['result'];
@@ -4154,11 +4158,16 @@ import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collabo
 import type { ChartRegion, DisplayList, Rect } from '../display-list/types';
 import type { XlsxCellAddress, XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxStructuredContent } from '../exports';
+export interface NumberSeparators {
+    decimal: string;
+    group: string;
+}
 /**
  * A scrolled window into a sheet. `x`/`y` are content-pixel offsets into the
  * non-frozen body. Mirrors the Rust `Viewport`.
  */
 export interface Viewport {
+    numberSeparators?: NumberSeparators;
     x: number;
     y: number;
     width: number;
@@ -4620,7 +4629,9 @@ export interface WorkbookHandle extends CollaborationReplica {
      * recalc its transitive dependents. one undo step; moved dependents come back
      * in `EditResult.changed`.
      */
-    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult;
+    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & {
+        numberSeparators?: NumberSeparators;
+    }): EditResult;
     /** `editCell` with the facade's stage timings attached. */
     editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult;
     /** apply a batch of inputs (paste path) as one undo step; dependents recalc. */
@@ -4677,7 +4688,7 @@ export interface WorkbookHandle extends CollaborationReplica {
     cellRect(sheet: number, row: number, col: number): Rect;
     selectionData(sheet: number, row: number, col: number, direction?: Direction | 'usedRange' | 'rowEnd' | 'merge'): SelectionData;
     /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). */
-    rangeCells(sheet: number, range: string): CellEdit[][];
+    rangeCells(sheet: number, range: string, numberSeparators?: NumberSeparators): CellEdit[][];
     patchRangeStyle(sheet: number, range: string, patch: RangeStylePatch, options?: XlsxWriteOptions): EditResult;
     setNumberFormat(sheet: number, range: string, format: NumberFormatMutation, options?: XlsxWriteOptions): EditResult;
     selectionFormatting(sheet: number, range: string): SelectionFormatting;

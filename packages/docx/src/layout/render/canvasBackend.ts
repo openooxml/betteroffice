@@ -517,6 +517,8 @@ function drawGlyphRun(
       const outlines = run.glyphs.map((g) => cache.get(run.fontId, g.id, run.syntheticBold === true));
       const effects = run.modernEffects;
       const paint = modernTextFillStyle(ctx, effects, rect, run.color);
+      // The y-flip is applied after the shear in canvas order (before in point order), so negative shear leans the top right.
+      const italicShear = run.syntheticItalic ? -0.21 : 0;
       const paintOutlines = (): void => {
         const anchor = run.glyphs.find((_, i) => outlines[i].path);
         const dy = anchor ? baselineSnapOffset(ctx, anchor.y) : 0;
@@ -527,6 +529,7 @@ function drawGlyphRun(
           const scale = run.size / upem;
           ctx.save();
           ctx.translate(g.x, dy === 0 ? g.y : g.y + dy);
+          if (italicShear) ctx.transform(1, 0, italicShear, 1, 0, 0);
           ctx.scale(scale, -scale);
           const modernOutline = effects?.textOutline;
           if (run.textOutline || modernOutline) {
