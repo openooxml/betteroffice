@@ -680,6 +680,7 @@ impl UnseededTableStyle<'_> {
                 table_borders: borders,
                 style_cell: style_cell.as_ref(),
                 default_margins: None,
+                row_margins: false,
                 theme: self.theme.as_ref(),
                 table_bidi: truthy(field(formatting, "bidi")),
             },
@@ -1403,8 +1404,41 @@ impl SourceMetadata {
         self.read.comment_writes = CommentWrites::watch(doc);
     }
 
+    pub(crate) fn styles(&self) -> StyleResolver {
+        self.styles.clone()
+    }
+
     pub(crate) fn has_style(&self, style_id: &str) -> bool {
         self.styles.style(style_id).is_some()
+    }
+
+    /// Whether one style hides text and another turns hidden off: how the two combine in a run is
+    /// in doubt.
+    pub(crate) fn styles_disagree_on_hidden(&self) -> bool {
+        let styles = self.styles.styles.values().chain(&self.styles.doc_defaults);
+        let any = |hidden| {
+            styles
+                .clone()
+                .any(|style| boolean(field(style.get("rPr"), "hidden")) == Some(hidden))
+        };
+        any(true) && any(false)
+    }
+
+    pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
+        let hides = |style: &Value| boolean(field(style.get("rPr"), "hidden")) == Some(true);
+        let mut current = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let mut seen = HashSet::new();
+        while let Some(style) = current {
+            if hides(style) || array(style.get("tblStylePr")).iter().any(hides) {
+                return true;
+            }
+            current = string(style.get("basedOn"))
+                .filter(|id| seen.insert(*id))
+                .and_then(|id| self.styles.style(id));
+        }
+        false
     }
 
     /// The paragraph style that applies when a paragraph names none or an undefined one.
@@ -1429,6 +1463,37 @@ impl SourceMetadata {
             field(self.styles.style(style_id), "pPr"),
             "outlineLevel",
         ))
+    }
+
+    pub(crate) fn result_run_attrs(
+        &self,
+        style: Option<&str>,
+        run: &Value,
+        text: &str,
+    ) -> Option<Attrs> {
+        if !cached_run_texts(run).flat_map(str::bytes).eq(text.bytes()) {
+            return None;
+        }
+        let formatting = self
+            .styles
+            .effective_run_formatting(style, run.get("formatting"));
+        let mut attrs = Attrs::new();
+        for (key, attr) in [
+            ("fontFamily", "fontFamily"),
+            ("cs", "complexScript"),
+            ("rtl", "rtl"),
+            ("hidden", "hidden"),
+        ] {
+            if let Some(value) = field(formatting.as_ref(), key) {
+                let mut value = value.clone();
+                // Seeding a run drops the hint as well.
+                if let Some(fonts) = value.as_object_mut() {
+                    fonts.remove("hint");
+                }
+                attrs.insert(attr.into(), any_from_value(value).ok()?);
+            }
+        }
+        Some(attrs)
     }
 
     /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
@@ -1462,6 +1527,9 @@ impl SourceMetadata {
     }
 
     pub(crate) fn run_revision(&self, story: &str, para_id: &str) -> bool {
+        if self.structure.run_revisions.is_empty() {
+            return false;
+        }
         self.structure
             .run_revisions
             .contains(&(story.to_owned(), para_id.to_owned()))
@@ -1590,7 +1658,7 @@ impl<'de> Deserialize<'de> for OrderedValue {
 #[serde(deny_unknown_fields)]
 pub struct StyleResolver {
     enabled: bool,
-    styles: BTreeMap<String, Value>,
+    styles: Arc<BTreeMap<String, Value>>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
     doc_defaults: Option<Value>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
@@ -2476,17 +2544,19 @@ impl StyleResolver {
         let Some(definitions) = object(definitions) else {
             return Self::default();
         };
-        let mut resolver = Self {
-            enabled: true,
-            doc_defaults: definitions.get("docDefaults").cloned(),
-            ..Self::default()
-        };
+        let mut styles = BTreeMap::new();
         for style in array(definitions.get("styles")) {
             let Some(style_id) = string(field(Some(style), "styleId")) else {
                 continue;
             };
-            resolver.styles.insert(style_id.to_owned(), style.clone());
+            styles.insert(style_id.to_owned(), style.clone());
         }
+        let mut resolver = Self {
+            enabled: true,
+            styles: Arc::new(styles),
+            doc_defaults: definitions.get("docDefaults").cloned(),
+            ..Self::default()
+        };
         resolver.default_paragraph = resolver.find_default("paragraph").or_else(|| {
             resolver
                 .styles
@@ -2500,7 +2570,7 @@ impl StyleResolver {
 
     pub(crate) fn for_shape_styles(&self) -> Self {
         let mut styles = self.clone();
-        styles.styles.retain(|_, style| {
+        Arc::make_mut(&mut styles.styles).retain(|_, style| {
             matches!(
                 style.get("type").and_then(Value::as_str),
                 Some("paragraph" | "character")
@@ -6177,6 +6247,7 @@ struct CellOptions<'a> {
     table_borders: Option<&'a Value>,
     style_cell: Option<&'a Value>,
     default_margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
     table_bidi: bool,
 }
@@ -6227,6 +6298,8 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
                 })
             )
         }))
+    } else if options.row_margins {
+        None
     } else {
         options.default_margins.cloned()
     };
@@ -6314,6 +6387,7 @@ struct TableStyleContext<'a> {
     style: Option<&'a Value>,
     borders: Option<&'a Value>,
     margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
 }
 
@@ -6619,6 +6693,7 @@ fn project_row<'a>(
     style_context: &TableStyleContext<'_>,
 ) -> ProjectedRow<'a> {
     let formatting = field(Some(row), "formatting");
+    let row_margins = style_context.row_margins;
     let mut attrs = map_from_value(json!({
         "height": nullish(field(field(formatting, "height"), "value")),
         "heightRule": nullish(field(formatting, "heightRule")),
@@ -6636,6 +6711,12 @@ fn project_row<'a>(
             }
             _ => {}
         }
+    }
+    if let Some(info) = field(Some(row), "structuralDeletion")
+        && !info.is_null()
+        && !attrs.contains_key("trDel")
+    {
+        attrs.insert("trDel".to_owned(), revision_attrs(info));
     }
     if !array(field(Some(row), "propertyChanges")).is_empty() {
         attrs.insert(
@@ -6687,6 +6768,7 @@ fn project_row<'a>(
                         "firstRow",
                     )),
                 rowspan: span.map(|(rowspan, _)| *rowspan).unwrap_or(1),
+                row_margins,
                 grid_width,
                 first_row: outer[0],
                 last_row: outer[1],
@@ -6753,6 +6835,7 @@ fn project_row<'a>(
                     )),
                 rowspan: 1,
                 grid_width: (total_width > 0.0).then_some(100.0),
+                row_margins,
                 first_row: outer[0],
                 last_row: outer[1],
                 first_column: outer[2],
@@ -6899,6 +6982,10 @@ fn project_table<'a>(
     }
     let row_spans = calculate_row_spans(table);
     let column_count = table_column_count(table);
+    let row_margins = array(field(Some(table), "rows")).iter().any(|row| {
+        field(field(Some(row), "formatting"), "cellMargins")
+            .is_some_and(|margins| !margins.is_null())
+    });
     let rows = array(field(Some(table), "rows"))
         .iter()
         .enumerate()
@@ -6913,6 +7000,7 @@ fn project_table<'a>(
                     style,
                     borders,
                     margins: default_margins.as_ref(),
+                    row_margins,
                     theme,
                 },
             )
@@ -8831,15 +8919,22 @@ pub(crate) fn seed_blocks(
     source: Option<&SourceMetadata>,
     stories: &[(String, &[Value])],
 ) -> Result<Provenance, String> {
-    let mut context = scratch_context(
-        source
-            .map(|source| source.styles.clone())
-            .unwrap_or_default(),
-        doc.package_depth.get(),
-    );
+    let mut styles = source.map(SourceMetadata::styles).unwrap_or_default();
+    seed_styled_blocks(doc, &mut styles, stories)
+}
+
+/// [`seed_blocks`] with a style resolver the caller keeps, so many small stories share one copy
+/// of the styles and what it already resolved.
+pub(crate) fn seed_styled_blocks(
+    doc: &EditingDoc,
+    styles: &mut StyleResolver,
+    stories: &[(String, &[Value])],
+) -> Result<Provenance, String> {
+    let mut context = scratch_context(std::mem::take(styles), doc.package_depth.get());
     for (story, blocks) in stories {
         visit_story(&mut context, story.clone(), blocks, scratch_options());
     }
+    *styles = context.styles;
     doc.create_empty_stories(
         &context
             .plans
@@ -9993,7 +10088,7 @@ mod tests {
                 let doc = EditingDoc::new(4);
                 seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
                 let state = doc.encode_state_as_update_v1();
-                crate::update_chunks::validate_peer_update(&state, &BTreeSet::new(), 5, 0).unwrap();
+                crate::update_chunks::validate_peer_update(&state, &BTreeMap::new(), 5, 0).unwrap();
             }
         }
 
@@ -13449,6 +13544,25 @@ mod tests {
                 assert!(Arc::ptr_eq(&resolved, &styles.resolve_paragraph_style(id)));
             }
         }
+    }
+
+    #[test]
+    fn seeds_both_row_revisions_and_prefers_a_primary_deletion() {
+        let table = json!({"rows": [
+            {"cells": [], "structuralChange": {
+                "type": "tableRowInsertion", "info": {"id": 7, "author": "Alice"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralChange": {
+                "type": "tableRowDeletion", "info": {"id": 9, "author": "Bob"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralDeletion": {"id": 8, "author": "Carol"}}
+        ]});
+        let projected = project_table(&table, &StyleResolver::new(None), None, 12);
+        let rows = &projected.rows;
+        assert_eq!(rows[0].attrs["trIns"]["author"], "Alice");
+        assert_eq!(rows[0].attrs["trDel"]["author"], "Carol");
+        assert_eq!(rows[1].attrs["trDel"]["author"], "Bob");
+        assert_eq!(rows[2].attrs["trDel"]["author"], "Carol");
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //! inert: no line break survives, so none can open a block, and only http, https, mailto and
 //! internal-anchor links are linked, judged after the decoding a consumer applies.
 
-use std::collections::{BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use super::{
@@ -13,16 +14,17 @@ use super::{
     DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, FormattingMark,
     FragmentSlice, HeadingInfo, Inline, InlineKind, Link, ListInfo, MarkdownAnchor,
     MarkdownContent, MarkdownOptions, NoteKind, PageFragment, PageMarkdownOptions, Revision,
-    RevisionKind, Severity, StoryKind, TableData, VerticalMerge, byte_limit, export_fingerprint,
-    invalid_options,
+    RevisionKind, Severity, StoryKind, TableData, TableRow, TextBoxes, VerticalMerge, byte_limit,
+    export_fingerprint, invalid_options, span_savings,
 };
 
-/// Renders `content` as Markdown within `options.max_bytes`, stopping at a block boundary.
+/// Renders `content` within the byte limit, stopping between blocks or table rows.
+/// Rendering a structure prints hidden text; `export_docx_markdown` leaves it out.
 pub fn render_docx_markdown(
     content: &DocxStructuredContent,
     options: &MarkdownOptions,
 ) -> Result<MarkdownContent, ExportFailure> {
-    render(content, options.max_bytes, HashMap::new())
+    render(content, options.max_bytes, HashMap::new(), false, None)
 }
 
 /// The page map of a paged export, as Markdown page markers read it.
@@ -57,6 +59,7 @@ impl<'a> From<&'a DocxSnapshotLayoutMap> for PageAnnotations<'a> {
 /// followed by `<!-- docx-pages: N=label ... -->`, the physical page indexes and displayed
 /// labels of every page showing the block, labels percent-encoded; no page break is inserted
 /// into the text. The map must belong to `content`.
+/// Rendering a structure prints hidden text; `export_docx_markdown` leaves it out.
 pub fn render_docx_markdown_with_pages(
     content: &DocxStructuredContent,
     pages: PageAnnotations<'_>,
@@ -99,7 +102,7 @@ pub fn render_docx_markdown_with_pages(
             annotations.insert(node.to_owned(), marker);
         }
     }
-    render(content, options.max_bytes, annotations)
+    render(content, options.max_bytes, annotations, false, None)
 }
 
 /// A displayed page label with everything but ASCII letters and digits percent-encoded.
@@ -115,10 +118,12 @@ fn page_label(label: &str) -> String {
     output
 }
 
-fn render(
+pub(super) fn render(
     content: &DocxStructuredContent,
     max_bytes: Option<u32>,
     pages: HashMap<String, String>,
+    omit_hidden: bool,
+    boxes: Option<&TextBoxes>,
 ) -> Result<MarkdownContent, ExportFailure> {
     let max_bytes = byte_limit(max_bytes)?;
     let mut renderer = Renderer {
@@ -131,9 +136,24 @@ fn render(
         max_bytes,
         truncated: false,
         in_list: false,
+        quoting: false,
+        boxes,
+        omit_hidden,
         pages,
     };
+    let hidden_notes = omit_hidden.then(|| hidden_notes(content, boxes));
     'stories: for story in &content.stories {
+        let note = match (story.kind, story.note_id.as_deref()) {
+            (StoryKind::Footnote, Some(id)) => Some(("fn", id)),
+            (StoryKind::Endnote, Some(id)) => Some(("en", id)),
+            _ => None,
+        };
+        if let Some(hidden) = &hidden_notes
+            && note.is_some_and(|key| hidden.contains(&key))
+        {
+            renderer.lossy(HIDDEN);
+            continue;
+        }
         let kind = match story.kind {
             StoryKind::Body => "body",
             StoryKind::Header => "header",
@@ -149,11 +169,7 @@ fn render(
         if !renderer.push(&header) {
             break;
         }
-        let label = match (story.kind, &story.note_id) {
-            (StoryKind::Footnote, Some(id)) => Some(format!("[^fn-{}]: ", label_text(id))),
-            (StoryKind::Endnote, Some(id)) => Some(format!("[^en-{}]: ", label_text(id))),
-            _ => None,
-        };
+        let label = note.map(|(prefix, id)| format!("[^{prefix}-{}]: ", label_text(id)));
         for (index, block) in story.blocks.iter().enumerate() {
             let prefix = if index == 0 { label.as_deref() } else { None };
             if !renderer.block(block, prefix) {
@@ -196,9 +212,11 @@ fn render(
 
 const UNLINKED: &str =
     "Link targets other than http, https, mailto and internal anchors are not linked.";
+const HIDDEN: &str = "Hidden text is left out.";
+pub(super) const HIDDEN_VISIBLE: &str = "Hidden text is rendered as visible text.";
 
 #[derive(Default)]
-struct Renderer {
+struct Renderer<'a> {
     output: String,
     anchors: Vec<MarkdownAnchor>,
     lossy: BTreeSet<(DiagnosticCode, &'static str)>,
@@ -211,6 +229,9 @@ struct Renderer {
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
+    quoting: bool,
+    boxes: Option<&'a TextBoxes>,
+    omit_hidden: bool,
     /// Page markers by block id.
     pages: HashMap<String, String>,
 }
@@ -592,10 +613,161 @@ fn paragraph_of(block: &Block) -> Option<&[Inline]> {
     }
 }
 
-impl Renderer {
+fn breaks_only(inlines: &[Inline]) -> bool {
+    !inlines.is_empty()
+        && inlines
+            .iter()
+            .all(|inline| matches!(inline.content, InlineKind::Break { .. }))
+}
+
+/// Whether a quote writes `inline`. The label of a shape is often its automatic name.
+pub(super) fn quotable(inline: &Inline) -> bool {
+    match &inline.content {
+        InlineKind::Unsupported {
+            element, alt_text, ..
+        } => alt_text.is_some() && !element.starts_with("wps:"),
+        InlineKind::Break { break_type } => *break_type == BreakType::Line,
+        _ => true,
+    }
+}
+
+/// None for inlines that would produce no text even without a hidden mark.
+pub(super) fn inline_visible(inline: &Inline) -> Option<bool> {
+    match &inline.content {
+        InlineKind::Field {
+            cached_result: CachedResult::Inline { inlines },
+            ..
+        }
+        | InlineKind::ContentControl { inlines, .. } => visibility(inlines),
+        InlineKind::Field { .. } | InlineKind::CommentReference { .. } => None,
+        InlineKind::Text { text, display_text }
+            if display_text.as_deref().unwrap_or(text).is_empty() =>
+        {
+            None
+        }
+        _ => Some(
+            !inline
+                .marks
+                .as_ref()
+                .is_some_and(|marks| marks.contains(&FormattingMark::Hidden)),
+        ),
+    }
+}
+
+fn visibility(inlines: &[Inline]) -> Option<bool> {
+    let mut result = None;
+    for visible in inlines.iter().filter_map(inline_visible) {
+        if visible {
+            return Some(true);
+        }
+        result = Some(false);
+    }
+    result
+}
+
+fn note_prefix(kind: NoteKind) -> &'static str {
+    match kind {
+        NoteKind::Footnote => "fn",
+        NoteKind::Endnote => "en",
+    }
+}
+
+type NoteKey<'a> = (&'static str, &'a str);
+
+fn hidden_notes<'a>(
+    content: &'a DocxStructuredContent,
+    boxes: Option<&'a TextBoxes>,
+) -> HashSet<NoteKey<'a>> {
+    fn scan_blocks<'a>(
+        blocks: &'a [Block],
+        boxes: Option<&'a TextBoxes>,
+        visit: &mut impl FnMut(NoteKey<'a>, bool),
+    ) {
+        for block in blocks {
+            match &block.content {
+                BlockKind::Table { table } => {
+                    for cell in table.rows.iter().flat_map(|row| &row.cells) {
+                        scan_blocks(&cell.blocks, boxes, visit);
+                    }
+                }
+                BlockKind::ContentControl { blocks, .. } => scan_blocks(blocks, boxes, visit),
+                BlockKind::Paragraph { paragraph }
+                | BlockKind::Heading { paragraph, .. }
+                | BlockKind::ListItem { paragraph, .. } => {
+                    scan_inlines(&paragraph.inlines, boxes, visit);
+                    if let Some(stories) = boxes.and_then(|boxes| boxes.get(&block.id)) {
+                        for story in stories {
+                            scan_blocks(story, boxes, visit);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn scan_inlines<'a>(
+        inlines: &'a [Inline],
+        boxes: Option<&'a TextBoxes>,
+        visit: &mut impl FnMut(NoteKey<'a>, bool),
+    ) {
+        for inline in inlines {
+            match &inline.content {
+                InlineKind::NoteReference {
+                    note_kind, note_id, ..
+                } => {
+                    let key = (note_prefix(*note_kind), note_id.as_str());
+                    visit(key, inline_visible(inline) == Some(true));
+                }
+                InlineKind::Field {
+                    cached_result: CachedResult::Blocks { blocks },
+                    ..
+                } => scan_blocks(blocks, boxes, visit),
+                InlineKind::Field {
+                    cached_result: CachedResult::Inline { inlines },
+                    ..
+                }
+                | InlineKind::ContentControl { inlines, .. } => scan_inlines(inlines, boxes, visit),
+                _ => {}
+            }
+        }
+    }
+
+    let mut hidden = HashSet::new();
+    if !content
+        .stories
+        .iter()
+        .any(|story| matches!(story.kind, StoryKind::Footnote | StoryKind::Endnote))
+    {
+        return hidden;
+    }
+    for story in &content.stories {
+        scan_blocks(&story.blocks, boxes, &mut |key, visible| {
+            if !visible {
+                hidden.insert(key);
+            }
+        });
+    }
+    for story in &content.stories {
+        if hidden.is_empty() {
+            break;
+        }
+        scan_blocks(&story.blocks, boxes, &mut |key, visible| {
+            if visible {
+                hidden.remove(&key);
+            }
+        });
+    }
+    hidden
+}
+
+impl<'a> Renderer<'a> {
     /// Appends `text` if it fits; otherwise marks the rendering truncated.
     fn push(&mut self, text: &str) -> bool {
-        if self.truncated || self.output.len() + text.len() > self.max_bytes {
+        // The text returned ends in one line break, whatever blank lines follow.
+        let shown = text.trim_end().len();
+        let over = shown > 0 && self.output.len() + shown + 1 > self.max_bytes;
+        if self.truncated || over {
             self.truncated = true;
             return false;
         }
@@ -642,6 +814,9 @@ impl Renderer {
 
     /// The marker comment for `block`, recorded with its anchor.
     fn marker(&mut self, block: &Block) -> String {
+        if self.quoting {
+            return String::new();
+        }
         let marker = format!("docx-export:{}", self.anchors.len());
         self.charge(&marker);
         self.anchors.push(MarkdownAnchor {
@@ -654,77 +829,118 @@ impl Renderer {
         }
     }
 
-    /// Renders one root block with its marker, all or nothing, and stops rendering it as soon as
-    /// it cannot fit.
+    fn rollback(&mut self, anchors: usize, notes: usize) {
+        self.anchors.truncate(anchors);
+        for note in self.block_lossy.drain(notes..) {
+            self.lossy.remove(&note);
+        }
+    }
+
     fn block(&mut self, block: &Block, prefix: Option<&str>) -> bool {
         let anchors = self.anchors.len();
         let in_list = self.in_list;
         self.charged = 0;
         self.block_lossy.clear();
-        let rendered = self.render_block(block, prefix);
+        let rendered = if let BlockKind::Table { table } = &block.content {
+            let mut output = self.block_start(block);
+            let complete = self.table(&mut output, table, !self.simple(table), true);
+            if !complete {
+                if output.is_empty() || !self.push(&output) {
+                    self.rollback(anchors, 0);
+                    self.in_list = in_list;
+                }
+                self.truncated = true;
+                return false;
+            }
+            output.push('\n');
+            output
+        } else {
+            self.render_block(block, prefix)
+        };
         if !self.over() && self.push(&rendered) {
             return true;
         }
         self.truncated = true;
-        self.anchors.truncate(anchors);
+        self.rollback(anchors, 0);
         self.in_list = in_list;
-        for note in self.block_lossy.drain(..) {
-            self.lossy.remove(&note);
-        }
         false
     }
 
-    fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
+    fn block_start(&mut self, block: &Block) -> String {
         let mut output = String::new();
         let list_item = matches!(block.content, BlockKind::ListItem { .. });
         if self.in_list && !list_item {
             self.in_list = false;
             output.push('\n');
         }
-        if let BlockKind::ListItem { list, .. } = &block.content {
-            output.push_str(&"    ".repeat(usize::from(list.level)));
+        if !self.quoting {
+            if let BlockKind::ListItem { list, .. } = &block.content {
+                output.push_str(&"    ".repeat(usize::from(list.level)));
+            }
+            output.push_str(&self.marker(block));
+            output.push('\n');
         }
-        output.push_str(&self.marker(block));
-        output.push('\n');
+        output
+    }
+
+    fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
+        let mut output = self.block_start(block);
         let prefix = prefix.unwrap_or_default();
+        let mut indent = 0;
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
                 let text = self.inlines(&paragraph.inlines);
-                output.push_str(prefix);
-                output.push_str(&lines(&text));
-                output.push_str("\n\n");
+                if !text.is_empty()
+                    || !prefix.is_empty()
+                    || (!self.quoting && self.boxes(block).is_empty())
+                {
+                    output.push_str(prefix);
+                    output.push_str(&lines(&text));
+                    output.push_str("\n\n");
+                }
+            }
+            BlockKind::Heading { paragraph, .. } if breaks_only(&paragraph.inlines) => {
+                let text = self.inlines(&paragraph.inlines).replace("\\\n", "");
+                if !text.is_empty() || !prefix.is_empty() {
+                    let _ = write!(output, "{prefix}{text}\n\n");
+                }
             }
             BlockKind::Heading { paragraph, heading } => {
-                if heading.outline_level > 5 {
-                    self.lossy("Heading levels deeper than 6 are rendered as level 6.");
-                }
                 let text = self
                     .trimmed_inlines(&paragraph.inlines)
                     .replace("\\\n", "<br>");
                 output.push_str(prefix);
-                let _ = write!(
-                    output,
-                    "{} {}\n\n",
-                    "#".repeat(heading_level(heading)),
-                    text.trim_start()
-                );
+                if !text.trim().is_empty() {
+                    if heading.outline_level > 5 {
+                        self.lossy("Heading levels deeper than 6 are rendered as level 6.");
+                    }
+                    let _ = write!(
+                        output,
+                        "{} {}\n\n",
+                        "#".repeat(heading_level(heading)),
+                        text.trim_start()
+                    );
+                } else if !prefix.is_empty() {
+                    output.push_str("\n\n");
+                }
             }
             BlockKind::ListItem {
                 paragraph, list, ..
             } => {
                 let text = lines(&self.trimmed_inlines(&paragraph.inlines));
                 let marker = self.list_marker(list);
+                let item = format!("{marker} {}", text.trim_start());
+                let content = item
+                    .trim_start_matches(|ch: char| ch != ' ')
+                    .trim_start_matches(' ');
+                let level = usize::from(list.level) * 4;
+                indent = level + item.len() - content.len();
                 output.push_str(prefix);
-                let _ = writeln!(
-                    output,
-                    "{}{marker} {}",
-                    "    ".repeat(usize::from(list.level)),
-                    text.trim_start()
-                );
+                let _ = writeln!(output, "{:level$}{item}", "");
                 self.in_list = true;
             }
             BlockKind::Table { table } => {
-                output.push_str(&self.table(table));
+                self.table(&mut output, table, !self.simple(table), false);
                 output.push('\n');
             }
             BlockKind::ContentControl { blocks, .. } => {
@@ -736,6 +952,7 @@ impl Renderer {
                     output.push_str(&rendered);
                 }
             }
+            _ if self.quoting => {}
             BlockKind::SectionBreak { break_type, .. } => {
                 let kind = serde_json::to_value(break_type)
                     .ok()
@@ -759,6 +976,7 @@ impl Renderer {
             }
         }
         if let Some(inlines) = paragraph_of(block) {
+            self.quotes(block, &mut output, Some(indent));
             let results = result_blocks(inlines);
             if !results.is_empty() {
                 self.lossy("Field results that span blocks are rendered after their paragraph.");
@@ -772,6 +990,55 @@ impl Renderer {
             }
         }
         output
+    }
+
+    fn boxes(&self, block: &Block) -> &'a [Vec<Block>] {
+        self.boxes
+            .and_then(|boxes| boxes.get(&block.id))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Quotes the boxes of `block` at column `indent`, or as HTML without one. The first quote of
+    /// a list item follows without a blank line, which would end an item that has no text.
+    fn quotes(&mut self, block: &Block, output: &mut String, indent: Option<usize>) {
+        for (index, blocks) in self.boxes(block).iter().enumerate() {
+            if self.over() {
+                break;
+            }
+            let outer = self.quoting;
+            self.quoting = true;
+            if let Some(indent) = indent {
+                let in_list = std::mem::take(&mut self.in_list);
+                let mut inner = String::new();
+                for child in blocks {
+                    if self.over() {
+                        break;
+                    }
+                    inner.push_str(&self.render_block(child, None));
+                }
+                self.in_list = in_list;
+                let joined = output.is_empty() || output.ends_with("\n\n");
+                if !joined && !(in_list && index == 0) {
+                    output.push('\n');
+                }
+                for line in inner.trim_end().lines() {
+                    let _ = write!(output, "{:indent$}>", "");
+                    if !line.is_empty() {
+                        output.push(' ');
+                        output.push_str(line);
+                    }
+                    output.push('\n');
+                }
+                if !in_list {
+                    output.push('\n');
+                }
+            } else {
+                let inner = self.html_blocks(blocks);
+                let _ = write!(output, "<blockquote>{inner}</blockquote>");
+            }
+            self.quoting = outer;
+        }
     }
 
     fn list_marker(&mut self, list: &ListInfo) -> String {
@@ -793,10 +1060,8 @@ impl Renderer {
         }
     }
 
-    /// A table as a Markdown pipe table when every cell is at most one plain paragraph on an
-    /// unmerged grid, and as HTML otherwise.
-    fn table(&mut self, table: &TableData) -> String {
-        let simple = !table.rows.is_empty()
+    fn simple(&self, table: &TableData) -> bool {
+        !table.rows.is_empty()
             && table.rows.iter().all(|row| {
                 row.grid_before == 0
                     && row.grid_after == 0
@@ -808,79 +1073,115 @@ impl Renderer {
                             && cell.blocks.len() <= 1
                             && cell.blocks.iter().all(|block| {
                                 matches!(block.content, BlockKind::Paragraph { .. })
+                                    && self.boxes(block).is_empty()
                                     && paragraph_of(block)
                                         .is_some_and(|inlines| result_blocks(inlines).is_empty())
                             })
                     })
-            });
-        if !simple {
-            return self.html_table(table);
-        }
-        let mut output = String::new();
-        for (index, row) in table.rows.iter().enumerate() {
-            if self.over() {
-                break;
-            }
-            output.push('|');
-            for cell in &row.cells {
-                if self.over() {
-                    break;
-                }
-                let mut text = String::new();
-                for block in &cell.blocks {
-                    text.push_str(&self.marker(block));
-                    if let BlockKind::Paragraph { paragraph } = &block.content {
-                        let inlines = self.inlines(&paragraph.inlines);
-                        text.push_str(&inlines.replace("\\\n", "<br>").replace('\n', " "));
-                    }
-                }
-                let _ = write!(output, " {} |", escape_pipes(&text));
-            }
-            output.push('\n');
-            if index == 0 {
-                output.push('|');
-                for _ in &row.cells {
-                    output.push_str(" --- |");
-                }
-                output.push('\n');
-            }
-        }
-        output
+            })
     }
 
-    fn html_table(&mut self, table: &TableData) -> String {
-        let mut output = String::from("<table>\n");
-        for row in &table.rows {
-            if self.over() {
-                break;
+    fn table(&mut self, output: &mut String, table: &TableData, html: bool, root: bool) -> bool {
+        let closing = if html { "</table>\n" } else { "" };
+        if html {
+            output.push_str("<table>\n");
+        }
+        let start = output.len();
+        let first_anchor = self.anchors.len();
+        let charged = self.charged;
+        let mut savings =
+            (root && html).then(|| span_savings(&table.rows, r#" rowspan="2""#.len()));
+        let mut merged = false;
+        for (index, row) in table.rows.iter().enumerate() {
+            let bytes = output.len();
+            let anchors = self.anchors.len();
+            let notes = self.block_lossy.len();
+            if !self.over() {
+                if html {
+                    self.html_row(output, row, u32::MAX);
+                } else {
+                    self.pipe_row(output, row, index == 0);
+                }
             }
-            output.push_str("<tr>");
-            let tag = if row.header { "th" } else { "td" };
-            for cell in row.cells.iter().filter(|cell| cell.row_span > 0) {
-                if self.over() {
+            let clipped = savings.as_mut().and_then(Iterator::next).unwrap_or(0);
+            let last = index + 1 == table.rows.len();
+            let saved = if last { 0 } else { clipped };
+            let size = self.output.len() + output.len() + closing.len();
+            if self.over() || (root && size - saved > self.max_bytes) {
+                if !root {
                     break;
                 }
-                let mut attributes = String::new();
-                if cell.grid_span > 1 {
-                    let _ = write!(attributes, " colspan=\"{}\"", cell.grid_span);
+                if index == 0 {
+                    output.clear();
+                    return false;
                 }
-                if cell.row_span > 1 {
-                    let _ = write!(attributes, " rowspan=\"{}\"", cell.row_span);
+                self.rollback(anchors, notes);
+                output.truncate(bytes);
+                if merged {
+                    output.truncate(start);
+                    self.anchors.truncate(first_anchor);
+                    self.charged = charged;
+                    for (origin, row) in table.rows[..index].iter().enumerate() {
+                        self.html_row(output, row, (index - origin) as u32);
+                    }
                 }
-                let content = self.html_blocks(&cell.blocks);
-                let _ = write!(output, "<{tag}{attributes}>{content}</{tag}>");
+                output.push_str(closing);
+                return false;
             }
-            output.push_str("</tr>\n");
+            merged |= root && html && row.cells.iter().any(|cell| cell.row_span > 1);
         }
-        output.push_str("</table>\n");
-        if table
-            .rows
-            .iter()
-            .any(|row| row.grid_before > 0 || row.grid_after > 0)
-        {
+        output.push_str(closing);
+        true
+    }
+
+    fn pipe_row(&mut self, output: &mut String, row: &TableRow, first: bool) {
+        output.push('|');
+        for cell in &row.cells {
+            if self.over() {
+                return;
+            }
+            let mut text = String::new();
+            for block in &cell.blocks {
+                text.push_str(&self.marker(block));
+                if let BlockKind::Paragraph { paragraph } = &block.content {
+                    let inlines = self.inlines(&paragraph.inlines);
+                    text.push_str(&inlines.replace("\\\n", "<br>").replace('\n', " "));
+                }
+            }
+            let _ = write!(output, " {} |", escape_pipes(&text));
+        }
+        output.push('\n');
+        if first {
+            output.push('|');
+            for _ in &row.cells {
+                output.push_str(" --- |");
+            }
+            output.push('\n');
+        }
+    }
+
+    fn html_row(&mut self, output: &mut String, row: &TableRow, remaining: u32) {
+        output.push_str("<tr>");
+        let tag = if row.header { "th" } else { "td" };
+        for cell in row.cells.iter().filter(|cell| cell.row_span > 0) {
+            if self.over() {
+                return;
+            }
+            let _ = write!(output, "<{tag}");
+            if cell.grid_span > 1 {
+                let _ = write!(output, " colspan=\"{}\"", cell.grid_span);
+            }
+            let span = cell.row_span.min(remaining);
+            if span > 1 {
+                let _ = write!(output, " rowspan=\"{span}\"");
+            }
+            let content = self.html_blocks(&cell.blocks);
+            let _ = write!(output, ">{content}</{tag}>");
+        }
+        output.push_str("</tr>\n");
+        if row.grid_before > 0 || row.grid_after > 0 {
             self.lossy("Skipped grid columns are not rendered in HTML tables.");
         }
-        output
     }
 
     /// Blocks inside an HTML table cell, each preceded by its marker.
@@ -893,15 +1194,21 @@ impl Renderer {
             output.push_str(&self.marker(block));
             match &block.content {
                 BlockKind::Paragraph { paragraph } => {
-                    let _ = write!(output, "<p>{}</p>", self.html_inlines(&paragraph.inlines));
+                    let text = self.html_inlines(&paragraph.inlines);
+                    if !text.is_empty() || (!self.quoting && self.boxes(block).is_empty()) {
+                        let _ = write!(output, "<p>{text}</p>");
+                    }
+                }
+                BlockKind::Heading { paragraph, .. } if breaks_only(&paragraph.inlines) => {
+                    let text = self.html_inlines(&paragraph.inlines);
+                    output.push_str(&text.replace("<br>", ""));
                 }
                 BlockKind::Heading { paragraph, heading } => {
-                    let level = heading_level(heading);
-                    let _ = write!(
-                        output,
-                        "<h{level}>{}</h{level}>",
-                        self.html_inlines(&paragraph.inlines)
-                    );
+                    let text = self.html_inlines(&paragraph.inlines);
+                    if !text.trim().is_empty() {
+                        let level = heading_level(heading);
+                        let _ = write!(output, "<h{level}>{text}</h{level}>");
+                    }
                 }
                 BlockKind::ListItem {
                     paragraph, list, ..
@@ -921,11 +1228,14 @@ impl Renderer {
                         self.html_inlines(&paragraph.inlines)
                     );
                 }
-                BlockKind::Table { table } => output.push_str(&self.html_table(table)),
+                BlockKind::Table { table } => {
+                    self.table(&mut output, table, true, false);
+                }
                 BlockKind::ContentControl { blocks, .. } => {
                     let inner = self.html_blocks(blocks);
                     output.push_str(&inner);
                 }
+                _ if self.quoting => {}
                 BlockKind::SectionBreak { .. } => {
                     output.push_str("<!-- docx-section-break -->");
                 }
@@ -939,6 +1249,7 @@ impl Renderer {
                 }
             }
             if let Some(inlines) = paragraph_of(block) {
+                self.quotes(block, &mut output, None);
                 let results = result_blocks(inlines);
                 if !results.is_empty() {
                     self.lossy(
@@ -953,24 +1264,25 @@ impl Renderer {
     }
 
     fn html_inlines(&mut self, inlines: &[Inline]) -> String {
-        let mut output = String::new();
-        for inline in inlines {
-            if self.over() {
-                break;
-            }
-            let rendered = self.html_inline(inline);
-            output.push_str(&rendered);
+        self.write_inlines(inlines, Self::html_inline)
+    }
+
+    fn inline_text(&mut self, text: &str, encode: fn(&str) -> String) -> String {
+        if !self.charge(text) {
+            return String::new();
         }
-        output
+        if !text.is_ascii() && text.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}')) {
+            self.lossy(
+                "Symbol characters without a known Unicode character are written as stored.",
+            );
+        }
+        encode(text)
     }
 
     fn html_inline(&mut self, inline: &Inline) -> String {
         let body = match &inline.content {
-            InlineKind::Text { text } => {
-                if !self.charge(text) {
-                    return String::new();
-                }
-                html_text(text)
+            InlineKind::Text { text, display_text } => {
+                self.inline_text(display_text.as_deref().unwrap_or(text), html_text)
             }
             InlineKind::Tab => "\t".to_owned(),
             InlineKind::Break {
@@ -980,10 +1292,7 @@ impl Renderer {
             InlineKind::NoteReference {
                 note_kind, note_id, ..
             } => {
-                let prefix = match note_kind {
-                    NoteKind::Footnote => "fn",
-                    NoteKind::Endnote => "en",
-                };
+                let prefix = note_prefix(*note_kind);
                 format!("<sup>[{prefix}-{}]</sup>", html_text(&label_text(note_id)))
             }
             InlineKind::CommentReference { .. } => String::new(),
@@ -1001,11 +1310,7 @@ impl Renderer {
             InlineKind::ContentControl { inlines, .. } => self.html_inlines(inlines),
             InlineKind::Unsupported {
                 element, alt_text, ..
-            } => format!(
-                "<!-- docx-unsupported: {} -->{}",
-                comment_text(element),
-                alt_text.as_deref().map(html_text).unwrap_or_default()
-            ),
+            } => self.unsupported(element, alt_text.as_deref(), html_text),
         };
         if body.is_empty() {
             return body;
@@ -1037,7 +1342,7 @@ impl Renderer {
                 FormattingMark::Subscript => format!("<sub>{text}</sub>"),
                 FormattingMark::Superscript => format!("<sup>{text}</sup>"),
                 FormattingMark::Hidden => {
-                    self.lossy("Hidden text is rendered as visible text.");
+                    self.lossy(HIDDEN_VISIBLE);
                     text
                 }
             };
@@ -1067,24 +1372,70 @@ impl Renderer {
     }
 
     fn inlines(&mut self, inlines: &[Inline]) -> String {
+        self.write_inlines(inlines, Self::inline)
+    }
+
+    fn write_inlines(
+        &mut self,
+        inlines: &[Inline],
+        render: impl Fn(&mut Self, &Inline) -> String,
+    ) -> String {
         let mut output = String::new();
-        for inline in inlines {
+        let hidden = self.omit_hidden
+            && inlines
+                .iter()
+                .any(|inline| inline_visible(inline) == Some(false));
+        if hidden {
+            self.lossy(HIDDEN);
+        }
+        let quoting = self.quoting;
+        if !hidden && !quoting {
+            for inline in inlines {
+                if self.over() {
+                    break;
+                }
+                output.push_str(&render(self, inline));
+            }
+            return output;
+        }
+        let mut runs = inlines
+            .iter()
+            .filter(|inline| {
+                (!quoting || quotable(inline))
+                    && inline_visible(inline).is_some_and(|visible| visible || !hidden)
+            })
+            .peekable();
+        while let Some(inline) = runs.next() {
             if self.over() {
                 break;
             }
-            let rendered = self.inline(inline);
-            output.push_str(&rendered);
+            let mut run = Cow::Borrowed(inline);
+            if matches!(inline.content, InlineKind::Text { .. }) {
+                while let Some(next) = runs.peek()
+                    && matches!(next.content, InlineKind::Text { .. })
+                    && run.to_mut().join_text(next).is_some()
+                {
+                    runs.next();
+                }
+            }
+            output.push_str(&render(self, &run));
         }
         output
     }
 
+    fn unsupported(&self, element: &str, alt: Option<&str>, encode: fn(&str) -> String) -> String {
+        let text = alt.map(encode).unwrap_or_default();
+        if self.quoting {
+            text
+        } else {
+            format!("<!-- docx-unsupported: {} -->{text}", comment_text(element))
+        }
+    }
+
     fn inline(&mut self, inline: &Inline) -> String {
         let body = match &inline.content {
-            InlineKind::Text { text } => {
-                if !self.charge(text) {
-                    return String::new();
-                }
-                escape(text)
+            InlineKind::Text { text, display_text } => {
+                self.inline_text(display_text.as_deref().unwrap_or(text), escape)
             }
             InlineKind::Tab => "\t".to_owned(),
             InlineKind::Break {
@@ -1094,10 +1445,7 @@ impl Renderer {
             InlineKind::NoteReference {
                 note_kind, note_id, ..
             } => {
-                let prefix = match note_kind {
-                    NoteKind::Footnote => "fn",
-                    NoteKind::Endnote => "en",
-                };
+                let prefix = note_prefix(*note_kind);
                 format!("[^{prefix}-{}]", label_text(note_id))
             }
             InlineKind::CommentReference { .. } => String::new(),
@@ -1115,22 +1463,17 @@ impl Renderer {
             InlineKind::ContentControl { inlines, .. } => self.inlines(inlines),
             InlineKind::Unsupported {
                 element, alt_text, ..
-            } => match alt_text {
-                Some(alt) => format!(
-                    "<!-- docx-unsupported: {} -->{}",
-                    comment_text(element),
-                    escape(alt)
-                ),
-                None => format!("<!-- docx-unsupported: {} -->", comment_text(element)),
-            },
+            } => self.unsupported(element, alt_text.as_deref(), escape),
         };
         if body.is_empty() {
             return body;
         }
         let mut text = match &inline.content {
-            InlineKind::Text { .. } => {
-                self.marked(body, inline.marks.as_deref().unwrap_or_default())
-            }
+            InlineKind::Text { display_text, .. } => self.marked(
+                body,
+                inline.marks.as_deref().unwrap_or_default(),
+                display_text.as_deref(),
+            ),
             _ => body,
         };
         if let Some(link) = &inline.link {
@@ -1156,15 +1499,26 @@ impl Renderer {
     }
 
     /// Wraps `text` in its marks, keeping surrounding whitespace outside the delimiters.
-    fn marked(&mut self, text: String, marks: &[FormattingMark]) -> String {
+    fn marked(
+        &mut self,
+        text: String,
+        marks: &[FormattingMark],
+        display_text: Option<&str>,
+    ) -> String {
         if marks.is_empty() || text.trim().is_empty() {
             return text;
         }
+        let symbols_only = display_text.is_some_and(|s| !s.contains(char::is_alphanumeric));
         let leading = text.len() - text.trim_start().len();
         let trailing = text.len() - text.trim_end().len();
         let mut core = text[leading..text.len() - trailing].to_owned();
         for mark in marks {
             core = match mark {
+                FormattingMark::Bold | FormattingMark::Italic | FormattingMark::Strike
+                    if symbols_only =>
+                {
+                    core
+                }
                 FormattingMark::Bold => format!("**{core}**"),
                 FormattingMark::Italic => format!("*{core}*"),
                 FormattingMark::Strike => format!("~~{core}~~"),
@@ -1172,7 +1526,7 @@ impl Renderer {
                 FormattingMark::Subscript => format!("<sub>{core}</sub>"),
                 FormattingMark::Superscript => format!("<sup>{core}</sup>"),
                 FormattingMark::Hidden => {
-                    self.lossy("Hidden text is rendered as visible text.");
+                    self.lossy(HIDDEN_VISIBLE);
                     core
                 }
             };
@@ -1188,7 +1542,8 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        AnchorScope, ExportStory, ParagraphData, RevisionView, TableCell, TableRow,
+        AnchorScope, ControlMetadata, ExportStory, MarkerSuffix, OutlineSource, ParagraphData,
+        RevisionView, TableCell,
     };
     use super::*;
     use crate::read_types::Anchor;
@@ -1209,6 +1564,7 @@ mod tests {
             revisions: Vec::new(),
             content: InlineKind::Text {
                 text: text.to_owned(),
+                display_text: None,
             },
         }
     }
@@ -1285,7 +1641,7 @@ mod tests {
         let table = table(1, 2, vec![paragraph(inlines.clone())]);
         let markdown = |block: Block| {
             let mut markdown =
-                render_docx_markdown(&content(vec![block]), &MarkdownOptions::default())
+                super::render(&content(vec![block]), None, HashMap::new(), true, None)
                     .unwrap()
                     .markdown;
             for marker in [
@@ -1305,6 +1661,409 @@ mod tests {
             href: href.to_owned(),
             title: title.map(str::to_owned),
         })
+    }
+
+    fn hidden(mut inline: Inline) -> Inline {
+        inline
+            .marks
+            .get_or_insert_default()
+            .push(FormattingMark::Hidden);
+        inline
+    }
+
+    fn field(cached_result: CachedResult) -> Inline {
+        Inline {
+            content: InlineKind::Field {
+                field_type: "REF".to_owned(),
+                instruction: "REF target".to_owned(),
+                cached_result,
+                dirty: false,
+                locked: false,
+            },
+            ..text("", None)
+        }
+    }
+
+    fn control(inlines: Vec<Inline>) -> Inline {
+        Inline {
+            content: InlineKind::ContentControl {
+                control: ControlMetadata {
+                    control_id: "1".to_owned(),
+                    ooxml_id: None,
+                    control_type: "text".to_owned(),
+                    tag: None,
+                    alias: None,
+                    lock: None,
+                    showing_placeholder: false,
+                    data_bound: false,
+                },
+                inlines,
+            },
+            ..text("", None)
+        }
+    }
+
+    fn reference(note_kind: NoteKind, id: &str) -> Inline {
+        Inline {
+            content: InlineKind::NoteReference {
+                note_kind,
+                note_id: id.to_owned(),
+                story: None,
+            },
+            ..text("", None)
+        }
+    }
+
+    fn revision(kind: RevisionKind) -> Revision {
+        Revision {
+            kind,
+            id: None,
+            author: Some("Ann".to_owned()),
+            date: None,
+        }
+    }
+
+    fn markdown(blocks: Vec<Block>) -> MarkdownContent {
+        super::render(&content(blocks), None, HashMap::new(), true, None).unwrap()
+    }
+
+    #[test]
+    fn public_renderers_print_hidden_text_in_markdown_and_html() {
+        let mut blocks = vec![
+            heading(vec![hidden(text("Title", None))]),
+            item(vec![hidden(text("Entry", None))]),
+        ];
+        blocks.push(table(1, 2, blocks.clone()));
+        let doc = content(blocks);
+        let result = render_docx_markdown(&doc, &MarkdownOptions::default()).unwrap();
+        for text in ["# Title", "1. Entry", "<h1>Title</h1>", "<p>1. Entry</p>"] {
+            assert!(result.markdown.contains(text), "{}", result.markdown);
+        }
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].code, DiagnosticCode::MarkdownLossy);
+        assert_eq!(
+            result.diagnostics[0].message,
+            "Hidden text is rendered as visible text."
+        );
+        let pages = PageAnnotations {
+            export_fingerprint: &export_fingerprint(&doc),
+            pages: &[],
+            fragments: &[],
+        };
+        assert_eq!(
+            render_docx_markdown_with_pages(&doc, pages, &PageMarkdownOptions::default()).unwrap(),
+            result
+        );
+    }
+
+    #[test]
+    fn hidden_atoms_contribute_nothing_in_either_writer() {
+        let mut inlines = vec![text("a", None), hidden(reference(NoteKind::Footnote, "1"))];
+        for content in [
+            InlineKind::Tab,
+            InlineKind::Break {
+                break_type: BreakType::Line,
+            },
+            InlineKind::Image {
+                alt_text: Some("picture".to_owned()),
+                relationship_id: None,
+                part: None,
+                external_target: None,
+                drawing: None,
+            },
+            InlineKind::Unsupported {
+                element: "w:object".to_owned(),
+                alt_text: Some("object".to_owned()),
+                drawing: None,
+            },
+        ] {
+            inlines.push(hidden(Inline {
+                content,
+                ..text("", None)
+            }));
+        }
+        inlines.push(text("b", None));
+        assert_eq!(render(inlines), render(vec![text("ab", None)]));
+    }
+
+    #[test]
+    fn hidden_text_does_not_spend_the_byte_budget() {
+        let block = paragraph(vec![
+            hidden(text(&"x".repeat(4096), None)),
+            text("kept", None),
+        ]);
+        for block in [block.clone(), table(1, 2, vec![block])] {
+            let result = super::render(
+                &content(vec![block]),
+                Some(1024),
+                HashMap::new(),
+                true,
+                None,
+            )
+            .unwrap();
+            assert!(!result.truncated);
+            assert!(result.markdown.contains("kept"));
+        }
+    }
+
+    #[test]
+    fn hidden_content_is_reported_once_across_both_writers() {
+        let block = paragraph(vec![hidden(text("secret", None))]);
+        let result = markdown(vec![block.clone(), table(1, 2, vec![block])]);
+        assert_eq!(result.diagnostics.len(), 1);
+        assert_eq!(result.diagnostics[0].code, DiagnosticCode::MarkdownLossy);
+        assert_eq!(result.diagnostics[0].message, "Hidden text is left out.");
+    }
+
+    #[test]
+    fn already_silent_inlines_do_not_report_hidden_content() {
+        let comment = Inline {
+            content: InlineKind::CommentReference {
+                comment_id: "1".to_owned(),
+                story: None,
+            },
+            ..text("", None)
+        };
+        let result = markdown(vec![paragraph(vec![
+            hidden(comment),
+            hidden(field(CachedResult::Missing)),
+            hidden(control(vec![])),
+            hidden(text("", None)),
+        ])]);
+        assert!(result.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn field_and_control_visibility_comes_from_their_children() {
+        let result = hidden(field(CachedResult::Inline {
+            inlines: vec![hidden(control(vec![text("shown", None)]))],
+        }));
+        let omitted = control(vec![field(CachedResult::Inline {
+            inlines: vec![hidden(text("secret", None))],
+        })]);
+        assert_eq!(
+            render(vec![result, omitted]),
+            render(vec![text("shown", None)])
+        );
+    }
+
+    #[test]
+    fn matching_runs_join_across_hidden_content_in_both_writers() {
+        let bold = |value| Inline {
+            marks: Some(vec![FormattingMark::Bold]),
+            ..text(value, None)
+        };
+        let (markdown, html) = render(vec![
+            bold("a"),
+            hidden(bold("secret")),
+            bold("b"),
+            control(vec![hidden(text("secret", None))]),
+            bold("c"),
+        ]);
+        assert_eq!(markdown, "**abc**");
+        assert!(html.contains("<strong>abc</strong>"), "{html}");
+        assert_eq!(render(vec![bold("a"), bold("b")]).0, "**a****b**");
+    }
+
+    #[test]
+    fn joining_runs_preserves_link_and_revision_boundaries() {
+        let linked = |value, href, kind| Inline {
+            revisions: vec![revision(kind)],
+            ..text(value, link(href, None))
+        };
+        let a = linked("a", "#one", RevisionKind::Insertion);
+        let b = linked("b", "#one", RevisionKind::Insertion);
+        let c = linked("c", "#two", RevisionKind::Insertion);
+        let d = linked("d", "#two", RevisionKind::Deletion);
+        let gap = hidden(text("secret", None));
+        let runs = vec![a, gap.clone(), b, gap.clone(), c.clone(), gap, d.clone()];
+        assert_eq!(
+            render(runs),
+            render(vec![linked("ab", "#one", RevisionKind::Insertion), c, d])
+        );
+    }
+
+    #[test]
+    fn a_fully_hidden_link_leaves_no_destination_or_title() {
+        let linked = hidden(text("secret", link("https://example.test", Some("title"))));
+        assert_eq!(render(vec![linked]), render(vec![]));
+    }
+
+    fn heading(inlines: Vec<Inline>) -> Block {
+        Block {
+            content: BlockKind::Heading {
+                paragraph: ParagraphData {
+                    style_id: None,
+                    inlines,
+                },
+                heading: HeadingInfo {
+                    outline_level: 0,
+                    source: OutlineSource::Direct,
+                },
+            },
+            ..paragraph(vec![])
+        }
+    }
+
+    fn item(inlines: Vec<Inline>) -> Block {
+        item_at(0, "1.", inlines)
+    }
+
+    fn item_at(level: u8, marker: &str, inlines: Vec<Inline>) -> Block {
+        Block {
+            content: BlockKind::ListItem {
+                paragraph: ParagraphData {
+                    style_id: None,
+                    inlines,
+                },
+                list: ListInfo {
+                    num_id: "1".to_owned(),
+                    abstract_num_id: None,
+                    level,
+                    format: "decimal".to_owned(),
+                    marker: Some(marker.to_owned()),
+                    suffix: MarkerSuffix::Space,
+                    marker_hidden: false,
+                },
+                heading: None,
+            },
+            ..paragraph(vec![])
+        }
+    }
+
+    #[test]
+    fn a_hidden_heading_keeps_its_marker_and_anchor_only() {
+        let omitted = control(vec![hidden(text("secret", None))]);
+        let result = markdown(vec![heading(vec![omitted])]);
+        assert_eq!(result.anchors.len(), 1);
+        assert!(result.markdown.ends_with("<!-- docx-export:0 -->\n"));
+    }
+
+    #[test]
+    fn an_item_with_only_hidden_runs_keeps_its_label_and_child_indent() {
+        let result = markdown(vec![
+            item_at(0, "Appendix A", vec![hidden(text("secret", None))]),
+            item_at(1, "1.", vec![text("child", None)]),
+        ]);
+        assert!(
+            result
+                .markdown
+                .contains("- Appendix A \n    <!-- docx-export:1 -->\n    1. child")
+        );
+    }
+
+    #[test]
+    fn a_hidden_heading_or_item_keeps_the_note_label() {
+        for (kind, note_kind, first, label) in [
+            (
+                StoryKind::Footnote,
+                NoteKind::Footnote,
+                heading(vec![hidden(text("secret", None))]),
+                "[^fn-1]: ",
+            ),
+            (
+                StoryKind::Endnote,
+                NoteKind::Endnote,
+                item(vec![hidden(text("secret", None))]),
+                "[^en-1]: 1. ",
+            ),
+        ] {
+            let mut doc = content(vec![paragraph(vec![reference(note_kind, "1")])]);
+            doc.stories.push(ExportStory {
+                story: "note:1".to_owned(),
+                kind,
+                note_id: Some("1".to_owned()),
+                blocks: vec![first, paragraph(vec![text("next", None)])],
+                ..doc.stories[0].clone()
+            });
+            let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
+            let expected = format!("<!-- docx-export:1 -->\n{label}\n\n<!-- docx-export:2 -->");
+            assert!(result.markdown.contains(&expected));
+        }
+    }
+
+    #[test]
+    fn hidden_runs_in_html_keep_the_list_number_but_skip_the_heading() {
+        let inlines = vec![hidden(text("secret", None))];
+        let blocks = vec![heading(inlines.clone()), item(inlines)];
+        let result = markdown(vec![table(1, 2, blocks)]);
+        assert_eq!(result.anchors.len(), 3);
+        assert!(
+            result
+                .markdown
+                .contains("<!-- docx-export:1 --><!-- docx-export:2 --><p>1. </p></td>")
+        );
+    }
+
+    #[test]
+    fn empty_headings_keep_only_their_marker_and_items_keep_their_number() {
+        let mut blocks = vec![heading(vec![]), item(vec![])];
+        blocks.push(table(1, 2, blocks.clone()));
+        let result = markdown(blocks);
+        assert!(!result.markdown.contains("\n#"));
+        assert!(result.markdown.contains("\n1. \n"));
+        assert!(!result.markdown.contains("<h1>"));
+        assert!(result.markdown.contains("<p>1. </p>"));
+    }
+
+    #[test]
+    fn hidden_paragraphs_render_like_empty_ones_including_pipe_cells() {
+        let blocks = |inlines: Vec<Inline>| {
+            let block = paragraph(inlines);
+            markdown(vec![block.clone(), table(1, 1, vec![block])])
+        };
+        let result = blocks(vec![hidden(text("secret", None))]);
+        assert_eq!(result.anchors.len(), 3);
+        assert_eq!(result.markdown, blocks(vec![]).markdown);
+        assert!(result.markdown.contains("| <!-- docx-export:2 --> |"));
+    }
+
+    #[test]
+    fn only_notes_with_exclusively_hidden_references_are_omitted() {
+        for (kind, note_kind) in [
+            (StoryKind::Footnote, NoteKind::Footnote),
+            (StoryKind::Endnote, NoteKind::Endnote),
+        ] {
+            let references = control(vec![
+                hidden(reference(note_kind, "1")),
+                hidden(reference(note_kind, "2")),
+                reference(note_kind, "2"),
+            ]);
+            let mut doc = content(vec![table(1, 2, vec![paragraph(vec![references])])]);
+            for (id, value) in [("1", "secret"), ("2", "shared"), ("3", "orphan")] {
+                let story = ExportStory {
+                    story: format!("note:{id}"),
+                    kind,
+                    note_id: Some(id.to_owned()),
+                    blocks: vec![paragraph(vec![text(value, None)])],
+                    ..doc.stories[0].clone()
+                };
+                doc.stories.insert(0, story);
+            }
+            let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
+            assert!(!result.markdown.contains("secret"));
+            assert!(!result.markdown.contains("note:1"));
+            assert!(result.markdown.contains("shared"));
+            assert!(result.markdown.contains("orphan"));
+            assert_eq!(result.anchors.len(), 4);
+            assert_eq!(result.diagnostics.len(), 1);
+            assert_eq!(result.diagnostics[0].message, "Hidden text is left out.");
+        }
+    }
+
+    #[test]
+    fn hidden_insertions_and_deletions_leave_no_revision_tags() {
+        let mut doc = content(vec![]);
+        doc.revision_view = RevisionView::Markup;
+        let mut inlines = Vec::new();
+        for kind in [RevisionKind::Insertion, RevisionKind::Deletion] {
+            let mut inline = hidden(text("secret", None));
+            inline.revisions.push(revision(kind));
+            inlines.push(inline);
+        }
+        doc.stories[0].blocks.push(paragraph(inlines));
+        let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
+        assert_eq!(result.markdown, markdown(vec![paragraph(vec![])]).markdown);
     }
 
     #[test]
@@ -1449,6 +2208,7 @@ mod tests {
             };
             let partial = renderer.render_block(&block, None).len();
             assert!(partial < 4 * max_bytes, "{partial}");
+            let is_table = matches!(block.content, BlockKind::Table { .. });
             let markdown = render_docx_markdown(
                 &content(vec![paragraph(vec![text("kept", None)]), block]),
                 &MarkdownOptions {
@@ -1457,7 +2217,13 @@ mod tests {
             )
             .unwrap();
             assert!(markdown.truncated);
-            assert_eq!(markdown.anchors.len(), 1);
+            if is_table {
+                let cells = markdown.markdown.matches("cell").count();
+                assert!(cells > 0);
+                assert_eq!(markdown.anchors.len(), 2 + cells);
+            } else {
+                assert_eq!(markdown.anchors.len(), 1);
+            }
             assert!(markdown.markdown.contains("kept"), "{}", markdown.markdown);
         }
     }

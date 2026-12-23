@@ -8,7 +8,8 @@ use betteroffice_fonts::{FontManager, LastResortOffice};
 use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 
 use pptx_edit::structured::{
-    PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxStructuredContent,
+    PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMarkdownOptions,
+    PptxStructuredContent,
 };
 use pptx_edit::{
     CaretAnchor, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession,
@@ -495,12 +496,23 @@ impl Presentation {
         Ok(self.session.export_structured(options)?)
     }
 
-    /// [`Presentation::export_structured`] rendered as Markdown from the same read.
+    /// Exports the committed deck as Markdown with versioned anchors.
     pub fn export_markdown(
         &self,
         options: &PptxExportOptions,
     ) -> Result<PptxExportResult<PptxMarkdownContent>> {
         Ok(self.session.export_markdown(options)?)
+    }
+
+    /// Exports Markdown using the smaller supplied byte limit.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &PptxExportOptions,
+        markdown_options: &PptxMarkdownOptions,
+    ) -> Result<PptxExportResult<PptxMarkdownContent>> {
+        Ok(self
+            .session
+            .export_markdown_with_options(options, markdown_options)?)
     }
 
     /// Runs every check of [`Presentation::apply_edits`] without changing anything.
@@ -1344,7 +1356,7 @@ pub fn export_pptx_structured(
     )?)
 }
 
-/// [`export_pptx_structured`] rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 pub fn export_pptx_markdown(
     bytes: &[u8],
     options: &PptxExportOptions,
@@ -1352,10 +1364,23 @@ pub fn export_pptx_markdown(
     Ok(pptx_edit::structured::export_pptx_markdown(bytes, options)?)
 }
 
+/// Exports PPTX bytes as Markdown using the smaller supplied byte limit.
+pub fn export_pptx_markdown_with_options(
+    bytes: &[u8],
+    options: &PptxExportOptions,
+    markdown_options: &PptxMarkdownOptions,
+) -> Result<PptxMarkdownContent> {
+    Ok(pptx_edit::structured::export_pptx_markdown_with_options(
+        bytes,
+        options,
+        markdown_options,
+    )?)
+}
+
 /// Renders structured content as Markdown.
 pub fn render_pptx_markdown(
     content: &PptxStructuredContent,
-    options: &pptx_edit::structured::PptxMarkdownOptions,
+    options: &PptxMarkdownOptions,
 ) -> Result<PptxMarkdownContent> {
     Ok(pptx_edit::structured::render_pptx_markdown(
         content, options,

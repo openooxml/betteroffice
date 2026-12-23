@@ -3,7 +3,7 @@ import { createT, en } from '@betteroffice/xlsx-i18n';
 import type { CommandStatus } from '@betteroffice/xlsx/worker';
 import { commandReason } from './evaluate';
 import { PeerlessWorkerCommandRefusal } from './peerlessWorkerInputCoordinator';
-import { REFUSAL_CAUSE_KEYS, refusalCause } from './refusalCause';
+import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS, refusalCause } from './refusalCause';
 
 const t = createT(en);
 const draft = { sheet: 0, row: 0, col: 0, value: 'x', source: 'cell' } as never;
@@ -24,7 +24,7 @@ function structural(cause: string): CommandStatus {
 describe('refusal banner mapping', () => {
   test('each structural cause names what the edit would have broken, and says nothing changed', () => {
     for (const [cause, text] of [
-      ['chart', "This edit can't be applied: a chart uses cells it would move. The workbook is unchanged."],
+      ['chart', "This edit can't be applied: a chart, picture or shape uses cells it would move. The workbook is unchanged."],
       ['table', "This edit can't be applied: a table uses cells it would move. The workbook is unchanged."],
       ['pivot', "This edit can't be applied: a pivot table uses cells it would move. The workbook is unchanged."],
       ['other', "This edit can't be applied here. The workbook is unchanged."],
@@ -34,6 +34,11 @@ describe('refusal banner mapping', () => {
       expect(error.cause).toBe(cause);
       expect(t(REFUSAL_CAUSE_KEYS[error.cause!])).toBe(text);
     }
+  });
+
+  test('an edit that would move a new table names the table', () => {
+    const message = 'table "Sales" covers cells this edit would move, and tables cannot be moved yet';
+    expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'table', message });
   });
 
   test('a fill refusal names the fill message and says nothing changed', () => {

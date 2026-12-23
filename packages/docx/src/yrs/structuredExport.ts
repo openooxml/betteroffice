@@ -145,7 +145,12 @@ export type DocxExportInline = {
   /** Revision attribution; only the markup view carries any. */
   revisions: DocxInlineRevision[];
 } & (
-  | { kind: 'text'; text: string }
+  | {
+      kind: 'text';
+      text: string;
+      /** The text as a reader sees it, present only where a symbol font changes it. */
+      displayText?: string;
+    }
   | { kind: 'tab' }
   | { kind: 'break'; breakType: 'line' | 'page' | 'column' }
   | { kind: 'noteReference'; noteKind: 'footnote' | 'endnote'; noteId: string; story: string | null }
@@ -213,7 +218,8 @@ export type DocxExportDiagnostic = ExportDiagnostic<DocxExportDiagnosticCode, Do
 /**
  * What to export. `revisionView` is required; `stories` defaults to `['body']`,
  * `includeFormatting` to `true`, `maxBlocks` to 10,000 (at most 1,000,000; every nested block
- * counts) and `maxBytes` to 8,388,608 (1,024 to 67,108,864, measured on the compact JSON).
+ * counts) and `maxBytes` to 8,388,608 (1,024 to 67,108,864, measured on the compact JSON
+ * for structured exports and on the Markdown text for Markdown exports).
  */
 export interface DocxExportOptions {
   revisionView: DocxRevisionView;

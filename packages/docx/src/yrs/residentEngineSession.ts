@@ -482,6 +482,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
 
   const geometrySpans = new Map<string, { revision: number; spans: YrsParagraphLength[] }>();
   const geometryOutlines = new Map<string, { version: string; outline: YrsPositionOutline | null }>();
+  let cellSelectionCache: { version: string; json: string } | null = null;
   const storyRevisions = new Map<string, number>();
   const projectionStories = new DirtyProjectionStories();
   const sourceProjectionHost = (host: Document | undefined) => {
@@ -750,6 +751,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return batches;
     },
     clearCellSelection: () => {
+      cellSelectionCache = null;
       const at = session.clear_cell_selection();
       return at === undefined ? null : JSON.parse(at) as YrsLoc;
     },
@@ -816,8 +818,18 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     paragraphs: geometryReader.paragraphs,
     storySegments: (story) => geometryStory(story).segments,
     selectionContext: (range) => JSON.parse(session.selection_context(...rangeArgs(range))),
-    cellSelection: () => JSON.parse(session.cell_selection()),
-    setCellSelection: (range) => session.set_cell_selection(JSON.stringify(range)),
+    cellSelection: () => {
+      const version = session.version();
+      if (cellSelectionCache?.version !== version) {
+        cellSelectionCache = null;
+        cellSelectionCache = { version, json: session.cell_selection() };
+      }
+      return JSON.parse(cellSelectionCache.json);
+    },
+    setCellSelection: (range) => {
+      cellSelectionCache = null;
+      session.set_cell_selection(JSON.stringify(range));
+    },
     insertRow: (at, side, author) => applyCommandMutation(at.story, () => {
       const receipt = JSON.parse(session.insert_row(JSON.stringify(at), side === 'below', author?.name, author?.date));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);

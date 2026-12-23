@@ -1830,6 +1830,7 @@ function projectCell(
     tableBorders?: TableBorders;
     styleCell?: Pick<TableCellFormatting, 'shading' | 'borders'>;
     defaultMargins?: { top?: number; bottom?: number; left?: number; right?: number };
+    hasRowMargins?: boolean;
     theme: Theme | null;
     tableBidi: boolean;
   }
@@ -1870,7 +1871,9 @@ function projectCell(
             formatting.margins.right?.value ??
             (options.tableBidi ? formatting.margins.start?.value : formatting.margins.end?.value),
         }
-      : (options.defaultMargins ?? null),
+      : options.hasRowMargins
+        ? null
+        : (options.defaultMargins ?? null),
     textDirection: formatting?.textDirection ?? null,
     noWrap: formatting?.noWrap ?? false,
     _originalFormatting: formatting ?? null,
@@ -1907,6 +1910,7 @@ function projectRow(
   rowSpans: Map<string, RowSpanInfo>,
   tableBorders: TableBorders | undefined,
   defaultMargins: { top?: number; bottom?: number; left?: number; right?: number } | undefined,
+  hasRowMargins: boolean,
   theme: Theme | null,
   tableStyle: Style | undefined,
   styleColumns: number
@@ -1924,6 +1928,7 @@ function projectRow(
       attrs.trDel = revisionAttrs(row.structuralChange.info);
     }
   }
+  if (row.structuralDeletion && !attrs.trDel) attrs.trDel = revisionAttrs(row.structuralDeletion);
   if (row.propertyChanges?.length) attrs.trPrChange = row.propertyChanges;
   if (row.extraAttributes) attrs._extraAttributes = row.extraAttributes;
 
@@ -1988,6 +1993,7 @@ function projectRow(
           outer
         ),
         defaultMargins,
+        hasRowMargins,
         theme,
         tableBidi: Boolean(table.formatting?.bidi),
       }),
@@ -2022,6 +2028,7 @@ function projectRow(
           tableBorders,
           styleCell: tableCellStyleProperties(table, tableStyle, rowIndex, 0, totalColumns, styleColumns, 1, outer),
           defaultMargins,
+          hasRowMargins,
           theme,
           tableBidi: Boolean(table.formatting?.bidi),
         }
@@ -2068,6 +2075,7 @@ function projectTable(
           right: marginSide('right', logicalRight),
         }
       : undefined;
+  const hasRowMargins = table.rows.some((row) => row.formatting?.cellMargins != null);
   const basedOnStyleIds: string[] = [];
   const visited = new Set<string>();
   let inherited = tableStyle;
@@ -2114,6 +2122,7 @@ function projectTable(
         rowSpans,
         borders,
         defaultMargins,
+        hasRowMargins,
         theme,
         tableStyle ?? defaultStyle,
         styleColumns
