@@ -2122,7 +2122,9 @@ impl<T: ReadTxn> Walker<'_, T> {
 
     fn comment(&mut self, record: &mut ExportSlide, comment: &CommentSnapshot) {
         if !self.budget.visit()
-            || !self.budget.admit_text(|| markdown::least(comment.text.trim()))
+            || !self
+                .budget
+                .admit_text(|| markdown::least(comment.text.trim()))
         {
             return;
         }

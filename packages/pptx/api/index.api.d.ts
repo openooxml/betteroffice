@@ -2299,7 +2299,8 @@ export type PptxExportDiagnostic = ExportDiagnostic<PptxExportDiagnosticCode, Pp
  * What to export. Hidden slides and shapes, notes and comments are excluded unless requested, and
  * formatting is included unless turned off. `maxBlocks` defaults to 10,000 (at most 1,000,000;
  * every slide, shape, paragraph, notes story and comment counts) and `maxBytes` to 8,388,608
- * (1,024 to 67,108,864, measured on the compact JSON).
+ * (1,024 to 67,108,864). `maxBytes` counts UTF-8 bytes of compact JSON for structured exports
+ * and of the Markdown text, including anchor markers, for Markdown exports.
  */
 export interface PptxExportOptions {
     includeHiddenSlides?: boolean;
@@ -2310,7 +2311,7 @@ export interface PptxExportOptions {
     maxBlocks?: number;
     maxBytes?: number;
 }
-/** `maxBytes` bounds the Markdown text; the default and range are the export's. */
+/** `maxBytes` counts UTF-8 bytes of Markdown text and uses the export's default and range. */
 export interface PptxMarkdownOptions {
     maxBytes?: number;
 }
@@ -3178,7 +3179,7 @@ export class PptxDocument {
     encodeStateAsUpdate(): Uint8Array;
     encodeStateVector(): Uint8Array;
     /**
-     * `exportStructuredJson` rendered as Markdown from the same read:
+     * Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
      * `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
      */
     exportMarkdownJson(options: string): string;
@@ -3334,7 +3335,7 @@ export function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Arr
 export function decodeTiffPng(data: Uint8Array): Uint8Array;
 
 /**
- * `exportPptxStructuredJson` rendered as Markdown.
+ * Exports PPTX bytes as Markdown with snapshot anchors.
  */
 export function exportPptxMarkdownJson(data: Uint8Array, options: string): string;
 
@@ -3639,7 +3640,7 @@ export interface PresentationHandle extends CollaborationReplica {
      * options throw.
      */
     exportStructured(options?: PptxExportOptions): PptxExportResult<PptxStructuredContent>;
-    /** `exportStructured` rendered as Markdown from the same read. */
+    /** Exports the committed deck as Markdown with versioned anchors. */
     exportMarkdown(options?: PptxExportOptions): PptxExportResult<PptxMarkdownContent>;
     /** Runs every check of `applyEdits`, staging included, without changing anything. */
     validateEdits(request: PptxEditRequest): PptxValidationResult;
@@ -3862,7 +3863,7 @@ export declare function inspectPresentationLayouts(bytes: Uint8Array): ReturnTyp
  * for bytes that are not a readable PPTX.
  */
 export declare function exportPptxStructured(bytes: Uint8Array, options?: PptxExportOptions): Promise<PptxStructuredContent>;
-/** `exportPptxStructured` rendered as Markdown with anchor markers. */
+/** Exports PPTX bytes as Markdown with snapshot anchors. */
 export declare function exportPptxMarkdown(bytes: Uint8Array, options?: PptxExportOptions): Promise<PptxMarkdownContent>;
 /**
  * Renders structured content (schema version 1) as Markdown. Content the renderer cannot trust

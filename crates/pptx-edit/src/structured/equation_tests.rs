@@ -336,6 +336,27 @@ fn cutting_a_duplicate_table_keeps_the_original_equation_diagnostic() {
 }
 
 #[test]
+fn a_shape_shown_whole_keeps_the_diagnostic_of_an_equation_that_does_not_fit() {
+    let first = shape(
+        7,
+        &format!("<a:p><a:r><a:t>{}</a:t></a:r></a:p>", "x".repeat(1_024)),
+    );
+    let live = shape(2, "<a:p><a:r><a:t>Live</a:t></a:r></a:p>");
+    let text = alternate(&shape(2, "<a:p><eq:m/></a:p>"), &live);
+    for (shapes, last) in [(long_equation_table(), "right 19"), (text, "Live")] {
+        let content = export(&(first.clone() + &shapes));
+        let options = PptxMarkdownOptions {
+            max_bytes: markdown(&content).find(MARKER).map(|at| at as u32),
+        };
+        let cut = render_pptx_markdown(&content, &options).unwrap();
+        assert!(cut.truncated && cut.markdown.contains(last));
+        assert!(!cut.markdown.contains(MARKER));
+        let notes = cut.diagnostics.iter().filter(|d| equation_diagnostic(d));
+        assert_eq!(notes.count(), 1);
+    }
+}
+
+#[test]
 fn a_table_cut_keeps_its_equation_diagnostics_but_not_those_of_later_shapes() {
     let table = long_equation_table();
     let later = alternate(&shape(4, "<a:p><eq:m/></a:p>"), &shape(4, "<a:p/>"));

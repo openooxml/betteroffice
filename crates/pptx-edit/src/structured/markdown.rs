@@ -29,6 +29,7 @@ fn render(
         lossy: BTreeSet::new(),
         diagnostics: content.diagnostics.clone(),
         shown_shapes: 0,
+        choice_of_shown: false,
         max_bytes,
         block_markers: options.block_markers.unwrap_or(true),
         truncated: false,
@@ -541,6 +542,8 @@ struct Renderer {
     diagnostics: Vec<ExportDiagnostic>,
     /// Shapes, in reading order, that the Markdown holds or that write nothing themselves.
     shown_shapes: usize,
+    /// Whether the next shape holds the equations of a shape the Markdown shows.
+    choice_of_shown: bool,
     max_bytes: usize,
     block_markers: bool,
     truncated: bool,
@@ -1054,9 +1057,7 @@ impl Renderer {
                 pending.extend(shape.children.iter().rev());
                 count += 1;
                 let shown = count <= self.shown_shapes;
-                if !shown
-                    && let PptxAnchor::Shape { slide_id, shape_id } = &shape.anchor
-                {
+                if !shown && let PptxAnchor::Shape { slide_id, shape_id } = &shape.anchor {
                     dropped_shapes.insert((slide_id.as_str(), shape_id.as_str()));
                 }
                 let (part, path) = match (&shape.anchor, &shape.provenance) {
@@ -1202,12 +1203,16 @@ impl Renderer {
             choice.kind == ExportShapeKind::Unknown
                 && choice.id.strip_suffix(".c") == Some(shape.id.as_str())
         });
+        let after_shown = std::mem::take(&mut self.choice_of_shown);
         let before = self.output.len();
-        if self.shape_blocks(shape, has_choice) {
+        let complete = self.shape_blocks(shape, has_choice);
+        let shown = self.output.len() > before;
+        if complete {
             self.shown_shapes += 1;
+            self.choice_of_shown = shown && has_choice;
             return self.shapes(&shape.children);
         }
-        if self.output.len() > before {
+        if shown || after_shown {
             self.shown_shapes += 1 + usize::from(has_choice);
         }
         false
@@ -1266,12 +1271,9 @@ impl Renderer {
     fn paragraph(&mut self, paragraph: &ExportParagraph, title: bool) -> String {
         let title = title
             && (!matches!(paragraph.anchor, PptxAnchor::SourcePart { .. })
-                || paragraph
-                    .runs
-                    .iter()
-                    .any(|run| {
-                        !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
-                    }));
+                || paragraph.runs.iter().any(|run| {
+                    !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
+                }));
         let text = self.runs(&paragraph.runs, title);
         let text = text.trim_start();
         let mut output = String::new();
