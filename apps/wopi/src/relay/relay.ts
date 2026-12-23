@@ -398,14 +398,27 @@ export class CollabRelay {
     return false;
   }
 
-  /** Cursors go out of date: with `cursors`, a socket with queued bytes gets only the newest ones, once its queue is empty. */
-  #broadcast(from: SocketState, frame: Uint8Array, cursors = false): void {
+  #broadcast(from: SocketState, frame: Uint8Array): void {
     const room = this.#rooms.get(from.session.fileKey);
     if (!room) return;
     for (const peer of [...room]) {
+      if (peer !== from) this.#send(peer, frame);
+    }
+  }
+
+  /** Cursors go out of date: a socket that is behind gets at once only who has gone, and the newest cursors after its queue and the answers it waits for. */
+  #broadcastAwareness(from: SocketState, entries: ParsedAwarenessEntry[]): void {
+    const room = this.#rooms.get(from.session.fileKey);
+    if (!room) return;
+    const gone = entries.filter((entry) => entry.isNull);
+    const frame = encodeAwarenessFrameRaw(entries);
+    const goneFrame = encodeAwarenessFrameRaw(gone);
+    for (const peer of [...room]) {
       if (peer === from) continue;
-      if (cursors && queuedBytes(peer.ws) > 0) peer.owesAwareness = true;
-      else this.#send(peer, frame);
+      const behind = queuedBytes(peer.ws) > 0 || peer.owedSync !== null || peer.owesAwareness;
+      if (behind && gone.length < entries.length) peer.owesAwareness = true;
+      if (!behind) this.#send(peer, frame);
+      else if (gone.length > 0) this.#send(peer, goneFrame);
     }
   }
 
@@ -595,9 +608,7 @@ export class CollabRelay {
           }
           accepted.push(entry);
         }
-        if (accepted.length > 0) {
-          this.#broadcast(state, encodeAwarenessFrameRaw(accepted), !accepted.some((entry) => entry.isNull));
-        }
+        if (accepted.length > 0) this.#broadcastAwareness(state, accepted);
       } else if (message.type === "query-awareness") {
         state.owesAwareness = true;
         this.#answer(state);

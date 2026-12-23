@@ -691,6 +691,24 @@ describe("collab relay", () => {
     expect(cursors).toEqual([1, 6, 7]);
     drain();
     expect(cursors).toEqual([1, 6, 7]);
+
+    move();
+    relay.handleMessage(slow, encodeSyncStep1(Uint8Array.of(0)));
+    queued = 0;
+    move();
+    expect({ cursors, states }).toEqual({ cursors: [1, 6, 7, 8], states: 1 });
+    relay.drained(slow);
+    expect({ cursors, states }).toEqual({ cursors: [1, 6, 7, 8], states: 2 });
+    drain();
+    expect(cursors).toEqual([1, 6, 7, 8, 9]);
+
+    relay.handleMessage(peer, encodeAwarenessFrame([
+      { clientId: 954301, clock: ++clock, state: { user: { name: "Peer", color: "#000000" }, cursor: null } },
+      { clientId: 954302, clock: 100, state: null },
+    ]));
+    expect(cursors).toEqual([1, 6, 7, 8, 9, 100]);
+    drain();
+    expect(cursors).toEqual([1, 6, 7, 8, 9, 100, 10]);
   });
 
   test("a paused TCP reader that keeps asking gets the state once more after its queue", async () => {
