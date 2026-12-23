@@ -453,6 +453,32 @@ describe("the token of a user who left", () => {
     }
   });
 
+  test("gets a turn in the last try, also when every other upload takes long to fail", async () => {
+    const h = refusingHost({});
+    const others = ["tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h", "tok-i"];
+    for (const token of others) addToken(h, token, `user-${token.at(-1)}`);
+    const a = await joinEditor(h, "tok-a");
+    const { session } = a;
+    const left = [a];
+    for (const token of others) left.push(await joinEditor(h, token));
+    const start = h.clock.t;
+    refuse(h, (request, token) => {
+      if (overrideOf(request) !== "PUT" || (token === "tok-a" && h.clock.t > start + 20 * 60_000)) return false;
+      h.clock.t += 12_000;
+      return 503;
+    });
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      for (const { user } of left) await session.leave(user.id);
+      await h.clock.advance(HOLD_FLUSH_MS);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
   test("finds the one editor among many who left whose access works", async () => {
     const h = refusingHost({});
     const tokens = ["tok-a", "tok-b", "tok-c", "tok-d"];
