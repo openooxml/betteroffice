@@ -633,6 +633,11 @@ impl EditingDoc {
             } else {
                 let (donor_id, mut donor_props) = capture_pilcrow(&boundary.map, &txn);
                 donor_props.retain(|(key, _)| !matches!(key.as_str(), PPR_INS | PPR_DEL));
+                for key in [PPR_INS, PPR_DEL] {
+                    if let Some(Out::Any(value)) = survivor.map.get(&txn, key) {
+                        donor_props.push((key.to_owned(), value));
+                    }
+                }
                 story.remove_range(&mut txn, pilcrow_index, 1);
                 adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
                 if let Some(carry) = carry {
