@@ -95,7 +95,8 @@ pub(super) fn limits(
 pub(super) struct Window {
     row_spans: Vec<Range<u32>>,
     row_count: usize,
-    columns: Vec<u32>,
+    column_spans: Vec<Range<u32>>,
+    width: usize,
     clipped: bool,
     omitted: bool,
 }
@@ -108,35 +109,33 @@ impl Window {
         included: XlsxExportIncluded,
         limits: &MarkdownLimits,
     ) -> Self {
-        let mut visible_columns = axis(
-            range.start.col,
-            range.end.col,
-            (!included.hidden_columns).then_some(hidden_columns),
-        )
-        .flatten();
-        let columns: Vec<_> = visible_columns.by_ref().take(limits.columns).collect();
-        if columns.is_empty() {
+        let (column_spans, width, more_columns) = first_positions(
+            axis(
+                range.start.col,
+                range.end.col,
+                (!included.hidden_columns).then_some(hidden_columns),
+            ),
+            limits.columns,
+        );
+        if width == 0 {
             return Self::default();
         }
-        let mut window = Self {
-            columns,
-            clipped: visible_columns.next().is_some(),
-            ..Self::default()
-        };
-        for span in axis(
-            range.start.row,
-            range.end.row,
-            (!included.hidden_rows).then_some(hidden_rows),
-        ) {
-            window.row_count += span.len();
-            window.row_spans.push(span);
-            if window.row_count > limits.rows {
-                window.row_count = limits.rows;
-                window.clipped = true;
-                break;
-            }
+        let (row_spans, row_count, more_rows) = first_positions(
+            axis(
+                range.start.row,
+                range.end.row,
+                (!included.hidden_rows).then_some(hidden_rows),
+            ),
+            limits.rows,
+        );
+        Self {
+            row_spans,
+            row_count,
+            column_spans,
+            width,
+            clipped: more_columns || more_rows,
+            omitted: false,
         }
-        window
     }
 
     fn from_sheet(
@@ -160,12 +159,20 @@ impl Window {
     }
 
     fn rows(&self) -> impl Iterator<Item = u32> + '_ {
-        self.row_spans.iter().cloned().flatten().take(self.row_count)
+        self.row_spans
+            .iter()
+            .cloned()
+            .flatten()
+            .take(self.row_count)
+    }
+
+    fn columns(&self) -> impl Iterator<Item = u32> + '_ {
+        self.column_spans.iter().cloned().flatten().take(self.width)
     }
 
     pub(super) fn positions(&self) -> impl Iterator<Item = CellRef> + '_ {
         self.rows()
-            .flat_map(move |row| self.columns.iter().map(move |&col| CellRef::new(row, col)))
+            .flat_map(move |row| self.columns().map(move |col| CellRef::new(row, col)))
     }
 
     fn covered(&mut self, sheet: &XlsxExportSheet) {
@@ -177,7 +184,7 @@ impl Window {
             .last()
             .and_then(|cell| cell_ref(&cell.anchor))
             .map_or(0, |at| {
-                at.row + u32::from(self.columns.last().is_some_and(|&c| c <= at.col))
+                at.row + u32::from(self.columns().last().is_some_and(|col| col <= at.col))
             });
         let covered = self
             .row_spans
@@ -193,10 +200,10 @@ impl Window {
 pub(super) fn share_positions(windows: &mut [Window], limits: &MarkdownLimits) {
     let mut cells = limits.cells;
     let mut order: Vec<_> = windows.iter_mut().filter(|w| w.row_count > 0).collect();
-    order.sort_by_key(|w| w.row_count * w.columns.len());
+    order.sort_by_key(|w| w.row_count * w.width);
     let count = order.len();
     for (rank, window) in order.into_iter().enumerate() {
-        let width = window.columns.len();
+        let width = window.width;
         let part = cells / (count - rank);
         let rows = part.max(width).min(cells) / width;
         window.clipped |= rows < window.row_count;
@@ -696,7 +703,7 @@ fn render_grid(
         return Ok(());
     }
     let rows = &window.rows().collect::<Vec<_>>();
-    let columns = window.columns.as_slice();
+    let columns = &window.columns().collect::<Vec<_>>();
     let (Some(&first_col), Some(&last_col)) = (columns.first(), columns.last()) else {
         writer.push("_Every column of the selected range is hidden and excluded._\n\n");
         return Ok(());
@@ -992,14 +999,18 @@ fn html_table(
         clipped |= row_clipped;
         shown += 1;
     }
-    for (offset, span) in rowspans.into_iter().rev() {
-        if span.rows.start < shown && shown < span.rows.end {
-            let end = offset + span.rows.len().to_string().len();
-            writer
-                .out
-                .replace_range(offset..end, &(shown - span.rows.start).to_string());
-            clipped = true;
+    rowspans.retain(|(_, span)| span.rows.start < shown && shown < span.rows.end);
+    if let Some(&(first, _)) = rowspans.first() {
+        clipped = true;
+        let tail = writer.out.split_off(first);
+        let mut from = 0;
+        for (offset, span) in rowspans {
+            let at = offset - first;
+            writer.out.push_str(&tail[from..at]);
+            writer.out.push_str(&(shown - span.rows.start).to_string());
+            from = at + span.rows.len().to_string().len();
         }
+        writer.out.push_str(&tail[from..]);
     }
     if suppressed {
         writer.lossy(
@@ -1014,6 +1025,22 @@ fn html_table(
         );
     }
     shown
+}
+
+/// The spans that hold the first `limit` positions, how many there are, and whether more follow.
+fn first_positions(
+    spans: impl Iterator<Item = Range<u32>>,
+    limit: usize,
+) -> (Vec<Range<u32>>, usize, bool) {
+    let (mut kept, mut count) = (Vec::new(), 0);
+    for span in spans {
+        count += span.len();
+        kept.push(span);
+        if count > limit {
+            return (kept, limit, true);
+        }
+    }
+    (kept, count, false)
 }
 
 /// Visible runs between inclusive hidden spans.
@@ -1375,7 +1402,7 @@ mod tests {
             .iter()
             .map(|&(row_count, width)| Window {
                 row_count,
-                columns: (0..width).collect(),
+                width: width as usize,
                 ..Window::default()
             })
             .collect();

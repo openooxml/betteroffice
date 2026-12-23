@@ -1721,6 +1721,7 @@ mod tests {
         model.sheets.push(sheet);
         let workbook = Workbook::from_model(model).unwrap();
         let options = XlsxExportOptions {
+            include_hidden_sheets: Some(true),
             max_bytes: Some(MIN_MARKDOWN_BYTES),
             ..Default::default()
         };
