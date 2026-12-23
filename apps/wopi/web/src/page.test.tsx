@@ -1144,6 +1144,22 @@ test("a failed server autosave shows Save failed", async () => {
   expect(h.view.getByRole("status").textContent).toBe("Save failed");
 });
 
+test("saves that keep failing offer no Save now to somebody who may only read any more, and are named only while they have unsaved edits", async () => {
+  const h = await mount();
+  await act(async () => { h.saveFailedEvent("server"); h.saveFailedEvent("server"); });
+  expect(h.view.queryByRole("button", { name: "Save now" })).not.toBeNull();
+  await act(async () => h.writableEvent(false));
+  expect(h.view.queryByRole("alert")).toBeNull();
+  await act(async () => h.writableEvent());
+  await act(async () => mounts[0]!.onLocalUpdate!());
+  await act(async () => h.saveFailedEvent("server"));
+  expect(h.view.queryByRole("button", { name: "Save now" })).not.toBeNull();
+  await act(async () => h.writableEvent(false));
+  expect(h.view.getByRole("alert").textContent).toMatch(/saving is tried again\. You can also download a copy\./);
+  expect(h.view.queryByRole("button", { name: "Save now" })).toBeNull();
+  expect(h.view.queryByRole("button", { name: "Download a copy" })).not.toBeNull();
+});
+
 test("saves that keep failing say so and offer a copy until one works", async () => {
   const h = await mount();
   let blob: Blob | undefined;

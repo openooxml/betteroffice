@@ -205,6 +205,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       if (editorContainer.current && !closing.current && !recoveryController.current && !closeRecovery.current) editorContainer.current.inert = false;
       setReadOnly(false);
     } else {
+      if (localVersion.current <= savedLocalVersion.current) setSaveProblem((problem) => problem === "failing" ? null : problem);
       if (compositionActive.current) {
         readOnlyPending.current = true;
         if (editorContainer.current) editorContainer.current.inert = false;
@@ -618,8 +619,8 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       {saveProblem && !localRecovery ? <div className="wopi-banner" role="alert">
         {saveProblem === "refused"
           ? "The host refused to save this document. The file may no longer exist, or your access may have changed."
-          : "This document cannot be saved at the moment. Your text is still here. Keep this page open: saving is tried again. You can also save now with your own access, or download a copy."}
-        {saveProblem === "failing" ? <button type="button" onClick={() => void requestSave().catch(() => {})}>Save now</button> : null}
+          : `This document cannot be saved at the moment. Your text is still here. Keep this page open: saving is tried again. You can also ${readOnly ? "" : "save now with your own access, or "}download a copy.`}
+        {saveProblem === "failing" && !readOnly ? <button type="button" onClick={() => void requestSave().catch(() => {})}>Save now</button> : null}
         <button type="button" onClick={() => void downloadCopy().catch(() => setBanner("Could not download a copy."))}>Download a copy</button>
       </div> : null}
       {conflictName ? <div className="wopi-banner" role="alert">Saved as a conflict copy: {conflictName}</div> : null}
