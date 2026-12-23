@@ -90,6 +90,11 @@ test('a drag reaches the nearest row or column of its own table, on every page i
   expect(tableSelectHead(fragments, row, 1, 300, 50)).toBe('a3');
   expect(tableSelectHead(fragments, { ...row, target: 'column' }, 0, 480, 0)).toBe('b1');
   expect(tableSelectHead(fragments, { ...row, table: 'body#1' }, 0, 300, 110)).toBeNull();
+  // Pages without the table: the end of the table on the page before, its start on the page after.
+  const after = tableSelectFragments(geometry(grid.map((cell) => ({ ...cell, pageIndex: 1 }))), pages);
+  expect(tableSelectHead(after, row, 2, 300, 50)).toBe('a2');
+  expect(tableSelectHead(after, { ...row, cell: 'a2' }, 0, 300, 900)).toBe('a1');
+  expect(tableSelectHead(after, { ...row, target: 'column' }, 2, 480, 0)).toBe('b1');
 });
 
 test('a drag that leaves its table is held to the outermost one it began in', () => {
@@ -97,9 +102,9 @@ test('a drag that leaves its table is held to the outermost one it began in', ()
     { name: 'n1', table: 'body:b1#0', x: 303, y: 105, width: 80, height: 20 }]), pages);
   expect(tableAt(fragments, 0, 320, 110)).toBe('body#0');
   expect([tableAt(fragments, 0, 320, 200), tableAt(fragments, 1, 320, 110)]).toEqual([null, null]);
-  expect(clampToTable(fragments, 'body#0', 0, 400, 300)).toEqual({ x: 400, y: 159 });
-  expect(clampToTable(fragments, 'body#0', 0, 20, 110)).toEqual({ x: 97, y: 110 });
-  expect(clampToTable(fragments, 'body#0', 1, 20, 300)).toEqual({ x: 20, y: 300 });
+  expect(clampToTable(fragments, 'body#0', 0, 400, 300)).toEqual({ pageIndex: 0, x: 400, y: 159 });
+  expect(clampToTable(fragments, 'body#0', 0, 20, 110)).toEqual({ pageIndex: 0, x: 97, y: 110 });
+  expect(clampToTable(fragments, 'body#0', 1, 20, 300)).toEqual({ pageIndex: 0, x: 97, y: 159 });
 });
 
 test('geometry of another document version selects nothing', () => {

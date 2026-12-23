@@ -1712,12 +1712,14 @@ test('rotated pictures remain selected without unsupported resize handles', asyn
   }
 });
 
-async function dragEditor(props: Partial<PeerlessPagedEditorProps> = {}, content?: { displayPage: DisplayPage; objects: unknown[] }) {
+async function dragEditor(props: Partial<PeerlessPagedEditorProps> = {}, content?: { displayPage: DisplayPage; objects: unknown[]; nextPage?: boolean }) {
   const editor = await mount(false, false, false, candidate => ({
     identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
     layoutRevision: candidate.payload.layoutRevision,
     pages: [{ page, bounds: { x: 30, y: 1200, width: 200, height: 40 }, transform: [1, 0, 0, 1, 30, 1200],
-      ...(content ? { displayPage: content.displayPage } : {}) }],
+      ...(content ? { displayPage: content.displayPage } : {}) },
+      ...(content?.nextPage ? [{ page: { pageId: 'next', pageIndex: 1 }, bounds: { x: 30, y: 1250, width: 200, height: 40 },
+        transform: [1, 0, 0, 1, 30, 1250] as const }] : [])],
     caret: null, selectionRects: [],
     ...(content ? { documentVersion: 'v1', objects: { version: 'v1', frameEpoch: candidate.revision,
       layoutRevision: candidate.payload.layoutRevision, selection: [], unbuiltPages: [], objects: content.objects } as never } : {}),
@@ -1728,12 +1730,12 @@ async function dragEditor(props: Partial<PeerlessPagedEditorProps> = {}, content
   return { ...editor, host, point };
 }
 
-/** An editor whose page starts with 20px above a table of two rows. */
-async function tableEditor(props: Partial<PeerlessPagedEditorProps> = {}) {
+/** An editor whose page starts with 20px above a table of two rows, optionally with a page after it. */
+async function tableEditor(props: Partial<PeerlessPagedEditorProps> = {}, nextPage = false) {
   const cell = (row: number) => ({ kind: 'cell', handle: `r${row}`, story: `body:t0:r${row}c0`,
     rects: [{ ...page, x: 40, y: 20 + row * 10, width: 120, height: 10 }],
     cell: { table: 'body#0', row, column: 0, rowspan: 1, colspan: 1, columns: 1, exact: true } });
-  return dragEditor(props, { displayPage: { pageIndex: 0, width: 200, height: 40, primitives: [] }, objects: [cell(0), cell(1)] });
+  return dragEditor(props, { displayPage: { pageIndex: 0, width: 200, height: 40, primitives: [] }, objects: [cell(0), cell(1)], nextPage });
 }
 
 test('a drag move held behind a slow reply is submitted before a later key, never after it', async () => {
@@ -1804,6 +1806,20 @@ test('a drag that began in a table stays inside it', async () => {
   fireEvent.pointerMove(editor.host, { ...editor.point, clientX: 440, clientY: 2560 });
   await editor.acknowledge(0, 'noop');
   await waitFor(() => expect(editor.commands.at(-1)).toMatchObject({ kind: 'extendSelection', payload: { x: 159, y: 39 } }));
+});
+
+test('a drag that jumps to a page without its table reaches the end of the table', async () => {
+  const cells = await tableEditor({}, true);
+  fireEvent.pointerDown(cells.host, { ...cells.point, clientX: 200, clientY: 2445 });
+  fireEvent.pointerMove(cells.host, { ...cells.point, clientX: 200, clientY: 2560 });
+  await cells.acknowledge(0, 'noop');
+  await waitFor(() => expect(cells.commands.at(-1)).toMatchObject({ kind: 'extendSelection', payload: { page: { pageIndex: 0 }, x: 70, y: 39 } }));
+  cells.unmount();
+  const rows = await tableEditor({}, true);
+  fireEvent.pointerDown(rows.host, { ...rows.point, clientX: 120, clientY: 2450 });
+  fireEvent.pointerMove(rows.host, { ...rows.point, clientX: 120, clientY: 2560 });
+  await rows.acknowledge(0, 'noop');
+  await waitFor(() => expect(rows.commands.at(-1)).toMatchObject({ kind: 'selectTableCells', payload: { target: 'row', cells: { anchor: 'r0', head: 'r1' } } }));
 });
 
 test('a press on the text line above a table places the caret, one in the gap selects the column', async () => {

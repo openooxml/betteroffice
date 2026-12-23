@@ -716,11 +716,14 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     if (bounds.width === 0 || bounds.height === 0) return;
     const point = clientPointToPage(event.clientX, event.clientY, bounds, zoom, current.pages);
     if (!point) return;
-    const { page } = point;
-    let { x, y } = point;
+    let { page, x, y } = point;
     if (!drag && (x < 0 || x > page.bounds.width || y < 0 || y > page.bounds.height)) return;
     if (!drag) pressedTable.current = tableAt(tableSelects, page.page.pageIndex, x, y);
-    else if (pressedTable.current) ({ x, y } = clampToTable(tableSelects, pressedTable.current, page.page.pageIndex, x, y));
+    else if (pressedTable.current) {
+      const held = clampToTable(tableSelects, pressedTable.current, page.page.pageIndex, x, y);
+      page = current.pages.find((candidate) => candidate.page.pageIndex === held.pageIndex) ?? page;
+      ({ x, y } = held);
+    }
     let clickCount = 1;
     if (!drag) {
       const previous = click.current;

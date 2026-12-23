@@ -107,10 +107,24 @@ export function tableSelectAt(fragments: readonly TableSelectFragment[], pageInd
   return null;
 }
 
-/** @internal The cell a row or column drag that began in `from` reaches at page-local `x`, `y`, or null on a page without its table. */
+/** The part of `table` on `pageIndex`, or on the page nearest to it that has one. */
+function nearestFragment(fragments: readonly TableSelectFragment[], table: string, pageIndex: number): TableSelectFragment | undefined {
+  let best: TableSelectFragment | undefined;
+  for (const fragment of fragments) {
+    if (fragment.table === table && (!best || Math.abs(fragment.pageIndex - pageIndex) < Math.abs(best.pageIndex - pageIndex))) best = fragment;
+  }
+  return best;
+}
+
+/** `y` on the page of `fragment`: its end or its start for a point on a page after or before it. */
+const yBeside = (fragment: TableSelectFragment, pageIndex: number, y: number) =>
+  pageIndex === fragment.pageIndex ? y : pageIndex > fragment.pageIndex ? fragment.bottom : fragment.top;
+
+/** @internal The cell a row or column drag that began in `from` reaches at page-local `x`, `y`, or null when its table is on no page. */
 export function tableSelectHead(fragments: readonly TableSelectFragment[], from: TableSelectTarget, pageIndex: number, x: number, y: number): string | null {
-  const fragment = fragments.find((candidate) => candidate.table === from.table && candidate.pageIndex === pageIndex);
-  return fragment ? from.target === 'row' ? cellAlong(fragment, 'y', y) : cellAlong(fragment, 'x', x) : null;
+  const fragment = nearestFragment(fragments, from.table, pageIndex);
+  if (!fragment) return null;
+  return from.target === 'row' ? cellAlong(fragment, 'y', yBeside(fragment, pageIndex, y)) : cellAlong(fragment, 'x', x);
 }
 
 /** @internal The outermost table painted at page-local `x`, `y`. */
@@ -118,9 +132,10 @@ export function tableAt(fragments: readonly TableSelectFragment[], pageIndex: nu
   return fragments.filter((fragment) => fragment.pageIndex === pageIndex && contains(fragment, x, y)).at(-1)?.table ?? null;
 }
 
-/** @internal Page-local `x`, `y` moved inside `table`, so a drag that began in it and left it still reaches its edge cells. */
-export function clampToTable(fragments: readonly TableSelectFragment[], table: string, pageIndex: number, x: number, y: number): { x: number; y: number } {
-  const fragment = fragments.find((candidate) => candidate.table === table && candidate.pageIndex === pageIndex);
-  if (!fragment) return { x, y };
-  return { x: Math.min(Math.max(x, fragment.left + 1), fragment.right - 1), y: Math.min(Math.max(y, fragment.top + 1), fragment.bottom - 1) };
+/** @internal A page-local point moved inside `table`, so a drag that began in it and left it, or its page, still reaches its edge cells. */
+export function clampToTable(fragments: readonly TableSelectFragment[], table: string, pageIndex: number, x: number, y: number): { pageIndex: number; x: number; y: number } {
+  const fragment = nearestFragment(fragments, table, pageIndex);
+  if (!fragment) return { pageIndex, x, y };
+  return { pageIndex: fragment.pageIndex, x: Math.min(Math.max(x, fragment.left + 1), fragment.right - 1),
+    y: Math.min(Math.max(yBeside(fragment, pageIndex, y), fragment.top + 1), fragment.bottom - 1) };
 }
