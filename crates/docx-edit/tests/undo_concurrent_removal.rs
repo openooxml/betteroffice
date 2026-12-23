@@ -462,6 +462,57 @@ fn undo_session_restores_nested_cell_stories_with_concurrent_text() {
 }
 
 #[test]
+fn undoing_a_mark_deletion_after_a_peer_takes_back_the_preceding_split() {
+    let origin = EditingDoc::new(100);
+    origin
+        .create_story("body", "AlphaBetaGamma", "Normal", "left")
+        .unwrap();
+    origin
+        .split_paragraph(&ctx(), Position::new("body", 9), None)
+        .unwrap();
+    let (ada, bob) = replicas(&origin);
+    let suggesting = EditCtx::local("Bob", DATE).suggesting();
+    let split = bob
+        .doc()
+        .split_paragraph(&suggesting, Position::new("body", 5), None)
+        .unwrap();
+    exchange(&ada, &bob);
+
+    let mut undo = ada.doc().undo_manager();
+    let beta = &split.second_para_id;
+    ada.doc()
+        .merge_paragraphs(&ctx().suggesting(), beta, MergeDirection::Forward)
+        .unwrap();
+    let before = ada.doc().paragraphs("body").unwrap();
+    exchange(&ada, &bob);
+    bob.doc()
+        .merge_paragraphs(&suggesting, beta, MergeDirection::Backward)
+        .unwrap();
+
+    let check = |expected: Option<&Any>| {
+        for doc in [ada.doc(), bob.doc()] {
+            assert_eq!(text(doc, "body"), "AlphaBeta\nGamma");
+            let segments = doc.story_segments("body").unwrap();
+            let (props, attrs) = segments
+                .iter()
+                .find_map(|segment| match &segment.content {
+                    SegmentContent::Pilcrow(mark) => Some((&mark.values, &segment.attributes)),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(props.get("pPrDel"), expected);
+            let del = attrs.get("del").filter(|value| **value != Any::Null);
+            assert_eq!(del, expected);
+        }
+    };
+    exchange(&ada, &bob);
+    check(Some(&before[1].properties["pPrDel"]));
+    assert!(undo.undo());
+    exchange(&ada, &bob);
+    check(None);
+}
+
+#[test]
 fn undoing_a_paragraph_removal_keeps_a_peers_concurrent_typing() {
     let origin = EditingDoc::new(100);
     origin
