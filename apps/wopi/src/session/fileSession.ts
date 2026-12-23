@@ -17,7 +17,7 @@ export const AUTOSAVE_MAX_MS = 5 * 60 * 1000;
 const MAX_UPLOADS_PER_SAVE = 3;
 /** Users whose access one save or lock refresh may try, without those answered with 401; the next try starts with those not refused lately. */
 const MAX_USERS_PER_TRY = 5;
-/** With no editor connected, a failed upload goes on to the next access until the try has lasted this long; the last try goes on to the end. */
+/** With no editor connected, a failed upload goes on to the next access until the try has lasted this long; the others' last turn goes on to the end. */
 const MAX_FAILING_TRY_MS = 10 * 1000;
 export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
@@ -185,7 +185,10 @@ export class FileSession {
   #everHadEditor = false;
   #holdPending = false;
   #holdUntil = 0;
-  #holdTries = 0;
+  /** When the users other than the first have their next turn while edits wait with no editor connected. */
+  #othersAt = 0;
+  #othersGap = 0;
+  #firstFailedAt: number | null = null;
   #refreshTimer: ReturnType<typeof setTimeout> | null = null;
   #autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   #holdTimer: ReturnType<typeof setTimeout> | null = null;
@@ -949,8 +952,8 @@ export class FileSession {
     return this.#viewOnlyReason !== "lockedElsewhere" || this.#lockNeedsRecovery;
   }
 
-  /** With no editor connected, a try starts with the preferred users or the one who joined first, then goes on with those whose access has not failed lately. */
-  #pickToken(preferred: UserSession[], excluded?: Set<string>): UserSession | null {
+  /** With no editor connected, a try starts with the preferred users or the one who joined first (`inOrder`), then goes on with those whose access has not failed lately. */
+  #pickToken(preferred: UserSession[], excluded?: Set<string>, inOrder = !excluded): UserSession | null {
     if (!this.#canUseSaveCredentials()) return null;
     const now = this.#now();
     const seen = new Set<string>();
@@ -964,7 +967,7 @@ export class FileSession {
       candidates.push(user);
     }
     const usable = candidates.filter((user) => user.canWrite && user.accessToken && user.isTokenValidAt(now) && !excluded?.has(user.accessToken));
-    if (!excluded && !editing) return usable[0] ?? null;
+    if (inOrder && !editing) return usable[0] ?? null;
     return usable.reduce<UserSession | null>((best, user) => (best && best.refusal <= user.refusal ? best : user), null);
   }
 
@@ -1085,17 +1088,18 @@ export class FileSession {
     }, delay);
   }
 
+  /** While edits wait with no editor connected, the first access is tried every 30 seconds, however long the others took. */
   #scheduleAutosaveRetry(): void {
     this.#clearTimer("autosave");
     if (this.#deps.autosave === false || !this.dirty || this.#state !== "open") return;
     let delay = AUTOSAVE_DEBOUNCE_MS;
     if (this.#holdPending) {
-      const left = this.#holdUntil - HOLD_LAST_TRY_MS - this.#now();
-      if (left <= 0) return;
-      const planned = Math.min(delay * 2 ** this.#holdTries, left);
-      const beforeExpiry = [...this.#unsavedLeavers].map((user) => (user.expiresAt ?? Infinity) - TOKEN_EXPIRY_SAVE_MS - this.#now()).filter((ms) => ms > 0);
-      delay = Math.min(planned, ...beforeExpiry);
-      if (delay === planned) this.#holdTries += 1;
+      const now = this.#now();
+      const untilExpiry = (this.#pickToken([])?.expiresAt ?? Infinity) - TOKEN_EXPIRY_SAVE_MS - now;
+      if (this.#firstFailedAt !== null) delay = Math.max(0, Math.min(this.#firstFailedAt + AUTOSAVE_DEBOUNCE_MS, this.#othersAt) - now);
+      if (untilExpiry > 0) delay = Math.min(delay, untilExpiry);
+      this.#firstFailedAt = null;
+      if (now + delay >= this.#holdUntil) return;
     }
     this.#autosaveTimer = this.#scheduler.setTimeout(() => {
       this.#enqueueTask(() => this.#runAutosave());
@@ -1275,8 +1279,18 @@ export class FileSession {
     if (this.#lastModifiedTime) headers["X-COOL-WOPI-Timestamp"] = this.#lastModifiedTime;
     const tried = new Set<string>();
     const refused: UserSession[] = [];
-    const lastTry = this.#holdPending && this.#now() >= this.#holdUntil - HOLD_LAST_TRY_MS;
-    const failingUntil = lastTry ? Infinity : this.#now() + MAX_FAILING_TRY_MS;
+    const started = this.#now();
+    const waiting = this.#holdPending && this.#connectedEditors().length === 0;
+    const othersTurn = !waiting || started >= this.#othersAt;
+    let failingUntil = started + MAX_FAILING_TRY_MS;
+    if (waiting && othersTurn) {
+      const next = Math.min(started + this.#othersGap, this.#holdUntil - HOLD_LAST_TRY_MS);
+      this.#othersGap *= 2;
+      this.#othersAt = next > started ? next : Infinity;
+      if (this.#othersAt === Infinity) failingUntil = Infinity;
+    }
+    this.#firstFailedAt = null;
+    let firstTurn = true;
     let uploads = 0;
     let tokenUser: UserSession | null = options.tokenUser ?? this.#leader ?? this.#pickToken([]);
     if (tokenUser && !tokenUser.isTokenValidAt(this.#now())) tokenUser = this.#pickToken([]);
@@ -1324,10 +1338,13 @@ export class FileSession {
         return { saved: true, itemVersion: this.#itemVersion, by };
       } catch (err) {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
+        this.#firstFailedAt ??= this.#now();
         if (refusesUser(err)) {
           this.#refuse(current, err, tried, refused);
           if (kind !== "unauthorized") uploads += 1;
-          tokenUser = uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused) : null;
+          firstTurn &&= kind === "unauthorized" && this.#connectedEditors().length === 0;
+          if (firstTurn) tokenUser = this.#pickToken([], tried, true);
+          else tokenUser = othersTurn && uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused) : null;
           if (tokenUser) continue;
           this.#emit("saveFailed", { kind: refused.length > 0 ? "refused" : kind });
           this.#log("error", `save failed (${kind})`);
@@ -1343,7 +1360,8 @@ export class FileSession {
         if (this.#connectedEditors().length === 0) {
           this.#putLast(current);
           tried.add(current.accessToken);
-          tokenUser = this.#now() < failingUntil ? this.#pickToken([], tried) : null;
+          firstTurn = false;
+          tokenUser = othersTurn && this.#now() < failingUntil ? this.#pickToken([], tried) : null;
           if (tokenUser) continue;
         }
         this.#emit("saveFailed", { kind });
@@ -1522,7 +1540,8 @@ export class FileSession {
   #enterHold(): void {
     if (!this.#holdPending) {
       this.#holdPending = true;
-      this.#holdTries = this.#autosaveTimer === null ? 0 : 1;
+      this.#othersAt = this.#now() + AUTOSAVE_DEBOUNCE_MS;
+      this.#othersGap = 2 * AUTOSAVE_DEBOUNCE_MS;
       this.#holdUntil = (this.#lastLockRefreshAt || this.#now()) + HOLD_FLUSH_MS;
     }
     const delay = Math.max(0, this.#holdUntil - this.#now());
