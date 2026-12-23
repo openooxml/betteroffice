@@ -467,6 +467,116 @@ fn section_end_endnotes_flow_before_the_next_section() {
     }
 }
 
+fn section_note_layout(ending: &str) -> Value {
+    let first = fixture::p(
+        "30000001",
+        &format!("{}{}", fixture::r("First"), reference(1)),
+    );
+    let next = fixture::p("30000005", &fixture::r("Next"));
+    let body = format!("{first}{ending}{next}<w:sectPr>{NARROW_PAGE}</w:sectPr>");
+    let bytes = endnotes_docx(
+        &body,
+        &["Note".to_owned()],
+        Some(r#"<w:endnotePr><w:pos w:val="sectEnd"/></w:endnotePr>"#),
+    );
+    laid_out(&bytes, 68).2
+}
+
+#[test]
+fn section_endnotes_precede_a_page_break_on_the_section_end() {
+    let page_break = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    for (before, note_page) in [(String::new(), 0), (fixture::p("30000002", page_break), 1)] {
+        let mark = fixture::p(
+            "30000003",
+            &format!("<w:pPr><w:sectPr>{NARROW_PAGE}</w:sectPr></w:pPr>{page_break}"),
+        );
+        let layout = section_note_layout(&format!("{before}{mark}"));
+        let pages = pages(&layout);
+        assert_eq!(pages.len(), note_page + 2);
+        let page = &pages[note_page];
+        let mark = page["fragments"].as_array().unwrap().last().unwrap();
+        assert_eq!(mark["blockId"], "30000003");
+        assert!(mark["height"].as_f64().unwrap() > 0.0);
+        let area = endnote_area(page).unwrap();
+        assert_eq!(area["placement"], "sectEnd");
+        assert_eq!(note_ids(area), [1]);
+        assert!(area["separator"]["height"].as_f64().unwrap() > 0.0);
+        assert!(area["y"].as_f64().unwrap() + 0.5 >= fragment_bottom(page).unwrap());
+        let next = &pages[note_page + 1];
+        assert_eq!(next["sectionIndex"], 1);
+        assert_eq!(next["fragments"][0]["blockId"], "30000005");
+    }
+}
+
+#[test]
+fn section_endnotes_follow_a_break_only_paragraph_before_a_hidden_section_mark() {
+    let layout = section_note_layout(&format!(
+        r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>
+        <w:p><w:pPr><w:rPr><w:vanish/></w:rPr><w:sectPr>{NARROW_PAGE}</w:sectPr></w:pPr></w:p>"#
+    ));
+    assert_eq!(layout["measured"][2]["block"]["kind"], "pageBreak");
+    assert_eq!(layout["measured"][3]["block"]["kind"], "sectionBreak");
+    let pages = pages(&layout);
+    assert_eq!(pages.len(), 3);
+    assert!(endnote_area(&pages[0]).is_none());
+    assert_eq!(note_ids(endnote_area(&pages[1]).unwrap()), [1]);
+    assert_eq!(pages[2]["fragments"][0]["blockId"], "30000005");
+}
+
+#[test]
+fn flowed_endnotes_before_a_section_end_page_break_keep_the_next_columns_unbalanced() {
+    let first = fixture::p(
+        "30000001",
+        &format!("{}{}{}", fixture::r("First"), reference(1), reference(2)),
+    );
+    let mark = fixture::p(
+        "30000003",
+        &format!(
+            r#"<w:pPr><w:sectPr>{NARROW_PAGE}</w:sectPr></w:pPr><w:r><w:br w:type="page"/></w:r>"#
+        ),
+    );
+    let next: String = (0..6)
+        .map(|index| fixture::p(&format!("3000001{index}"), &fixture::r("Short")))
+        .collect();
+    let body = format!(
+        r#"{first}{mark}{next}<w:sectPr><w:type w:val="continuous"/>{NARROW_PAGE}<w:cols w:num="2" w:space="360"/></w:sectPr>"#
+    );
+    let bytes = endnotes_docx(
+        &body,
+        &["One".to_owned(), "Two".to_owned()],
+        Some(r#"<w:endnotePr><w:pos w:val="sectEnd"/></w:endnotePr>"#),
+    );
+    let (_, _, layout) = laid_out(&bytes, 70);
+    let pages = pages(&layout);
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0]["fragments"][1]["blockId"], "30000003");
+    assert_eq!(note_ids(endnote_area(&pages[0]).unwrap()), [1, 2]);
+    assert_eq!(pages[1]["columns"]["count"], 2.0);
+    let fragments = pages[1]["fragments"].as_array().unwrap();
+    assert_eq!(fragments.len(), 6);
+    assert!(fragments.iter().all(|fragment| fragment["x"] == 48.0));
+}
+
+#[test]
+fn section_endnotes_follow_an_earlier_break_when_a_field_hides_the_section_end() {
+    let ending = format!(
+        r#"<w:p><w:r><w:t>Field</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText> 123 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>
+        <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+        <w:p><w:pPr><w:sectPr>{NARROW_PAGE}</w:sectPr></w:pPr><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    );
+    let layout = section_note_layout(&ending);
+    let blocks = &layout["measured"];
+    assert_eq!(blocks[1]["block"]["kind"], "paragraph");
+    assert_eq!(blocks[2]["block"]["kind"], "pageBreak");
+    assert_eq!(blocks[3]["block"]["kind"], "sectionBreak");
+    let pages = pages(&layout);
+    assert_eq!(pages.len(), 3);
+    assert!(endnote_area(&pages[0]).is_none());
+    assert_eq!(note_ids(endnote_area(&pages[1]).unwrap()), [1]);
+    assert_eq!(pages[2]["sectionIndex"], 1);
+}
+
 #[test]
 fn an_edit_before_flowed_endnotes_lays_out_as_a_fresh_session_does() {
     let bytes = long_endnotes();

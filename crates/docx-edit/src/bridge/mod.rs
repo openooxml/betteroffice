@@ -1465,9 +1465,13 @@ fn walk_story_chunks<T: ReadTxn>(
                 }
                 let kind = shared_map_string(page_break, txn, "_kind").unwrap_or_default();
                 let hidden = env.revision_hidden(attributes);
+                let preceding = match blocks.as_mut_slice() {
+                    [before @ .., LayoutBlock::SectionBreak(_)] => before,
+                    blocks => blocks,
+                };
                 if kind == "pageBreak"
                     && !hidden
-                    && let Some(LayoutBlock::Paragraph(paragraph)) = blocks.last_mut()
+                    && let Some(LayoutBlock::Paragraph(paragraph)) = preceding.last_mut()
                     && paragraph.runs.is_empty()
                     && paragraph.pm_end == Some(pm_cursor as f64)
                     && paragraph.pm_end == paragraph.pm_start.map(|start| start + 2.0)
@@ -1513,8 +1517,12 @@ fn walk_story_chunks<T: ReadTxn>(
                         if let [
                             ..,
                             LayoutBlock::Paragraph(mark),
-                            LayoutBlock::SectionBreak(_),
+                            LayoutBlock::SectionBreak(section),
                         ] = blocks.as_slice()
+                            && section
+                                .columns
+                                .as_ref()
+                                .is_none_or(|cols| cols.count <= 1.0)
                             && mark.runs.is_empty()
                             && mark.pm_end == pm_start
                             && mark
