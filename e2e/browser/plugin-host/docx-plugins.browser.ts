@@ -484,6 +484,7 @@ test('dock tabs work by keyboard, and narrow docks open panels as drawers', asyn
 test('plugin toolbar commands work by pointer, shortcut and the keyboard overflow menu', async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
   await open(page);
   const marks = () =>
     page.evaluate(() => (window as unknown as { __probe: { marks: number } }).__probe.marks);

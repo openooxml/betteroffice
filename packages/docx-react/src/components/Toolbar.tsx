@@ -32,6 +32,9 @@ function DefaultToolbarItems() {
   const imageSelected = image.value != null || imageProperties.enabled;
   return (
     <>
+      <ToolbarGroup label={t('dialogs.keyboardShortcuts.categories.clipboard')}>
+        <ToolbarCommand id="paste" />
+      </ToolbarGroup>
       <ToolbarGroup label={t('formattingBar.groups.history')}>
         <ToolbarCommand id="undo" />
         <ToolbarCommand id="redo" />
