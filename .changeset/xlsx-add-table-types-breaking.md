@@ -1,4 +1,5 @@
 ---
+'@betteroffice/agents': minor
 '@betteroffice/xlsx': minor
 '@betteroffice/xlsx-react': minor
 '@betteroffice/xlsx-native': minor

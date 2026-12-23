@@ -2,4 +2,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-**Breaking:** Struct literals need new public fields. `betteroffice-docx-layout`: `PlacedTable::cell_paths`, `ImageRun::deleted_math`, and `is_deletion` on `LineBreakRun`, `ShapeBlock` and `ChartBlock`. `betteroffice-docx-parse` `Chart` and `betteroffice-drawingml` `ChartSpace`: `omitted_series` and `omitted_points`.
+**Breaking:** Struct literals need new fields. `betteroffice-docx-layout`: `PlacedTable` `cell_paths: Vec::new()`, `ImageRun` `deleted_math: false`; `LineBreakRun`, `ShapeBlock`, `ChartBlock` `is_deletion: false`. `betteroffice-docx-parse` `Chart` and `betteroffice-drawingml` `ChartSpace` (also in `betteroffice-pptx-parse`): `omitted_series: 0`, `omitted_points: 0`.

@@ -2,4 +2,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-**Breaking:** In `betteroffice-docx-layout`, `LayoutOptions` gains the hidden field `document_has_notes`. End struct literals in `..Default::default()`.
+**Breaking:** In `betteroffice-docx-layout` (re-exported by `betteroffice-docx`), `LayoutOptions` gains a hidden field. End struct literals in `..Default::default()`.
