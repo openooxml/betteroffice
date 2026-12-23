@@ -15,7 +15,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use ooxml_drawingml::chart::{ChartSpace, ChartXml, parse_chart_space};
+use ooxml_drawingml::chart::{
+    ChartSpace, ChartUserShape, ChartXml, parse_chart_space, parse_chart_user_shapes,
+};
 use ooxml_drawingml::{
     ColorTransform, ColorValue, Theme as DrawingTheme, parse_color_value,
     resolve_color_value_alpha, resolve_color_value_to_hex_with_theme,
@@ -59,6 +61,7 @@ pub(crate) const NS_SPREADSHEET_DRAWING: &str =
 /// relationship types followed out of a sheet or drawing part.
 const TYPE_DRAWING: &str = "drawing";
 const TYPE_CHART: &str = "chart";
+const TYPE_CHART_USER_SHAPES: &str = "chartUserShapes";
 
 #[cfg(feature = "test-counters")]
 thread_local! {
@@ -102,6 +105,41 @@ pub fn chart_space(part: &[u8], theme: &Theme) -> Option<ChartSpace> {
     let mut space = parse_chart_space(&ChartNode::new(&root, &drawing_theme))?;
     drop_depth_axes(&root, &mut space);
     Some(space)
+}
+
+/// Parse a `c:userShapes` part into the shapes it lays over its chart,
+/// resolving `a:schemeClr` through the workbook theme.
+pub fn chart_user_shapes(part: &[u8], theme: &Theme) -> Vec<ChartUserShape> {
+    let Ok(root) = parse_tree(part) else {
+        return Vec::new();
+    };
+    if !root.is(NS_CHART, "userShapes") {
+        return Vec::new();
+    }
+    let drawing_theme = drawing_theme(theme);
+    parse_chart_user_shapes(&ChartNode::new(&root, &drawing_theme))
+}
+
+/// The `c:userShapes` part named by the chart's `r:id`.
+pub(crate) fn chart_user_shapes_path(
+    chart_part: &str,
+    chart: &[u8],
+    rels: &[u8],
+) -> Option<String> {
+    let root = parse_tree(chart).ok()?;
+    if !root.is(NS_CHART, "chartSpace") {
+        return None;
+    }
+    let id = root
+        .child_elements()
+        .find(|child| child.is(NS_CHART, "userShapes"))?
+        .attribute_ns(NS_RELATIONSHIPS, "id")?;
+    let rels = parse_relationships(rels).ok()?;
+    let target = relationship_target(&rels, id, TYPE_CHART_USER_SHAPES)?;
+    Some(resolve_part_name(
+        directory_of(chart_part.trim_start_matches('/')),
+        target,
+    ))
 }
 
 /// A 3-D surface flattens to a wireframe grid that no longer follows its
@@ -194,6 +232,9 @@ pub fn edited_chart_space(
 ) -> Option<ChartSpace> {
     let references = chart_references(part).ok()?;
     let plan = ChartRefreshPlan::new(part);
+    if plan.sites.iter().any(|site| site.display_cache.is_some()) {
+        return plan.chart_space(&plan.refresh(workbook, owner), part, theme);
+    }
     let refreshed = plan
         .save_refresh(workbook, workbook)
         .edited(true)
@@ -227,7 +268,7 @@ impl ChartRefreshPlan {
             if !root.is(NS_CHART, "chartSpace") || unsupported_reference_form(&root, 0) {
                 return None;
             }
-            let sites = ref_sites(&root).ok()?;
+            let sites = collect_ref_sites(&root, !has_authored_cache(&root)).ok()?;
             if sites.len() > MAX_PROJECTED_REFERENCES {
                 return None;
             }
@@ -245,12 +286,23 @@ impl ChartRefreshPlan {
         }
     }
 
+    #[doc(hidden)]
+    pub fn references_moved(&self, refs: &[ChartRef]) -> bool {
+        self.sites.len() == refs.len()
+            && self
+                .sites
+                .iter()
+                .zip(refs)
+                .any(|(site, reference)| site.formula != reference.formula)
+    }
+
     pub fn refresh(&self, workbook: &xlsx_model::Workbook, owner: &str) -> ChartRefresh {
         let mut rebuild = CacheRebuild::displayed();
         let mut declined = std::collections::HashSet::new();
         let mut edits = Vec::new();
+        let mut projected_bytes = self.source.as_ref().map_or(0, |source| source.text().len());
         for site in &self.sites {
-            let Some(cache) = &site.cache else {
+            let Some(cache) = site.cache.as_ref().or(site.display_cache.as_deref()) else {
                 continue;
             };
             let refreshed = cache
@@ -259,6 +311,16 @@ impl ChartRefreshPlan {
                 .zip(regenerated_cache(cache, &site.formula, workbook, owner, &mut rebuild).ok());
             match refreshed {
                 Some((span, markup)) => {
+                    let markup = if site.display_cache.is_some() {
+                        let tag = format!("{}{}", cache.prefix, cache.local);
+                        projected_bytes += markup.len() + 2 * tag.len() + 5;
+                        if projected_bytes > crate::MAX_TREE_BYTES {
+                            return ChartRefresh(Vec::new());
+                        }
+                        format!("<{tag}>{markup}</{tag}>")
+                    } else {
+                        markup
+                    };
                     edits.push((site.series, (span, markup)));
                 }
                 None => {
@@ -905,6 +967,8 @@ fn attribute_number(element: &Element, name: &str) -> Result<i64, ParseError> {
 struct CacheSite {
     /// `numCache`, `strCache` or `multiLvlStrCache`.
     local: String,
+    /// Whether to discard non-numeric points. Formula-only categories may hold text.
+    numeric: bool,
     /// the authored prefix, so regenerated markup keeps the part's binding.
     prefix: String,
     span: Option<Range<usize>>,
@@ -928,6 +992,9 @@ struct RefSite {
     formula: String,
     span: Option<Range<usize>>,
     cache: Option<CacheSite>,
+    /// A formula without saved points can still be drawn from local cells.
+    /// Keep the insertion site separate so no writer sees an authored cache.
+    display_cache: Option<Box<CacheSite>>,
     /// the `c:ser` this reference sits in, by document order. a series is the
     /// unit a renderer pairs values and categories within, so it is the unit a
     /// projection has to accept or decline whole.
@@ -963,12 +1030,30 @@ pub(crate) fn extension_formula_reference(
 }
 
 fn ref_sites(root: &Element) -> Result<Vec<RefSite>, ParseError> {
+    collect_ref_sites(root, false)
+}
+
+fn has_authored_cache(element: &Element) -> bool {
+    let local = element.local_name();
+    local.ends_with("Cache")
+        || local.ends_with("Lit")
+        || element.child_elements().any(has_authored_cache)
+}
+
+fn collect_ref_sites(root: &Element, generate: bool) -> Result<Vec<RefSite>, ParseError> {
     let mut sites = Vec::new();
     let mut series = Series {
         current: None,
         next: 0,
     };
-    walk_refs(root, ChartRefKind::Other, &mut series, 0, &mut sites)?;
+    walk_refs(
+        root,
+        ChartRefKind::Other,
+        &mut series,
+        generate,
+        0,
+        &mut sites,
+    )?;
     Ok(sites)
 }
 
@@ -982,6 +1067,7 @@ fn walk_refs(
     element: &Element,
     inherited: ChartRefKind,
     series: &mut Series,
+    generate: bool,
     depth: usize,
     out: &mut Vec<RefSite>,
 ) -> Result<(), ParseError> {
@@ -998,6 +1084,7 @@ fn walk_refs(
             formula: element.text_content().trim().to_owned(),
             span: element.splice_target(),
             cache: None,
+            display_cache: None,
             series: series.current,
         });
         return Ok(());
@@ -1007,9 +1094,28 @@ fn walk_refs(
         series.current = Some(series.next);
         series.next += 1;
     }
+    let series_path = generate
+        && element.namespace() == Some(NS_CHART)
+        && match (depth, element.local_name()) {
+            (0, "chartSpace") | (1, "chart") | (2, "plotArea") | (4, "ser") => true,
+            (3, plot) => plot.ends_with("Chart"),
+            _ => false,
+        };
+    let slot = generate
+        && depth == 5
+        && matches!(
+            element.local_name(),
+            "tx" | "cat" | "val" | "xVal" | "yVal" | "bubbleSize"
+        )
+        && element.namespace() == Some(NS_CHART);
     let before = out.len();
     for child in element.child_elements() {
-        walk_refs(child, kind, series, depth + 1, out)?;
+        let start = out.len();
+        walk_refs(child, kind, series, series_path, depth + 1, out)?;
+        if slot && out.len() == start + 1 {
+            out[start].display_cache =
+                display_cache(child, element.is(NS_CHART, "cat")).map(Box::new);
+        }
     }
     series.current = enclosing;
     if out.len() == before + 1
@@ -1025,6 +1131,37 @@ fn walk_refs(
 
 const FORMULA_LOCAL: &str = "f";
 
+/// Insert points only into a plain series reference containing just a formula.
+/// Some producers use numRef for category labels even when the cells hold text.
+fn display_cache(reference: &Element, category: bool) -> Option<CacheSite> {
+    let mut children = reference.child_elements();
+    if !children.next()?.is(NS_CHART, FORMULA_LOCAL) || children.next().is_some() {
+        return None;
+    }
+    let local = if reference.is(NS_CHART, "numRef") {
+        "numCache"
+    } else if reference.is(NS_CHART, "strRef") {
+        "strCache"
+    } else {
+        return None;
+    };
+    let end = reference.splice_target()?.end;
+    Some(CacheSite {
+        local: local.to_owned(),
+        numeric: local == "numCache" && !category,
+        prefix: reference
+            .name
+            .rsplit_once(':')
+            .map(|(prefix, _)| format!("{prefix}:"))
+            .unwrap_or_default(),
+        span: Some(end..end),
+        format_code: None,
+        unmodelled_content: false,
+        point_formats: false,
+        authored_points: 0,
+    })
+}
+
 fn cache_site(reference: &Element) -> Option<CacheSite> {
     let cache = reference.child_elements().find(|child| {
         child.namespace() == Some(NS_CHART)
@@ -1035,6 +1172,7 @@ fn cache_site(reference: &Element) -> Option<CacheSite> {
     })?;
     Some(CacheSite {
         local: cache.local_name().to_owned(),
+        numeric: cache.local_name() == "numCache",
         prefix: cache
             .name
             .rsplit_once(':')
@@ -1315,7 +1453,7 @@ fn regenerated_cache_inputs(
             "chart cache content cannot be regenerated".into(),
         ));
     }
-    let numeric = cache.local == "numCache";
+    let numeric = cache.numeric;
     // A populated cache over cells the grid reads as empty — including a
     // reference that names none at all, such as `#REF!` — is the file speaking
     // for data the workbook does not hold; emptying the chart would be a worse
@@ -2132,6 +2270,269 @@ pub(crate) fn relationships_of(root: &Element) -> Vec<(String, String, String)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ooxml_drawingml::chart::{
+        ChartFill, ChartManualLayout, ChartShapeRun, ChartTextProperties, ChartUserShapeAnchor,
+    };
+
+    fn user_shapes_with(content: &str) -> Vec<ChartUserShape> {
+        let part = format!(
+            r#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing">
+              <cdr:relSizeAnchor>
+                <cdr:from><cdr:x>0</cdr:x><cdr:y>0</cdr:y></cdr:from>
+                <cdr:to><cdr:x>1</cdr:x><cdr:y>1</cdr:y></cdr:to>
+                {content}
+              </cdr:relSizeAnchor>
+            </c:userShapes>"#
+        );
+        chart_user_shapes(part.as_bytes(), &Theme::default())
+    }
+
+    #[test]
+    fn user_shape_background_fill_indices_need_a_theme_fill_list() {
+        for index in [1000, 1001] {
+            let shapes = user_shapes_with(&format!(
+                r#"<cdr:sp><cdr:style>
+                  <a:fillRef idx="{index}"><a:schemeClr val="accent1"/></a:fillRef>
+                </cdr:style></cdr:sp>"#
+            ));
+            assert_eq!(shapes.len(), 1);
+            assert_eq!(shapes[0].fill, None);
+        }
+    }
+
+    #[test]
+    fn a_user_shape_group_can_use_only_its_child_transform() {
+        let shapes = user_shapes_with(
+            r#"<cdr:grpSp>
+              <cdr:grpSpPr><a:xfrm>
+                <a:chOff x="100" y="200"/><a:chExt cx="200" cy="100"/>
+              </a:xfrm></cdr:grpSpPr>
+              <cdr:sp><cdr:spPr><a:xfrm>
+                <a:off x="150" y="250"/><a:ext cx="100" cy="25"/>
+              </a:xfrm></cdr:spPr></cdr:sp>
+            </cdr:grpSp>
+            <cdr:grpSp>
+              <cdr:grpSpPr><a:xfrm/></cdr:grpSpPr>
+              <cdr:sp/>
+            </cdr:grpSp>"#,
+        );
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(
+            shapes[0].bounds,
+            Some(ChartManualLayout {
+                x: 0.25,
+                y: 0.5,
+                w: 0.5,
+                h: 0.25,
+            })
+        );
+    }
+
+    #[test]
+    fn user_shape_paragraphs_inherit_list_alignment() {
+        let shapes = user_shapes_with(
+            r#"<cdr:sp><cdr:txBody>
+              <a:lstStyle><a:defPPr algn="l"/><a:lvl1pPr algn="ctr"/></a:lstStyle>
+              <a:p><a:r><a:t>Centered</a:t></a:r></a:p>
+              <a:p><a:pPr algn="r"/><a:r><a:t>Right</a:t></a:r></a:p>
+              <a:p><a:pPr lvl="1"/><a:r><a:t>Left</a:t></a:r></a:p>
+            </cdr:txBody></cdr:sp>"#,
+        );
+        let paragraphs = &shapes[0].text.as_ref().unwrap().paragraphs;
+        assert_eq!(paragraphs[0].align.as_deref(), Some("ctr"));
+        assert_eq!(paragraphs[1].align.as_deref(), Some("r"));
+        assert_eq!(paragraphs[2].align.as_deref(), Some("l"));
+    }
+
+    #[test]
+    fn user_shape_text_stops_at_its_character_budget() {
+        let lines = "line\n".repeat(10_000);
+        let shapes = user_shapes_with(&format!(
+            r#"<cdr:sp><cdr:txBody>
+              <a:p><a:r><a:t>{lines}</a:t></a:r><a:br/><a:r><a:t>more</a:t></a:r></a:p>
+              <a:p><a:r><a:t>after</a:t></a:r></a:p>
+            </cdr:txBody></cdr:sp>"#
+        ));
+        let paragraphs = &shapes[0].text.as_ref().unwrap().paragraphs;
+        let chars: usize = paragraphs
+            .iter()
+            .flat_map(|paragraph| &paragraph.runs)
+            .map(|run| run.text.chars().count())
+            .sum();
+        assert_eq!(chars, 8_192);
+        assert!(paragraphs[0].runs[0].text.starts_with("line\nline\n"));
+    }
+
+    #[test]
+    fn user_shape_paragraphs_inherit_run_properties_for_their_list_level() {
+        let shapes = user_shapes_with(
+            r#"<cdr:sp><cdr:txBody>
+              <a:lstStyle>
+                <a:defPPr><a:defRPr i="1"/></a:defPPr>
+                <a:lvl1pPr><a:defRPr sz="1800"/></a:lvl1pPr>
+                <a:lvl2pPr><a:defRPr sz="900"/></a:lvl2pPr>
+              </a:lstStyle>
+              <a:p><a:pPr lvl="1"/><a:r><a:t>Second level</a:t></a:r></a:p>
+            </cdr:txBody></cdr:sp>"#,
+        );
+        let run = &shapes[0].text.as_ref().unwrap().paragraphs[0].runs[0];
+        assert_eq!(run.style.size_pt, Some(9.0));
+        assert_eq!(run.style.italic, Some(true));
+    }
+
+    #[test]
+    fn user_shapes_read_their_anchors_groups_text_and_theme_colours() {
+        let part = br#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:cdr="http://schemas.openxmlformats.org/drawingml/2006/chartDrawing">
+          <cdr:relSizeAnchor>
+            <cdr:from><cdr:x>0.1</cdr:x><cdr:y>0.8</cdr:y></cdr:from>
+            <cdr:to><cdr:x>0.3</cdr:x><cdr:y>0.9</cdr:y></cdr:to>
+            <cdr:sp macro="" textlink="Data!$A$1">
+              <cdr:nvSpPr><cdr:cNvPr id="2" name="TextBox 1"/><cdr:cNvSpPr txBox="1"/></cdr:nvSpPr>
+              <cdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></cdr:spPr>
+              <cdr:txBody>
+                <a:bodyPr wrap="square" lIns="0" anchor="ctr"/>
+                <a:lstStyle><a:lvl1pPr><a:defRPr sz="1100"><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></a:lstStyle>
+                <a:p><a:pPr algn="ctr"/><a:fld id="{1}" type="TxLink"><a:rPr sz="1200" b="1">
+                  <a:solidFill><a:schemeClr val="bg1"><a:lumMod val="85000"/></a:schemeClr></a:solidFill>
+                </a:rPr><a:pPr/><a:t>Low</a:t></a:fld><a:br/><a:r><a:t>end</a:t></a:r></a:p>
+              </cdr:txBody>
+            </cdr:sp>
+          </cdr:relSizeAnchor>
+          <cdr:absSizeAnchor>
+            <cdr:from><cdr:x>0.5</cdr:x><cdr:y>0.5</cdr:y></cdr:from>
+            <cdr:ext cx="952500" cy="476250"/>
+            <cdr:grpSp>
+              <cdr:nvGrpSpPr><cdr:cNvPr id="3" name="Group"/><cdr:cNvGrpSpPr/></cdr:nvGrpSpPr>
+              <cdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="200" cy="200"/>
+                <a:chOff x="100" y="100"/><a:chExt cx="100" cy="100"/></a:xfrm></cdr:grpSpPr>
+              <cdr:sp>
+                <cdr:spPr><a:xfrm><a:off x="150" y="100"/><a:ext cx="50" cy="25"/></a:xfrm>
+                  <a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom></cdr:spPr>
+                <cdr:style>
+                  <a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef>
+                  <a:fillRef idx="1"><a:schemeClr val="accent2"/></a:fillRef>
+                  <a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef>
+                  <a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef>
+                </cdr:style>
+              </cdr:sp>
+            </cdr:grpSp>
+          </cdr:absSizeAnchor>
+          <cdr:relSizeAnchor>
+            <cdr:from><cdr:x>0</cdr:x><cdr:y>0</cdr:y></cdr:from>
+            <cdr:to><cdr:x>1</cdr:x><cdr:y>1</cdr:y></cdr:to>
+            <cdr:pic/>
+          </cdr:relSizeAnchor>
+        </c:userShapes>"#;
+        let shapes = chart_user_shapes(part, &Theme::default());
+        assert_eq!(shapes.len(), 2);
+
+        let label = &shapes[0];
+        assert_eq!(
+            label.anchor,
+            ChartUserShapeAnchor::Relative {
+                x: 0.1,
+                y: 0.8,
+                to_x: 0.3,
+                to_y: 0.9
+            }
+        );
+        assert_eq!(label.fill, Some(ChartFill::None));
+        let text = label.text.as_ref().unwrap();
+        assert_eq!(text.anchor.as_deref(), Some("ctr"));
+        assert_eq!(text.insets_emu, [0.0, 45_720.0, 91_440.0, 45_720.0]);
+        let paragraph = &text.paragraphs[0];
+        assert_eq!(paragraph.align.as_deref(), Some("ctr"));
+        let base = ChartTextProperties {
+            size_pt: Some(11.0),
+            ..ChartTextProperties::default()
+        };
+        assert_eq!(
+            paragraph.runs,
+            [
+                ChartShapeRun {
+                    text: "Low".to_owned(),
+                    style: ChartTextProperties {
+                        size_pt: Some(12.0),
+                        bold: Some(true),
+                        color: Some("#D9D9D9".to_owned()),
+                        ..ChartTextProperties::default()
+                    },
+                },
+                ChartShapeRun {
+                    text: "\n".to_owned(),
+                    style: base.clone(),
+                },
+                ChartShapeRun {
+                    text: "end".to_owned(),
+                    style: base,
+                },
+            ]
+        );
+
+        let grouped = &shapes[1];
+        assert_eq!(
+            grouped.anchor,
+            ChartUserShapeAnchor::Absolute {
+                x: 0.5,
+                y: 0.5,
+                cx_emu: 952_500.0,
+                cy_emu: 476_250.0
+            }
+        );
+        assert_eq!(
+            grouped.bounds,
+            Some(ChartManualLayout {
+                x: 0.5,
+                y: 0.0,
+                w: 0.5,
+                h: 0.25
+            })
+        );
+        assert_eq!(grouped.geometry.as_deref(), Some("ellipse"));
+        assert_eq!(
+            grouped.fill,
+            Some(ChartFill::Solid {
+                color: "#ED7D31".to_owned()
+            })
+        );
+        assert_eq!(
+            grouped.line.as_ref().and_then(|line| line.color.as_deref()),
+            Some("#4472C4")
+        );
+    }
+
+    #[test]
+    fn a_user_shapes_reference_requires_a_matching_relationship_type() {
+        let chart = br#"<c:chartSpace
+            xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <c:userShapes rel:id="rId2"/>
+        </c:chartSpace>"#;
+        let rels = br#"<Relationships
+            xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId2" Target="../drawings/drawing2.xml"
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
+        </Relationships>"#;
+        assert_eq!(
+            chart_user_shapes_path("/xl/charts/chart1.xml", chart, rels).as_deref(),
+            Some("xl/drawings/drawing2.xml")
+        );
+        let rels = br#"<Relationships
+            xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Target="../drawings/drawing2.xml"
+Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes"/>
+            <Relationship Id="rId2" Target="colors1.xml"
+              Type="http://schemas.microsoft.com/office/2011/relationships/chartColorStyle"/>
+        </Relationships>"#;
+        assert_eq!(
+            chart_user_shapes_path("xl/charts/chart1.xml", chart, rels),
+            None
+        );
+    }
 
     #[test]
     fn chart_path_qualifiers_never_reach_local_sheet_lookup() {

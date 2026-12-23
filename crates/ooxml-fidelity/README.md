@@ -37,6 +37,11 @@ Whitespace in empty WML property containers is insignificant unless
 order, including `pPr` and `rPr`, remains significant. The demo builder's
 spacing-before-indentation change corrected the fixture to Word schema order.
 
+`compare_packages` lists every part of two packages as identical, changed, added or
+removed, with a line diff of each changed XML part and the census losses of the parts
+that changed. `assert_only_parts_changed` fails with that report unless exactly the named
+parts differ.
+
 Synthetic pairs exercise differences that a census alone cannot detect:
 attribute values, text, field instructions, properties, containment, markers,
 relationships and unknown subtrees. Run `cargo test -p betteroffice-ooxml-fidelity`

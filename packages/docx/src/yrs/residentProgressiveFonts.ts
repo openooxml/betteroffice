@@ -2,6 +2,11 @@ import { isImplicitFontCdnError } from '../../../../shared/fontCdnDiagnostics';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { importProgressiveFonts } from '../../../../shared/office-session/fontModules';
 
+const packRequestsKey = Symbol.for('betteroffice.fonts.pack-requests');
+const packRequests = (globalThis as {
+  [packRequestsKey]?: WeakMap<URL, { pack: string; version: string }>;
+})[packRequestsKey] ??= new WeakMap();
+
 /** A sliced face's pack files, as `sliceSourceOf` from `@betteroffice/fonts/progressive` describes them. */
 export interface ProgressiveFontSource {
   ref: { format: number; index: string; indexSha256: string };
@@ -148,9 +153,9 @@ export class ResidentProgressiveFonts {
     for (const spec of specs) {
       const id = ids[spec.slot];
       if (id === null || id === undefined) continue;
-      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[] };
+      const source = spec.source as ProgressiveFontSource & { implicitCdnFiles?: string[]; rejectRedirects?: true };
       const implicitCdnFiles = new Set(source.implicitCdnFiles);
-      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs,
+      const key = JSON.stringify([source.ref.format, source.ref.index, source.ref.indexSha256, source.timeoutMs, source.rejectRedirects,
         Object.keys(source.urls).sort().map(file => [file, source.urls[file]]), [...implicitCdnFiles].sort()]);
       liveSources.add(key);
       const known = bySource.get(key);
@@ -169,7 +174,14 @@ export class ResidentProgressiveFonts {
       const url = Object.assign(async (file: string) => {
         const href = source.urls[file];
         if (href === undefined) throw new Error(`Font slice ${file} has no URL`);
-        return new URL(href);
+        const asset = new URL(href);
+        if (source.rejectRedirects) {
+          const suffix = new URL(file, 'https://font-slice.invalid/').pathname;
+          const path = asset.pathname.slice(0, -suffix.length);
+          const [, pack, version] = /\/(latin|intl|cjk)\/([^/]+)$/.exec(path) ?? [];
+          if (asset.pathname.endsWith(suffix) && pack && version) packRequests.set(asset, { pack, version });
+        }
+        return asset;
       }, { implicitCdn: (file: string) => implicitCdnFiles.has(file) });
       let opening: Promise<OutlineFace> | undefined;
       const open = ({ openProgressiveFace, readFontAsset }: ProgressiveModule): Promise<OutlineFace> => {

@@ -176,7 +176,7 @@ impl PartialOrd for ValidationIssue {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Bounds {
     min_x: f64,
     min_y: f64,
@@ -374,16 +374,29 @@ fn group_union(
         return *cached;
     }
     memo.insert(id, None);
-    let mut union: Option<Bounds> = None;
-    for child in tree.children.get(&id).cloned().unwrap_or_default() {
-        let candidate = bounds.get(&child).copied().or_else(|| {
-            if is_group(tree, child) {
-                group_union(child, shapes, tree, bounds, memo)
-            } else {
-                None
+    let mut stack = vec![(id, 0, None::<Bounds>)];
+    while let Some((group, next, union)) = stack.last_mut() {
+        let Some(&child) = tree.children.get(group).and_then(|ids| ids.get(*next)) else {
+            if shapes.get(group).is_some_and(|shape| shape.deleted) {
+                *union = None;
             }
-        });
-        union = match (union, candidate) {
+            memo.insert(*group, *union);
+            stack.pop();
+            continue;
+        };
+        let candidate = if let Some(bound) = bounds.get(&child) {
+            Some(*bound)
+        } else if !is_group(tree, child) {
+            None
+        } else if let Some(cached) = memo.get(&child) {
+            *cached
+        } else {
+            memo.insert(child, None);
+            stack.push((child, 0, None));
+            continue;
+        };
+        *next += 1;
+        *union = match (*union, candidate) {
             (Some(left), Some(right)) => Some(Bounds {
                 min_x: left.min_x.min(right.min_x),
                 min_y: left.min_y.min(right.min_y),
@@ -394,11 +407,7 @@ fn group_union(
             (None, right) => right,
         };
     }
-    if shapes.get(&id).is_some_and(|shape| shape.deleted) {
-        union = None;
-    }
-    memo.insert(id, union);
-    union
+    memo[&id]
 }
 
 fn dangling_connectors(
@@ -867,6 +876,81 @@ mod tests {
             .into_iter()
             .filter(|issue| issue.rule == rule)
             .collect()
+    }
+
+    fn square(min: f64, max: f64) -> Bounds {
+        Bounds {
+            min_x: min,
+            min_y: min,
+            max_x: max,
+            max_y: max,
+        }
+    }
+
+    #[test]
+    fn group_union_follows_flat_groups() {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let mut tree = ShapeTree::default();
+                for id in 1..=100_000 {
+                    tree.children.insert(id, vec![id + 1]);
+                }
+                let leaf = square(2.0, 5.0);
+                let bounds = HashMap::from([(100_001, leaf)]);
+                let mut memo = HashMap::new();
+                assert_eq!(
+                    group_union(1, &BTreeMap::new(), &tree, &bounds, &mut memo),
+                    Some(leaf)
+                );
+                assert_eq!(memo.len(), 100_000);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn group_union_skips_the_group_in_progress() {
+        let mut tree = ShapeTree::default();
+        tree.children.insert(1, vec![3, 2]);
+        tree.children.insert(2, vec![1, 4]);
+        let bounds = HashMap::from([(3, square(0.0, 1.0)), (4, square(2.0, 3.0))]);
+        let mut memo = HashMap::new();
+        assert_eq!(
+            group_union(1, &BTreeMap::new(), &tree, &bounds, &mut memo),
+            Some(square(0.0, 3.0))
+        );
+        assert_eq!(memo[&2], Some(bounds[&4]));
+    }
+
+    #[test]
+    fn group_union_combines_nested_bounds() {
+        let mut tree = ShapeTree::default();
+        tree.children.insert(1, vec![2, 3, 4]);
+        tree.children.insert(2, vec![5, 6]);
+        tree.children.insert(4, vec![7]);
+        let mut shapes = BTreeMap::new();
+        shapes.insert(
+            4,
+            ResolvedShape {
+                deleted: true,
+                ..Default::default()
+            },
+        );
+        let bounds = HashMap::from([
+            (3, square(3.0, 4.0)),
+            (5, square(0.0, 1.0)),
+            (6, square(1.0, 2.0)),
+            (7, square(5.0, 6.0)),
+        ]);
+        let mut memo = HashMap::new();
+        assert_eq!(
+            group_union(1, &shapes, &tree, &bounds, &mut memo),
+            Some(square(0.0, 4.0))
+        );
+        assert_eq!(memo[&2], Some(square(0.0, 2.0)));
+        assert_eq!(memo[&4], None);
     }
 
     #[test]

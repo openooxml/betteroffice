@@ -543,6 +543,10 @@
     "tableDeleted": "已刪除表格"
   },
   "pasteOptions": {
+    "menu": "貼上選項",
+    "pasteTextOnly": "僅貼上文字",
+    "clipboardUnsupported": "此瀏覽器無法讀取剪貼簿。",
+    "clipboardDenied": "讀取剪貼簿的權限遭拒。",
     "button": "貼上選項 (Ctrl)",
     "keepSource": "保留來源格式",
     "merge": "合併格式",

@@ -19,6 +19,8 @@ mod comments;
 mod deck;
 mod effects;
 mod inherit;
+#[doc(hidden)]
+pub mod links;
 mod metafile;
 mod model;
 mod outline_gradients;
@@ -55,7 +57,9 @@ pub use deck::baseline_snapshot;
 #[doc(hidden)]
 pub use metafile::MetafileSvgCache;
 pub use model::*;
-pub use ooxml_drawingml::{ColorValue, GradientFill, GradientStop, ShapeFill};
+pub use ooxml_drawingml::{
+    ColorValue, GradientFill, GradientStop, LineEnd, PatternFill, ShapeFill,
+};
 #[doc(hidden)]
 pub use peer::{PeerError, PeerFont};
 pub use proposal_diff::*;
@@ -112,6 +116,7 @@ pub struct DeckSession {
     id_counter: AtomicU64,
     package: Arc<PptxPackage>,
     undo: RefCell<DeckUndoManager>,
+    typing_link: RefCell<Option<(String, u32, yrs::Any)>>,
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
@@ -237,6 +242,7 @@ impl DeckSession {
             id_counter: AtomicU64::new(id_counter),
             package,
             undo: RefCell::new(undo),
+            typing_link: Default::default(),
             table_edits: Default::default(),
             discarded_tables: Default::default(),
             collaborative: Default::default(),
@@ -317,6 +323,7 @@ impl DeckSession {
         ] {
             source_run_properties::import_source(&self, &mut import, property)?;
         }
+        source_run_properties::import_links(&self, &mut import)?;
         story::import_source_numbering_restarts(&self.doc, import.source)?;
         outline_gradients::import_source(&self, &mut import)?;
         import.sync_package_json(&self.doc, self.package())?;
@@ -482,10 +489,12 @@ impl DeckSession {
     }
 
     pub fn undo(&self) -> bool {
+        self.typing_link.take();
         self.undo.borrow_mut().undo()
     }
 
     pub fn redo(&self) -> bool {
+        self.typing_link.take();
         self.undo.borrow_mut().redo()
     }
 

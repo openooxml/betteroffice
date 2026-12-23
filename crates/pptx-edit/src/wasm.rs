@@ -195,11 +195,18 @@ impl PptxDocument {
         self.inner.export_structured_json(options).map_err(to_js)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     #[wasm_bindgen(js_name = exportMarkdownJson)]
-    pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {
-        self.inner.export_markdown_json(options).map_err(to_js)
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: Option<String>,
+    ) -> Result<String, JsValue> {
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+        self.inner
+            .export_markdown_json_with_options(options, markdown_options)
+            .map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = searchTextJson)]
@@ -437,6 +444,11 @@ impl PptxDocument {
         self.inner.add_shape_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = addLineJson)]
+    pub fn add_line_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.add_line_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = addPictureJson)]
     pub fn add_picture_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.add_picture_json(args).map_err(to_js)
@@ -560,6 +572,10 @@ impl PptxDocument {
 }
 
 impl PptxDocument {
+    pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {
+        self.inner.export_markdown_json(options).map_err(to_js)
+    }
+
     pub fn session(&self) -> &DeckSession {
         self.inner.session()
     }

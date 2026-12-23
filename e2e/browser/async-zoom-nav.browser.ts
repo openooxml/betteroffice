@@ -124,6 +124,7 @@ async function preset(page: Page, format: Format, value: string) {
   await page.getByRole('option', { name: value, exact: true }).click();
   if (format === 'docx') await expect(control).toContainText(value);
   else await expect(control).toHaveValue(value);
+  if (format === 'pptx') await expect(control).not.toBeFocused();
 }
 
 async function typedZoom(page: Page, format: 'xlsx' | 'pptx', value: string) {
@@ -477,6 +478,8 @@ test('pptx: scrolling a forty-slide strip selects the last slide and retains zoo
   const buttons = strip.locator('button');
   const canvas = page.getByTestId('pptx-slide-canvas');
   const first = await canvas.screenshot();
+  await expect.poll(() => buttons.locator('canvas').evaluateAll((all) =>
+    all.filter((thumbnail) => (thumbnail as HTMLCanvasElement).style.height).length), { timeout: 60_000 }).toBe(40);
   await strip.hover();
   await page.mouse.wheel(0, 100_000);
   await expect(buttons.last()).toBeInViewport();

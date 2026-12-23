@@ -4,6 +4,8 @@
 
 import { isRawXml } from '../types/content/rawXml';
 import { hasTrackedControlContent } from '../utils/trackedControlContent';
+import { readModelSaveDirectory, readModelSaveMember } from '../docx/modelSave';
+import { parseRelationshipsXmlWithRust } from '../docx/rustParseFacade';
 import { isWrapNone } from '../docx/wrapTypes';
 import { sdtPropsToAttrs } from '../types/sdtAttributes';
 import { createStyleResolver, type StyleResolver } from '../styles';
@@ -50,6 +52,7 @@ import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
 import { RAW_INLINE_KIND, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
+import { resolvedRelationshipTarget } from './listDefinitionSave';
 import { sessionMaterializedSource } from './sessionInternals';
 import { residentEngine } from '../wasm/residentEngine';
 import {
@@ -187,8 +190,7 @@ interface RawMarkOp {
 
 const EMPTY_ELEMENT = /^\s*<([^\s/>]+)(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
 
-/** A kept `w:` inline element; foreign markup takes no story unit and the save restores it from the base paragraph. */
-const KEPT_WORD_INLINE = /^\s*<w:/;
+const KEPT_WORD_INLINE = /^\s*<(?:w:|mc:AlternateContent(?=[\s/>]))/;
 
 /**
  * The side a kept inline element's anchor sticks to when it is written without content: the unit
@@ -237,6 +239,82 @@ interface LoweringContext {
 function compatibilityModeFromDocument(document: Document): number {
   const mode = document.package.settings?.compatibilityFlags?.compatibilityMode;
   return typeof mode === 'number' && Number.isFinite(mode) ? Math.trunc(mode) : 12;
+}
+
+const MAIN_PART = 'word/document.xml';
+
+function hasStandardMainPart(buffer: ArrayBuffer | undefined): boolean {
+  if (!buffer?.byteLength) return false;
+  try {
+    const parts = readModelSaveDirectory(buffer, 5_000);
+    if (!parts) return false;
+    const members = new Set<string>();
+    const rootPath = '_rels/.rels';
+    let root;
+    for (const [name, member] of parts) {
+      const path = name.replace(/\\/g, '/');
+      if (path.endsWith('/')) continue;
+      if (member.duplicate || path.startsWith('/') || (path.charCodeAt(0) < 128 && path[1] === ':')) return false;
+      const segments = path.split('/').filter(segment => segment && segment !== '.');
+      const normalized = segments.join('/');
+      const key = normalized.toLowerCase();
+      if (!normalized || segments.includes('..') || members.has(key)) return false;
+      members.add(key);
+      if (normalized === rootPath) root = member;
+    }
+    if (!members.has(MAIN_PART)) return false;
+    if (!root) return true;
+    const limit = 1024 * 1024;
+    if (root.compressedSize > limit || root.uncompressedSize > limit) return false;
+    const bytes = readModelSaveMember(new DataView(buffer), root);
+    if (!bytes) return false;
+    const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    for (const rel of parseRelationshipsXmlWithRust(xml, rootPath).values()) {
+      if (
+        rel.type !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument' &&
+        rel.type !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'
+      ) continue;
+      if (rel.targetMode === 'External') return false;
+      const main = resolvedRelationshipTarget(rootPath, rel.target);
+      return main.toLowerCase() === MAIN_PART;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cellEdgeContextualSpacing(document: Document, resolver: StyleResolver | null) {
+  const { settings, styles, relationships } = document.package;
+  const flags = settings?.compatibilityFlags;
+  if (!resolver || !styles?.styles || !relationships) return null;
+  if (flags?.allowSpaceOfSameStyleInTable !== false) return null;
+  if (!Number.isFinite(flags.compatibilityMode) || flags.compatibilityMode === 12) return null;
+  const defaults = styles.styles.filter(
+    style => style.type === 'paragraph' && style.default === true && resolver.getStyle(style.styleId) === style
+  );
+  if (defaults.length !== 1 || defaults[0].name !== 'Normal') return null;
+  let hasSettings = false;
+  let hasStyles = false;
+  for (const rel of relationships.values()) {
+    if (rel.targetMode === 'External') continue;
+    try {
+      const target = resolvedRelationshipTarget(MAIN_PART, rel.target).toLowerCase();
+      hasSettings ||= target === 'word/settings.xml';
+      hasStyles ||= target === 'word/styles.xml';
+    } catch {
+      continue;
+    }
+    if (hasSettings && hasStyles) break;
+  }
+  if (!hasSettings || !hasStyles || !hasStandardMainPart(document.originalBuffer)) return null;
+  const { styleId } = defaults[0];
+  const inherited = resolver.resolveParagraphStyle(styleId).paragraphFormatting?.contextualSpacing === true
+    || styles.styles.some(style =>
+      style.type === 'table' && resolver.getStyle(style.styleId) === style &&
+      (style.pPr?.contextualSpacing || style.tblStylePr?.some(part => part.pPr?.contextualSpacing))
+    );
+  return { styleId, inherited };
 }
 
 const BOOLEAN_MARKS = new Set([
@@ -1383,11 +1461,17 @@ function paragraphAttrs(
 ): Attrs {
   const formatting = paragraph.formatting;
   const styleId = formatting?.styleId;
+  const cancelsStyleIndents =
+    formatting?.numPr?.numId === 0 &&
+    formatting.numPrFromStyle == null &&
+    !!formatting.styleId &&
+    styleResolver?.getStyle(formatting.styleId)?.type === 'paragraph';
+  const listIndent = cancelsStyleIndents ? undefined : paragraph.listRendering;
   const directFirst = formatting?.indentFirstLine === 0 ? undefined : formatting?.indentFirstLine;
-  const firstLine = directFirst ?? paragraph.listRendering?.indentFirstLine ?? formatting?.indentFirstLine;
-  const hanging = directFirst === undefined && paragraph.listRendering?.indentFirstLine !== undefined
-    ? paragraph.listRendering.hangingIndent
-    : formatting?.hangingIndent ?? paragraph.listRendering?.hangingIndent;
+  const firstLine = directFirst ?? listIndent?.indentFirstLine ?? formatting?.indentFirstLine;
+  const hanging = directFirst === undefined && listIndent?.indentFirstLine !== undefined
+    ? listIndent.hangingIndent
+    : formatting?.hangingIndent ?? listIndent?.hangingIndent;
   const attrs: Attrs = {
     paraId: paragraph.paraId ?? null,
     textId: paragraph.textId ?? null,
@@ -1426,23 +1510,23 @@ function paragraphAttrs(
     attrs.lineSpacing = formatting?.lineSpacing ?? stylePpr?.lineSpacing ?? null;
     attrs.lineSpacingRule = formatting?.lineSpacingRule ?? stylePpr?.lineSpacingRule ?? null;
     attrs.spacingExplicit = formatting?.spacingExplicit || null;
-    attrs.indentLeft =
-      formatting?.indentLeft ??
-      paragraph.listRendering?.indentLeft ??
-      stylePpr?.indentLeft ??
-      null;
+    const paragraphStyle = cancelsStyleIndents
+      ? styleResolver.getStyle(styleId!)
+      : undefined;
+    const styleIndents = paragraphStyle?.pPr;
+    const inheritedLeft = styleIndents?.indentLeft != null ? 0 : stylePpr?.indentLeft;
+    attrs.indentLeft = formatting?.indentLeft ?? listIndent?.indentLeft ?? inheritedLeft ?? null;
     attrs.indentRight = formatting?.indentRight ?? stylePpr?.indentRight ?? null;
     const numberingRemoved =
       formatting?.numPr?.numId === 0 && stylePpr?.numPr && stylePpr.numPr.numId !== 0;
-    const styleFirstLine = numberingRemoved ? undefined : stylePpr;
-    attrs.indentFirstLine =
-      firstLine ??
-      styleFirstLine?.indentFirstLine ??
-      null;
-    attrs.hangingIndent =
-      hanging ??
-      styleFirstLine?.hangingIndent ??
-      false;
+    const inheritedFirstIndent = numberingRemoved ? undefined : stylePpr;
+    const cancelsFirst = styleIndents?.indentFirstLine != null;
+    const inheritedFirst = cancelsFirst ? 0 : inheritedFirstIndent?.indentFirstLine;
+    const inheritedHanging = cancelsFirst ? undefined : inheritedFirstIndent?.hangingIndent;
+    attrs.indentFirstLine = firstLine ?? inheritedFirst ?? null;
+    attrs.hangingIndent = cancelsStyleIndents
+      ? (firstLine != null ? hanging : inheritedHanging) ?? false
+      : hanging ?? inheritedHanging ?? false;
     attrs.borders = formatting?.borders ?? stylePpr?.borders ?? null;
     attrs.shading = formatting?.shading ?? stylePpr?.shading ?? null;
     attrs.tabs = formatting?.tabs ?? stylePpr?.tabs ?? null;
@@ -1482,7 +1566,7 @@ function paragraphAttrs(
     attrs.lineSpacing = formatting?.lineSpacing ?? null;
     attrs.lineSpacingRule = formatting?.lineSpacingRule ?? null;
     attrs.spacingExplicit = formatting?.spacingExplicit || null;
-    attrs.indentLeft = formatting?.indentLeft ?? paragraph.listRendering?.indentLeft ?? null;
+    attrs.indentLeft = formatting?.indentLeft ?? listIndent?.indentLeft ?? null;
     attrs.indentRight = formatting?.indentRight ?? null;
     attrs.indentFirstLine =
       firstLine ?? null;
@@ -1746,6 +1830,7 @@ function projectCell(
     tableBorders?: TableBorders;
     styleCell?: Pick<TableCellFormatting, 'shading' | 'borders'>;
     defaultMargins?: { top?: number; bottom?: number; left?: number; right?: number };
+    hasRowMargins?: boolean;
     theme: Theme | null;
     tableBidi: boolean;
   }
@@ -1786,7 +1871,9 @@ function projectCell(
             formatting.margins.right?.value ??
             (options.tableBidi ? formatting.margins.start?.value : formatting.margins.end?.value),
         }
-      : (options.defaultMargins ?? null),
+      : options.hasRowMargins
+        ? null
+        : (options.defaultMargins ?? null),
     textDirection: formatting?.textDirection ?? null,
     noWrap: formatting?.noWrap ?? false,
     _originalFormatting: formatting ?? null,
@@ -1823,6 +1910,7 @@ function projectRow(
   rowSpans: Map<string, RowSpanInfo>,
   tableBorders: TableBorders | undefined,
   defaultMargins: { top?: number; bottom?: number; left?: number; right?: number } | undefined,
+  hasRowMargins: boolean,
   theme: Theme | null,
   tableStyle: Style | undefined,
   styleColumns: number
@@ -1840,6 +1928,7 @@ function projectRow(
       attrs.trDel = revisionAttrs(row.structuralChange.info);
     }
   }
+  if (row.structuralDeletion && !attrs.trDel) attrs.trDel = revisionAttrs(row.structuralDeletion);
   if (row.propertyChanges?.length) attrs.trPrChange = row.propertyChanges;
   if (row.extraAttributes) attrs._extraAttributes = row.extraAttributes;
 
@@ -1904,6 +1993,7 @@ function projectRow(
           outer
         ),
         defaultMargins,
+        hasRowMargins,
         theme,
         tableBidi: Boolean(table.formatting?.bidi),
       }),
@@ -1938,6 +2028,7 @@ function projectRow(
           tableBorders,
           styleCell: tableCellStyleProperties(table, tableStyle, rowIndex, 0, totalColumns, styleColumns, 1, outer),
           defaultMargins,
+          hasRowMargins,
           theme,
           tableBidi: Boolean(table.formatting?.bidi),
         }
@@ -1984,6 +2075,7 @@ function projectTable(
           right: marginSide('right', logicalRight),
         }
       : undefined;
+  const hasRowMargins = table.rows.some((row) => row.formatting?.cellMargins != null);
   const basedOnStyleIds: string[] = [];
   const visited = new Set<string>();
   let inherited = tableStyle;
@@ -2030,6 +2122,7 @@ function projectTable(
         rowSpans,
         borders,
         defaultMargins,
+        hasRowMargins,
         theme,
         tableStyle ?? defaultStyle,
         styleColumns
@@ -2640,6 +2733,10 @@ function seedDocument(
 
   for (const plan of context.plans) session.createStory(plan.storyId, '', 'Normal', 'left');
   for (const plan of context.plans) seedPlan(session, plan);
-  session.seedOpaqueSequences(context.opaqueSequences);
+  const spacing = cellEdgeContextualSpacing(document, context.styleResolver);
+  const metadata = spacing
+    ? { opaqueSequences: context.opaqueSequences, cellEdgeContextualSpacing: spacing }
+    : { opaqueSequences: context.opaqueSequences };
+  (session.seedOpaqueSequences as (input: readonly string[] | typeof metadata) => void)(metadata);
   session.beginOpening(options.generation);
 }

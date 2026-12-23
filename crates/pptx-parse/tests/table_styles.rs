@@ -115,6 +115,7 @@ fn a_cells_own_fill_wins_over_the_resolved_style() {
                 ..Default::default()
             }),
             gradient: None,
+            pattern: None,
         }),
         ..Default::default()
     });

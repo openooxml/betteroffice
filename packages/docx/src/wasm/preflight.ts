@@ -11,12 +11,11 @@ export const preflightWasmState = createWasmModuleState({
   initSync,
 });
 
-/** @experimental Load the font preflight wasm on demand. Idempotent. */
+/** Load the font preflight wasm on demand. Idempotent. */
 export function preloadPreflightWasm(input?: WasmAsyncInput): Promise<void> {
   return preflightWasmState.preload(input);
 }
 
-/** @experimental */
 export interface FontPreflightFace {
   family: string;
   bold: boolean;
@@ -24,14 +23,13 @@ export interface FontPreflightFace {
   scripts: string[];
 }
 
-/** @experimental */
 export interface FontPreflight {
   faces: FontPreflightFace[];
   /** False when some font rules could not be resolved. */
   complete: boolean;
 }
 
-/** @experimental Font faces needed by DOCX bytes, without opening the editing engine. */
+/** Font faces needed by DOCX bytes, without opening the editing engine. */
 export async function fontPreflight(bytes: Uint8Array): Promise<FontPreflight> {
   await preflightWasmState.preload();
   return JSON.parse(font_preflight(bytes)) as FontPreflight;

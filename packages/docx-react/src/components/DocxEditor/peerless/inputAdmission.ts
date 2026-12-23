@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import type { CommandTicket, PresentationStatus, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
 import type {
   DocxCommandSelection,
@@ -138,6 +139,27 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     if (echoDisabledReason === reason) return;
     echoDisabledReason = reason;
     echoPainter.disable(reason);
+  };
+  // Text sent without echo is not in the painter's draft. Later text echoes only on a context that
+  // covers it, or the echo would leave it out until the engine frame. Text that does not apply
+  // leaves nothing to cover.
+  const unechoed = new Map<CommandTicket, number | undefined>();
+  const markUnechoed = (ticket: CommandTicket) => {
+    unechoed.set(ticket, ticket.seq);
+    void ticket.ack.then((outcome) => {
+      if (!unechoed.has(ticket)) return;
+      if (outcome.status === 'applied' && outcome.seq !== undefined) unechoed.set(ticket, outcome.seq);
+      else unechoed.delete(ticket);
+    }, () => { unechoed.delete(ticket); });
+  };
+  const coversUnechoed = () => {
+    const through = echoPainter.contextThroughSeq;
+    for (const [ticket, known] of unechoed) {
+      const seq = ticket.seq ?? known;
+      if (seq === undefined || through === undefined || seq > through) return false;
+      unechoed.delete(ticket);
+    }
+    return true;
   };
   const count = () => {
     originalUnackedIntents += 1;
@@ -316,7 +338,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         barrier.tickets.push(echoTicket);
       }
       const after = target?.kind === 'predecessor' ? target.ticket : tail;
-      const preview = !echoDisabledReason && isText(intent) ? echoPainter.preview(intent) : undefined;
+      const preview = !echoDisabledReason && isText(intent) && coversUnechoed() ? echoPainter.preview(intent) : undefined;
       const echo = preview ? { ...preview, originalIntentCount: 1 } : undefined;
       const vertical = intent.kind === 'navigate' && (intent.payload.direction === 'up' || intent.payload.direction === 'down')
         ? intent.payload.direction : undefined;
@@ -405,6 +427,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           tabDirection ? () => send(undefined, undefined, { recoverTab: true }) : undefined)
         : send(after) ?? defer(after, false, () => undefined);
       if (fenceEcho && barrier) barrier.ticket = ticket;
+      if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
       track(ticket, isRevision(intent), tabDirection !== undefined);
       if (echoTicket) {
         const entry = echoTicket;
@@ -567,7 +590,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     composeText(slot, text, inputTime) {
       if (disposed) throw disposedError();
       if (slot !== compositionSlot || !composed) throw new Error('Composition slot is not active');
-      return compose(composed, text, inputTime);
+      const clean = docxInputText(text);
+      if (text && !clean) return undefined;
+      return compose(composed, clean, inputTime);
     },
     settleComposition(slot, commit, inputTime) {
       if (disposed) throw disposedError();
@@ -579,7 +604,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       let failure: unknown;
       let result: PeerlessAdmissionResult = { status: 'ignored', reason: 'empty-composition' };
       try {
-        const text = commit?.text ?? '';
+        const text = docxInputText(commit?.text ?? '');
         const sent = compose(current, text, inputTime);
         if (text) result = sent ?? { status: 'submitted', ticket: current.failed ?? current.ticket!, echoEnabled: false };
         else {
@@ -683,20 +708,27 @@ export function admitInputIntents(
   admission: PeerlessInputAdmission,
   intents: readonly PeerlessInputIntent[],
   options: PeerlessAdmissionOptions
-): void {
+): PeerlessAdmissionResult[] {
+  const results: PeerlessAdmissionResult[] = [];
   for (const [index, intent] of intents.entries()) {
     const next = intents[index + 1];
     const deletionExtension = intent.kind === 'navigate' && intent.payload.extend &&
       (next?.kind === 'deleteBackward' || next?.kind === 'deleteForward');
     const snapshot = admission.getSnapshot();
     const waiting = snapshot.tail !== undefined || snapshot.compositionSlot !== null;
+    if (!waiting && intents.length === 1 && (intent.kind === 'insertText' || intent.kind === 'replaceSelection') &&
+      !intent.payload.selection && !('replaceBefore' in intent.payload) && !docxInputText(intent.payload.text)) {
+      const selection = latestSelection(admission.session, admission.viewStore);
+      if (!selection || isCollapsed(selection)) continue;
+    }
     const readOnly = admission.getSnapshot().readOnly;
     if (deletionExtension && readOnly) continue;
     if (deletionExtension && !waiting && !isCollapsed(latestSelection(admission.session, admission.viewStore))) continue;
-    submitAdmission(admission, intent, {
+    results.push(submitAdmission(admission, intent, {
       ...options, source: intent.kind === 'navigate' ? 'selection' : options.source,
-    }, deletionExtension && waiting);
+    }, deletionExtension && waiting));
   }
+  return results;
 }
 
 /** @internal Submits one input intent and returns its admission, for callers that act on the outcome. */

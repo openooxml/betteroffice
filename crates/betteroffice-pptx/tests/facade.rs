@@ -239,6 +239,7 @@ fn sets_and_clears_a_slide_background() {
             ..ColorValue::default()
         }),
         gradient: None,
+        pattern: None,
     };
 
     let receipt = presentation
@@ -296,6 +297,7 @@ fn sets_and_clears_a_gradient_slide_background() {
                 },
             ],
         }),
+        pattern: None,
     };
 
     presentation

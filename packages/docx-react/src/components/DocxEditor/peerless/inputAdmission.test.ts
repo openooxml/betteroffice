@@ -226,6 +226,32 @@ test('covered fences re-enable echo with unacked text', async () => {
   h.admission.dispose();
 });
 
+test('text sent without echo keeps later text from echoing until a context covers it', async () => {
+  const h = lane();
+  const preview = h.echoPainter.preview;
+  // the painter cannot draw 'x' (it would wrap, say)
+  h.echoPainter.preview = (intent) =>
+    'text' in intent.payload && intent.payload.text === 'x' ? undefined : preview(intent);
+  const insert = (text: string) => admitIntent(h.admission, { kind: 'insertText', payload: { text } });
+  expect(insert('a')).toMatchObject({ echoEnabled: true });
+  expect(insert('x')).toMatchObject({ echoEnabled: false });
+  // a frame through 'a' brings a context that lacks the pending 'x'; 'b' is then sent without echo too
+  h.present(1);
+  expect(insert('b')).toMatchObject({ echoEnabled: false });
+  h.present(2);
+  expect(insert('c')).toMatchObject({ echoEnabled: false });
+  // echo comes back once a context holds everything sent without it
+  h.present(4);
+  expect(insert('d')).toMatchObject({ echoEnabled: true });
+  // text that does not apply leaves nothing for a context to cover
+  expect(insert('x')).toMatchObject({ echoEnabled: false });
+  const refused = h.submitted.at(-1)!;
+  refused.settle({ status: 'refused', seq: refused.ticket.seq, reason: 'invalid-selection' });
+  await refused.ticket.ack;
+  expect(insert('e')).toMatchObject({ echoEnabled: true });
+  h.admission.dispose();
+});
+
 test('a throwing post-fence submission preserves echo for acknowledged text', async () => {
   const h = lane();
   admitIntent(h.admission, { kind: 'navigate', payload: { unit: 'character', direction: 'forward', extend: false } });
@@ -977,6 +1003,23 @@ test('history_intents_share_the_composition_and_typing_admission_tail', () => {
   admission.dispose();
 });
 
+test('typing and paste filter text but preserve a forbidden-only first line for undo', () => {
+  const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
+  const event = { eventId: 1, inputTime: 0 };
+  expect(normalizeInputEvent({
+    ...event, source: 'beforeinput', inputType: 'insertText', data: 'A\u0001😀\uFFFF', isComposing: false,
+  }, state).intents).toEqual([{ kind: 'insertText', payload: { text: 'A😀' } }]);
+  expect(normalizeInputEvent({
+    ...event, source: 'paste', text: '\u0008\f\r\nA\u001FB\u000BC\uFFFE',
+  }, state).intents).toEqual([
+    { kind: 'replaceSelection', payload: { text: '\u0008\f' } },
+    { kind: 'paragraphBreak', payload: {} },
+    { kind: 'insertText', payload: { text: 'AB' } },
+    { kind: 'paragraphBreak', payload: {} },
+    { kind: 'insertText', payload: { text: 'C' } },
+  ]);
+});
+
 test('line breaks and paragraph breaks normalize into distinct fenced commands', () => {
   const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
   for (const [inputType, kind] of [['insertLineBreak', 'lineBreak'], ['insertParagraph', 'paragraphBreak']] as const) {
@@ -1120,6 +1163,33 @@ test('composition_steps_type_into_the_document_and_a_matching_commit_sends_nothi
   admission.dispose();
 });
 
+test('typing after a Hangul commit and ArrowLeft waits for a context covering the commit', async () => {
+  const { admission, submitted, present } = lane();
+  try {
+    const reservation = admission.reserveComposition();
+    admission.composeText(reservation.slot, 'ㅎ');
+    submitted[0]!.settle({ status: 'applied', seq: 1 });
+    await submitted[0]!.ticket.ack;
+    present(1);
+
+    admission.settleComposition(reservation.slot, { text: '하', target: reservation.target });
+    admitIntent(admission, { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } });
+    submitted[1]!.settle({ status: 'applied', seq: 2 });
+    submitted[2]!.settle({ status: 'noop', seq: 3 });
+    await submitted[2]!.ticket.ack;
+
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'a' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: false });
+    expect(submitted[3]!.options.echo).toBeUndefined();
+
+    submitted[3]!.settle({ status: 'applied', seq: 4 });
+    await submitted[3]!.ticket.ack;
+    present(4);
+    expect(admitIntent(admission, { kind: 'insertText', payload: { text: 'b' } }))
+      .toMatchObject({ status: 'submitted', echoEnabled: true });
+  } finally { admission.dispose(); }
+});
+
 test('a_commit_that_differs_from_the_last_step_types_one_more_step_over_it', () => {
   const { admission, submitted } = lane();
   const reservation = admission.reserveComposition(100);
@@ -1129,6 +1199,28 @@ test('a_commit_that_differs_from_the_last_step_types_one_more_step_over_it', () 
   expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '각', replaceBefore: '가' },
     options: { after: submitted[0]!.ticket, inputTime: 100, lastInputTime: 140 } });
   admission.dispose();
+});
+
+test('a forbidden-only IME commit cancels with or without a preedit', () => {
+  for (const preedit of ['', 'a']) {
+    const { admission, submitted, snapshot, session } = lane();
+    const anchor = { story: 'body', paraId: 'p', offset: 1 };
+    const selection = { anchor, focus: { ...anchor, offset: 3 } };
+    snapshot.workerSelection = session.state.selection = selection;
+    const initial = beginComposition(admission, 1, 100);
+    const current = updateComposition(initial, preedit + '\u0001', admission, 110);
+    const result = endComposition(admission, current, '\u0001', 710);
+    expect(result).toMatchObject({ status: 'cancelled', state: { phase: 'cancelled', text: '' } });
+    expect(result.state.recoverableText).toBeUndefined();
+    expect(submitted).toHaveLength(preedit ? 2 : 0);
+    if (preedit) {
+      expect(submitted[0]).toMatchObject({ kind: 'replaceSelection', payload: { text: preedit, selection } });
+      expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '', replaceBefore: preedit },
+        options: { after: submitted[0]!.ticket, inputTime: 100, lastInputTime: 710 } });
+      expect(result).toMatchObject({ removal: submitted[1]!.ticket });
+    }
+    admission.dispose();
+  }
 });
 
 test('a_cancelled_composition_removes_what_its_steps_typed_and_a_bare_one_sends_nothing', () => {

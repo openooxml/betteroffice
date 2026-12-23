@@ -1,7 +1,8 @@
 import { metafileImageBytes } from '../render/browserImage';
 import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
 import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { createCommandFontInstallation } from './commandFontInstallation';
+import { createCommandFontFaceLoader, createCommandFontInstallation } from './commandFontInstallation';
+import { createCommandSvgDecoder } from './commandSvgDecoding';
 import { isHostMessage, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import type { MethodHandlers } from '../../../../shared/office-session/types';
@@ -10,6 +11,7 @@ import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import type { PptxFontFace, SlideDisplayList } from '../types';
 import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
+import { presentationContexts } from '../wasm/presentationContext';
 import {
   decodeTiffImage, initWasm, openPresentation, presentationDisplayListJson, presentationMetadata,
   openPresentationReplayBaseline, presentationPeerHydration, presentationPeerMetadata,
@@ -24,7 +26,7 @@ import type { listenPptxWorkerRender } from './workerRender';
 import { PPTX_RENDER_REPLY, type PptxRenderReply } from '../../../../shared/office-session/render/pptxWorkerRender';
 import type { PresentationCommandEvents, PresentationCommandMethods } from './commandProtocol';
 import type { PresentationSharedMethods } from './commandSharedAdapter';
-import type { DefaultFontInstallRequest, DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontInstallRequest, DefaultFontPayload, FontFaceLoadRequest } from '../../../../shared/pptxDefaultFonts';
 import { peerHydrationError } from './editorPeerHydrationError';
 import { PptxPeerHydrationError } from './peerHydrationError';
 import {
@@ -41,6 +43,8 @@ import {
 type Events = { [K in keyof PresentationSessionEvents]: PresentationSessionEvents[K] } & PresentationCommandEvents & {
   defaultFonts: PresentationCommandEvents['ack'] & DefaultFontPayload;
   defaultFontInstall: DefaultFontInstallRequest;
+  fontFaceRequest: FontFaceLoadRequest;
+  missingFontPack: { message: string };
 };
 
 function fonts(faces?: readonly PresentationSessionFont[]): PptxFontFace[] | undefined {
@@ -80,10 +84,13 @@ export function createPresentationSessionHost(
   let metadataCache: { version: string; value: ReturnType<typeof presentationMetadata> } | undefined;
   const encoder = new TextEncoder();
   const sentMedia = new Set<string>();
-  const metafiles = engineKind === 'native' ? {
+  const svgDecoder = createCommandSvgDecoder((request) =>
+    transport.post({ protocol: 1, kind: 'event', name: 'svg-decode', payload: request }, [request.bytes]));
+  const wasmMetafiles = engineKind === 'native' ? undefined : createMetafileSvg();
+  const metafiles = wasmMetafiles ?? {
     start: async () => {}, ready: () => true,
     convert: (assetId: string, _bytes: Uint8Array) => presentation().metafileSvg(assetId),
-  } : createMetafileSvg();
+  };
 
   async function loadMetafiles(): Promise<void> {
     try {
@@ -132,6 +139,7 @@ export function createPresentationSessionHost(
 
   function dispose(): void {
     disposed = true;
+    svgDecoder.dispose();
     const opened = handle;
     handle = undefined;
     sentMedia.clear();
@@ -153,6 +161,16 @@ export function createPresentationSessionHost(
         initialUpdate: input.initialUpdate, retainSource: false,
       });
       try {
+        const context = presentationContexts.get(opened);
+        if (context) context.pngPictures = {
+          decodeSvg: svgDecoder.decodeCanvas,
+          signal: svgDecoder.signal,
+          async convertMetafile(assetId, source) {
+            if (!metafiles.ready()) await loadMetafiles();
+            if (disposed) return undefined;
+            return wasmMetafiles ? wasmMetafiles.convertForExport(source) : opened.metafileSvg(assetId);
+          },
+        };
         const projection = metadata(opened);
         handle = opened;
         return { format: 'pptx', stage: 'ready', version, dirty,
@@ -208,7 +226,12 @@ export function createPresentationSessionHost(
       const pendingMetafiles = new Set<string>();
       for (const [assetId, source] of sources) {
         const bytes = metafileImageBytes(source, () => {
-          if (metafiles.ready()) return metafiles.convert(assetId, source);
+          if (metafiles.ready()) {
+            try { return metafiles.convert(assetId, source); } catch (error) {
+              if (engineKind === 'native') throw error;
+              return undefined;
+            }
+          }
           pendingMetafiles.add(assetId);
           return undefined;
         });
@@ -311,7 +334,10 @@ export function createPresentationSessionHost(
 
   let pipeOutputTimer: ReturnType<typeof setTimeout> | undefined;
   const fontInstallation = createCommandFontInstallation((request, transfer) => host.emit('defaultFontInstall', request, transfer));
+  const fontFaces = createCommandFontFaceLoader((request) => host.emit('fontFaceRequest', request));
   const commands = registerPresentationCommandHandlers({ initWasm: options.initWasm,
+    svgDecoder,
+    pictureProgress: () => host.progress(),
     onActiveFrame: options.workerRender?.frame,
     activeFrameWanted: options.workerRender?.active,
     onResetMedia: options.workerRender?.resetMedia,
@@ -320,7 +346,9 @@ export function createPresentationSessionHost(
       options.workerRender?.defaultFonts(installed);
       return installed;
     },
+    loadFontFace: (request, retry) => fontFaces.load(request, retry),
     onDefaultFonts: (result) => host.emit('defaultFonts', result.value, result.transfer),
+    onMissingFontPack: (error) => host.emit('missingFontPack', { message: error.message }),
     onSlicedFaces: () => options.workerRender?.invalidateFonts?.(), onPipeOutput() {
     if (disposed || pipeOutputTimer !== undefined) return;
     pipeOutputTimer = setTimeout(() => {
@@ -343,9 +371,25 @@ export function createPresentationSessionHost(
     if (reply?.kind === 'raster') reply.bitmap.close();
     transport.post(message, transfer);
   };
+  let stopReceiving = () => {};
   const replyTransport: SessionTransport = { ...transport,
-    listen: (listener) => transport.listen((message) => { if (!fontInstallation.receive(message)) listener(message); }),
+    listen(listener) {
+      let active: typeof listener | undefined = listener;
+      stopReceiving = transport.listen((message) => {
+        if (svgDecoder.receive(message) || !active) return;
+        if (!fontInstallation.receive(message) && !fontFaces.receive(message)) active(message);
+      });
+      return () => { active = undefined; };
+    },
+    close() {
+      stopReceiving();
+      transport.close();
+    },
     post(message, transfer) {
+      if (isHostMessage(message) && message.kind === 'progress') {
+        transport.post(message, transfer);
+        return;
+      }
       const output = isHostMessage(message) && (message.kind === 'reply' || message.kind === 'event' && message.name === 'ack')
         ? commands.drainPipe() : undefined;
       const value = output ? { ...(message as object), collabPipe: output.batches } : message;
@@ -377,7 +421,7 @@ export function createPresentationSessionHost(
     policies: { ...PRESENTATION_SESSION_POLICIES, ...PRESENTATION_EDITOR_POLICIES, ...commands.policies },
     context: null, onDispose() {
       if (pipeOutputTimer !== undefined) clearTimeout(pipeOutputTimer);
-      try { dispose(); } finally { fontInstallation.dispose(); commands.dispose(); options.workerRender?.dispose(); }
+      try { dispose(); } finally { fontInstallation.dispose(); fontFaces.dispose(); commands.dispose(); options.workerRender?.dispose(); }
     },
   });
   return host;

@@ -1,10 +1,13 @@
-import { beforeAll, expect, spyOn, test } from 'bun:test';
+import { beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseDocx } from '../docx/parser';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { applyFrameDeltaOwned, decodeFrameDelta, type RetainedFrame } from '../layout/render/frameDelta';
 import { displayPrimitiveRect } from '../layout/render/displayListGeometry';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
+import { getCommentText } from '../utils/comments';
+import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
@@ -18,8 +21,13 @@ import { createYrsSession } from './index';
 import { createdListKey } from './listDefinitionSave';
 import { proposalRevisionPreview } from './proposals';
 import { resolveReservations, type DocxReservation } from './reservations';
-import type { DocxCommandAck, DocxCommandEnvelope, DocxCommandFrame, DocxCommandInitRequest } from './residentCommandProtocol';
+import type {
+  DocxCommandAck, DocxCommandEchoContext, DocxCommandEnvelope, DocxCommandFrame, DocxCommandInitRequest, DocxEchoGlyphSet,
+} from './residentCommandProtocol';
+import type { GlyphRunPrimitive } from '../layout/render/displayList';
+import { indexEchoGlyphSet, placeEchoFaceGlyphs } from './residentEchoGlyphs';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
+import type { DocxTextRange } from './edits';
 import type { DocxReviewTarget } from './residentReview';
 import type { YrsContentControlValue } from './index';
 import type { SectionProperties } from '../types/document';
@@ -106,13 +114,21 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
-export async function openWorker(options: { collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string } = {}) {
+export async function openWorker(options: { source?: 'bytes' | 'parsed'; collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
+  /** Also registers a Noto Sans KR subset: Liberation Sans falls back to it, and `Noto Sans KR` names it. */
+  korean?: boolean;
+  /** With `korean`, also a Dotum view of that subset (Dotum's line metrics), which `돋움` names. */
+  dotum?: boolean } = {}) {
   const worker = (options.factory ?? startWorker)(8301);
-  const client = options.collaboration ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
+  const client = options.source || options.collaboration ? new DocxSourceWorkerClient(worker) : new ResidentEngineWorkerClient(worker);
   try {
     const bytes = syntheticDocument(options.headersFooters, options.notes, options.controls, options.bodyXml, options.sectPr, options.commentsXml ?? options.comments, options.commentsExtendedXml, options.imageMedia, options.headerXml);
-    if (client instanceof DocxSourceWorkerClient) await client.openSource({ bytes, collaboration: { clientId: 8301 } });
-    else await client.open(bytes, { generation: 'd1-command-worker' });
+    if (client instanceof DocxSourceWorkerClient) {
+      const source = options.source === 'parsed'
+        ? { document: await parseDocx(bytes, { preloadFonts: false }) }
+        : { bytes };
+      await client.openSource({ ...source, ...(options.collaboration ? { collaboration: { clientId: 8301 } } : {}) });
+    } else await client.open(bytes, { generation: 'd1-command-worker' });
     const engine = worker.sessions[0]!;
     if (options.propertyImages || options.objects) engine.applyRawOps('body', [1, 2].map(index => ({
       op: 'insertEmbed', index, kind: 'image', payload: {
@@ -125,11 +141,19 @@ export async function openWorker(options: { collaboration?: boolean; headersFoot
     const point = prepared ?? { story: 'body', paraId: read.paragraphs[0]!.paraId, offset: Math.min(4, engine.geometryReader.paragraphSpans('body')[0]!.length) };
     const fonts = [new Uint8Array(readFileSync(resolve(
       process.cwd(), 'crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf'
-    )))];
+    ))), ...options.korean ? [new Uint8Array(readFileSync(resolve(
+      process.cwd(), 'crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf'
+    )))] : []];
     const fontId = engine.registerFont(fonts[0]!);
+    const korean = options.korean ? engine.registerFont(fonts[1]!) : undefined;
     const measurement = {
       defaults: { fontSize: 11, fontFamily: 'Liberation Sans' },
-      fontChains: { 'liberation sans|0|0': [fontId] },
+      fontChains: korean === undefined ? { 'liberation sans|0|0': [fontId] } as Record<string, number[]> : {
+        'liberation sans|0|0': [fontId, korean], 'liberation sans|1|0': [fontId, korean],
+        'noto sans kr|0|0': [korean, fontId], 'noto sans kr|1|0': [korean, fontId],
+        // the Dotum view registers after both fonts, in the next slot
+        ...options.dotum ? { '돋움|0|0': [2, fontId], '돋움|1|0': [2, fontId] } : {},
+      },
     };
     let layoutInput = JSON.stringify({ ...JSON.parse(LAYOUT), measurement });
     if (options.notes) layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] } });
@@ -153,7 +177,8 @@ export async function openWorker(options: { collaboration?: boolean; headersFoot
     const init: DocxCommandInitRequest = {
       session: 'd1-command-worker', incarnation: 1, epoch: 1, readOnly: false,
       selection: { anchor: point, focus: point },
-      fonts, layoutInput, layoutWithRegions: options.layoutWithRegions ?? true, layoutRevision: 1, extras,
+      fonts: [...fonts, ...options.korean && options.dotum ? [{ substituteOf: 1, family: '돋움' }] : []],
+      layoutInput, layoutWithRegions: options.layoutWithRegions ?? true, layoutRevision: 1, extras,
       ...(options.displayWindow ? { displayWindow: options.displayWindow, retainBuiltPages: false } : {}),
     };
     const initial = await client.commandInit(init);
@@ -1266,6 +1291,168 @@ test('replace_matches_and_range_highlights_share_native_version_and_layout_ident
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('the document read returns the live model and edit version before saving', async () => {
+  const { client, initial, point, worker } = await openWorker({ headersFooters: true });
+  try {
+    const before = await client.documentRead({ kind: 'document' });
+    const applied = await client.edit(intent(1, initial.version, 'applyEdits', { request: {
+      expectVersion: before.version,
+      steps: [{ op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: point.paraId }, at: 'end', text: ' edited' }],
+    } }));
+    const edit = applied.editState?.batch?.result;
+    if (!edit?.ok || !edit.applied) throw new Error('The worker did not apply the edit');
+
+    const settings = { defaultTabStop: 420, compatibilityFlags: DEFAULT_COMPATIBILITY_FLAGS };
+    const host = { package: { ...before.value.package, settings } };
+    const after = await client.documentRead({ kind: 'document', host });
+    expect(after.version).toBe(edit.version);
+    expect(after.version).not.toBe(before.version);
+    expect(getCommentText(before.value.package.document.content)).toBe('Seed');
+    expect(getCommentText(after.value.package.document.content)).toBe('Seed edited');
+    expect(getCommentText(after.value.package.headers?.get('rIdHeader')?.content)).toBe('H');
+    expect(after.value.package.settings).toEqual(settings);
+    expect(after.value.originalBuffer).toEqual(before.value.originalBuffer);
+    expect(worker.requests).not.toContain('save');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('reading an edited document preserves the bytes of its next worker save', async () => {
+  const saveEdited = async (read: boolean) => {
+    const headerXml = '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:p w14:paraId="0000E001"><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>';
+    const { client, initial, point } = await openWorker({ headersFooters: true, headerXml });
+    try {
+      const { version } = await client.documentRead({ kind: 'readParagraphs', request: { view: 'accepted' } });
+      const applied = await client.edit(intent(1, initial.version, 'applyEdits', { request: {
+        expectVersion: version,
+        steps: [
+          { op: 'insertText', target: { kind: 'paragraph', story: 'body', paraId: point.paraId }, at: 'end', text: ' body edit' },
+          { op: 'insertText', target: { kind: 'paragraph', story: 'hf:rIdHeader', paraId: '0000E001' }, at: 'end', text: ' header edit' },
+        ],
+      } }));
+      expect(applied.editState?.batch?.result).toMatchObject({ ok: true, applied: true });
+      if (read) {
+        const { value } = await client.documentRead({ kind: 'document' });
+        expect(getCommentText(value.package.document.content)).toBe('Seed body edit');
+        expect(getCommentText(value.package.headers?.get('rIdHeader')?.content)).toBe('Header header edit');
+      }
+      const { bytes } = await client.save({ comments: [] });
+      const saved = new Uint8Array(bytes);
+      const parts = unzipContainer(saved);
+      const decoder = new TextDecoder();
+      expect(decoder.decode(parts['word/document.xml'])).toContain(' body edit');
+      expect(decoder.decode(parts['word/header.xml'])).toContain(' header edit');
+      return saved;
+    } finally { client.destroy(); }
+  };
+
+  setSystemTime(new Date('2026-10-02T12:00:00Z'));
+  try {
+    const withoutRead = await saveEdited(false);
+    expect(await saveEdited(true)).toEqual(withoutRead);
+  } finally { setSystemTime(); }
+}, TIMEOUT);
+
+const readSaveBody = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>' +
+  '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' +
+  '<w:p w14:paraId="0000C001"><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+const readSaveStories = {
+  'table cell': { story: 'body:t0:r0c0', root: 'body', part: 'word/document.xml', text: 'Cell' },
+  header: { story: 'hf:rIdHeader', root: 'hf:rIdHeader', part: 'word/header.xml', text: 'H' },
+  footnote: { story: 'fn:1', root: 'fn:1', part: 'word/footnotes.xml', text: 'Note' },
+} as const;
+
+for (const source of ['bytes', 'parsed'] as const) {
+  const saveNestedEdit = async (target: keyof typeof readSaveStories, read: boolean, followUp?: 'remote update' | 'undo') => {
+    const { client, engine, initial } = await openWorker({
+      source, headersFooters: true, notes: true, bodyXml: readSaveBody, collaboration: followUp === 'remote update',
+    });
+    try {
+      await client.save({ comments: [] });
+      const insert = async (name: keyof typeof readSaveStories, suffix: string, seq: number, basis: number) => {
+        const { story, text } = readSaveStories[name];
+        const { version, value } = await client.documentRead({ kind: 'readParagraphs', request: { story, view: 'accepted' } });
+        if (!value.ok) throw new Error(value.failure.message);
+        expect(value.paragraphs[0]?.text).toBe(text);
+        const applied = await client.edit(intent(seq, basis, 'applyEdits', { request: {
+          expectVersion: version,
+          history: 'separate',
+          steps: [{ op: 'insertText', target: { kind: 'paragraph', story, paraId: value.paragraphs[0]!.paraId }, at: 'end', text: suffix }],
+        } }));
+        expect(applied.editState?.batch?.result).toMatchObject({ ok: true, applied: true });
+        return applied.version;
+      };
+
+      const { part, root, text } = readSaveStories[target];
+      const header = readSaveStories.header;
+      const version = await insert(target, ' LocalEdit', 1, initial.version);
+      const beforeRead = followUp === 'undo' ? await insert('header', ' UndoEdit', 2, version) : version;
+      if (read) {
+        const { value: { package: pkg } } = await client.documentRead({ kind: 'document' });
+        const content = target === 'header' ? pkg.headers?.get('rIdHeader')?.content
+          : target === 'footnote' ? pkg.footnotes?.find(note => note.id === 1)?.content
+          : pkg.document.content;
+        expect(getCommentText(content)).toContain(`${text} LocalEdit`);
+        if (followUp === 'undo') {
+          expect(getCommentText(pkg.headers?.get('rIdHeader')?.content)).toBe('H UndoEdit');
+        }
+      }
+
+      if (followUp === 'remote update') {
+        const remote = await createYrsSession({ clientId: 8322 });
+        try {
+          remote.loadState(engine.encodeState());
+          remote.insertText({ story: header.story, paraId: remote.paragraphs(header.story)[0]!.paraId, offset: 0 }, 'PeerEdit ');
+          const update = remote.encodeStateAsUpdate(engine.encodeStateVector()).slice().buffer;
+          const merged = await client.edit(intent(2, beforeRead, 'applyRemoteUpdate', { update }));
+          expect(merged.outcomes[0]?.status).toBe('applied');
+        } finally { remote.destroy(); }
+      } else if (followUp === 'undo') {
+        const undone = await client.edit(intent(3, beforeRead, 'undo', {}));
+        expect(undone.outcomes[0]?.status).toBe('applied');
+      }
+
+      const project = source === 'bytes' ? spyOn(projectionModule, 'yrsToDocument') : undefined;
+      try {
+        const saved = new Uint8Array((await client.save({ comments: [] })).bytes);
+        const parts = unzipContainer(saved);
+        const decoder = new TextDecoder();
+        expect(decoder.decode(parts[part])).toContain(' LocalEdit');
+        if (followUp === 'remote update') {
+          expect(decoder.decode(parts[header.part])).toContain('PeerEdit ');
+        } else if (followUp === 'undo') {
+          const xml = decoder.decode(parts[header.part]);
+          expect(xml).toContain('>H</w:t>');
+          expect(xml).not.toContain('UndoEdit');
+        }
+        if (project) {
+          expect(project.mock.calls[0]?.[2]?.storyIds).toEqual(new Set(followUp ? [root, header.root] : [root]));
+        }
+        return saved;
+      } finally { project?.mockRestore(); }
+    } finally { client.destroy(); }
+  };
+
+  for (const target of ['table cell', 'header', 'footnote'] as const) {
+    test(source === 'bytes'
+      ? `bytes open preserves the ${target} edit and save projection after a document read`
+      : `parsed open reads and saves the edited ${target} after an earlier save`, async () => {
+      setSystemTime(new Date('2026-10-02T12:00:00Z'));
+      try {
+        const withoutRead = await saveNestedEdit(target, false);
+        expect(await saveNestedEdit(target, true)).toEqual(withoutRead);
+      } finally { setSystemTime(); }
+    }, TIMEOUT);
+  }
+
+  test(`${source} open saves the table cell edit and a remote header update after a document read`, async () => {
+    await saveNestedEdit('table cell', true, 'remote update');
+  }, TIMEOUT);
+
+  test(`${source} open saves the table cell edit after reading and undoing a separate header edit`, async () => {
+    await saveNestedEdit('table cell', true, 'undo');
+  }, TIMEOUT);
+}
+
 test('worker batch validation and ordered edits return receipts, refuse stale requests, and undo once', async () => {
   const { client, initial, point } = await openWorker();
   try {
@@ -1550,6 +1737,69 @@ test('worker setHyperlink inserts and replaces display text', async () => {
     const removed = await client.edit(intent(4, 2, 'setHyperlink', { selection: { anchor: at, focus: { ...at, offset: 7 } }, hyperlink: null, expectVersion: saved.version }));
     expect(removed.outcomes[0]?.status).toBe('applied');
     expect(engine.storySegments('body')[0]?.attributes.hyperlink).toBeUndefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test.each([
+  ['source symbol', '<w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t>', 'A\u0001B', 'A\u0001B'],
+  ['new label', '<w:t>Old</w:t>', 'x\fy', 'xy'],
+] as const)('setHyperlink retains the right text for a %s', async (_, runs, displayText, text) => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="old"><w:r>' + runs + '</w:r></w:hyperlink></w:p>';
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const at = { ...point, offset: 0 };
+    const inserted = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection: { anchor: at, focus: { ...at, offset: 3 } }, hyperlink: { href: '#new' },
+      displayText, expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(inserted.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]).toMatchObject({ text, attributes: { hyperlink: { href: '#new' } } });
+    const selection = { anchor: at, focus: { ...at, offset: text.length } };
+    const changed = await client.edit(intent(2, 1, 'setHyperlink', {
+      selection, hyperlink: { href: '#target' }, displayText: '\u0001', expectVersion: inserted.frame!.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]).toMatchObject({ text, attributes: { hyperlink: { href: '#target' } } });
+    const removed = await client.edit(intent(3, 2, 'setHyperlink', {
+      selection, hyperlink: null, expectVersion: changed.frame!.payload.documentVersion!,
+    }));
+    expect(removed.outcomes[0]?.status).toBe('applied');
+    expect(engine.storySegments('body')[0]?.attributes.hyperlink).toBeUndefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('known_limit setHyperlink ignores a new label of only U+0001', async () => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="old"><w:r>' +
+    '<w:t>A</w:t><w:sym w:font="Wingdings" w:char="0001"/><w:t>B</w:t></w:r></w:hyperlink></w:p>';
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const selection = { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 3 } };
+    const changed = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection, hyperlink: { href: '#new' }, displayText: '\u0001', expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    const segments = engine.storySegments('body').filter(segment => segment.kind === 'text');
+    expect(segments.map(segment => segment.text).join('')).toBe('A\u0001B');
+    for (const segment of segments) expect(segment.attributes.hyperlink).toMatchObject({ href: '#new' });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('known_limit setHyperlink links two paragraphs when the label is a form feed', async () => {
+  const bodyXml = sectionParagraph(1, 'One') + sectionParagraph(2, 'Two');
+  const { client, engine, initial, point } = await openWorker({ bodyXml });
+  try {
+    const anchor = { ...point, offset: 0 };
+    const focus = { ...point, paraId: engine.paragraphs('body')[1]!.paraId, offset: 3 };
+    const hyperlink = { href: '#target' };
+    const changed = await client.edit(intent(1, 0, 'setHyperlink', {
+      selection: { anchor, focus }, hyperlink, displayText: '\f', expectVersion: initial.frame.payload.documentVersion!,
+    }));
+    expect(changed.outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['One', 'Two']);
+    expect(engine.storySegments('body').filter(segment => segment.kind === 'text')).toMatchObject([
+      { text: 'One', attributes: { hyperlink } },
+      { text: 'Two', attributes: { hyperlink } },
+    ]);
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -3017,6 +3267,10 @@ test('worker safety never labels an old frame with a queued proposal preview ver
       search: 'Seed', replaceWith: 'Bud', suggest: { author: 'Ada', date: '2026-01-01' },
     }] }));
     const before = (await client.documentRead({ kind: 'reviewSnapshot' })).value!;
+    expect(before.proposals.proposals[0]!.revisionIds.length).toBeGreaterThan(0);
+    expect(await client.documentRead({ kind: 'readReview' })).toEqual({
+      version: before.version, value: { revisions: [], comments: [] },
+    });
     const decided = client.edit(intent(2, 1, 'setProposalStates', { expectVersion: before.version, expectPreviewVersion: before.previewVersion, changes: [{ id: 'one', state: 'accepted' }] }));
     const read = client.documentRead({ kind: 'reviewSnapshot', expectPreviewVersion: before.previewVersion + 1 });
     const selected = editWithFrame(client, { ...intent(3, 2, 'select', { selection: { anchor: point, focus: point } }), afterSeq: 2 });
@@ -3027,6 +3281,46 @@ test('worker safety never labels an old frame with a queued proposal preview ver
     expect(current.frameEpoch).toBe(selection.frame!.revision);
     expect(current.previewVersion).toBe(before.previewVersion + 1);
   } finally { client.destroy(); }
+}, TIMEOUT);
+
+test.each([
+  ['acceptRevision', 'insertion'],
+  ['rejectRevision', 'insertion'],
+  ['acceptRevision', 'deletion'],
+  ['rejectRevision', 'deletion'],
+] as const)('worker %s can resolve one source revision beside another (%s survives save and reopen)', async (kind, survivorKind) => {
+  const survivor = { author: 'Bea', date: '2026-01-02T00:00:00Z', kind: survivorKind, preview: 'Second' };
+  const survivorAttributes = `w:id="2" w:author="${survivor.author}" w:date="${survivor.date}"`;
+  const survivorXml = survivorKind === 'insertion'
+    ? `<w:ins ${survivorAttributes}><w:r><w:t>Second</w:t></w:r></w:ins>`
+    : `<w:del ${survivorAttributes}><w:r><w:delText>Second</w:delText></w:r></w:del>`;
+  const { client, engine } = await openWorker({ bodyXml:
+    '<w:p w14:paraId="00000001"><w:ins w:id="1" w:author="Ada" w:date="2026-01-01T00:00:00Z">' +
+    `<w:r><w:t>First</w:t></w:r></w:ins><w:r><w:t>|</w:t></w:r>${survivorXml}</w:p>`,
+  });
+  const reopened = new ResidentEngineWorkerClient(startWorker(8302));
+  try {
+    const before = await client.documentRead({ kind: 'readRevisions' });
+    expect(before.value.map(({ preview }) => preview).sort()).toEqual(['First', 'Second']);
+    const target = before.value.find(({ preview }) => preview === 'First')!;
+    const survivorId = before.value.find(({ preview }) => preview === 'Second')!.revisionId;
+    const result = await client.edit(intent(1, 0, kind, { revisionId: target.revisionId, expectVersion: before.version }));
+    expect(result.outcomes[0]?.status).toBe('applied');
+    const after = await client.documentRead({ kind: 'readRevisions' });
+    expect(after.value).toEqual([expect.objectContaining({ ...survivor, revisionId: survivorId })]);
+    const resolvedText = kind === 'acceptRevision' ? 'First' : '';
+    expect(engine.paragraphs('body')[0]?.text).toBe(`${resolvedText}|Second`);
+
+    const bytes = new Uint8Array((await client.save({ comments: [] })).bytes);
+    const { hostJson } = await reopened.open(bytes, { generation: 'd1-command-worker' });
+    expect(facadeModule.decodeDocxHostJson(hostJson, bytes).document.warnings ?? []).toEqual([]);
+    const revisions = await reopened.documentRead({ kind: 'readRevisions' });
+    expect(revisions.value).toEqual([expect.objectContaining(survivor)]);
+    const paragraphs = await reopened.documentRead({ kind: 'readParagraphs', request: { view: 'accepted' } });
+    expect(paragraphs.value).toMatchObject({ ok: true, paragraphs: [
+      { text: `${resolvedText}|${survivorKind === 'insertion' ? 'Second' : ''}` },
+    ] });
+  } finally { reopened.destroy(); client.destroy(); }
 }, TIMEOUT);
 
 test('worker safety repairs selection after rejecting a suggested table before ordered typing', async () => {
@@ -4327,6 +4621,235 @@ test('typing in a wrapped paragraph under an active display window carries echo 
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('typing after a paragraph that holds only a page break echoes the caret paragraph, not one character off', async () => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>' +
+    '<w:p w14:paraId="00000002"><w:r><w:br w:type="page"/></w:r></w:p>' +
+    '<w:p w14:paraId="00000003"><w:r><w:t>After a page break</w:t></w:r></w:p>';
+  const { client, engine } = await openWorker({ bodyXml, prepare: (engine) => {
+    const paraId = engine.paragraphs('body').find((paragraph) => paragraph.text.includes('After'))!.paraId;
+    return { story: 'body', paraId, offset: engine.geometryReader.locateParagraph('body', paraId).end -
+      engine.geometryReader.locateParagraph('body', paraId).start - 3 };
+  } });
+  try {
+    const typed = (await client.edit(intent(1, 0, 'insertText', { text: 'x' }))).frame!.payload.echoContext;
+    const paragraph = engine.paragraphs('body').find((paragraph) => paragraph.text.includes('After'))!;
+    // the page break leads this paragraph as a block embed: offsets count it, the paragraph text does not
+    expect(paragraph.text).toBe('After a page brxeak');
+    expect(typed?.text).toBe('After a page brxeak');
+    expect(typed!.boundaries[typed!.selection.focusGrapheme]!.utf16).toBe(16);
+    expect(typed!.selection.anchorGrapheme).toBe(typed!.selection.focusGrapheme);
+    expect(typed!.glyphs).toBeDefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+/**
+ * What the main thread's echo paints for one more key on the context's line, by the same rules:
+ * typed characters take the faces the engine routes them to, the line keeps its line metrics faces,
+ * and each character advances by its own face's glyph set. Undefined where the echo declines.
+ */
+function predictEcho(context: DocxCommandEchoContext, sets: ReadonlyMap<string, DocxEchoGlyphSet>,
+  edit: { insert: string } | { deleteBackward: true }) {
+  const line = context.glyphs;
+  if (!line?.faces || !line.charFaces || line.shapingSize === undefined) return undefined;
+  const focus = context.boundaries.find((boundary) => boundary.grapheme === context.selection.focusGrapheme)!.utf16;
+  const chars = [...context.text];
+  const offsets = chars.reduce<number[]>((all, char) => [...all, all.at(-1)! + char.length], [0]);
+  const at = offsets.indexOf(focus);
+  let faces = [...line.charFaces];
+  let text: string;
+  if ('insert' in edit) {
+    const typed = [...edit.insert].map((char) => line.typed?.findIndex((chars) => chars.includes(char)) ?? -1);
+    if (typed.some((face) => face < 0) || !line.typedRun || at === 0 || offsets[at - 1]! < line.typedRun[0] ||
+      offsets[at - 1]! >= line.typedRun[1]) return undefined;
+    faces = [...faces.slice(0, at), ...typed, ...faces.slice(at)];
+    text = context.text.slice(0, focus) + edit.insert + context.text.slice(focus);
+  } else {
+    if (at === 0) return undefined;
+    faces.splice(at - 1, 1);
+    text = context.text.slice(0, offsets[at - 1]!) + context.text.slice(focus);
+  }
+  const metrics = (of: number[]) => [...new Set(of.map((face) => line.faces![face]!.metrics))].sort().join();
+  if (metrics(faces) !== metrics(line.charFaces as number[])) return undefined;
+  const indexed = line.faces.map((face) => indexEchoGlyphSet(sets.get(face.glyphSet)!));
+  const placement = placeEchoFaceGlyphs({ sets: indexed, charFaces: faces,
+    ...(line.nextFace === undefined ? {} : { nextFace: line.nextFace }),
+    ...(line.letterSpacing === undefined ? {} : { letterSpacing: line.letterSpacing }),
+    ...(line.autoSpaceOff === undefined ? {} : { autoSpaceOff: line.autoSpaceOff }),
+    size: line.shapingSize }, text, line.next, line.x);
+  if (!placement || placement.end > line.right - 1) return undefined;
+  return { text, y: line.y, glyphs: placement.glyphIds.map((id, index) =>
+    ({ id, x: placement.xs[index]!, fontId: line.faces![faces[index]!]!.fontId })) };
+}
+
+/** The glyphs the frame paints on the baseline `y` left of `right` for `text`, in document order. */
+function paintedLine(frame: RetainedFrame, page: number, y: number, text: string, right = Infinity) {
+  const runs = frame.pages[page]!.page.primitives.filter((primitive): primitive is GlyphRunPrimitive =>
+    primitive.kind === 'glyphRun' && primitive.docStart !== undefined && primitive.glyphs[0]?.y === y &&
+    primitive.glyphs[0].x < right)
+    .sort((a, b) => a.docStart! - b.docStart!);
+  expect(runs.map((run) => run.text).join('')).toBe(text);
+  return { text, y, glyphs: runs.flatMap((run) => run.glyphs.map((glyph) => ({ id: glyph.id, x: glyph.x, fontId: run.fontId }))) };
+}
+
+test('typed Hangul and Latin echo glyph for glyph where the engine then paints them, in mixed-font body and cell lines', async () => {
+  // Latin slots name the Latin font and the East Asian slot the Korean one, as Korean documents do
+  const korean = '<w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans" w:eastAsia="Noto Sans KR"/>';
+  const paragraph = (id: string, properties: string, text: string) =>
+    `<w:p w14:paraId="${id}"><w:r><w:rPr>${properties}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+  const bodyXml = paragraph('00000001', korean, '가나 echo 한국 text') +
+    // two cells side by side: the other cell's text shares the line's baseline
+    '<w:tbl><w:tblGrid><w:gridCol w:w="3600"/><w:gridCol w:w="3600"/></w:tblGrid><w:tr>' +
+    '<w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/></w:tcPr>' +
+    paragraph('00000002', `${korean}<w:spacing w:val="-4"/>`, '표 시간 cell 가나') + '</w:tc>' +
+    '<w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/></w:tcPr>' + paragraph('00000004', korean, '옆 칸 side') + '</w:tc>' +
+    '</w:tr></w:tbl>' +
+    paragraph('00000003', korean, '가나다');
+  const { client, engine, initial } = await openWorker({ bodyXml, korean: true,
+    prepare: () => ({ story: 'body', paraId: '00000001', offset: 2 }) });
+  try {
+    const sets = new Map<string, DocxEchoGlyphSet>();
+    let frame: RetainedFrame | null = null;
+    let context: DocxCommandEchoContext | undefined;
+    let seq = 0;
+    const receive = (ack: Pick<DocxCommandAck, 'frame'>) => {
+      for (const set of ack.frame!.payload.echoGlyphSets ?? []) {
+        const base = set.extends === undefined ? undefined : sets.get(set.extends);
+        if (set.extends !== undefined && !base) throw new Error('a grown set arrived before its base');
+        sets.set(set.key, base ? { ...set, kerning: [...base.kerning, ...set.kerning],
+          unsafePairs: [...base.unsafePairs, ...set.unsafePairs], outlines: { ...base.outlines, ...set.outlines } } : set);
+      }
+      frame = applyFrameDeltaOwned(frame, decodeFrameDelta(ack.frame!.payload.frame));
+      context = ack.frame!.payload.echoContext;
+    };
+    receive(initial);
+    let version = 0;
+    const send = async (kind: string, payload: DocxCommandEnvelope['payload']) => {
+      seq += 1;
+      const ack = await editWithFrame(client, intent(seq, version, kind, payload));
+      expect(ack.outcomes[0]?.status).toBe(kind === 'select' ? 'noop' : 'applied');
+      version = ack.version;
+      receive(ack);
+    };
+    let echoed = 0;
+    const key = async (edit: { insert: string } | { deleteBackward: true }) => {
+      const predicted = context && predictEcho(context, sets, edit);
+      const page = context?.page.pageIndex ?? 0;
+      // a cell's line ends at its right edge; the next cell's text shares its baseline
+      const right = context?.glyphs?.right ?? Infinity;
+      await send('insert' in edit ? 'insertText' : 'deleteBackward', 'insert' in edit ? { text: edit.insert } : {});
+      if (!predicted) return false;
+      expect(paintedLine(frame!, page, predicted.y, predicted.text, right)).toEqual(predicted);
+      echoed += 1;
+      return true;
+    };
+    // the first key only brings the line's echo context
+    await send('insertText', { text: '나' });
+    expect(context?.glyphs?.faces?.length).toBeGreaterThan(1);
+    // Hangul after Hangul, Latin after Hangul (auto-spaced), a digit, a space, and backspaces
+    for (const edit of [{ insert: '한' }, { insert: 'e' }, { insert: '가' }, { insert: '1' }, { insert: ' ' },
+      { deleteBackward: true as const }, { deleteBackward: true as const }]) {
+      expect(await key(edit)).toBe(true);
+    }
+    // a table cell: its own story, clipped, with letter spacing
+    const cellParagraph = engine.paragraphs('body:t0:r0c0')[0]!.paraId;
+    const inCell = { story: 'body:t0:r0c0', paraId: cellParagraph, offset: 1 };
+    await send('select', { selection: { anchor: inCell, focus: inCell } });
+    await send('insertText', { text: '시' });
+    expect(context?.glyphs?.letterSpacing).toBe(Math.fround(-4 / 20 * 96 / 72));
+    // the echo paints inside the cell's clip, as the page raster does
+    const clipped = frame!.pages[0]!.page.primitives.find((primitive): primitive is GlyphRunPrimitive =>
+      primitive.kind === 'glyphRun' && primitive.clipGroup?.id?.endsWith(':t0:r0c0-r0-c0') === true);
+    expect(context?.glyphs?.clip).toEqual(clipped!.clipGroup!.clip as { x: number; y: number; w: number; h: number });
+    for (const edit of [{ insert: '간' }, { insert: 'c' }, { deleteBackward: true as const }]) {
+      expect(await key(edit)).toBe(true);
+    }
+    // a line of Hangul alone has no Latin line metrics face to type a letter with
+    const hangulLine = engine.paragraphs('body').find((paragraph) => paragraph.text === '가나다')!.paraId;
+    const inHangul = { story: 'body', paraId: hangulLine, offset: 3 };
+    await send('select', { selection: { anchor: inHangul, focus: inHangul } });
+    await send('insertText', { text: '다' });
+    expect(context?.glyphs?.typed?.join('')).toContain('가');
+    expect(context?.glyphs?.typed?.join('')).not.toContain('e');
+    expect(await key({ insert: '나' })).toBe(true);
+    expect(await key({ insert: 'e' })).toBe(false);
+    expect(echoed).toBe(11);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+/**
+ * Sends commands as the main thread does, holding the frame, the echo context and the glyph sets
+ * the worker ships, and checks every key the context predicts against the frame that follows.
+ */
+function echoParity(client: ResidentEngineWorkerClient, initial: Pick<DocxCommandAck, 'frame'>) {
+  const sets = new Map<string, DocxEchoGlyphSet>();
+  const state = {
+    frame: null as RetainedFrame | null, context: undefined as DocxCommandEchoContext | undefined, echoed: 0,
+    seq: 0, version: 0,
+  };
+  const receive = (ack: Pick<DocxCommandAck, 'frame'>) => {
+    for (const set of ack.frame!.payload.echoGlyphSets ?? []) {
+      const base = set.extends === undefined ? undefined : sets.get(set.extends);
+      if (set.extends !== undefined && !base) throw new Error('a grown set arrived before its base');
+      sets.set(set.key, base ? { ...set, kerning: [...base.kerning, ...set.kerning],
+        unsafePairs: [...base.unsafePairs, ...set.unsafePairs], outlines: { ...base.outlines, ...set.outlines } } : set);
+    }
+    state.frame = applyFrameDeltaOwned(state.frame, decodeFrameDelta(ack.frame!.payload.frame));
+    state.context = ack.frame!.payload.echoContext;
+  };
+  receive(initial);
+  const send = async (kind: string, payload: DocxCommandEnvelope['payload']) => {
+    state.seq += 1;
+    const ack = await editWithFrame(client, intent(state.seq, state.version, kind, payload));
+    expect(ack.outcomes[0]?.status).toBe(kind === 'select' ? 'noop' : 'applied');
+    state.version = ack.version;
+    receive(ack);
+  };
+  const key = async (edit: { insert: string } | { deleteBackward: true }) => {
+    const context = state.context;
+    const predicted = context && predictEcho(context, sets, edit);
+    const page = context?.page.pageIndex ?? 0;
+    // a cell's line ends at its right edge; the next cell's text shares its baseline
+    const right = context?.glyphs?.right ?? Infinity;
+    await send('insert' in edit ? 'insertText' : 'deleteBackward', 'insert' in edit ? { text: edit.insert } : {});
+    if (!predicted) return false;
+    expect(paintedLine(state.frame!, page, predicted.y, predicted.text, right)).toEqual(predicted);
+    state.echoed += 1;
+    return true;
+  };
+  return {
+    send, key,
+    get frame() { return state.frame; },
+    get context() { return state.context; },
+    get echoed() { return state.echoed; },
+  };
+}
+
+test('Hangul measured through a Dotum view of the face that draws it echoes glyph for glyph', async () => {
+  // Korean documents name a Latin font for Latin text and Dotum for Hangul; the Dotum substitute is
+  // the Korean face with Dotum's line metrics, which the display list draws through the Latin
+  // font's fallback, the face it views
+  const dotum = '<w:rFonts w:ascii="Liberation Sans" w:hAnsi="Liberation Sans" w:eastAsia="돋움"/>';
+  const { client, initial } = await openWorker({ korean: true, dotum: true,
+    bodyXml: `<w:p w14:paraId="00000001"><w:r><w:rPr>${dotum}</w:rPr><w:t xml:space="preserve">가나 echo 한국 text</w:t></w:r></w:p>`,
+    prepare: () => ({ story: 'body', paraId: '00000001', offset: 2 }) });
+  try {
+    const parity = echoParity(client, initial);
+    const { send, key } = parity;
+    await send('insertText', { text: '나' });
+    const glyphs = parity.context?.glyphs;
+    expect(glyphs?.faces?.length).toBeGreaterThan(1);
+    // Hangul takes its line metrics from the view and draws with the face it views
+    const hangul = glyphs!.faces!.find((face) => face.metrics !== face.fontId);
+    expect(hangul).toBeDefined();
+    expect(glyphs!.typed![glyphs!.faces!.indexOf(hangul!)]).toContain('가');
+    for (const edit of [{ insert: '한' }, { insert: 'e' }, { insert: '가' }, { insert: ' ' },
+      { deleteBackward: true as const }, { deleteBackward: true as const }]) {
+      expect(await key(edit)).toBe(true);
+    }
+    expect(parity.echoed).toBe(6);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('resident geometry, object rects and selection after inline controls match the layout', async () => {
   const { createDisplayListQueries } = await import('../layout/render/displayListQueries');
   const { loadRustDisplayListQueryEngine } = await import('../layout/render/rustDisplayList');
@@ -4568,6 +5091,45 @@ test('worker refuses table structure commands in header stories', async () => {
 const TRACKED_PARAGRAPH = '<w:p w14:paraId="00000003"><w:r><w:t>Old </w:t></w:r>' +
   '<w:ins w:id="9" w:author="A" w:date="2026-10-01T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins></w:p>';
 
+test('one layout-independent review read returns revisions and live comment threads at the engine version', async () => {
+  const worker = startWorker(8301);
+  const client = new ResidentEngineWorkerClient(worker);
+  const source = syntheticDocument(true, false, false, RESOLVED_THREAD.bodies[0] + TRACKED_PARAGRAPH, undefined,
+    RESOLVED_THREAD.comments.replace('<w:p w14:paraId="0C000001"><w:r><w:t>Parent',
+      '<w:p><w:r><w:t>Parent</w:t></w:r></w:p><w:p w14:paraId="0C000001"><w:r><w:t>Second line') +
+    '<w:comment w:id="2" w:author="C"><w:p><w:r><w:t>Unanchored</w:t></w:r></w:p></w:comment>',
+    RESOLVED_THREAD.extended, false,
+    '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Head</w:t></w:r>' +
+    '<w:ins w:id="10" w:author="D"><w:r><w:t>er</w:t></w:r></w:ins></w:p></w:hdr>');
+  try {
+    await client.open(source, { generation: 'review-read' });
+    const engine = worker.sessions[0]!;
+    const body = engine.paragraphs('body')[0]!.paraId;
+    const story = 'hf:rIdHeader';
+    const at = { paraId: engine.paragraphs(story)[0]!.paraId, offset: 1 };
+    const collapsed = { story, start: at, end: at };
+    const { commentId } = engine.addComment([collapsed], 'D', '', ' Header ');
+    const requestCount = worker.requests.length;
+    const spans = spyOn(engine.geometryReader, 'paragraphSpans');
+    const { version, value } = await client.documentRead({ kind: 'readReview' });
+    expect(worker.requests.slice(requestCount)).toEqual(['documentRead']);
+    expect(version).toBe(engine.proposalEngine.version());
+    expect(value.revisions).toEqual(engine.geometryReader.listRevisions());
+    expect(value.revisions.map(revision => revision.story).sort()).toEqual(['body', story]);
+    const anchors = [{ story: 'body', start: { paraId: body, offset: 0 }, end: { paraId: body, offset: 4 } }];
+    expect(value.comments).toEqual([
+      { id: 0, parentId: null, author: 'A', date: '2026-01-01T00:00:00Z', text: 'Parent\nSecond line', done: true, anchors },
+      { id: 1, parentId: 0, author: 'B', date: '2026-01-02T00:00:00Z', text: 'Reply', done: true, anchors },
+      { id: 2, parentId: null, author: 'C', date: null, text: 'Unanchored', done: false, anchors: [] },
+      { id: engine.commentProjection()!.ids[commentId]!, parentId: null, author: 'D', date: null,
+        text: ' Header ', done: false, anchors: [collapsed] },
+    ]);
+    expect(spans.mock.calls).toEqual([['body'], [story]]);
+    engine.updateComment('0', { body: 'Updated comment' });
+    expect((await client.documentRead({ kind: 'readReview' })).value.comments[0]?.text).toBe('Updated comment');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('review target reads resolve a comment by its public id and a revision by its id', async () => {
   const { client, engine } = await openWorker({ bodyXml: SOURCE_COMMENT.body + TRACKED_PARAGRAPH, commentsXml: SOURCE_COMMENT.comments });
   try {
@@ -4583,6 +5145,29 @@ test('review target reads resolve a comment by its public id and a revision by i
       ranges: [{ story: revision.story, start: revision.range.start, end: revision.range.end }] });
     expect(await read({ kind: 'comment', id: publicId + 40 })).toBeNull();
     expect(await read({ kind: 'revision', revisionId: 'missing' })).toBeNull();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('text range target reads map the requested view without layout', async () => {
+  const worker = startWorker(8301);
+  const client = new ResidentEngineWorkerClient(worker);
+  try {
+    await client.open(syntheticDocument(false, false, false, TRACKED_PARAGRAPH), { generation: 'text-range-read' });
+    const paraId = '00000003';
+    const range: DocxTextRange = {
+      story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 7 }, view: 'accepted',
+    };
+    const read = (range: DocxTextRange) => client.documentRead({ kind: 'textRangeTarget', range });
+    expect(await read(range)).toEqual({
+      version: worker.sessions[0]!.proposalEngine.version(),
+      value: { start: { story: 'body', paraId, offset: 4 }, end: { story: 'body', paraId, offset: 7 } },
+    });
+    expect((await read({ ...range, view: 'original' })).value).toBeNull();
+    const at = { paraId, offset: 4 };
+    const end = { story: 'body', paraId, offset: 7 };
+    expect((await read({ ...range, start: at, end: at, view: 'original' })).value).toEqual({ start: end, end });
+    const missing = { paraId: '00000004', offset: 0 };
+    expect((await read({ ...range, start: missing, end: missing })).value).toBeNull();
   } finally { client.destroy(); }
 }, TIMEOUT);
 

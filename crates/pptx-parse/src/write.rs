@@ -11,7 +11,7 @@ use ooxml_drawingml::{
 
 use crate::PptxError;
 use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, comments_xml};
-use crate::drawing::parse_run_properties;
+use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
 };
@@ -114,6 +114,8 @@ pub struct ShapePatch {
     pub adjust_values: Option<BTreeMap<String, f64>>,
     pub table_structure: Option<TableStructure>,
     pub texts: Vec<TextWrite>,
+    #[doc(hidden)]
+    pub link_text_colors: Vec<(TextTarget, Vec<Vec<LinkTextColor>>)>,
     /// Non-empty only when a group's child list must be rebuilt.
     pub children: Vec<ShapeWrite>,
 }
@@ -162,6 +164,38 @@ pub enum TextTarget {
     TableCell { row: usize, cell: usize },
 }
 
+#[derive(Clone)]
+pub struct LinkTextColor {
+    /// UTF-8 byte range within the paragraph.
+    pub range: Range<usize>,
+    pub relationship_id: Option<String>,
+    pub action: Option<String>,
+}
+
+impl LinkTextColor {
+    pub fn ranges<'a>(
+        colors: &'a [Self],
+        start: usize,
+        text: &'a str,
+        run: &'a RunProperties,
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        let first = colors.partition_point(|c| c.range.end <= start);
+        colors[first..]
+            .iter()
+            .take_while(move |c| c.range.start < start + text.len())
+            .filter(move |c| {
+                run.hyperlink_text_color == Some(false)
+                    && run.hyperlink_relationship_id == c.relationship_id
+                    && run.hyperlink_action == c.action
+            })
+            .filter_map(move |c| {
+                let from = c.range.start.saturating_sub(start);
+                let to = c.range.end.saturating_sub(start).min(text.len());
+                (from < to && text.get(from..to).is_some()).then_some(from..to)
+            })
+    }
+}
+
 pub struct ParagraphWrite {
     /// Index of the paragraph in the source text body, when it survives.
     pub source_index: Option<usize>,
@@ -185,6 +219,7 @@ pub struct ShapeAdd {
     pub name: String,
     pub geometry: String,
     pub text_box: bool,
+    pub connector: bool,
     pub x: i64,
     pub y: i64,
     pub width: i64,
@@ -196,6 +231,7 @@ pub struct ShapeAdd {
     pub fill: Option<ShapeFill>,
     pub outline: Option<ShapeOutline>,
     pub placeholder: Option<crate::Placeholder>,
+    pub text_anchor: Option<String>,
     pub autofit: Option<TextAutofit>,
     pub inset_left: Option<i64>,
     pub inset_top: Option<i64>,
@@ -1350,6 +1386,7 @@ fn only_placeholder_edits(shapes: &[ShapeWrite]) -> bool {
                 && patch.adjust_values.is_none()
                 && patch.table_structure.is_none()
                 && patch.texts.is_empty()
+                && patch.link_text_colors.is_empty()
                 && only_placeholder_edits(&patch.children)
         }
         ShapeWrite::Add(_) => false,
@@ -1834,11 +1871,11 @@ fn patch_shape_children(
             *flag = true;
         }
     }
-    // A wrapper is not a shape element, so the sibling flush carries it through whatever became of
-    // the shapes inside it: a deleted one leaves the branch, an emptied wrapper leaves the file.
+    let mut shape_positions = vec![false; slots.len()];
     let mut nested: BTreeMap<usize, (usize, Vec<Vec<usize>>)> = BTreeMap::new();
     for (slot, kept) in shape_slots.iter().zip(&kept) {
         if slot.path.is_empty() {
+            shape_positions[slot.position] = true;
             continue;
         }
         let entry = nested.entry(slot.position).or_default();
@@ -1848,7 +1885,9 @@ fn patch_shape_children(
         }
     }
     for (position, (total, mut paths)) in nested {
-        if paths.len() == total && branch_holds_only(&slots[position], &paths) {
+        if paths.len() < total {
+            shape_positions[position] = true;
+        } else if branch_holds_only(&slots[position], &paths) {
             slots[position] = None;
             continue;
         }
@@ -1880,7 +1919,7 @@ fn patch_shape_children(
         .first()
         .map(|slot| slot.position)
         .unwrap_or_else(|| first_ext_list(&slots));
-    emit_sibling_slots(&mut slots, &mut children, prologue_end, elements);
+    emit_sibling_slots(&mut slots, &mut children, &shape_positions[..prologue_end]);
     let last_kept = writes
         .iter()
         .rposition(|write| !matches!(write, ShapeWrite::Add(_)));
@@ -1890,7 +1929,7 @@ fn patch_shape_children(
                 let slot = shape_slots.get(*source_index).ok_or_else(|| {
                     write_error(part, format!("shape index {source_index} is not available"))
                 })?;
-                emit_sibling_slots(&mut slots, &mut children, slot.position, elements);
+                emit_sibling_slots(&mut slots, &mut children, &shape_positions[..slot.position]);
                 let target = emit_source_element(&mut slots, &mut children, &mut hosts, slot)
                     .ok_or_else(|| {
                         write_error(
@@ -1924,7 +1963,7 @@ fn patch_shape_children(
                 // except a final extLst.
                 if last_kept.is_none_or(|kept| index > kept) {
                     let flush_end = first_ext_list(&slots);
-                    emit_sibling_slots(&mut slots, &mut children, flush_end, elements);
+                    emit_sibling_slots(&mut slots, &mut children, &shape_positions[..flush_end]);
                 }
                 children.push(XmlNode::Element(add_shape_element(
                     add,
@@ -1937,11 +1976,7 @@ fn patch_shape_children(
             }
         }
     }
-    for slot in slots.into_iter().flatten() {
-        if !matches!(&slot, XmlNode::Element(element) if elements.contains(element.local_name())) {
-            children.push(slot);
-        }
-    }
+    emit_sibling_slots(&mut slots, &mut children, &shape_positions);
     parent.children = children;
     Ok(())
 }
@@ -2069,19 +2104,13 @@ fn element_at_path<'a>(node: &'a mut XmlNode, path: &[usize]) -> Option<&'a mut 
     Some(current)
 }
 
-/// Emits the not-yet-written non-shape nodes that precede `position`.
 fn emit_sibling_slots(
     slots: &mut [Option<XmlNode>],
     children: &mut Vec<XmlNode>,
-    position: usize,
-    elements: ShapeElements,
+    shape_positions: &[bool],
 ) {
-    for slot in slots.iter_mut().take(position) {
-        let is_other = !matches!(
-            slot,
-            Some(XmlNode::Element(element)) if elements.contains(element.local_name())
-        );
-        if is_other && let Some(node) = slot.take() {
+    for (slot, is_shape) in slots.iter_mut().zip(shape_positions) {
+        if !is_shape && let Some(node) = slot.take() {
             children.push(node);
         }
     }
@@ -2131,6 +2160,7 @@ fn patch_shape(
             }
         }
     }
+    let ignored_width = ignored_frame_width(element);
     if patch.offset.is_some() || patch.extent.is_some() {
         patch_transform(element, patch, prefixes, part)?;
     }
@@ -2149,6 +2179,11 @@ fn patch_shape(
     if let Some(structure) = &patch.table_structure {
         patch_table(element, structure, part)?;
     }
+    if let Some((width, _)) = patch.extent
+        && ignored_width != Some(width)
+    {
+        fit_table_grid(element, width);
+    }
     for text in &patch.texts {
         let empty_runs = if patch.table_structure.is_some() {
             empty_table_runs(element, text, theme, prefixes)
@@ -2165,6 +2200,18 @@ fn patch_shape(
                     .ok_or_else(|| write_error(part, "table cell paragraph is missing"))?;
                 let at = paragraph.children.iter().position(|node| matches!(node, XmlNode::Element(element) if element.local_name() == "endParaRPr")).unwrap_or(paragraph.children.len());
                 paragraph.children.insert(at, XmlNode::Element(run));
+            }
+        }
+    }
+    for (target, colors) in &patch.link_text_colors {
+        let body = text_body_mut(element, target, part)?;
+        let paragraphs = body.children.iter_mut().filter_map(|node| match node {
+            XmlNode::Element(p) if p.local_name() == "p" => Some(p),
+            _ => None,
+        });
+        for (paragraph, ranges) in paragraphs.zip(colors) {
+            if !ranges.is_empty() {
+                apply_link_text_colors(paragraph, ranges, prefixes);
             }
         }
     }
@@ -2303,6 +2350,72 @@ const FILL_ELEMENTS: [&str; 6] = [
     "grpFill",
 ];
 const POST_FILL_ELEMENTS: [&str; 6] = ["ln", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"];
+const PRESET_PATTERN_VALUES: [&str; 54] = [
+    "pct5",
+    "pct10",
+    "pct20",
+    "pct25",
+    "pct30",
+    "pct40",
+    "pct50",
+    "pct60",
+    "pct70",
+    "pct75",
+    "pct80",
+    "pct90",
+    "horz",
+    "vert",
+    "ltHorz",
+    "ltVert",
+    "dkHorz",
+    "dkVert",
+    "narHorz",
+    "narVert",
+    "dashHorz",
+    "dashVert",
+    "cross",
+    "dnDiag",
+    "upDiag",
+    "ltDnDiag",
+    "ltUpDiag",
+    "dkDnDiag",
+    "dkUpDiag",
+    "wdDnDiag",
+    "wdUpDiag",
+    "dashDnDiag",
+    "dashUpDiag",
+    "diagCross",
+    "smCheck",
+    "lgCheck",
+    "smGrid",
+    "lgGrid",
+    "dotGrid",
+    "smConfetti",
+    "lgConfetti",
+    "horzBrick",
+    "diagBrick",
+    "solidDmnd",
+    "openDmnd",
+    "dotDmnd",
+    "plaid",
+    "sphere",
+    "weave",
+    "divot",
+    "shingle",
+    "wave",
+    "trellis",
+    "zigZag",
+];
+
+fn valid_pattern_color(color: &ColorValue) -> bool {
+    if let Some(rgb) = &color.rgb {
+        return rgb.len() == 6 && rgb.bytes().all(|byte| byte.is_ascii_hexdigit());
+    }
+    color.theme_color.as_deref().is_some_and(|slot| {
+        let scheme = ooxml_drawingml::ThemeColorScheme::default();
+        scheme.get(slot).is_some() || matches!(slot, "bg1" | "bg2" | "tx1" | "tx2")
+    })
+}
 
 fn set_fill(
     properties: &mut XmlElement,
@@ -2341,6 +2454,28 @@ fn fill_element(
     prefixes: &Prefixes,
     part: &str,
 ) -> Result<XmlElement, PptxError> {
+    if let Some(pattern) = &fill.pattern {
+        if !PRESET_PATTERN_VALUES.contains(&pattern.preset.as_str()) {
+            return Err(write_error(
+                part,
+                format!("unsupported pattern preset {:?}", pattern.preset),
+            ));
+        }
+        if !valid_pattern_color(&pattern.fg) || !valid_pattern_color(&pattern.bg) {
+            return Err(write_error(
+                part,
+                "pattern fill requires RGB or theme colors",
+            ));
+        }
+        let fg = color_element(&pattern.fg, prefixes)
+            .ok_or_else(|| write_error(part, "pattern fill without a foreground color"))?;
+        let bg = color_element(&pattern.bg, prefixes)
+            .ok_or_else(|| write_error(part, "pattern fill without a background color"))?;
+        return Ok(XmlElement::new(prefixes.drawing("pattFill"))
+            .with_attribute("prst", pattern.preset.clone())
+            .with_child(XmlElement::new(prefixes.drawing("fgClr")).with_child(fg))
+            .with_child(XmlElement::new(prefixes.drawing("bgClr")).with_child(bg)));
+    }
     match fill.fill_type.as_str() {
         "none" => Ok(XmlElement::new(prefixes.drawing("noFill"))),
         "solid" => {
@@ -2644,6 +2779,22 @@ pub fn text_paragraph_xml(
         .collect())
 }
 
+/// A paragraph's markup with only its properties (`a:pPr`) kept: a template that gives a new
+/// paragraph the source's paragraph properties but none of its runs, so new text takes no run
+/// properties (language, links) from text it never held.
+///
+/// Shared with the PPTX edit crate; internal, not a stable API.
+#[doc(hidden)]
+pub fn paragraph_properties_template(xml: &str) -> Result<String, PptxError> {
+    let limits = ParseLimits::default();
+    let mut budget = ParseBudget::new(&limits);
+    let mut paragraph = parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
+    paragraph.children.retain(
+        |child| matches!(child, XmlNode::Element(element) if element.local_name() == "pPr"),
+    );
+    Ok(String::from_utf8(serialize_xml_fragment(&paragraph)).unwrap())
+}
+
 fn table_cell_mut(element: &mut XmlElement, row: usize, cell: usize) -> Option<&mut XmlElement> {
     element
         .child_mut("graphic")
@@ -2697,6 +2848,61 @@ fn empty_table_runs(
             Some((index, run))
         })
         .collect()
+}
+
+/// The frame width of a table whose grid adds up to another one.
+fn ignored_frame_width(frame: &XmlElement) -> Option<i64> {
+    let width = numeric_attribute(frame.child("xfrm")?.child("ext"), "cx")?;
+    let table = frame.child("graphic")?.child("graphicData")?.child("tbl")?;
+    let columns: i128 = column_widths(table.child("tblGrid")?)?
+        .into_iter()
+        .map(i128::from)
+        .sum();
+    (columns != i128::from(width)).then_some(width)
+}
+
+/// Every column's width, if the grid gives each one.
+fn column_widths(grid: &XmlElement) -> Option<Vec<i64>> {
+    grid.children_named("gridCol")
+        .map(|column| numeric_attribute(Some(column), "w").filter(|width| *width > 0))
+        .collect()
+}
+
+/// Scales a table's columns to its written width: PowerPoint sizes a table from
+/// its grid, so a resized frame alone would be ignored.
+fn fit_table_grid(frame: &mut XmlElement, width: i64) {
+    let Some(grid) = frame
+        .child_mut("graphic")
+        .and_then(|graphic| graphic.child_mut("graphicData"))
+        .and_then(|data| data.child_mut("tbl"))
+        .and_then(|table| table.child_mut("tblGrid"))
+    else {
+        return;
+    };
+    let Some(columns) = column_widths(grid) else {
+        return;
+    };
+    let count = columns.len() as i128;
+    let total: i128 = columns.iter().copied().map(i128::from).sum();
+    let spare = i128::from(width) - count;
+    if columns.is_empty() || total == i128::from(width) || spare < 0 || width > MAX_SAFE_EMU {
+        return;
+    }
+    // One unit per column first, or a narrow column rounds to none.
+    let mut offset = 0;
+    let mut widths = columns.into_iter().map(|column| {
+        let start = offset * spare / total;
+        offset += i128::from(column);
+        1 + offset * spare / total - start
+    });
+    for node in &mut grid.children {
+        if let XmlNode::Element(column) = node
+            && column.local_name() == "gridCol"
+            && let Some(width) = widths.next()
+        {
+            column.set_attribute("w", width.to_string());
+        }
+    }
 }
 
 fn patch_table(
@@ -2844,6 +3050,20 @@ fn replace_children(parent: &mut XmlElement, local: &str, replacements: Vec<XmlN
     parent.children.splice(at..at, replacements);
 }
 
+fn text_body_mut<'a>(
+    element: &'a mut XmlElement,
+    target: &TextTarget,
+    part: &str,
+) -> Result<&'a mut XmlElement, PptxError> {
+    match *target {
+        TextTarget::Body => element.child_mut("txBody"),
+        TextTarget::TableCell { row, cell } => {
+            table_cell_mut(element, row, cell).and_then(|cell| cell.child_mut("txBody"))
+        }
+    }
+    .ok_or_else(|| write_error(part, "text target has no body"))
+}
+
 fn patch_text(
     element: &mut XmlElement,
     text: &TextWrite,
@@ -2851,17 +3071,7 @@ fn patch_text(
     prefixes: &Prefixes,
     part: &str,
 ) -> Result<(), PptxError> {
-    let body = match &text.target {
-        TextTarget::Body => element.child_mut("txBody"),
-        TextTarget::TableCell { row, cell } => element
-            .child_mut("graphic")
-            .and_then(|graphic| graphic.child_mut("graphicData"))
-            .and_then(|data| data.child_mut("tbl"))
-            .and_then(|table| nth_child_mut(table, "tr", *row))
-            .and_then(|table_row| nth_child_mut(table_row, "tc", *cell))
-            .and_then(|table_cell| table_cell.child_mut("txBody")),
-    };
-    let body = body.ok_or_else(|| write_error(part, "text target has no body"))?;
+    let body = text_body_mut(element, &text.target, part)?;
     if let Some(TextAutofit::Normal {
         font_scale,
         line_space_reduction,
@@ -2981,6 +3191,88 @@ fn rebuild_paragraphs(
 
 fn is_run_element(local: &str) -> bool {
     matches!(local, "r" | "br" | "fld")
+}
+
+fn apply_link_text_colors(
+    paragraph: &mut XmlElement,
+    colors: &[LinkTextColor],
+    prefixes: &Prefixes,
+) {
+    let mut offset = 0;
+    for node in std::mem::take(&mut paragraph.children) {
+        let XmlNode::Element(mut run) = node else {
+            paragraph.children.push(node);
+            continue;
+        };
+        if !is_run_element(run.local_name()) {
+            paragraph.children.push(XmlNode::Element(run));
+            continue;
+        }
+        let text = run_text(&run);
+        let properties = parse_run_properties(run.child("rPr"));
+        let field = run.local_name() == "fld";
+        let ranges = LinkTextColor::ranges(colors, offset, &text, &properties)
+            .filter(|range| !field || *range == (0..text.len()));
+        offset += text.len();
+        let mut cursor = 0;
+        for range in ranges {
+            if range.start == 0 && range.end == text.len() {
+                keep_link_text_color(&mut run, prefixes);
+                break;
+            }
+            if cursor == 0 {
+                run.child_mut("t").unwrap().children.clear();
+            }
+            let piece = |value: &str| {
+                let mut piece = run.clone();
+                let t = piece.child_mut("t").unwrap();
+                t.children.push(XmlNode::Text(value.to_owned()));
+                piece
+            };
+            if cursor < range.start {
+                let plain = piece(&text[cursor..range.start]);
+                paragraph.children.push(XmlNode::Element(plain));
+            }
+            cursor = range.end;
+            let mut flagged = piece(&text[range]);
+            keep_link_text_color(&mut flagged, prefixes);
+            paragraph.children.push(XmlNode::Element(flagged));
+        }
+        if cursor == 0 || cursor < text.len() {
+            if cursor > 0 {
+                let t = run.child_mut("t").unwrap();
+                t.children.push(XmlNode::Text(text[cursor..].to_owned()));
+            }
+            paragraph.children.push(XmlNode::Element(run));
+        }
+    }
+}
+
+fn keep_link_text_color(run: &mut XmlElement, prefixes: &Prefixes) {
+    const NAMESPACE: &str = "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor";
+    let Some(link) = run.child_mut("rPr").and_then(|p| p.child_mut("hlinkClick")) else {
+        return;
+    };
+    if link.child("extLst").is_none() {
+        let list = XmlElement::new(prefixes.drawing("extLst"));
+        link.children.push(XmlNode::Element(list));
+    }
+    let list = link.child_mut("extLst").unwrap();
+    for child in &mut list.children {
+        if let XmlNode::Element(extension) = child
+            && let Some(color) = extension.child_mut("hlinkClr")
+        {
+            color.set_attribute("val", "tx");
+            return;
+        }
+    }
+    let color = XmlElement::new("ahyp:hlinkClr")
+        .with_attribute("xmlns:ahyp", NAMESPACE)
+        .with_attribute("val", "tx");
+    let extension = XmlElement::new(prefixes.drawing("ext"))
+        .with_attribute("uri", "{A12FA001-AC4F-418D-AE19-62706E023703}")
+        .with_child(color);
+    list.children.push(XmlNode::Element(extension));
 }
 
 /// One piece of the paragraph's target text: a line break or a styled span.
@@ -3962,6 +4254,9 @@ fn shape_element(
         if let Some(bottom) = add.inset_bottom {
             body_properties.set_attribute("bIns", bottom.to_string());
         }
+        if let Some(anchor) = &add.text_anchor {
+            body_properties.set_attribute("anchor", anchor.clone());
+        }
         match &add.autofit {
             Some(TextAutofit::Normal {
                 font_scale,
@@ -4025,6 +4320,69 @@ fn shape_add_transform(add: &ShapeAdd, prefixes: &Prefixes) -> XmlElement {
     transform
 }
 
+/// `p:spPr` of a new connector, which never inherits a placeholder's geometry.
+fn connector_properties_element(
+    add: &ShapeAdd,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
+    for (name, value) in &add.adjust_values {
+        adjust_list = adjust_list.with_child(
+            XmlElement::new(prefixes.drawing("gd"))
+                .with_attribute("name", name.clone())
+                .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
+        );
+    }
+    let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
+        .with_attribute("prst", add.geometry.clone())
+        .with_child(adjust_list);
+    let mut properties = XmlElement::new(prefixes.presentation("spPr"))
+        .with_child(shape_add_transform(add, prefixes))
+        .with_child(geometry);
+    if let Some(fill) = &add.fill {
+        properties = properties.with_child(fill_element(fill, prefixes, part)?);
+    }
+    if let Some(outline) = &add.outline {
+        properties = properties.with_child(outline_element(outline, prefixes));
+    }
+    Ok(properties)
+}
+
+fn connector_shape_element(
+    add: &ShapeAdd,
+    next_shape_id: &mut Option<u32>,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    if matches!(add.geometry.as_str(), "custom" | "group") {
+        return Err(write_error(
+            part,
+            format!(
+                "unsupported geometry {:?} for a new connector",
+                add.geometry
+            ),
+        ));
+    }
+    if add.paragraphs.is_some() {
+        return Err(write_error(part, "connectors cannot carry a text body"));
+    }
+    let shape_id = alloc_shape_id(next_shape_id, part)?;
+    let non_visual = XmlElement::new(prefixes.presentation("nvCxnSpPr"))
+        .with_child(
+            XmlElement::new(prefixes.presentation("cNvPr"))
+                .with_attribute("id", shape_id.to_string())
+                .with_attribute("name", add.name.clone()),
+        )
+        .with_child(XmlElement::new(prefixes.presentation("cNvCxnSpPr")))
+        .with_child(XmlElement::new(prefixes.presentation("nvPr")));
+    let properties = connector_properties_element(add, prefixes, part)?;
+    Ok(XmlElement::new(prefixes.presentation("cxnSp"))
+        .with_child(non_visual)
+        .with_child(properties))
+}
+
+/// A new shape, connector, or picture that also needs a media part and relationship.
 fn add_shape_element(
     add: &ShapeAdd,
     next_shape_id: &mut Option<u32>,
@@ -4037,6 +4395,7 @@ fn add_shape_element(
         Some(picture) => {
             picture_shape_element(add, picture, next_shape_id, prefixes, part, sink, budget)
         }
+        None if add.connector => connector_shape_element(add, next_shape_id, prefixes, part),
         None => shape_element(add, next_shape_id, prefixes, part),
     }
 }
@@ -4323,6 +4682,7 @@ mod tests {
             name: "Labelled ellipse".to_owned(),
             geometry: "ellipse".to_owned(),
             text_box: false,
+            connector: false,
             x: 0,
             y: 0,
             width: 1_000_000,
@@ -4334,6 +4694,7 @@ mod tests {
             fill: None,
             outline: None,
             placeholder: None,
+            text_anchor: None,
             autofit: None,
             inset_left: None,
             inset_top: None,
@@ -5370,6 +5731,164 @@ mod tests {
         assert!(
             matches!(error, crate::PptxError::Write { ref message, .. } if message.contains("preset geometry")),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn connector_shape_element_writes_cxn_sp_flips_dash_and_line_ends() {
+        let prefixes = Prefixes {
+            presentation: "p".to_owned(),
+            drawing: "a".to_owned(),
+            relationship: "r".to_owned(),
+        };
+        let add = ShapeAdd {
+            name: "Flow Arrow".to_owned(),
+            geometry: "line".to_owned(),
+            text_box: false,
+            connector: true,
+            x: 100_000,
+            y: 200_000,
+            width: 500_000,
+            height: 300_000,
+            rotation_deg: 0.0,
+            flip_h: true,
+            flip_v: true,
+            adjust_values: BTreeMap::new(),
+            fill: None,
+            outline: Some(ShapeOutline {
+                width: Some(25_400.0),
+                style: Some("dash".to_owned()),
+                color: Some(ColorValue {
+                    rgb: Some("1D4ED8".to_owned()),
+                    ..ColorValue::default()
+                }),
+                head_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "oval".to_owned(),
+                    width: Some("sm".to_owned()),
+                    length: Some("sm".to_owned()),
+                }),
+                tail_end: Some(ooxml_drawingml::LineEnd {
+                    end_type: "stealth".to_owned(),
+                    width: Some("lg".to_owned()),
+                    length: Some("med".to_owned()),
+                }),
+                ..ShapeOutline::default()
+            }),
+            placeholder: None,
+            text_anchor: None,
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            paragraphs: None,
+            picture: None,
+        };
+        let mut next_id = Some(7);
+        let element =
+            connector_shape_element(&add, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .unwrap();
+        let xml = String::from_utf8(serialize_xml_fragment(&element)).unwrap();
+        assert!(xml.starts_with("<p:cxnSp><p:nvCxnSpPr>"), "{xml}");
+        assert!(
+            xml.contains(r#"<p:cNvPr id="7" name="Flow Arrow"/>"#),
+            "{xml}"
+        );
+        assert!(xml.contains("<p:cNvCxnSpPr/>"), "{xml}");
+        assert!(xml.contains(r#"<a:xfrm flipH="1" flipV="1">"#), "{xml}");
+        assert!(xml.contains(r#"<a:off x="100000" y="200000"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:ext cx="500000" cy="300000"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:prstGeom prst="line"><a:avLst/></a:prstGeom>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:ln w="25400">"#), "{xml}");
+        assert!(xml.contains(r#"<a:srgbClr val="1D4ED8"/>"#), "{xml}");
+        assert!(xml.contains(r#"<a:prstDash val="dash"/>"#), "{xml}");
+        assert!(
+            xml.contains(r#"<a:headEnd len="sm" type="oval" w="sm"/>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:tailEnd len="med" type="stealth" w="lg"/>"#),
+            "{xml}"
+        );
+        assert!(xml.ends_with("</p:cxnSp>"), "{xml}");
+
+        let with_text = ShapeAdd {
+            paragraphs: Some(Vec::new()),
+            ..add
+        };
+        assert!(
+            connector_shape_element(&with_text, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn shape_element_writes_body_pr_anchor_when_present() {
+        let mut root = XmlElement::new("p:sld");
+        let prefixes = Prefixes::from_root(&mut root);
+        let base = ShapeAdd {
+            name: "Card".to_owned(),
+            geometry: "roundRect".to_owned(),
+            text_box: false,
+            connector: false,
+            x: 0,
+            y: 0,
+            width: 1_000_000,
+            height: 500_000,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            adjust_values: BTreeMap::new(),
+            fill: None,
+            outline: None,
+            placeholder: None,
+            text_anchor: Some("ctr".to_owned()),
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            paragraphs: Some(vec![ParagraphWrite {
+                source_paragraphs: Vec::new(),
+                source_index: None,
+                preserved_xml: None,
+                rebuild: true,
+                properties_changed: true,
+                alignment: None,
+                level: 0,
+                bullet: None,
+                runs: vec![RunWrite {
+                    text: "Centered".to_owned(),
+                    properties: RunProperties::default(),
+                }],
+            }]),
+            picture: None,
+        };
+        let anchored =
+            shape_element(&base, &mut Some(3), &prefixes, "ppt/slides/slide1.xml").unwrap();
+        let anchored_xml = String::from_utf8(serialize_xml_fragment(&anchored)).unwrap();
+        assert!(
+            anchored_xml.contains(r#"<p:txBody><a:bodyPr anchor="ctr"/>"#),
+            "{anchored_xml}"
+        );
+
+        let unanchored = shape_element(
+            &ShapeAdd {
+                text_anchor: None,
+                ..base
+            },
+            &mut Some(4),
+            &prefixes,
+            "ppt/slides/slide1.xml",
+        )
+        .unwrap();
+        let unanchored_xml = String::from_utf8(serialize_xml_fragment(&unanchored)).unwrap();
+        assert!(
+            unanchored_xml.contains("<p:txBody><a:bodyPr/>"),
+            "{unanchored_xml}"
         );
     }
 }

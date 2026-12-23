@@ -71,6 +71,7 @@ mod extent_key;
 mod fmath;
 pub mod hooks;
 mod line_fit;
+mod mark_style;
 pub mod page_flow;
 pub mod page_text;
 pub mod paragraph_spacing;
@@ -80,10 +81,14 @@ pub mod prescan;
 pub mod progress;
 pub mod regions;
 pub mod resolve_lines;
+mod revision_colors;
 mod transcode;
 pub mod types;
 mod utf16_index;
 mod whole_number;
+
+#[cfg(feature = "pdf")]
+pub mod pdf;
 
 pub mod break_policy;
 pub mod cell_layout;
@@ -103,6 +108,7 @@ pub mod session;
 pub mod skipped_effects;
 pub mod table_grid;
 pub mod table_row_break;
+pub mod text_placement;
 
 mod leading_inline_box;
 mod typed_measure;
@@ -1153,6 +1159,7 @@ pub(crate) fn docx_space_shrink_limit(
                     || ('\u{1ab0}'..='\u{1aff}').contains(&ch)
                     || ('\u{1dc0}'..='\u{1dff}').contains(&ch)
                     || ('\u{2000}'..='\u{206f}').contains(&ch)
+                    || ('\u{20a0}'..='\u{20cf}').contains(&ch)
                     || ('\u{20d0}'..='\u{20ff}').contains(&ch)
                     || ('\u{fe20}'..='\u{fe2f}').contains(&ch)
             })
@@ -1234,24 +1241,84 @@ pub fn outline_glyph_json_resident_with_weight(
     .map_err(|e| e.to_string())
 }
 
-/// [`ooxml_text::echo_glyph_set`] against the resident font store, as JSON.
+/// Which faces each character of `alphabet` typed into a text run of formatting `fmt` takes,
+/// as `[display, measured, metrics, east_asian]`: the face the display list shapes it with
+/// (from the display input's `display_chains`), the face measurement shapes it with and the
+/// face measurement takes its line metrics from (from `measurement`), and `1` where the
+/// character's font slot is the East Asian one, whose language both paths shape it with (`0`
+/// for the Latin language). Each is `None` where that path would not take the character as
+/// plain text. A measured face that shapes the character as the display face does (one font's
+/// bytes at one pitch, measured through another slot's family) is named by the display face.
+/// The typing echo places a character only where the display and measured faces agree.
+pub fn echo_character_faces(
+    store: &ooxml_text::FontStore,
+    display_chains: &std::collections::HashMap<String, Vec<u32>>,
+    measurement: &measure_blocks::MeasurementConfig,
+    fmt: &types::RunFormatting,
+    alphabet: &str,
+) -> Vec<[Option<u32>; 4]> {
+    let display = display_list::display_character_faces(
+        store,
+        display_chains,
+        fmt.font_family.as_deref(),
+        fmt.bold == Some(true),
+        fmt.italic == Some(true),
+        alphabet,
+    );
+    let measured = typed_measure::defaults_in(&measurement.defaults).and_then(|defaults| {
+        ooxml_text::measure::run_character_faces(
+            store,
+            ooxml_text::measure::FontChains::BTree(&measurement.font_chains),
+            &defaults,
+            &typed_measure::measured_text_run(fmt),
+            alphabet,
+        )
+    });
+    alphabet
+        .chars()
+        .enumerate()
+        .map(|(index, ch)| {
+            let shown = display.as_ref().and_then(|faces| faces[index]);
+            let measured = measured.as_ref().and_then(|faces| faces[index]);
+            [
+                shown.map(ooxml_text::FontId::to_u32),
+                measured.map(|(face, ..)| {
+                    shown
+                        .filter(|&shown| store.shapes_alike(shown, face, ch))
+                        .unwrap_or(face)
+                        .to_u32()
+                }),
+                measured.map(|(_, metrics, _)| metrics.to_u32()),
+                measured.map(|(.., east_asian)| u32::from(east_asian)),
+            ]
+        })
+        .collect()
+}
+
+/// [`ooxml_text::echo_glyph_set_extending`] against the resident font store, as JSON: the
+/// pairs of characters of `alphabet` from `known` on, for a caller that holds the pairs of
+/// its first `known` characters (`0` for a whole set).
 pub fn echo_glyph_set_json(
     font_id: u32,
     size: f32,
     kern: bool,
+    language: Option<&str>,
     alphabet: &str,
+    known: usize,
 ) -> Result<String, String> {
     if !size.is_finite() || size <= 0.0 {
         return Err(format!("echo glyph size {size} is not positive"));
     }
     let alphabet: Vec<char> = alphabet.chars().collect();
     let set = with_measure_fonts(|store| {
-        ooxml_text::echo_glyph_set(
+        ooxml_text::echo_glyph_set_extending(
             &store.borrow(),
             ooxml_text::FontId::from_u32(font_id),
             size,
             kern,
+            language,
             &alphabet,
+            known,
         )
     })
     .map_err(|error| error.to_string())?;
@@ -1266,6 +1333,8 @@ mod tests {
     // metric-compatible Arial stand-in) to exercise the outline wasm surface.
     const LIBERATION_SANS: &[u8] =
         include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    const NOTO_KR_1000: &[u8] =
+        include_bytes!("../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf");
 
     #[test]
     #[cfg(feature = "base-latin")]
@@ -1366,6 +1435,31 @@ mod tests {
     }
 
     #[test]
+    fn substitutes_whose_metrics_round_alike_stay_separate_faces() {
+        clear_measure_fonts();
+        let base = register_measure_font_bytes(NOTO_KR_1000).unwrap();
+        let same = with_measure_fonts(|store| {
+            let mut store = store.borrow_mut();
+            let mut requested = ooxml_text::word_fonts::requested_line_metrics("Cambria").unwrap();
+            requested.units_per_em = 4096;
+            let mut view = |ascender| {
+                requested.hhea_ascender = ascender;
+                store
+                    .register_substitute(ooxml_text::FontId::from_u32(base), requested)
+                    .unwrap()
+            };
+            let views = [view(4096), view(4097), view(4096)];
+            assert_eq!(
+                store.metrics(views[0]).unwrap(),
+                store.metrics(views[1]).unwrap()
+            );
+            views.map(|id| store.canonical_face(id) == views[0])
+        });
+        assert_eq!(same, [true, false, true]);
+        clear_measure_fonts();
+    }
+
+    #[test]
     fn measurement_face_descriptors_distinguish_width_tables() {
         clear_measure_fonts();
         let base = register_measure_font_bytes(LIBERATION_SANS).unwrap();
@@ -1429,12 +1523,12 @@ mod tests {
     fn echo_glyph_set_json_reads_the_resident_font_store() {
         clear_measure_fonts();
         let font_id = register_measure_font_bytes(LIBERATION_SANS).expect("register fixture font");
-        let json = echo_glyph_set_json(font_id, 16.0, false, "Ax").expect("echo json");
+        let json = echo_glyph_set_json(font_id, 16.0, false, None, "Ax", 0).expect("echo json");
         let v: serde_json::Value = serde_json::from_str(&json).expect("valid json");
         assert_eq!(v["glyphIds"][0], 36);
         assert_eq!(v["advances"].as_array().map(Vec::len), Some(2));
         assert!(v["horizontal"].as_f64().is_some_and(|value| value > 0.0));
-        assert!(echo_glyph_set_json(font_id, 0.0, false, "A").is_err());
+        assert!(echo_glyph_set_json(font_id, 0.0, false, None, "A", 0).is_err());
         clear_measure_fonts();
     }
 

@@ -10,8 +10,9 @@ pub use builder::DepGraphBuilder;
 #[doc(hidden)]
 pub use snapshot::SnapshotGraphBuilder;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use hashbrown::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use xlsx_model::{
     CellRange, CellRef, CellValue, ColId, DefinedName, RowId, SheetId, Table, Workbook,
@@ -23,6 +24,27 @@ use crate::eval::{ParseCache, parse_cached, parse_definition_cached};
 use crate::functions::Func;
 use crate::parser::Expr;
 use crate::reference::table_rect;
+
+/// bytes a case-folded lookup copies onto the stack before it allocates.
+const FOLDED_STACK: usize = 64;
+
+/// runs `f` with `name` lowercased the same way the graph's maps are keyed,
+/// without allocating when the name is short and ASCII. names are folded into
+/// a stack buffer; anything else (long, or non-ASCII where `to_lowercase` can
+/// change the byte length) allocates.
+fn with_folded<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    let bytes = name.as_bytes();
+    if name.is_ascii() && bytes.len() <= FOLDED_STACK {
+        let mut buf = [0u8; FOLDED_STACK];
+        for (slot, byte) in buf.iter_mut().zip(bytes) {
+            *slot = byte.to_ascii_lowercase();
+        }
+        if let Ok(key) = std::str::from_utf8(&buf[..bytes.len()]) {
+            return f(key);
+        }
+    }
+    f(&name.to_lowercase())
+}
 
 /// a formula cell, normalized so `$`-anchoring never splits a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -70,7 +92,7 @@ pub struct DepGraph {
     /// forward edges: formula node -> the cells/ranges it reads (sheets resolved).
     deps: HashMap<NodeKey, NodeEntry>,
     /// reverse index by sheet: `(range, dependent)` pairs read into that sheet.
-    by_sheet: HashMap<SheetId, Vec<(CellRange, NodeKey)>>,
+    by_sheet: HashMap<SheetId, SheetEdges>,
     /// formula cells that must re-evaluate every recalc regardless of edits.
     volatile: HashSet<NodeKey>,
     /// array anchors whose result fills more than their own cell: a formula
@@ -135,12 +157,41 @@ const MAX_RANGE_BANDS: u32 = 16;
 const BLOCK_COLUMNS: u32 = 16;
 const MAX_TALL_BLOCKS: u32 = 64;
 
-/// the reverse edges into one sheet by cell: single-cell reads by address,
-/// short ranges by the band they start in, tall ones in a list, indexed by
-/// the columns or column blocks of all but the widest.
+#[derive(Debug, Default)]
+struct SheetEdges {
+    edges: Vec<(CellRange, NodeKey)>,
+    index: OnceLock<Box<ReaderLookup>>,
+}
+
+impl SheetEdges {
+    fn edges_mut(&mut self) -> &mut Vec<(CellRange, NodeKey)> {
+        self.index.take();
+        &mut self.edges
+    }
+
+    fn lookup(&self) -> &ReaderLookup {
+        self.index
+            .get_or_init(|| Box::new(ReaderLookup::build(&self.edges)))
+    }
+}
+
+impl PartialEq for SheetEdges {
+    fn eq(&self, other: &Self) -> bool {
+        self.edges == other.edges
+    }
+}
+
 pub(crate) struct ReaderIndex<'g> {
     graph: &'g DepGraph,
     sheet: SheetId,
+    lookup: Option<&'g ReaderLookup>,
+}
+
+/// the reverse edges into one sheet by cell: single-cell reads by address,
+/// short ranges by the band they start in, tall ones in a list, indexed by
+/// the columns or column blocks of all but the widest.
+#[derive(Debug, Default)]
+struct ReaderLookup {
     cells: HashMap<(RowId, ColId), Vec<NodeKey>>,
     bands: HashMap<u32, Vec<(CellRange, NodeKey)>>,
     tall: Vec<(CellRange, NodeKey)>,
@@ -158,7 +209,15 @@ impl ReaderIndex<'_> {
             out.extend(self.graph.dependents_of(self.sheet, cell));
             return;
         }
-        let target = at.cell();
+        if let Some(lookup) = self.lookup {
+            lookup.dependents_of(cell, out);
+        }
+    }
+}
+
+impl ReaderLookup {
+    fn dependents_of(&self, cell: CellRef, out: &mut Vec<(SheetId, CellRef)>) {
+        let target = CellRef::new(cell.row, cell.col);
         let band = cell.row / BAND_ROWS;
         let first = band.saturating_sub(MAX_RANGE_BANDS - 1);
         let readers = self.cells.get(&(cell.row, cell.col)).into_iter().flatten();
@@ -394,13 +453,13 @@ impl DepGraph {
                     | Expr::ColumnRange { sheet, .. }
                     | Expr::RowRange { sheet, .. } => {
                         if let Some(name) = sheet {
-                            let id = self.names.get(&name.to_lowercase()).copied();
+                            let id = with_folded(name, |key| self.names.get(key)).copied();
                             resolution.bindings.push(SheetBinding::Sheet(id));
                         }
                     }
                     Expr::Name { scope, name } => {
                         if let Some(scope) = scope {
-                            let id = self.names.get(&scope.to_lowercase()).copied();
+                            let id = with_folded(scope, |key| self.names.get(key)).copied();
                             resolution.bindings.push(SheetBinding::Sheet(id));
                         }
                         let bound = self.defined_name_index(owner, scope, name);
@@ -524,7 +583,7 @@ impl DepGraph {
         self.by_sheet
             .get(&sheet)
             .into_iter()
-            .flatten()
+            .flat_map(|sheet| &sheet.edges)
             .filter(move |(read, _)| read.overlaps(&range))
             .map(|(_, node)| (node.sheet, node.cell()))
     }
@@ -555,8 +614,9 @@ impl DepGraph {
     pub(crate) fn edges(
         &self,
     ) -> impl Iterator<Item = (SheetId, CellRange, SheetId, CellRef)> + '_ {
-        self.by_sheet.iter().flat_map(|(&sheet, edges)| {
-            edges
+        self.by_sheet.iter().flat_map(|(&sheet, readers)| {
+            readers
+                .edges
                 .iter()
                 .map(move |(range, node)| (sheet, *range, node.sheet, node.cell()))
         })
@@ -575,7 +635,7 @@ impl DepGraph {
         self.by_sheet
             .get(&sheet)
             .into_iter()
-            .flatten()
+            .flat_map(|sheet| &sheet.edges)
             .filter(move |(range, node)| {
                 range.contains(target)
                     || (*node != anchor && spill.is_some_and(|spill| range.overlaps(&spill)))
@@ -586,17 +646,18 @@ impl DepGraph {
     /// an index over the reverse edges into `sheet` that answers
     /// [`Self::dependents_of`] without scanning every edge of the sheet.
     pub(crate) fn reader_index(&self, sheet: SheetId) -> ReaderIndex<'_> {
-        let mut index = ReaderIndex {
+        ReaderIndex {
             graph: self,
             sheet,
-            cells: HashMap::new(),
-            bands: HashMap::new(),
-            tall: Vec::new(),
-            tall_columns: HashMap::new(),
-            tall_blocks: HashMap::new(),
-            wide: Vec::new(),
-        };
-        for &(range, node) in self.by_sheet.get(&sheet).into_iter().flatten() {
+            lookup: self.by_sheet.get(&sheet).map(SheetEdges::lookup),
+        }
+    }
+}
+
+impl ReaderLookup {
+    fn build(edges: &[(CellRange, NodeKey)]) -> Self {
+        let mut index = Self::default();
+        for &(range, node) in edges {
             let (first, last) = (range.start.row / BAND_ROWS, range.end.row / BAND_ROWS);
             if range.start.row == range.end.row && range.start.col == range.end.col {
                 let at = (range.start.row, range.start.col);
@@ -625,7 +686,9 @@ impl DepGraph {
         }
         index
     }
+}
 
+impl DepGraph {
     /// whether a cell is a (parseable) formula node.
     pub fn is_formula(&self, sheet: SheetId, cell: CellRef) -> bool {
         self.deps.contains_key(&NodeKey::new(sheet, cell))
@@ -642,7 +705,7 @@ impl DepGraph {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .iter()
-            .filter(|(key, _)| self.deps.contains_key(key))
+            .filter(|(key, _)| self.deps.contains_key(*key))
             .map(|(key, gap)| UnevaluatedCell {
                 sheet: key.sheet,
                 cell: key.cell(),
@@ -833,9 +896,9 @@ impl DepGraph {
             return false;
         };
         if let Some(readers) = self.by_sheet.get_mut(&sheet)
-            && let Some(index) = readers.iter().position(|&read| read == (range, key))
+            && let Some(index) = readers.edges.iter().position(|&read| read == (range, key))
         {
-            readers.remove(index);
+            readers.edges_mut().remove(index);
         }
         true
     }
@@ -891,8 +954,8 @@ impl DepGraph {
     }
 
     fn is_sheet_span(&self, owner: SheetId, first: &str, last: &str) -> bool {
-        self.names.contains_key(&first.to_lowercase())
-            && self.names.contains_key(&last.to_lowercase())
+        with_folded(first, |key| self.names.contains_key(key))
+            && with_folded(last, |key| self.names.contains_key(key))
             && self.defined_name(owner, first).is_none()
     }
 
@@ -928,7 +991,11 @@ impl DepGraph {
         };
         let edges = self.resolve_edges(key, &expr);
         for (sid, range) in &edges {
-            self.by_sheet.entry(*sid).or_default().push((*range, key));
+            self.by_sheet
+                .entry(*sid)
+                .or_default()
+                .edges_mut()
+                .push((*range, key));
         }
         if self.is_volatile(key.sheet, &expr) {
             self.volatile.insert(key);
@@ -941,7 +1008,7 @@ impl DepGraph {
         if let Some(entry) = self.deps.remove(&key) {
             for (sid, _) in &entry.edges {
                 if let Some(list) = self.by_sheet.get_mut(sid) {
-                    list.retain(|(_, node)| *node != key);
+                    list.edges_mut().retain(|(_, node)| *node != key);
                 }
             }
         }
@@ -975,7 +1042,7 @@ impl DepGraph {
         let mut uses = Vec::new();
         push_table_uses(expr, &mut uses);
         for (name, spec) in uses {
-            let Some(table) = self.tables.get(&name.to_lowercase()) else {
+            let Some(table) = with_folded(name, |key| self.tables.get(key)) else {
                 continue;
             };
             let Ok(range) = table_rect(table, spec, Some(owner.cell())) else {
@@ -1004,7 +1071,7 @@ impl DepGraph {
         for (sheet, range) in references(expr) {
             let sid = match sheet {
                 None => owner,
-                Some(name) => match self.names.get(&name.to_lowercase()) {
+                Some(name) => match with_folded(&name, |key| self.names.get(key)) {
                     Some(id) => *id,
                     None => continue,
                 },
@@ -1087,7 +1154,7 @@ impl DepGraph {
         name: &str,
     ) -> Option<(SheetId, usize)> {
         let lookup_sheet = match scope {
-            Some(scope) => *self.names.get(&scope.to_lowercase())?,
+            Some(scope) => *with_folded(scope, |key| self.names.get(key))?,
             None => owner,
         };
         let normalized = name.to_ascii_lowercase();
@@ -1495,6 +1562,28 @@ mod tests {
     }
 
     #[test]
+    fn with_folded_matches_to_lowercase() {
+        let mixed = "Ab".repeat(100);
+        for name in [
+            "",
+            "A",
+            &mixed[..63],
+            &mixed[..64],
+            &mixed[..65],
+            mixed.as_str(),
+            "Sheet 12.Q4_Total",
+            "İstanbul",
+            "K",
+            "ẞ",
+            "ΑΣ",
+            "年度",
+        ] {
+            let folded = with_folded(name, str::to_owned);
+            assert_eq!(folded, name.to_lowercase(), "{name:?}");
+        }
+    }
+
+    #[test]
     fn reader_index_answers_like_the_edge_scan() {
         let mut wb = wb2();
         let sheet = wb.sheet_mut(SheetId(0)).unwrap();
@@ -1533,6 +1622,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn reader_index_survives_value_edits_and_uses_current_spills() {
+        let mut wb = wb2();
+        let s = SheetId(0);
+        wb.sheets[0].set_cell(a1("B1"), formula_cell("SEQUENCE(2)"));
+        wb.sheets[0].set_cell(a1("C1"), formula_cell("B2"));
+        wb.sheets[0].set_cell(a1("D1"), formula_cell("A1+1"));
+        let mut graph = DepGraph::build(&wb);
+        let mut found = Vec::new();
+        graph.reader_index(s).dependents_of(a1("B1"), &mut found);
+        assert!(found.is_empty());
+
+        wb.sheets[0].set_calculated_value(a1("A1"), CellValue::Number { value: 3.0 });
+        graph.set_formula(s, a1("A1"), None);
+        crate::recalc_after(&mut wb, &mut graph, &[(s, a1("A1"))], None);
+        assert!(graph.by_sheet[&s].index.get().is_some());
+
+        wb.sheets[0].set_array_formula(a1("B1"), CellRange::new(a1("B1"), a1("B2")));
+        graph.refresh_spills(&wb);
+        assert!(graph.by_sheet[&s].index.get().is_some());
+        graph.reader_index(s).dependents_of(a1("B1"), &mut found);
+        assert_eq!(found, [(s, a1("C1"))]);
+
+        wb.sheets[0].clear_array_formula(a1("B1"));
+        graph.refresh_spills(&wb);
+        found.clear();
+        graph.reader_index(s).dependents_of(a1("B1"), &mut found);
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn reader_index_yields_tall_readers_in_edge_order() {
+        let mut wb = wb2();
+        let sheet = wb.sheet_mut(SheetId(0)).unwrap();
+        for (cell, formula) in [
+            ("Z401", "SUM(1:300)"),
+            ("Z402", "SUM(A1:A300)"),
+            ("Z403", "SUM(A1:Q300)"),
+            ("Z404", "SUM(1:300)"),
+            ("Z405", "SUM(A1:A300)"),
+            ("Z406", "SUM(A1:Q300)"),
+        ] {
+            sheet.set_cell(a1(cell), formula_cell(formula));
+        }
+        let g = DepGraph::build(&wb);
+        let index = g.reader_index(SheetId(0));
+        let col = a1("A1").col;
+        let lookup = index.lookup.unwrap();
+        assert_eq!(lookup.tall_columns[&col], [1, 4]);
+        assert_eq!(lookup.tall_blocks[&(col / BLOCK_COLUMNS)], [2, 5]);
+        assert_eq!(lookup.wide, [0, 3]);
+        let mut indexed = Vec::new();
+        index.dependents_of(a1("A1"), &mut indexed);
+        let scanned: Vec<_> = g.dependents_of(SheetId(0), a1("A1")).collect();
+        let expected: Vec<_> = (401..=406)
+            .map(|row| (SheetId(0), a1(&format!("Z{row}"))))
+            .collect();
+        assert_eq!(scanned, expected);
+        assert_eq!(indexed, expected);
     }
 
     #[test]
@@ -1617,7 +1767,7 @@ mod tests {
         }
         assert!(deps_a1(&graph, "Data", "W1", &wb).is_empty());
         assert!(deps_a1(&graph, "Sheet1", "S1", &wb).is_empty());
-        assert_eq!(graph.by_sheet[&SheetId(1)].len(), 1);
+        assert_eq!(graph.by_sheet[&SheetId(1)].edges.len(), 1);
         assert_eq!(wb.sheets[1].iter_cells().count(), 0);
     }
 

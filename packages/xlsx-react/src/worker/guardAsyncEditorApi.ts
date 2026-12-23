@@ -10,8 +10,8 @@ const legacyAlternatives: Readonly<Record<string, string>> = {
   selectCells: 'plugin.navigation.selectCells', selectCellsAsync: 'plugin.navigation.selectCells',
   clearSelection: 'plugin.navigation.selectCells', getPositionAtPoint: 'plugin.geometry.getPositionAtPoint',
   undo: 'commands.execute("undo", null)', redo: 'commands.execute("redo", null)',
-  refreshProposals: 'commands.execute("proposalsPanel", { open: true })',
-  flush: 'commands.execute("save", null)', flushPendingInput: 'commands.execute("save", null)',
+  refreshProposals: 'commands.getState("proposalAccept") for the automatically refreshed list',
+  flush: 'version()', flushPendingInput: 'version()',
 };
 
 export function guardAsyncEditorApi(api: XlsxAsyncEditorApi): XlsxAsyncEditorApi {

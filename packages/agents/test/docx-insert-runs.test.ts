@@ -503,14 +503,23 @@ async function numberedStyleFixture(): Promise<Uint8Array> {
 const markers = (doc: DocxAgentDocument) => (doc.session.yrsBlocksForStory('body') as Array<{ kind: string; attrs?: { listMarker?: string } }>)
   .flatMap(block => block.kind === 'paragraph' && block.attrs?.listMarker ? [block.attrs.listMarker] : []);
 
-test('runs work with numbered list paragraph styles: continue succeeds, direct numbered style is refused', async () => {
+test('runs can continue a list and refuse an explicit numbered style', async () => {
   const doc = await open(await numberedStyleFixture());
   const version = doc.list().version;
   const baseline = await documentXml(await doc.export());
 
-  expect(await code(insert(doc, 'Plain', { after: 'x', paragraphs: [{ style: 'ListNumber', runs: [{ text: 'Refused', bold: true }] }] }))).toBe('UNSUPPORTED');
-  expect(await code(insert(doc, 'Plain', { before: 'x', paragraphs: [{ style: 'ListNumber', runs: [{ text: 'Refused', bold: true }] }] }))).toBe('UNSUPPORTED');
-  expect(await code(insert(doc, 'Style one', { before: 'x', paragraphs: [{ runs: [{ text: 'Refused', bold: true }] }] }))).toBe('UNSUPPORTED');
+  const refusal = {
+    code: 'UNSUPPORTED',
+    message: 'style "ListNumber" defines list numbering, which v1 batches do not apply; retaining numbering definitions for batches is a follow-up No batch edits were applied.',
+  };
+  for (const where of [{ before: 'x' }, { after: 'x' }]) {
+    for (const run of [{ text: 'Refused' }, { text: 'Refused', bold: true }]) {
+      await expect(insert(doc, 'Plain', {
+        ...where, paragraphs: [{ style: 'ListNumber', runs: [run] }],
+      })).rejects.toMatchObject(refusal);
+    }
+  }
+  await expect(insert(doc, 'Style one', { before: 'x', paragraphs: [{ runs: [{ text: 'Refused', bold: true }] }] })).rejects.toMatchObject(refusal);
   expect(doc.list().version).toBe(version);
   expect(await documentXml(await doc.export())).toBe(baseline);
 

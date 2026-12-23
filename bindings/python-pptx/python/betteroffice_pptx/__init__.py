@@ -383,9 +383,11 @@ class Presentation:
     def resolve_caret_anchor(self, anchor: CaretAnchor) -> "int | None":
         return self._inner.resolve_caret_anchor(anchor)
 
-    def insert_slide(self, index: int, *, layout: "str | None" = None) -> SlideEdit:
-        """Insert a blank slide at ``index``."""
-        return self._inner.insert_slide(index, layout=layout)
+    def insert_slide(
+        self, index: int, *, layout: "str | None" = None, placeholders: bool = False
+    ) -> SlideEdit:
+        """Insert a slide at ``index``; ``placeholders=True`` adds its layout's text placeholders."""
+        return self._inner.insert_slide(index, layout=layout, placeholders=placeholders)
 
     def delete_slide(self, slide: SlideKey) -> SlideEdit:
         return self._inner.delete_slide(slide)
@@ -442,6 +444,7 @@ class Presentation:
         baseline_pct: "float | None" = None,
         kern_pt: "float | None" = None,
         caps: "Literal['none', 'small', 'all'] | None" = None,
+        text_anchor: "Literal['t', 'ctr', 'b'] | None" = None,
         autofit: "Literal['normal', 'none'] | None" = None,
         text_insets: "Mapping[str, object] | None" = None,
     ) -> ShapeEdit:
@@ -465,6 +468,7 @@ class Presentation:
             baseline_pct=baseline_pct,
             kern_pt=kern_pt,
             caps=caps,
+            text_anchor=text_anchor,
             autofit=autofit,
             text_insets=None if text_insets is None else dict(text_insets),
         )
@@ -480,10 +484,75 @@ class Presentation:
         height: int,
         fill: "str | None" = None,
         name: "str | None" = None,
+        text: "str | None" = None,
+        bold: "bool | None" = None,
+        italic: "bool | None" = None,
+        font_size: "float | None" = None,
+        color: "str | None" = None,
+        font_family: "str | None" = None,
+        underline: "str | None" = None,
+        strike: "str | None" = None,
+        spacing_pt: "float | None" = None,
+        baseline_pct: "float | None" = None,
+        kern_pt: "float | None" = None,
+        caps: "Literal['none', 'small', 'all'] | None" = None,
+        text_anchor: "Literal['t', 'ctr', 'b'] | None" = None,
     ) -> ShapeEdit:
         """Add a preset shape such as ``rect``, ``ellipse``, or ``roundRect``."""
         return self._inner.add_shape(
-            slide, geometry, x=x, y=y, width=width, height=height, fill=fill, name=name
+            slide,
+            geometry,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            fill=fill,
+            name=name,
+            text=text,
+            bold=bold,
+            italic=italic,
+            font_size=font_size,
+            color=color,
+            font_family=font_family,
+            underline=underline,
+            strike=strike,
+            spacing_pt=spacing_pt,
+            baseline_pct=baseline_pct,
+            kern_pt=kern_pt,
+            caps=caps,
+            text_anchor=text_anchor,
+        )
+
+    def add_line(
+        self,
+        slide: SlideKey,
+        *,
+        from_x: int,
+        from_y: int,
+        to_x: int,
+        to_y: int,
+        geometry: "str | None" = None,
+        name: "str | None" = None,
+        color: "str | None" = None,
+        width_pt: "float | None" = None,
+        dash: "str | None" = None,
+        head_end: "Mapping[str, object] | None" = None,
+        tail_end: "Mapping[str, object] | None" = None,
+    ) -> ShapeEdit:
+        """Add a straight, bent, or curved connector line between two EMU points."""
+        return self._inner.add_line(
+            slide,
+            from_x=from_x,
+            from_y=from_y,
+            to_x=to_x,
+            to_y=to_y,
+            geometry=geometry,
+            name=name,
+            color=color,
+            width_pt=width_pt,
+            dash=dash,
+            head_end=None if head_end is None else dict(head_end),
+            tail_end=None if tail_end is None else dict(tail_end),
         )
 
     def set_shape_fill(
@@ -499,10 +568,19 @@ class Presentation:
         *,
         color: "str | None" = None,
         width_pt: "float | None" = None,
+        dash: "str | None" = None,
+        head_end: "Mapping[str, object] | None" = None,
+        tail_end: "Mapping[str, object] | None" = None,
     ) -> StrokeEdit:
-        """Set the outline. Omitting both arguments clears it."""
+        """Set the outline. Omitting all stroke arguments clears it."""
         return self._inner.set_shape_stroke(
-            slide, shape_id, color=color, width_pt=width_pt
+            slide,
+            shape_id,
+            color=color,
+            width_pt=width_pt,
+            dash=dash,
+            head_end=None if head_end is None else dict(head_end),
+            tail_end=None if tail_end is None else dict(tail_end),
         )
 
     def set_shape_adjust(
@@ -867,7 +945,7 @@ class Presentation:
         max_blocks: int = 10_000,
         max_bytes: int = 8_388_608,
     ) -> PptxStructuredResult:
-        """Structured slide content with the version it was read at; nothing changes.
+        """Structured slide content and its version. ``max_bytes`` counts compact JSON bytes.
 
         Returns ``{"ok": True, "version", "content"}``, or ``{"ok": False, "version",
         "failure"}`` when the limits are unusable. Anchors belong to that version.
@@ -895,9 +973,14 @@ class Presentation:
         include_comments: bool = False,
         include_formatting: bool = True,
         max_blocks: int = 10_000,
-        max_bytes: int = 8_388_608,
+        max_bytes: int | None = None,
+        block_markers: bool = True,
     ) -> PptxMarkdownResult:
-        """``export_structured`` rendered as Markdown with anchor markers, from the same read."""
+        """Export the committed deck as Markdown with versioned anchors.
+
+        ``max_bytes`` counts UTF-8 bytes of Markdown text, including markers. The default is 8 MiB.
+        Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
+        """
         return json.loads(
             self._inner.export_markdown_json(
                 _export_options(
@@ -908,7 +991,8 @@ class Presentation:
                     include_formatting,
                     max_blocks,
                     max_bytes,
-                )
+                ),
+                _request_json({"blockMarkers": block_markers}),
             )
         )
 
@@ -1039,23 +1123,37 @@ def export_pptx_markdown(
     data: "bytes | bytearray | memoryview",
     *,
     options: "PptxExportOptions | None" = None,
+    block_markers: bool = True,
 ) -> PptxMarkdownContent:
-    """``export_pptx_structured`` rendered as Markdown with anchor markers."""
-    return _content(_export_pptx_markdown_json(_as_bytes(data), _request_json(options or {})))
+    """Export PPTX bytes as Markdown. ``maxBytes`` counts UTF-8 bytes of Markdown text.
+
+    Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
+    """
+    return _content(
+        _export_pptx_markdown_json(
+            _as_bytes(data),
+            _request_json(options or {}),
+            _request_json({"blockMarkers": block_markers}),
+        )
+    )
 
 
 def render_pptx_markdown(
-    content: "PptxStructuredContent | Mapping[str, Any]", *, max_bytes: int = 8_388_608
+    content: "PptxStructuredContent | Mapping[str, Any]",
+    *,
+    max_bytes: int = 8_388_608,
+    block_markers: bool = True,
 ) -> PptxMarkdownContent:
-    """Render structured content (schema version 1) as Markdown.
+    """Render structured content as Markdown. ``max_bytes`` counts UTF-8 bytes of Markdown text.
 
+    Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
     Raises ``ExportError`` for a refused limit or content that contradicts itself, and
     ``ValueError`` for content that is not schema version 1.
     """
     return _content(
         _render_pptx_markdown_json(
             json.dumps(dict(content), allow_nan=False),
-            _request_json({"maxBytes": max_bytes}),
+            _request_json({"maxBytes": max_bytes, "blockMarkers": block_markers}),
         )
     )
 
@@ -1076,7 +1174,7 @@ def _export_options(
     include_comments: bool,
     include_formatting: bool,
     max_blocks: int,
-    max_bytes: int,
+    max_bytes: int | None,
 ) -> str:
     return _request_json(
         {
@@ -1086,7 +1184,7 @@ def _export_options(
             "includeComments": include_comments,
             "includeFormatting": include_formatting,
             "maxBlocks": max_blocks,
-            "maxBytes": max_bytes,
+            **({"maxBytes": max_bytes} if max_bytes is not None else {}),
         }
     )
 

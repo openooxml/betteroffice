@@ -55,6 +55,35 @@ beforeAll(async () => {
   });
 });
 
+test('opening bytes resolves Word paragraph defaults', () => {
+  const cases: { xml: string; after: number | null; line: number | null }[] = JSON.parse(
+    readFileSync(new URL('../../crates/docx-edit/tests/fixtures/paragraph-defaults/cases.json', import.meta.url), 'utf8')
+  );
+  const encoder = new TextEncoder();
+  for (const { xml, after, line } of cases) {
+    const parts = wasm.unzip_docx(fixture) as Record<string, Uint8Array>;
+    const types = new TextDecoder().decode(parts['[Content_Types].xml']);
+    parts['[Content_Types].xml'] = encoder.encode(types.replace('</Types>',
+      '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>'));
+    parts['word/_rels/document.xml.rels'] = encoder.encode(
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'
+    );
+    parts['word/styles.xml'] = encoder.encode(`<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+      xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${xml}</w:styles>`);
+    const session = new native.EditSession(42);
+    try {
+      session.seed_from_docx(wasm.rezip_docx(parts), 'opening');
+      const { properties } = JSON.parse(session.paragraphs('body'))[0];
+      expect(properties.spaceAfter ?? null).toBe(after);
+      expect(properties.lineSpacing ?? null).toBe(line);
+      expect(properties.lineSpacingRule ?? null).toBe(line === null ? null : 'auto');
+    } finally {
+      session.free();
+    }
+  }
+});
+
 function read(session: Session): ParagraphRead {
   const result = JSON.parse(session.read_paragraphs_json(request)) as ParagraphRead;
   expect(result.ok).toBe(true);
@@ -808,6 +837,38 @@ describe('docx native engine parity', () => {
     } finally {
       actual.free();
       expected.free();
+    }
+  });
+
+  test.each(['session', 'module'])('%s measure-font registration accepts WOFF2', (scope) => {
+    const face = (suffix: 'ttf' | 'woff2') => new Uint8Array(readFileSync(new URL(
+      `../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.${suffix}`, import.meta.url,
+    )));
+    const woff2 = face('woff2');
+    const session = scope === 'session' ? new native.EditSession(82) : undefined;
+    const engine = session ?? native;
+    const measure = (bytes: Uint8Array) => {
+      const font = engine.register_measure_font(bytes);
+      return JSON.parse(engine.measure_paragraph_json(JSON.stringify({
+        block: { kind: 'paragraph', id: 1, runs: [{ kind: 'text', text: 'ABC CBA' }] },
+        maxWidth: 160,
+        fontChains: { 'synthetic host|0|0': [font] },
+        defaults: { fontSize: 12, fontFamily: 'Synthetic Host' },
+        authoritativeShaping: true,
+      }))) as { lines: { width: number; glyphRuns?: string }[] };
+    };
+
+    try {
+      engine.clear_measure_fonts();
+      expect(caughtValue(() => engine.register_measure_font(woff2.subarray(0, 64))))
+        .toBe('font parse error: Invalid sfnt version 0x774F4632');
+      const reference = measure(face('ttf'));
+      expect(reference.lines.some((line) => line.width > 0 && line.glyphRuns)).toBe(true);
+      engine.clear_measure_fonts();
+      expect(measure(woff2)).toEqual(reference);
+    } finally {
+      if (session) session.free();
+      else native.clear_measure_fonts();
     }
   });
 
@@ -2713,4 +2774,13 @@ describe('docx native panic hook', () => {
     const report = lines.findIndex((line, index) => index > prefixed[0]! && /^thread .* panicked at /.test(line));
     expect(report, child.stderr).toBeGreaterThan(prefixed[0]!);
   });
+});
+
+test('native and wasm decode standard WOFF2 to the reference font', () => {
+  const bytes = new Uint8Array(readFileSync(new URL('../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+  for (const engine of [wasm, native]) {
+    const { font, payload } = engine.decodeFontFace(bytes, 'woff2');
+    expect(new Bun.CryptoHasher('sha256').update(font).digest('hex')).toBe('82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0');
+    expect(payload).toBeUndefined();
+  }
 });

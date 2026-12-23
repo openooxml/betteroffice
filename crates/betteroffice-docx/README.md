@@ -63,6 +63,18 @@ let document = Document::open(&docx_bytes)?;
 let rendered = document.render_png(PngTarget { page: 0 }, &RenderOptions::default())?;
 ```
 
+`read_pages` tells what stands on each page without drawing it: text, tables,
+pictures and chart values, with header, footer and notes in their own fields.
+Every call lays the whole document out once. A missing font is measured with
+another face, which `RenderedPage::substitutions` of `render_png` names.
+
+```rust
+let pages = document.read_pages(0, None)?;
+for page in &pages.pages {
+    println!("{} of {}: {}", page.index + 1, pages.page_count, page.text);
+}
+```
+
 Faces are capped at 256 and fonts at 32 MiB each, images at 256 and 32 MiB
 each, and a rendered page at 16384px per side and 16777216 pixels of area. Each
 is a typed error rather than a truncated accept, and the page budget is checked
@@ -106,8 +118,12 @@ resolves one face per family, DOCX resolves a chain.
 Most embedded media arrives on the display list as a `data:` URL that
 `docx-parse` already resolved against its owning part, and needs nothing
 further. `register_image` supplies bytes keyed by owning part and relationship
-ID. `render_png` draws a placeholder for each image it cannot draw and counts them in `skipped_images` and, by kind, the effects it could not draw yet in `skipped_effects`. Missing font
-chains return an error.
+ID. `render_png` draws a placeholder for each image it cannot draw and counts them in `skipped_images` and, by kind, the effects it could not draw yet in `skipped_effects`.
+
+A family with no registered or bundled face is drawn with the built-in Latin face and
+listed in `RenderedPage::substitutions`; `RenderOptions { fonts: FontPolicy::Strict, .. }`
+returns the missing-chain error instead. `Document::fonts_used` lists the families and
+scripts a document needs.
 
 ## Editing and layout
 

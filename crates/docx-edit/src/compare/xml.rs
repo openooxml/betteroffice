@@ -259,16 +259,21 @@ pub(crate) fn w_text_units(local: &str, element: &XmlElement) -> Option<usize> {
     })
 }
 
+pub(crate) fn word_ids<'a>(
+    element: &'a XmlElement,
+    ns: &'a Namespaces,
+) -> impl Iterator<Item = u32> + 'a {
+    element
+        .attributes
+        .iter()
+        .filter(move |(key, _)| matches!(ns.resolve(key, true), (Some(W | W_STRICT), "id")))
+        .filter_map(|(_, value)| value.trim().parse::<u32>().ok())
+}
+
 /// The largest numeric WordprocessingML `id` attribute below and on `element`.
 pub(crate) fn highest_id(element: &XmlElement, ns: &mut Namespaces) -> u32 {
     let mark = ns.enter(element);
-    let own = element
-        .attributes
-        .iter()
-        .filter(|(key, _)| matches!(ns.resolve(key, true), (Some(W | W_STRICT), "id")))
-        .filter_map(|(_, value)| value.trim().parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
+    let own = word_ids(element, ns).max().unwrap_or(0);
     let highest = element
         .child_elements()
         .map(|child| highest_id(child, ns))
@@ -532,7 +537,11 @@ fn properties_blocker(element: &XmlElement, ns: &mut Namespaces) -> Option<Strin
 }
 
 /// Reads a body `w:p` element.
-pub(crate) fn read_paragraph(element: &XmlElement, ns: &mut Namespaces) -> SourceParagraph {
+pub(crate) fn read_paragraph(
+    element: &XmlElement,
+    ns: &mut Namespaces,
+    native_save: bool,
+) -> SourceParagraph {
     let mark = ns.enter(element);
     let mut paragraph = SourceParagraph {
         ppr: String::new(),
@@ -558,7 +567,7 @@ pub(crate) fn read_paragraph(element: &XmlElement, ns: &mut Namespaces) -> Sourc
         let local = ns.w_local(child).map(str::to_owned);
         match local.as_deref() {
             Some("pPr") => paragraph.ppr = canonical_string(child, ns),
-            Some("r") => read_run(child, ns, &mut paragraph, &empty),
+            Some("r") => read_run(child, ns, &mut paragraph, &empty, native_save),
             name if is_bookkeeping_element(name) => {}
             _ => {
                 let name = local.unwrap_or_else(|| child.local_name().to_owned());
@@ -582,6 +591,7 @@ fn read_run(
     ns: &mut Namespaces,
     paragraph: &mut SourceParagraph,
     empty: &Rc<str>,
+    native_save: bool,
 ) {
     let mut rpr = Rc::clone(empty);
     for (key, _) in &run.attributes {
@@ -633,6 +643,19 @@ fn read_run(
                 });
             }
             Some(name @ ("tab" | "softHyphen" | "noBreakHyphen")) => {
+                if native_save
+                    && paragraph.blocker.is_none()
+                    && let Some((key, _)) = child.attributes.iter().find(|(key, _)| {
+                        key.as_str() != "xmlns"
+                            && !key.starts_with("xmlns:")
+                            && ns.resolve(key, true).0 != Some(XML)
+                    })
+                {
+                    paragraph.blocker = Some(Blocker {
+                        code: CompareDiagnosticCode::UnsupportedContent,
+                        message: format!("a {name} carries attribute {key}"),
+                    });
+                }
                 let ch = match name {
                     "tab" => '\t',
                     "softHyphen" => '\u{00ad}',
@@ -726,7 +749,7 @@ mod tests {
 
     fn paragraph(body: &str) -> SourceParagraph {
         let document = parse(&format!("<w:p {NS}>{body}</w:p>"));
-        read_paragraph(document.root().unwrap(), &mut Namespaces::default())
+        read_paragraph(document.root().unwrap(), &mut Namespaces::default(), true)
     }
 
     #[test]
@@ -737,7 +760,7 @@ mod tests {
         let document = parse(
             r#"<x:p xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:paraId="0000AAAA"><x:r><x:rPr><x:b/></x:rPr><x:t>Hello</x:t></x:r></x:p>"#,
         );
-        let right = read_paragraph(document.root().unwrap(), &mut Namespaces::default());
+        let right = read_paragraph(document.root().unwrap(), &mut Namespaces::default(), true);
         assert!(left.same_content(&right));
         assert_eq!(right.para_id.as_deref(), Some("0000AAAA"));
         assert_eq!(left.text, "Hello");

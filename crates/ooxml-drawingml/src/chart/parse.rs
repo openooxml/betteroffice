@@ -2,6 +2,10 @@
 
 use std::collections::HashSet;
 
+mod user_shapes;
+
+pub use user_shapes::parse_chart_user_shapes;
+
 use super::model::{
     ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
     ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
@@ -31,6 +35,10 @@ const MAX_TEXT_SPACING_HUNDREDTHS: f64 = 400_000.0;
 struct Budget {
     series: usize,
     points: usize,
+    omitted_series: usize,
+    omitted_points: usize,
+    /// Whether a limit left cached points unread since this was last cleared.
+    cut: bool,
 }
 
 impl Budget {
@@ -38,6 +46,9 @@ impl Budget {
         Self {
             series: MAX_CHART_SERIES,
             points: MAX_CHART_POINTS,
+            omitted_series: 0,
+            omitted_points: 0,
+            cut: false,
         }
     }
 
@@ -84,16 +95,20 @@ pub trait ChartXml: Sized {
 /// Parse a `c:chartSpace` root. `None` when it carries no recognized plot.
 pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
     let plot_area = first_deep(chart_space, "plotArea", 0)?;
-    let chart_elements = plot_area
+    let mut plots = plot_area
         .child_elements()
-        .filter(|child| plot_type_for(*child).is_some())
-        .take(MAX_PLOT_GROUPS)
-        .collect::<Vec<_>>();
+        .filter(|child| plot_type_for(*child).is_some());
+    let chart_elements = plots.by_ref().take(MAX_PLOT_GROUPS).collect::<Vec<_>>();
     if chart_elements.is_empty() {
         return None;
     }
     let plot_layout = parse_plot_layout(plot_area);
     let budget = &mut Budget::new();
+    for chart in plots {
+        for series in children(chart, "ser") {
+            budget.omit_series(series);
+        }
+    }
     let mut plot_groups = chart_elements
         .iter()
         .map(|chart| parse_plot_group(*chart, budget))
@@ -155,7 +170,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         })
         .collect::<Vec<_>>();
     let axes = parse_axes(plot_area, series.first());
-    let title = first_deep(chart_space, "title", 0);
+    let title = chart_title(chart_space, 0);
     Some(ChartSpace {
         chart_type,
         title: text_from_rich_text(title),
@@ -168,7 +183,25 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         title_text: title.and_then(parse_title_text),
         fill: parse_fill(child(chart_space, "spPr")),
         plot_layout,
+        user_shapes: Vec::new(),
+        omitted_series: budget.omitted_series,
+        omitted_points: budget.omitted_points,
     })
+}
+
+/// The first `title` in document order outside every `plotArea`: axis titles
+/// live in the plot area and never name the chart.
+fn chart_title<E: ChartXml>(element: &E, depth: usize) -> Option<&E> {
+    if depth > MAX_DEEP_DEPTH {
+        return None;
+    }
+    match element.local_name() {
+        "plotArea" => None,
+        "title" => Some(element),
+        _ => element
+            .child_elements()
+            .find_map(|node| chart_title(node, depth + 1)),
+    }
 }
 
 /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
@@ -349,6 +382,7 @@ fn place_points<E: ChartXml, T: Clone>(
         .saturating_add(1)
         .min(entries.len() + budget.point_cap(MAX_POINTS))
         .min(MAX_POINTS);
+    budget.cut |= length <= last;
     budget.spend_points(length.saturating_sub(entries.len()));
     let mut placed = vec![blank.clone(); length];
     for (index, value) in entries {
@@ -370,12 +404,13 @@ fn point_index_attr<E: ChartXml>(point: &E, position: usize) -> usize {
 /// Reads at most the remaining point budget from `elements`, charging every
 /// child it examines so malformed ones cost as much as parsed ones.
 fn take_points<'a, E: ChartXml + 'a, T>(
-    elements: impl Iterator<Item = &'a E>,
+    mut elements: impl Iterator<Item = &'a E>,
     budget: &mut Budget,
     mut parse: impl FnMut(&'a E) -> Option<T>,
 ) -> Vec<T> {
     let mut examined = 0;
     let values = elements
+        .by_ref()
         .take(budget.point_cap(MAX_POINTS))
         .filter_map(|element| {
             examined += 1;
@@ -383,23 +418,36 @@ fn take_points<'a, E: ChartXml + 'a, T>(
         })
         .collect::<Vec<_>>();
     budget.spend_points(examined);
+    budget.cut |= elements.next().is_some();
     values
 }
 
-fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<String> {
-    let Some(parent) = parent else {
-        return Vec::new();
-    };
-    let Some(cache) = first_deep(parent, "strCache", 0)
+fn string_cache<E: ChartXml>(parent: &E) -> Option<&E> {
+    first_deep(parent, "strCache", 0)
         .or_else(|| first_deep(parent, "multiLvlStrCache", 0))
         .or_else(|| first_deep(parent, "numCache", 0))
         .or_else(|| first_deep(parent, "strLit", 0))
         .or_else(|| first_deep(parent, "numLit", 0))
-    else {
+}
+
+fn cache_points<E: ChartXml>(cache: &E) -> &E {
+    // A multi-level cache keeps its points in `c:lvl`, innermost level first.
+    if cache.local_name() == "multiLvlStrCache" {
+        child(cache, "lvl")
+            .filter(|level| child(*level, "pt").is_some())
+            .unwrap_or(cache)
+    } else {
+        cache
+    }
+}
+
+fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<String> {
+    let Some(cache) = parent.and_then(string_cache) else {
         return Vec::new();
     };
+    let points = cache_points(cache);
     let mut next = 0;
-    let entries = take_points(children(cache, "pt"), budget, |point| {
+    let entries = take_points(children(points, "pt"), budget, |point| {
         let text = child(point, "v")
             .map(|value| decode_xstring(&value.descendant_text()))
             .unwrap_or_default()
@@ -539,6 +587,49 @@ fn vary_point_colors<E: ChartXml>(chart: &E, series: &mut ChartSeries, budget: &
     }
 }
 
+impl Budget {
+    fn omit_series<E: ChartXml>(&mut self, series: &E) {
+        self.omitted_series += 1;
+        self.omitted_points += omitted_points(series, [0; 4]);
+    }
+}
+
+/// Merge the omitted suffixes by point index without allocating for discarded data.
+fn omitted_points<E: ChartXml>(series: &E, kept: [usize; 4]) -> usize {
+    let sources = [
+        child(series, "cat"),
+        child(series, "val").or_else(|| child(series, "yVal")),
+        child(series, "xVal"),
+        child(series, "bubbleSize"),
+    ];
+    let mut caches = sources
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(source, length)| {
+            let cache = string_cache(source?)?;
+            let declared = parse_index(val_attr(child(cache, "ptCount"))).map(|n| n as usize);
+            let mut next = 0;
+            Some(
+                children(cache_points(cache), "pt")
+                    .filter_map(move |point| {
+                        let index = point_index_attr(point, next);
+                        next = index.saturating_add(1);
+                        (index >= length && declared.is_none_or(|n| index < n)).then_some(index)
+                    })
+                    .peekable(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut count = 0;
+    while let Some(index) = caches.iter_mut().filter_map(|c| c.peek().copied()).min() {
+        for cache in &mut caches {
+            while cache.next_if_eq(&index).is_some() {}
+        }
+        count += 1;
+    }
+    count
+}
+
 fn parse_series<E: ChartXml>(
     chart: &E,
     grouping: Option<&str>,
@@ -547,7 +638,9 @@ fn parse_series<E: ChartXml>(
 ) -> Vec<ChartSeries> {
     let cap = budget.series_cap();
     let varies = paints_points(chart);
-    let series = children(chart, "ser")
+    let mut elements = children(chart, "ser");
+    let series = elements
+        .by_ref()
         .enumerate()
         .take(cap)
         .map(|(index, series)| {
@@ -584,6 +677,7 @@ fn parse_series<E: ChartXml>(
                         }),
                 })
             });
+            budget.cut = false;
             let uses_x_as_category = category.is_none() && x_value.is_some();
             let (categories, mut x_values) = if uses_x_as_category {
                 parse_num_cache_with_strings(x_value, budget)
@@ -593,6 +687,18 @@ fn parse_series<E: ChartXml>(
             let values = parse_num_cache(value, budget);
             if !uses_x_as_category {
                 x_values = parse_num_cache(x_value, budget);
+            }
+            let bubble_sizes = child(series, "bubbleSize")
+                .map(|element| parse_num_cache(Some(element), budget))
+                .filter(|values| !values.is_empty());
+            if budget.cut {
+                let kept = [
+                    categories.len(),
+                    values.len(),
+                    x_values.len(),
+                    bubble_sizes.as_ref().map_or(0, Vec::len),
+                ];
+                budget.omitted_points += omitted_points(series, kept);
             }
             ChartSeries {
                 name: parse_series_name(series),
@@ -626,15 +732,16 @@ fn parse_series<E: ChartXml>(
                 }),
                 smooth: (val_attr(child(series, "smooth")) == Some("1")).then_some(true),
                 x_values: (!x_values.is_empty()).then_some(x_values),
-                bubble_sizes: child(series, "bubbleSize")
-                    .map(|element| parse_num_cache(Some(element), budget))
-                    .filter(|values| !values.is_empty()),
+                bubble_sizes,
                 data_labels: parse_data_labels(child(series, "dLbls"), budget),
                 line: parse_line(child(series, "spPr")),
             }
         })
         .collect::<Vec<_>>();
     budget.spend_series(series.len());
+    for element in elements {
+        budget.omit_series(element);
+    }
     series
 }
 
@@ -1286,6 +1393,8 @@ mod tests {
 
         let parsed = parse_chart_space(&space).expect("chart space parses");
         assert_eq!(parsed.plot_groups[0].series.len(), MAX_CHART_SERIES);
+        assert_eq!(parsed.omitted_series, 2_000 - MAX_CHART_SERIES);
+        assert_eq!(parsed.omitted_points, 0);
         assert_eq!(parsed.plot_groups[0].axis_ids.len(), MAX_AXIS_IDS);
         assert!(
             parsed.plot_groups[0].series.iter().all(|series| series
@@ -1970,6 +2079,17 @@ mod tests {
     }
 
     #[test]
+    fn limits_count_each_cut_point_once_across_category_and_value_caches() {
+        let truncated = outlying_points(1, "100001", "100000");
+        assert_eq!(truncated.omitted_points, 1);
+        let exhausted = outlying_points(3, "100000", "99999");
+        assert_eq!(exhausted.omitted_points, 2);
+        let series = outlying_points(MAX_CHART_SERIES + 2, "1", "0");
+        assert_eq!(series.omitted_series, 2);
+        assert_eq!(series.omitted_points, 2);
+    }
+
+    #[test]
     fn an_outlying_point_index_allocates_within_the_chart_budget() {
         for (count, index) in [("100000", "99999"), ("4294967295", "4294967294")] {
             let space = outlying_points(16, count, index);
@@ -2257,6 +2377,57 @@ mod tests {
                 vec![Node::el("c:plotArea", vec![group])],
             )],
         )
+    }
+
+    #[test]
+    fn a_pair_of_large_series_retains_all_values() {
+        let values = vec![3.0; 5_001];
+        let series = || Node::el("c:ser", vec![num_cache("c:val", &values)]);
+        let chart = plot_area(Node::el("c:lineChart", vec![series(), series()]));
+        let space = parse_chart_space(&chart).unwrap();
+        assert_eq!((space.omitted_series, space.omitted_points), (0, 0));
+        assert_eq!(space.plot_groups[0].series.len(), 2);
+        for series in &space.plot_groups[0].series {
+            assert_eq!(series.values, values);
+        }
+    }
+
+    #[test]
+    fn a_truncated_series_accounts_for_every_point() {
+        let count = MAX_POINTS + 7;
+        let series = Node::el("c:ser", vec![num_cache("c:val", &vec![1.0; count])]);
+        let space = parse_chart_space(&plot_area(Node::el("c:lineChart", vec![series]))).unwrap();
+        assert_eq!(space.omitted_points, 7);
+        assert_eq!(space.series[0].values.len() + space.omitted_points, count);
+    }
+
+    #[test]
+    fn a_blank_before_the_limit_does_not_hide_the_cut() {
+        let mut values = vec![1.0; MAX_POINTS + 2];
+        values[MAX_POINTS - 1] = f64::NAN;
+        let series = Node::el("c:ser", vec![num_cache("c:val", &values)]);
+        let space = parse_chart_space(&plot_area(Node::el("c:lineChart", vec![series]))).unwrap();
+        assert_eq!(
+            space.series[0].values.len() + space.omitted_points,
+            values.len()
+        );
+    }
+
+    #[test]
+    fn scatter_counts_a_missing_coordinate_once() {
+        let mut budget = Budget::new();
+        budget.spend_points(MAX_CHART_POINTS - 4);
+        let series = Node::el(
+            "c:ser",
+            vec![
+                num_cache("c:xVal", &[1.0, 2.0, 3.0]),
+                num_cache("c:yVal", &[4.0, 5.0, 6.0]),
+            ],
+        );
+        let chart = Node::el("c:scatterChart", vec![series]);
+        let parsed = parse_series(&chart, None, &[], &mut budget);
+        assert_eq!(parsed[0].values, [4.0]);
+        assert_eq!(budget.omitted_points, 2);
     }
 
     #[test]
@@ -2606,6 +2777,293 @@ mod tests {
     }
 
     #[test]
+    fn an_axis_title_is_not_taken_for_a_missing_chart_title() {
+        let axis_title = Node::el(
+            "c:title",
+            vec![Node::el(
+                "c:tx",
+                vec![Node::el(
+                    "c:rich",
+                    vec![Node::el(
+                        "a:p",
+                        vec![Node::el("a:r", vec![Node::text("a:t", "Revenue ($M)")])],
+                    )],
+                )],
+            )],
+        );
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "c:chart",
+                vec![
+                    Node::val("c:autoTitleDeleted", "1"),
+                    Node::el(
+                        "c:plotArea",
+                        vec![
+                            Node::el("c:barChart", vec![Node::val("c:barDir", "col")]),
+                            Node::el("c:valAx", vec![Node::val("c:axId", "2"), axis_title]),
+                        ],
+                    ),
+                ],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title, None);
+        assert!(parsed.title_text.is_none());
+        assert_eq!(
+            parsed.axis_list.unwrap()[0].title.as_deref(),
+            Some("Revenue ($M)")
+        );
+    }
+
+    fn rich_title(text: &str) -> Node {
+        Node::el(
+            "c:title",
+            vec![Node::el("c:rich", vec![Node::text("a:t", text)])],
+        )
+    }
+
+    #[test]
+    fn chart_and_axis_titles_are_kept() {
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "c:chart",
+                vec![
+                    Node::el(
+                        "c:plotArea",
+                        vec![
+                            Node::el("c:lineChart", Vec::new()),
+                            Node::el(
+                                "c:catAx",
+                                vec![Node::val("c:axId", "1"), rich_title("Month")],
+                            ),
+                            Node::el(
+                                "c:valAx",
+                                vec![Node::val("c:axId", "2"), rich_title("Revenue")],
+                            ),
+                        ],
+                    ),
+                    rich_title("Sales"),
+                ],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title.as_deref(), Some("Sales"));
+        let axes = parsed.axis_list.unwrap();
+        assert_eq!(axes[0].title.as_deref(), Some("Month"));
+        assert_eq!(axes[1].title.as_deref(), Some("Revenue"));
+    }
+
+    #[test]
+    fn chart_title_is_found_in_alternate_content() {
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "c:chart",
+                vec![
+                    Node::el(
+                        "mc:AlternateContent",
+                        vec![
+                            Node::el("mc:Choice", vec![rich_title("Sales")]),
+                            Node::el("mc:Fallback", vec![rich_title("Legacy")]),
+                        ],
+                    ),
+                    Node::el("c:plotArea", vec![Node::el("c:lineChart", Vec::new())]),
+                ],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title.as_deref(), Some("Sales"));
+    }
+
+    #[test]
+    fn chart_title_is_found_in_fallback_when_choice_has_no_title() {
+        let choice = Node::el("mc:Choice", vec![Node::val("c:autoTitleDeleted", "1")]);
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "c:chart",
+                vec![
+                    Node::el(
+                        "mc:AlternateContent",
+                        vec![choice, Node::el("mc:Fallback", vec![rich_title("Legacy")])],
+                    ),
+                    Node::el("c:plotArea", vec![Node::el("c:lineChart", Vec::new())]),
+                ],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title.as_deref(), Some("Legacy"));
+    }
+
+    #[test]
+    fn an_axis_title_in_a_wrapped_plot_area_leaves_the_chart_untitled() {
+        let plot_area = Node::el(
+            "c:plotArea",
+            vec![
+                Node::el("c:lineChart", Vec::new()),
+                Node::el(
+                    "c:valAx",
+                    vec![Node::val("c:axId", "2"), rich_title("Revenue")],
+                ),
+            ],
+        );
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "c:chart",
+                vec![Node::el(
+                    "mc:AlternateContent",
+                    vec![Node::el("mc:Choice", vec![plot_area])],
+                )],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title, None);
+        assert!(parsed.title_text.is_none());
+        assert_eq!(
+            parsed.axis_list.unwrap()[0].title.as_deref(),
+            Some("Revenue")
+        );
+    }
+
+    #[test]
+    fn chart_title_is_found_on_a_chart_root() {
+        let chart = Node::el(
+            "c:chart",
+            vec![
+                rich_title("Sales"),
+                Node::el("c:plotArea", vec![Node::el("c:lineChart", Vec::new())]),
+            ],
+        );
+        let parsed = parse_chart_space(&chart).expect("chart root parses");
+        assert_eq!(parsed.title.as_deref(), Some("Sales"));
+    }
+
+    #[test]
+    fn chart_title_is_found_on_a_chart_wrapped_in_alternate_content() {
+        let chart = Node::el(
+            "c:chart",
+            vec![
+                rich_title("Sales"),
+                Node::el(
+                    "c:plotArea",
+                    vec![Node::el("c:barChart", vec![Node::val("c:barDir", "bar")])],
+                ),
+            ],
+        );
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "mc:AlternateContent",
+                vec![Node::el("mc:Choice", vec![chart])],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title.as_deref(), Some("Sales"));
+    }
+
+    #[test]
+    fn chart_title_is_found_after_an_empty_chart_sibling() {
+        let space = Node::el(
+            "c:chartSpace",
+            vec![
+                Node::el("x:chart", Vec::new()),
+                Node::el(
+                    "c:chart",
+                    vec![
+                        rich_title("Sales"),
+                        Node::el("c:plotArea", vec![Node::el("c:lineChart", Vec::new())]),
+                    ],
+                ),
+            ],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title.as_deref(), Some("Sales"));
+    }
+
+    #[test]
+    fn a_title_outside_the_plot_area_is_still_read_in_document_order() {
+        let title = Node::el("x:title", vec![Node::text("x:v", "Metadata")]);
+        let extensions = Node::el("c:extLst", vec![Node::el("c:ext", vec![title])]);
+        let chart = Node::el(
+            "c:chart",
+            vec![
+                Node::el("c:plotArea", vec![Node::el("c:lineChart", Vec::new())]),
+                Node::el("c:legend", vec![extensions]),
+            ],
+        );
+        let parsed = parse_chart_space(&chart).expect("chart root parses");
+        assert_eq!(parsed.title.as_deref(), Some("Metadata"));
+    }
+
+    #[test]
+    fn a_chart_keeps_its_own_title_before_a_later_chart_sibling() {
+        let plot_area = Node::el(
+            "mc:AlternateContent",
+            vec![Node::el(
+                "mc:Choice",
+                vec![Node::el(
+                    "c:plotArea",
+                    vec![Node::el("c:lineChart", Vec::new())],
+                )],
+            )],
+        );
+        let space = Node::el(
+            "c:chartSpace",
+            vec![
+                Node::el("c:chart", vec![rich_title("Sales"), plot_area]),
+                Node::el(
+                    "x:chart",
+                    vec![
+                        Node::el("x:plotArea", Vec::new()),
+                        Node::el("x:title", vec![Node::text("x:v", "Metadata")]),
+                    ],
+                ),
+            ],
+        )
+        .attr("mc:Ignorable", "x");
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title.as_deref(), Some("Sales"));
+    }
+
+    #[test]
+    fn a_named_series_and_axis_title_leave_an_untitled_chart_untitled() {
+        let space = Node::el(
+            "c:chartSpace",
+            vec![Node::el(
+                "c:chart",
+                vec![Node::el(
+                    "c:plotArea",
+                    vec![
+                        Node::el(
+                            "c:lineChart",
+                            vec![Node::el(
+                                "c:ser",
+                                vec![Node::el("c:tx", vec![Node::text("c:v", "Sales")])],
+                            )],
+                        ),
+                        Node::el(
+                            "c:valAx",
+                            vec![Node::val("c:axId", "2"), rich_title("Revenue")],
+                        ),
+                    ],
+                )],
+            )],
+        );
+        let parsed = parse_chart_space(&space).expect("chart space parses");
+        assert_eq!(parsed.title, None);
+        assert!(parsed.title_text.is_none());
+        assert_eq!(parsed.series.len(), 1);
+        assert_eq!(parsed.series[0].name.as_deref(), Some("Sales"));
+        assert_eq!(
+            parsed.axis_list.unwrap()[0].title.as_deref(),
+            Some("Revenue")
+        );
+    }
+
+    #[test]
     fn character_spacing_parses_in_points_and_declines_an_absurd_one() {
         let space = |spacing: &str| {
             Node::el(
@@ -2641,6 +3099,132 @@ mod tests {
         assert_eq!(spacing("-150"), Some(-1.5));
         assert_eq!(spacing("400001"), None);
         assert_eq!(spacing(""), None);
+    }
+
+    #[test]
+    fn a_multi_level_cache_labels_its_categories_from_the_innermost_level() {
+        let points = |values: &[&str]| {
+            values
+                .iter()
+                .enumerate()
+                .map(|(index, value)| {
+                    Node::el("c:pt", vec![Node::text("c:v", value)]).attr("idx", &index.to_string())
+                })
+                .collect::<Vec<_>>()
+        };
+        let level = |values: &[&str]| Node::el("c:lvl", points(values));
+        let space = parse_chart_space(&plot_area(Node::el(
+            "c:barChart",
+            vec![Node::el(
+                "c:ser",
+                vec![
+                    Node::el(
+                        "c:cat",
+                        vec![Node::el(
+                            "c:multiLvlStrRef",
+                            vec![Node::el(
+                                "c:multiLvlStrCache",
+                                vec![
+                                    Node::val("c:ptCount", "3"),
+                                    level(&["Jan", "Feb", "Mar"]),
+                                    level(&["Q1"]),
+                                ],
+                            )],
+                        )],
+                    ),
+                    Node::el(
+                        "c:val",
+                        vec![Node::el("c:numCache", points(&["3", "1", "2"]))],
+                    ),
+                ],
+            )],
+        )))
+        .expect("chart space parses");
+        assert_eq!(
+            space.plot_groups[0].series[0].categories,
+            ["Jan", "Feb", "Mar"]
+        );
+    }
+
+    #[test]
+    fn a_multi_level_cache_keeps_gaps_in_its_innermost_level() {
+        let cache = Node::el(
+            "c:multiLvlStrCache",
+            vec![
+                Node::val("c:ptCount", "4"),
+                Node::el(
+                    "c:lvl",
+                    vec![
+                        Node::el("c:pt", vec![Node::text("c:v", "A")]).attr("idx", "0"),
+                        Node::el("c:pt", vec![Node::text("c:v", "C")]).attr("idx", "2"),
+                        Node::el("c:pt", vec![Node::text("c:v", "D")]).attr("idx", "3"),
+                    ],
+                ),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "Q1")])],
+                ),
+            ],
+        );
+        assert_eq!(
+            parse_string_cache(Some(&cache), &mut Budget::new()),
+            ["A", "", "C", "D"]
+        );
+    }
+
+    #[test]
+    fn a_three_level_cache_uses_the_first_levels_labels() {
+        let cache = Node::el(
+            "c:multiLvlStrCache",
+            vec![
+                Node::val("c:ptCount", "2"),
+                Node::el(
+                    "c:lvl",
+                    vec![
+                        Node::el("c:pt", vec![Node::text("c:v", "Jan")]),
+                        Node::el("c:pt", vec![Node::text("c:v", "Feb")]),
+                    ],
+                ),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "Q1")])],
+                ),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "2026")])],
+                ),
+            ],
+        );
+        assert_eq!(
+            parse_string_cache(Some(&cache), &mut Budget::new()),
+            ["Jan", "Feb"]
+        );
+    }
+
+    #[test]
+    fn a_multi_level_cache_reads_direct_points_when_the_first_level_is_empty() {
+        let cache = Node::el(
+            "c:multiLvlStrCache",
+            vec![
+                Node::val("c:ptCount", "1"),
+                Node::el("c:lvl", Vec::new()),
+                Node::el(
+                    "c:lvl",
+                    vec![Node::el("c:pt", vec![Node::text("c:v", "Q1")])],
+                ),
+                Node::el("c:pt", vec![Node::text("c:v", "Jan")]).attr("idx", "0"),
+            ],
+        );
+        assert_eq!(
+            parse_string_cache(Some(&cache), &mut Budget::new()),
+            ["Jan"]
+        );
+    }
+
+    #[test]
+    fn a_multi_level_cache_without_levels_or_points_has_no_categories() {
+        let cache = Node::el("c:multiLvlStrCache", vec![Node::val("c:ptCount", "2")]);
+        assert!(parse_string_cache(Some(&cache), &mut Budget::new()).is_empty());
     }
 
     #[test]

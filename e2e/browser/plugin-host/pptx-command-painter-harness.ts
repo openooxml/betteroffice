@@ -3,8 +3,8 @@ import { createCommandFramePainter } from '../../../packages/pptx-react/src/work
 import type { PeerlessViewSnapshot } from '../../../packages/pptx-react/src/worker/peerlessViewStore';
 
 export interface CommandPainterProbe {
-  pixels(primitive: SlidePrimitive, region: { x: number; y: number; width: number; height: number }, scale?: number):
-    Promise<{ actual: number[]; reference: number[] }>;
+  pixels(primitives: SlidePrimitive | SlidePrimitive[], region: { x: number; y: number; width: number; height: number },
+    scale?: number): Promise<{ actual: number[]; retained: number[]; reference: number[] }>;
 }
 
 declare global {
@@ -18,12 +18,14 @@ await font.load();
 await document.fonts.ready;
 
 window.__pptxCommandPainter = {
-  async pixels(primitive, region, scale = 1) {
+  async pixels(primitives, region, scale = 1) {
     const list: SlideDisplayList = { contractVersion: 1, width: 960, height: 540,
-      background: { kind: 'solid', color: '#ffffff' }, primitives: [primitive] };
+      background: { kind: 'solid', color: '#ffffff' }, primitives: Array.isArray(primitives) ? primitives : [primitives] };
     const canvas = document.createElement('canvas');
+    const retained = document.createElement('canvas');
     const reference = document.createElement('canvas');
-    const painter = createCommandFramePainter(canvas, { scale });
+    const painter = createCommandFramePainter(canvas, { scale, retainLayers: false });
+    const stage = createCommandFramePainter(retained, { scale });
     try {
       const frame = { displayList: list, frame: {
         slideId: 'slide', slideIndex: 0, slideRevision: 0, coversThroughSeq: 0,
@@ -38,7 +40,9 @@ window.__pptxCommandPainter = {
             hyperlink: null, table: null, canEditText: true } },
         thumbnails: new Map(), dirtyThumbnailIds: new Set<string>() };
       painter.paintFrame(frame, view);
-      if (!await painter.whenPainted()) throw new Error('Painter did not finish');
+      stage.paintFrame(frame, view);
+      if (!(await Promise.all([painter.whenPainted(), stage.whenPainted()])).every(Boolean))
+        throw new Error('Painter did not finish');
       sizeCanvasForSlide(reference, list, devicePixelRatio, scale);
       const ctx = reference.getContext('2d');
       if (!ctx) throw new Error('Reference canvas is unavailable');
@@ -50,7 +54,7 @@ window.__pptxCommandPainter = {
         return Array.from(ctx.getImageData(Math.round(region.x * factor), Math.round(region.y * factor),
           Math.round(region.width * factor), Math.round(region.height * factor)).data);
       };
-      return { actual: read(canvas), reference: read(reference) };
-    } finally { painter.dispose(); }
+      return { actual: read(canvas), retained: read(retained), reference: read(reference) };
+    } finally { painter.dispose(); stage.dispose(); }
   },
 };

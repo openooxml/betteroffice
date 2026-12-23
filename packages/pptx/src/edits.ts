@@ -96,7 +96,7 @@ export type PptxEditStep =
   | {
       op: 'setSlideBackground';
       target: PptxSlideTarget;
-      /** A solid or gradient fill; `null` removes the slide's own background. */
+      /** A solid, gradient, or pattern fill. `null` removes the slide's own background. */
       background: ShapeFill | null;
       /** The effective background, as `snapshot()` reports it. */
       expect?: { background: ShapeFill | null };

@@ -25,13 +25,15 @@ import type {
 import type { PptxEditorApi, PptxEditorProps, PptxInThreadEditorProps, PptxWorkerViewerApi } from './PptxEditor';
 import { PptxEditor, pptxLegacyEditorLoader } from './PptxEditor';
 import { paintSelection, SelectionOverlay } from './PptxEditorContent';
-import { EditorToolbar, PptxCommandProvider, ToolbarCommand, ToolbarCommandButton } from './index';
+import { definePptxPlugin, EditorToolbar, PptxCommandProvider, ToolbarCommand, ToolbarCommandButton } from './index';
+import type { PptxPluginContext, PptxPluginSelection } from './plugins/types';
 import { isMacPlatform } from './commands/descriptors';
 import { matchesChord } from '../../../shared/keyboard/match';
 import * as presenceRendering from './presence-rendering';
 import { workerEditorSessionOpener } from './worker/useEditableSessionPresentation';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import { MOUNTED } from './__fixtures__/mounted';
+import { engineKind } from '../../pptx/src/wasm/engine';
 
 const mod = () => (isMacPlatform() ? { metaKey: true } : { ctrlKey: true });
 
@@ -1141,7 +1143,7 @@ describe('PptxEditor host integration', () => {
     const snapshot = api!.handle.snapshot();
     expect(snapshot.slides.length).toBeGreaterThan(1);
     expect(view.queryByTestId('pptx-editor-toolbar')).toBeNull();
-    expect((view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
     expect(view.container.querySelector('button[aria-current="page"]')?.textContent).toContain('2');
 
     await act(async () => {
@@ -1188,6 +1190,109 @@ describe('PptxEditor host integration', () => {
 });
 
 describe('PptxEditor viewing transitions', () => {
+  it('blocks API and plugin selection in the in-thread editor when readOnlySelection turns off', async () => {
+    const opened: PptxEditorApi[] = [];
+    let context: PptxPluginContext<null> | undefined;
+    const plugin = definePptxPlugin({ id: 'selection', createState: () => null, onEvent(next) { context = next; } });
+    const props = { file: fixture, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }], plugins: [plugin],
+      onReady: (api: PptxEditorApi) => opened.push(api) };
+    const ui = (readOnly = false) => <PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly={readOnly} readOnlySelection={false} />;
+    const view = render(ui());
+    await waitFor(() => expect(opened).toHaveLength(1), { timeout: 15_000 });
+    const api = opened[0]!;
+    const slide = api.handle.snapshot().slides[0]!;
+    const shape = slide.shapes.find((candidate) => candidate.textStories.length > 0)!;
+    const target = { shapeId: shape.id, storyId: shape.textStories[0]!.id };
+    const options = { expectVersion: await api.version() };
+    act(() => { expect(api.selectText({ ...target, slide: 1, start: 0, end: 0 })).toBe(true); });
+    await waitFor(() => expect(context?.snapshot.selection?.target.kind).toBe('text'));
+
+    let reader: FileReader | undefined;
+    const read = spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader) { reader = this; });
+    try {
+      fireEvent.change(view.getByTestId('pptx-insert-image-input'), { target: { files: [new File(['png'], 'image.png', { type: 'image/png' })] } });
+      expect(reader).toBeDefined();
+      const stage = view.getByRole('application');
+      const extend = { key: 'ArrowRight', shiftKey: true };
+      expect(fireEvent.keyDown(stage, extend)).toBe(false);
+
+      act(() => { view.rerender(ui(true)); });
+      expect(fireEvent.keyDown(stage, extend)).toBe(true);
+      expect(fireEvent.keyDown(stage, { key: 'Tab' })).toBe(true);
+      act(() => { view.rerender(ui()); });
+      expect(fireEvent.keyDown(stage, { key: 'x' })).toBe(true);
+      act(() => { view.rerender(ui(true)); });
+      await act(async () => {
+        const flushed = api.flushPendingInput();
+        reader!.dispatchEvent(new Event('error'));
+        await expect(flushed).rejects.toThrow('failed to read the file');
+      });
+    } finally { read.mockRestore(); }
+    expect(context?.snapshot.selection?.target.kind).toBe('slide');
+
+    await act(async () => {
+      expect(api.selectText({ ...target, slide: 1, start: 0, end: 0 })).toBe(false);
+      expect(await context!.navigation.selectText({ ...target, slideId: slide.id, anchor: 0, focus: 0 }, options)).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
+      expect(await context!.navigation.selectShape({ slideId: slide.id, shapeId: shape.id }, options)).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
+    });
+    expect(context?.snapshot.selection?.target.kind).toBe('slide');
+    expect(opened).toHaveLength(1);
+  }, 60_000);
+
+  it('turning readOnlySelection off during a text drag keeps the release from selecting', async () => {
+    const opened: PptxEditorApi[] = [];
+    let selection: PptxPluginSelection = null;
+    const plugin = definePptxPlugin({ id: 'test.selection', createState: () => null, onEvent(_context, event) {
+      if (event.type === 'selection-change') selection = event.selection;
+    } });
+    const props = { file: fixture, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }], plugins: [plugin],
+      onReady: (api: PptxEditorApi) => opened.push(api) };
+    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly />);
+    await waitFor(() => expect(opened).toHaveLength(1), { timeout: 15_000 });
+    const api = opened[0];
+    const canvas = view.getByTestId('pptx-slide-canvas');
+    const frame = api.handle.layoutSlide(0);
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, frame.width, frame.height);
+    const captured = new Set<number>();
+    canvas.setPointerCapture = (pointerId) => { captured.add(pointerId); };
+    canvas.hasPointerCapture = (pointerId) => captured.has(pointerId);
+    canvas.releasePointerCapture = (pointerId) => { captured.delete(pointerId); };
+    const textAt = (x: number, y: number) => {
+      const hit = api.getPositionAtPoint(x, y);
+      return hit?.kind === 'text' ? hit : null;
+    };
+    let point: { x: number; y: number; shapeId: string; storyId: string } | undefined;
+    for (let y = 0; y < frame.height && !point; y += 8) {
+      for (let x = 0; x < frame.width; x += 8) {
+        const hits = [[x, y], [x + 60, y], [x - 24, y], [x + 84, y], [x, y - 12], [x, y + 12]]
+          .map(([hx, hy]) => textAt(hx!, hy!));
+        const first = hits[0];
+        if (first && hits.every((hit) => hit?.storyId === first.storyId) && first.position !== hits[1]!.position) {
+          point = { x, y, shapeId: first.shapeId, storyId: first.storyId };
+          break;
+        }
+      }
+    }
+    expect(point).toBeDefined();
+    const range = () => selection?.target.kind === 'text' && selection.target.anchor !== selection.target.focus;
+    const at = (dx: number) => ({ isPrimary: true, button: 0, pointerId: 4, clientX: point!.x + dx, clientY: point!.y });
+    await act(async () => {
+      expect(api.selectText({ slide: 1, shapeId: point!.shapeId, storyId: point!.storyId, start: 0, end: 0 })).toBe(true);
+    });
+    fireEvent.pointerDown(canvas, at(0));
+    expect(canvas.hasPointerCapture(at(0).pointerId)).toBe(true);
+    fireEvent.pointerMove(canvas, at(60));
+    await waitFor(() => expect(range()).toBe(true));
+    await act(async () => {
+      view.rerender(<PptxEditor legacySyncApi experimentalWorkerOpen={false} {...props} readOnly readOnlySelection={false} />);
+    });
+    expect(canvas.hasPointerCapture(at(0).pointerId)).toBe(false);
+    await waitFor(() => expect(range()).toBe(false));
+    fireEvent.pointerUp(canvas, at(60));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(range()).toBe(false);
+  }, 60_000);
+
   it('keeps the document open and restores editing when viewing mode ends', async () => {
     const opened: PptxEditorApi[] = [];
     const onReady = (api: PptxEditorApi) => opened.push(api);
@@ -1246,6 +1351,216 @@ describe('PptxEditor viewing transitions', () => {
     expect(api.handle.snapshot()).toEqual(edited);
     expect(opened).toHaveLength(1);
   }, 60_000);
+});
+
+describe('PptxEditor in-thread editing cues', () => {
+  const notesText = 'Remember the demo';
+  const shapeName = 'Test rectangle';
+  const textBoxName = 'Test text';
+  let file: Uint8Array;
+  let fonts: PptxFontFace[];
+
+  beforeAll(() => {
+    fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+    const deck = pptx.openPresentation(fixture, { fonts });
+    try {
+      const originalSlides = deck.snapshot().slides;
+      const { slideId } = deck.insertSlide(0);
+      const notesSlide = deck.insertSlide(1);
+      for (const slide of originalSlides) deck.deleteSlide(slide.id);
+      deck.addTextBox(slideId, {
+        name: textBoxName,
+        text: 'Select this text',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 24 },
+        rect: { x: 900_000, y: 1_000_000, width: 3_800_000, height: 1_400_000 },
+        textInsets: { left: 250_000, top: 250_000 },
+      });
+      deck.addShape(slideId, {
+        name: shapeName,
+        geometry: 'rect',
+        rect: { x: 5_000_000, y: 1_000_000, width: 2_000_000, height: 1_400_000 },
+        fill: '#D9EAF7',
+      });
+      deck.setSlideNotes(notesSlide.slideId, notesText);
+      file = deck.save();
+    } finally {
+      deck.dispose();
+    }
+  });
+
+  async function openLinkedText() {
+    const zip = await JSZip.loadAsync(file);
+    const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/);
+    const target = (await Promise.all(slides.map(async (part) => ({
+      path: part.name, xml: await part.async('string'),
+    })))).find(({ xml }) => xml.includes('Select this text'))!;
+    const action = 'ppaction://hlinkshowjump?jump=nextslide';
+    const link = '<a:hlinkClick action="' + action + '" tooltip="Read help"/>';
+    zip.file(target.path, target.xml.replace('</a:rPr><a:t>Select this text</a:t>',
+      link + '</a:rPr><a:t>docs</a:t>'));
+    const linked = await zip.generateAsync({ type: 'uint8array' });
+    const { api, view, slide } = await open(false, linked);
+    const shape = slide.shapes.find(({ name }) => name === textBoxName)!;
+    const saved = async () => (await JSZip.loadAsync(api.save())).file(target.path)!.async('string');
+    return { api, view, shape, saved, action };
+  }
+
+  it('keeps a whole link when typing over it, and brings it back with undo', async () => {
+    const { api, view, shape, saved, action } = await openLinkedText();
+    const storyId = shape.textStories[0]!.id;
+    act(() => {
+      expect(api.selectText({
+        slide: 1, shapeId: shape.id, storyId, start: 0, end: 'docs'.length,
+      })).toBe(true);
+    });
+    const stage = view.getByRole('application');
+    for (const key of 'help') fireEvent.keyDown(stage, { key });
+    const xml = await saved();
+    const run = xml.split('<a:r>').find((part) => part.includes('<a:t>help</a:t>'))!;
+    expect(run).toContain(action);
+    expect(run).toContain('tooltip="Read help"');
+    expect(run).not.toContain('hlinkClr');
+    const steps = ['hel', 'he', 'h', 'docs'];
+    const seen: string[] = [];
+    while (api.handle.canUndo() && seen.length <= steps.length) {
+      fireEvent.keyDown(stage, { key: 'z', ...mod() });
+      const runs = api.handle.story(storyId).paragraphs[0]!.runs;
+      seen.push(runs.map((run) => run.text).join(''));
+    }
+    // The native engine puts keys typed within half a second into one undo step.
+    expect(seen).toEqual(engineKind === 'native' ? steps.filter((text) => seen.includes(text)) : steps);
+    expect(seen[seen.length - 1]).toBe('docs');
+    expect(await saved()).toContain('<a:t>docs</a:t>');
+  }, 60_000);
+
+  it('uses the colour chosen at the caret inside a link', async () => {
+    const { api, view, shape, saved, action } = await openLinkedText();
+    const caret = { slide: 1, shapeId: shape.id, storyId: shape.textStories[0]!.id, start: 2, end: 2 };
+    act(() => { expect(api.selectText(caret)).toBe(true); });
+    await act(async () => {
+      expect(await api.commands.execute('textColor', { color: '#008833' })).toMatchObject({ ok: true });
+    });
+    const stage = view.getByRole('application');
+    for (const key of 'XY') fireEvent.keyDown(stage, { key });
+    const box = api.handle.layoutSlide(0).primitives.find((item) =>
+      item.kind === 'textBox' && item.storyId === caret.storyId);
+    if (box?.kind !== 'textBox') throw new Error('Missing link text');
+    const runs = box.paragraphs[0]!.runs;
+    expect(runs.map((run) => run.text).join('')).toBe('doXYcs');
+    expect(runs.find((run) => run.text === 'X')).toMatchObject({ color: '#008833', underline: true });
+    expect(runs.find((run) => run.text.includes('Y'))).toMatchObject({ color: runs[0]!.color, underline: true });
+    const parts = (await saved()).split('<a:r>');
+    const x = parts.find((part) => part.includes('<a:t>X</a:t>'))!;
+    const y = parts.find((part) => part.includes('<a:t>Y'))!;
+    expect(x).toContain(action);
+    expect(x).toContain('hlinkClr');
+    expect(y).toContain(action);
+    expect(y).not.toContain('hlinkClr');
+  }, 60_000);
+
+  async function open(readOnly: boolean, source = file) {
+    const opened: PptxEditorApi[] = [];
+    let selection: PptxPluginSelection = null;
+    const plugin = definePptxPlugin({ id: 'test.editing-cues', createState: () => null, onEvent(_context, event) {
+      if (event.type === 'selection-change') selection = event.selection;
+    } });
+    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={source} fonts={fonts}
+      readOnly={readOnly} plugins={[plugin]} onReady={(api) => { opened.push(api); }} />);
+    await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
+    const api = opened[0]!;
+    const frame = api.handle.layoutSlide(0);
+    const slide = api.handle.snapshot().slides[0]!;
+    const canvas = view.getByTestId('pptx-slide-canvas') as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, frame.width, frame.height);
+    canvas.setPointerCapture = () => {};
+    canvas.hasPointerCapture = () => false;
+    const click = (point: PointerEventInit) => {
+      fireEvent.pointerDown(canvas, point);
+      fireEvent.pointerUp(canvas, point);
+    };
+    const outlines = () => Array.from(canvas.parentElement!.querySelectorAll<HTMLSpanElement>('span[aria-hidden="true"]'))
+      .filter((span) => span.style.zIndex === '3');
+    return { view, api, frame, slide, canvas, click, outlines, selection: () => selection };
+  }
+
+  const pointer = (clientX: number, clientY: number): PointerEventInit => ({
+    clientX, clientY, button: 0, isPrimary: true, pointerId: 1,
+  });
+
+  for (const readOnly of [true, false]) {
+    const mode = readOnly ? 'read-only' : 'editable';
+
+    it(`applies ${mode} shape cues and emits shape selection`, async () => {
+      const { canvas, click, frame, outlines, selection, slide } = await open(readOnly);
+      const shape = slide.shapes.find(({ name }) => name === shapeName)!;
+      const bounds = frame.primitives.find(({ shapeId }) => shapeId === shape.id)!;
+      const point = pointer(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2);
+      fireEvent.pointerMove(canvas, point);
+      act(() => click(point));
+      await waitFor(() => expect(selection()).toEqual({
+        slide: 1, slideId: slide.id, target: { kind: 'shape', shapeId: shape.id },
+      }));
+      expect(canvas.style.cursor).toBe(readOnly ? 'default' : 'move');
+      expect(outlines()).toHaveLength(readOnly ? 0 : 1);
+    });
+
+    it(`applies ${mode} text cues and emits text selection after a click`, async () => {
+      const { api, canvas, click, frame, outlines, selection, slide } = await open(readOnly);
+      const text = slide.shapes.find((shape) => shape.name === textBoxName)!;
+      const storyId = text.textStories[0]!.id;
+      const box = frame.primitives.find((primitive) => primitive.kind === 'textBox' && primitive.shapeId === text.id);
+      if (box?.kind !== 'textBox') throw new Error('Missing test text box');
+      const line = box.lines[0]!;
+      const stop = line.caretStops[2]!;
+      const point = pointer(stop.x, line.y + line.height / 2);
+      const overlay = canvas.parentElement!.querySelector<HTMLCanvasElement>('canvas[aria-hidden="true"]')!;
+      const fills: Parameters<CanvasRenderingContext2D['fillRect']>[] = [];
+      const context = {
+        save() {}, restore() {}, setTransform() {}, fillStyle: '',
+        fillRect(...rect: Parameters<CanvasRenderingContext2D['fillRect']>) { fills.push(rect); },
+      } satisfies Pick<CanvasRenderingContext2D, 'save' | 'restore' | 'setTransform' | 'fillStyle' | 'fillRect'>;
+      const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+      fireEvent(document, new Event('visibilitychange'));
+      const getContext = spyOn(overlay, 'getContext').mockReturnValue(context as CanvasRenderingContext2D);
+      try {
+        act(() => expect(api.selectText({ slide: 1, shapeId: text.id, storyId, start: 0, end: 4 })).toBe(true));
+        expect(fills.some(([, , width]) => width > 1.5)).toBe(true);
+        fills.length = 0;
+        fireEvent.pointerMove(canvas, point);
+        expect(canvas.style.cursor).toBe('text');
+        act(() => click(point));
+        await waitFor(() => expect(selection()).toEqual({ slide: 1, slideId: slide.id, target: {
+          kind: 'text', shapeId: text.id, storyId, anchor: stop.position, focus: stop.position,
+        } }));
+        expect(fills.some(([, , width]) => width === 1.5)).toBe(!readOnly);
+        expect(outlines()).toHaveLength(readOnly ? 0 : 1);
+      } finally {
+        getContext.mockRestore();
+        if (visibility) Object.defineProperty(document, 'visibilityState', visibility);
+        else Reflect.deleteProperty(document, 'visibilityState');
+      }
+    });
+
+    it(`applies ${mode} speaker notes visibility and editability`, async () => {
+      const { api, view } = await open(readOnly);
+      const placeholder = 'Add speaker notes…';
+      if (readOnly) {
+        expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
+        expect(view.queryByPlaceholderText(placeholder)).toBeNull();
+        expect(view.queryByText('Speaker notes')).toBeNull();
+      } else {
+        const empty = view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement;
+        expect(view.getByPlaceholderText(placeholder)).toBe(empty);
+        expect(empty.value).toBe('');
+        expect(empty.disabled).toBe(false);
+      }
+      act(() => expect(api.goToSlide(2)).toBe(true));
+      const notes = view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement;
+      expect(notes.value).toBe(notesText);
+      expect(notes.disabled).toBe(readOnly);
+    });
+  }
 });
 
 describe('PptxEditor caret painting', () => {
@@ -2451,6 +2766,45 @@ describe('PptxEditor commands', () => {
     });
     expect(view.queryByTestId('pptx-editor-toolbar')).toBeNull();
     expect(view.getByTestId('pptx-present')).toBeDefined();
+  }, 60_000);
+
+  it('hides the slide panel and speaker notes', async () => {
+    let ready = false;
+    const fonts = faces();
+    const ui = (shown: boolean) => (
+      <PptxEditor legacySyncApi experimentalWorkerOpen={false} file={fixture} fonts={fonts}
+        showSlidePanel={shown} showNotes={shown} onReady={() => { ready = true; }} />
+    );
+    const view = render(ui(true));
+    await waitFor(() => expect(ready).toBe(true), { timeout: 15_000 });
+    expect(view.getByRole('complementary', { name: 'Slides' })).toBeDefined();
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    view.rerender(ui(false));
+    expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull();
+    expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
+  }, 60_000);
+
+  it('shows the proposal strip during a preview with the slide panel hidden', async () => {
+    const { view, api, story } = await open({ showSlidePanel: false });
+    expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull();
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    const slides = api.handle.snapshot().slides;
+    await act(async () => {
+      api.handle.propose('Review agent', 'Review both slides', [
+        { type: 'replaceText', storyId: story.id, start: 0, end: 0, text: 'Proposed ' },
+        { type: 'setSlideNotes', slideId: slides[1].id, text: 'Second slide' },
+      ]);
+      api.refreshProposals();
+    });
+    await waitFor(() => expect(view.getByTestId('pptx-proposal-slide-strip')).toBeDefined(), { timeout: 15_000 });
+    const panel = view.getByRole('complementary', { name: 'Slides' });
+    const expected = api.handle.proposalSlideStrip(api.handle.listProposals()[0].id).map((entry) => entry.slideId);
+    expect([...panel.querySelectorAll('button[data-slide-id]')].map((button) => button.getAttribute('data-slide-id'))).toEqual(expected);
+    expect(expected).toEqual(expect.arrayContaining(slides.slice(0, 2).map((slide) => slide.id)));
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    await act(async () => { await api.commands.execute('proposalDiff', { enabled: false }); });
+    await waitFor(() => expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull(), { timeout: 15_000 });
+    expect(view.queryByTestId('pptx-proposal-slide-strip')).toBeNull();
   }, 60_000);
 
   it('hides built-in commands in a host replacement toolbar', async () => {

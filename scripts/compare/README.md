@@ -24,6 +24,10 @@ CMP_RUN=scale CMP_INSTALL=install CMP_WBS=w300k CMP_N=6 CMP_BURN=1 CMP_EDITS=4 b
 
 [`sheets/gen.mjs`](sheets/gen.mjs) writes the synthetic 30,000-row workbook (`bun scripts/compare/sheets/gen.mjs <dir> w300k`) as `.xlsx` for BetterOffice and as an IWorkbookData snapshot for Univer, and prints both sha256 values. `results.json` and `summary.md` hold the frame rates and edit timings.
 
+Run `CMP_RUN=paired CMP_BO_REFS='main=HEAD,rel=@betteroffice/xlsx-react@0.6.1' CMP_ARMS=main,rel,main2 CMP_TRACE=1 bash scripts/compare/sheets/run.sh` for six paired rounds with `main2` sharing the `main` build. Choose generated shapes with `CMP_WBS=w100k,w300k` or add repository files with `CMP_XLSX_FILES=apps/demo/public/sample.xlsx`. For the injection self-test, add `load=HEAD` to `CMP_BO_REFS`, append `load` to `CMP_ARMS`, and set `CMP_INJECT_MS=8 CMP_INJECT_ARMS=load`.
+
+Use `CMP_WBS=wmedia CMP_ARMS=bo-xlsx` to measure open, scroll and edits on a 4,000-row workbook with merged titles and pictures.
+
 ## XLSX: formulas (Univer)
 
 ```sh

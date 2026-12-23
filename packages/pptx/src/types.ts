@@ -115,11 +115,18 @@ export interface ShapeGradient {
   stops: Array<{ position: number; color: ColorValue }>;
 }
 
+export interface PatternFill {
+  preset: string;
+  fg: ColorValue;
+  bg: ColorValue;
+}
+
 /** An authored fill as the deck stores it. */
 export interface ShapeFill {
   type: string;
   color?: ColorValue;
   gradient?: ShapeGradient;
+  pattern?: PatternFill;
 }
 
 export interface ShapeLineEnd {
@@ -170,6 +177,7 @@ export interface ShapeSnapshot {
   /** Hides this shape and its descendants; omitted when false. */
   hidden?: boolean;
   textBox?: boolean;
+  textAnchor?: TextVerticalAnchor;
   autofit?: TextAutofitMode;
   textInsets?: TextInsets;
   aspectRatioLocked?: boolean;
@@ -324,6 +332,9 @@ export interface TextReceipt {
   text: string;
 }
 
+/** Vertical text alignment (`a:bodyPr/@anchor`): top, center or bottom. */
+export type TextVerticalAnchor = 't' | 'ctr' | 'b';
+
 export type TextAutofitMode = 'normal' | 'none';
 
 /** Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU. */
@@ -339,8 +350,56 @@ export interface ShapeDraft {
   rect: ShapeRect;
   text: string;
   style: TextStyle;
+  textAnchor?: TextVerticalAnchor;
   autofit?: TextAutofitMode;
   textInsets?: TextInsets;
+}
+
+export interface ShapePoint {
+  x: number;
+  y: number;
+}
+
+export type PresetLineDash =
+  | 'solid'
+  | 'dot'
+  | 'dash'
+  | 'lgDash'
+  | 'dashDot'
+  | 'lgDashDot'
+  | 'lgDashDotDot'
+  | 'sysDash'
+  | 'sysDot'
+  | 'sysDashDot'
+  | 'sysDashDotDot';
+
+export type LineEndType = 'none' | 'triangle' | 'stealth' | 'diamond' | 'oval' | 'arrow';
+export type LineEndSize = 'sm' | 'med' | 'lg';
+
+export interface StrokeLineEnd {
+  type: LineEndType;
+  width?: LineEndSize | null;
+  length?: LineEndSize | null;
+}
+
+export type ConnectorGeometry =
+  | 'line'
+  | 'straightConnector1'
+  | 'bentConnector2'
+  | 'bentConnector3'
+  | 'bentConnector4'
+  | 'bentConnector5'
+  | 'curvedConnector2'
+  | 'curvedConnector3'
+  | 'curvedConnector4'
+  | 'curvedConnector5';
+
+export interface LineDraft {
+  name?: string;
+  from: ShapePoint;
+  to: ShapePoint;
+  geometry?: ConnectorGeometry;
+  stroke?: ShapeStroke;
 }
 
 export interface PresetShapeDraft {
@@ -348,6 +407,9 @@ export interface PresetShapeDraft {
   geometry: string;
   rect: ShapeRect;
   fill?: string | null;
+  text?: string;
+  style?: TextStyle;
+  textAnchor?: TextVerticalAnchor;
 }
 
 export interface PictureDraft {
@@ -362,6 +424,9 @@ export interface PictureDraft {
 export interface ShapeStroke {
   color?: string;
   widthPt?: number;
+  dash?: PresetLineDash;
+  headEnd?: StrokeLineEnd;
+  tailEnd?: StrokeLineEnd;
 }
 
 export interface ShapeFillReceipt {
@@ -462,6 +527,7 @@ export interface Stroke {
   color: string;
   width: number;
   dashed?: boolean;
+  dashStyle?: string;
   paint?: Paint;
   join?: 'round' | 'bevel' | 'miter';
   headEnd?: StrokeEnd;

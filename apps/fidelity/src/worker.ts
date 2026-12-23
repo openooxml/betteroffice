@@ -1,3 +1,5 @@
+import { numberedRunKey, parseCompactNumbered, type NumberedFormat } from '../../../scripts/office-quality/numbered-data.mjs';
+
 export interface Env {
   ASSETS: Fetcher;
   RENDERS?: R2Bucket;
@@ -8,6 +10,8 @@ const LEGACY_HOST = 'fidelity.betteroffice.dev';
 const PREFIXES = ['renders/', 'e2e/'];
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const POINTER = 'public, max-age=0, must-revalidate';
+const LARGE_PAGE = /^\/large\/([a-f0-9]{40})\/([1-9]\d*-[1-9]\d*)\/(docx|pptx|xlsx)\/([a-f0-9]{32})\/page_(\d{4,})\.(?:ours|ref)\.png$/;
+const LARGE_HEADERS = { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' };
 
 function allowed(path: string): boolean {
   return (
@@ -23,16 +27,40 @@ function moved(url: URL): Response {
   return Response.redirect(target.toString(), 301);
 }
 
-async function stored(request: Request, env: Env, path: string): Promise<Response> {
-  if (!env.RENDERS) return new Response('Renders are not configured', { status: 503 });
+async function stored(request: Request, env: Env, path: string, large = false): Promise<Response> {
+  const headers = new Headers(large ? LARGE_HEADERS : undefined);
+  if (!env.RENDERS) return new Response('Renders are not configured', { status: 503, headers });
   const object = await env.RENDERS.get(path, { onlyIf: request.headers });
-  if (!object) return new Response('Not found', { status: 404 });
-  const headers = new Headers();
-  object.writeHttpMetadata(headers);
+  if (!object) return new Response('Not found', { status: 404, headers });
+  if (large) headers.set('content-type', 'image/png');
+  else {
+    object.writeHttpMetadata(headers);
+    headers.set('cache-control', path.endsWith('.json') ? POINTER : IMMUTABLE);
+  }
   headers.set('etag', object.httpEtag);
-  headers.set('cache-control', path.endsWith('.json') ? POINTER : IMMUTABLE);
   if (!('body' in object)) return new Response(null, { status: 304, headers });
-  return new Response(object.body, { headers });
+  return new Response(request.method === 'HEAD' ? null : object.body, { headers });
+}
+
+async function largePage(request: Request, env: Env, url: URL): Promise<Response> {
+  const notFound = () => new Response('Not found', { status: 404, headers: LARGE_HEADERS });
+  const match = LARGE_PAGE.exec(url.pathname);
+  if (!match || match[0] !== url.pathname || url.search) return notFound();
+  const [, sha, run, format, token, digits] = match;
+  const page = Number(digits);
+  if (!Number.isSafeInteger(page) || page < 1 || String(page).padStart(4, '0') !== digits) return notFound();
+  const source = new URL('/large-set-numbered.json', url);
+  try {
+    const response = await env.ASSETS.fetch(new Request(source.href));
+    if (!response.ok) return notFound();
+    const manifest = parseCompactNumbered(await response.text());
+    if (manifest.commit !== sha || numberedRunKey(manifest.run_url) !== run ||
+        !Object.values(manifest.images?.[format as NumberedFormat] ?? {}).some((entry) =>
+          entry.token === token && page <= entry.pages)) return notFound();
+  } catch {
+    return notFound();
+  }
+  return stored(request, env, url.pathname.slice(1), true);
 }
 
 export default {
@@ -42,6 +70,7 @@ export default {
     const url = new URL(request.url);
     if (url.hostname === LEGACY_HOST) return moved(url);
     const { pathname } = url;
+    if (pathname.startsWith('/large/') && pathname !== '/large/') return largePage(request, env, url);
     if (!PREFIXES.some((prefix) => pathname.startsWith(`/${prefix}`))) return env.ASSETS.fetch(request);
     let path: string;
     try {

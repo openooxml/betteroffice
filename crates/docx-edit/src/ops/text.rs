@@ -1,11 +1,13 @@
 //! Text editing operations.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
+use crate::content_controls::lock_state;
 use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS};
 use crate::op::{LocRange, OpError, OpResult, Receipt, loc_in_bounds, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
@@ -14,7 +16,7 @@ use crate::ops::{
     adjacent_revision_id, adopt_pilcrow, block_embed_at, capture_pilcrow, last_pilcrow,
     paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed, position_chunks,
     position_chunks_indexed, range_chunks, range_chunks_observed_indexed, remove_units,
-    snapshot_range, utf16_len,
+    snapshot_range, snapshot_range_through_embeds, utf16_len,
 };
 use crate::provenance::PendingSplice;
 use crate::segments::{ParagraphIndex, SegmentIndex, utf16_byte_offset};
@@ -24,6 +26,25 @@ use crate::{
 };
 
 const FORBIDDEN_TEXT_CHARS: [char; 5] = ['\n', '\r', '\u{000B}', '\u{2028}', '\u{2029}'];
+
+pub(crate) fn xml_character(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..)
+}
+
+pub(crate) fn xml_text(text: &str) -> Cow<'_, str> {
+    if text.chars().all(xml_character) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().filter(|&ch| xml_character(ch)).collect())
+    }
+}
+
+pub(crate) fn edit_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\u{b}') {
+        return Cow::Borrowed(text);
+    }
+    xml_text(text)
+}
 
 pub(crate) struct IndexedReplacement {
     pub(crate) start: u32,
@@ -354,7 +375,43 @@ fn after_struck_text(
     (!block).then_some(at)
 }
 
-/// Stamps retained content, removes owned insertions, and protects the final pilcrow.
+/// Whether a content control's `w:lock` forbids deleting it: `sdtLocked` or `sdtContentLocked`
+/// (ECMA-376 Part 1, 17.5.2.23), on the control or on one nested in its content. A deletion that
+/// covers such a control leaves it in place.
+fn locked_against_deletion<T: ReadTxn>(control: &MapRef, txn: &T) -> bool {
+    lock_state(crate::map_string(control, txn, "lock").as_deref()).1
+        || matches!(control.get(txn, "content"), Some(Out::Any(content)) if holds_locked_control(&content))
+}
+
+/// Whether an inline control's frozen content holds a control locked against deletion.
+fn holds_locked_control(content: &Any) -> bool {
+    let Any::Array(items) = content else {
+        return false;
+    };
+    items.iter().any(|item| {
+        let Any::Map(item) = item else {
+            return false;
+        };
+        let Some(Any::Map(payload)) = item.get("payload") else {
+            return false;
+        };
+        item.get("kind") == Some(&Any::from("sdt"))
+            && (matches!(payload.get("lock"), Some(Any::String(lock)) if lock_state(Some(lock)).1)
+                || payload.get("content").is_some_and(holds_locked_control))
+    })
+}
+
+fn undeletable_control<T: ReadTxn>(chunk: &Chunk, txn: &T) -> bool {
+    let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+        return false;
+    };
+    matches!(
+        crate::map_string(map, txn, KIND_KEY).as_deref(),
+        Some("sdt" | "blockSdt")
+    ) && locked_against_deletion(map, txn)
+}
+
+/// Removes owned insertions and reports whether it stamped retained content.
 fn suggest_delete(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
@@ -363,7 +420,7 @@ fn suggest_delete(
     range: &StoryRange,
     chunks: &[Chunk],
     mut projection: Option<&mut IndexedReplacement>,
-) -> DeleteOutcome {
+) -> (DeleteOutcome, bool) {
     let (start, end) = (range.start, range.end);
     let final_pilcrow = chunks
         .iter()
@@ -373,6 +430,7 @@ fn suggest_delete(
         })
         .then(|| last_pilcrow(story, txn).map(|(index, _)| index))
         .flatten();
+    let mut stamped = false;
     let mut removed = 0;
     let mut changes = Vec::new();
     for chunk in chunks.iter().rev() {
@@ -382,6 +440,9 @@ fn suggest_delete(
             continue;
         }
         let overlap = overlap_end - overlap_start;
+        if undeletable_control(chunk, txn) {
+            continue;
+        }
         match &chunk.kind {
             ChunkKind::Pilcrow(map) => {
                 if Some(chunk.start) == final_pilcrow
@@ -397,6 +458,7 @@ fn suggest_delete(
                     Attrs::from([(Arc::from(DEL), revision.clone())]),
                 );
                 map.insert(txn, crate::PPR_DEL, revision.clone());
+                stamped = true;
             }
             ChunkKind::Text(_) | ChunkKind::Embed(_) => {
                 if chunk.attr_active(INS)
@@ -423,6 +485,7 @@ fn suggest_delete(
                         overlap,
                         Attrs::from([(Arc::from(DEL), revision.clone())]),
                     );
+                    stamped = true;
                     if let Some(projection) = projection.as_deref_mut() {
                         projection.mark_deleted(chunk, overlap_start, overlap_end, revision);
                     }
@@ -430,13 +493,92 @@ fn suggest_delete(
             }
         }
     }
-    DeleteOutcome { removed, changes }
+    (DeleteOutcome { removed, changes }, stamped)
 }
 
 /// Plain-mode delete with the R6 survival rule: when the range removes pilcrows, the surviving
 /// paragraph adopts the FIRST affected paragraph's pPr + paraId. The story's final pilcrow is
-/// never removed (Word keeps the last paragraph mark); content around it still is.
+/// never removed (Word keeps the last paragraph mark); content around it still is. A content
+/// control locked against deletion stays, as in Word; the spans around it go, the last first.
 pub(crate) fn plain_delete(
+    txn: &mut TransactionMut<'_>,
+    story: &TextRef,
+    start: u32,
+    end: u32,
+    chunks: &[Chunk],
+    replacement_has_content: bool,
+) -> DeleteOutcome {
+    let kept: Vec<u32> = chunks
+        .iter()
+        .filter(|chunk| chunk.start >= start && chunk.start < end)
+        .filter(|chunk| undeletable_control(chunk, &*txn))
+        .map(|chunk| chunk.start)
+        .collect();
+    if kept.is_empty() {
+        return plain_delete_span(txn, story, start, end, chunks, replacement_has_content);
+    }
+    let mut spans = Vec::new();
+    let mut from = start;
+    for at in kept {
+        if at > from {
+            spans.push((from, at));
+        }
+        from = at + 1;
+    }
+    if end > from {
+        spans.push((from, end));
+    }
+    let replacement_span = if replacement_has_content {
+        let content_start = chunks
+            .iter()
+            .skip_while(|chunk| chunk.end() <= start)
+            .take_while(|chunk| chunk.is_block_embed(txn))
+            .last()
+            .map_or(start, Chunk::end);
+        spans.iter().find(|(_, to)| *to > content_start).copied()
+    } else {
+        None
+    };
+    let mut outcome = DeleteOutcome {
+        removed: 0,
+        changes: Vec::new(),
+    };
+    for (from, to) in spans.into_iter().rev() {
+        let chunks =
+            snapshot_range_through_embeds(story, txn, from.saturating_sub(1), to.saturating_add(1));
+        let replaced = replacement_span == Some((from, to));
+        let span = plain_delete_span(txn, story, from, to, &chunks, replaced);
+        outcome.removed += span.removed;
+        outcome.changes.extend(span.changes);
+    }
+    outcome
+}
+
+/// Where text typed over a range goes once a plain delete kept a block control at its start:
+/// after the leading blocks, since text cannot come before a block in its paragraph.
+fn past_kept_blocks<T: ReadTxn>(
+    story: &TextRef,
+    txn: &T,
+    chunks: &[Chunk],
+    at: u32,
+    end: u32,
+) -> u32 {
+    if chunks.iter().any(|chunk| {
+        chunk.start >= at
+            && chunk.start < end
+            && chunk.is_block_embed(txn)
+            && undeletable_control(chunk, txn)
+    }) {
+        at + snapshot_range_through_embeds(story, txn, at, at.saturating_add(1))
+            .iter()
+            .take_while(|chunk| chunk.is_block_embed(txn))
+            .count() as u32
+    } else {
+        at
+    }
+}
+
+fn plain_delete_span(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     start: u32,
@@ -513,7 +655,7 @@ pub(crate) fn plain_delete(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props);
+            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }
@@ -528,7 +670,7 @@ impl EditingDoc {
         text: &str,
         policy: FormatPolicy,
     ) -> OpResult<Receipt> {
-        self.insert_text_observed(ctx, at, text, policy, |_| {})
+        self.insert_text_observed(ctx, at, &edit_text(text), policy, |_| {})
     }
 
     pub(crate) fn insert_text_observed(
@@ -771,10 +913,14 @@ impl EditingDoc {
             .filter(|bounds| range.start >= bounds.start && range.end <= bounds.pilcrow);
         let before_len = story.len(txn);
         observe(single);
-        let revision_id = ctx.is_suggesting().then(|| {
+        let mut fresh = false;
+        let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, DEL, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id(txn))
+                .unwrap_or_else(|| {
+                    fresh = true;
+                    self.next_id(txn)
+                })
         });
         let pending = PendingSplice::capture(
             self,
@@ -790,7 +936,11 @@ impl EditingDoc {
         let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
         let (result_end, outcome) = if let Some(id) = revision_id.as_ref() {
             let revision = revision_value(id, &ctx.revision_author());
-            let outcome = suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
+            let (outcome, stamped) =
+                suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
+            if fresh && !stamped {
+                revision_id = None;
+            }
             (range.end - outcome.removed, outcome)
         } else {
             let outcome = plain_delete(txn, &story, range.start, range.end, &chunks, false);
@@ -822,7 +972,12 @@ impl EditingDoc {
     /// unit (type-over keeps formatting); for a collapsed range it
     /// inherits like typing.
     pub fn replace_range(&self, ctx: &EditCtx, range: StoryRange, text: &str) -> OpResult<Receipt> {
-        self.replace_range_placed(ctx, range, text)
+        let text = self.replacement_text(&range, text);
+        if range.start == range.end && matches!(text, Cow::Owned(_)) && text.is_empty() {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_placed(ctx, range, &text)
             .map(|(receipt, _)| receipt)
     }
 
@@ -857,6 +1012,36 @@ impl EditingDoc {
         observe: impl FnOnce(&Attrs),
     ) -> OpResult<(Receipt, u32)> {
         self.replace_range_projected(ctx, range, text, Some((Some(marks), observe)))
+    }
+
+    fn replaces_forbidden_text(&self, range: &StoryRange) -> bool {
+        if range.start >= range.end {
+            return false;
+        }
+        let txn = self.yrs_doc().transact();
+        let Ok(story) = story_ref(&txn, &range.story) else {
+            return false;
+        };
+        snapshot_range(&story, &txn, range.start, range.end)
+            .iter()
+            .any(|chunk| {
+                let ChunkKind::Text(text) = &chunk.kind else {
+                    return false;
+                };
+                let mut at = chunk.start;
+                text.chars().any(|ch| {
+                    let selected = (range.start..range.end).contains(&at);
+                    at += ch.len_utf16() as u32;
+                    selected && !xml_character(ch)
+                })
+            })
+    }
+
+    pub(crate) fn replacement_text<'a>(&self, range: &StoryRange, text: &'a str) -> Cow<'a, str> {
+        match edit_text(text) {
+            Cow::Owned(_) if self.replaces_forbidden_text(range) => Cow::Borrowed(text),
+            filtered => filtered,
+        }
     }
 
     fn replace_range_projected(
@@ -970,12 +1155,16 @@ impl EditingDoc {
             .and_then(|index| index.bounds_at(txn, range.start))
             .filter(|bounds| range.start >= bounds.start && range.end <= bounds.pilcrow);
         let before_len = story.len(txn);
-        let revision_id = ctx.is_suggesting().then(|| {
+        let mut fresh = false;
+        let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, INS, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id(txn))
+                .unwrap_or_else(|| {
+                    fresh = true;
+                    self.next_id(txn)
+                })
         });
         let formatting = chunks
             .iter()
@@ -1048,7 +1237,7 @@ impl EditingDoc {
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
-                let outcome = suggest_delete(
+                let (outcome, stamped) = suggest_delete(
                     txn,
                     &story,
                     ctx,
@@ -1057,6 +1246,9 @@ impl EditingDoc {
                     &chunks,
                     projection.as_mut(),
                 );
+                if fresh && !stamped && total == 0 {
+                    revision_id = None;
+                }
                 if after.is_some() {
                     at -= outcome.removed;
                 }
@@ -1064,6 +1256,9 @@ impl EditingDoc {
             } else {
                 changes =
                     plain_delete(txn, &story, range.start, range.end, &chunks, total > 0).changes;
+                if total > 0 {
+                    at = past_kept_blocks(&story, txn, &chunks, at, range.end);
+                }
             }
         }
         let removed = before_len - story.len(txn);
@@ -1133,7 +1328,23 @@ impl EditingDoc {
         range: StoryRange,
         runs: &[RichRun],
     ) -> OpResult<Receipt> {
-        self.replace_range_rich_placed(ctx, range, runs)
+        let mut filtered = Cow::Borrowed(runs);
+        for (index, run) in runs.iter().enumerate() {
+            if let Cow::Owned(text) = edit_text(&run.text) {
+                if matches!(filtered, Cow::Borrowed(_)) && self.replaces_forbidden_text(&range) {
+                    break;
+                }
+                filtered.to_mut()[index].text = text;
+            }
+        }
+        if range.start == range.end
+            && matches!(filtered, Cow::Owned(_))
+            && filtered.iter().all(|run| run.text.is_empty())
+        {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_rich_placed(ctx, range, &filtered)
             .map(|(receipt, _)| receipt)
     }
 
@@ -1177,12 +1388,16 @@ impl EditingDoc {
         if total > 0 {
             crate::identity::promote_at(self, txn, &range.story, &story, at);
         }
-        let revision_id = ctx.is_suggesting().then(|| {
+        let mut fresh = false;
+        let mut revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, range.start, INS, &ctx.author)
                 .or_else(|| adjacent_revision_id(&chunks, range.start, DEL, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, INS, &ctx.author))
                 .or_else(|| adjacent_revision_id(&chunks, range.end, DEL, &ctx.author))
-                .unwrap_or_else(|| self.next_id(txn))
+                .unwrap_or_else(|| {
+                    fresh = true;
+                    self.next_id(txn)
+                })
         });
         let revision = revision_id
             .as_ref()
@@ -1202,7 +1417,11 @@ impl EditingDoc {
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
-                let outcome = suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
+                let (outcome, stamped) =
+                    suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
+                if fresh && !stamped && total == 0 {
+                    revision_id = None;
+                }
                 if after.is_some() {
                     at -= outcome.removed;
                 }
@@ -1217,6 +1436,9 @@ impl EditingDoc {
                     runs.iter().any(|run| !run.text.is_empty()),
                 )
                 .changes;
+                if total > 0 {
+                    at = past_kept_blocks(&story, txn, &chunks, at, range.end);
+                }
             }
         }
         let mut cursor = at;

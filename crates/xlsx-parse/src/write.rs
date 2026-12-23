@@ -38,7 +38,9 @@ use crate::xml::{
     encode_xstring, find_part, formula_text, resolve_part_path, text_attribute, text_event, xml_err,
 };
 
+mod annotations;
 mod app_titles;
+mod created_tables;
 mod fragment_rename;
 mod source_coordinates;
 mod style_derivation;
@@ -178,7 +180,7 @@ fn dxf_bytes(format: &DifferentialFormat) -> Vec<u8> {
     }
     if let Some(fill) = &format.fill {
         out.push_str(&format!(
-            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{}\"/></patternFill></fill>",
+            "<fill><patternFill><bgColor rgb=\"{}\"/></patternFill></fill>",
             argb(fill)
         ));
     }
@@ -327,12 +329,13 @@ pub fn serialize_workbook_with_active_sheet(
         ));
     }
     let cf_plan = CfPlan::new(wb);
+    let tables = created_tables::created_parts(wb, NS_MAIN, 0, &mut HashSet::new())?;
     let have_sst = !wb.shared_strings.is_empty();
     let have_styles = !wb.styles.is_empty() || !cf_plan.authored.is_empty();
     let mut parts = vec![
         (
             "[Content_Types].xml".to_string(),
-            content_types(wb, have_sst, have_styles)?,
+            content_types(wb, have_sst, have_styles, &tables)?,
         ),
         ("_rels/.rels".to_string(), root_rels()?),
         (
@@ -359,17 +362,32 @@ pub fn serialize_workbook_with_active_sheet(
     }
     for (i, sheet) in wb.sheets.iter().enumerate() {
         let links = HyperlinkPlan::new(sheet, &[], REL_HYPERLINK);
-        parts.push((
-            format!("xl/worksheets/sheet{}.xml", i + 1),
-            worksheet_xml_with_namespace(sheet, wb, NS_MAIN, NS_R, &links, None, i, &cf_plan)?,
-        ));
-        if !links.relationships.is_empty() {
+        let mut bytes =
+            worksheet_xml_with_namespace(sheet, wb, NS_MAIN, NS_R, &links, None, i, &cf_plan)?;
+        let mut relationships = (!links.relationships.is_empty())
+            .then(|| relationships_xml(&links.relationships))
+            .transpose()?;
+        let paths = created_tables::paths_on(&tables, i);
+        if !paths.is_empty() {
+            let (worksheet, linked) = created_tables::link_tables(
+                &bytes,
+                relationships.as_deref(),
+                &paths,
+                created_tables::REL_TABLE,
+                NS_R,
+            )?;
+            bytes = worksheet;
+            relationships = Some(linked);
+        }
+        parts.push((format!("xl/worksheets/sheet{}.xml", i + 1), bytes));
+        if let Some(relationships) = relationships {
             parts.push((
                 format!("xl/worksheets/_rels/sheet{}.xml.rels", i + 1),
-                relationships_xml(&links.relationships)?,
+                relationships,
             ));
         }
     }
+    parts.extend(tables.into_iter().map(|table| (table.path, table.bytes)));
     Ok(parts)
 }
 
@@ -716,20 +734,18 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         validate_alternate_content(wb, package, &claimed, sheet_axes, false)?;
     }
     let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
+    let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
-        let renamed_template = source
-            .filter(|source| source.is_worksheet())
-            .and_then(|source| {
-                fragment_rename::rename_preserved_fragments(&source.template, &edits)
-                    .ok()
-                    .flatten()
-            });
+        let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
+        let patched_template = match source.filter(|source| source.is_worksheet()) {
+            Some(source) => followed_template(source, &edits, axes, &axes_by_name)?,
+            None => None,
+        };
         let original = plan
             .origin
             .and_then(|origin| package.original_workbook.sheets.get(origin));
         let provenance = shared_string_cells.get(index).unwrap_or(&empty_provenance);
-        let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
         let output = match source {
             Some(source) if source.is_worksheet() => {
                 if shared_strings_stable
@@ -748,7 +764,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                         })
                     })
                 {
-                    if let Some(template) = &renamed_template {
+                    if let Some(template) = &patched_template {
                         parts.set(
                             plan.path.clone(),
                             template.render(Vec::new(), worksheet_child_rank)?,
@@ -761,7 +777,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                     wb,
                     original,
                     source,
-                    renamed_template.as_ref().unwrap_or(&source.template),
+                    patched_template.as_ref().unwrap_or(&source.template),
                     package,
                     provenance,
                     shared_string_plan.as_ref(),
@@ -808,6 +824,46 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         }
     }
 
+    let created = created_tables::created_parts(
+        wb,
+        main_namespace,
+        created_tables::last_table_id(wb, package)?,
+        &mut used_paths,
+    )?;
+    if !created.is_empty() {
+        let relationship_type = relationship_type(package, "table", created_tables::REL_TABLE);
+        for (index, plan) in sheets.iter().enumerate() {
+            let paths = created_tables::paths_on(&created, index);
+            if paths.is_empty() {
+                continue;
+            }
+            let worksheet = parts
+                .get(&plan.path)
+                .ok_or_else(|| missing_part(&plan.path))?;
+            let relationships = relationship_part_path(&plan.path);
+            let (worksheet, linked) = created_tables::link_tables(
+                worksheet,
+                parts.get(&relationships),
+                &paths,
+                &relationship_type,
+                &relationship_namespace,
+            )?;
+            parts.set(plan.path.clone(), worksheet)?;
+            parts.set(relationships, linked)?;
+        }
+    }
+    let created = created
+        .into_iter()
+        .map(|table| {
+            parts.set(table.path.clone(), table.bytes)?;
+            Ok(table.path)
+        })
+        .collect::<Result<Vec<_>, ParseError>>()?;
+
+    for (path, bytes) in annotations::followed_comment_parts_of(package, &claimed, sheet_axes)? {
+        parts.set(path, bytes)?;
+    }
+
     if let Some(view_plan) = &view_plan {
         for (index, sheet) in sheets.iter().enumerate() {
             if let Some(bytes) = parts.get(&sheet.path)
@@ -844,6 +900,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             shared_strings.as_ref(),
             styles.as_ref(),
             theme.as_ref(),
+            &created,
             edited,
             &pruned,
         )?,
@@ -1510,6 +1567,65 @@ pub(crate) fn preserved_fragment_failures(
         .collect()
 }
 
+/// A source worksheet's template with its preserved formulas following the sheet renames and its
+/// data validations following the row and column edits; `None` when neither changes it. A
+/// rename the formulas cannot follow is refused at edit time, so it keeps the source formulas.
+fn followed_template(
+    source: &PreservedSheet,
+    edits: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let renamed = renamed_template_of(source, edits);
+    let template = renamed.as_ref().unwrap_or(&source.template);
+    Ok(annotations::followed_validations(template, &source.path, axes, axes_by_name)?.or(renamed))
+}
+
+/// Whether the comments and data validations of `wb`'s source sheets move with the row and
+/// column edits `sheet_axes` records; an error names what a save could not place.
+pub(crate) fn annotations_follow(
+    wb: &Workbook,
+    package: &PreservedPackage,
+    origins: &[Option<usize>],
+    sheet_axes: &[Option<SheetAxes>],
+) -> Result<bool, ParseError> {
+    if sheet_axes.iter().flatten().all(SheetAxes::is_identity) {
+        return Ok(false);
+    }
+    let claimed = claimed_origins(package, origins);
+    let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
+    let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
+    let mut moves =
+        !annotations::followed_comment_parts_of(package, &claimed, sheet_axes)?.is_empty();
+    for (index, origin) in claimed.iter().enumerate() {
+        let Some(source) = origin
+            .and_then(|origin| package.sheets.get(origin))
+            .filter(|source| source.is_worksheet())
+        else {
+            continue;
+        };
+        let axes = sheet_axes.get(index).and_then(Option::as_ref);
+        let template = renamed_template_of(source, &edits);
+        moves |= annotations::followed_validations(
+            template.as_ref().unwrap_or(&source.template),
+            &source.path,
+            axes,
+            &axes_by_name,
+        )?
+        .is_some();
+    }
+    Ok(moves)
+}
+
+fn renamed_template_of(
+    source: &PreservedSheet,
+    edits: &fragment_rename::SheetEdits,
+) -> Option<XmlTemplate> {
+    fragment_rename::rename_preserved_fragments(&source.template, edits)
+        .ok()
+        .flatten()
+}
+
 fn claimed_origins(package: &PreservedPackage, origins: &[Option<usize>]) -> Vec<Option<usize>> {
     let mut claimed = HashSet::new();
     origins
@@ -2133,12 +2249,14 @@ fn relationships_xml(relationships: &[Relationship]) -> Result<Vec<u8>, ParseErr
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merged_content_types(
     package: &PreservedPackage,
     sheets: &[PlannedSheet],
     shared_strings: Option<&PlannedPart>,
     styles: Option<&PlannedPart>,
     theme: Option<&PlannedPart>,
+    created_tables: &[String],
     edited: bool,
     pruned: &HashSet<String>,
 ) -> Result<Vec<u8>, ParseError> {
@@ -2195,6 +2313,10 @@ fn merged_content_types(
                 .and_then(|source| source_content_type(package, &source.path))
                 .unwrap_or(CT_THEME),
         );
+    }
+
+    for path in created_tables {
+        desired.insert(normalized_part_name(path), created_tables::CT_TABLE);
     }
 
     let mut source_owned = HashSet::from([normalized_part_name("xl/workbook.xml")]);
@@ -2367,7 +2489,12 @@ fn write_empty_element(
     Ok(())
 }
 
-fn content_types(wb: &Workbook, have_sst: bool, have_styles: bool) -> Result<Vec<u8>, ParseError> {
+fn content_types(
+    wb: &Workbook,
+    have_sst: bool,
+    have_styles: bool,
+    tables: &[created_tables::CreatedPart],
+) -> Result<Vec<u8>, ParseError> {
     doc(|w| {
         w.create_element("Types")
             .with_attribute(("xmlns", NS_CT))
@@ -2411,6 +2538,13 @@ fn content_types(wb: &Workbook, have_sst: bool, have_styles: bool) -> Result<Vec
                     w.create_element("Override")
                         .with_attribute(("PartName", part.as_str()))
                         .with_attribute(("ContentType", CT_WORKSHEET))
+                        .write_empty()?;
+                }
+                for table in tables {
+                    let part = format!("/{}", table.path);
+                    w.create_element("Override")
+                        .with_attribute(("PartName", part.as_str()))
+                        .with_attribute(("ContentType", created_tables::CT_TABLE))
                         .write_empty()?;
                 }
                 Ok(())
@@ -4456,11 +4590,10 @@ fn source_dxf_count(template: &XmlTemplate) -> Result<usize, ParseError> {
         return Ok(0);
     };
     let mut reader = crate::xml::reader(&pool.bytes);
-    let mut buf = Vec::new();
     let mut depth = 0;
     let mut count = 0;
     loop {
-        match crate::xml::next_event(&mut reader, &mut buf, &mut depth)? {
+        match crate::xml::next_event(&mut reader, &mut depth)? {
             Event::Start(e) if depth == 2 && e.local_name().as_ref() == b"dxf" => count += 1,
             Event::Eof => return Ok(count),
             _ => {}

@@ -815,6 +815,27 @@ pub fn merge_paragraph_formatting(
                     &source.hanging_indent_chars,
                 ),
             );
+            cross_unit(
+                (
+                    &mut result.indent_first_line,
+                    &mut result.indent_first_line_chars,
+                ),
+                (&source.indent_first_line, &source.indent_first_line_chars),
+            );
+            if source.indent_first_line.is_none() && source.indent_first_line_chars == Some(0.0) {
+                result.hanging_indent = None;
+            }
+            if source.indent_first_line.is_some() && source.indent_first_line_chars.is_none() {
+                result.hanging_indent_chars = None;
+            }
+            cross_unit(
+                (&mut result.indent_left, &mut result.indent_left_chars),
+                (&source.indent_left, &source.indent_left_chars),
+            );
+            cross_unit(
+                (&mut result.indent_right, &mut result.indent_right_chars),
+                (&source.indent_right, &source.indent_right_chars),
+            );
             if let Some(source) = &source.borders {
                 result.borders = Some(merge_borders(target.borders.as_ref(), source));
             }
@@ -1010,6 +1031,8 @@ pub struct TableFormatting {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableRowFormatting {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_margins: Option<CellMargins>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<TableMeasurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1332,6 +1355,16 @@ pub fn merge_row_formatting(
         (None, Some(source)) => Some(source.clone()),
         (Some(target), Some(source)) => {
             let mut value = target.clone();
+            if let Some(source) = &source.cell_margins {
+                let mut merged = target.cell_margins.clone().unwrap_or_default();
+                overlay(&mut merged.top, &source.top);
+                overlay(&mut merged.bottom, &source.bottom);
+                overlay(&mut merged.left, &source.left);
+                overlay(&mut merged.right, &source.right);
+                overlay(&mut merged.start, &source.start);
+                overlay(&mut merged.end, &source.end);
+                value.cell_margins = Some(merged);
+            }
             overlay(&mut value.height, &source.height);
             overlay(&mut value.height_rule, &source.height_rule);
             overlay(&mut value.header, &source.header);
@@ -1567,6 +1600,19 @@ fn overlay_indent_kind(
     if source_value.is_some() {
         *value = *source_value;
         *hanging = *source_hanging;
+    }
+}
+
+/// Reconciles a twips length with its character-unit twin after `source` overlays
+/// the inherited pair.
+fn cross_unit(
+    (length, chars): (&mut Option<f64>, &mut Option<f64>),
+    (source_length, source_chars): (&Option<f64>, &Option<f64>),
+) {
+    match (source_length, source_chars) {
+        (None, Some(value)) if *value == 0.0 && length.is_some() => *length = Some(0.0),
+        (Some(_), None) => *chars = None,
+        _ => {}
     }
 }
 
@@ -1809,6 +1855,61 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_writing_one_indent_unit_replaces_the_inherited_pair() {
+        let props = |xml: &str| {
+            let style = root(xml);
+            parse_paragraph_properties(style.child("w", "pPr"), None).unwrap()
+        };
+        let normal = props(
+            r#"<w:style><w:pPr><w:ind w:firstLineChars="200" w:firstLine="200"/></w:pPr></w:style>"#,
+        );
+        let heading = props(r#"<w:style><w:pPr><w:ind w:firstLineChars="0"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&normal), Some(&heading)).unwrap();
+        assert_eq!(merged.indent_first_line, Some(0.0));
+        assert_eq!(merged.indent_first_line_chars, Some(0.0));
+
+        let twips = props(r#"<w:style><w:pPr><w:ind w:firstLine="480"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&normal), Some(&twips)).unwrap();
+        assert_eq!(merged.indent_first_line, Some(480.0));
+        assert_eq!(merged.indent_first_line_chars, None);
+
+        let left =
+            props(r#"<w:style><w:pPr><w:ind w:left="420" w:leftChars="200"/></w:pPr></w:style>"#);
+        let flush = props(r#"<w:style><w:pPr><w:ind w:leftChars="0"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&left), Some(&flush)).unwrap();
+        assert_eq!(merged.indent_left, Some(0.0));
+    }
+
+    #[test]
+    fn zero_character_indent_preserves_an_absent_twip_indent() {
+        let props = |xml: &str| {
+            let style = root(xml);
+            parse_paragraph_properties(style.child("w", "pPr"), None).unwrap()
+        };
+        let parent = props(r#"<w:style><w:pPr><w:spacing w:after="120"/></w:pPr></w:style>"#);
+        let child = props(r#"<w:style><w:pPr><w:ind w:leftChars="0"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&parent), Some(&child)).unwrap();
+        let without_parent = merge_paragraph_formatting(None, Some(&child)).unwrap();
+        assert_eq!(merged.indent_left, None);
+        assert_eq!(merged.indent_left, without_parent.indent_left);
+    }
+
+    #[test]
+    fn twip_first_line_clears_the_inherited_character_hanging_indent() {
+        let props = |xml: &str| {
+            let style = root(xml);
+            parse_paragraph_properties(style.child("w", "pPr"), None).unwrap()
+        };
+        let parent = props(r#"<w:style><w:pPr><w:ind w:hangingChars="150"/></w:pPr></w:style>"#);
+        let child = props(r#"<w:style><w:pPr><w:ind w:firstLine="420"/></w:pPr></w:style>"#);
+        let merged = merge_paragraph_formatting(Some(&parent), Some(&child)).unwrap();
+        assert_eq!(merged.indent_first_line, Some(420.0));
+        assert_eq!(merged.hanging_indent, None);
+        assert_eq!(merged.indent_first_line_chars, None);
+        assert_eq!(merged.hanging_indent_chars, None);
+    }
+
+    #[test]
     fn optional_typography_parses_and_overlays_independently() {
         for (attribute, expected) in [
             ("", true),
@@ -1976,6 +2077,40 @@ mod tests {
             "9".repeat(10_000)
         ));
         assert_eq!(parse_run_properties(Some(&run), None), None);
+    }
+
+    #[test]
+    fn row_merge_keeps_cell_margins_from_either_side_and_the_source_side_wins() {
+        let measurement = |value: f64| TableMeasurement {
+            value,
+            kind: "dxa".to_owned(),
+        };
+        let target = TableRowFormatting {
+            cell_margins: Some(CellMargins {
+                top: Some(measurement(20.0)),
+                left: Some(measurement(10.0)),
+                ..CellMargins::default()
+            }),
+            ..TableRowFormatting::default()
+        };
+        let source = TableRowFormatting {
+            cell_margins: Some(CellMargins {
+                bottom: Some(measurement(30.0)),
+                left: Some(measurement(180.0)),
+                ..CellMargins::default()
+            }),
+            ..TableRowFormatting::default()
+        };
+        let merged = merge_row_formatting(Some(&target), Some(&source)).unwrap();
+        let margins = merged.cell_margins.unwrap();
+        assert_eq!(margins.top, Some(measurement(20.0)));
+        assert_eq!(margins.bottom, Some(measurement(30.0)));
+        assert_eq!(margins.left, Some(measurement(180.0)));
+        assert_eq!(
+            merge_row_formatting(Some(&target), None),
+            Some(target.clone())
+        );
+        assert_eq!(merge_row_formatting(None, Some(&source)), Some(source));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! rehearses the fork's update against an untouched copy of the base, and adopts it as one
 //! transaction.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -16,14 +17,15 @@ use yrs::updates::decoder::Decode;
 use yrs::{Any, Map, Out, ReadTxn, StateVector, Text, Transact, TransactionMut, Update};
 
 use crate::content_controls::{
-    ContentControlSelector, ControlRecord, ControlValue, Site, ValueUnavailable, content_items,
-    item_stamped,
+    ContentControlSelector, ControlRecord, ControlValue, Inventory, Site, ValueUnavailable,
+    checkbox_state, content_items, item_stamped, lock_state,
 };
 use crate::ops::content_control::{
     ControlFill, ParagraphFill, TextRefusal, fill_text, formatting, inline_content, property_patch,
+    unsupported_char,
 };
 use crate::ops::paragraph::{ParagraphRecord, StylePlan, plan_paragraph_style};
-use crate::ops::text::{OverlayRun, RichRun, validate_text};
+use crate::ops::text::{OverlayRun, RichRun, edit_text, validate_text, xml_character};
 use crate::ops::utf16_len;
 use crate::read_types::Anchor;
 use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
@@ -107,7 +109,7 @@ fn clock_entropy() -> u64 {
     }
 }
 
-fn splitmix64(mut value: u64) -> u64 {
+pub(crate) fn splitmix64(mut value: u64) -> u64 {
     value = value.wrapping_add(0x9e37_79b9_7f4a_7c15);
     value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -116,14 +118,16 @@ fn splitmix64(mut value: u64) -> u64 {
 
 pub(crate) fn mint_nonce(client_id: u64, entropy: u64) -> u64 {
     let sequence = NONCE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    mix_nonce(client_id, sequence, entropy, clock_entropy())
+}
+
+pub(crate) fn mix_nonce(client_id: u64, sequence: u64, entropy: u64, clock: u64) -> u64 {
     splitmix64(
-        splitmix64(sequence ^ client_id.rotate_left(32))
-            ^ splitmix64(entropy)
-            ^ splitmix64(clock_entropy()),
+        splitmix64(sequence ^ client_id.rotate_left(32)) ^ splitmix64(entropy) ^ splitmix64(clock),
     )
 }
 
-/// Who asked for a batch. Provenance only: history and revision authorship are separate.
+/// Numbered-style paragraph inserts require a non-Agent source.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EditSource {
@@ -230,6 +234,9 @@ pub enum EditOperation {
         target: ParagraphTarget,
         style_id: String,
     },
+    InsertPageBreakAfter {
+        target: ParagraphTarget,
+    },
     InsertSectionBreakAfter {
         target: ParagraphTarget,
         kind: String,
@@ -244,6 +251,12 @@ pub enum EditOperation {
     SetContentControlText {
         target: ContentControlSelector,
         text: String,
+    },
+    /// Ticks or clears a `w14:checkbox` content control: its `w14:checked` state and its glyph,
+    /// which takes the matching `w14:checkedState` or `w14:uncheckedState` character and font.
+    SetCheckbox {
+        target: ContentControlSelector,
+        checked: bool,
     },
     /// Returns the `clear` marks to what the styles give, then writes the `set` marks, over a
     /// non-empty range of one paragraph.
@@ -292,24 +305,6 @@ impl EditStep {
             expect: None,
             suggest: None,
         }
-    }
-}
-
-impl Serialize for EditStep {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error as _;
-        let mut value = serde_json::to_value(&self.operation).map_err(S::Error::custom)?;
-        if let Value::Object(object) = &mut value {
-            if let Some(expect) = &self.expect {
-                let expect = serde_json::to_value(expect).map_err(S::Error::custom)?;
-                object.insert("expect".to_owned(), expect);
-            }
-            if let Some(suggest) = &self.suggest {
-                let suggest = serde_json::to_value(suggest).map_err(S::Error::custom)?;
-                object.insert("suggest".to_owned(), suggest);
-            }
-        }
-        value.serialize(serializer)
     }
 }
 
@@ -430,6 +425,9 @@ mod wire {
             target: ParagraphTarget,
             style_id: String,
         },
+        InsertPageBreakAfter {
+            target: ParagraphTarget,
+        },
         InsertSectionBreakAfter {
             target: ParagraphTarget,
             kind: String,
@@ -441,6 +439,10 @@ mod wire {
         SetContentControlText {
             target: ContentControlSelector,
             text: String,
+        },
+        SetCheckbox {
+            target: ContentControlSelector,
+            checked: bool,
         },
         FormatText {
             target: TextTarget,
@@ -579,10 +581,12 @@ impl<'a> BatchStep<'a> {
             | EditOperation::FormatText { target, .. } => Some(target.story()),
             EditOperation::InsertParagraphs { target, .. }
             | EditOperation::SetParagraphStyle { target, .. }
+            | EditOperation::InsertPageBreakAfter { target }
             | EditOperation::InsertSectionBreakAfter { target, .. } => Some(target.story.as_str()),
             EditOperation::DeleteParagraphs { story, .. } => Some(story.as_str()),
             EditOperation::SetSectionProperties { .. }
-            | EditOperation::SetContentControlText { .. } => None,
+            | EditOperation::SetContentControlText { .. }
+            | EditOperation::SetCheckbox { .. } => None,
         }
     }
 }
@@ -832,6 +836,10 @@ enum Effect {
         at: u32,
         records: Vec<ParagraphRecord>,
     },
+    PageBreak {
+        at: u32,
+        split: bool,
+    },
     RemoveParagraphs {
         start: u32,
         end: u32,
@@ -856,7 +864,9 @@ impl Effect {
     /// The story index the effect starts at, for effects that shift later indices.
     fn shifting_start(&self) -> Option<u32> {
         match self {
-            Self::Insert { at, .. } | Self::Paragraphs { at, .. } => Some(*at),
+            Self::Insert { at, .. } | Self::Paragraphs { at, .. } | Self::PageBreak { at, .. } => {
+                Some(*at)
+            }
             Self::Replace { start, .. }
             | Self::Delete { start, .. }
             | Self::Rich { start, .. }
@@ -914,6 +924,7 @@ struct Planned {
     effect: Option<Effect>,
     shape: Shape,
     removed: Vec<String>,
+    /// Paragraphs guaranteed before staging.
     new_paragraph_count: u32,
     suggest: bool,
     control: Option<ResolvedControl>,
@@ -948,6 +959,7 @@ struct Plan {
     source: EditSource,
     steps: Vec<Planned>,
     direct: bool,
+    first_numbered_refusal: Option<EditFailure>,
 }
 
 #[derive(Clone, Copy)]
@@ -1147,9 +1159,22 @@ fn inserted_units(step: &BatchStep<'_>) -> (usize, usize) {
             );
         }
     };
-    let units = |text: &str, runs: &Option<Vec<TextRun>>| match runs {
-        Some(runs) => runs.iter().map(|run| utf16_len(&run.text) as usize).sum(),
-        None => utf16_len(text) as usize,
+    let length = |text: &str| {
+        if matches!(step.operation, EditOperation::ReplaceText { .. }) {
+            return text.encode_utf16().count();
+        }
+        text.chars()
+            .filter(|&ch| xml_character(ch) || ch == '\u{b}')
+            .map(char::len_utf16)
+            .sum::<usize>()
+    };
+    let units = |text: &str, runs: &Option<Vec<TextRun>>| {
+        length(text)
+            + runs
+                .iter()
+                .flatten()
+                .map(|run| length(&run.text))
+                .sum::<usize>()
     };
     match &step.operation {
         EditOperation::InsertText { text, runs, .. }
@@ -1183,11 +1208,17 @@ fn check_budget(steps: &[BatchStep<'_>]) -> Result<(), EditFailure> {
         )));
     }
     if paragraphs > MAX_INSERTED_PARAGRAPHS {
-        return Err(limit(format!(
-            "a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"
-        )));
+        return Err(paragraph_limit());
     }
     Ok(())
+}
+
+fn paragraph_limit() -> EditFailure {
+    failure(
+        EditFailureCode::LimitExceeded,
+        format!("a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"),
+        None,
+    )
 }
 
 /// What a text step or new paragraph holds.
@@ -1214,30 +1245,41 @@ impl<'a> Content<'a> {
     }
 
     /// The runs to insert; `runs` must be non-empty and every run's text too.
-    fn runs(self, target: &EditTarget) -> Result<Vec<OverlayRun>, EditFailure> {
+    fn runs(self, target: &EditTarget, replaced: &str) -> Result<Vec<OverlayRun>, EditFailure> {
+        let filter = replaced.chars().all(xml_character);
+        let clean = |text: &'a str| {
+            if filter {
+                edit_text(text)
+            } else {
+                Cow::Borrowed(text)
+            }
+        };
         let runs = match self {
-            Self::Plain(text) => return Ok(vec![OverlayRun::plain(text)]),
+            Self::Plain(text) => return Ok(vec![OverlayRun::plain(&clean(text))]),
             Self::Runs(runs) => runs,
         };
         if runs.is_empty() {
             return Err(invalid("runs must hold at least one run", target));
         }
-        runs.iter()
-            .map(|run| {
-                if run.text.is_empty() {
-                    return Err(invalid("a run's text must not be empty", target));
-                }
-                let overlay = match &run.marks {
-                    Some(marks) => crate::format::text_marks_overlay(marks)
-                        .map_err(|message| invalid(message, target))?,
-                    None => Vec::new(),
-                };
-                Ok(OverlayRun {
-                    text: run.text.clone(),
+        let mut content = Vec::with_capacity(runs.len());
+        for run in runs {
+            if run.text.is_empty() {
+                return Err(invalid("a run's text must not be empty", target));
+            }
+            let overlay = match &run.marks {
+                Some(marks) => crate::format::text_marks_overlay(marks)
+                    .map_err(|message| invalid(message, target))?,
+                None => Vec::new(),
+            };
+            let text = clean(&run.text);
+            if !text.is_empty() {
+                content.push(OverlayRun {
+                    text: text.into_owned(),
                     overlay,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        Ok(content)
     }
 }
 
@@ -1339,7 +1381,8 @@ fn plan_selection<T: ReadTxn>(
     selection: Selection,
     replacement: Replacement<'_>,
 ) -> Result<Planned, EditFailure> {
-    guard(expect, &selection.text(), &requested)?;
+    let selected = selection.text();
+    guard(expect, &selected, &requested)?;
     let story = selection.view.story.clone();
     views.check_story_writable(&story, &requested)?;
     check_opaque_order(views, source, &story, &requested)?;
@@ -1358,7 +1401,8 @@ fn plan_selection<T: ReadTxn>(
     let ctx = edit_ctx(suggest, &requested)?;
     let suggesting = suggest.is_some();
     let content = match replacement {
-        Replacement::Insert(content, _) | Replacement::Text(content) => content.runs(&requested)?,
+        Replacement::Insert(content, _) => content.runs(&requested, "")?,
+        Replacement::Text(content) => content.runs(&requested, &selected)?,
         Replacement::Rich(_) | Replacement::Delete => Vec::new(),
     };
     let inserted: Vec<&str> = match replacement {
@@ -1459,7 +1503,6 @@ fn plan_selection<T: ReadTxn>(
         }
         Ok((raw_start, raw_end))
     };
-    let selected = selection.text();
     let (start, end) = (selection.start, selection.end);
     let (claims, effect, shape) = match replacement {
         Replacement::Insert(_, edge) => {
@@ -1587,14 +1630,30 @@ fn plan_selection<T: ReadTxn>(
     })
 }
 
-fn plan_insert_paragraphs<T: ReadTxn>(
+#[derive(Default)]
+struct NumberedInserts<'a> {
+    enabled: bool,
+    first_refusal: Option<EditFailure>,
+    paragraphs: Vec<(u32, usize, &'a str, Cow<'a, str>)>,
+    styles: HashMap<&'a str, docx_parse::StyleMap>,
+}
+
+fn unmarked_paragraph_text(paragraph: &ParagraphInput) -> Option<&str> {
+    match paragraph.runs.as_deref() {
+        None => Some(&paragraph.text),
+        Some([run]) if run.marks.as_ref().is_none_or(serde_json::Map::is_empty) => Some(&run.text),
+        _ => None,
+    }
+}
+
+fn plan_insert_paragraphs<'a, T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
     index: u32,
     step: &EditStep,
-    target: &ParagraphTarget,
-    at: TargetEdge,
-    paragraphs: &[ParagraphInput],
+    (target, at): (&ParagraphTarget, TargetEdge),
+    paragraphs: &'a [ParagraphInput],
+    numbered: &mut NumberedInserts<'a>,
 ) -> Result<Planned, EditFailure> {
     let requested = EditTarget::Paragraph(target.clone());
     let (story, anchor_index) = views.paragraph(target, EditTextView::Accepted)?;
@@ -1628,9 +1687,16 @@ fn plan_insert_paragraphs<T: ReadTxn>(
         ));
     }
     let anchor_style = anchor.mark.style_id();
+    let allow_numbered = at == TargetEdge::End
+        && numbered.enabled
+        && target.story == "body"
+        && paragraphs.iter().all(|paragraph| {
+            paragraph.style_id.is_some() && unmarked_paragraph_text(paragraph).is_some()
+        });
     let mut records = Vec::with_capacity(paragraphs.len());
     for paragraph in paragraphs {
-        let runs = Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested)?;
+        let runs =
+            Content::of(&paragraph.text, &paragraph.runs, &requested)?.runs(&requested, "")?;
         for run in &runs {
             validate_text(&run.text).map_err(|_| {
                 invalid(
@@ -1652,24 +1718,53 @@ fn plan_insert_paragraphs<T: ReadTxn>(
             .styled_paragraph(style)
             .map_err(|message| invalid(message, &requested))?;
         if settle_style_numbering(&mut styled.properties) {
-            let named = style.map_or_else(
-                || "the default paragraph style".to_owned(),
-                |id| format!("style {id:?}"),
-            );
-            return Err(unsupported(
-                format!(
-                    "{named} defines list numbering, which v1 batches do not apply; {NUMBERING_FOLLOW_UP}"
-                ),
-                &requested,
-            ));
+            let first = numbered.first_refusal.get_or_insert_with(|| {
+                let named = style.map_or_else(
+                    || "the default paragraph style".to_owned(),
+                    |id| format!("style {id:?}"),
+                );
+                unsupported(
+                    format!(
+                        "{named} defines list numbering, which v1 batches do not apply; {NUMBERING_FOLLOW_UP}"
+                    ),
+                    &requested,
+                )
+                .at(index)
+            });
+            let refused = || (*first).clone();
+            let text = edit_text(unmarked_paragraph_text(paragraph).ok_or_else(&refused)?);
+            let id = paragraph.style_id.as_deref().ok_or_else(&refused)?;
+            if !allow_numbered
+                || text.is_empty()
+                || !text.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+            {
+                return Err(refused());
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) = numbered.styles.entry(id) {
+                let index = views.doc().source_index().ok_or_else(&refused)?;
+                entry.insert(
+                    source
+                        .numbered_insert_styles(id, &index)
+                        .ok_or_else(refused)?,
+                );
+            }
+            numbered.paragraphs.push((index, records.len(), id, text));
+            records.push(ParagraphRecord {
+                text: String::new(),
+                runs: Vec::new(),
+                properties: Vec::new(),
+                run: Vec::new(),
+            });
+            continue;
         }
+        let (text, runs) = if paragraph.runs.is_some() {
+            (String::new(), runs)
+        } else {
+            (runs.into_iter().next().unwrap().text, Vec::new())
+        };
         records.push(ParagraphRecord {
-            text: paragraph.text.clone(),
-            runs: if paragraph.runs.is_some() {
-                runs
-            } else {
-                Vec::new()
-            },
+            text,
+            runs,
             properties: styled.properties,
             run: styled.run,
         });
@@ -2197,13 +2292,20 @@ fn control_run_properties(payload: &HashMap<String, yrs::Any>) -> Option<Value> 
     .ok()
 }
 
+/// What a content-control step writes.
+#[derive(Clone, Copy)]
+enum ControlEdit<'a> {
+    Text(&'a str),
+    Checkbox(bool),
+}
+
 fn plan_control<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
     index: u32,
     step: &EditStep,
     selector: &ContentControlSelector,
-    text: &str,
+    edit: ControlEdit<'_>,
 ) -> Result<Vec<Planned>, EditFailure> {
     let requested = EditTarget::ContentControl {
         selector: selector.clone(),
@@ -2221,9 +2323,16 @@ fn plan_control<T: ReadTxn>(
     };
     let current = match &control.value {
         ControlValue::Text { text } => Some(text.as_str()),
-        ControlValue::Unavailable { .. } => None,
+        ControlValue::Checkbox { .. } | ControlValue::Unavailable { .. } => None,
     };
+    if matches!(edit, ControlEdit::Checkbox(_)) && step.expect.is_some() {
+        return Err(invalid(
+            "checkbox steps do not take expect".to_owned(),
+            &requested,
+        ));
+    }
     if let Some(expected) = &step.expect
+        && !(matches!(edit, ControlEdit::Text(_)) && control.metadata.control_type == "checkbox")
         && current != Some(expected.text.as_str())
     {
         return Err(failure(
@@ -2252,18 +2361,23 @@ fn plan_control<T: ReadTxn>(
             "the control lives in source content the session does not edit",
         ));
     }
-    if !matches!(
-        control.metadata.control_type.as_str(),
-        "plainText" | "richText"
-    ) {
-        return Err(refuse(
-            EditFailureCode::Unsupported,
-            EditFailureReason::UnsupportedControlType,
-            &format!(
-                "{} controls are not filled with text",
-                control.metadata.control_type
-            ),
-        ));
+    let control_type = control.metadata.control_type.as_str();
+    match edit {
+        ControlEdit::Text(_) if !matches!(control_type, "plainText" | "richText") => {
+            return Err(refuse(
+                EditFailureCode::Unsupported,
+                EditFailureReason::UnsupportedControlType,
+                &format!("{control_type} controls are not filled with text"),
+            ));
+        }
+        ControlEdit::Checkbox(_) if control_type != "checkbox" => {
+            return Err(refuse(
+                EditFailureCode::Unsupported,
+                EditFailureReason::UnsupportedControlType,
+                &format!("{control_type} controls are not checkboxes"),
+            ));
+        }
+        _ => {}
     }
     if control.metadata.data_bound {
         return Err(refuse(
@@ -2297,14 +2411,39 @@ fn plan_control<T: ReadTxn>(
             "the control's lock or data binding cannot be read reliably from its XML",
         ));
     }
-    if control.effective_lock.content {
+    let locked = match edit {
+        ControlEdit::Text(_) => control.effective_lock.content,
+        ControlEdit::Checkbox(_) => match ancestor_lock(&inventory, record) {
+            AncestorLock::Bound => {
+                return Err(refuse(
+                    EditFailureCode::Unsupported,
+                    EditFailureReason::BoundControl,
+                    "a control containing it is bound to custom XML data",
+                ));
+            }
+            AncestorLock::Unreadable => {
+                return Err(refuse(
+                    EditFailureCode::Unsupported,
+                    EditFailureReason::UnknownLock,
+                    "the lock or data binding of a control containing it cannot be read reliably from its XML",
+                ));
+            }
+            AncestorLock::Locked => true,
+            AncestorLock::Open => lock_state(control.metadata.lock.as_deref()).0,
+        },
+    };
+    if locked {
         return Err(refuse(
             EditFailureCode::LockedTarget,
             EditFailureReason::ContentLocked,
             "the control's content is locked",
         ));
     }
-    if control.parent_control_id.is_some() || record.children {
+    let nested = match edit {
+        ControlEdit::Text(_) => control.parent_control_id.is_some() || record.children,
+        ControlEdit::Checkbox(_) => record.children,
+    };
+    if nested {
         return Err(refuse(
             EditFailureCode::Unsupported,
             EditFailureReason::NestedControls,
@@ -2369,6 +2508,14 @@ fn plan_control<T: ReadTxn>(
             "the control holds content other than text, tabs and line breaks",
         ));
     }
+    let text = match edit {
+        ControlEdit::Text(text) => text,
+        ControlEdit::Checkbox(checked) => {
+            return plan_checkboxes(
+                views, source, index, &inventory, position, resolved, checked,
+            );
+        }
+    };
     let allow_breaks =
         control.metadata.control_type == "richText" || control.multi_line == Some(true);
     let text = fill_text(text, allow_breaks).map_err(|refusal| match refusal {
@@ -2398,7 +2545,7 @@ fn plan_control<T: ReadTxn>(
         })?;
         let unchanged = match &target.control.value {
             ControlValue::Text { text: current } => *current == text,
-            ControlValue::Unavailable { .. } => false,
+            ControlValue::Checkbox { .. } | ControlValue::Unavailable { .. } => false,
         };
         let fill = Fill {
             index,
@@ -2549,6 +2696,288 @@ fn plan_inline_fill<T: ReadTxn>(
         new_paragraph_count: 0,
         suggest: false,
         control,
+        also_changes: None,
+        companion: false,
+    })
+}
+
+/// What the controls around a box say about changing its value.
+enum AncestorLock {
+    Open,
+    Locked,
+    Bound,
+    /// One of them has a lock or data binding its XML and the parser disagree on.
+    Unreadable,
+}
+
+/// A group control's lock protects the content around the controls it holds, not their values,
+/// so a box inside one can be ticked, as in Word; an ancestor the inventory cannot find locks.
+fn ancestor_lock(inventory: &Inventory, record: &ControlRecord) -> AncestorLock {
+    let mut parent = record.control.parent_control_id.as_deref();
+    while let Some(id) = parent {
+        let Some(ancestor) = inventory
+            .records
+            .iter()
+            .find(|candidate| candidate.id() == id)
+        else {
+            return AncestorLock::Locked;
+        };
+        let control = &ancestor.control;
+        if control.metadata.data_bound {
+            return AncestorLock::Bound;
+        }
+        if ancestor
+            .safety
+            .as_ref()
+            .is_some_and(|safety| safety.uncertain)
+        {
+            return AncestorLock::Unreadable;
+        }
+        if lock_state(control.metadata.lock.as_deref()).0
+            && control.metadata.control_type != "group"
+        {
+            return AncestorLock::Locked;
+        }
+        parent = control.parent_control_id.as_deref();
+    }
+    AncestorLock::Open
+}
+
+/// A `setCheckbox` step: the box and each copy other stories reading its part hold.
+fn plan_checkboxes<T: ReadTxn>(
+    views: &mut Views<'_, T>,
+    source: &SourceMetadata,
+    index: u32,
+    inventory: &Inventory,
+    position: usize,
+    resolved: EditTarget,
+    checked: bool,
+) -> Result<Vec<Planned>, EditFailure> {
+    let copies = inventory.companions.get(&position).into_iter().flatten();
+    let mut planned = Vec::new();
+    for (copy, target) in std::iter::once(&inventory.records[position])
+        .chain(copies.map(|copy| &inventory.records[*copy]))
+        .enumerate()
+    {
+        let mut step = plan_checkbox(views, source, index, target, &resolved, checked)?;
+        step.companion = copy > 0;
+        planned.push(step);
+    }
+    Ok(planned)
+}
+
+/// Ticks or clears one inline box: its `w14:checked` state in the captured properties and the
+/// text of its one glyph run. The glyph renders in the state's font, in the three slots Word
+/// writes for it; the run's complex-script font and its other formatting stay as they are.
+fn plan_checkbox<T: ReadTxn>(
+    views: &mut Views<'_, T>,
+    source: &SourceMetadata,
+    index: u32,
+    record: &ControlRecord,
+    resolved: &EditTarget,
+    checked: bool,
+) -> Result<Planned, EditFailure> {
+    let refuse = |code: EditFailureCode, reason: EditFailureReason, message: &str| {
+        control_failure(code, reason, message, resolved)
+    };
+    let unsupported = |message: &str| {
+        refuse(
+            EditFailureCode::Unsupported,
+            EditFailureReason::UnsupportedChildren,
+            message,
+        )
+    };
+    let Site::Inline { raw, para_id } = &record.site else {
+        return Err(refuse(
+            EditFailureCode::Unsupported,
+            EditFailureReason::NestedControls,
+            "only a checkbox embedded in a paragraph can be set",
+        ));
+    };
+    if record.control.metadata.showing_placeholder {
+        return Err(unsupported("the checkbox shows its placeholder"));
+    }
+    let payload = &record.payload;
+    let unreadable = |message: String| {
+        refuse(
+            EditFailureCode::Unsupported,
+            EditFailureReason::UnsupportedControlType,
+            &format!("the checkbox state cannot be read: {message}"),
+        )
+    };
+    let Some(yrs::Any::String(raw_properties)) = payload.get("rawPropertiesXml") else {
+        return Err(unreadable("its properties were not captured".to_owned()));
+    };
+    let captured = docx_parse::checkbox_checked_xml(raw_properties)
+        .map_err(|error| unreadable(error.to_string()))?;
+    if payload.get("checked") != Some(&yrs::Any::Bool(captured)) {
+        return Err(unreadable(
+            "its captured properties and its parsed state disagree".to_owned(),
+        ));
+    }
+    let raw_properties = docx_parse::set_checkbox_checked_xml(raw_properties, checked)
+        .map_err(|error| unreadable(error.to_string()))?;
+    let Some(yrs::Any::String(json)) = payload.get("propertiesJson") else {
+        return Err(unreadable("its properties were not captured".to_owned()));
+    };
+    let mut properties: Value =
+        serde_json::from_str(json).map_err(|error| unreadable(error.to_string()))?;
+    let (target_state, other_state) = if checked {
+        ("checkedState", "uncheckedState")
+    } else {
+        ("uncheckedState", "checkedState")
+    };
+    let state = properties.get(target_state);
+    let code = state
+        .and_then(|state| state.get("value"))
+        .and_then(Value::as_str)
+        .unwrap_or(if checked { "2612" } else { "2610" });
+    let glyph = u32::from_str_radix(code, 16)
+        .ok()
+        .and_then(char::from_u32)
+        .filter(|glyph| !unsupported_char(*glyph) && !matches!(glyph, '\t' | '\n' | '\r'))
+        .ok_or_else(|| unreadable(format!("{code:?} is not a glyph's character code")))?;
+    let font = state
+        .and_then(|state| state.get("font"))
+        .and_then(Value::as_str)
+        .filter(|font| !font.is_empty());
+    let other_has_font = properties
+        .get(other_state)
+        .and_then(|state| state.get("font"))
+        .and_then(Value::as_str)
+        .is_some_and(|font| !font.is_empty());
+    let [yrs::Any::Map(run)] = content_items(payload) else {
+        return Err(unsupported("the checkbox glyph is not one text run"));
+    };
+    let one_character = |text: &str| text.chars().count() == 1;
+    if !matches!(run.get("kind"), Some(yrs::Any::String(kind)) if kind.as_ref() == "text")
+        || !matches!(run.get("text"), Some(yrs::Any::String(text)) if one_character(text))
+        || item_stamped(run)
+    {
+        return Err(unsupported("the checkbox glyph is not one text run"));
+    }
+    let has_value = payload
+        .get("value")
+        .is_some_and(|value| !matches!(value, yrs::Any::Null | yrs::Any::Undefined));
+    let unchanged = checkbox_state(payload) == Some(checked) && !has_value;
+    let effect = if unchanged {
+        None
+    } else {
+        if font.is_none() && other_has_font {
+            return Err(unreadable(format!("{target_state} names no font")));
+        }
+        let mut run = (**run).clone();
+        run.insert("text".to_owned(), yrs::Any::from(glyph.to_string()));
+        if let Some(font) = font {
+            let mut attrs = match run.get("attrs") {
+                Some(yrs::Any::Map(attrs)) => (**attrs).clone(),
+                _ => HashMap::new(),
+            };
+            let named = yrs::Any::from(font);
+            let mut family = match attrs.get("fontFamily") {
+                Some(yrs::Any::Map(family)) => (**family).clone(),
+                _ => HashMap::new(),
+            };
+            let mut changed = false;
+            for (slot, theme) in [
+                ("ascii", "asciiTheme"),
+                ("hAnsi", "hAnsiTheme"),
+                ("eastAsia", "eastAsiaTheme"),
+            ] {
+                if family.get(slot) != Some(&named) {
+                    family.insert(slot.to_owned(), named.clone());
+                    changed = true;
+                }
+                let themed = family
+                    .get(theme)
+                    .is_some_and(|font| !matches!(font, yrs::Any::Null | yrs::Any::Undefined));
+                if themed {
+                    family.remove(theme);
+                    changed = true;
+                }
+            }
+            if changed {
+                attrs.insert("fontFamily".to_owned(), yrs::Any::from(family));
+                run.insert("attrs".to_owned(), yrs::Any::from(attrs));
+            }
+        }
+        if let Some(object) = properties.as_object_mut() {
+            object.insert("checked".to_owned(), Value::Bool(checked));
+            if let Some(Value::Object(state)) = object.get_mut("controlState") {
+                state.insert("checked".to_owned(), Value::Bool(checked));
+            }
+            object.insert(
+                "rawPropertiesXml".to_owned(),
+                Value::String(raw_properties.clone()),
+            );
+        }
+        let mut patch = vec![
+            ("checked".to_owned(), yrs::Any::Bool(checked)),
+            (
+                "rawPropertiesXml".to_owned(),
+                yrs::Any::from(raw_properties),
+            ),
+            (
+                "propertiesJson".to_owned(),
+                yrs::Any::from(
+                    serde_json::to_string(&properties)
+                        .map_err(|error| unreadable(error.to_string()))?,
+                ),
+            ),
+        ];
+        let drop_value = payload
+            .get("value")
+            .is_some_and(|value| !matches!(value, yrs::Any::Null | yrs::Any::Undefined));
+        if drop_value {
+            patch.push(("value".to_owned(), yrs::Any::Null));
+        }
+        Some(Effect::Control(ControlFill::Inline {
+            raw: *raw,
+            content: Some(yrs::Any::from(vec![yrs::Any::from(run)])),
+            drop_value,
+            patch,
+        }))
+    };
+    let story = record.story.clone();
+    views
+        .check_story_settable(&story, resolved)
+        .map_err(|failure| match failure.code {
+            EditFailureCode::LockedTarget => failure.because(EditFailureReason::ContentLocked),
+            _ => failure,
+        })?;
+    check_opaque_order(views, Some(source), &story, resolved)?;
+    let (view, paragraph) = views.paragraph(
+        &ParagraphTarget {
+            story: story.clone(),
+            para_id: para_id.clone(),
+        },
+        EditTextView::Accepted,
+    )?;
+    if view.paragraphs[paragraph].run_revisions {
+        return Err(revision_conflict(
+            "the paragraph's runs carry tracked formatting changes",
+            resolved,
+        ));
+    }
+    Ok(Planned {
+        index,
+        story,
+        target: resolved.clone(),
+        claims: vec![Claim::Span(*raw, raw + 1)],
+        touched: vec![para_id.clone()],
+        exclusive: false,
+        effect,
+        shape: Shape::Raw {
+            start: *raw,
+            len: 1,
+        },
+        removed: Vec::new(),
+        new_paragraph_count: 0,
+        suggest: false,
+        control: Some(ResolvedControl {
+            control_id: record.id().to_owned(),
+            anchor: record.control.anchor.clone(),
+        }),
         also_changes: None,
         companion: false,
     })
@@ -2818,11 +3247,82 @@ fn plan_section<T: ReadTxn>(
     })
 }
 
-fn plan_step<T: ReadTxn>(
+fn plan_page_break<T: ReadTxn>(
     views: &mut Views<'_, T>,
     source: Option<&SourceMetadata>,
     index: u32,
     step: &EditStep,
+    target: &ParagraphTarget,
+) -> Result<Planned, EditFailure> {
+    let requested = EditTarget::Paragraph(target.clone());
+    refuse_suggestion(step, &requested)?;
+    if step.expect.is_some() {
+        return Err(invalid("page break steps do not take expect", &requested));
+    }
+    let (story, slot) = views.paragraph(target, EditTextView::Accepted)?;
+    views.check_story_writable(&target.story, &requested)?;
+    if target.story != "body" {
+        return Err(unsupported(
+            "page breaks require a body paragraph",
+            &requested,
+        ));
+    }
+    let paragraph = &story.paragraphs[slot];
+    if story.structurally_revised(slot)
+        || paragraph.has_revisions()
+        || paragraph.has_suggested_formatting()
+    {
+        return Err(revision_conflict(
+            "the paragraph carries a tracked change",
+            &requested,
+        ));
+    }
+    if field_result_blocks(&story, views.txn()).contains(&paragraph.para_id) {
+        return Err(unsupported(
+            "the paragraph holds a field's cached result",
+            &requested,
+        ));
+    }
+    let source = require_source(source, &requested)?;
+    opaque_anchors(source, &story, &[], &requested)?;
+    let text = story_ref(views.txn(), &target.story)
+        .map_err(|error| unsupported(error.to_string(), &requested))?;
+    if story
+        .paragraphs
+        .last()
+        .is_none_or(|last| last.pilcrow + 1 != text.len(views.txn()))
+    {
+        return Err(unsupported(
+            "the body story does not end in a paragraph mark",
+            &requested,
+        ));
+    }
+    let at = paragraph.pilcrow;
+    let split = paragraph.node_start < at;
+    Ok(Planned {
+        index,
+        story: target.story.clone(),
+        target: requested,
+        claims: vec![Claim::Point(at)],
+        touched: vec![target.para_id.clone()],
+        exclusive: true,
+        effect: Some(Effect::PageBreak { at, split }),
+        shape: Shape::Replacement { start: at, len: 1 },
+        removed: Vec::new(),
+        new_paragraph_count: u32::from(split),
+        suggest: false,
+        control: None,
+        also_changes: None,
+        companion: false,
+    })
+}
+
+fn plan_step<'a, T: ReadTxn>(
+    views: &mut Views<'_, T>,
+    source: Option<&SourceMetadata>,
+    index: u32,
+    step: &'a EditStep,
+    numbered: &mut NumberedInserts<'a>,
 ) -> Result<Vec<Planned>, EditFailure> {
     let planned = match &step.operation {
         EditOperation::InsertText {
@@ -2856,7 +3356,15 @@ fn plan_step<T: ReadTxn>(
             target,
             at,
             paragraphs,
-        } => plan_insert_paragraphs(views, source, index, step, target, *at, paragraphs),
+        } => plan_insert_paragraphs(
+            views,
+            source,
+            index,
+            step,
+            (target, *at),
+            paragraphs,
+            numbered,
+        ),
         EditOperation::DeleteParagraphs {
             story,
             first_para_id,
@@ -2872,6 +3380,9 @@ fn plan_step<T: ReadTxn>(
         ),
         EditOperation::SetParagraphStyle { target, style_id } => {
             plan_style(views, source, index, step, target, style_id)
+        }
+        EditOperation::InsertPageBreakAfter { target } => {
+            plan_page_break(views, source, index, step, target)
         }
         EditOperation::InsertSectionBreakAfter { target, kind } => {
             if target.story != "body" {
@@ -2901,7 +3412,17 @@ fn plan_step<T: ReadTxn>(
             plan_section(views, source, index, step, plan)
         }
         EditOperation::SetContentControlText { target, text } => {
-            return plan_control(views, source, index, step, target, text);
+            return plan_control(views, source, index, step, target, ControlEdit::Text(text));
+        }
+        EditOperation::SetCheckbox { target, checked } => {
+            return plan_control(
+                views,
+                source,
+                index,
+                step,
+                target,
+                ControlEdit::Checkbox(*checked),
+            );
         }
         EditOperation::FormatText {
             target,
@@ -3191,6 +3712,31 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                     .insert_paragraph_records(story, *at, records)
                     .map_err(fail)?;
             }
+            Some(Effect::PageBreak { at, split }) => {
+                let ctx = EditCtx::local("", "");
+                let result = (|| {
+                    if *split {
+                        let split = stage.split_paragraph(&ctx, Position::new(story, *at), None)?;
+                        outcome.new_ids.push(split.second_para_id);
+                        outcome.inserted_offset = 1;
+                    }
+                    stage.insert_embed(
+                        &ctx,
+                        Position::new(story, *at + outcome.inserted_offset),
+                        "pageBreak",
+                        Vec::new(),
+                    )
+                })();
+                match result {
+                    Ok(receipt) => outcome.new_ids.extend(receipt.new_para_ids),
+                    Err(error) => {
+                        outcome.refused =
+                            Some(unsupported(error.to_string(), &planned.target).at(planned.index));
+                        executed[slot] = Some(outcome);
+                        break;
+                    }
+                }
+            }
             Some(Effect::RemoveParagraphs { start, end }) => {
                 stage
                     .remove_paragraph_records(story, *start, *end)
@@ -3471,19 +4017,39 @@ impl EditingDoc {
         let source = self.source_metadata();
         let mut views = Views::committed(self, &txn);
         let mut planned_steps = Vec::with_capacity(steps.len());
+        let mut numbered = NumberedInserts {
+            enabled: edit_source != EditSource::Agent
+                && txn
+                    .get_map(crate::style_languages::STYLE_LANGUAGES)
+                    .is_none_or(|map| map.len(&txn) == 0),
+            ..NumberedInserts::default()
+        };
         for (index, step) in steps.iter().enumerate() {
             let index = index as u32;
             if let Some(story) = step.story()
                 && crate::empty_cells::is_empty_cell(&txn, story)
             {
-                return Err(refusal(version, cell_has_no_story(story, None).at(index)));
+                let failure = numbered
+                    .first_refusal
+                    .unwrap_or_else(|| cell_has_no_story(story, None).at(index));
+                return Err(refusal(version, failure));
             }
             let planned = match step {
-                BatchStep::Edit(step) => plan_step(&mut views, source.as_deref(), index, step),
+                BatchStep::Edit(step) => {
+                    plan_step(&mut views, source.as_deref(), index, step, &mut numbered)
+                }
                 BatchStep::Rich(rich) => plan_rich(&mut views, source.as_deref(), index, rich)
                     .map(|planned| vec![planned]),
             }
-            .map_err(|failure| refusal(version.clone(), failure.at(index)))?;
+            .map_err(|failure| {
+                refusal(
+                    version.clone(),
+                    numbered
+                        .first_refusal
+                        .clone()
+                        .unwrap_or_else(|| failure.at(index)),
+                )
+            })?;
             for planned in planned {
                 if let Some(earlier) = planned_steps
                     .iter()
@@ -3496,26 +4062,63 @@ impl EditingDoc {
                     )
                     .at(index);
                     conflict.conflicting_step_index = Some(earlier.index);
-                    return Err(refusal(version, conflict));
+                    return Err(refusal(version, numbered.first_refusal.unwrap_or(conflict)));
                 }
                 planned_steps.push(planned);
             }
         }
-        let steps = planned_steps;
-        let inserted: usize = steps
+        let inserted: usize = planned_steps
             .iter()
             .map(|planned| planned.new_paragraph_count as usize)
             .sum();
         if inserted > MAX_INSERTED_PARAGRAPHS {
             return Err(refusal(
                 version,
-                failure(
-                    EditFailureCode::LimitExceeded,
-                    format!("a batch inserts at most {MAX_INSERTED_PARAGRAPHS} paragraphs"),
-                    None,
-                ),
+                numbered.first_refusal.unwrap_or_else(paragraph_limit),
             ));
         }
+        if let Some(first) = &numbered.first_refusal {
+            let limits = docx_parse::ParseLimits::default();
+            let mut budget = docx_parse::ParseBudget::new(&limits);
+            let mut ids = docx_parse::HexIdAllocator::from_sha256(&"0".repeat(64))
+                .expect("64 hexadecimal digits");
+            let source = source
+                .as_deref()
+                .expect("numbered inserts have source metadata");
+            for (step, position, style, text) in numbered.paragraphs {
+                let planned = planned_steps
+                    .iter_mut()
+                    .find(|planned| planned.index == step)
+                    .expect("numbered inserts have a planned step");
+                let record = source.numbered_paragraph(
+                    &numbered.styles[style],
+                    style,
+                    &text,
+                    &mut budget,
+                    &mut ids,
+                );
+                let record = match record {
+                    Ok(Some(record)) => record,
+                    Err(error @ docx_parse::ParseError::ResourceLimit { .. }) => {
+                        return Err(refusal(
+                            version,
+                            failure(
+                                EditFailureCode::LimitExceeded,
+                                error.to_string(),
+                                Some(planned.target.clone()),
+                            )
+                            .at(step),
+                        ));
+                    }
+                    _ => return Err(refusal(version, first.clone())),
+                };
+                let Some(Effect::Paragraphs { records, .. }) = planned.effect.as_mut() else {
+                    unreachable!("numbered inserts are planned paragraph effects");
+                };
+                records[position] = record;
+            }
+        }
+        let steps = planned_steps;
         let mut direct = false;
         let base = if !matches!(capture, Capture::None)
             && steps.iter().any(|planned| planned.effect.is_some())
@@ -3535,11 +4138,13 @@ impl EditingDoc {
                 if update.len() > staging_limit {
                     return Err(refusal(
                         version,
-                        failure(
-                            EditFailureCode::LimitExceeded,
-                            format!("batches stage documents of at most {staging_limit} bytes"),
-                            None,
-                        ),
+                        numbered.first_refusal.unwrap_or_else(|| {
+                            failure(
+                                EditFailureCode::LimitExceeded,
+                                format!("batches stage documents of at most {staging_limit} bytes"),
+                                None,
+                            )
+                        }),
                     ));
                 }
                 Some(Base {
@@ -3558,6 +4163,7 @@ impl EditingDoc {
                 source: edit_source,
                 steps,
                 direct,
+                first_numbered_refusal: numbered.first_refusal,
             },
             base,
         ))
@@ -3573,19 +4179,22 @@ impl EditingDoc {
             Ok(planned) => planned,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        if let Some(base) = base
-            && let Err(refusal) = self.stage(&plan, base)?
-        {
-            return Ok(Err(refusal));
-        }
+        let executed = match base {
+            Some(base) => match self.stage(&plan, base)? {
+                Ok(staged) => staged.executed,
+                Err(refusal) => return Ok(Err(refusal)),
+            },
+            None => Vec::new(),
+        };
         Ok(Ok(EditValidation {
             base_version: plan.base_version,
             would_apply: plan.steps.iter().any(|planned| planned.effect.is_some()),
             previews: plan
                 .steps
                 .iter()
-                .filter(|planned| !planned.companion)
-                .map(|planned| EditPreview {
+                .enumerate()
+                .filter(|(_, planned)| !planned.companion)
+                .map(|(slot, planned)| EditPreview {
                     step_index: planned.index,
                     target: planned.target.clone(),
                     would_change: planned.effect.is_some()
@@ -3594,7 +4203,12 @@ impl EditingDoc {
                                 && other.index == planned.index
                                 && other.effect.is_some()
                         }),
-                    new_paragraph_count: planned.new_paragraph_count,
+                    new_paragraph_count: executed
+                        .get(slot)
+                        .and_then(Option::as_ref)
+                        .map_or(planned.new_paragraph_count, |outcome| {
+                            outcome.new_ids.len() as u32
+                        }),
                     would_create_revisions: planned.suggest && planned.effect.is_some(),
                     control: planned.control.clone(),
                 })
@@ -3781,10 +4395,12 @@ impl EditingDoc {
             .flatten()
             .find_map(|outcome| outcome.refused.clone())
         {
+            let failure = plan.first_numbered_refusal.clone().unwrap_or(failure);
             return Ok(Err(refusal(plan.base_version.clone(), failure)));
         }
         let changed_stories = changed_stories(&plan.steps, &executed);
         if let Err(failure) = validate_stage(&stage, &executed, &changed_stories) {
+            let failure = plan.first_numbered_refusal.clone().unwrap_or(failure);
             return Ok(Err(refusal(plan.base_version.clone(), failure)));
         }
         let update = deterministic::encode_diff_v1(&stage.yrs_doc().transact(), &base.state_vector);
@@ -3983,6 +4599,9 @@ fn validate_stage(
         .flatten()
         .flat_map(|outcome| &outcome.new_ids)
         .collect();
+    if minted.len() > MAX_INSERTED_PARAGRAPHS {
+        return Err(paragraph_limit());
+    }
     if minted
         .iter()
         .any(|id| ids.iter().filter(|existing| existing == id).count() > 1)
@@ -4476,6 +5095,7 @@ mod direct_tests {
             epoch: doc.epoch.load(Ordering::Relaxed),
             source: EditSource::Host,
             direct: true,
+            first_numbered_refusal: None,
             steps: vec![Planned {
                 index: 0,
                 story: "body".to_owned(),
