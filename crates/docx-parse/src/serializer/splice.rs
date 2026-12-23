@@ -237,13 +237,6 @@ fn source_with_gained_breaks<'s>(
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
     let occurrences = paragraph_occurrences(source)?;
     let mut insertions = Vec::new();
-    let gave = |ordinal: &u32| {
-        let had = occurrences
-            .get(*ordinal as usize)
-            .and_then(|occurrence| breaks(&source[paragraph_span(source, occurrence)?]));
-        let has = recorded.written.get(ordinal);
-        had > has.map_or(Some((0, 0)), |xml| breaks(xml))
-    };
     for (&ordinal, xml) in &recorded.written {
         let occurrence = occurrences
             .get(ordinal as usize)
@@ -286,8 +279,8 @@ fn source_with_gained_breaks<'s>(
                 .split("<w:br")
                 .next()
                 .is_none_or(|head| !head.contains("<w:lastRenderedPageBreak"));
-        // A break in front of a table, a control or a section's end belongs there: only the forms
-        // always written take it behind those.
+        // A break in front of a table, a control or a section's end belongs there: behind one of
+        // those only the forms always written take a break.
         let last = (0..ordinal)
             .rev()
             .find(|at| recorded.written.contains_key(at))
@@ -300,8 +293,7 @@ fn source_with_gained_breaks<'s>(
                     .iter()
                     .any(|tag| before.contains(tag))
             });
-        let mut givers = changed.iter().chain(&part.removed);
-        if !plain && behind && givers.any(|at| *at <= last && gave(at)) {
+        if !plain && behind {
             return off;
         }
         let runs: String = kinds
@@ -7130,6 +7122,8 @@ mod tests {
     fn a_break_in_front_of_a_table_is_not_written_behind_it() {
         let lone = "<w:p w14:paraId=\"0000000A\"><w:r><w:br w:type=\"page\"/></w:r></w:p>";
         let edited = "<w:p w14:paraId=\"0000000A\"><w:r><w:t>x</w:t></w:r></w:p>";
+        let refilled =
+            "<w:p w14:paraId=\"0000000A\"><w:r><w:br w:type=\"page\"/><w:t>x</w:t></w:r></w:p>";
         let cell = "<w:p w14:paraId=\"0000000C\"><w:r><w:t>c</w:t></w:r></w:p>";
         let table = format!("<w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>");
         let gained = "<w:r><w:br w:type=\"page\"/></w:r>";
@@ -7152,11 +7146,13 @@ mod tests {
             ),
         ] {
             let source = format!("{ROOT}<w:body>{lone}{table}{next}</w:body></w:document>");
-            assert_eq!(
-                splice(&source, &[(0, edited), (1, cell), (2, &written)], &[0]),
-                Some(source.replace(lone, edited)),
-                "{next}"
-            );
+            for front in [edited, refilled] {
+                assert_eq!(
+                    splice(&source, &[(0, front), (1, cell), (2, &written)], &[0]),
+                    Some(source.replace(lone, front)),
+                    "{next}"
+                );
+            }
             for saved in splice_paths(&source, &[(1, cell), (2, &written)], &[], &[0], &[]) {
                 assert_eq!(saved.unwrap(), source.replace(lone, ""), "{next}");
             }
@@ -7168,10 +7164,6 @@ mod tests {
             for saved in splice_paths(&both, &texts, &[0], &[2], &[]) {
                 let kept = both.replace(&second, "").replace(lone, edited);
                 assert_eq!(saved.unwrap(), kept, "{next}");
-            }
-            let texts = [(0, lone), (1, cell), (3, written.as_str())];
-            for saved in splice_paths(&both, &texts, &[], &[2], &[]) {
-                assert!(saved.unwrap().contains(&format!("{start}{gained}")));
             }
             let direct = format!("{ROOT}<w:body>{lone}{next}</w:body></w:document>");
             let saved = splice(&direct, &[(0, edited), (1, &written)], &[0]).expect(&next);
