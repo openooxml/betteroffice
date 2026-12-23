@@ -1063,13 +1063,13 @@ export class FileSession {
     for (const candidate of this.#history) if (candidate.accessToken === user.accessToken) candidate.refusal = this.#refusals;
   }
 
-  /** Skips every handle with this user's token. A 401 ends them; the others are out only if the host takes the save from another writer. A leaver's token is given up while an editor is connected. */
+  /** Skips every handle with this user's token. A 401 ends them, unless they are there and may only read for now; the others are out only if the host takes the save from another writer. A leaver's token is given up while an editor is connected. */
   #refuse(user: UserSession, err: WopiHostError, tried: Set<string>, refused: UserSession[]): void {
     this.#putLast(user);
     if (this.#connectedEditors().length > 0) {
       for (const leaver of this.#unsavedLeavers) if (leaver.accessToken === user.accessToken) this.#unsavedLeavers.delete(leaver);
     }
-    if (err.kind === "unauthorized") return this.#markTokenDead(user);
+    if (err.kind === "unauthorized" && !(user.connected && user.writePaused)) return this.#markTokenDead(user);
     tried.add(user.accessToken);
     refused.push(user);
   }
@@ -1424,7 +1424,7 @@ export class FileSession {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
         if (refusesUser(err)) {
           this.#refuse(current, err, tried, refused);
-          if (kind !== "unauthorized") uploads += 1;
+          if (tried.has(current.accessToken)) uploads += 1;
           tokenUser = uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused) : null;
           if (tokenUser) continue;
           this.#emit("saveFailed", { kind: refused.length > 0 ? "refused" : kind });
@@ -1438,7 +1438,7 @@ export class FileSession {
           }
           return this.#saveCurrentConflict(current, tried);
         }
-        if (this.#connectedEditors().length === 0) this.#putLast(current);
+        if (current.writePaused || this.#connectedEditors().length === 0) this.#putLast(current);
         this.#emit("saveFailed", { kind });
         this.#log("error", this.#scrub(`save failed (${kind})`));
         return { saved: false, itemVersion: this.#itemVersion, by: current.id };

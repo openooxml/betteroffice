@@ -86,6 +86,15 @@ function delayChecks(s: Awaited<ReturnType<typeof openShared>>, token: string) {
   return { waiting, stop: () => { delaying = false; }, deliver: async () => { for (const resolve of waiting.splice(0)) resolve(); await s.h.clock.drain(); } };
 }
 
+/** The host answers uploads with these tokens with that status. */
+function answerUploads(s: Awaited<ReturnType<typeof openShared>>, statuses: Record<string, number>) {
+  const reply = s.h.host.fetch.bind(s.h.host);
+  s.h.host.fetch = async (request: Request) => {
+    const status = statuses[new URL(request.url).searchParams.get("access_token") ?? ""];
+    return status && request.headers.get("X-WOPI-Override") === "PUT" ? new Response(null, { status }) : reply(request);
+  };
+}
+
 describe("access is checked again while a document is open", () => {
   for (const mode of ["edit", "view"] as const) {
     for (const status of [401, 403, 404]) {
@@ -192,6 +201,45 @@ describe("access is checked again while a document is open", () => {
       down = false;
       await s.pass(AUTOSAVE_MS);
       expect(await s.saved("offered")).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("one who may only read any more does not keep an editor from saving when their upload fails", async () => {
+    const s = await openShared();
+    const c = await s.join("tok-c", "edit");
+    s.only(s.a.user.id, s.b.user.id, c.user.id);
+    const statuses: Record<string, number> = { "tok-a": 403, "tok-b": 503, "tok-c": 403 };
+    answerUploads(s, statuses);
+    try {
+      s.answers["tok-b"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.type(c.user.id, "kept ").accepted).toBe(true);
+      expect((await s.session.requestSave(c.user.id)).saved).toBe(false);
+      delete statuses["tok-c"];
+      await s.pass(AUTOSAVE_MS);
+      expect(await s.saved("kept")).toBe(true);
+      expect(s.b.user.connected).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("one who may only read any more stays when the host answers their upload with 401", async () => {
+    const s = await openShared();
+    const statuses: Record<string, number> = { "tok-a": 403, "tok-b": 401 };
+    answerUploads(s, statuses);
+    try {
+      s.answers["tok-b"] = "readOnly";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.type(s.a.user.id, "kept ").accepted).toBe(true);
+      expect((await s.session.requestSave(s.a.user.id)).saved).toBe(false);
+      delete statuses["tok-a"];
+      await s.pass(AUTOSAVE_MS);
+      expect(await s.saved("kept")).toBe(true);
+      expect(s.out).toEqual([]);
+      expect([s.b.user.connected, s.b.user.canWrite]).toEqual([true, false]);
     } finally {
       s.end();
     }
