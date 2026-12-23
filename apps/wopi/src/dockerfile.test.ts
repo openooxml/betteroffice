@@ -54,6 +54,7 @@ const RUNTIME_ALLOWED = new Set([
   "/app/packages/pptx/tsconfig.json",
   "/app/packages/xlsx/src",
   "/app/packages/xlsx/tsconfig.json",
+  "/app/shared/clipboard-picture/imageHeader.ts",
   "/app/shared/collaboration-limits.ts",
   "/app/shared/collaboration-pipe",
   "/app/shared/fontCdnDiagnostics.ts",
@@ -120,8 +121,10 @@ function resolveImport(fromFile: string, specifier: string): { tsconfig: string;
 function workspaceEntry(specifier: string): string | undefined {
   const name = specifier.split("/").slice(0, 2).join("/");
   const subpath = `.${specifier.slice(name.length)}`;
-  for (const dir of readdirSync(join(repoRoot, "packages"))) {
-    const manifest = `packages/${dir}/package.json`;
+  const manifests = name === "@betteroffice/shared"
+    ? ["shared/package.json"]
+    : readdirSync(join(repoRoot, "packages")).map((dir) => `packages/${dir}/package.json`);
+  for (const manifest of manifests) {
     if (!isFile(manifest)) continue;
     const pkg = JSON.parse(readFileSync(join(repoRoot, manifest), "utf8")) as {
       name?: string;
@@ -130,7 +133,7 @@ function workspaceEntry(specifier: string): string | undefined {
     if (pkg.name !== name) continue;
     const entry = pkg.exports?.[subpath];
     const file = typeof entry === "string" ? entry : entry?.import ?? entry?.default;
-    return file ? normalize(join("packages", dir, file)).split("\\").join("/") : undefined;
+    return file ? normalize(join(dirname(manifest), file)).split("\\").join("/") : undefined;
   }
   return undefined;
 }
@@ -162,6 +165,10 @@ function walkGraph(): { files: Set<string>; bare: Set<string>; workspace: Set<st
           ? specifier.split("/").slice(0, 2).join("/")
           : specifier.split("/")[0]!;
         bare.add(name);
+        if (specifier.startsWith("@betteroffice/shared/")) {
+          const target = workspaceEntry(specifier);
+          if (target) stack.push(target);
+        }
       }
     }
     const code = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");

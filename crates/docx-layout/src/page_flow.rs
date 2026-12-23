@@ -72,6 +72,7 @@ pub struct PageFlowGeometry {
     pub continued_parity_offset: bool,
     pub section_page_float_bands: SharedPageFloatBands,
     pub footnote_reserved_heights: Option<Arc<std::collections::BTreeMap<String, f64>>>,
+    pub(crate) has_note_refs: bool,
     /// Whether this page opened a column region that placement balances.
     pub balanced_region: bool,
     /// Whether the continuous section in force frames its text horizontally,
@@ -350,6 +351,7 @@ pub struct Paginator {
     column_region_top: f64,
     column_region_bottom: f64,
     footnote_reserved_heights: Option<Arc<std::collections::BTreeMap<String, f64>>>,
+    pub(crate) has_note_refs: bool,
     start_page_number: u32,
     section_index: usize,
     region_section_indices: Vec<usize>,
@@ -425,6 +427,7 @@ impl Paginator {
             column_region_top,
             column_region_bottom: column_region_top,
             footnote_reserved_heights: footnote_reserved_heights.map(Arc::new),
+            has_note_refs: false,
             start_page_number: 1,
             section_index: 0,
             region_section_indices: Vec::new(),
@@ -543,6 +546,7 @@ impl Paginator {
         paginator.numbering_parity_offset = geometry.numbering_parity_offset;
         paginator.section_index = section_index;
         paginator.section_started = geometry.section_started;
+        paginator.has_note_refs = geometry.has_note_refs;
         paginator.displayed_parity_offset = geometry.continued_parity_offset;
         paginator.section_page_float_bands = geometry.section_page_float_bands.clone();
         paginator.balanced_page = geometry.balanced_region.then_some(0);
@@ -624,6 +628,7 @@ impl Paginator {
             },
             section_page_float_bands: self.section_page_float_bands.clone(),
             footnote_reserved_heights: self.footnote_reserved_heights.clone(),
+            has_note_refs: self.has_note_refs,
             balanced_region: self
                 .states
                 .last()
@@ -766,9 +771,8 @@ impl Paginator {
         }
     }
 
-    fn page_float_bands(&self, opens_section: bool, page_number: u32) -> Vec<PageFloatBand> {
-        let bands = self
-            .section_page_float_bands
+    fn page_band_variant(&self, opens_section: bool, page_number: u32) -> &[PageFloatBand] {
+        self.section_page_float_bands
             .sections
             .get(self.section_index)
             .map(|variants| {
@@ -780,17 +784,19 @@ impl Paginator {
                     &variants.default
                 }
             })
-            .map(|bands| {
-                bands
-                    .iter()
-                    .filter(|band| {
-                        band.odd_page
-                            .is_none_or(|odd| odd == (page_number % 2 == 1))
-                    })
-                    .cloned()
-                    .collect()
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn page_float_bands(&self, opens_section: bool, page_number: u32) -> Vec<PageFloatBand> {
+        let bands = self
+            .page_band_variant(opens_section, page_number)
+            .iter()
+            .filter(|band| {
+                band.odd_page
+                    .is_none_or(|odd| odd == (page_number % 2 == 1))
             })
-            .unwrap_or_default();
+            .cloned()
+            .collect();
         normalize_page_float_bands(bands)
     }
 
@@ -1148,6 +1154,36 @@ impl Paginator {
         let flow = body_margins.as_ref().unwrap_or(&margins);
         let (limit, _) = self.content_bottom(self.page_size.h - flow.bottom, number, &bands);
         band_free_capacity(flow.top, limit, &bands) < current - 1e-6
+    }
+
+    pub(crate) fn same_single_column_next_page(&self, idx: usize) -> bool {
+        let state = &self.states[idx];
+        let page = &self.pages[state.page_index];
+        let next = page.number + 1;
+        if self.columns.count != 1.0
+            || !self.section_started
+            || self.pending_page_size.is_some()
+            || self.pending_margins.is_some()
+            || self.pending_columns.is_some()
+            || self.column_region_top != state.content_top
+            || self.has_note_refs
+            || self
+                .footnote_reserved_heights
+                .as_ref()
+                .is_some_and(|map| !map.is_empty())
+            || !page.float_bands.is_empty()
+            || !self.page_band_variant(false, next).is_empty()
+        {
+            return false;
+        }
+        let (margins, body, anchor) = self.page_geometry(false, next, &[]);
+        let flow = body.as_ref().unwrap_or(&margins);
+        page.size == self.page_size
+            && page.margins == margins
+            && page.body_margins == body
+            && page.body_anchor_margins == anchor
+            && state.content_top == flow.top
+            && state.content_limit == self.page_size.h - flow.bottom
     }
 
     pub fn has_float_bands(&mut self) -> bool {

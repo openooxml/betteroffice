@@ -1,3 +1,4 @@
+import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '@betteroffice/shared/clipboard-picture';
 import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
@@ -335,12 +336,6 @@ function loadImageSize(dataUrl: string): Promise<{ width: number; height: number
   });
 }
 
-const MAX_INSERT_IMAGE_BYTES = 8 * 1024 * 1024;
-const INSERT_IMAGE_TYPES: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-  bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp', svg: 'image/svg+xml',
-};
-
 /** Windows/Office caret phase. */
 const CARET_BLINK_MS = 530;
 
@@ -380,6 +375,8 @@ export function PptxEditorContent({
   readOnlySelection = true,
   toolbar,
   showToolbar = true,
+  showSlidePanel = true,
+  showNotes = true,
   hiddenToolbarCommands,
   shortcuts,
   onShortcutIssue,
@@ -1626,14 +1623,14 @@ export function PptxEditorContent({
       generationRef.current === origin.generation &&
       liveGate('insertImage').enabled;
     try {
-      if (file.size > MAX_INSERT_IMAGE_BYTES) {
+      if (file.size > MAX_PICTURE_BYTES) {
         throw new Error(
-          `image is ${file.size} bytes, exceeds the ${MAX_INSERT_IMAGE_BYTES}-byte limit`
+          `image is ${file.size} bytes, exceeds the ${MAX_PICTURE_BYTES}-byte limit`
         );
       }
-      const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
-      const contentType = file.type === 'image/jpg' ? 'image/jpeg' : file.type || INSERT_IMAGE_TYPES[extension];
-      if (!Object.values(INSERT_IMAGE_TYPES).includes(contentType)) {
+      const contentType = pictureFileType(file);
+      if (!contentType) {
+        const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
         throw new Error(`unsupported image type ${file.type || extension}`);
       }
       const dataUrl = await readFileAsDataUrl(file);
@@ -2935,13 +2932,14 @@ export function PptxEditorContent({
       />
     ) : null;
 
+  const showProposalStrip = Boolean(canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff);
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
       <input
         ref={pictureInputRef}
         type="file"
-        accept={Object.values(INSERT_IMAGE_TYPES).join(',')}
+        accept={PICTURE_FILE_ACCEPT}
         disabled={readOnly || canvasReview.reviewing || !!backend && !worker?.hydrated}
         tabIndex={-1}
         aria-hidden="true"
@@ -2966,9 +2964,9 @@ export function PptxEditorContent({
         }}>{t('worker.recovery')}</button>}
       </div>}
       <div ref={dockAreaRef} style={styles.workspace}>
-        <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
-          {canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff ? (
-            <ProposalSlideStrip entries={handleRef.current.proposalSlideStrip(canvasReview.selected.id)}
+        {(showSlidePanel || showProposalStrip) && <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
+          {showProposalStrip ? (
+            <ProposalSlideStrip entries={handleRef.current!.proposalSlideStrip(canvasReview.selected!.id)}
               selectedSlideId={canvasReview.previewSlideId ?? currentSlideId}
               load={loadProposalSlide} decodeImage={decodePresentationImage}
               resolveImage={resolveSlideImage} onSelect={canvasReview.selectSlide} />
@@ -3016,7 +3014,7 @@ export function PptxEditorContent({
               </button>
             );
           })}
-        </aside>
+        </aside>}
         {renderDock('left')}
         <div style={styles.center}>
           <div
@@ -3227,7 +3225,7 @@ export function PptxEditorContent({
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (
         <ProposalNotesDiff diff={canvasReview.diff} slideId={activeSlide.id} />
-      ) : activeSlide && (!readOnly || activeSlide.notes) ? (
+      ) : showNotes && activeSlide && (!readOnly || activeSlide.notes) ? (
         <NotesPanel
           key={activeSlide.id}
           value={activeSlide.notes ?? ''}

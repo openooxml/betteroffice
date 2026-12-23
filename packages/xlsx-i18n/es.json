@@ -176,7 +176,7 @@
       "invalidArguments": "Este valor no es válido.",
       "inputFailed": "La entrada de celda anterior no se pudo guardar.",
       "editUnsupported": "Esta edición no se puede aplicar aquí. El libro no ha cambiado.",
-      "editUnsupportedChart": "Esta edición no se puede aplicar: un gráfico usa celdas que movería. El libro no ha cambiado.",
+      "editUnsupportedChart": "Esta edición no se puede aplicar: un gráfico, una imagen o una forma usa celdas que movería. El libro no ha cambiado.",
       "editUnsupportedTable": "Esta edición no se puede aplicar: una tabla usa celdas que movería. El libro no ha cambiado.",
       "editUnsupportedPivot": "Esta edición no se puede aplicar: una tabla dinámica usa celdas que movería. El libro no ha cambiado.",
       "editUnsupportedFill": "Este relleno no se puede aplicar: cambiaría celdas con vínculos, notas o reglas. El libro no ha cambiado.",

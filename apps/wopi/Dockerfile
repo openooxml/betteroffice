@@ -44,7 +44,7 @@ RUN bun run build:xlsx-wasm && bun run build:docx-wasm && bun run build:pptx-was
 RUN bun run build:packages
 RUN bun run --filter @betteroffice/wopi build:web
 RUN mkdir -p /manifests \
-  && find apps packages bindings crates -name package.json -not -path "*/node_modules/*" -exec cp --parents {} /manifests/ \; \
+  && find apps packages bindings crates shared -name package.json -not -path "*/node_modules/*" -exec cp --parents {} /manifests/ \; \
   && cp package.json bun.lock /manifests/
 RUN find /app/apps/wopi/src /app/packages/docx/src /app/packages/xlsx/src /app/packages/pptx/src /app/shared -type f \( -name "*.test.ts" -o -name "*.test.tsx" -o -name "*.test.d.ts" \) -delete
 
@@ -71,6 +71,7 @@ COPY --from=build --chown=root:root /app/packages/pptx/tsconfig.json ./packages/
 COPY --from=build --chown=root:root /app/packages/fonts/assets ./packages/fonts/assets
 COPY --from=build --chown=root:root /app/packages/fonts/dist/remote.js ./packages/fonts/dist/remote.js
 COPY --from=build --chown=root:root /app/packages/fonts-cjk/assets ./packages/fonts-cjk/assets
+COPY --from=build --chown=root:root /app/shared/clipboard-picture/imageHeader.ts ./shared/clipboard-picture/imageHeader.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-limits.ts ./shared/collaboration-limits.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-pipe ./shared/collaboration-pipe
 COPY --from=build --chown=root:root /app/shared/fontCdnDiagnostics.ts ./shared/fontCdnDiagnostics.ts

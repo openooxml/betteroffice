@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect } from 'bun:test';
-import { pollUntil } from '../../../../../../shared/office-session/testing/loadBudget';
+import { pollUntil } from '@betteroffice/shared/office-session/testing/loadBudget';
 
 type Act = (callback: () => Promise<void>) => Promise<unknown>;
 type Scope = {

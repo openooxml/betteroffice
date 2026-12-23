@@ -212,6 +212,10 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   toolbar?: ReactNode;
   /** Shows the toolbar region; defaults to true. */
   showToolbar?: boolean;
+  /** Shows the slide panel; defaults to true, and it still appears while a proposal is previewed. */
+  showSlidePanel?: boolean;
+  /** Shows the speaker notes field; defaults to true. Read-only slides without notes never show it. */
+  showNotes?: boolean;
   /**
    * Hides the built-in commands wherever the built-in controls render, including a host replacement that renders the built-in toolbar; a host that wants everything does not pass it. Shortcuts still run them.
    * @experimental
