@@ -28,7 +28,7 @@ fn render(
         anchors: Vec::new(),
         lossy: BTreeSet::new(),
         diagnostics: content.diagnostics.clone(),
-        started_shapes: 0,
+        shown_shapes: 0,
         max_bytes,
         block_markers: options.block_markers.unwrap_or(true),
         truncated: false,
@@ -407,7 +407,8 @@ impl Validator {
                 self.charge(paragraph.runs.len())?;
                 let mut previous_run: &[u32] = &[];
                 for run in &paragraph.runs {
-                    previous_run = self.source_child(&paragraph.anchor, &run.anchor, previous_run)?;
+                    previous_run =
+                        self.source_child(&paragraph.anchor, &run.anchor, previous_run)?;
                     validate_marks(run, paragraph)?;
                 }
             }
@@ -538,7 +539,8 @@ struct Renderer {
     anchors: Vec<MarkdownAnchor>,
     lossy: BTreeSet<&'static str>,
     diagnostics: Vec<ExportDiagnostic>,
-    started_shapes: usize,
+    /// Shapes, in reading order, that the Markdown holds or that write nothing themselves.
+    shown_shapes: usize,
     max_bytes: usize,
     block_markers: bool,
     truncated: bool,
@@ -1051,7 +1053,7 @@ impl Renderer {
             while let Some(shape) = pending.pop() {
                 pending.extend(shape.children.iter().rev());
                 count += 1;
-                let shown = count <= self.started_shapes;
+                let shown = count <= self.shown_shapes;
                 if !shown
                     && let PptxAnchor::Shape { slide_id, shape_id } = &shape.anchor
                 {
@@ -1196,12 +1198,23 @@ impl Renderer {
     }
 
     fn shape(&mut self, shape: &ExportShape, next: Option<&ExportShape>) -> bool {
-        self.started_shapes += 1;
-        let paragraphs = shape.stories.iter().flat_map(|story| &story.paragraphs);
         let has_choice = next.is_some_and(|choice| {
             choice.kind == ExportShapeKind::Unknown
                 && choice.id.strip_suffix(".c") == Some(shape.id.as_str())
         });
+        let before = self.output.len();
+        if self.shape_blocks(shape, has_choice) {
+            self.shown_shapes += 1;
+            return self.shapes(&shape.children);
+        }
+        if self.output.len() > before {
+            self.shown_shapes += 1 + usize::from(has_choice);
+        }
+        false
+    }
+
+    fn shape_blocks(&mut self, shape: &ExportShape, has_choice: bool) -> bool {
+        let paragraphs = shape.stories.iter().flat_map(|story| &story.paragraphs);
         if shape.kind != ExportShapeKind::Shape
             || !has_choice
             || !paragraphs.clone().flat_map(|p| &p.runs).all(blank_run)
@@ -1220,14 +1233,11 @@ impl Renderer {
         {
             return false;
         }
-        if let Some(object) = &shape.object
-            && !self.block(least_object(shape, self.block_markers), |renderer| {
+        shape.object.as_ref().is_none_or(|object| {
+            self.block(least_object(shape, self.block_markers), |renderer| {
                 renderer.object(shape, object)
             })
-        {
-            return false;
-        }
-        self.shapes(&shape.children)
+        })
     }
 
     fn object(&mut self, shape: &ExportShape, object: &ExportObject) -> String {
@@ -1259,7 +1269,9 @@ impl Renderer {
                 || paragraph
                     .runs
                     .iter()
-                    .any(|run| !matches!(run.content, ExportRunKind::Unsupported { .. })));
+                    .any(|run| {
+                        !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
+                    }));
         let text = self.runs(&paragraph.runs, title);
         let text = text.trim_start();
         let mut output = String::new();
@@ -2049,6 +2061,23 @@ mod tests {
             .filter_map(|d| d.anchor.as_ref())
             .collect();
         assert_eq!(anchors, [&here]);
+    }
+
+    #[test]
+    fn a_picture_that_does_not_fit_leaves_no_diagnostic() {
+        let text = format!("<a:r><a:t>{}</a:t></a:r>", "x".repeat(940));
+        let picture =
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="3" name="Pic" descr="Logo"/></p:nvPicPr></p:pic>"#;
+        let deck = deck_with_shapes(&(text_box(&text, "") + picture));
+        let omitted = |content: &PptxMarkdownContent| {
+            let code = ExportDiagnosticCode::ImageDataOmitted;
+            content.diagnostics.iter().any(|d| d.code == code)
+        };
+        assert!(omitted(&whole(&deck, 2_048)));
+        let (cut, _) = rendered(&exported(&deck), 1_024);
+        check_cut(&cut, 1_024);
+        assert!(cut.markdown.contains("xxx") && !cut.markdown.contains("Logo"));
+        assert!(!omitted(&cut));
     }
 
     #[test]

@@ -2345,7 +2345,7 @@ fn integer_attribute(element: &XmlElement, name: &str) -> Option<i32> {
     element.attribute(name)?.parse().ok()
 }
 
-fn parse_bool(value: &str) -> bool {
+pub(crate) fn parse_bool(value: &str) -> bool {
     matches!(value, "1" | "true" | "on")
 }
 

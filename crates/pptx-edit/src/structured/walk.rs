@@ -1210,6 +1210,9 @@ impl<T: ReadTxn> Walker<'_, T> {
                     context,
                     &mut pending,
                 );
+                if matches!(&run.content, ExportRunKind::Text { text } if text.is_empty()) {
+                    continue;
+                }
                 if let Some(last) = paragraph.runs.last_mut()
                     && last.marks == run.marks
                     && last.link == run.link
@@ -1958,7 +1961,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                 continue;
             }
             open_field = None;
-            if paragraph.line_breaks.contains(&start) && end == start + 1 {
+            if end == start + 1 && paragraph.line_breaks.binary_search(&start).is_ok() {
                 runs.push(ExportRun {
                     anchor: range(start, end),
                     marks: formatting.then(Vec::new),

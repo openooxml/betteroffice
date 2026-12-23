@@ -187,6 +187,21 @@ fn title_choice_uses_the_fallback_placeholder() {
 }
 
 #[test]
+fn empty_choice_runs_neither_split_text_nor_make_a_heading() {
+    let fallback = placeholder("title", "<a:p><a:r><a:t> </a:t></a:r></a:p>");
+    for (text, heading) in [("Title", true), (" ", false)] {
+        let runs = format!(
+            r#"<a:p><a:r><a:t>{text}</a:t></a:r><a:r><a:rPr b="1"/><a:t></a:t></a:r>
+            <a:r><a:t> </a:t></a:r><eq:m/></a:p>"#
+        );
+        let content = export(&alternate(&shape(2, &runs), &fallback));
+        let paragraph = &content.slides[0].shapes[1].stories[0].paragraphs[0];
+        assert_eq!(paragraph.runs.len(), 2);
+        assert_eq!(markdown(&content).contains("### "), heading);
+    }
+}
+
+#[test]
 fn numbering_counts_the_equation_but_skips_the_blank_fallback_in_markdown() {
     let lines = r#"<a:p><a:pPr lvl="1"/><a:r><a:t>Four</a:t></a:r></a:p>
         <a:p><a:pPr lvl="1"/><eq:m/></a:p>
@@ -311,6 +326,7 @@ fn cutting_a_duplicate_table_keeps_the_original_equation_diagnostic() {
     session.duplicate_slide(&ctx, &slide.id, 1).unwrap();
     let options = PptxMarkdownOptions {
         max_bytes: Some(markdown(&first).len() as u32 + 1_024),
+        ..Default::default()
     };
     let cut = render_pptx_markdown(&read(&session), &options).unwrap();
     assert!(cut.truncated);
@@ -320,7 +336,7 @@ fn cutting_a_duplicate_table_keeps_the_original_equation_diagnostic() {
 }
 
 #[test]
-fn a_table_cut_omits_diagnostics_for_its_equation_and_later_shapes() {
+fn a_table_cut_keeps_its_equation_diagnostics_but_not_those_of_later_shapes() {
     let table = long_equation_table();
     let later = alternate(&shape(4, "<a:p><eq:m/></a:p>"), &shape(4, "<a:p/>"));
     let bytes = deck(&format!(
@@ -335,15 +351,38 @@ fn a_table_cut_omits_diagnostics_for_its_equation_and_later_shapes() {
     assert_eq!(equations.count(), 2);
     let image = ExportDiagnosticCode::ImageDataOmitted;
     assert!(full.diagnostics.iter().any(|d| d.code == image));
-    let options = PptxExportOptions {
+    let content = export_pptx_structured(&bytes, &Default::default()).unwrap();
+    let options = PptxMarkdownOptions {
         max_bytes: Some(1_024),
         ..Default::default()
     };
-    let cut = export_pptx_markdown(&bytes, &options).unwrap();
-    assert!(cut.truncated && !cut.markdown.contains("right 19"));
+    let cut = render_pptx_markdown(&content, &options).unwrap();
+    assert!(cut.truncated && cut.markdown.contains("right 0"));
     assert!(!cut.markdown.contains("Logo") && !cut.markdown.contains(MARKER));
     assert!(!cut.diagnostics.iter().any(|d| d.code == image));
-    assert!(!cut.diagnostics.iter().any(equation_diagnostic));
+    let mut equations = cut.diagnostics.iter().filter(|d| equation_diagnostic(d));
+    let table = full.diagnostics.iter().find(|d| equation_diagnostic(d));
+    assert_eq!(equations.next(), table);
+    assert_eq!(equations.next(), None);
+}
+
+#[test]
+fn a_merged_away_cell_adds_no_equation() {
+    let table = equation_table();
+    let mut cells = table.split("<a:tc>");
+    let mut merged = cells.next().unwrap().to_owned();
+    for (index, cell) in cells.enumerate() {
+        merged.push_str(match index % 4 {
+            1 => r#"<a:tc rowSpan="2">"#,
+            3 => r#"<a:tc vMerge="1">"#,
+            _ => "<a:tc>",
+        });
+        merged.push_str(cell);
+    }
+    let content = export(&merged);
+    assert_eq!(content.slides[0].shapes[1].stories.len(), 1);
+    let md = markdown(&content);
+    assert!(md.contains(&format!("Kept{MARKER}")) && !md.contains("Filled"));
 }
 
 #[test]
