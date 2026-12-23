@@ -36,7 +36,7 @@ export declare class PptxDocument {
   validateEditsJson(request: string): string
   applyEditsJson(request: string): string
   exportStructuredJson(options: string): string
-  exportMarkdownJson(options: string): string
+  exportMarkdownJson(options: string, markdownOptions?: string | undefined | null): string
   searchTextJson(args: string): string
   storyJson(args: string): string
   storyFormattingJson(args: string): string
@@ -154,7 +154,7 @@ export declare function decodeTiffPng(data: Uint8Array): Uint8Array
 
 export declare function engineVersion(): string
 
-export declare function exportPptxMarkdownJson(data: Uint8Array, options: string): string
+export declare function exportPptxMarkdownJson(data: Uint8Array, options: string, markdownOptions?: string | undefined | null): string
 
 export declare function exportPptxStructuredJson(data: Uint8Array, options: string): string
 

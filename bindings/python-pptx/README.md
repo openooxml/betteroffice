@@ -232,6 +232,10 @@ bytes with the camelCase wire options and return the content alone,
 `ExportError` (its `failure` is the refusal) for unusable limits and
 `ParseError` for bytes that are not a PPTX.
 
+Markdown includes numbered block comments by default. Pass `block_markers=False`
+to `export_markdown`, `export_pptx_markdown` or `render_pptx_markdown` to omit
+them and return an empty `anchors` list.
+
 ## Lay a slide out
 
 Slide text lays out with the bundled fonts, which the package installs as the

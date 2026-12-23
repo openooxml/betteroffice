@@ -31,9 +31,14 @@ fn render(
         shown_shapes: 0,
         choice_of_shown: false,
         max_bytes,
+        block_markers: options.block_markers.unwrap_or(true),
         truncated: false,
         in_list: false,
+        new_list: false,
         list_levels: 0,
+        bullet: '-',
+        open_paragraph: None,
+        ordered: [None; 9],
         cut: false,
         built: 0,
     };
@@ -543,10 +548,18 @@ struct Renderer {
     /// Whether the next shape holds the equations of a shape the Markdown shows.
     choice_of_shown: bool,
     max_bytes: usize,
+    block_markers: bool,
     truncated: bool,
     in_list: bool,
-    /// One bit per level of this text box's list that has an item the next one can nest under.
+    /// Whether the next item starts a list of its own, even right after another one.
+    new_list: bool,
+    /// One bit per authored level that has an item the next one can nest under.
     list_levels: u16,
+    /// Without markers, only another bullet keeps two lists apart that follow each other.
+    bullet: char,
+    open_paragraph: Option<usize>,
+    /// Last number, authored delimiter and rendered delimiter at each depth.
+    ordered: [Option<(u32, char, char)>; 9],
     /// Whether the block being built stopped early because it cannot fit.
     cut: bool,
     /// Bytes of block text built, kept or not.
@@ -558,6 +571,7 @@ struct Checkpoint {
     anchors: usize,
     lossy: BTreeSet<&'static str>,
     in_list: bool,
+    open_paragraph: Option<usize>,
 }
 
 /// Whether `ch` ends a line in Markdown or in a browser's text layout.
@@ -937,12 +951,16 @@ fn slide_name(slide: &ExportSlide) -> Option<&str> {
     slide.name.as_deref().filter(|name| !name.trim().is_empty())
 }
 
-pub(super) fn least_slide(slide: &ExportSlide) -> usize {
-    "<!-- pptx-export:0 -->\n## Slide 1\n".len() + slide_name(slide).map_or(0, least)
+fn least_marker(block_markers: bool) -> usize {
+    usize::from(block_markers) * "<!-- pptx-export:0 -->\n".len()
 }
 
-pub(super) fn least_object(shape: &ExportShape) -> usize {
-    "<!-- pptx-export:0 -->\n![]()\n".len() + alternative_text(shape).map_or(0, least)
+pub(super) fn least_slide(slide: &ExportSlide, block_markers: bool) -> usize {
+    least_marker(block_markers) + "## Slide 1\n".len() + slide_name(slide).map_or(0, least)
+}
+
+pub(super) fn least_object(shape: &ExportShape, block_markers: bool) -> usize {
+    least_marker(block_markers) + "![]()\n".len() + alternative_text(shape).map_or(0, least)
 }
 
 fn pipe_cell(cell: &ExportTableCell) -> bool {
@@ -1087,6 +1105,7 @@ impl Renderer {
             anchors: self.anchors.len(),
             lossy: self.lossy.clone(),
             in_list: self.in_list,
+            open_paragraph: self.open_paragraph,
         }
     }
 
@@ -1096,6 +1115,7 @@ impl Renderer {
         self.anchors.truncate(checkpoint.anchors);
         self.lossy = checkpoint.lossy;
         self.in_list = checkpoint.in_list;
+        self.open_paragraph = checkpoint.open_paragraph;
     }
 
     /// Appends `text` if it fits; otherwise marks the rendering truncated.
@@ -1131,28 +1151,33 @@ impl Renderer {
     }
 
     fn end_list(&mut self) {
-        if self.in_list {
-            self.in_list = false;
-            self.push("\n");
-        }
+        let leave = self.leave_list();
+        self.push(leave);
     }
 
     fn lossy(&mut self, message: &'static str) {
         self.lossy.insert(message);
     }
 
-    /// The marker comment for a record, recorded with its anchor.
-    fn marker(&mut self, anchor: &PptxAnchor) -> String {
+    /// With an indent, the marker occupies its own line.
+    fn marker(&mut self, anchor: &PptxAnchor, indent: Option<&str>) -> String {
+        if !self.block_markers {
+            return String::new();
+        }
         let marker = format!("pptx-export:{}", self.anchors.len());
         self.anchors.push(MarkdownAnchor {
             marker: marker.clone(),
             anchor: anchor.clone(),
         });
-        format!("<!-- {marker} -->")
+        match indent {
+            Some(indent) => format!("{indent}<!-- {marker} -->\n"),
+            None => format!("<!-- {marker} -->"),
+        }
     }
 
     /// Output that leaves a list first separates itself from it.
     fn leave_list(&mut self) -> &'static str {
+        self.open_paragraph = None;
         if std::mem::take(&mut self.in_list) {
             "\n"
         } else {
@@ -1162,7 +1187,7 @@ impl Renderer {
 
     fn slide(&mut self, slide: &ExportSlide) -> bool {
         self.end_list();
-        self.block(least_slide(slide), |renderer| {
+        self.block(least_slide(slide, self.block_markers), |renderer| {
             let mut heading = format!("## Slide {}", u64::from(slide.index) + 1);
             if let Some(name) = slide_name(slide) {
                 let _ = write!(heading, ": {}", escape(name));
@@ -1170,8 +1195,8 @@ impl Renderer {
             if slide.hidden == Some(true) {
                 heading.push_str(" (hidden)");
             }
-            let marker = renderer.marker(&slide.anchor);
-            format!("{marker}\n{heading}\n\n")
+            let marker = renderer.marker(&slide.anchor, Some(""));
+            format!("{marker}{heading}\n\n")
         })
     }
 
@@ -1209,7 +1234,7 @@ impl Renderer {
             || !paragraphs.clone().flat_map(|p| &p.runs).all(blank_run)
         {
             let title = is_title(shape);
-            self.list_levels = 0;
+            self.new_list = true;
             for paragraph in paragraphs.filter(|p| has_text(p)) {
                 if !self.block(least_runs(&paragraph.runs), |renderer| {
                     renderer.paragraph(paragraph, title)
@@ -1224,7 +1249,7 @@ impl Renderer {
             return false;
         }
         shape.object.as_ref().is_none_or(|object| {
-            self.block(least_object(shape), |renderer| {
+            self.block(least_object(shape, self.block_markers), |renderer| {
                 renderer.object(shape, object)
             })
         })
@@ -1232,7 +1257,7 @@ impl Renderer {
 
     fn object(&mut self, shape: &ExportShape, object: &ExportObject) -> String {
         let leave = self.leave_list();
-        let marker = self.marker(&shape.anchor);
+        let marker = self.marker(&shape.anchor, Some(""));
         let body = match (object.kind, alternative_text(shape)) {
             (ExportObjectKind::Picture, alt) => {
                 format!("![{}]()", escape(alt.unwrap_or("picture")))
@@ -1250,7 +1275,7 @@ impl Renderer {
             (kind, Some(alt)) => format!("\\[{}: {}\\]", object_label(kind), escape(alt)),
             (kind, None) => format!("\\[{}\\]", object_label(kind)),
         };
-        format!("{leave}{marker}\n{body}\n\n")
+        format!("{leave}{marker}{body}\n\n")
     }
 
     fn paragraph(&mut self, paragraph: &ExportParagraph, title: bool) -> String {
@@ -1260,68 +1285,108 @@ impl Renderer {
                     !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
                 }));
         let text = self.runs(&paragraph.runs, title);
+        let text = text.trim_start();
         let mut output = String::new();
         match &paragraph.list {
             Some(list) if !title => {
-                let indent = self.list_indent(paragraph.level);
-                let marker = self.list_marker(list);
-                let anchor = self.marker(&paragraph.anchor);
-                let _ = write!(
-                    output,
-                    "{indent}{anchor}\n{indent}{marker} {}\n",
-                    line_start(text.trim_start().to_owned())
-                );
-                self.in_list = true;
+                let depth = self.list_depth(paragraph.level);
+                let indent = "    ".repeat(depth);
+                let marker = self.list_marker(list, depth);
+                output.push_str(self.start_item(depth, &marker, text));
+                let anchor = self.marker(&paragraph.anchor, Some(&indent));
+                let text = line_start(text.to_owned());
+                let _ = writeln!(output, "{anchor}{indent}{marker} {text}");
             }
             _ => {
+                let anchor = self.marker(&paragraph.anchor, Some(""));
+                if !title && anchor.is_empty() && text.is_empty() {
+                    self.new_list = true;
+                    return output;
+                }
                 output.push_str(self.leave_list());
-                let anchor = self.marker(&paragraph.anchor);
                 if title {
                     if paragraph.list.is_some() {
                         self.lossy("List markers of title paragraphs are not rendered.");
                     }
-                    let _ = write!(output, "{anchor}\n### {}\n\n", text.trim_start());
+                    let _ = write!(output, "{anchor}### {text}\n\n");
                 } else {
-                    let _ = write!(
-                        output,
-                        "{anchor}\n{}\n\n",
-                        line_start(text.trim_start().to_owned())
-                    );
+                    let _ = write!(output, "{anchor}{}\n\n", line_start(text.to_owned()));
                 }
             }
         }
         output
     }
 
-    /// Indents by the open items above `level`, because Markdown shows deeper lines as code.
-    fn list_indent(&mut self, level: u32) -> String {
+    /// Nests under the open items above `level`, because Markdown shows deeper lines as code.
+    fn list_depth(&mut self, level: u32) -> usize {
+        let new_list = std::mem::take(&mut self.new_list);
+        if !self.in_list {
+            self.bullet = '-';
+        } else if new_list && !self.block_markers {
+            self.bullet = if self.bullet == '-' { '*' } else { '-' };
+        }
+        if new_list || !self.in_list {
+            self.list_levels = 0;
+        }
         let bit = 1_u16 << level.min(8);
-        let above = if self.in_list {
-            self.list_levels & (bit - 1)
-        } else {
-            0
-        };
-        self.list_levels = above | bit;
-        "    ".repeat(above.count_ones() as usize)
+        self.list_levels &= bit - 1;
+        let depth = self.list_levels.count_ones() as usize;
+        self.list_levels |= bit;
+        depth
     }
 
-    fn list_marker(&mut self, list: &ExportList) -> String {
+    fn start_item(&mut self, depth: usize, marker: &str, text: &str) -> &'static str {
+        self.in_list = true;
+        if self.block_markers {
+            return "";
+        }
+        let nested = self.open_paragraph.is_some_and(|open| depth == open + 1);
+        let has_text = !text.trim().is_empty() || marker.contains(' ');
+        self.open_paragraph = has_text.then_some(depth);
+        let interrupts =
+            has_text && (marker.starts_with(self.bullet) || matches!(marker, "1." | "1)"));
+        if nested && !interrupts { "\n" } else { "" }
+    }
+
+    fn list_marker(&mut self, list: &ExportList, depth: usize) -> String {
+        if !self.in_list {
+            self.ordered.fill(None);
+        }
+        self.ordered[depth + 1..].fill(None);
+        let previous = self.ordered[depth].take();
         match list {
-            ExportList::Bullet { .. } => "-".to_owned(),
+            ExportList::Bullet { .. } => self.bullet.to_string(),
             ExportList::Number { marker: None, .. } => {
                 self.lossy("Unresolved list numbers are rendered as bullets.");
-                "-".to_owned()
+                self.bullet.to_string()
             }
             ExportList::Number {
                 marker: Some(marker),
+                value,
                 ..
-            } if is_ordered_marker(marker) => marker.clone(),
+            } if is_ordered_marker(marker) => {
+                if self.block_markers {
+                    return marker.clone();
+                }
+                let mut marker = marker.clone();
+                let authored = marker.pop().expect("ordered marker has a delimiter");
+                let delimiter = match previous {
+                    Some((number, _, last)) if number.checked_add(1) != Some(*value) => {
+                        if last == '.' { ')' } else { '.' }
+                    }
+                    Some((_, original, last)) if original == authored => last,
+                    _ => authored,
+                };
+                self.ordered[depth] = Some((*value, authored, delimiter));
+                marker.push(delimiter);
+                marker
+            }
             ExportList::Number {
                 marker: Some(marker),
                 ..
             } => {
                 self.lossy("List markers Markdown cannot number are kept as literal text.");
-                format!("- {}", escape(marker))
+                format!("{} {}", self.bullet, escape(marker))
             }
         }
     }
@@ -1456,9 +1521,9 @@ impl Renderer {
         let mut kept = 0;
         if self.block(0, |renderer| {
             let leave = renderer.leave_list();
-            let marker = renderer.marker(anchor);
+            let marker = renderer.marker(anchor, Some(""));
             let opening = if simple { "" } else { "<table>\n" };
-            format!("{leave}{marker}\n{opening}")
+            format!("{leave}{marker}{opening}")
         }) {
             for (index, row) in rows.iter().enumerate() {
                 if let Some(extra) = spans.growth.remove(&index) {
@@ -1537,7 +1602,7 @@ impl Renderer {
                 .flat_map(|story| &story.paragraphs)
                 .filter(|paragraph| has_text(paragraph))
             {
-                text.push_str(&self.marker(&paragraph.anchor));
+                text.push_str(&self.marker(&paragraph.anchor, None));
                 text.push_str(&self.runs(&paragraph.runs, true));
             }
             let _ = write!(output, " {} |", escape_pipes(&text));
@@ -1578,7 +1643,7 @@ impl Renderer {
                 .flat_map(|story| &story.paragraphs)
                 .filter(|paragraph| has_text(paragraph))
             {
-                output.push_str(&self.marker(&paragraph.anchor));
+                output.push_str(&self.marker(&paragraph.anchor, None));
                 output.push_str("<p>");
                 match &paragraph.list {
                     Some(ExportList::Bullet { character, .. })
@@ -1615,7 +1680,7 @@ impl Renderer {
     fn notes(&mut self, notes: &ExportNotes) -> bool {
         self.end_list();
         self.block(least_notes(&notes.text), |renderer| {
-            let marker = renderer.marker(&notes.anchor);
+            let marker = renderer.marker(&notes.anchor, Some(""));
             let quoted = notes
                 .text
                 .split('\n')
@@ -1628,7 +1693,7 @@ impl Renderer {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            format!("**Notes**\n\n{marker}\n{quoted}\n\n")
+            format!("**Notes**\n\n{marker}{quoted}\n\n")
         })
     }
 
@@ -1638,8 +1703,9 @@ impl Renderer {
         }
         self.block(least(comment.text.trim()), |renderer| {
             let heading = if first { "**Comments**\n\n" } else { "" };
-            let marker = renderer.marker(&comment.anchor);
-            let indent = renderer.list_indent(u32::from(comment.parent_id.is_some()));
+            let depth = renderer.list_depth(u32::from(comment.parent_id.is_some()));
+            let indent = "    ".repeat(depth);
+            let marker = renderer.marker(&comment.anchor, Some(&indent));
             let mut attribution = Vec::new();
             if let Some(author) = &comment.author {
                 attribution.push(format!("**{}**", escape(author)));
@@ -1664,8 +1730,8 @@ impl Renderer {
             } else {
                 format!("{}: {text}", attribution.join(" "))
             };
-            renderer.in_list = true;
-            format!("{heading}{indent}{marker}\n{indent}- {line}\n")
+            let separator = renderer.start_item(depth, "-", &line);
+            format!("{heading}{separator}{marker}{indent}- {line}\n")
         })
     }
 }
@@ -1747,6 +1813,7 @@ mod tests {
             content,
             &PptxMarkdownOptions {
                 max_bytes: Some(max_bytes),
+                ..Default::default()
             },
         )
         .unwrap()
@@ -1805,6 +1872,195 @@ mod tests {
             let content = whole(&deck_with_shapes(&shapes), 1_024);
             assert!(content.markdown.contains(expected));
         }
+    }
+
+    #[test]
+    fn marker_free_slide_and_picture_fit_the_walk_and_renderer() {
+        let alt = "x".repeat(1_002);
+        let deck = deck_with_shapes(&format!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="2" name="Pic" descr="{alt}"/></p:nvPicPr></p:pic>"#
+        ));
+        let markdown = PptxMarkdownOptions {
+            max_bytes: Some(1_024),
+            block_markers: Some(false),
+        };
+        let plain =
+            export_pptx_markdown_with_options(&deck, &Default::default(), &markdown).unwrap();
+        assert!(!plain.truncated);
+        assert_eq!(plain.markdown, format!("## Slide 1\n\n![{alt}]()\n"));
+    }
+
+    #[test]
+    fn marker_free_nested_items_that_cannot_interrupt_a_paragraph_get_a_blank_line() {
+        let bullet = r#"<a:buChar char="•"/>"#;
+        let one = r#"<a:buAutoNum type="arabicPeriod"/>"#;
+        let three = r#"<a:buAutoNum type="arabicPeriod" startAt="3"/>"#;
+        let alpha = r#"<a:buAutoNum type="alphaLcParenR"/>"#;
+        let markdown = PptxMarkdownOptions {
+            block_markers: Some(false),
+            ..Default::default()
+        };
+        let item = |level: usize, marker: &str, text: &str| {
+            format!(
+                r#"<a:p><a:pPr lvl="{level}">{marker}</a:pPr><a:r><a:t>{text}</a:t></a:r></a:p>"#
+            )
+        };
+        for (parent, prefix) in [(bullet, "-"), (one, "1.")] {
+            for (text, children, body) in [
+                ("Parent", item(1, three, "Child"), "Parent\n\n    3. Child"),
+                ("Parent", item(1, bullet, " "), "Parent\n\n    -"),
+                ("Parent", item(1, one, " "), "Parent\n\n    1."),
+                (" ", item(1, three, "Child"), "\n    3. Child"),
+                (" ", item(1, bullet, " "), "\n    -"),
+                ("Parent", item(2, three, "Child"), "Parent\n\n    3. Child"),
+                (
+                    "Parent",
+                    item(2, bullet, "Deep") + &item(1, three, "Child"),
+                    "Parent\n    - Deep\n    3. Child",
+                ),
+                (
+                    "Parent",
+                    item(1, alpha, " ") + &item(2, three, "Child"),
+                    "Parent\n    - a) \n\n        3. Child",
+                ),
+            ] {
+                let paragraphs = item(0, parent, text) + &children;
+                let deck = deck_with_shapes(&shape(2, &paragraphs));
+                let plain = render_pptx_markdown(&exported(&deck), &markdown).unwrap();
+                assert_eq!(plain.markdown, format!("## Slide 1\n\n{prefix} {body}\n"));
+            }
+        }
+    }
+
+    #[test]
+    fn marker_free_lists_of_two_text_boxes_get_different_bullets() {
+        let item = |level: usize, text: &str| {
+            format!(
+                r#"<a:p><a:pPr lvl="{level}"><a:buChar char="•"/></a:pPr><a:r><a:t>{text}</a:t></a:r></a:p>"#
+            )
+        };
+        let empty = "<a:p><a:r><a:t> </a:t></a:r></a:p>";
+        let plain = "<a:p><a:r><a:t>Plain</a:t></a:r></a:p>";
+        let markdown = PptxMarkdownOptions {
+            block_markers: Some(false),
+            ..Default::default()
+        };
+        for (boxes, expected) in [
+            (
+                vec![item(0, "A") + &item(1, "B"), item(1, "C"), item(0, "D")],
+                "- A\n    - B\n* C\n- D\n",
+            ),
+            (
+                vec![item(0, "A") + empty + &item(1, "B")],
+                "- A\n* B\n",
+            ),
+            (
+                vec![item(0, "A") + plain + &item(0, "B")],
+                "- A\n\nPlain\n\n- B\n",
+            ),
+        ] {
+            let shapes: String = (2..).zip(&boxes).map(|(id, text)| shape(id, text)).collect();
+            let content = exported(&deck_with_shapes(&shapes));
+            let rendered = render_pptx_markdown(&content, &markdown).unwrap().markdown;
+            assert_eq!(rendered, format!("## Slide 1\n\n{expected}"));
+        }
+    }
+
+    #[test]
+    fn marker_free_empty_reply_gets_a_blank_line_after_comment_text() {
+        for reply in ["", " "] {
+            let mut content = exported(&deck_with_shapes(""));
+            let slide = &mut content.slides[0];
+            let PptxAnchor::Slide { slide_id } = &slide.anchor else {
+                unreachable!()
+            };
+            for (id, parent_id, text) in [("c0", None, "Text"), ("c1", Some("c0".into()), reply)] {
+                slide.comments.push(ExportComment {
+                    id: id.into(),
+                    anchor: PptxAnchor::Comment {
+                        slide_id: slide_id.clone(),
+                        comment_id: id.into(),
+                        range: TextSpan {
+                            start: 0,
+                            end: units(text),
+                        },
+                    },
+                    comment_id: id.into(),
+                    author: None,
+                    date: None,
+                    parent_id,
+                    resolved: false,
+                    text: text.into(),
+                });
+            }
+            let markdown = PptxMarkdownOptions {
+                block_markers: Some(false),
+                ..Default::default()
+            };
+            let plain = render_pptx_markdown(&content, &markdown).unwrap();
+            assert_eq!(
+                plain.markdown,
+                "## Slide 1\n\n**Comments**\n\n- Text\n\n    -\n"
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_rejects_either_oversized_limit_before_taking_the_minimum() {
+        let deck = deck_with_shapes("");
+        let session = DeckSession::open(&deck, 7).unwrap();
+        for (export_limit, markdown_limit) in [(100_000_000, 4_096), (4_096, 100_000_000)] {
+            let options = PptxExportOptions {
+                max_bytes: Some(export_limit),
+                ..Default::default()
+            };
+            let markdown = PptxMarkdownOptions {
+                max_bytes: Some(markdown_limit),
+                ..Default::default()
+            };
+            let refusal = session
+                .export_markdown_with_options(&options, &markdown)
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(refusal.failure.code, ExportFailureCode::LimitExceeded);
+            assert_eq!(refusal.failure.message, "maxBytes may be at most 67108864");
+            assert_eq!(
+                export_pptx_markdown_with_options(&deck, &options, &markdown),
+                Err(ExportError::Refused(refusal.failure))
+            );
+        }
+    }
+
+    #[test]
+    fn marker_free_tables_use_the_smaller_supplied_limit() {
+        let deck = deck_with_shapes(&table_shape(300, true));
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let mut options = PptxExportOptions {
+            max_bytes: Some(2_048),
+            ..Default::default()
+        };
+        let marked = export_pptx_markdown(&deck, &options).unwrap();
+        let mut markdown = PptxMarkdownOptions {
+            max_bytes: Some(4_096),
+            block_markers: Some(false),
+        };
+        let plain = export_pptx_markdown_with_options(&deck, &options, &markdown).unwrap();
+        check_cut(&plain, 2_048);
+        assert!(plain.anchors.is_empty());
+        let rows = plain.markdown.matches("<tr>").count();
+        assert!(rows > marked.markdown.matches("<tr>").count());
+        assert_eq!(rows, plain.markdown.matches("</tr>").count());
+        assert!(plain.markdown.ends_with("</tr>\n</table>\n"));
+        assert!(plain.markdown.contains(&format!(r#"rowspan="{rows}""#)));
+
+        std::mem::swap(&mut options.max_bytes, &mut markdown.max_bytes);
+        let live = session
+            .export_markdown_with_options(&options, &markdown)
+            .unwrap()
+            .unwrap();
+        assert_eq!(live.content, plain);
+        let snapshot = export_pptx_markdown_with_options(&deck, &options, &markdown).unwrap();
+        assert_eq!(snapshot, plain);
     }
 
     #[test]

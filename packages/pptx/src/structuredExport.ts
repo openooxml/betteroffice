@@ -262,9 +262,11 @@ export interface PptxExportOptions {
   maxBytes?: number;
 }
 
-/** `maxBytes` counts UTF-8 bytes of Markdown text and uses the export's default and range. */
+/** The smaller supplied `maxBytes` limits Markdown UTF-8 bytes. Defaults to 8 MiB. */
 export interface PptxMarkdownOptions {
   maxBytes?: number;
+  /** Defaults to true. Set to false to omit numbered block comments and leave `anchors` empty. */
+  blockMarkers?: boolean;
 }
 
 /**

@@ -738,11 +738,18 @@ impl Document {
     /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> Result<String, EngineError> {
-        let options: PptxExportOptions = parse_args(options)?;
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> Result<String, EngineError> {
         export_outcome_json(
             &self
                 .session
-                .export_markdown(&options)
+                .export_markdown_with_options(&parse_args(options)?, &parse_args(markdown_options)?)
                 .map_err(message_error)?,
         )
         .map_err(message_error)

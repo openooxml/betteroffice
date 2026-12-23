@@ -642,7 +642,9 @@ impl<T: ReadTxn> Walker<'_, T> {
             notes: None,
             comments: Vec::new(),
         };
-        if !self.budget.admit_text(|| markdown::least_slide(&record))
+        if !self
+            .budget
+            .admit_text(|| markdown::least_slide(&record, self.options.block_markers))
             || !self
                 .budget
                 .admit(push_cost(out.len(), json_len(&record)), 1)
@@ -1334,7 +1336,9 @@ impl<T: ReadTxn> Walker<'_, T> {
             element.relationship_ids.clone(),
             context,
         ));
-        if !self.budget.admit_text(|| markdown::least_object(&record))
+        if !self
+            .budget
+            .admit_text(|| markdown::least_object(&record, self.options.block_markers))
             || !self
                 .budget
                 .admit(push_cost(out.len(), json_len(&record)), 1)
@@ -1361,7 +1365,9 @@ impl<T: ReadTxn> Walker<'_, T> {
         severity: ExportSeverity,
         message: &str,
     ) {
-        if !self.budget.admit_text(|| markdown::least_object(record))
+        if !self
+            .budget
+            .admit_text(|| markdown::least_object(record, self.options.block_markers))
             || !self.budget.admit(fill_cost(json_len(&object)), 0)
         {
             return;
@@ -2460,10 +2466,13 @@ pub(super) mod tests {
 
     fn markdown_walk(shapes: &str) -> (PptxStructuredContent, usize) {
         let session = DeckSession::open(&deck(shapes), 7).unwrap();
-        let resolved = Resolved::markdown(&PptxExportOptions {
-            max_bytes: Some(1_024),
-            ..Default::default()
-        })
+        let resolved = Resolved::markdown(
+            &PptxExportOptions::default(),
+            &PptxMarkdownOptions {
+                max_bytes: Some(1_024),
+                ..Default::default()
+            },
+        )
         .unwrap();
         walk(&session, &resolved, AnchorScope::Session).unwrap()
     }

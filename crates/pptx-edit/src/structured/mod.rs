@@ -460,6 +460,20 @@ pub struct PptxMarkdownOptions {
     /// UTF-8 bytes of Markdown text, including anchor markers.
     #[serde(default)]
     pub max_bytes: Option<u32>,
+    /// Defaults to true. False omits numbered markers and leaves `anchors` empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
+}
+
+impl PptxMarkdownOptions {
+    fn for_export(&self, options: &PptxExportOptions) -> Result<Self, ExportFailure> {
+        byte_limit(options.max_bytes)?;
+        byte_limit(self.max_bytes)?;
+        Ok(Self {
+            max_bytes: options.max_bytes.into_iter().chain(self.max_bytes).min(),
+            block_markers: self.block_markers,
+        })
+    }
 }
 
 /// Markdown rendered from structured content. Each `<!-- pptx-export:N -->` marker precedes the
@@ -595,6 +609,7 @@ pub(crate) struct Resolved {
     pub max_blocks: usize,
     max_json_bytes: usize,
     max_text_bytes: Option<usize>,
+    block_markers: bool,
 }
 
 impl Resolved {
@@ -619,13 +634,21 @@ impl Resolved {
             max_blocks: max_blocks as usize,
             max_json_bytes: byte_limit(options.max_bytes)?,
             max_text_bytes: None,
+            block_markers: true,
         })
     }
 
-    fn markdown(options: &PptxExportOptions) -> Result<Self, ExportFailure> {
-        let mut resolved = Self::new(options)?;
+    fn markdown(
+        options: &PptxExportOptions,
+        markdown: &PptxMarkdownOptions,
+    ) -> Result<Self, ExportFailure> {
+        let mut resolved = Self::new(&PptxExportOptions {
+            max_bytes: markdown.max_bytes,
+            ..options.clone()
+        })?;
         resolved.max_text_bytes = Some(resolved.max_json_bytes);
         resolved.max_json_bytes = MAX_BYTES_LIMIT as usize;
+        resolved.block_markers = markdown.block_markers.unwrap_or(true);
         Ok(resolved)
     }
 }
@@ -659,12 +682,27 @@ impl DeckSession {
         &self,
         options: &PptxExportOptions,
     ) -> EditResult<PptxExportResult<PptxMarkdownContent>> {
-        let read = match self.read_export(Resolved::markdown(options))? {
+        self.export_markdown_with_options(options, &PptxMarkdownOptions::default())
+    }
+
+    /// Exports Markdown using the smaller supplied byte limit.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &PptxExportOptions,
+        markdown_options: &PptxMarkdownOptions,
+    ) -> EditResult<PptxExportResult<PptxMarkdownContent>> {
+        let markdown_options = match markdown_options.for_export(options) {
+            Ok(options) => options,
+            Err(failure) => {
+                return Ok(Err(ExportRefusal {
+                    version: self.version(),
+                    failure,
+                }));
+            }
+        };
+        let read = match self.read_export(Resolved::markdown(options, &markdown_options))? {
             Ok(read) => read,
             Err(refusal) => return Ok(Err(refusal)),
-        };
-        let markdown_options = PptxMarkdownOptions {
-            max_bytes: options.max_bytes,
         };
         Ok(
             match render_pptx_markdown(&read.content, &markdown_options) {
@@ -738,11 +776,16 @@ pub fn export_pptx_markdown(
     bytes: &[u8],
     options: &PptxExportOptions,
 ) -> Result<PptxMarkdownContent, ExportError> {
-    let content = export_snapshot(bytes, Resolved::markdown(options)?)?;
-    Ok(render_pptx_markdown(
-        &content,
-        &PptxMarkdownOptions {
-            max_bytes: options.max_bytes,
-        },
-    )?)
+    export_pptx_markdown_with_options(bytes, options, &PptxMarkdownOptions::default())
+}
+
+/// Exports PPTX bytes as Markdown using the smaller supplied byte limit.
+pub fn export_pptx_markdown_with_options(
+    bytes: &[u8],
+    options: &PptxExportOptions,
+    markdown_options: &PptxMarkdownOptions,
+) -> Result<PptxMarkdownContent, ExportError> {
+    let markdown_options = markdown_options.for_export(options)?;
+    let content = export_snapshot(bytes, Resolved::markdown(options, &markdown_options)?)?;
+    Ok(render_pptx_markdown(&content, &markdown_options)?)
 }
