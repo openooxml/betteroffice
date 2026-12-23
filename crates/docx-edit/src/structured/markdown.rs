@@ -135,6 +135,7 @@ pub(super) fn render(
         max_bytes,
         truncated: false,
         in_list: false,
+        paragraph_math: None,
         omit_hidden,
         pages,
     };
@@ -226,6 +227,7 @@ struct Renderer {
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
+    paragraph_math: Option<bool>,
     omit_hidden: bool,
     /// Page markers by block id.
     pages: HashMap<String, String>,
@@ -716,7 +718,116 @@ fn hidden_notes(content: &DocxStructuredContent) -> HashSet<NoteKey<'_>> {
     hidden
 }
 
+/// The delimiter of an equation readable as LaTeX. A reader takes a lone `$` inside `$...$` as its
+/// end even when escaped, so an equation that holds one gets the wide delimiter.
+fn math_delimiter(source: &str, display: bool) -> Option<&'static str> {
+    let wide = display || source.contains('$');
+    let refused = [
+        "\\href",
+        "\\url",
+        "\\html",
+        "\\csname",
+        "\\includegraphics",
+        "\\mmlToken",
+        "\\style",
+        "\\class",
+        "\\cssId",
+    ];
+    if refused.iter().any(|command| source.contains(command)) {
+        return None;
+    }
+    let (mut escaped, mut depth) = (false, 0i32);
+    let mut chars = source.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let tag = ch == '<'
+            && chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
+        if tag || line_break(ch) || matches!(ch, '`' | '|') {
+            return None;
+        }
+        if !escaped {
+            match ch {
+                '$' | '%' | '#' => return None,
+                '{' => depth += 1,
+                '}' if depth == 0 => return None,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    let bare = source.trim() == source && !source.contains("](");
+    let whole = !source.is_empty() && bare && !escaped && depth == 0;
+    whole.then_some(if wide { "$$" } else { "$" })
+}
+
+fn has_math(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inline| match &inline.content {
+        InlineKind::Equation {
+            latex: Some(source),
+            display,
+            ..
+        } => math_delimiter(source, *display).is_some(),
+        InlineKind::Field {
+            cached_result: CachedResult::Inline { inlines },
+            ..
+        }
+        | InlineKind::ContentControl { inlines, .. } => has_math(inlines),
+        _ => false,
+    })
+}
+
+/// Whether an equation and the text beside it would run together.
+fn math_neighbours(left: &str, right: &str) -> bool {
+    let slashes = |text: &str| {
+        let count = text.bytes().rev().take_while(|&b| b == b'\\').count();
+        !count.is_multiple_of(2)
+    };
+    if right.starts_with('$') {
+        return left.ends_with(|c: char| c.is_alphanumeric() || c == '$')
+            || left.ends_with("&#36;")
+            || slashes(left);
+    }
+    left.strip_suffix('$').is_some_and(|left| !slashes(left))
+        && (right.starts_with(char::is_alphanumeric)
+            || right.starts_with(r"\$")
+            || right.starts_with("&#36;"))
+}
+
 impl Renderer {
+    fn literal(&self, text: String, html: bool) -> String {
+        if self.paragraph_math == Some(true) && text.contains('$') {
+            text.replace('$', if html { "&#36;" } else { r"\$" })
+        } else {
+            text
+        }
+    }
+
+    fn equation(&mut self, source: &str, text: &str, display: bool, html: bool) -> String {
+        let Some(delimiter) = math_delimiter(source, display) else {
+            return self.unsupported(super::equation_element(display), text, html);
+        };
+        if !self.charge(source) {
+            return String::new();
+        }
+        let end = if source.ends_with('$') { "{}" } else { "" };
+        if html {
+            format!("{delimiter}{}{end}{delimiter}", html_text(source))
+        } else {
+            format!("{delimiter}{source}{end}{delimiter}")
+        }
+    }
+
+    fn unsupported(&self, element: &str, text: &str, html: bool) -> String {
+        let text = if html { html_text(text) } else { escape(text) };
+        format!(
+            "<!-- docx-unsupported: {} -->{}",
+            comment_text(element),
+            self.literal(text, html)
+        )
+    }
+
     /// Appends `text` if it fits; otherwise marks the rendering truncated.
     fn push(&mut self, text: &str) -> bool {
         // The text returned ends in one line break, whatever blank lines follow.
@@ -871,7 +982,10 @@ impl Renderer {
                 paragraph, list, ..
             } => {
                 let text = lines(&self.trimmed_inlines(&paragraph.inlines));
-                let marker = self.list_marker(list);
+                let mut marker = self.list_marker(list);
+                if marker.contains('$') && has_math(&paragraph.inlines) {
+                    marker = marker.replace('$', r"\$");
+                }
                 output.push_str(prefix);
                 let _ = writeln!(
                     output,
@@ -1102,7 +1216,7 @@ impl Renderer {
                 BlockKind::ListItem {
                     paragraph, list, ..
                 } => {
-                    let marker = match list.marker.as_deref() {
+                    let mut marker = match list.marker.as_deref() {
                         Some(marker) if !list.marker_hidden && !marker.is_empty() => {
                             format!("{} ", html_text(marker))
                         }
@@ -1111,6 +1225,9 @@ impl Renderer {
                             String::new()
                         }
                     };
+                    if marker.contains('$') && has_math(&paragraph.inlines) {
+                        marker = marker.replace('$', "&#36;");
+                    }
                     let _ = write!(
                         output,
                         "<p>{marker}{}</p>",
@@ -1160,7 +1277,7 @@ impl Renderer {
                 if !self.charge(text) {
                     return String::new();
                 }
-                html_text(text)
+                self.literal(html_text(text), true)
             }
             InlineKind::Tab => "\t".to_owned(),
             InlineKind::Break {
@@ -1183,16 +1300,17 @@ impl Renderer {
                 if !self.charge(alt) {
                     return String::new();
                 }
-                format!("<img alt=\"{}\">", attribute(alt))
+                format!("<img alt=\"{}\">", self.literal(attribute(alt), true))
             }
             InlineKind::ContentControl { inlines, .. } => self.html_inlines(inlines),
             InlineKind::Unsupported {
                 element, alt_text, ..
-            } => format!(
-                "<!-- docx-unsupported: {} -->{}",
-                comment_text(element),
-                alt_text.as_deref().map(html_text).unwrap_or_default()
-            ),
+            } => self.unsupported(element, alt_text.as_deref().unwrap_or_default(), true),
+            InlineKind::Equation {
+                latex,
+                text,
+                display,
+            } => self.equation(latex.as_deref().unwrap_or_default(), text, *display, true),
         };
         if body.is_empty() {
             return body;
@@ -1208,7 +1326,10 @@ impl Renderer {
         }
         for revision in &inline.revisions {
             let tag = revision_tag(revision);
-            text = format!("<{tag}{}>{text}</{tag}>", revision_attributes(revision));
+            text = {
+                let attributes = self.literal(revision_attributes(revision), true);
+                format!("<{tag}{attributes}>{text}</{tag}>")
+            };
         }
         text
     }
@@ -1240,9 +1361,10 @@ impl Renderer {
         let title = link
             .title
             .as_deref()
-            .map(|title| format!(" title=\"{}\"", attribute(title)))
+            .map(|title| format!(" title=\"{}\"", self.literal(attribute(title), true)))
             .unwrap_or_default();
-        format!("<a href=\"{}\"{title}>{text}</a>", attribute(&href))
+        let href = self.literal(attribute(&href), true);
+        format!("<a href=\"{href}\"{title}>{text}</a>")
     }
 
     /// [`Renderer::inlines`] of a heading or list item, whose leading whitespace is trimmed.
@@ -1262,6 +1384,26 @@ impl Renderer {
         inlines: &[Inline],
         write: impl Fn(&mut Self, &Inline) -> String,
     ) -> String {
+        let previous = self.paragraph_math;
+        let math = previous.unwrap_or_else(|| has_math(inlines));
+        self.paragraph_math = Some(math);
+        let output = self.joined_inlines(inlines, math, write);
+        self.paragraph_math = previous;
+        output
+    }
+
+    fn joined_inlines(
+        &mut self,
+        inlines: &[Inline],
+        math: bool,
+        write: impl Fn(&mut Self, &Inline) -> String,
+    ) -> String {
+        let add = |output: &mut String, rendered: &str| {
+            if math && !rendered.is_empty() && math_neighbours(output, rendered) {
+                output.push(' ');
+            }
+            output.push_str(rendered);
+        };
         let mut output = String::new();
         if !self.omit_hidden
             || !inlines
@@ -1272,7 +1414,7 @@ impl Renderer {
                 if self.over() {
                     break;
                 }
-                output.push_str(&write(self, inline));
+                add(&mut output, &write(self, inline));
             }
             return output;
         }
@@ -1299,7 +1441,7 @@ impl Renderer {
                     runs.next();
                 }
             }
-            output.push_str(&write(self, &run));
+            add(&mut output, &write(self, &run));
         }
         output
     }
@@ -1310,7 +1452,7 @@ impl Renderer {
                 if !self.charge(text) {
                     return String::new();
                 }
-                escape(text)
+                self.literal(escape(text), false)
             }
             InlineKind::Tab => "\t".to_owned(),
             InlineKind::Break {
@@ -1333,19 +1475,17 @@ impl Renderer {
                 if !self.charge(alt) {
                     return String::new();
                 }
-                format!("![{}]()", escape(alt))
+                format!("![{}]()", self.literal(escape(alt), false))
             }
             InlineKind::ContentControl { inlines, .. } => self.inlines(inlines),
             InlineKind::Unsupported {
                 element, alt_text, ..
-            } => match alt_text {
-                Some(alt) => format!(
-                    "<!-- docx-unsupported: {} -->{}",
-                    comment_text(element),
-                    escape(alt)
-                ),
-                None => format!("<!-- docx-unsupported: {} -->", comment_text(element)),
-            },
+            } => self.unsupported(element, alt_text.as_deref().unwrap_or_default(), false),
+            InlineKind::Equation {
+                latex,
+                text,
+                display,
+            } => self.equation(latex.as_deref().unwrap_or_default(), text, *display, false),
         };
         if body.is_empty() {
             return body;
@@ -1363,9 +1503,12 @@ impl Renderer {
                     text
                 }
                 Some(href) => {
-                    let href = href.replace('&', "&amp;");
+                    let href = self.literal(href.replace('&', "&amp;"), false);
                     match &link.title {
-                        Some(title) => format!("[{text}]({href} \"{}\")", title_text(title)),
+                        Some(title) => {
+                            let title = self.literal(title_text(title), false);
+                            format!("[{text}]({href} \"{title}\")")
+                        }
                         None => format!("[{text}]({href})"),
                     }
                 }
@@ -1373,7 +1516,10 @@ impl Renderer {
         }
         for revision in &inline.revisions {
             let tag = revision_tag(revision);
-            text = format!("<{tag}{}>{text}</{tag}>", revision_attributes(revision));
+            text = {
+                let attributes = self.literal(revision_attributes(revision), true);
+                format!("<{tag}{attributes}>{text}</{tag}>")
+            };
         }
         text
     }
@@ -1925,6 +2071,163 @@ mod tests {
         doc.stories[0].blocks.push(paragraph(inlines));
         let result = super::render(&doc, None, HashMap::new(), true).unwrap();
         assert_eq!(result.markdown, markdown(vec![paragraph(vec![])]).markdown);
+    }
+
+    fn equation(source: &str) -> Inline {
+        Inline {
+            content: InlineKind::Equation {
+                latex: Some(source.to_owned()),
+                text: source.to_owned(),
+                display: false,
+            },
+            ..text("", None)
+        }
+    }
+
+    #[test]
+    fn only_safe_equation_sources_from_json_get_delimiters() {
+        let json = serde_json::to_string(&equation("a<b")).unwrap();
+        let (md, html) = render(vec![serde_json::from_str(&json).unwrap()]);
+        assert_eq!(md, r"<!-- docx-unsupported: m:oMath -->a\<b");
+        assert!(html.contains("<!-- docx-unsupported: m:oMath -->a&lt;b"));
+        for unsafe_text in [
+            "",
+            "a</b",
+            "a<!--b",
+            r"\href{javascript:alert(1)}{x}",
+            r"\style{position:fixed}{x}",
+            "a|b",
+            "`",
+            "a\nb",
+            "\u{2028}",
+            "$",
+            r"\\$",
+            r"E\",
+            "50%",
+            "{x=1",
+            "x}",
+            "[x](y)",
+            " x",
+            "x ",
+            "  ",
+        ] {
+            let (md, html) = render(vec![text("$1", None), equation(unsafe_text)]);
+            assert!(md.starts_with("$1<!-- docx-unsupported:"));
+            assert!(html.contains("$1<!-- docx-unsupported:"));
+        }
+        assert_eq!(render(vec![equation(r"\\\$")]).0, r"$$\\\${}$$");
+        assert_eq!(render(vec![equation(r"\$5+x")]).0, r"$$\$5+x$$");
+        let (md, html) = render(vec![equation("0<a< b>1")]);
+        assert!(md.contains("docx-unsupported") && html.contains("docx-unsupported"));
+        let (md, html) = render(vec![equation("0<1< b>1")]);
+        assert_eq!(md, "$0<1< b>1$");
+        assert!(html.contains("$0&lt;1&lt; b&gt;1$"));
+    }
+
+    #[test]
+    fn a_dollar_sign_in_a_link_or_an_author_never_pairs_with_an_equation() {
+        let revised = Inline {
+            link: link("https://a.test/?p=$1", None),
+            revisions: vec![Revision {
+                kind: RevisionKind::Insertion,
+                author: Some("A$B".to_owned()),
+                id: None,
+                date: None,
+            }],
+            ..equation("x")
+        };
+        let (md, html) = render(vec![revised]);
+        assert!(md.contains(r"[$x$](https://a.test/?p=\$1)"), "{md}");
+        assert!(md.contains(r#"data-author="A&#36;B""#), "{md}");
+        assert!(
+            html.contains(r#"<a href="https://a.test/?p=&#36;1">$x$</a>"#),
+            "{html}"
+        );
+        let (md, _) = render(vec![text("a", link("https://a.test/?p=$1", None))]);
+        assert_eq!(md, "[a](https://a.test/?p=$1)");
+    }
+
+    #[test]
+    fn an_equation_from_an_older_export_renders_as_it_did() {
+        let json = r#"{"id":"a","anchor":{"kind":"paragraph","story":"body","paraId":"1"},"revisions":[],
+            "kind":"unsupported","element":"m:oMath","altText":"x=1"}"#;
+        let (md, html) = render(vec![text("$1 ", None), serde_json::from_str(json).unwrap()]);
+        assert_eq!(md, "$1 <!-- docx-unsupported: m:oMath -->x=1");
+        assert!(html.contains("<p>$1 <!-- docx-unsupported: m:oMath -->x=1</p>"));
+    }
+
+    #[test]
+    fn inline_field_math_scopes_dollar_escaping_to_its_paragraph() {
+        let field = field(CachedResult::Inline {
+            inlines: vec![control(vec![equation("x")]), text("$4", None)],
+        });
+        let (md, html) = render(vec![
+            text("$1", link("#price", None)),
+            text("é", None),
+            field,
+            text("z", None),
+        ]);
+        assert_eq!(md, r"[\$1](#price)é $x$ \$4z");
+        assert!(html.contains("&#36;1</a>é $x$ &#36;4z"));
+    }
+
+    #[test]
+    fn dollars_beside_an_equation_keep_their_backslashes() {
+        for (literal, markdown, cell) in [
+            (r"\$5", r"\\\$5 $x$", r"\&#36;5 $x$"),
+            ("a\\", r"a\\$x$", r"a\ $x$"),
+            ("$", r"\$ $x$", "&#36; $x$"),
+        ] {
+            let (md, html) = render(vec![text(literal, None), equation("x")]);
+            assert_eq!(md, markdown);
+            assert!(html.contains(&format!("<p>{cell}</p>")), "{html}");
+        }
+    }
+
+    #[test]
+    fn only_the_paragraph_of_an_equation_escapes_its_dollars() {
+        let blocks = vec![
+            item_at(0, "$1.", vec![text("a ", None), equation("x")]),
+            item_at(0, "$1.", vec![text("$2", None)]),
+        ];
+        let render = |blocks| {
+            render_docx_markdown(&content(blocks), &MarkdownOptions::default())
+                .unwrap()
+                .markdown
+        };
+        let markdown = render(blocks.clone());
+        assert!(markdown.contains(r"- \$1. a $x$"), "{markdown}");
+        assert!(markdown.contains("- $1. $2"), "{markdown}");
+        let html = render(vec![table(1, 2, blocks)]);
+        assert!(html.contains("<p>&#36;1. a $x$</p>"), "{html}");
+        assert!(html.contains("<p>$1. $2</p>"), "{html}");
+    }
+
+    #[test]
+    fn text_before_a_hidden_run_keeps_its_distance_from_an_equation() {
+        let (md, _) = render(vec![
+            text("a", None),
+            hidden(text(" secret ", None)),
+            equation("x"),
+        ]);
+        assert_eq!(md, "a $x$");
+    }
+
+    #[test]
+    fn math_escapes_image_alt_text() {
+        let image = Inline {
+            content: InlineKind::Image {
+                alt_text: Some("$6".to_owned()),
+                relationship_id: None,
+                part: None,
+                external_target: None,
+                drawing: None,
+            },
+            ..text("", None)
+        };
+        let (md, html) = render(vec![equation("x"), image]);
+        assert_eq!(md, r"$x$![\$6]()");
+        assert!(html.contains(r#"$x$<img alt="&#36;6">"#));
     }
 
     #[test]

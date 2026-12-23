@@ -3068,3 +3068,623 @@ fn removing_a_materialized_unanchored_source_comment_removes_its_export() {
             .is_empty()
     );
 }
+
+mod equations {
+    use super::*;
+    use docx_edit::{AnchorResolution, ParagraphAnchor, ParagraphRef};
+
+    fn tag(name: &str, body: &str) -> String {
+        format!("<m:{name}>{body}</m:{name}>")
+    }
+
+    fn prop(name: &str, value: &str) -> String {
+        format!(r#"<m:{name} m:val="{value}"/>"#)
+    }
+
+    fn node(name: &str, props: &str, body: &str) -> String {
+        let properties = if props.is_empty() {
+            String::new()
+        } else {
+            tag(&format!("{name}Pr"), props)
+        };
+        tag(name, &(properties + body))
+    }
+
+    fn styled(text: &str, props: &str) -> String {
+        let t = format!(r#"<m:t xml:space="preserve">{text}</m:t>"#);
+        node("r", props, &t)
+    }
+
+    fn r(text: &str) -> String {
+        styled(text, "")
+    }
+
+    fn om(content: &str) -> String {
+        tag("oMath", content)
+    }
+
+    fn p(content: &str) -> String {
+        format!("<w:p>{content}</w:p>")
+    }
+
+    fn equation(content: &str) -> String {
+        p(&om(content))
+    }
+
+    fn frac(num: &str, den: &str, kind: &str) -> String {
+        let props = if kind.is_empty() {
+            String::new()
+        } else {
+            prop("type", kind)
+        };
+        node("f", &props, &(tag("num", num) + &tag("den", den)))
+    }
+
+    fn e(content: &str) -> String {
+        tag("e", content)
+    }
+
+    fn sup(base: &str, index: &str) -> String {
+        tag("sSup", &(e(base) + &tag("sup", index)))
+    }
+
+    fn sub(base: &str, index: &str) -> String {
+        tag("sSub", &(e(base) + &tag("sub", index)))
+    }
+
+    fn nary(chr: Option<&str>, low: &str, high: &str, operand: &str) -> String {
+        node(
+            "nary",
+            &chr.map(|c| prop("chr", c)).unwrap_or_default(),
+            &(tag("sub", low) + &tag("sup", high) + &e(operand)),
+        )
+    }
+
+    fn d(content: &str, left: &str, right: &str) -> String {
+        let props = prop("begChr", left) + &prop("endChr", right);
+        node("d", &props, &e(content))
+    }
+
+    fn matrix(rows: &[&[&str]]) -> String {
+        let mut body = String::new();
+        for row in rows {
+            let mut cells = String::new();
+            for cell in *row {
+                let content = if cell.is_empty() {
+                    String::new()
+                } else {
+                    r(cell)
+                };
+                cells += &e(&content);
+            }
+            body += &tag("mr", &cells);
+        }
+        tag("m", &body)
+    }
+
+    fn table_xml(first: &str, second: &str, merged: bool) -> String {
+        let cell = |text: &str, span: &str| {
+            format!(r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>{span}</w:tcPr>{text}</w:tc>"#)
+        };
+        let row = if merged {
+            cell(first, r#"<w:gridSpan w:val="2"/>"#)
+        } else {
+            cell(&p(&run("area")), "") + &cell(first, "")
+        };
+        format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{row}</w:tr><w:tr>{}{}</w:tr></w:tbl>"#,
+            cell(&p(&run("a")), ""),
+            cell(second, "")
+        )
+    }
+
+    fn markdown(xml: &str, view: RevisionView) -> String {
+        let result = export_docx_markdown(&Package::new(xml).bytes(), &options(view)).unwrap();
+        assert!(!result.truncated);
+        let mut text = result
+            .markdown
+            .replace("<!-- docx-story: body body -->", "");
+        for entry in result.anchors {
+            text = text.replace(&format!("<!-- {} -->", entry.marker), "");
+        }
+        text.trim().to_owned()
+    }
+
+    #[test]
+    fn equations_in_markdown() {
+        let x = r("x");
+        let y = r("y");
+        let one = r("1");
+        let two = r("2");
+        let half = frac(&one, &two, "");
+        let root = node(
+            "rad",
+            &prop("degHide", "1"),
+            &(tag("deg", "") + &e(&(sup(&r("b"), &two) + &r("-4ac")))),
+        );
+        let quad = r("x=") + &frac(&(r("-b±") + &root), &r("2a"), "");
+        let indices = |lo: &str, hi: &str| tag("sub", lo) + &tag("sup", hi);
+        let upright = |s: &str| styled(s, &prop("sty", "p"));
+        let stack = frac(&r("n"), &r("k"), "noBar");
+        let round = |value: &str| tag("d", &e(value));
+        let array = |a: &str, b: &str| tag("eqArr", &(e(&r(a)) + &e(&r(b))));
+        let acc = |s: &str, c: &str| node("acc", &prop("chr", c), &e(s));
+        let low = |s: &str, l: &str| tag("limLow", &(e(s) + &tag("lim", l)));
+        let upp = |s: &str, l: &str| tag("limUpp", &(e(s) + &tag("lim", l)));
+        let func = |name: &str, arg: &str| tag("func", &(tag("fName", name) + &e(arg)));
+        let display = |s: &str| tag("oMathPara", &om(s));
+        let interval = node(
+            "d",
+            &(prop("begChr", "[") + &prop("sepChr", ",") + &prop("endChr", ")")),
+            &(e(&r("0")) + &e(&one)),
+        );
+        let over = node(
+            "groupChr",
+            &(prop("chr", "⏞") + &prop("pos", "top")),
+            &e(&y),
+        );
+        let tracked = format!(
+            r#"{}<w:del w:id="91" w:author="A" w:date="2026-01-01T00:00:00Z">{two}</w:del><w:ins w:id="92" w:author="A" w:date="2026-01-01T00:00:00Z">{}</w:ins>"#,
+            r("x+"),
+            r("3")
+        );
+        let cases = [
+            (
+                "quadratic",
+                equation(&quad),
+                r"$x=\frac{-b\pm\sqrt{b^{2}-4ac}}{2a}$",
+            ),
+            (
+                "sum",
+                equation(&nary(Some("∑"), &r("i=1"), &r("n"), &sup(&r("i"), &two))),
+                r"$\sum_{i=1}^{n}i^{2}$",
+            ),
+            (
+                "matrix",
+                equation(&(r("A=") + &round(&matrix(&[&["a", "b"], &["c", "d"]])))),
+                r"$A=\begin{pmatrix}a & b\\ c & d\end{pmatrix}$",
+            ),
+            (
+                "display",
+                p(&display(&quad)),
+                r"$$x=\frac{-b\pm\sqrt{b^{2}-4ac}}{2a}$$",
+            ),
+            (
+                "display-two",
+                p(&tag("oMathPara", &(om(&r("x=1")) + &om(&r("y=2"))))),
+                r"$$\begin{gathered}x=1\\ y=2\end{gathered}$$",
+            ),
+            (
+                "nested-fraction",
+                equation(&frac(&half, &r("3"), "")),
+                r"$\frac{\frac{1}{2}}{3}$",
+            ),
+            (
+                "linear-fraction",
+                equation(&frac(&r("a+b"), &r("c"), "lin")),
+                "${a+b}/c$",
+            ),
+            ("binomial", equation(&round(&stack)), r"$\binom{n}{k}$"),
+            ("stack", equation(&stack), r"${n\atop k}$"),
+            (
+                "root-degree",
+                equation(&tag("rad", &(tag("deg", &r("3")) + &e(&r("125"))))),
+                r"$\sqrt[3]{125}$",
+            ),
+            (
+                "indices",
+                equation(
+                    &(tag("sSubSup", &(e(&x) + &indices(&r("i"), &two)))
+                        + &r(",")
+                        + &sub(&y, &r("t+1"))
+                        + &r(",")
+                        + &sup(&r("10"), &r("3"))),
+                ),
+                "$x_{i}^{2},y_{t+1},10^{3}$",
+            ),
+            (
+                "prescript",
+                equation(&tag(
+                    "sPre",
+                    &(indices(&r("6"), &r("14")) + &e(&upright("C"))),
+                )),
+                r"${}_{6}^{14}\mathrm{C}$",
+            ),
+            (
+                "empty-index",
+                equation(&tag("sSubSup", &(e(&x) + &indices("", &two)))),
+                "$x^{2}$",
+            ),
+            (
+                "integral",
+                equation(&nary(None, &r("0"), &one, &r("x dx"))),
+                r"$\int_{0}^{1}{x\ dx}$",
+            ),
+            (
+                "product-union",
+                equation(
+                    &(nary(Some("∏"), &r("i"), "", &sub(&x, &r("i")))
+                        + &nary(Some("⋃"), "", "", &r("A"))),
+                ),
+                r"$\prod_{i}x_{i}\bigcup A$",
+            ),
+            (
+                "sum-scope",
+                equation(
+                    &(nary(Some("∑"), "", "", &r("x+1"))
+                        + &r(",")
+                        + &nary(Some("∑"), "", "", &x)
+                        + &r("+1")),
+                ),
+                r"$\sum{x+1},\sum x+1$",
+            ),
+            (
+                "brackets",
+                equation(&(interval + &d(&x, "|", "|") + &d(&y, "⌊", "⌋") + &d(&r("z"), "{", "}"))),
+                r"$[0,1)\lvert x\rvert\lfloor y\rfloor\{z\}$",
+            ),
+            (
+                "tall-brackets",
+                equation(&round(&frac(&r("a"), &r("b"), ""))),
+                r"$\left(\frac{a}{b}\right)$",
+            ),
+            (
+                "cases",
+                equation(&(r("f(x)=") + &d(&array("1&amp;,x&gt;0", "0&amp;,x≤0"), "{", ""))),
+                r"$f(x)=\begin{cases}1&,x>0\\ 0&,x\le 0\end{cases}$",
+            ),
+            (
+                "aligned",
+                equation(&array("x+y&amp;=5", "x&amp;=1")),
+                r"$\begin{aligned}x+y&=5\\ x&=1\end{aligned}$",
+            ),
+            (
+                "matrices",
+                equation(
+                    &(matrix(&[&["1", "2"]])
+                        + &d(&matrix(&[&["a", ""]]), "[", "]")
+                        + &d(&matrix(&[&["x"], &["y"]]), "|", "|")),
+                ),
+                r"$\begin{matrix}1 & 2\end{matrix}\begin{bmatrix}a & \end{bmatrix}\begin{vmatrix}x\\ y\end{vmatrix}$",
+            ),
+            (
+                "accents",
+                equation(
+                    &(tag("acc", &e(&x))
+                        + &acc(&x, "̇")
+                        + &acc(&r("v"), "⃗")
+                        + &acc(&r("n"), "̃")
+                        + &tag("acc", &e(&r("ab")))),
+                ),
+                r"$\hat{x}\dot{x}\vec{v}\tilde{n}\widehat{ab}$",
+            ),
+            (
+                "bars",
+                equation(
+                    &(node("bar", &prop("pos", "top"), &e(&r("x+y"))) + &tag("bar", &e(&r("z")))),
+                ),
+                r"$\overline{x+y}\underline{z}$",
+            ),
+            (
+                "braces",
+                equation(&(low(&tag("groupChr", &e(&r("x+x+x"))), &r("n")) + &upp(&over, &r("k")))),
+                r"$\underbrace{x+x+x}_{n}\overbrace{y}^{k}$",
+            ),
+            (
+                "limit",
+                equation(
+                    &(func(&low(&upright("lim"), &r("n→∞")), &sub(&r("a"), &r("n")))
+                        + &func(&low(&upright("max"), &r("x∈S")), &x)),
+                ),
+                r"$\lim_{n\to\infty}a_{n}\max_{x\in S}x$",
+            ),
+            ("under-over", equation(&upp(&y, &two)), r"$\overset{2}{y}$"),
+            (
+                "functions",
+                equation(
+                    &(func(&upright("sin"), &x)
+                        + &func(&upright("cos"), &round(&r("2x")))
+                        + &func(&upright("sgn"), &x)),
+                ),
+                r"$\sin x\cos(2x)\operatorname{sgn}x$",
+            ),
+            (
+                "boxed",
+                equation(
+                    &(tag("borderBox", &e(&r("a")))
+                        + &node("phant", &prop("show", "0"), &e(&r("−")))
+                        + &r("42")),
+                ),
+                r"$\boxed{a}\phantom{-}42$",
+            ),
+            (
+                "text",
+                equation(
+                    &(r("v=")
+                        + &frac(
+                            &styled("distance in m", "<m:nor/>"),
+                            &styled("time", "<m:nor/>"),
+                            "",
+                        )),
+                ),
+                r"$v=\frac{\text{distance in m}}{\text{time}}$",
+            ),
+            (
+                "styles",
+                equation(
+                    &(r("ℝ")
+                        + &styled("R", &prop("scr", "double-struck"))
+                        + &styled("x", &prop("sty", "b"))
+                        + &upright("d")),
+                ),
+                r"$\mathbb{R}\mathbb{R}\mathbf{x}\mathrm{d}$",
+            ),
+            (
+                "symbols",
+                equation(&r("αx≤β∞·Ω≠∂→∈×÷≈∀∃")),
+                r"$\alpha x\le\beta\infty\cdot\Omega\ne\partial\to\in\times\div\approx\forall\exists$",
+            ),
+            ("italic-letters", equation(&r("𝑥+𝑦")), "$x+y$"),
+            (
+                "special",
+                equation(&r("5%_#{a}\\b&lt;c|d*e$")),
+                r"$$5\%\_\#\{a\}\backslash b< c\mid d\ast e\${}$$",
+            ),
+            (
+                "price",
+                p(&(run("so ") + &om(&r("cost=$500+x")))),
+                r"so $$cost=\$500+x$$",
+            ),
+            (
+                "power-of-function",
+                equation(
+                    &(func(&sup(&upright("sin"), &two), &x)
+                        + &r("+")
+                        + &func(&sub(&upright("log"), &two), &y)),
+                ),
+                r"$\sin^{2}x+\log_{2}y$",
+            ),
+            (
+                "dollar",
+                p(&(run("The price is $5 when ")
+                    + &om(&(sup(&x, &two) + &r("=4")))
+                    + &run(", or $6"))),
+                r"The price is \$5 when $x^{2}=4$, or \$6",
+            ),
+            ("dollar-alone", p(&run("Pay $5 or $6")), "Pay $5 or $6"),
+            (
+                "adjacent",
+                p(&(run("Add 2") + &om(&half) + &run(" cups"))),
+                r"Add 2 $\frac{1}{2}$ cups",
+            ),
+            (
+                "neighbours",
+                p(&(run("a ")
+                    + &om(&x)
+                    + &om(&y)
+                    + &run("th costs $")
+                    + &om(&r("z"))
+                    + &run(", (ok)"))),
+                r"a $x$ $y$ th costs \$ $z$, (ok)",
+            ),
+            (
+                "table",
+                table_xml(
+                    &p(&(run("$ and ") + &om(&d(&x, "|", "|")))),
+                    &p(&display(&half)),
+                    false,
+                ),
+                "| area | \\$ and $\\lvert x\\rvert$ |\n| --- | --- |\n| a | $$\\frac{1}{2}$$ |",
+            ),
+            (
+                "table-merged",
+                table_xml(
+                    &equation(&(round(&matrix(&[&["a", "b"]])) + &r("a&lt;b"))),
+                    &p(&run("b")),
+                    true,
+                ),
+                r"<p>$\begin{pmatrix}a &amp; b\end{pmatrix}a&lt; b$</p>",
+            ),
+            (
+                "heading",
+                p(&(r#"<w:pPr><w:outlineLvl w:val="0"/></w:pPr>"#.to_owned()
+                    + &run("Energy ")
+                    + &om(&(r("E=m") + &sup(&r("c"), &two))))),
+                "# Energy $E=mc^{2}$",
+            ),
+            ("tracked", equation(&tracked), "$x+3$"),
+            (
+                "line-break",
+                equation(&(r("a=b") + "<m:r><w:br/></m:r>" + &r("+c"))),
+                r"$\begin{gathered}a=b\\ +c\end{gathered}$",
+            ),
+            (
+                "empty",
+                p(&(run("a") + &om("") + &run("b"))),
+                "a<!-- docx-unsupported: m:oMath -->b",
+            ),
+            (
+                "unknown",
+                equation(&(r("a") + &tag("future", &e(&r("b"))) + &r("c"))),
+                "$abc$",
+            ),
+        ];
+        for (name, xml, expected) in cases {
+            let actual = markdown(&xml, RevisionView::Accepted);
+            if name == "table-merged" {
+                assert!(actual.contains(expected), "{name}: {actual}");
+            } else {
+                assert_eq!(actual, expected, "{name}");
+            }
+        }
+        assert_eq!(
+            markdown(&equation(&tracked), RevisionView::Original),
+            "$x+2$"
+        );
+        assert_eq!(markdown(&equation(&tracked), RevisionView::Markup), "$x+3$");
+    }
+
+    #[test]
+    fn the_structured_export_holds_the_source_and_the_letters_of_an_equation() {
+        let xml = p(&(om(&frac(&r("a"), &r("b"), "")) + &om("") + &tag("oMathPara", &om(&r("c")))));
+        let content = export(
+            &Package::new(&xml).bytes(),
+            &options(RevisionView::Accepted),
+        );
+        let BlockKind::Paragraph { paragraph } = &body(&content)[0].content else {
+            panic!("expected the paragraph of the equation");
+        };
+        let expected = [
+            (r"\frac{a}{b}", "ab", false),
+            ("", "", false),
+            ("c", "c", true),
+        ];
+        assert_eq!(paragraph.inlines.len(), expected.len());
+        for (inline, (latex, text, display)) in paragraph.inlines.iter().zip(expected) {
+            let json = serde_json::to_value(inline).unwrap();
+            assert_eq!(json["kind"], "equation");
+            assert_eq!(json["latex"], latex);
+            assert_eq!(json["text"], text);
+            assert_eq!(json["display"], display);
+        }
+        assert_eq!(count(&content, DiagnosticCode::UnsupportedContent), 0);
+    }
+
+    #[test]
+    fn an_equation_a_revision_removes_whole_shows_nothing_of_it() {
+        for (kind, hidden, shown) in [
+            ("del", RevisionView::Accepted, RevisionView::Original),
+            ("ins", RevisionView::Original, RevisionView::Accepted),
+        ] {
+            let gone = format!(
+                r#"<w:{kind} w:id="93" w:author="A" w:date="2026-01-01T00:00:00Z">{}</w:{kind}>"#,
+                r("x+1")
+            );
+            let xml = p(&(run("a") + &om(&gone) + &run("b")));
+            assert_eq!(
+                markdown(&xml, hidden),
+                "a<!-- docx-unsupported: m:oMath -->b"
+            );
+            assert_eq!(markdown(&xml, shown), "a $x+1$ b");
+            let content = export(&Package::new(&xml).bytes(), &options(hidden));
+            assert_eq!(count(&content, DiagnosticCode::UnsupportedContent), 0);
+            let json = serde_json::to_string(&content).unwrap();
+            assert!(json.contains(r#""kind":"equation","latex":"","text":"","display":false"#));
+        }
+    }
+
+    #[test]
+    fn an_equation_never_reads_as_a_link() {
+        let xml = equation(&(r("[x](javascript:alert(1))") + &styled("![a](b)", "<m:nor/>")));
+        assert_eq!(
+            markdown(&xml, RevisionView::Accepted),
+            r"$[x]{}(javascript:alert(1))\text{![a]{}(b)}$"
+        );
+    }
+
+    #[test]
+    fn equation_paragraph_anchor_survives_an_earlier_edit() {
+        let xml = para("19000001", &run("Before")) + &para("19000002", &om(&sup(&r("x"), &r("2"))));
+        let doc = open(&Package::new(&xml).bytes());
+        let opts = options(RevisionView::Accepted);
+        let before = doc.export_markdown(&opts).unwrap().content;
+        assert!(before.markdown.contains("$x^{2}$"));
+        let Anchor::Paragraph { story, para_id } = before.anchors[1].anchor.clone() else {
+            panic!("expected equation paragraph");
+        };
+        let anchor = ParagraphAnchor::Session {
+            session_id: doc.session_id(),
+            story: story.clone(),
+            para_id: para_id.clone(),
+        };
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::Insert {
+                index: 0,
+                text: "Earlier ".to_owned(),
+                attrs: Default::default(),
+            }],
+            &EditCtx::local("", ""),
+        )
+        .unwrap();
+        assert_eq!(
+            doc.resolve_paragraph_anchor(&anchor),
+            AnchorResolution::Found(ParagraphRef::Session { story, para_id })
+        );
+        let after = doc.export_markdown(&opts).unwrap().content;
+        assert_eq!(before.anchors[1], after.anchors[1]);
+        assert!(after.markdown.contains("Earlier Before"));
+        assert!(after.markdown.contains("$x^{2}$"));
+    }
+
+    #[test]
+    fn equation_text_is_inert_in_both_table_formats_and_paragraphs() {
+        let hostile = "&lt;/script&gt;--&gt;$`|\u{2028}&amp;";
+        let line = p(&(run("$2") + &om(&r(hostile)) + &run("x")));
+        let expected = r"\$2 $$< /script>-->\$\grave{}\mid\&$$ x";
+        assert_eq!(markdown(&line, RevisionView::Accepted), expected);
+        for merged in [false, true] {
+            let xml = table_xml(&line, &p(&run("$3")), merged);
+            let actual = markdown(&xml, RevisionView::Accepted);
+            let wanted = if merged {
+                expected
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replacen(r"\$", "&#36;", 1)
+            } else {
+                expected.to_owned()
+            };
+            assert!(actual.contains(&wanted), "{actual}");
+            assert!(actual.contains("$3") && !actual.contains(r"\$3"));
+            assert!(!actual.contains("</script>"));
+        }
+    }
+
+    #[test]
+    fn a_byte_limit_inside_math_drops_the_entire_block() {
+        let xml = p(&run("Kept")) + &equation(&r(&"α".repeat(512)));
+        let content = export(
+            &Package::new(&xml).bytes(),
+            &options(RevisionView::Accepted),
+        );
+        let full = render_docx_markdown(&content, &MarkdownOptions::default()).unwrap();
+        assert!(
+            full.markdown
+                .contains(&format!("${}$", r"\alpha".repeat(512)))
+        );
+        let limited = render_docx_markdown(
+            &content,
+            &MarkdownOptions {
+                max_bytes: Some(1024),
+            },
+        )
+        .unwrap();
+        assert!(limited.truncated);
+        assert_eq!(limited.anchors, full.anchors[..1]);
+        assert!(limited.markdown.ends_with("Kept\n"));
+    }
+
+    #[test]
+    fn math_past_the_depth_limit_keeps_its_letters_and_its_warning() {
+        let xml = equation(&format!(
+            "{}{}{}",
+            "<m:box><m:e>".repeat(32),
+            r("x_$"),
+            "</m:e></m:box>".repeat(32)
+        ));
+        let content = export(
+            &Package::new(&xml).bytes(),
+            &options(RevisionView::Accepted),
+        );
+        assert_eq!(count(&content, DiagnosticCode::UnsupportedContent), 1);
+        let json = serde_json::to_value(&inlines(&body(&content)[0])[0]).unwrap();
+        assert_eq!(json["kind"], "equation");
+        assert!(json["latex"].is_null());
+        assert_eq!(json["text"], "x_$");
+        assert_eq!(
+            markdown(&xml, RevisionView::Accepted),
+            r"<!-- docx-unsupported: m:oMath -->x\_$"
+        );
+    }
+}

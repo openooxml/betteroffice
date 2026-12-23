@@ -3534,6 +3534,31 @@ impl<'a> Exporter<'a> {
                 let control_id = control_id.unwrap_or_default();
                 return self.inline_control(ctx, payload, base, control_id, records, depth);
             }
+            "math" => {
+                let display = any_text(payload.get("display")).as_deref() == Some("block");
+                let original = self.view() == RevisionView::Original;
+                let equation = any_str(payload.get("ommlXml"))
+                    .filter(|omml| self.fits(omml.len()))
+                    .and_then(|omml| ooxml_text::math::omml_to_latex(omml, original));
+                let (latex, text) = match equation {
+                    Some(equation) => (equation.latex, equation.text),
+                    None => (None, any_text(payload.get("plainText")).unwrap_or_default()),
+                };
+                if latex.is_none() {
+                    let element = super::equation_element(display);
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Warning,
+                        Some(anchor.clone()),
+                        format!("An inline {element} is not represented in the export."),
+                    );
+                }
+                InlineKind::Equation {
+                    latex,
+                    text,
+                    display,
+                }
+            }
             _ => {
                 let (element, alt_text) = match kind {
                     "shape" => {
@@ -3555,14 +3580,6 @@ impl<'a> Exporter<'a> {
                         (if text_box { "wps:txbx" } else { "wps:wsp" }, alt)
                     }
                     "chart" => ("c:chart", any_text(payload.get("title"))),
-                    "math" => (
-                        if any_text(payload.get("display")).as_deref() == Some("block") {
-                            "m:oMathPara"
-                        } else {
-                            "m:oMath"
-                        },
-                        any_text(payload.get("plainText")).filter(|text| !text.is_empty()),
-                    ),
                     "horizontalRule" => ("v:rect", None),
                     other => (other, None),
                 };

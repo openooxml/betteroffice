@@ -181,6 +181,14 @@ export type DocxExportInline = {
     control: DocxControlMetadata;
     inlines: DocxExportInline[];
 } | {
+    kind: 'equation';
+    /** The equation as LaTeX without dollar signs, null when it cannot be read. */
+    latex: string | null;
+    /** Its letters in reading order, without their structure. */
+    text: string;
+    /** On a line of its own. */
+    display: boolean;
+} | {
     kind: 'unsupported';
     element: string;
     altText: string | null;

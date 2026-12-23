@@ -366,6 +366,13 @@ pub enum InlineKind {
         control: ControlMetadata,
         inlines: Vec<Inline>,
     },
+    /// An equation as LaTeX, `None` when it cannot be read, and its letters without structure.
+    Equation {
+        latex: Option<String>,
+        text: String,
+        /// On a line of its own.
+        display: bool,
+    },
     Unsupported {
         element: String,
         alt_text: Option<String>,
@@ -657,6 +664,11 @@ pub(crate) fn limit_exceeded(message: impl Into<String>) -> ExportFailure {
         target: None,
         message: message.into(),
     }
+}
+
+/// The OOXML element of an equation.
+fn equation_element(display: bool) -> &'static str {
+    if display { "m:oMathPara" } else { "m:oMath" }
 }
 
 /// Validates a byte limit shared by exports and renderings.
