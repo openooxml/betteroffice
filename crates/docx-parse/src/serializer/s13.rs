@@ -35,7 +35,7 @@ use super::comment_references::{ParagraphLocation, normalize_comment_references}
 use super::context::{S13SaveReport, SerializerContext};
 use super::field_spans::FieldSpans;
 use super::numbering::serialize_numbering_xml;
-use super::paragraph::serialize_paragraph;
+use super::paragraph::{Within, link_writes, serialize_paragraph, written_link_children};
 use super::paragraph_ids::{
     COMMENTS_PART, S13ParagraphIds, S13SplicedPart, S13TouchedPart, S13WholePart,
     apply_assignments, comment_companions, model_paragraph_ids, patch_comment_parts, patch_part,
@@ -2746,13 +2746,15 @@ fn visit_opaque_drawings(blocks: &[BlockContent], visit: &mut impl FnMut(&str)) 
     fn visit_inline(node: &InlineNode, visit: &mut impl FnMut(&str)) {
         match node {
             InlineNode::Run(run) => visit_run(run, visit),
-            InlineNode::Hyperlink(hyperlink) => {
-                for child in hyperlink
-                    .children
-                    .iter()
-                    .chain(hyperlink.structured_children.iter().flatten())
-                {
-                    visit_inline(child, visit);
+            InlineNode::Hyperlink(link) => {
+                for child in written_link_children(link, Within::default()) {
+                    if let InlineNode::SimpleField(field) = child {
+                        for run in &field.content {
+                            visit_run(run, visit);
+                        }
+                    } else {
+                        visit_inline(child, visit);
+                    }
                 }
             }
             _ => {}
@@ -3204,12 +3206,13 @@ fn run_has_drawing_image(run: &Run) -> bool {
 fn inline_has_drawing_image(node: &InlineNode, control: bool, revision: bool) -> bool {
     match node {
         InlineNode::Run(run) => control && revision && run_has_drawing_image(run),
-        InlineNode::Hyperlink(link) => link
-            .structured_children
-            .as_ref()
-            .unwrap_or(&link.children)
-            .iter()
-            .any(|child| inline_has_drawing_image(child, control, revision)),
+        InlineNode::Hyperlink(link) => {
+            let within = Within::new(control, revision);
+            written_link_children(link, within).any(|child| match child {
+                InlineNode::SimpleField(field) => field.content.iter().any(run_has_drawing_image),
+                _ => inline_has_drawing_image(child, control, revision),
+            })
+        }
         InlineNode::InlineSdt(sdt) => sdt
             .content
             .iter()
@@ -3358,10 +3361,19 @@ fn visit_inline_images(
             }
             return Ok(());
         }
-        InlineNode::Hyperlink(link) => link
-            .structured_children
-            .as_mut()
-            .unwrap_or(&mut link.children),
+        InlineNode::Hyperlink(link) => {
+            let within = Within::new(control, revision);
+            for child in within.link_children_mut(link) {
+                if let InlineNode::SimpleField(field) = child {
+                    for run in &mut field.content {
+                        visit_run_images(run, visit)?;
+                    }
+                } else if link_writes(child, within) {
+                    visit_inline_images(child, visit, control, revision)?;
+                }
+            }
+            return Ok(());
+        }
         InlineNode::InlineSdt(sdt) => {
             control = true;
             &mut sdt.content
@@ -4126,22 +4138,9 @@ impl<'a> SelectiveParagraphIndex<'a> {
     }
 
     fn hyperlink(&mut self, hyperlink: &Hyperlink) -> Option<()> {
-        let expanded = self.in_control && self.in_revision;
-        let nested = hyperlink.structured_children.as_ref().filter(|children| {
-            expanded
-                || children
-                    .iter()
-                    .any(|child| child.has_tracked_control(false, self.in_revision))
-        });
-        for child in nested.unwrap_or(&hyperlink.children) {
-            match child {
-                _ if expanded => self.inline(child)?,
-                InlineNode::Run(run) => self.run(run)?,
-                InlineNode::InlineSdt(_) if child.has_tracked_control(false, self.in_revision) => {
-                    self.inline(child)?
-                }
-                _ => {}
-            }
+        let within = Within::new(self.in_control, self.in_revision);
+        for child in written_link_children(hyperlink, within) {
+            self.inline(child)?;
         }
         Some(())
     }
@@ -6568,6 +6567,28 @@ mod tests {
 
     fn hyperlink_value() -> serde_json::Value {
         json!({ "type": "hyperlink", "anchor": "top", "children": [] })
+    }
+
+    #[test]
+    fn selective_save_counts_paragraphs_in_a_linked_simple_field() {
+        let drawing = json!({"type": "run", "content": [{
+            "type": "opaqueDrawing", "kind": "pict",
+            "xml": "<w:pict><v:shape><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict>"
+        }]});
+        let mut link = hyperlink_value();
+        link["structuredChildren"] = json!([{
+            "type": "simpleField", "instruction": " QUOTE x ", "fieldType": "QUOTE",
+            "content": [drawing]
+        }]);
+        let paragraph: Arc<Paragraph> =
+            serde_json::from_value(json!({"type": "paragraph", "content": [link]})).unwrap();
+        let mut index = SelectiveParagraphIndex::new(&[]);
+        index.paragraph(&paragraph).unwrap();
+        let settings = serde_json::from_value(determinism()).unwrap();
+        let mut context = SerializerContext::new(&settings).unwrap();
+        let saved = serialize_paragraph(&paragraph, &mut context).unwrap();
+        assert_eq!(index.count, 2);
+        assert_eq!(count_paragraph_elements(&saved), Some(index.count));
     }
 
     #[test]
