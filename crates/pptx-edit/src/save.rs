@@ -195,8 +195,7 @@ fn needs_link_color(source: &pptx_parse::TextParagraph, colors: &[LinkTextColor]
     source.runs.iter().any(|run| {
         let start = offset;
         offset += run.text.len();
-        let field = run.field_id.is_some() || run.field_type.is_some();
-        LinkTextColor::ranges(colors, start, &run.text, &run.properties, field)
+        LinkTextColor::ranges(colors, start, &run.text, &run.properties)
             .next()
             .is_some()
     })

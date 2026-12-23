@@ -892,18 +892,27 @@ fn choosing_the_present_color_with_hlink_clr_keeps_source_bytes() {
 }
 
 #[test]
-fn choosing_the_present_color_for_part_of_a_field_keeps_source_bytes() {
-    let fill = r#"<a:solidFill><a:srgbClr val="00AA00"/></a:solidFill>"#;
-    let field = styled("2024", "", fill, "")
-        .replace("<a:r>", r#"<a:fld id="{A}" type="datetime1">"#)
-        .replace("</a:r>", "</a:fld>");
-    let source = bytes(
-        &format!("<a:p>{field}</a:p>"),
-        &relationship("link", "hyperlink", "https://example.test", true),
-    );
-    let session = DeckSession::open(&source, 962).unwrap();
-    choose_green(&session, 1, 3);
-    assert_eq!(session.save().unwrap(), source);
+fn recoloring_part_of_a_field_splits_it_only_for_a_new_color() {
+    let present = r#"<a:solidFill><a:srgbClr val="00AA00"/></a:solidFill>"#;
+    for (fill, new) in [(present, false), (RED, true)] {
+        let field = styled("2024", "", fill, "")
+            .replace("<a:r>", r#"<a:fld id="{A}" type="datetime1">"#)
+            .replace("</a:r>", "</a:fld>");
+        let session = open_linked(&format!("<a:p>{field}</a:p>"));
+        choose_green(&session, 1, 3);
+        let saved = DeckSession::open(&session.save().unwrap(), 962).unwrap();
+        let slide = &saved.package().slides[0];
+        let xml = saved.package().part_bytes(&slide.part_path).unwrap();
+        let xml = std::str::from_utf8(xml).unwrap();
+        let marked: Vec<_> = xml.split("hlinkClr ").skip(1).collect();
+        assert_eq!(marked.len(), usize::from(new));
+        assert!(marked.iter().all(|rest| {
+            let text = rest.split("<a:t>").nth(1).unwrap();
+            text.starts_with("02<")
+        }));
+        assert_eq!(xml.matches("<a:fld").count(), usize::from(!new));
+        assert_eq!(xml.contains("<a:t>2024</a:t>"), !new);
+    }
 }
 
 const GREEN: &str = "#00AA00";
