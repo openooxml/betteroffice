@@ -62,6 +62,7 @@ fn table_pairs<'a>(
     workbook
         .tables
         .iter()
+        .filter(|table| table.created.is_none())
         .filter_map(|table| {
             let origin = origins.get(table.sheet.0 as usize).copied().flatten()?;
             let matches = sources.get_mut(&(origin, table.name.to_lowercase()))?;
@@ -354,7 +355,7 @@ fn reject_shared_part(
     Ok(())
 }
 
-fn validate_headers(
+pub(super) fn validate_headers(
     workbook: &Workbook,
     table: &Table,
     columns: &[String],

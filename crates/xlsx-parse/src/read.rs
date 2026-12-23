@@ -558,6 +558,7 @@ fn parse_table(data: &[u8], sheet: SheetId) -> Result<Option<ParsedTable>, Parse
                     totals_rows,
                     columns: Vec::new(),
                     style: Vec::new(),
+                    created: None,
                 });
             }
             Event::Start(e) if local_name(&e) == b"tableStyleInfo" && table.is_some() => {

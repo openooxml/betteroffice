@@ -109,6 +109,7 @@ fn removing_a_sheet_and_its_same_named_table_narrows_the_span() {
             totals_rows: 0,
             columns: vec!["Amt".into()],
             style: Vec::new(),
+            created: None,
         });
         let mut workbook = Workbook::from_model(model).unwrap();
         workbook
