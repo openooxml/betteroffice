@@ -351,7 +351,7 @@ const DOCX_COMMAND_POLICIES = {
   select: { keys: ['selection', 'object'] }, insertText: { keys: ['text', 'replaceBefore'] }, replaceSelection: { keys: ['text'] },
   navigate: { keys: ['unit', 'direction', 'extend', 'goalX', 'distance'], exact: true },
   navigateCell: { keys: ['direction', 'extend', 'createLastRow'] },
-  selectTableCells: { keys: ['target'] },
+  selectTableCells: { keys: ['target', 'cells'] },
   selectPoint: { keys: ['page', 'x', 'y', 'layoutRevision', 'frameEpoch', 'clickCount', 'modifiers', 'story', 'cellId'], exact: true },
   extendSelection: { keys: ['page', 'x', 'y', 'layoutRevision', 'frameEpoch', 'clickCount', 'modifiers', 'story', 'cellId'], exact: true },
   deleteBackward: { keys: ['count'] }, deleteForward: { keys: ['count'] }, paragraphBreak: { keys: [] }, lineBreak: { keys: [] },
@@ -450,7 +450,9 @@ function validCommandIntent(
         !boolean(payload.createLastRow)) return refuse('invalid-payload');
       break;
     case 'selectTableCells':
-      if (!oneOf('table', 'row', 'column')(payload.target)) return refuse('invalid-payload');
+      if (!oneOf('table', 'row', 'column')(payload.target) || (payload.cells !== undefined &&
+        (!fields(payload.cells, { anchor: string, head: string }) || !object(payload.cells) ||
+          !string(payload.cells.anchor) || !string(payload.cells.head)))) return refuse('invalid-payload');
       break;
     case 'navigate':
       if (!oneOf('character', 'word', 'line', 'page', 'paragraph', 'document-boundary')(payload.unit) ||
@@ -867,16 +869,31 @@ export function preflightDocxCommand(
       } };
     }
     case 'selectTableCells': {
-      const resolved = resolveCommandSelection(engine, state, command, context);
-      if (!resolved.ok) return refuse(resolved.reason);
-      const focused = resolveLiveCell(engine, resolved.selection.focus.story);
-      const cells = focused ? tableRangeFor(engine, focused, command.payload.target) : null;
-      if (!focused || !cells) return refuse('invalid-cell-target');
-      const at = resolved.selection.focus;
+      const named = command.payload.cells;
+      let at: YrsLoc;
+      let headStory: string;
+      if (named) {
+        if (command.basis.epoch !== context.basis.epoch) return refuse('stale-epoch');
+        const first = resolveResidentObject(engine, named.anchor);
+        const last = resolveResidentObject(engine, named.head);
+        if (first?.kind !== 'cell' || last?.kind !== 'cell') return refuse('stale-object');
+        at = { story: first.story, paraId: first.paraId, offset: first.offset };
+        headStory = last.story;
+      } else {
+        const resolved = resolveCommandSelection(engine, state, command, context);
+        if (!resolved.ok) return refuse(resolved.reason);
+        at = resolved.selection.focus;
+        headStory = at.story;
+      }
+      const focused = resolveLiveCell(engine, at.story);
+      const reached = resolveLiveCell(engine, headStory);
+      const cells = focused && reached ? tableRangeFor(engine, focused, command.payload.target, reached) : null;
+      // A press on one cell whose lines cannot be selected still moves the caret there and drops the cells selected before.
+      if (!cells && (!named || named.anchor !== named.head)) return refuse('invalid-cell-target');
       const selection = { anchor: at, focus: at };
       const range = commandSelectionRange(engine, selection);
       if (!range) return refuse('invalid-selection');
-      return { status: 'ready', prepared: { command: structuredClone(command), selection, range, cells } };
+      return { status: 'ready', prepared: { command: structuredClone(command), selection, range, cells: cells ?? cellsForCaret(engine, at.story) } };
     }
   }
   if (command.kind === 'applyEdits') {

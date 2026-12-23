@@ -3,8 +3,8 @@ import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList
 import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
 import type { TextRunPrimitive } from '../layout/render/displayList';
 import { applyDocxCommand, preflightDocxCommand } from './residentCommandActions';
-import { resolveShiftArrowCellRange } from './residentCommandTableSelection';
-import { readResidentCellSelectionRects } from './residentObjectGeometry';
+import { resolveShiftArrowCellRange, selectedCellRanges } from './residentCommandTableSelection';
+import { readResidentCellSelectionRects, readResidentFrameGeometry } from './residentObjectGeometry';
 import type { DocxCommandEnvelope, DocxCommandSelection } from './residentCommandProtocol';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 import { closeCommandEngines, command, context, execute, openCommandEngine as openEngine, selection, snapshot, TIMEOUT, type CommandArm } from './residentCommandTestSupport';
@@ -92,6 +92,71 @@ test('select_table_cells_covers_table_row_and_column_without_version_change', as
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 0 } });
 }, TIMEOUT);
 
+const cellTexts = (arm: CommandArm) => arm.engine.geometryReader.storyIds().filter((story) => story.includes(':t'))
+  .map((story) => arm.engine.paragraphs(story)[0]!.text);
+const selectedTexts = (arm: CommandArm) => selectedCellRanges(arm.engine, arm.state.selection!.focus)!
+  .map(({ story }) => arm.engine.paragraphs(story)[0]!.text);
+const wide = (text: string) => cell(text, '<w:gridSpan w:val="2"/>');
+
+/** Selects the rows or columns from the cell holding `from` to the one holding `to`, named by their handles. */
+async function picker(arm: CommandArm) {
+  const { objects } = await readResidentFrameGeometry(arm.engine, layout(arm).frame, null, 1);
+  const handle = (text: string) => objects.find(({ kind, story }) => kind === 'cell' && arm.engine.paragraphs(story)[0]?.text === text)!.handle;
+  const pick = (target: 'row' | 'column', from: string, to = from) =>
+    execute(arm, command(arm, 'selectTableCells', { target, cells: { anchor: handle(from), head: handle(to) } }));
+  return { handle, pick };
+}
+
+test('select_table_cells_covers_the_rows_or_columns_between_two_named_cells', async () => {
+  const arm = await openEngine([], { bodyXml: paragraph('Before') + table([
+    cell('A') + cell('B'), cell('C') + cell('D'), wide('Wide'),
+  ]) + paragraph('After') });
+  const { handle, pick } = await picker(arm);
+  const row = pick('row', 'D');
+  expect(row).toMatchObject({ status: 'noop', editState: { tableContext: { hasMultiCellSelection: true } } });
+  expect(arm.engine.paragraphs(row.selection!.focus.story)[0]!.text).toBe('D');
+  expect(selectedTexts(arm)).toEqual(['C', 'D']);
+  pick('row', 'C', 'B');
+  expect(selectedTexts(arm)).toEqual(['A', 'B', 'C', 'D']);
+  pick('column', 'B', 'A');
+  expect(selectedTexts(arm)).toEqual(['A', 'B', 'C', 'D', 'Wide']);
+  const named = (cells: object) => execute(arm, command(arm, 'selectTableCells', { target: 'row', cells: cells as never }));
+  expect(named({ anchor: handle('A'), head: 'gone' })).toMatchObject({ status: 'refused', reason: 'stale-object' });
+  expect(named({ anchor: handle('A') })).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+}, TIMEOUT);
+
+test('delete_empties_exactly_the_rows_or_column_selected_by_named_cells', async () => {
+  const xml = paragraph('Before') + table([wide('Title'), cell('A') + cell('B'), cell('C') + cell('D'), cell('E') + cell('F')]) + paragraph('After');
+  const rows = await openEngine([], { bodyXml: xml });
+  (await picker(rows)).pick('row', 'D', 'A');
+  execute(rows, command(rows, 'deleteForward', { count: 1 }));
+  expect(cellTexts(rows)).toEqual(['Title', '', '', '', '', 'E', 'F']);
+  const column = await openEngine([], { bodyXml: xml });
+  (await picker(column)).pick('column', 'F');
+  execute(column, command(column, 'deleteBackward', { count: 1 }));
+  expect(cellTexts(column)).toEqual(['Title', 'A', '', 'C', '', 'E', '']);
+}, TIMEOUT);
+
+test('a_named_row_that_starts_late_drops_the_cells_selected_before', async () => {
+  const late = '<w:trPr><w:gridBefore w:val="1"/></w:trPr>';
+  const arm = await openEngine([], { bodyXml: paragraph('Before') + table([cell('A') + cell('B'), late + cell('D')]) + paragraph('After') });
+  const { pick } = await picker(arm);
+  pick('row', 'A');
+  expect(selectedTexts(arm)).toEqual(['A', 'B']);
+  const result = pick('row', 'D');
+  expect(arm.engine.paragraphs(result.selection!.focus.story)[0]!.text).toBe('D');
+  expect(selectedCellRanges(arm.engine, result.selection!.focus)?.length ?? 0).toBeLessThan(2);
+}, TIMEOUT);
+
+test('select_table_cells_covers_every_cell_when_a_corner_cell_is_merged', async () => {
+  const footer = await inCell(paragraph('Before') + table([cell('A') + cell('B'), cell('C') + cell('D'), wide('Sum')]) + paragraph('After'));
+  execute(footer, command(footer, 'selectTableCells', { target: 'table' }));
+  expect(selectedTexts(footer)).toEqual(['A', 'B', 'C', 'D', 'Sum']);
+  const title = await inCell(paragraph('Before') + table([wide('Title'), cell('A') + cell('B'), cell('C') + cell('D')]) + paragraph('After'), 'B');
+  execute(title, command(title, 'selectTableCells', { target: 'column' }));
+  expect(selectedTexts(title)).toEqual(['B', 'D']);
+}, TIMEOUT);
+
 test('select_table_cells_reports_merged_spans_and_targets_the_innermost_table', async () => {
   const merged = paragraph('Before') + table([
     cell('Merged', '<w:gridSpan w:val="2"/>'),
@@ -164,6 +229,17 @@ test('pointer_drag_and_shift_click_span_cells_and_stay_collapsed_at_the_anchor',
   const shifted = ordered(arm, command(arm, 'selectPoint', pointPayload(arm, 'B', true)), dragged.selection ?? null);
   expect(shifted.status).not.toBe('refused');
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 1 } });
+}, TIMEOUT);
+
+test('pointer_drag_out_of_the_table_keeps_the_cells_it_reached', async () => {
+  const arm = await inCell();
+  const clicked = ordered(arm, command(arm, 'selectPoint', pointPayload(arm, 'B')), null);
+  const dragged = ordered(arm, command(arm, 'extendSelection', pointPayload(arm, 'D')), clicked.selection ?? null);
+  const left = ordered(arm, command(arm, 'extendSelection', pointPayload(arm, 'After')), dragged.selection ?? null);
+  expect(left.status).not.toBe('refused');
+  expect(selectedTexts(arm)).toEqual(['B', 'D']);
+  ordered(arm, command(arm, 'selectPoint', pointPayload(arm, 'After')), left.selection ?? null);
+  expect(arm.engine.cellSelection()).toBeNull();
 }, TIMEOUT);
 
 test('pointer_drag_into_a_nested_table_maps_to_the_outer_cell', async () => {
