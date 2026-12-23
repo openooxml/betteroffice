@@ -1181,7 +1181,7 @@ export function repairCommandSelection(engine: DocxWorkerCommandEngine, state: D
   for (const table of tables) {
     const cell = table.cells.find(cell => cell.story === selected!.focus.story);
     if (!cell) continue;
-    const at = { story: table.story, tableIndex: table.tableIndex, row: cell.row, column: cell.column };
+    const at = { story: table.story, tableIndex: table.tableIndex, row: cell.row, column: cell.gridColumn };
     const head = cells?.head;
     const keep = head?.story === at.story && head.tableIndex === at.tableIndex && head.row === at.row && head.column === at.column;
     engine.setCellSelection(keep ? cells! : { anchor: at, head: at });

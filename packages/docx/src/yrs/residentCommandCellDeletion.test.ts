@@ -405,7 +405,7 @@ test('single_cell_delete_asks_the_engine_for_the_cell_selection_once', async () 
     { tableStory: 'body', index: 0, columnIndex: 0 },
     { tableStory: 'body', index: 1, columnIndex: 1 },
     { tableStory: hostStory, index: 0, columnIndex: 0 },
-    { tableStory: 'body', index: 8, columnIndex: 1 },
+    { tableStory: 'body', index: 8, columnIndex: 3 },
   ] as const;
 
   for (const { tableStory, index, columnIndex } of cases) {
@@ -478,7 +478,7 @@ test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', as
     const arm = await openCommandEngine([], { bodyXml });
     selectRect(arm, [0, 0], [1, 2]);
     caretStory(arm, 3, kind === 'deleteBackward' ? 2 : 0);
-    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 2 } });
+    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 1, column: 1 }, head: { row: 1, column: 1 } });
     const result = execute(arm, command(arm, kind, {}));
     expect(result.status).toBe('applied');
     expect(cellTexts(arm)).toEqual(['A1', 'B1', 'C1', kind === 'deleteBackward' ? 'D' : '1', 'E1']);
@@ -489,8 +489,8 @@ test('delete_after_a_click_in_a_table_with_a_late_row_removes_one_character', as
     selectRect(nestedArm, [0, 0], [0, 1]);
     caretStory(nestedArm, 3, kind === 'deleteBackward' ? 2 : 0, hostStory);
     expect(nestedArm.engine.cellSelection()).toMatchObject({
-      anchor: { story: 'body', row: 0, column: 0 },
-      head: { story: 'body', row: 0, column: 1 },
+      anchor: { story: hostStory, row: 1, column: 1 },
+      head: { story: hostStory, row: 1, column: 1 },
     });
     const nestedResult = execute(nestedArm, command(nestedArm, kind, {}));
     expect(nestedResult.status).toBe('applied');
