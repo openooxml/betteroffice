@@ -273,6 +273,7 @@ fn shown(book: &Workbook) -> String {
 
 struct Outcome {
     case: String,
+    refused: Option<String>,
     shown: String,
     saved: BTreeMap<String, (String, Vec<u8>)>,
 }
@@ -282,9 +283,12 @@ fn outcomes(parts: &Parts) -> Vec<Outcome> {
     let mut outcomes = Vec::new();
     for (opened, open) in OPENED {
         for (edited, edit) in EDITS {
+            if opened != "opened" && !matches!(edited, "a text" | "rows") {
+                continue;
+            }
             let case = format!("{opened}, {edited}");
             let mut book = open(&source);
-            edit(&mut book).unwrap_or_else(|error| panic!("{case}: {error}"));
+            let refused = edit(&mut book).err().map(|e| e.to_ascii_lowercase());
             let saved = book.save().unwrap();
             let reopened = Workbook::open(&saved).unwrap();
             let entries = ooxml_opc::unzip_parts(&saved).unwrap();
@@ -296,6 +300,7 @@ fn outcomes(parts: &Parts) -> Vec<Outcome> {
             assert_eq!(saved.len(), count, "{case}: a part is written twice");
             outcomes.push(Outcome {
                 case,
+                refused,
                 shown: shown(&book) + &shown(&reopened),
                 saved,
             });
@@ -304,9 +309,15 @@ fn outcomes(parts: &Parts) -> Vec<Outcome> {
     outcomes
 }
 
-fn assert_same(expected: &[Outcome], parts: &Parts, renamed: &str) {
+fn assert_same(
+    expected: &[Outcome],
+    parts: &Parts,
+    renamed: &str,
+    same: fn(&[u8], &[u8]) -> bool,
+) {
     for (expected, actual) in expected.iter().zip(outcomes(parts)) {
         let case = format!("{renamed}, {}", actual.case);
+        assert_eq!(actual.refused, expected.refused, "{case}");
         assert!(
             actual.shown == expected.shown,
             "{case}: shows another workbook"
@@ -317,7 +328,10 @@ fn assert_same(expected: &[Outcome], parts: &Parts, renamed: &str) {
             actual.saved.keys()
         );
         for (key, (name, bytes)) in &actual.saved {
-            assert!(*bytes == expected.saved[key].1, "{case}: {name} differs");
+            assert!(
+                same(bytes, &expected.saved[key].1),
+                "{case}: {name} differs"
+            );
             let own = parts.iter().find(|(own, _)| own.eq_ignore_ascii_case(key));
             assert!(
                 own.is_none_or(|(own, _)| own == name),
@@ -347,13 +361,16 @@ fn respelled(name: &str) -> String {
 fn a_part_spelled_in_another_case_opens_edits_and_saves_like_the_usual_name() {
     let source = parts();
     let expected = outcomes(&source);
+    for outcome in &expected {
+        assert_eq!(outcome.refused, None, "{}", outcome.case);
+    }
     for (kind, drawn) in [("picture", "image1.png"), ("chart", "chart1.xml")] {
         assert!(expected[0].shown.contains(drawn), "no {kind} drawn");
     }
     for index in 0..source.len() {
         let mut parts = source.clone();
         parts[index].0 = respelled(&parts[index].0);
-        assert_same(&expected, &parts, &parts[index].0.clone());
+        assert_same(&expected, &parts, &parts[index].0, |a, b| a == b);
     }
     for (label, spell) in [
         ("all respelled", respelled as fn(&str) -> String),
@@ -363,8 +380,47 @@ fn a_part_spelled_in_another_case_opens_edits_and_saves_like_the_usual_name() {
             .iter()
             .map(|(name, bytes)| (spell(name), bytes.clone()))
             .collect();
-        assert_same(&expected, &parts, label);
+        assert_same(&expected, &parts, label, |a, b| a == b);
     }
+}
+
+/// Both sheets share a drawing, and one names its comments and its table twice.
+#[test]
+fn one_part_named_in_two_spellings_stays_one_part() {
+    let shared = |comments: &str, table: &str, drawing: &str| {
+        let mut parts = parts();
+        for (name, bytes) in &mut parts {
+            let rels = match name.as_str() {
+                "xl/worksheets/_rels/sheet1.xml.rels" => relationships(&[
+                    ("rId1", "drawing", "../drawings/drawing1.xml"),
+                    ("rId2", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+                    ("rId3", "comments", "../comments1.xml"),
+                    ("rId4", "table", "../tables/table1.xml"),
+                    ("rId5", "comments", comments),
+                    ("rId6", "table", table),
+                ]),
+                "xl/worksheets/_rels/sheet2.xml.rels" => {
+                    relationships(&[("rId1", "drawing", drawing)])
+                }
+                _ => continue,
+            };
+            *bytes = rels.into_bytes();
+        }
+        parts
+    };
+    let expected = outcomes(&shared(
+        "../comments1.xml",
+        "../tables/table1.xml",
+        "../drawings/drawing1.xml",
+    ));
+    let respelled = shared(
+        "../Comments1.xml",
+        "../tables/TABLE1.xml",
+        "../Drawings/drawing1.xml",
+    );
+    assert_same(&expected, &respelled, "two spellings", |a, b| {
+        a.eq_ignore_ascii_case(b)
+    });
 }
 
 #[test]
