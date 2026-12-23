@@ -4847,7 +4847,7 @@ mod equations {
             (
                 "special",
                 equation(&r("5%_#{a}\\b&lt;c|d*e$")),
-                r"$$5\%\_\#\{a\}\backslash b< c\mid d\ast e\${}$$",
+                r"$$5\%\text{\_}\#\{a\}\backslash b< c\mid d\ast e\${}$$",
             ),
             (
                 "price",
