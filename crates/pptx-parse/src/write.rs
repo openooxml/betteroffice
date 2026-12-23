@@ -2100,12 +2100,10 @@ fn non_visual_mut(shape: &mut XmlElement) -> Option<&mut XmlElement> {
 }
 
 fn single_drawing(node: &mut XmlNode) -> Option<(u32, &mut XmlElement)> {
-    let XmlNode::Element(branch) = node else {
-        return None;
+    let branch = match node {
+        XmlNode::Element(b) if matches!(b.local_name(), "Choice" | "Fallback") => b,
+        _ => return None,
     };
-    if !matches!(branch.local_name(), "Choice" | "Fallback") {
-        return None;
-    }
     let mut drawings = branch.children.iter_mut().filter_map(|child| match child {
         XmlNode::Element(shape) => {
             let name = shape.local_name();
@@ -2114,7 +2112,10 @@ fn single_drawing(node: &mut XmlNode) -> Option<(u32, &mut XmlElement)> {
         _ => None,
     });
     let shape = drawings.next()?;
-    if drawings.next().is_some() {
+    if drawings.next().is_some()
+        || shape.local_name() == "grpSp"
+        || (shape.local_name() == "contentPart" && shape.child("xfrm").is_none())
+    {
         return None;
     }
     let common = non_visual_mut(shape)?.child("cNvPr")?;
@@ -2123,10 +2124,7 @@ fn single_drawing(node: &mut XmlNode) -> Option<(u32, &mut XmlElement)> {
 }
 
 fn transform_pair(shape: &XmlElement, name: &str, x: &str, y: &str) -> Option<(i64, i64)> {
-    let parent = shape
-        .child("spPr")
-        .or_else(|| shape.child("grpSpPr"))
-        .unwrap_or(shape);
+    let parent = shape.child("spPr").unwrap_or(shape);
     let pair = parent.child("xfrm")?.child(name);
     Some((numeric_attribute(pair, x)?, numeric_attribute(pair, y)?))
 }
@@ -2147,17 +2145,32 @@ fn patch_twins(
     let Some((id, source)) = single_drawing(branch) else {
         return;
     };
-    let moving = patch.offset.is_some() || patch.extent.is_some();
+    let keep_size = patch.table_structure.is_some();
+    let moving = patch.offset.is_some() || (!keep_size && patch.extent.is_some());
     let geometry = preset(source);
+    let position = patch.inherited.map(|t| (t.x, t.y));
+    let size = patch.inherited.map(|t| (t.width, t.height));
     for (other, twin) in before.iter_mut().chain(after).filter_map(single_drawing) {
         if other != id {
             continue;
+        }
+        let has_placeholder = placeholder_mut(twin).is_some();
+        let has_sp_pr = matches!(twin.local_name(), "sp" | "pic" | "cxnSp");
+        if moving
+            && has_sp_pr
+            && let Some(props) = twin.child_mut("spPr")
+            && props.child("xfrm").is_none()
+            && let Some(transform) = source.child("spPr").and_then(|p| p.child("xfrm"))
+        {
+            props.children.insert(0, XmlNode::Element(transform.clone()));
         }
         let pair = |new: Option<(i64, i64)>, name, x, y, inherited| {
             let old = transform_pair(source, name, x, y);
             let own = transform_pair(twin, name, x, y);
             match (new, old, own) {
-                (Some((x, y)), Some((sx, sy)), Some((tx, ty))) => {
+                (Some((x, y)), Some((sx, sy)), Some((tx, ty)))
+                    if tx.abs_diff(sx).max(ty.abs_diff(sy)) <= 36_000 =>
+                {
                     Some((x.saturating_add(tx - sx), y.saturating_add(ty - sy)))
                 }
                 (None, _, None) if moving => old.or(inherited),
@@ -2165,27 +2178,24 @@ fn patch_twins(
                 _ => new,
             }
         };
-        let position = patch.inherited.map(|t| (t.x, t.y));
-        let size = patch.inherited.map(|t| (t.width, t.height));
-        let offset = pair(patch.offset, "off", "x", "y", position);
-        let extent = pair(patch.extent, "ext", "cx", "cy", size);
-        let can_outline = matches!(twin.local_name(), "sp" | "pic" | "cxnSp");
+        let extent = pair(patch.extent, "ext", "cx", "cy", size).filter(|_| !keep_size);
         let same_preset = geometry.is_some() && geometry == preset(twin);
-        let placeholder = patch
-            .placeholder
-            .as_ref()
-            .filter(|_| placeholder_mut(twin).is_some());
         let reduced = ShapePatch {
-            offset,
+            offset: pair(patch.offset, "off", "x", "y", position),
             extent: extent.map(|(w, h)| (w.max(0), h.max(0))),
-            inherited: patch.inherited,
+            inherited: patch.inherited.filter(|_| !keep_size),
             materializes: patch.materializes,
-            placeholder: placeholder.cloned(),
-            outline: patch.outline.as_ref().filter(|_| can_outline).cloned(),
+            placeholder: patch.placeholder.clone().filter(|_| has_placeholder),
+            outline: patch.outline.as_ref().filter(|_| has_sp_pr).cloned(),
             adjust_values: patch.adjust_values.as_ref().filter(|_| same_preset).cloned(),
             ..ShapePatch::default()
         };
-        let _ = patch_shape_properties(twin, &reduced, prefixes, part);
+        if patch_shape_properties(twin, &reduced, prefixes, part).is_ok()
+            && let Some((width, _)) = reduced.extent
+            && twin.local_name() == "graphicFrame"
+        {
+            fit_table_grid(twin, width);
+        }
     }
 }
 
@@ -2321,8 +2331,7 @@ fn patch_transform(
         .inherited
         .map(|inherited| (inherited.width, inherited.height)));
     let (container, transform_name) = match element.local_name() {
-        "graphicFrame" => (None, prefixes.presentation("xfrm")),
-        "contentPart" => (None, element.name.replace("contentPart", "xfrm")),
+        "graphicFrame" | "contentPart" => (None, prefixes.presentation("xfrm")),
         "grpSp" => (Some("grpSpPr"), prefixes.drawing("xfrm")),
         _ => (Some("spPr"), prefixes.drawing("xfrm")),
     };
@@ -2343,11 +2352,8 @@ fn patch_transform(
         let position = parent
             .children
             .iter()
-            .position(|child| match child {
-                XmlNode::Element(element) => {
-                    !matches!(element.local_name(), "nvGraphicFramePr" | "nvContentPartPr")
-                }
-                _ => false,
+            .position(|child| {
+                matches!(child, XmlNode::Element(element) if element.local_name() != "nvGraphicFramePr")
             })
             .unwrap_or(parent.children.len());
         parent

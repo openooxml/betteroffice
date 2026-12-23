@@ -68,12 +68,15 @@ fn sp_tree(inner: &str) -> String {
 
 const TABLE_ROW: &str = r#"<a:tr h="370840"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Same</a:t></a:r></a:p></a:txBody><a:tcPr marL="91440" anchor="ctr"></a:tcPr></a:tc></a:tr>"#;
 
-fn table_slide(rows: usize) -> String {
-    let table = format!(
+fn table_frame(rows: usize) -> String {
+    format!(
         r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1000" cy="1000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1000"/></a:tblGrid>{}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#,
         TABLE_ROW.repeat(rows)
-    );
-    slide_xml(&sp_tree(&table))
+    )
+}
+
+fn table_slide(rows: usize) -> String {
+    slide_xml(&sp_tree(&table_frame(rows)))
 }
 
 fn table_patch(row: usize, text: &str) -> ShapePatch {
@@ -732,12 +735,70 @@ fn patch_first(wrapper: &str, patch: ShapePatch) -> String {
 }
 
 #[test]
+fn moving_or_resizing_a_shape_brings_its_old_copy_back_into_place() {
+    let choice = UNTOUCHED
+        .replace(r#"x="100" y="200""#, r#"x="100000" y="210""#)
+        .replace(r#"cx="3000" cy="4000""#, r#"cx="500000" cy="4010""#);
+    let fallback = UNTOUCHED
+        .replace(r#"x="100""#, r#"x="8000000""#)
+        .replace(r#"cx="3000""#, r#"cx="2000000""#);
+    let wrapper = alternate(&choice, &fallback);
+    let moved = patch_first(
+        &wrapper,
+        ShapePatch {
+            offset: Some((100_000, 500)),
+            ..ShapePatch::default()
+        },
+    );
+    assert_eq!(moved.matches(r#"<a:off x="100000" y="500"/>"#).count(), 2);
+    assert!(moved.contains(r#"<a:ext cx="500000" cy="4010"/>"#));
+    let resized = patch_first(
+        &wrapper,
+        ShapePatch {
+            extent: Some((1_000_000, 6000)),
+            ..ShapePatch::default()
+        },
+    );
+    assert_eq!(
+        resized.matches(r#"<a:ext cx="1000000" cy="6000"/>"#).count(),
+        2
+    );
+    assert!(resized.contains(r#"<a:off x="100000" y="210"/>"#));
+}
+
+#[test]
+fn a_one_millimetre_margin_survives_even_when_the_sizes_have_drifted_apart() {
+    let choice = UNTOUCHED
+        .replace(r#"y="200""#, r#"y="36200""#)
+        .replace(r#"cy="4000""#, r#"cy="40001""#);
+    let xml = patch_first(
+        &alternate(&choice, UNTOUCHED),
+        ShapePatch {
+            offset: Some((300, 400)),
+            extent: Some((5000, 6000)),
+            ..ShapePatch::default()
+        },
+    );
+    assert!(xml.contains(r#"<a:off x="300" y="36400"/>"#));
+    assert_eq!(xml.matches(r#"<a:ext cx="5000" cy="6000"/>"#).count(), 2);
+}
+
+const INK_PICTURE: &str = r#"<p:pic><p:nvPicPr><p:cNvPr id="2" name="Picture"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPic"/></p:blipFill><p:spPr><a:xfrm><a:off x="100000" y="200000"/><a:ext cx="500000" cy="400000"/></a:xfrm></p:spPr></p:pic>"#;
+
+fn ink(transform: &str) -> String {
+    format!(
+        r#"<p:contentPart p14:bwMode="auto" r:id="rIdInk"><p14:nvContentPartPr><p14:cNvPr id="2" name="Ink"/><p14:cNvContentPartPr/><p14:nvPr/></p14:nvContentPartPr>{transform}</p:contentPart>"#
+    )
+}
+
+#[test]
 fn moving_and_resizing_ink_keeps_the_picture_margin_until_the_ink_shrinks_to_zero() {
-    let ink = r#"<p14:contentPart r:id="rIdInk"><p14:nvContentPartPr><p14:cNvPr id="2" name="Ink"/><p14:cNvContentPartPr/><p:nvPr/></p14:nvContentPartPr><p14:xfrm><a:off x="109360" y="209360"/><a:ext cx="481280" cy="381280"/></p14:xfrm></p14:contentPart>"#;
-    let pic = r#"<p:pic><p:nvPicPr><p:cNvPr id="2" name="Picture"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPic"/></p:blipFill><p:spPr><a:xfrm><a:off x="100000" y="200000"/><a:ext cx="500000" cy="400000"/></a:xfrm></p:spPr></p:pic>"#;
+    let ink = ink(
+        r#"<p14:xfrm><a:off x="109360" y="209360"/><a:ext cx="481280" cy="381280"/></p14:xfrm>"#,
+    );
     for (height, ink_height) in [(300_000, 281_280), (10_000, 0)] {
         let xml = patch_first(
-            &alternate(ink, pic),
+            &alternate(&ink, INK_PICTURE),
             ShapePatch {
                 offset: Some((300_000, 100_000)),
                 extent: Some((700_000, height)),
@@ -754,11 +815,24 @@ fn moving_and_resizing_ink_keeps_the_picture_margin_until_the_ink_shrinks_to_zer
 }
 
 #[test]
-fn a_moved_table_keeps_both_versions_of_its_cells() {
-    let slide = table_slide(1);
-    let table = &slide[slide.find("<p:graphicFrame>").unwrap()..slide.find("</p:spTree>").unwrap()];
+fn moving_the_picture_leaves_ink_without_its_own_position_untouched() {
+    let ink = ink("");
     let xml = patch_first(
-        &alternate(table, &table.replace("Same", "Preview")),
+        &alternate(&ink, INK_PICTURE),
+        ShapePatch {
+            offset: Some((300_000, 100_000)),
+            ..ShapePatch::default()
+        },
+    );
+    assert!(xml.contains(&ink));
+    assert!(xml.contains(r#"<a:off x="300000" y="100000"/>"#));
+}
+
+#[test]
+fn a_moved_table_keeps_both_versions_of_its_cells() {
+    let table = table_frame(1);
+    let xml = patch_first(
+        &alternate(&table, &table.replace("Same", "Preview")),
         ShapePatch {
             offset: Some((120, 450)),
             ..ShapePatch::default()
@@ -773,11 +847,58 @@ fn a_moved_table_keeps_both_versions_of_its_cells() {
 }
 
 #[test]
+fn resizing_a_table_widens_the_columns_in_both_copies() {
+    let table = table_frame(1);
+    let xml = patch_first(
+        &alternate(&table, &table),
+        ShapePatch {
+            extent: Some((2400, 1000)),
+            ..ShapePatch::default()
+        },
+    );
+    assert_eq!(xml.matches(r#"<a:ext cx="2400" cy="1000"/>"#).count(), 2);
+    assert_eq!(xml.matches(r#"<a:gridCol w="2400"/>"#).count(), 2);
+}
+
+#[test]
+fn adding_a_column_leaves_the_other_table_at_its_original_size() {
+    let table = table_frame(1);
+    let xml = patch_first(
+        &alternate(&table, &table),
+        ShapePatch {
+            extent: Some((2000, 1000)),
+            table_structure: Some(TableStructure {
+                generation: "test".to_owned(),
+                story_keys: Vec::new(),
+                grid: vec![1000, 1000],
+                columns: vec![0, 0],
+                copied_columns: vec![false, true],
+                rows: vec![TableRowSource {
+                    source_row: 0,
+                    copied: false,
+                    copied_cells: vec![false, true],
+                    height: 370840,
+                    cells: vec![[0, 0], [0, 0]],
+                }],
+            }),
+            ..ShapePatch::default()
+        },
+    );
+    let (choice, fallback) = xml.split_once("<mc:Fallback>").unwrap();
+    assert!(choice.contains(&table));
+    assert!(fallback.contains(r#"<a:ext cx="2000" cy="1000"/>"#));
+    assert_eq!(fallback.matches(r#"<a:gridCol w="1000"/>"#).count(), 2);
+}
+
+#[test]
 fn moving_one_shape_leaves_unrelated_or_ambiguous_alternatives_alone() {
     let other = kept_shape(4, "Other", "Other text");
     let same = kept_shape(3, "Same", "Same text");
     let read = shape(3, "Read", "Read text");
+    let group = r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="3" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="10" y="20"/><a:ext cx="300" cy="400"/></a:xfrm></p:grpSpPr></p:grpSp>"#;
     for (choice, fallback) in [
+        (group.to_owned(), read.clone()),
+        (same.clone(), group.to_owned()),
         (other.clone(), read.clone()),
         (format!("{same}{other}"), read.clone()),
         (same.replace("p:sp>", "p14:unknown>"), read.clone()),
@@ -829,8 +950,10 @@ fn a_moved_placeholder_keeps_its_inherited_size_in_every_matching_version() {
     assert_eq!(xml.matches(r#"<a:off x="30" y="40"/>"#).count(), 3);
     assert_eq!(xml.matches(r#"<a:ext cx="500" cy="600"/>"#).count(), 3);
 
+    let rotation = r#"flipH="1" flipV="1" rot="5400000""#;
+    let rotated = UNTOUCHED.replace("<a:xfrm>", &format!("<a:xfrm {rotation}>"));
     let xml = patch_first(
-        &alternate(&empty, UNTOUCHED),
+        &alternate(&empty, &rotated),
         ShapePatch {
             extent: Some((700, 800)),
             ..ShapePatch::default()
@@ -838,6 +961,7 @@ fn a_moved_placeholder_keeps_its_inherited_size_in_every_matching_version() {
     );
     assert_eq!(xml.matches(r#"<a:off x="100" y="200"/>"#).count(), 2);
     assert_eq!(xml.matches(r#"<a:ext cx="700" cy="800"/>"#).count(), 2);
+    assert_eq!(xml.matches(rotation).count(), 2);
 }
 
 #[test]
