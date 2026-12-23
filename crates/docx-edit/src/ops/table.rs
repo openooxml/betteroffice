@@ -3565,6 +3565,24 @@ mod tests {
     }
 
     #[test]
+    fn undo_restores_the_offset_row_a_column_deletion_removed() {
+        let doc = offset_table(1, 1, 2);
+        doc.insert_text(&direct(), Position::new("body:t0:r1c1", 0), "Kept")
+            .unwrap();
+        let state = || (project_story(&doc, "body").unwrap(), doc.story_ids_for_test());
+        let before = state();
+        let mut undo = doc.undo_manager();
+        let range = TableRange::new(cell(0, 1), cell(0, 2));
+        assert_eq!(doc.delete_column(&direct(), &range).unwrap().rows, 1);
+        let after = state();
+        assert!(undo.undo());
+        assert_eq!(state(), before);
+        assert_eq!(doc.paragraphs("body:t0:r1c1").unwrap()[0].text, "Kept");
+        assert!(undo.redo());
+        assert_eq!(state(), after);
+    }
+
+    #[test]
     fn a_table_payload_is_the_one_its_story_segment_carries() {
         let doc = seed_table();
         doc.insert_table(&direct(), Position::new("body", 1), 1, 2)
