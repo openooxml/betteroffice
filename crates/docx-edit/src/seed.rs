@@ -2439,10 +2439,13 @@ pub(crate) fn package_styles(
         .filter(|xml| !xml.is_empty())
         .map(|xml| {
             docx_parse::parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget)
-                .map_err(failed)
-                .and_then(|styles| serde_json::to_value(styles).map_err(|error| error.to_string()))
         })
-        .transpose()?;
+        .transpose()
+        .map_err(failed)?
+        .or_else(|| docx_parse::s9::absent_styles_defaults(parts, None, &limits))
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     Ok((theme, definitions))
 }
 

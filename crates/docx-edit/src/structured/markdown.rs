@@ -9,6 +9,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use ooxml_text::math::{math_delimiter, math_neighbours};
+
 use super::{
     Block, BlockKind, BreakType, CachedResult, Diagnostic, DiagnosticCode, DocxLayoutMap,
     DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, Exported,
@@ -24,7 +26,7 @@ pub fn render_docx_markdown(
     content: &DocxStructuredContent,
     options: &MarkdownOptions,
 ) -> Result<MarkdownContent, ExportFailure> {
-    render(content, options.max_bytes, HashMap::new(), false, None)
+    render(content, options, HashMap::new(), false, None)
 }
 
 /// The page map of a paged export, as Markdown page markers read it.
@@ -58,7 +60,7 @@ impl<'a> From<&'a DocxSnapshotLayoutMap> for PageAnnotations<'a> {
 /// Renders the content of a paged export as Markdown. With `page_markers`, each block marker is
 /// followed by `<!-- docx-pages: N=label ... -->`, the physical page indexes and displayed
 /// labels of every page showing the block, labels percent-encoded; no page break is inserted
-/// into the text. The map must belong to `content`.
+/// into the text. The map must belong to `content`. Page comments stay without block markers.
 /// Rendering a structure prints hidden text; `export_docx_markdown` leaves it out.
 pub fn render_docx_markdown_with_pages(
     content: &DocxStructuredContent,
@@ -102,7 +104,11 @@ pub fn render_docx_markdown_with_pages(
             annotations.insert(node.to_owned(), marker);
         }
     }
-    render(content, options.max_bytes, annotations, false, None)
+    let options = MarkdownOptions {
+        max_bytes: options.max_bytes,
+        block_markers: options.block_markers,
+    };
+    render(content, &options, annotations, false, None)
 }
 
 /// A displayed page label with everything but ASCII letters and digits percent-encoded.
@@ -120,12 +126,12 @@ fn page_label(label: &str) -> String {
 
 pub(super) fn render(
     content: &DocxStructuredContent,
-    max_bytes: Option<u32>,
+    options: &MarkdownOptions,
     pages: HashMap<String, String>,
     omit_hidden: bool,
     export: Option<&Exported>,
 ) -> Result<MarkdownContent, ExportFailure> {
-    let max_bytes = byte_limit(max_bytes)?;
+    let max_bytes = byte_limit(options.max_bytes)?;
     let mut renderer = Renderer {
         output: String::new(),
         anchors: Vec::new(),
@@ -136,6 +142,11 @@ pub(super) fn render(
         max_bytes,
         truncated: false,
         in_list: false,
+        list_levels: 0,
+        depth: 0,
+        columns: [0; 10],
+        omit_markers: options.block_markers == Some(false),
+        open_list: OpenList::default(),
         paragraph_math: None,
         quoting: false,
         export,
@@ -171,6 +182,7 @@ pub(super) fn render(
         if !renderer.push(&header) {
             break;
         }
+        renderer.open_list = OpenList::default();
         let label = note.map(|(prefix, id)| format!("[^{prefix}-{}]: ", label_text(id)));
         for (index, block) in story.blocks.iter().enumerate() {
             let prefix = if index == 0 { label.as_deref() } else { None };
@@ -219,6 +231,90 @@ pub(super) const HIDDEN_VISIBLE: &str = "Hidden text is rendered as visible text
 const UNKNOWN_SYMBOLS: &str =
     "Symbol characters without a known Unicode character are written as stored.";
 
+/// The list a Markdown reader still has open, followed where no block marker ends it.
+#[derive(Default)]
+struct OpenList {
+    open: bool,
+    /// Whether only empty paragraphs stand between the last item and the next.
+    split: bool,
+    /// Whether the bullets are `*`, which keeps a list apart from the one above it.
+    star: bool,
+    /// The last number at each depth, its delimiter in the document and the one written.
+    numbers: [Option<(u32, char, char)>; 10],
+    /// The depth of the item whose text the next line would continue.
+    text: Option<usize>,
+    /// Whether the last item at the first level follows the label of a note.
+    label: bool,
+    /// The depth at which the next item would join a list on the line of the last item.
+    joins: Option<usize>,
+}
+
+impl OpenList {
+    /// A comment at the indent of `depth` ends the lists from there on.
+    fn close(&mut self, depth: usize) {
+        self.open &= depth > 0;
+        self.numbers[depth..].fill(None);
+        self.text = None;
+    }
+
+    /// The item just added follows the label of a note. Markdown without notes reads the label as
+    /// text the next item would continue; with notes, a nested item would join the same list.
+    fn labelled(&mut self) {
+        self.label = true;
+        self.joins = Some(1);
+        self.numbers[1] = self.numbers[0];
+    }
+
+    /// The marker that keeps an item out of the list above it, and whether it needs a blank line
+    /// first: Markdown reads an empty item, or a number other than 1, as text of its parent.
+    fn item(&mut self, depth: usize, marker: String, text: &str) -> (String, bool) {
+        if !self.open {
+            *self = Self::default();
+        }
+        self.star ^= std::mem::take(&mut self.split);
+        self.open = true;
+        let bare = text.trim().is_empty() && !marker.trim_end().contains(' ');
+        let empty = bare && !marker.trim_end_matches(' ').contains(' ');
+        let interrupts = !bare && (marker.starts_with('-') || matches!(&*marker, "1." | "1)"));
+        let nested = self.text.is_some_and(|parent| depth > parent);
+        let labelled = depth == 0 && std::mem::take(&mut self.label);
+        let joins = self.joins.take() == Some(depth);
+        self.text = (!empty).then_some(depth);
+        let blank_line = labelled || (nested && !interrupts);
+        // Markdown reads a literal marker such as `- 1.` as a list in the item.
+        let literal = marker.strip_prefix("- ").unwrap_or_default();
+        let literal = literal.split_whitespace().next().map(str::to_owned);
+        let marker = self.sign(depth, marker, joins);
+        if let Some(literal) = literal.filter(|literal| is_ordered_marker(literal)) {
+            self.sign(depth + 1, literal, false);
+            self.joins = Some(depth + 1);
+        }
+        (marker, blank_line)
+    }
+
+    fn sign(&mut self, depth: usize, marker: String, joins: bool) -> String {
+        self.numbers[depth + 1..].fill(None);
+        let previous = self.numbers[depth].take();
+        if let Some(rest) = marker.strip_prefix('-') {
+            self.star ^= joins && previous.is_none();
+            return format!("{}{rest}", if self.star { '*' } else { '-' });
+        }
+        let (digits, delimiter) = marker.split_at(marker.len() - 1);
+        let Ok(number) = digits.parse::<u32>() else {
+            return marker;
+        };
+        let authored = if delimiter == ")" { ')' } else { '.' };
+        let written = match previous {
+            Some((last, _, '.')) if joins || last + 1 != number => ')',
+            Some((last, _, _)) if joins || last + 1 != number => '.',
+            Some((_, original, written)) if original == authored => written,
+            _ => authored,
+        };
+        self.numbers[depth] = Some((number, authored, written));
+        format!("{digits}{written}")
+    }
+}
+
 #[derive(Default)]
 struct Renderer<'a> {
     output: String,
@@ -233,6 +329,13 @@ struct Renderer<'a> {
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
+    /// The levels in the document of the item being written and of those it nests under.
+    list_levels: u16,
+    depth: usize,
+    /// The column at which an item of each depth starts.
+    columns: [usize; 10],
+    omit_markers: bool,
+    open_list: OpenList,
     paragraph_math: Option<bool>,
     quoting: bool,
     export: Option<&'a Exported>,
@@ -774,50 +877,6 @@ fn hidden_notes<'a>(
     hidden
 }
 
-/// The delimiter of an equation readable as LaTeX. A reader takes a lone `$` inside `$...$` as its
-/// end even when escaped, so an equation that holds one gets the wide delimiter.
-fn math_delimiter(source: &str, display: bool) -> Option<&'static str> {
-    let wide = display || source.contains('$');
-    let refused = [
-        "\\href",
-        "\\url",
-        "\\html",
-        "\\csname",
-        "\\includegraphics",
-        "\\mmlToken",
-        "\\style",
-        "\\class",
-        "\\cssId",
-    ];
-    if refused.iter().any(|command| source.contains(command)) {
-        return None;
-    }
-    let (mut escaped, mut depth) = (false, 0i32);
-    let mut chars = source.chars().peekable();
-    while let Some(ch) = chars.next() {
-        let tag = ch == '<'
-            && chars
-                .peek()
-                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
-        if tag || line_break(ch) || matches!(ch, '`' | '|') {
-            return None;
-        }
-        if !escaped {
-            match ch {
-                '$' | '%' | '#' => return None,
-                '{' => depth += 1,
-                '}' if depth == 0 => return None,
-                '}' => depth -= 1,
-                _ => {}
-            }
-        }
-        escaped = ch == '\\' && !escaped;
-    }
-    let bare = source.trim() == source && !source.contains("](");
-    let whole = !source.is_empty() && bare && !escaped && depth == 0;
-    whole.then_some(if wide { "$$" } else { "$" })
-}
-
 fn has_math(inlines: &[Inline]) -> bool {
     inlines.iter().any(|inline| match &inline.content {
         InlineKind::Equation {
@@ -832,23 +891,6 @@ fn has_math(inlines: &[Inline]) -> bool {
         | InlineKind::ContentControl { inlines, .. } => has_math(inlines),
         _ => false,
     })
-}
-
-/// Whether an equation and the text beside it would run together.
-fn math_neighbours(left: &str, right: &str) -> bool {
-    let slashes = |text: &str| {
-        let count = text.bytes().rev().take_while(|&b| b == b'\\').count();
-        !count.is_multiple_of(2)
-    };
-    if right.starts_with('$') {
-        return left.ends_with(|c: char| c.is_alphanumeric() || c == '$')
-            || left.ends_with("&#36;")
-            || slashes(left);
-    }
-    left.strip_suffix('$').is_some_and(|left| !slashes(left))
-        && (right.starts_with(char::is_alphanumeric)
-            || right.starts_with(r"\$")
-            || right.starts_with("&#36;"))
 }
 
 impl<'a> Renderer<'a> {
@@ -904,7 +946,8 @@ impl<'a> Renderer<'a> {
 
     /// Whether the block being rendered can no longer fit.
     fn over(&self) -> bool {
-        self.output.len() + self.charged > self.max_bytes
+        // Only blanks stand past the limit, which leave room for a block that writes nothing.
+        self.output.len().min(self.max_bytes) + self.charged > self.max_bytes
     }
 
     /// Charges the fewest bytes `text` adds to the block once escaped in any context: each other
@@ -925,10 +968,13 @@ impl<'a> Renderer<'a> {
         !self.over()
     }
 
-    /// The marker comment for `block`, recorded with its anchor.
+    /// The marker comment for `block`, recorded with its anchor, and the comment naming its pages.
     fn marker(&mut self, block: &Block) -> String {
         if self.quoting {
             return String::new();
+        }
+        if self.omit_markers {
+            return self.pages.get(&block.id).cloned().unwrap_or_default();
         }
         let marker = format!("docx-export:{}", self.anchors.len());
         self.charge(&marker);
@@ -979,26 +1025,61 @@ impl<'a> Renderer<'a> {
         false
     }
 
+    /// Nests an item under the open items above its level: Markdown shows a line that is indented
+    /// further than the item above it can hold as code.
+    fn nest(&mut self, list: &ListInfo) {
+        let open = if self.omit_markers {
+            self.open_list.open && !self.open_list.split
+        } else {
+            self.in_list
+        };
+        if !open {
+            self.list_levels = 0;
+        }
+        let level = 1_u16 << list.level.min(8);
+        self.list_levels &= level - 1;
+        self.depth = self.list_levels.count_ones() as usize;
+        self.list_levels |= level;
+    }
+
     fn block_start(&mut self, block: &Block) -> String {
         let mut output = String::new();
         let list_item = matches!(block.content, BlockKind::ListItem { .. });
+        let silent = self.omit_markers && !self.quoting && !self.pages.contains_key(&block.id);
+        if silent && matches!(block.content, BlockKind::ContentControl { .. }) {
+            return output;
+        }
         if self.in_list && !list_item {
             self.in_list = false;
             output.push('\n');
         }
-        if !self.quoting {
-            if let BlockKind::ListItem { list, .. } = &block.content {
-                output.push_str(&"    ".repeat(usize::from(list.level)));
+        if self.quoting {
+            return output;
+        }
+        if let BlockKind::ListItem { list, .. } = &block.content {
+            self.nest(list);
+        }
+        let marker = self.marker(block);
+        if list_item {
+            if !marker.is_empty() {
+                output.push_str(&" ".repeat(self.columns[self.depth]));
+                self.open_list.close(self.depth);
             }
-            output.push_str(&self.marker(block));
+        } else if !marker.is_empty() || paragraph_of(block).is_none() {
+            self.open_list = OpenList::default();
+        }
+        if !marker.is_empty() {
+            output.push_str(&marker);
             output.push('\n');
         }
         output
     }
 
     fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
+        let in_list = self.in_list;
         let mut output = self.block_start(block);
         let start = output.len();
+        let unmarked = self.omit_markers && !self.quoting;
         let mut indent = if prefix.is_some() { 4 } else { 0 };
         let prefix = prefix.unwrap_or_default();
         let boxed_note = !prefix.is_empty() && !self.boxes(block).is_empty();
@@ -1006,12 +1087,21 @@ impl<'a> Renderer<'a> {
             BlockKind::Paragraph { paragraph } => {
                 let text = if boxed_note {
                     lines(self.trimmed_inlines(&paragraph.inlines).trim_start())
+                } else if unmarked {
+                    let text = self.trimmed_inlines(&paragraph.inlines);
+                    // Indented text would become a part of the item above it.
+                    let blanks: &[char] = if self.open_list.open {
+                        &[' ', '\t']
+                    } else {
+                        &[]
+                    };
+                    lines(text.trim_start_matches(blanks))
                 } else {
                     lines(&self.inlines(&paragraph.inlines))
                 };
                 if !text.is_empty()
                     || !prefix.is_empty()
-                    || (!self.quoting && self.boxes(block).is_empty())
+                    || (!unmarked && !self.quoting && self.boxes(block).is_empty())
                 {
                     output.push_str(prefix);
                     output.push_str(&text);
@@ -1051,14 +1141,37 @@ impl<'a> Renderer<'a> {
                 if marker.contains('$') && has_math(&paragraph.inlines) {
                     marker = marker.replace('$', r"\$");
                 }
+                let depth = self.depth;
+                if unmarked {
+                    let (signed, blank_line) = self.open_list.item(depth, marker, &text);
+                    marker = signed;
+                    if blank_line {
+                        output.push('\n');
+                    }
+                    if !prefix.is_empty() {
+                        self.open_list.labelled();
+                    }
+                }
                 let item = format!("{marker} {}", text.trim_start());
                 let content = item
                     .trim_start_matches(|ch: char| ch != ' ')
                     .trim_start_matches(' ');
-                let level = usize::from(list.level) * 4;
-                indent += level + item.len() - content.len();
+                // No marker keeps lists apart in a text box: items stay at their own levels.
+                let column = if self.quoting {
+                    usize::from(list.level) * 4
+                } else {
+                    self.columns[depth]
+                };
+                let width = item.len() - content.len();
+                indent += column + width;
+                if !self.quoting {
+                    // More than four blanks after a bullet belong to its text.
+                    let bullet = marker.starts_with(['-', '*']) && width > 5;
+                    let width = if bullet { 2 } else { width };
+                    self.columns[depth + 1] = column + width.max(4);
+                }
                 output.push_str(prefix);
-                let _ = writeln!(output, "{:level$}{item}", "");
+                let _ = writeln!(output, "{:column$}{item}", "");
                 self.in_list = true;
             }
             BlockKind::Table { table } => {
@@ -1103,6 +1216,15 @@ impl<'a> Renderer<'a> {
                 output.truncate(start + prefix.len());
             }
             self.quotes(block, &mut output, Some(indent));
+            if unmarked && !matches!(block.content, BlockKind::ListItem { .. }) {
+                if output.trim_matches([' ', '\t', '\n']).is_empty() {
+                    output.clear();
+                    self.in_list = in_list;
+                    self.open_list.split = true;
+                } else {
+                    self.open_list = OpenList::default();
+                }
+            }
             let results = result_blocks(inlines);
             if !results.is_empty() {
                 self.lossy("Field results that span blocks are rendered after their paragraph.");
@@ -1758,6 +1880,26 @@ mod tests {
         }
     }
 
+    /// Renders `content` as a direct export does, which leaves out hidden text.
+    fn export_hidden(content: &DocxStructuredContent) -> MarkdownContent {
+        super::render(
+            content,
+            &MarkdownOptions::default(),
+            HashMap::new(),
+            true,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn unmarked(content: &DocxStructuredContent, max_bytes: Option<usize>) -> MarkdownContent {
+        let options = MarkdownOptions {
+            max_bytes: max_bytes.map(|max_bytes| max_bytes as u32),
+            block_markers: Some(false),
+        };
+        render_docx_markdown(content, &options).unwrap()
+    }
+
     /// A table of `rows` one-cell rows holding `blocks`, which only HTML can render when the cell
     /// spans two columns.
     fn table(rows: usize, grid_span: u32, blocks: Vec<Block>) -> Block {
@@ -1816,10 +1958,7 @@ mod tests {
     fn render(inlines: Vec<Inline>) -> (String, String) {
         let table = table(1, 2, vec![paragraph(inlines.clone())]);
         let markdown = |block: Block| {
-            let mut markdown =
-                super::render(&content(vec![block]), None, HashMap::new(), true, None)
-                    .unwrap()
-                    .markdown;
+            let mut markdown = export_hidden(&content(vec![block])).markdown;
             for marker in [
                 "<!-- docx-story: body body -->",
                 "<!-- docx-export:0 -->",
@@ -1900,7 +2039,7 @@ mod tests {
     }
 
     fn markdown(blocks: Vec<Block>) -> MarkdownContent {
-        super::render(&content(blocks), None, HashMap::new(), true, None).unwrap()
+        export_hidden(&content(blocks))
     }
 
     #[test]
@@ -1971,7 +2110,10 @@ mod tests {
         for block in [block.clone(), table(1, 2, vec![block])] {
             let result = super::render(
                 &content(vec![block]),
-                Some(1024),
+                &MarkdownOptions {
+                    max_bytes: Some(1024),
+                    ..Default::default()
+                },
                 HashMap::new(),
                 true,
                 None,
@@ -2108,6 +2250,162 @@ mod tests {
     }
 
     #[test]
+    fn items_after_a_note_label_keep_their_numbers_without_block_markers() {
+        let shown = |items: &[(u8, &str)]| {
+            let mut doc = content(
+                items
+                    .iter()
+                    .map(|(level, marker)| item_at(*level, marker, vec![text("x", None)]))
+                    .collect(),
+            );
+            doc.stories[0].kind = StoryKind::Footnote;
+            doc.stories[0].note_id = Some("1".to_owned());
+            let markdown = unmarked(&doc, None).markdown;
+            markdown.split_once("[^fn-1]: ").unwrap().1.to_owned()
+        };
+        assert_eq!(
+            shown(&[(0, "1."), (1, "1."), (1, "2."), (0, "2."), (0, "3.")]),
+            "1. x\n    1) x\n    2) x\n\n2. x\n3. x\n"
+        );
+        assert_eq!(
+            shown(&[(0, "1."), (1, "3."), (0, "2.")]),
+            "1. x\n\n    3) x\n\n2. x\n"
+        );
+        assert_eq!(
+            shown(&[(0, "1."), (1, "2."), (1, "3.")]),
+            "1. x\n\n    2) x\n    3) x\n"
+        );
+        assert_eq!(
+            shown(&[(0, ""), (1, ""), (1, ""), (0, "")]),
+            "- x\n    * x\n    * x\n\n* x\n"
+        );
+    }
+
+    #[test]
+    fn an_item_with_a_blank_marker_and_no_text_is_no_underline_without_block_markers() {
+        let doc = content(vec![
+            item(vec![text("Parent", None)]),
+            item_at(1, " ", vec![]),
+        ]);
+        assert!(unmarked(&doc, None).markdown.contains("Parent\n\n    -"));
+
+        let doc = content(vec![
+            item_at(0, "\u{a0}", vec![]),
+            item_at(1, "2.", vec![text("x", None)]),
+        ]);
+        assert!(unmarked(&doc, None).markdown.ends_with("\n\n    2. x\n"));
+
+        let doc = content(vec![
+            item(vec![text("Parent", None)]),
+            item_at(1, "\u{a0}", vec![]),
+        ]);
+        assert!(unmarked(&doc, None).markdown.contains("Parent\n\n    -"));
+    }
+
+    #[test]
+    fn items_below_a_literal_number_keep_their_numbers_without_block_markers() {
+        let shown = |list: &[(u8, &str)]| {
+            let entry =
+                |(level, marker): &(u8, &str)| item_at(*level, marker, vec![text("x", None)]);
+            unmarked(&content(list.iter().map(entry).collect()), None).markdown
+        };
+        let list = shown(&[(0, "1. "), (1, "1."), (1, "2."), (0, "2. "), (1, "-")]);
+        let expected = "- 1.  x\n    1) x\n    2) x\n- 2.  x\n    - ";
+        assert!(list.contains(expected), "{list}");
+        let list = shown(&[(0, "1. Part"), (1, "1.")]);
+        assert!(list.contains("- 1. Part x\n    1) x\n"), "{list}");
+    }
+
+    #[test]
+    fn a_limit_never_joins_two_paragraphs() {
+        let wide = "y".repeat(2_000) + "\u{3000}";
+        let doc = content(vec![
+            paragraph(vec![text(&wide, None)]),
+            paragraph(vec![text("x", None)]),
+        ]);
+        let full = unmarked(&doc, None).markdown;
+        assert_eq!(unmarked(&doc, Some(full.len())).markdown, full);
+        for max_bytes in full.len() - 8..full.len() {
+            let cut = unmarked(&doc, Some(max_bytes));
+            assert!(cut.truncated && full.starts_with(cut.markdown.trim_end()));
+        }
+
+        let doc = content(vec![paragraph(vec![text(&wide, None)]), paragraph(vec![])]);
+        let full = unmarked(&doc, None);
+        assert!(!full.truncated);
+        for more in 0..4 {
+            assert_eq!(unmarked(&doc, Some(full.markdown.len() + more)), full);
+        }
+    }
+
+    #[test]
+    fn items_nest_under_the_open_items_above_them() {
+        let entry = |(level, marker): &(u8, &str)| item_at(*level, marker, vec![text("x", None)]);
+        let shown = |blocks: Vec<Block>, block_markers| {
+            let options = MarkdownOptions {
+                block_markers,
+                ..Default::default()
+            };
+            let markdown = render_docx_markdown(&content(blocks), &options)
+                .unwrap()
+                .markdown;
+            markdown
+                .lines()
+                .filter(|line| !line.is_empty() && !line.trim_start().starts_with("<!--"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (name, items, expected) in [
+            (
+                "a list that starts at a deeper level",
+                &[(1, "1."), (2, "1."), (1, "2."), (0, "3.")][..],
+                "1. x\n    1. x\n2. x\n3. x",
+            ),
+            (
+                "a level that is skipped and returned to",
+                &[(0, "1."), (2, "1."), (1, "2."), (2, "1."), (0, "2.")],
+                "1. x\n    1. x\n    2. x\n        1. x\n2. x",
+            ),
+            (
+                "items below a long number",
+                &[(0, "99."), (1, "1."), (0, "100."), (1, "1."), (2, "1.")],
+                "99. x\n    1. x\n100. x\n     1. x\n         1. x",
+            ),
+            (
+                "items below a wide literal marker",
+                &[(0, "   (a)"), (2, "1."), (0, "     (b)"), (1, "1.")],
+                "-    (a) x\n     1. x\n-      (b) x\n    1. x",
+            ),
+        ] {
+            let list: Vec<Block> = items.iter().map(entry).collect();
+            let mut after_text = list.clone();
+            after_text.insert(0, paragraph(vec![text("Text", None)]));
+            after_text.insert(0, entry(&(0, "1.")));
+            for block_markers in [None, Some(false)] {
+                assert_eq!(shown(list.clone(), block_markers), expected, "{name}");
+                assert_eq!(
+                    shown(after_text.clone(), block_markers),
+                    format!("1. x\nText\n{expected}"),
+                    "{name}, after a text"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_nests_below_a_wide_literal_marker_with_another_sign() {
+        let entry = |level, marker| item_at(level, marker, vec![text("x", None)]);
+        let list = vec![
+            entry(0, ""),
+            paragraph(vec![]),
+            entry(0, "    (a)"),
+            entry(1, "1."),
+        ];
+        let shown = unmarked(&content(list), None).markdown;
+        assert!(shown.ends_with("*     (a) x\n    1. x\n"), "{shown}");
+    }
+
+    #[test]
     fn a_hidden_heading_keeps_its_marker_and_anchor_only() {
         let omitted = control(vec![hidden(text("secret", None))]);
         let result = markdown(vec![heading(vec![omitted])]);
@@ -2152,7 +2450,7 @@ mod tests {
                 blocks: vec![first, paragraph(vec![text("next", None)])],
                 ..doc.stories[0].clone()
             });
-            let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
+            let result = export_hidden(&doc);
             let expected = format!("<!-- docx-export:1 -->\n{label}\n\n<!-- docx-export:2 -->");
             assert!(result.markdown.contains(&expected));
         }
@@ -2216,7 +2514,7 @@ mod tests {
                 };
                 doc.stories.insert(0, story);
             }
-            let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
+            let result = export_hidden(&doc);
             assert!(!result.markdown.contains("secret"));
             assert!(!result.markdown.contains("note:1"));
             assert!(result.markdown.contains("shared"));
@@ -2238,7 +2536,7 @@ mod tests {
             inlines.push(inline);
         }
         doc.stories[0].blocks.push(paragraph(inlines));
-        let result = super::render(&doc, None, HashMap::new(), true, None).unwrap();
+        let result = export_hidden(&doc);
         assert_eq!(result.markdown, markdown(vec![paragraph(vec![])]).markdown);
     }
 
@@ -2546,6 +2844,7 @@ mod tests {
                 &content(vec![paragraph(vec![text("kept", None)]), block]),
                 &MarkdownOptions {
                     max_bytes: Some(max_bytes as u32),
+                    ..Default::default()
                 },
             )
             .unwrap();

@@ -104,7 +104,9 @@ of empty checkbox and drop-down fields and empty checkbox controls.
 of a table, and set `truncated`; `max_bytes` counts the compact JSON of a
 structured export and the text of a Markdown export. `export_markdown` and
 `render_docx_markdown(content)` add a `<!-- docx-export:N -->` marker per block,
-mapped to its anchor in `anchors`.
+mapped to its anchor in `anchors`. Pass `block_markers=False` to either to omit
+the markers and return an empty `anchors` list; neighbouring lists then alternate
+their signs (`-` and `*`, `1.` and `1)`).
 Content with no location of its own is anchored
 `{"kind": "unlocated", "story": ..., "reason": ...}`, never as a paragraph.
 

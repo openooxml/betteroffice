@@ -244,7 +244,7 @@ impl DocxAgentDocument {
         self.proposals.discard(id, |_| {})
     }
 
-    fn preview(&self, proposal: Option<&str>) -> Result<Option<Document>> {
+    pub(super) fn preview(&self, proposal: Option<&str>) -> Result<Option<Document>> {
         let Some(id) = proposal else {
             return Ok(None);
         };
@@ -267,16 +267,8 @@ impl DocxAgentDocument {
         fork.as_ref().unwrap_or(&self.document).with_render_layout(
             |layout| Ok(layout.display(&|i| i == index)),
             |display, paint| {
+                super::render_around::page_surface(&display, page)?;
                 let page_count = display.pages.len() as u32;
-                if !(1..=page_count).contains(&page) {
-                    return Err(Error {
-                        details: Some(json!({ "pageCount": page_count })),
-                        ..Error::new(
-                            "PAGE_OUT_OF_RANGE",
-                            format!("Choose a page from 1 to {page_count}."),
-                        )
-                    });
-                }
                 let rendered = paint(&display, index, 1.0)?;
                 let (width, height) = crate::crop::png_size(&rendered.bytes)
                     .ok_or_else(|| Error::engine("invalid PNG header"))?;

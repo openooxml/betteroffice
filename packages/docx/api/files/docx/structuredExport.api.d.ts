@@ -25,7 +25,7 @@ export declare function exportDocxStructured(bytes: Uint8Array, options: DocxExp
  * Only direct Markdown export includes the text of text boxes and the state
  * of empty checkbox and drop-down fields and empty checkbox controls.
  */
-export declare function exportDocxMarkdown(bytes: Uint8Array, options: DocxExportOptions): Promise<DocxMarkdownContent>;
+export declare function exportDocxMarkdown(bytes: Uint8Array, options: DocxExportOptions, markdownOptions?: DocxMarkdownOptions): Promise<DocxMarkdownContent>;
 /**
  * Renders structured content (schema version 1) as Markdown.
  * Rendering an already exported structure prints hidden text; `exportDocxMarkdown` leaves it out.

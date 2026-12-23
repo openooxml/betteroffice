@@ -103,6 +103,7 @@ dependencies = [
  "betteroffice-opc",
  "betteroffice-pptx",
  "betteroffice-xlsx",
+ "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "betteroffice-xlsx-render",
  "png",

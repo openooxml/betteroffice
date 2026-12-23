@@ -30,10 +30,28 @@ impl EditSessionCore {
     /// Only direct Markdown export includes the text of text boxes and the state
     /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown_json(&self, options: &str) -> EngineResult<String> {
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    /// [`EditSessionCore::export_markdown_json`] with the Markdown options
+    /// `{"maxBytes"?,"blockMarkers"?}`.
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> EngineResult<String> {
         self.on_stack(|| {
             let options: ExportOptions =
                 serde_json::from_str(options).map_err(EngineError::message)?;
-            outcome_json(&self.engine.doc().export_markdown(&options)).map_err(EngineError::message)
+            let markdown_options =
+                serde_json::from_str(markdown_options).map_err(EngineError::message)?;
+            outcome_json(
+                &self
+                    .engine
+                    .doc()
+                    .export_markdown_with_options(&options, &markdown_options),
+            )
+            .map_err(EngineError::message)
         })
     }
 

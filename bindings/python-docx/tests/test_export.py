@@ -30,6 +30,13 @@ def test_export_matches_the_engine_golden_files(principal: Document, view: str) 
     assert markdown == render_docx_markdown(content)
     assert len(markdown["anchors"]) == markdown["markdown"].count("<!-- docx-export:")
 
+    unmarked = principal.export_markdown(
+        revision_view=view, stories=ALL_STORIES, block_markers=False
+    )
+    assert unmarked == render_docx_markdown(content, block_markers=False)
+    assert unmarked["anchors"] == []
+    assert "docx-export:" not in unmarked["markdown"]
+
 
 def test_export_defaults_to_the_body_and_lists_what_it_leaves_out(principal: Document) -> None:
     content = principal.export_structured(revision_view="accepted")

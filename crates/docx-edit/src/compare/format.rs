@@ -308,6 +308,56 @@ mod tests {
     const FONT: &[u8] = include_bytes!("../../../docx-raster/tests/assets/Carlito-Regular.ttf");
 
     #[test]
+    fn absent_styles_agree_across_compare_editing_and_preview() {
+        let source = fixture::Package::new(&"<w:p/>".repeat(80));
+        let compare = RunStyles::read(&source.parts()).unwrap();
+        let bytes = source.bytes();
+        let session = EditSessionCore::new(7, Host::deterministic());
+        let full = session.seed_from_docx(&bytes, None).unwrap();
+        let full: Value = serde_json::from_str(&full).unwrap();
+        let styles = session.paragraph_style_resolver().unwrap();
+        for resolver in [&compare.resolver, styles.as_ref().unwrap()] {
+            let props = resolver.paragraph_defaults(None, None);
+            assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
+            assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
+            assert_eq!(props["lineSpacingRule"], "auto");
+        }
+        for budget in [None, Some(2)] {
+            let preview = EditSessionCore::new(8, Host::deterministic());
+            let host = preview
+                .open_docx_preview_with_budget(&bytes, 4, budget)
+                .unwrap()
+                .unwrap();
+            let host: Value = serde_json::from_str(&host).unwrap();
+            assert_eq!(
+                host["envelope"]["document"]["package"]["styles"],
+                full["envelope"]["document"]["package"]["styles"]
+            );
+        }
+    }
+
+    #[test]
+    fn compare_and_next_style_require_the_exact_styles_path() {
+        let xml = format!(
+            "<w:styles {}><w:style w:styleId='A'><w:next w:val='B'/></w:style><w:style w:styleId='B'/></w:styles>",
+            fixture::NS
+        );
+        for (name, expected) in [("styles.xml", Some("B")), ("Styles.xml", None)] {
+            let source = fixture::Package::new("<w:p/>").part(name, "", "", "other", &xml);
+            let compare = RunStyles::read(&source.parts()).unwrap();
+            let session = EditSessionCore::new(7, Host::deterministic());
+            session.seed_from_docx(&source.bytes(), None).unwrap();
+            let styles = session.paragraph_style_resolver().unwrap();
+            for resolver in [&compare.resolver, styles.as_ref().unwrap()] {
+                let next = resolver.next_paragraph_style(Some("A"));
+                assert_eq!(next.as_deref(), expected, "{name}");
+                let defaults = resolver.paragraph_defaults(None, None);
+                assert_eq!(defaults.contains_key("spaceAfter"), expected.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn paragraph_defaults_agree_across_parse_seed_and_style_resolution() {
         let cases: Vec<Value> = serde_json::from_str(include_str!(
             "../../tests/fixtures/paragraph-defaults/cases.json"
