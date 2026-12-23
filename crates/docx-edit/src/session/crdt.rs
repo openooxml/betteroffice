@@ -160,7 +160,7 @@ impl EditSessionCore {
                 .ok_or_else(invalid)?;
             let spacing = fields.remove(crate::seed::CELL_EDGE_CONTEXTUAL_SPACING);
             let styles = fields.remove(crate::shape_styles::SHAPE_STYLES);
-            if !fields.is_empty() || styles.as_ref().is_some_and(|styles| !styles.is_object()) {
+            if !fields.is_empty() {
                 return Err(invalid());
             }
             (names, spacing, styles)
@@ -187,10 +187,9 @@ impl EditSessionCore {
             crate::seed::seed_opaque_sequences(doc, &names, None);
             if document_metadata {
                 crate::seed::seed_cell_edge_spacing(doc, spacing);
-            }
-            if let Some(styles) = &styles {
-                let styles = crate::StyleResolver::new(Some(styles)).for_shape_styles();
-                crate::shape_styles::seed(doc, &styles);
+                let styles = styles
+                    .map(|styles| crate::StyleResolver::new(Some(&styles)).for_shape_styles());
+                crate::shape_styles::seed(doc, styles.as_ref());
             }
         });
         Ok(())

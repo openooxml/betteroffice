@@ -92,47 +92,69 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         return;
     }
     drop(txn);
-    let update = seed_marker(SEQUENCE_METADATA_CLIENT, OPAQUE_SEQUENCES, names);
+    let update = seed_marker(
+        SEQUENCE_METADATA_CLIENT,
+        crate::identity::SESSION,
+        OPAQUE_SEQUENCES,
+        names,
+    );
     document
         .apply_verbatim_v1(&update)
         .expect("a one-entry session update applies");
 }
 
 pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, spacing: Option<(&str, bool)>) {
+    let entry = spacing.map(|(style_id, inherited)| {
+        let value = HashMap::from([
+            ("styleId".to_owned(), Any::String(style_id.into())),
+            ("inherited".to_owned(), Any::Bool(inherited)),
+        ]);
+        let client = cell_spacing_client(style_id, inherited);
+        (client, Any::Map(value.into()))
+    });
+    seed_entry(
+        document,
+        crate::identity::SESSION,
+        CELL_EDGE_CONTEXTUAL_SPACING,
+        entry,
+    );
+}
+
+/// Writes `entry`, a value and the client id made from it, so that equal seeds of two peers
+/// merge into one. It replaces what an earlier seed wrote, and `None` removes that.
+pub(crate) fn seed_entry(
+    document: &EditingDoc,
+    root: &'static str,
+    key: &'static str,
+    entry: Option<(u64, Any)>,
+) {
     use yrs::updates::decoder::Decode;
 
     let mut txn = document.transact_for(&EditCtx::system(""));
-    let session = txn
-        .get_map(crate::identity::SESSION)
-        .expect("session root is declared by EditingDoc::new");
-    let key = CELL_EDGE_CONTEXTUAL_SPACING;
-    let previous = session.get(&txn, key);
-    let Some((style_id, inherited)) = spacing else {
+    let map = txn
+        .get_map(root)
+        .expect("seeded roots are declared by EditingDoc::new");
+    let previous = map.get(&txn, key);
+    let Some((client, value)) = entry else {
         if previous.is_some() {
-            session.remove(&mut txn, key);
+            map.remove(&mut txn, key);
         }
         return;
     };
-    let value = HashMap::from([
-        ("styleId".to_owned(), Any::String(style_id.into())),
-        ("inherited".to_owned(), Any::Bool(inherited)),
-    ]);
-    let value = Any::Map(value.into());
-    let client = cell_spacing_client(style_id, inherited);
     if previous.is_some() || txn.before_state().get(&yrs::ClientID::new(client)) != 0 {
         if previous != Some(Out::Any(value.clone())) {
-            session.insert(&mut txn, key, value);
+            map.insert(&mut txn, key, value);
         }
         return;
     }
-    let update = seed_marker(client, key, value);
+    let update = seed_marker(client, root, key, value);
     txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
-        .expect("a one-entry session update applies");
+        .expect("a one-entry update applies");
 }
 
-fn seed_marker(client: u64, key: &'static str, value: Any) -> Vec<u8> {
+fn seed_marker(client: u64, root: &'static str, key: &'static str, value: Any) -> Vec<u8> {
     let marker = yrs::Doc::with_client_id(client);
-    let root = marker.get_or_insert_map(crate::identity::SESSION);
+    let root = marker.get_or_insert_map(root);
     let mut marker_txn = marker.transact_mut();
     root.insert(&mut marker_txn, key, value);
     marker_txn.encode_update_v1()
@@ -8653,8 +8675,8 @@ fn seed_lowered(
     document
         .apply_raw_story_batches(deletes, &ctx)
         .map_err(|error| error.to_string())?;
-    if let Some(styles) = shape_styles.as_ref().filter(|_| seed_shape_styles) {
-        crate::shape_styles::seed(document, styles);
+    if seed_shape_styles {
+        crate::shape_styles::seed(document, shape_styles.as_ref());
     }
     let ranges = document
         .apply_raw_seed_batches(batches, &ctx)
@@ -15073,7 +15095,7 @@ mod shape_style_seed_tests {
         assert_eq!(payload["textBoxJson"], wire);
         let doc = EditingDoc::new(75376);
         let styles = crate::shape_styles::for_package(&content, &StyleResolver::default()).unwrap();
-        crate::shape_styles::seed(&doc, &styles);
+        crate::shape_styles::seed(&doc, Some(&styles));
         assert_eq!(payload["textBoxJson"], wire);
         assert!(doc.shape_style_resolver().is_some());
     }

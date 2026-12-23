@@ -91,13 +91,7 @@ fn malformed_metadata_never_seeds_even_the_sequence_names() {
         let input = json!({"opaqueSequences": ["seq"], "cellEdgeContextualSpacing": bad});
         assert!(session.seed_opaque_sequences(&input.to_string()).is_err());
     }
-    for bad in [
-        "{}",
-        "[1]",
-        r#"{"opaqueSequences":null}"#,
-        r#"{"opaqueSequences":["seq"],"shapeStyles":[]}"#,
-        "not json",
-    ] {
+    for bad in ["{}", "[1]", r#"{"opaqueSequences":null}"#, "not json"] {
         assert!(session.seed_opaque_sequences(bad).is_err());
     }
     assert_eq!(session.encode_state(), before);
