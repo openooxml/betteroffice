@@ -380,6 +380,8 @@ export function PptxEditorContent({
   readOnlySelection = true,
   toolbar,
   showToolbar = true,
+  showSlidePanel = true,
+  showNotes = true,
   hiddenToolbarCommands,
   shortcuts,
   onShortcutIssue,
@@ -2945,6 +2947,7 @@ export function PptxEditorContent({
       />
     ) : null;
 
+  const showProposalStrip = Boolean(canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff);
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
@@ -2976,9 +2979,9 @@ export function PptxEditorContent({
         }}>{t('worker.recovery')}</button>}
       </div>}
       <div ref={dockAreaRef} style={styles.workspace}>
-        <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
-          {canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff ? (
-            <ProposalSlideStrip entries={handleRef.current.proposalSlideStrip(canvasReview.selected.id)}
+        {(showSlidePanel || showProposalStrip) && <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
+          {showProposalStrip ? (
+            <ProposalSlideStrip entries={handleRef.current!.proposalSlideStrip(canvasReview.selected!.id)}
               selectedSlideId={canvasReview.previewSlideId ?? currentSlideId}
               load={loadProposalSlide} decodeImage={decodePresentationImage}
               resolveImage={resolveSlideImage} onSelect={canvasReview.selectSlide} />
@@ -3026,7 +3029,7 @@ export function PptxEditorContent({
               </button>
             );
           })}
-        </aside>
+        </aside>}
         {renderDock('left')}
         <div style={styles.center}>
           <div
@@ -3237,7 +3240,7 @@ export function PptxEditorContent({
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (
         <ProposalNotesDiff diff={canvasReview.diff} slideId={activeSlide.id} />
-      ) : activeSlide && (!readOnly || activeSlide.notes) ? (
+      ) : showNotes && activeSlide && (!readOnly || activeSlide.notes) ? (
         <NotesPanel
           key={activeSlide.id}
           value={activeSlide.notes ?? ''}
