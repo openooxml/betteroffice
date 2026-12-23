@@ -191,6 +191,22 @@ test("recovery requires a valid writer handle and caps streamed bytes", async ()
 });
 
 
+test("the event stream of a page on which nothing happens stays open", async () => {
+  const s = await setup();
+  const response = await fetch(`${s.base}/api/session/events`, { headers: { ...s.headers, "X-WOPI-Baseline-Generation": String(s.session.baselineGeneration) } });
+  const reader = response.body!.getReader();
+  let open = true;
+  let text = "";
+  const reading = (async () => {
+    for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) text += new TextDecoder().decode(chunk.value);
+  })().catch(() => {}).then(() => { open = false; });
+  await Bun.sleep(16_000);
+  expect(text).toStartWith("event: snapshot");
+  expect(open).toBe(true);
+  await reader.cancel();
+  await reading;
+}, 30_000);
+
 test("Close emits a terminal event before a delayed Unlock completes", async () => {
   let release!: () => void;
   let entered!: () => void;

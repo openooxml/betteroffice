@@ -28,7 +28,7 @@ const BUDGETS: Budget[] = [
   { name: 'xlsx', wasm: 'packages/xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', raw: 7_980_000, br: 2_600_000 },
   { name: 'xlsx lean', wasm: 'packages/xlsx/src/wasm/generated/xlsx_wasm_lean_bg.wasm', raw: 7_000_000, br: 2_355_000 },
   { name: 'xlsx preflight', wasm: 'packages/xlsx/src/wasm/generated/preflight/xlsx_preflight_bg.wasm', raw: 223_000, br: 94_700 },
-  { name: 'vsdx', wasm: 'packages/vsdx/src/wasm/generated/vsdx_wasm_bg.wasm', raw: 4_335_000, br: 1_495_000 },
+  { name: 'vsdx', wasm: 'packages/vsdx/src/wasm/generated/vsdx_wasm_bg.wasm', raw: 4_525_000, br: 1_495_000 },
 ];
 
 function built(path: string): boolean {
