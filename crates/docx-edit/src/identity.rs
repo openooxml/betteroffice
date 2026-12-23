@@ -3349,6 +3349,7 @@ impl EditingDoc {
     pub fn begin_opening(&self, generation: Option<&str>) {
         self.clear_edit_provenance();
         self.save_story_states.lock().unwrap().clear();
+        *self.saved_revision_ids.lock().unwrap() = Default::default();
         self.projection.lock().unwrap().reset_opening();
         let generation = generation.map_or_else(|| fresh_generation(self), str::to_owned);
         let mut txn = self.transact_for(&EditCtx::system(""));
