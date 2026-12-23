@@ -6175,6 +6175,11 @@ mod tests {
         let own = doc.source_index().unwrap();
         let wire = serde_json::to_value(own.as_ref()).unwrap();
         assert!(wire["parts"][0].get("body_tables").is_none());
+        let mut matching: SourceIndex = serde_json::from_value(wire.clone()).unwrap();
+        matching.attach_peer_source(own.bytes()).unwrap();
+        matching.keep_body_tables(doc);
+        assert_eq!(matching.parts[0].body_tables.len(), 1);
+        assert_eq!(matching.parts[0].body_tables[0], 0..1);
         for mismatch in ["uri", "occurrence", "digest"] {
             let mut index: SourceIndex = serde_json::from_value(wire.clone()).unwrap();
             let part = &mut index.parts[0];

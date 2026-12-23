@@ -303,7 +303,7 @@ fn a_skipped_vertical_merge_continuation_leaves_a_gap_in_the_source_ordinals() {
 }
 
 #[test]
-fn spanning_fields_keep_the_same_refusal_with_or_without_a_table() {
+fn spanning_fields_keep_the_original_refusal_for_each_layout() {
     let begin = concat!(
         r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
         r#"<w:r><w:instrText xml:space="preserve"> QUOTE "Notes." </w:instrText></w:r>"#,
@@ -311,22 +311,19 @@ fn spanning_fields_keep_the_same_refusal_with_or_without_a_table() {
     );
     let close = r#"<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
     let inside = TABLE.replace("<w:p><w:r><w:t>Cell</w:t></w:r></w:p>", begin);
-    for (case, before) in [
-        ("no table", begin.to_owned()),
-        ("field starts before table", format!("{begin}{TABLE}")),
-        ("field starts in cell", inside),
-    ] {
+    let plain = delete_notes(&package(&format!("{begin}{NOTES}{END}{close}")), false).unwrap();
+    assert!(matches!(
+        plain.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. }))
+            if kind == "spanningField"
+    ));
+    for before in [format!("{begin}{TABLE}"), inside] {
         let blocks = format!("{before}{NOTES}{END}{close}");
         let doc = delete_notes(&package(&blocks), false).unwrap();
-        let result = doc.save_docx();
-        assert!(
-            matches!(
-                &result,
-                Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. }))
-                    if kind == "spanningField"
-            ),
-            "{case}: {result:?}"
-        );
+        assert!(matches!(
+            doc.save_docx(),
+            Err(SessionSaveError::Unsupported(Unsupported::WholePart { part })) if part == PART
+        ));
     }
 }
 

@@ -436,19 +436,18 @@ pub fn paragraph_occurrences_with_body_tables(
     let mut path = [""; 7];
     let (mut valid, mut bodies) = (true, 0);
     let (mut pending, mut last) = (None, 0);
+    let (mut fields, mut cell) = (0, 0);
+    let (mut prefixes, mut sections) = (HashMap::new(), HashMap::new());
     walk(xml, |tag, scopes| {
         let ordinal = occurrences.len() as u32;
         let depth = scopes.0.len();
         if !tag.end {
             let name = tag.name;
-            let (bindings, parents) = scopes.0.split_last().unwrap();
+            let bindings = scopes.0.last().unwrap();
             valid &= !tag.attributes.iter().any(|(key, _)| *key == "xmlns")
                 && bindings.iter().all(|&(prefix, uri)| {
                     !rebinds_standard_prefix(prefix, uri)
-                        && !parents
-                            .iter()
-                            .flatten()
-                            .any(|&(p, u)| p == prefix && u != uri)
+                        && *prefixes.entry(prefix).or_insert(uri) == uri
                 });
             if depth == 1 {
                 valid &= name == "w:document" && scopes.resolve("w") == Some(namespaces::W);
@@ -457,6 +456,38 @@ pub fn paragraph_occurrences_with_body_tables(
             valid &= bodies <= 1;
             let level = depth.min(path.len());
             path[level - 1] = name;
+            let value = |key| attribute(tag, key).and_then(|r| unescaped(xml, r));
+            match local_name(name) {
+                "fldChar" => match value("w:fldCharType").as_deref() {
+                    Some("begin") => fields += 1,
+                    Some("end") if fields > 0 => fields -= 1,
+                    Some("separate") => {}
+                    _ => valid = false,
+                },
+                "tbl" => valid &= depth == 3 && path[1] == "w:body",
+                "tr" => valid &= depth == 4 && path[2] == "w:tbl",
+                "tc" if depth == 5 && path[3] == "w:tr" && !tag.empty => cell = ordinal,
+                "p" if name == "w:p" && depth != 3 => {
+                    let nested = path[2] == "w:p" && path[3] != "w:pPr";
+                    valid &= nested || depth == 6 && path[4] == "w:tc";
+                }
+                "pPr" | "sectPr" | "pgSz" | "pgMar" | "type" if depth <= 6 => {
+                    let block = if depth == 3 { 0 } else { last };
+                    valid &= sections.insert((name, depth), block) != Some(block);
+                }
+                "tc" | "vMerge" | "ins" | "del" | "footnoteRef" | "endnoteRef" | "commentReference"
+                | "footnoteReference" | "endnoteReference" => valid = false,
+                "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => {
+                    valid &= tag.empty && attribute(tag, "w:id").is_some();
+                }
+                "proofErr" => match value("w:type").as_deref() {
+                    Some("spellStart" | "spellEnd" | "gramStart" | "gramEnd") => {}
+                    _ => valid = false,
+                },
+                n if n.starts_with("move") || n.starts_with("customXmlMove") => valid = false,
+                n if n.ends_with("RangeStart") || n.ends_with("RangeEnd") => valid = false,
+                n => valid &= !n.ends_with("Change"),
+            }
             if depth <= 3 {
                 let gap = &xml[last..tag.range.start];
                 let adjacent = || gap.trim_matches([' ', '\t', '\r', '\n']).is_empty();
@@ -469,6 +500,8 @@ pub fn paragraph_occurrences_with_body_tables(
             pending =
                 pending.filter(|_| table_sequence_tag(&path[2..level], name, !bindings.is_empty()));
         }
+        valid &= !tag.end || tag.name != "w:tc" || ordinal > cell;
+        pending = pending.filter(|_| depth != 3 || fields == 0);
         if depth == 3 && (tag.end || tag.empty) {
             last = tag.range.end;
             if let Some((start, 2)) = pending {
@@ -510,6 +543,8 @@ fn table_sequence_tag(path: &[&str], name: &str, declares: bool) -> bool {
         | "smartTag" | "txbx" | "txbxContent" | "textbox" => false,
         _ if path[0] == "w:tbl" => true,
         _ if declares || !name.starts_with("w:") => false,
+        "proofErr" | "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" | "oMath"
+        | "oMathPara" => false,
         "sectPr" | "numberingChange" | "pPrChange" | "rPrChange" | "ins" | "del" | "moveFrom"
         | "moveTo" | "conflictIns" | "conflictDel" | "pict" | "drawing" | "br" | "cr"
         | "fldChar" | "fldSimple" | "instrText" => false,
@@ -788,6 +823,67 @@ mod tests {
     }
 
     #[test]
+    fn body_table_ranges_do_not_cross_complex_fields() {
+        let begin = "<w:p><w:r><w:fldChar w:fldCharType='b&#101;gin'/></w:r></w:p>";
+        let end = "<w:p><w:r><w:fldChar w:fldCharType='end'/></w:r></w:p>";
+        let inside = TABLE.replace("<w:p/>", begin);
+        let closing = TABLE.replace("<w:p/>", end);
+        let sequence = format!("{TABLE}<w:p/><w:p/>");
+        for blocks in [
+            format!("{begin}{closing}<w:p/><w:p/>"),
+            format!("{inside}<w:p/><w:p/>{end}"),
+            format!("{begin}{sequence}{end}"),
+            format!("{begin}{begin}{end}{sequence}{end}"),
+            format!("{TABLE}{begin}<w:p/>{end}"),
+            format!("{TABLE}<w:p/>{begin}{end}"),
+            format!("{sequence}{end}"),
+            format!("{sequence}<w:p><w:r><w:fldChar/></w:r></w:p>"),
+            format!("{sequence}<w:p><w:r><w:fldChar w:fldCharType='other'/></w:r></w:p>"),
+        ] {
+            check_tables(&body_document(&blocks), &[]);
+        }
+        let mixed = format!("{begin}{sequence}{end}{sequence}");
+        check_tables(&body_document(&mixed), &[(5, 6)]);
+        let closed = TABLE.replace("<w:p/>", &format!("{begin}{end}"));
+        check_tables(&body_document(&format!("{closed}<w:p/><w:p/>")), &[(0, 2)]);
+    }
+
+    #[test]
+    fn body_table_ranges_require_spliceable_markup_elsewhere_in_the_part() {
+        let sequence = format!("{TABLE}<w:p/><w:p/>");
+        for other in [
+            "<w:p xmlns:y='urn:first'/><w:p xmlns:y='urn:second'/>",
+            "<w:p><w:proofErr/></w:p>",
+            "<w:p><w:proofErr w:type='unknown'/></w:p>",
+            "<w:p><w:bookmarkEnd/></w:p>",
+            "<w:p><w:permStart/></w:p>",
+            "<w:p><w:permStart w:id='2'><w:r/></w:permStart></w:p>",
+            "<w:p><w:customXmlInsRangeStart/></w:p>",
+            "<w:p><w:moveFromRangeEnd w:id='1'/></w:p>",
+            "<w:p><w:commentRangeEnd w:id='01'/></w:p>",
+            "<w:p><w:r><w:footnoteReference w:id='01'/></w:r></w:p>",
+            "<w:p><w:ins w:id='01'><w:r><w:t>added</w:t></w:r></w:ins></w:p>",
+            "<w:p><w:pPr/><w:pPr/></w:p>",
+            "<w:p><w:pPr><w:sectPr><w:p/></w:sectPr></w:pPr></w:p>",
+            "<w:p><w:pPr><w:sectPr><w:pgMar/><w:pgMar/></w:sectPr></w:pPr></w:p>",
+            "<w:sectPr/><w:sectPr/>",
+            "<w:customXml><w:p/></w:customXml>",
+            "<w:tr><w:tc><w:p/></w:tc></w:tr>",
+            "<w:tbl><w:tr><w:tc/></w:tr></w:tbl>",
+            "<w:tbl><w:tr><w:tc><w:tcPr/></w:tc></w:tr></w:tbl>",
+        ] {
+            check_tables(&body_document(&format!("{sequence}{other}")), &[]);
+        }
+        let marked = concat!(
+            "<w:p><w:bookmarkStart w:id='1'/><w:permStart w:id='2'/>",
+            "<w:proofErr w:type='spellStart'/><w:r><w:t>word</w:t></w:r>",
+            "<w:proofErr w:type='spellEnd'/><w:permEnd w:id='2'/><w:bookmarkEnd w:id='1'/>",
+            "<w:r><w:br w:type='page'/></w:r></w:p>"
+        );
+        check_tables(&body_document(&format!("{marked}{sequence}")), &[(1, 2)]);
+    }
+
+    #[test]
     fn body_tables_require_one_body_and_consistent_bindings_through_the_part_end() {
         let body = format!("{TABLE}<w:p/><w:p/>");
         let xml = body_document(&body);
@@ -879,6 +975,10 @@ mod tests {
             "<w:pPr><w:p/></w:pPr>",
             "<w:pPr><w:fldSimple/></w:pPr>",
             "<w:pPr><w:fldChar/></w:pPr>",
+            "<w:pPr><w:bookmarkEnd w:id='1'/></w:pPr>",
+            "<w:pPr><w:permStart w:id='2'/></w:pPr>",
+            "<w:pPr><w:proofErr w:type='spellStart'/></w:pPr>",
+            "<w:r><w:rPr><w:oMath/></w:rPr></w:r>",
             "<w:r><w:rPr><w:drawing/></w:rPr></w:r>",
             "<w:r><w:rPr><w:br/></w:rPr></w:r>",
             "<w:pPr><w:rPr><w:moveFrom/></w:rPr></w:pPr>",
