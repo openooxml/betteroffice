@@ -1257,12 +1257,13 @@ live workbook, history and proposal unchanged; an unknown ID throws.
 
 ### XLSX layout edits
 
-Layout steps use the same version and history rules, report the changed sheet and
-return an empty `changedCells` list. All take a `target`. An `expect` guard
-returns `invalid-step`. A stale version, missing sheet, read-only editor, two steps
-writing the same layout property, or an engine limit can also refuse the batch.
-Dimension and visibility edits to the same row or column conflict. Merges and
-unmerges also conflict with content edits to the same cells.
+Layout steps use the same version and history rules, report the changed sheet
+and return an empty `changedCells` list, except for the header cells `addTable`
+rewrites. All take a `target`. An `expect` guard returns `invalid-step`. A stale
+version, missing sheet, read-only editor, two steps writing the same layout
+property, or an engine limit can also refuse the batch. Dimension and visibility
+edits to the same row or column conflict. Merges and unmerges also conflict with
+content edits to the same cells.
 
 - `setColumnWidth` applies `width` in character units to every target column. Pass `null` to reset. Values outside 0–255 or non-finite values return `invalid-step`. Protected sheets require permission to format columns.
 - `setRowHeight` applies `height` in points to every target row. Pass `null` to reset. Values outside 0–409.5 or non-finite values return `invalid-step`. Protected sheets require permission to format rows.
@@ -1272,6 +1273,7 @@ unmerges also conflict with content edits to the same cells.
 - `mergeCells` merges the target, or merges each row separately with `across: true`. A merge needs at least two cells. A partial overlap with an existing merge or any overlap with a table returns `invalid-step`. Protected sheets return `locked-target`.
 - `unmergeCells` removes every merge fully contained in the target. A partial overlap returns `invalid-step`. Protected sheets return `locked-target`.
 - `setAutoFilter` sets the filter to the target range with `enabled: true`. Pass `false` and any valid range on the sheet to remove it. A range that overlaps a table or cannot preserve the current filter settings returns `invalid-step`. Protected sheets require permission to use AutoFilter.
+- `addTable` makes a table named `name` of the target range, header and totals rows included. `headerRow` defaults to `true`, `totalsRow` to `false` and `style` to `TableStyleMedium2`; pass `null` for no style. Header cells name the columns and become unique text. Cell edits in the same request are applied first. An invalid name or style, or a range that overlaps a table, merge, filter or multi-cell array formula, returns `invalid-step`. Protected sheets return `locked-target`.
 
 Missing sheet permissions return `locked-target`. Layout edits the workbook
 cannot represent, including unsupported changes in collaboration, return
@@ -1304,7 +1306,7 @@ A request can include one conditional-format step per sheet alongside cell and
 layout steps. Two conditional-format steps on the same sheet return
 `overlapping-steps`. A structure or defined-name edit must be the sole step in
 its request. Combining either with any other step returns `invalid-step`.
-Structure, conditional-format and defined-name edits refuse `history: 'none'`.
+Structure, table, conditional-format and defined-name edits refuse `history: 'none'`.
 
 ## Export DOCX as structured content
 
