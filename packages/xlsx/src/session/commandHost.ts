@@ -160,7 +160,9 @@ export function createWorkbookCommandHost(options: {
       if (!frameRequest && !pendingVisual && pending?.pipe && represented?.version === handle.version() && previous &&
         previous.sheet === request.sheet && previous.zoom === request.zoom && previous.dpr === request.dpr &&
         previous.viewport.x === request.viewport.x && previous.viewport.y === request.viewport.y &&
-        previous.viewport.width === request.viewport.width && previous.viewport.height === request.viewport.height) return undefined;
+        previous.viewport.width === request.viewport.width && previous.viewport.height === request.viewport.height &&
+        previous.viewport.numberSeparators?.decimal === request.viewport.numberSeparators?.decimal &&
+        previous.viewport.numberSeparators?.group === request.viewport.numberSeparators?.group) return undefined;
       const paint = options.frame(request, coversThroughSeq);
       represented = { version: paint.version, request: structuredClone(request) };
       pendingVisual = false;

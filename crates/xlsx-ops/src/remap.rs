@@ -3184,6 +3184,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Old".into()],
             style: Vec::new(),
+            created: None,
         });
         workbook.defined_names = vec![defined("Input", "SUM(A:N (A1:B2,C1:D2))+Amt[Old]")];
         crate::apply(&mut workbook, &Op::RemoveSheet { index: 0 }).unwrap();
@@ -3318,6 +3319,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Amt".into()],
             style: Vec::new(),
+            created: None,
         });
         set_formula(&mut workbook, report, "B1", source);
         workbook.defined_names = vec![defined("Span", source)];
@@ -3477,6 +3479,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Amt".into()],
             style: Vec::new(),
+            created: None,
         });
         set_formula(
             &mut workbook,

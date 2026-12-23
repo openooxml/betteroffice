@@ -1,8 +1,8 @@
 //! GROUPBY and PIVOTBY, dynamic-array summaries grouped by row and column
 //! fields, and TRIMRANGE, which cuts the blank edges off a range.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use hashbrown::HashMap;
+use hashbrown::hash_map::Entry;
 use std::rc::Rc;
 
 use xlsx_model::{CellRef, CellValue, ErrorValue};

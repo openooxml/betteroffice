@@ -3,9 +3,9 @@ use std::ops::Bound::{Excluded, Unbounded};
 
 use xlsx_model::{
     Alignment, AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, Border, BorderEdge, BorderStyle,
-    Cell, CellRef, ChartAnchor, ChartRef, ChartRefKind, ColStyle, Color, DefinedName, Fill, Font,
-    FreezePane, HAlign, Hyperlink, PatternType, Protection, RunUnderline, Sheet, SheetChart,
-    SheetFormat, SheetId, Table, TableStyleElement, Theme, VAlign, Workbook, Xf,
+    Cell, CellRef, ChartAnchor, ChartRef, ChartRefKind, ColStyle, Color, CreatedTable, DefinedName,
+    Fill, Font, FreezePane, HAlign, Hyperlink, PatternType, Protection, RunUnderline, Sheet,
+    SheetChart, SheetFormat, SheetId, Table, TableStyleElement, Theme, VAlign, Workbook, Xf,
 };
 
 use super::cells::{CellCursor, read_cell, read_range, read_ref, write_range, write_ref};
@@ -64,6 +64,9 @@ const GRIDLESS_SHEET: u8 = 36;
 /// A table record that also carries the table's style; a table without one
 /// keeps the `TABLE` layout.
 const STYLED_TABLE: u8 = 37;
+/// A table record laid out as `STYLED_TABLE` whose table no source part
+/// defines, then the name of the style its part is written with.
+const CREATED_TABLE: u8 = 38;
 
 /// A `STYLED_TABLE` record: the `TABLE` layout, then the style.
 type StyledTableRecord = (
@@ -74,6 +77,9 @@ type StyledTableRecord = (
     Vec<TableStyleElement>,
 );
 
+/// A `CREATED_TABLE` record.
+type CreatedTableRecord = (StyledTableRecord, Option<String>);
+
 const XF_V2: u8 = 21;
 const FILL_V2: u8 = 22;
 const BORDER_V2: u8 = 23;
@@ -83,7 +89,7 @@ fn run_tag(tag: u8) -> u8 {
         CONDITIONAL_HEADER | AUTO_FILTER_HEADER => HEADER,
         STYLED_SHEET | HIDDEN_SHEET | SIZED_SHEET | GRIDLESS_SHEET => SHEET,
         CHART_XML => CHART,
-        STYLED_TABLE => TABLE,
+        STYLED_TABLE | CREATED_TABLE => TABLE,
         XF_V2 => XF,
         CONDITIONAL_FORMATS_V2 => CONDITIONAL_FORMATS,
         FILL_V2 => FILL,
@@ -402,6 +408,7 @@ impl MetadataCursor {
             }
             let tag = match self.phase {
                 TABLE if self.child != 0 => TABLE_COLUMN,
+                TABLE if model.tables[self.index].created.is_some() => CREATED_TABLE,
                 TABLE if !model.tables[self.index].style.is_empty() => STYLED_TABLE,
                 FILL => FILL_V2,
                 BORDER => BORDER_V2,
@@ -432,8 +439,11 @@ impl MetadataCursor {
                     let table = &model.tables[self.index];
                     if self.child == 0 {
                         write_table(w, table);
-                        if tag == STYLED_TABLE {
+                        if tag != TABLE {
                             table.style.write(w);
+                        }
+                        if let Some(CreatedTable { style }) = &table.created {
+                            style.write(w);
                         }
                     } else {
                         w.str(&table.columns[self.child - 1]);
@@ -810,6 +820,7 @@ impl ModelSnapshotBuilder {
                 (SheetId, (xlsx_model::CellRange, (u32, (u32, usize))))
             )),
             STYLED_TABLE => preflight!(StyledTableRecord),
+            CREATED_TABLE => preflight!(CreatedTableRecord),
             CHART => preflight!((String, (String, (usize, (ChartAnchor, usize))))),
             CHART_XML => preflight!((String, (String, (usize, (ChartAnchor, (usize, String)))))),
             _ => Err(SnapshotError::new(
@@ -946,18 +957,25 @@ impl ModelSnapshotBuilder {
                     .push(value);
                 end
             }
-            TABLE | STYLED_TABLE => {
-                let ((name, (sheet, (range, (header_rows, (totals_rows, columns))))), style, end) =
-                    if tag == STYLED_TABLE {
+            TABLE | STYLED_TABLE | CREATED_TABLE => {
+                let (table, style, created, end) = match tag {
+                    CREATED_TABLE => {
+                        let (((table, style), named), end) = decoded!(CreatedTableRecord);
+                        (table, style, Some(CreatedTable { style: named }), end)
+                    }
+                    STYLED_TABLE => {
                         let ((table, style), end) = decoded!(StyledTableRecord);
-                        (table, style, end)
-                    } else {
+                        (table, style, None, end)
+                    }
+                    _ => {
                         let (table, end) = decoded!((
                             String,
                             (SheetId, (xlsx_model::CellRange, (u32, (u32, usize))))
                         ));
-                        (table, Vec::new(), end)
-                    };
+                        (table, Vec::new(), None, end)
+                    }
+                };
+                let (name, (sheet, (range, (header_rows, (totals_rows, columns))))) = table;
                 self.model.tables.push(Table {
                     name,
                     sheet,
@@ -966,6 +984,7 @@ impl ModelSnapshotBuilder {
                     totals_rows,
                     columns: Vec::new(),
                     style,
+                    created,
                 });
                 if columns != 0 {
                     self.runs.push_front((TABLE_COLUMN, columns));
@@ -1011,7 +1030,10 @@ impl ModelSnapshotBuilder {
                 ));
             }
         };
-        let index = if matches!(tag, TABLE | STYLED_TABLE | CHART | CHART_XML) {
+        let index = if matches!(
+            tag,
+            TABLE | STYLED_TABLE | CREATED_TABLE | CHART | CHART_XML
+        ) {
             usize::from(
                 self.runs
                     .front()
@@ -1279,10 +1301,15 @@ impl ModelSnapshotBuilder {
                 self.theme_index += 1;
             }
             INDEXED => self.model.styles.indexed_colors.push(r.str()?.to_owned()),
-            TABLE | STYLED_TABLE => {
+            TABLE | STYLED_TABLE | CREATED_TABLE => {
                 let (mut table, columns) = read_table(r)?;
-                if raw == STYLED_TABLE {
+                if raw != TABLE {
                     table.style = Codec::read(r)?;
+                }
+                if raw == CREATED_TABLE {
+                    table.created = Some(CreatedTable {
+                        style: Codec::read(r)?,
+                    });
                 }
                 self.model.tables.push(table);
                 if columns != 0 {
@@ -1685,6 +1712,7 @@ fn write_table(w: &mut Writer, value: &Table) {
         totals_rows,
         columns,
         style: _,
+        created: _,
     } = value;
     let SheetId(index) = sheet;
     w.str(name);
@@ -1704,6 +1732,7 @@ fn read_table(r: &mut Reader<'_>) -> SnapshotResult<(Table, usize)> {
         totals_rows: r.var_u32()?,
         columns: Vec::new(),
         style: Vec::new(),
+        created: None,
     };
     Ok((table, r.var_usize()?))
 }
@@ -2709,7 +2738,7 @@ mod tests {
                 .unwrap();
             let (kind, ordinal, payload) = unframe(chunk).unwrap();
             let mut payload = payload.to_vec();
-            payload[0] = STYLED_TABLE + 1;
+            payload[0] = CREATED_TABLE + 1;
             *chunk = frame(kind, ordinal, &payload);
             let mut builder = ModelSnapshotBuilder::new();
             let refused = unknown
@@ -3533,6 +3562,7 @@ mod tests {
                     totals_rows: u32::MAX,
                     columns: vec!["same".into(), String::new(), "same".into()],
                     style: Vec::new(),
+                    created: None,
                 },
                 Table {
                     name: "Empty".into(),
@@ -3549,6 +3579,29 @@ mod tests {
                             ..Default::default()
                         },
                     }],
+                    created: None,
+                },
+                Table {
+                    name: "Created".into(),
+                    sheet: SheetId(0),
+                    range,
+                    header_rows: 1,
+                    totals_rows: 0,
+                    columns: vec!["First".into(), "Second".into()],
+                    style: Vec::new(),
+                    created: Some(CreatedTable {
+                        style: Some("TableStyleLight1".into()),
+                    }),
+                },
+                Table {
+                    name: "Plain".into(),
+                    sheet: SheetId(0),
+                    range,
+                    header_rows: 1,
+                    totals_rows: 0,
+                    columns: Vec::new(),
+                    style: Vec::new(),
+                    created: Some(CreatedTable { style: None }),
                 },
             ],
         }

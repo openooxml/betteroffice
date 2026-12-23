@@ -197,6 +197,7 @@ pub struct ShapeAdd {
     pub fill: Option<ShapeFill>,
     pub outline: Option<ShapeOutline>,
     pub placeholder: Option<crate::Placeholder>,
+    pub text_anchor: Option<String>,
     pub autofit: Option<TextAutofit>,
     pub inset_left: Option<i64>,
     pub inset_top: Option<i64>,
@@ -1835,11 +1836,11 @@ fn patch_shape_children(
             *flag = true;
         }
     }
-    // A wrapper is not a shape element, so the sibling flush carries it through whatever became of
-    // the shapes inside it: a deleted one leaves the branch, an emptied wrapper leaves the file.
+    let mut shape_positions = vec![false; slots.len()];
     let mut nested: BTreeMap<usize, (usize, Vec<Vec<usize>>)> = BTreeMap::new();
     for (slot, kept) in shape_slots.iter().zip(&kept) {
         if slot.path.is_empty() {
+            shape_positions[slot.position] = true;
             continue;
         }
         let entry = nested.entry(slot.position).or_default();
@@ -1849,7 +1850,9 @@ fn patch_shape_children(
         }
     }
     for (position, (total, mut paths)) in nested {
-        if paths.len() == total && branch_holds_only(&slots[position], &paths) {
+        if paths.len() < total {
+            shape_positions[position] = true;
+        } else if branch_holds_only(&slots[position], &paths) {
             slots[position] = None;
             continue;
         }
@@ -1881,7 +1884,7 @@ fn patch_shape_children(
         .first()
         .map(|slot| slot.position)
         .unwrap_or_else(|| first_ext_list(&slots));
-    emit_sibling_slots(&mut slots, &mut children, prologue_end, elements);
+    emit_sibling_slots(&mut slots, &mut children, &shape_positions[..prologue_end]);
     let last_kept = writes
         .iter()
         .rposition(|write| !matches!(write, ShapeWrite::Add(_)));
@@ -1891,7 +1894,7 @@ fn patch_shape_children(
                 let slot = shape_slots.get(*source_index).ok_or_else(|| {
                     write_error(part, format!("shape index {source_index} is not available"))
                 })?;
-                emit_sibling_slots(&mut slots, &mut children, slot.position, elements);
+                emit_sibling_slots(&mut slots, &mut children, &shape_positions[..slot.position]);
                 let target = emit_source_element(&mut slots, &mut children, &mut hosts, slot)
                     .ok_or_else(|| {
                         write_error(
@@ -1925,7 +1928,7 @@ fn patch_shape_children(
                 // except a final extLst.
                 if last_kept.is_none_or(|kept| index > kept) {
                     let flush_end = first_ext_list(&slots);
-                    emit_sibling_slots(&mut slots, &mut children, flush_end, elements);
+                    emit_sibling_slots(&mut slots, &mut children, &shape_positions[..flush_end]);
                 }
                 children.push(XmlNode::Element(add_shape_element(
                     add,
@@ -1938,11 +1941,7 @@ fn patch_shape_children(
             }
         }
     }
-    for slot in slots.into_iter().flatten() {
-        if !matches!(&slot, XmlNode::Element(element) if elements.contains(element.local_name())) {
-            children.push(slot);
-        }
-    }
+    emit_sibling_slots(&mut slots, &mut children, &shape_positions);
     parent.children = children;
     Ok(())
 }
@@ -2070,19 +2069,13 @@ fn element_at_path<'a>(node: &'a mut XmlNode, path: &[usize]) -> Option<&'a mut 
     Some(current)
 }
 
-/// Emits the not-yet-written non-shape nodes that precede `position`.
 fn emit_sibling_slots(
     slots: &mut [Option<XmlNode>],
     children: &mut Vec<XmlNode>,
-    position: usize,
-    elements: ShapeElements,
+    shape_positions: &[bool],
 ) {
-    for slot in slots.iter_mut().take(position) {
-        let is_other = !matches!(
-            slot,
-            Some(XmlNode::Element(element)) if elements.contains(element.local_name())
-        );
-        if is_other && let Some(node) = slot.take() {
+    for (slot, is_shape) in slots.iter_mut().zip(shape_positions) {
+        if !is_shape && let Some(node) = slot.take() {
             children.push(node);
         }
     }
@@ -4128,6 +4121,9 @@ fn shape_element(
         if let Some(bottom) = add.inset_bottom {
             body_properties.set_attribute("bIns", bottom.to_string());
         }
+        if let Some(anchor) = &add.text_anchor {
+            body_properties.set_attribute("anchor", anchor.clone());
+        }
         match &add.autofit {
             Some(TextAutofit::Normal {
                 font_scale,
@@ -4565,6 +4561,7 @@ mod tests {
             fill: None,
             outline: None,
             placeholder: None,
+            text_anchor: None,
             autofit: None,
             inset_left: None,
             inset_top: None,
@@ -5645,6 +5642,7 @@ mod tests {
                 ..ShapeOutline::default()
             }),
             placeholder: None,
+            text_anchor: None,
             autofit: None,
             inset_left: None,
             inset_top: None,
@@ -5691,6 +5689,73 @@ mod tests {
         assert!(
             connector_shape_element(&with_text, &mut next_id, &prefixes, "ppt/slides/slide1.xml")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn shape_element_writes_body_pr_anchor_when_present() {
+        let mut root = XmlElement::new("p:sld");
+        let prefixes = Prefixes::from_root(&mut root);
+        let base = ShapeAdd {
+            name: "Card".to_owned(),
+            geometry: "roundRect".to_owned(),
+            text_box: false,
+            connector: false,
+            x: 0,
+            y: 0,
+            width: 1_000_000,
+            height: 500_000,
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            adjust_values: BTreeMap::new(),
+            fill: None,
+            outline: None,
+            placeholder: None,
+            text_anchor: Some("ctr".to_owned()),
+            autofit: None,
+            inset_left: None,
+            inset_top: None,
+            inset_right: None,
+            inset_bottom: None,
+            paragraphs: Some(vec![ParagraphWrite {
+                source_paragraphs: Vec::new(),
+                source_index: None,
+                preserved_xml: None,
+                rebuild: true,
+                properties_changed: true,
+                alignment: None,
+                level: 0,
+                bullet: None,
+                runs: vec![RunWrite {
+                    text: "Centered".to_owned(),
+                    properties: RunProperties::default(),
+                }],
+            }]),
+            picture: None,
+        };
+        let anchored =
+            shape_element(&base, &mut Some(3), &prefixes, "ppt/slides/slide1.xml").unwrap();
+        let anchored_xml = String::from_utf8(serialize_xml_fragment(&anchored)).unwrap();
+        assert!(
+            anchored_xml.contains(r#"<p:txBody><a:bodyPr anchor="ctr"/>"#),
+            "{anchored_xml}"
+        );
+
+        let unanchored = shape_element(
+            &ShapeAdd {
+                text_anchor: None,
+                ..base
+            },
+            &mut Some(4),
+            &prefixes,
+            "ppt/slides/slide1.xml",
+        )
+        .unwrap();
+        let unanchored_xml = String::from_utf8(serialize_xml_fragment(&unanchored)).unwrap();
+        assert!(
+            unanchored_xml.contains("<p:txBody><a:bodyPr/>"),
+            "{unanchored_xml}"
         );
     }
 }

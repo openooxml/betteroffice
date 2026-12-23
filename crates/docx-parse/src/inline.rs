@@ -2325,13 +2325,18 @@ fn parse_sdt_list(element: &XmlElement, properties: &mut SdtProperties) {
     });
 }
 
+fn checkbox_attribute<'a>(element: &'a XmlElement, name: &str) -> Option<&'a str> {
+    element
+        .attribute(Some("w14"), name)
+        .or_else(|| element.attribute(Some("w"), name))
+        .or_else(|| element.attribute(element.namespace_prefix(), name))
+}
+
 fn parse_sdt_checkbox(element: &XmlElement, properties: &mut SdtProperties) {
     let checked = element
         .child_by_local_name("checked")
         .is_some_and(|checked| {
-            checked
-                .attribute(Some("w14"), "val")
-                .or_else(|| checked.attribute(Some("w"), "val"))
+            checkbox_attribute(checked, "val")
                 .is_none_or(|value| crate::xml::parse_on_off(value) == Some(true))
         });
     properties.checked = Some(checked);
@@ -2347,14 +2352,8 @@ fn parse_sdt_checkbox(element: &XmlElement, properties: &mut SdtProperties) {
 fn parse_checkbox_state(element: &XmlElement, name: &str) -> Option<SdtCheckboxGlyph> {
     let state = element.child_by_local_name(name)?;
     Some(SdtCheckboxGlyph {
-        value: state
-            .attribute(Some("w14"), "val")
-            .or_else(|| state.attribute(Some("w"), "val"))
-            .map(str::to_owned),
-        font: state
-            .attribute(Some("w14"), "font")
-            .or_else(|| state.attribute(Some("w"), "font"))
-            .map(str::to_owned),
+        value: checkbox_attribute(state, "val").map(str::to_owned),
+        font: checkbox_attribute(state, "font").map(str::to_owned),
     })
 }
 
@@ -3792,6 +3791,46 @@ mod tests {
 
         let unknown = root(r#"<w:sdtPr><w:mystery/></w:sdtPr>"#);
         assert_eq!(parse_sdt_control_type(Some(&unknown)), "richText");
+    }
+
+    #[test]
+    fn checkbox_attributes_ignore_foreign_prefixes() {
+        let aliased = root(concat!(
+            r#"<w:sdtPr><x:checkbox xmlns:x="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:f="urn:other">"#,
+            r#"<x:checked f:val="1" x:val="0"/>"#,
+            r#"<x:checkedState f:val="0041" f:font="Arial" x:val="2611" x:font="MS Gothic"/>"#,
+            r#"<x:uncheckedState f:val="0043" f:font="Arial"/>"#,
+            r#"</x:checkbox></w:sdtPr>"#
+        ));
+        let properties = parse_sdt_properties(Some(&aliased), None, None);
+        assert_eq!(properties.checked, Some(false));
+        let checked = properties.checked_state.unwrap();
+        assert_eq!(checked.value.as_deref(), Some("2611"));
+        assert_eq!(checked.font.as_deref(), Some("MS Gothic"));
+        let unchecked = properties.unchecked_state.unwrap();
+        assert_eq!(unchecked.value, None);
+        assert_eq!(unchecked.font, None);
+
+        let standard = root(concat!(
+            r#"<w:sdtPr><w14:checkbox xmlns:f="urn:other">"#,
+            r#"<w14:checked f:val="0" w14:val="1"/>"#,
+            r#"<w14:checkedState f:val="0041" f:font="Arial"/>"#,
+            r#"</w14:checkbox></w:sdtPr>"#
+        ));
+        let properties = parse_sdt_properties(Some(&standard), None, None);
+        assert_eq!(properties.checked, Some(true));
+        let checked = properties.checked_state.unwrap();
+        assert_eq!(checked.value, None);
+        assert_eq!(checked.font, None);
+
+        let bare = root(
+            r#"<w:sdtPr><w14:checkbox><w14:checked val="0"/><w14:checkedState val="2612" font="MS Gothic"/></w14:checkbox></w:sdtPr>"#,
+        );
+        let properties = parse_sdt_properties(Some(&bare), None, None);
+        assert_eq!(properties.checked, Some(false));
+        let checked = properties.checked_state.unwrap();
+        assert_eq!(checked.value.as_deref(), Some("2612"));
+        assert_eq!(checked.font.as_deref(), Some("MS Gothic"));
     }
 
     #[derive(Serialize, Deserialize)]

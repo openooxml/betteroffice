@@ -375,6 +375,22 @@ fn an_absent_chart_part_writes_no_picture_in_any_story() {
 
 const BAR_CHART: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
 
+#[cfg(all(feature = "raster", feature = "fonts-latin"))]
+#[test]
+fn read_pages_reads_the_body_chart_once_without_header_or_note_values() {
+    let source = charted_story_docx(Some(BAR_CHART));
+    let document = Document::open(&source).unwrap();
+    let read = document.read_pages(0, None).unwrap();
+    assert!(read.pages[0].charts.is_empty());
+    let charts = &read.pages[1].charts;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(charts[0].categories, ["Q1"]);
+    assert_eq!(charts[0].series.len(), 1);
+    assert_eq!(charts[0].series[0].name.as_deref(), Some("Sales"));
+    assert_eq!(charts[0].series[0].values, [Some(2.0)]);
+    assert_eq!(document.save().unwrap(), source);
+}
+
 /// The charted runs in `content`.
 fn chart_runs(content: &[BlockContent]) -> usize {
     content

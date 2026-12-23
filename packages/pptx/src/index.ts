@@ -205,6 +205,7 @@ export type {
   TextStyle,
   TextStylePatch,
   TextStyleSnapshot,
+  TextVerticalAnchor,
   TransformReceipt,
   TableReceipt,
   UpdateEvent,

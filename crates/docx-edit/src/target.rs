@@ -1443,6 +1443,26 @@ impl<'a, T: ReadTxn> Views<'a, T> {
         story: &str,
         target: &EditTarget,
     ) -> Result<(), EditFailure> {
+        self.check_story(story, target, false)
+    }
+
+    /// Like [`Self::check_story_writable`], for setting the value of a control in `story`: a
+    /// group control's content lock protects the content around the controls it holds, not
+    /// their values.
+    pub fn check_story_settable(
+        &mut self,
+        story: &str,
+        target: &EditTarget,
+    ) -> Result<(), EditFailure> {
+        self.check_story(story, target, true)
+    }
+
+    fn check_story(
+        &mut self,
+        story: &str,
+        target: &EditTarget,
+        within_groups: bool,
+    ) -> Result<(), EditFailure> {
         if crate::empty_cells::is_empty_cell(self.txn, story) {
             return Err(cell_has_no_story(story, Some(target.clone())));
         }
@@ -1450,7 +1470,10 @@ impl<'a, T: ReadTxn> Views<'a, T> {
         let chain = ownership
             .chain(story)
             .map_err(|(code, message)| failure(code, message, Some(target.clone())))?;
-        if chain.iter().any(|owner| owner.content_locked()) {
+        if chain
+            .iter()
+            .any(|owner| owner.content_locked() && !(within_groups && owner.group))
+        {
             return Err(failure(
                 EditFailureCode::LockedTarget,
                 format!("story {story:?} is inside a content-locked control"),

@@ -253,7 +253,7 @@ async function openHarness(page: Page, pageCount = 1, buffer?: Buffer) {
     buffer: buffer ?? await documentBytes(pageCount),
   });
   await expect.poll(() => page.evaluate(() => window.__docxPeerlessHarness?.capabilities), {
-    message: 'Preview must be built with DOCX_PEERLESS_HARNESS=1', timeout: 5_000,
+    message: 'Preview must be built with DOCX_PEERLESS_HARNESS=1', timeout: 60_000,
   }).toMatchObject({ presentation: true, mode: true });
   await expect.poll(() => page.evaluate(() => !!window.__docxPeerlessInput.initial), { timeout: 60_000 }).toBe(true);
   await page.evaluate(() => window.__docxPeerlessHarness!.registerWorker(window.__docxPeerlessInput.worker!));

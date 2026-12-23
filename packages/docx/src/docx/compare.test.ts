@@ -422,6 +422,32 @@ describe('compareDocx', () => {
     expect(result.diagnostics).toMatchObject([{ code: 'ambiguous-identity', severity: 'warning' }]);
   });
 
+  it('keeps the original title and creator unless a field shows properties', async () => {
+    const [before, after] = redlines.properties();
+    const result = redline(await compareDocx(before, after, OPTIONS));
+    expect(result.diagnostics).toMatchObject([{
+      code: 'metadata-difference',
+      severity: 'info',
+      message: "docProps/core.xml differs in creator, title; the original's values are kept",
+    }]);
+    expect(result.changes.map(({ kind, original, revised }) => [kind, original.text, revised.text])).toEqual([
+      ['replacement', 'old', 'new'],
+    ]);
+    expect(parts(result.docx)['docProps/core.xml']).toEqual(parts(before)['docProps/core.xml']);
+    const field = p(`<w:fldSimple w:instr=" TITLE ">${run('Draft')}</w:fldSimple>`);
+    const pair = redlines.properties(field);
+    for (const unsupported of ['fail', 'report'] as const) {
+      const refused = await compareDocx(...pair, { ...OPTIONS, unsupported });
+      expect(refused.ok).toBe(false);
+      expect('docx' in refused).toBe(false);
+      expect(refused.diagnostics[0]).toMatchObject({
+        code: 'opaque-part-change',
+        severity: 'error',
+        message: 'docProps/core.xml differs: the document may show its properties in a field, a bound content control or imported content',
+      });
+    }
+  });
+
   it('returns the original bytes for identical documents within the output limit', async () => {
     const result = redline(await compareDocx(original, original, OPTIONS));
     expect(result.changes).toEqual([]);

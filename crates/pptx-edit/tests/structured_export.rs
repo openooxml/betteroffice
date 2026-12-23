@@ -1131,6 +1131,7 @@ fn session_exports_read_the_current_deck_and_change_nothing() {
                 },
                 text: "Fresh text".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -1197,6 +1198,7 @@ fn session_exports_read_the_current_deck_and_change_nothing() {
         },
         text: String::new(),
         style: TextStyle::default(),
+        text_anchor: None,
         autofit: None,
         text_insets: None,
     };
@@ -1486,6 +1488,7 @@ fn limits_are_checked_before_slides_and_stories_are_read() {
         },
         text: "x".repeat(2_000_000),
         style: TextStyle::default(),
+        text_anchor: None,
         autofit: None,
         text_insets: None,
     };

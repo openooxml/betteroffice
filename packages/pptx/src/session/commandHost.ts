@@ -1154,7 +1154,9 @@ export function registerPresentationCommandHandlers(
       if (!draft || !validText(draft.name) || !validShapeRectBase(draft.rect)) return 'invalid-payload';
       if (command.kind === 'insertTextBox') {
         const textDraft = command.payload.draft;
-        if (!validText(textDraft.text) || !validStyle(textDraft.style)) return 'invalid-payload';
+        if (!validText(textDraft.text) || !validStyle(textDraft.style) || !validTextAnchor(textDraft.textAnchor)) {
+          return 'invalid-payload';
+        }
         if (textDraft.autofit != null && textDraft.autofit !== 'normal' && textDraft.autofit !== 'none') {
           return 'invalid-payload';
         }
@@ -1179,6 +1181,9 @@ export function registerPresentationCommandHandlers(
         if (!['rect', 'roundRect', 'ellipse', 'triangle', 'rtTriangle', 'diamond', 'parallelogram', 'trapezoid',
           'pentagon', 'hexagon', 'octagon', 'star5', 'rightArrow', 'leftArrow', 'upArrow', 'downArrow', 'chevron'].includes(draft.geometry) ||
           draft.fill !== undefined && draft.fill !== null && !/^#[0-9a-f]{6}$/i.test(draft.fill)) return 'invalid-payload';
+        const { text, style, textAnchor } = draft;
+        if (text == null ? style != null || textAnchor != null
+          : !validText(text) || style != null && !validStyle(style) || !validTextAnchor(textAnchor)) return 'invalid-payload';
         return { kind: 'insertion', slideId, draft };
       }
       const { bytes, contentType } = command.payload;
@@ -1725,8 +1730,8 @@ export function registerPresentationCommandHandlers(
       objectSelection = command.kind === 'insertTextBox' ? null : object;
       selection = command.kind === 'insertTextBox' && object?.storyId ? { slideId: object.slideId, shapeId: object.shapeId,
         storyId: object.storyId, anchor: 0, focus: 0, affinity: 'downstream' } : object ? objectStory(object) : null;
-      if (command.kind === 'insertTextBox' && selection) {
-        const style = (admitted.draft as ShapeDraft).style;
+      const { text, style } = admitted.draft as Partial<ShapeDraft>;
+      if (selection && style && (command.kind === 'insertTextBox' || text === '')) {
         draftStyles.set(storyKey(selection), { ...DEFAULT_EDITOR_TEXT_STYLE,
           ...Object.fromEntries(Object.entries(style).filter(([, value]) => value !== undefined && value !== null)),
           fontSizePt: normalizeFontSize(style.fontSizePt ?? DEFAULT_EDITOR_TEXT_STYLE.fontSizePt) });
@@ -2425,6 +2430,10 @@ function validStyle(value: unknown): value is TextStyle | undefined {
       default: return false;
     }
   });
+}
+
+function validTextAnchor(value: unknown): boolean {
+  return value == null || value === 't' || value === 'ctr' || value === 'b';
 }
 
 function validShapeRectBase(rect: unknown): rect is ShapeRect {

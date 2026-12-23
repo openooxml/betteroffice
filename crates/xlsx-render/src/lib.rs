@@ -29,7 +29,10 @@ use std::ops::{Range, RangeInclusive};
 
 use serde::{Deserialize, Serialize};
 
-use xlsx_model::numfmt::{builtin_format_code, format_value};
+use xlsx_model::numfmt::{
+    NumberSeparators, builtin_format_code, format_value, format_value_with_separators,
+    renders_output,
+};
 use xlsx_model::styles::{BorderEdge, BorderStyle, FormatCode, Stylesheet};
 use xlsx_model::value::CellValue;
 use xlsx_model::workbook::{ColumnDefaults, Hyperlink, Sheet};
@@ -831,6 +834,7 @@ where
         Some(geometry),
         max_cells,
         text_runs,
+        NumberSeparators::default(),
         formats,
     )
 }
@@ -910,6 +914,7 @@ where
         Some(geometry),
         None,
         text_runs,
+        NumberSeparators::default(),
         |_, _| CellFormats::new(),
     )
 }
@@ -945,12 +950,6 @@ where
     F: FnMut(&SheetChart) -> Result<R, RenderError>,
     R: Into<Arc<ChartSpace>>,
 {
-    let geometry = wb.sheet(sheet).map(|sheet| {
-        print.map_or_else(
-            || GridGeometry::new(sheet, &wb.styles),
-            |(metrics, _)| GridGeometry::for_print(sheet, &wb.styles, metrics),
-        )
-    });
     build_frame_with_geometry(
         wb,
         sheet,
@@ -959,15 +958,17 @@ where
         pictures,
         resolver,
         print,
-        geometry.as_ref(),
+        None,
         None,
         text_runs,
+        NumberSeparators::default(),
         |_, _| CellFormats::new(),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_frame_with_geometry<F, R>(
+#[doc(hidden)]
+pub fn build_frame_with_geometry<F, R>(
     wb: &Workbook,
     sheet: SheetId,
     viewport: &Viewport,
@@ -978,6 +979,7 @@ fn build_frame_with_geometry<F, R>(
     geometry: Option<&GridGeometry>,
     max_cells: Option<u64>,
     text_runs: Option<&CellTextRuns<'_>>,
+    separators: NumberSeparators,
     formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
 ) -> Result<DisplayList, RenderError>
 where
@@ -1025,7 +1027,17 @@ where
         .unwrap_or_else(|| geometry::normal_font_family(styles).into());
     let indent_step = geometry::indent_step_px(styles, print.map(|(m, _)| m));
     let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet);
-    let geom = geometry.expect("sheet geometry initialized");
+    let computed;
+    let geom = match geometry {
+        Some(geom) => geom,
+        None => {
+            computed = print.map_or_else(
+                || GridGeometry::new(sheet_ref, styles),
+                |(metrics, _)| GridGeometry::for_print(sheet_ref, styles, metrics),
+            );
+            &computed
+        }
+    };
     let (rows, cols, frozen_rows, frozen_cols) =
         viewport_axes(sheet_ref, viewport, geom, print.is_some(), max_cells);
     let paint_viewport = viewport_for_axes(viewport, &rows);
@@ -1275,6 +1287,7 @@ where
             xf,
             wb.date_system,
             cell,
+            separators,
             conditional.and_then(|format| format.font_color.as_deref()),
             &text_color,
         );
@@ -1432,7 +1445,6 @@ where
                 cell,
                 align,
                 cell_box,
-                &text_color,
             )
         };
         let stacked = stacked && !matches!(cell.value, CellValue::Number { .. });
@@ -2469,7 +2481,6 @@ fn spill_clip(
     cell: &xlsx_model::Cell,
     align: Align,
     cell_box: CellBox,
-    default_color: &Arc<str>,
 ) -> Rect {
     if !matches!(cell.value, CellValue::Text { .. })
         || merges.covering(at).is_some()
@@ -2487,8 +2498,7 @@ fn spill_clip(
         let neighbour = CellRef::new(at.row, col);
         merges.covering(neighbour).is_none()
             && sheet.cell(neighbour).is_none_or(|cell| {
-                cell_display_text(fx.xf(cell.style), date_system, cell, None, default_color)
-                    .is_none()
+                !renders_output(&cell.value, &fx.xf(cell.style).format_code, date_system)
             })
             && !draws_hyperlink_label(links, neighbour)
     };
@@ -2971,13 +2981,15 @@ fn cell_display_text(
     xf: &ResolvedXf,
     date_system: xlsx_model::DateSystem,
     cell: &xlsx_model::Cell,
+    separators: NumberSeparators,
     font_color: Option<&str>,
     default_color: &Arc<str>,
 ) -> Option<(Arc<str>, Arc<str>, Vec<xlsx_model::numfmt::FormatPart>)> {
     if matches!(cell.value, CellValue::Empty) {
         return None;
     }
-    let formatted = format_value(&cell.value, &xf.format_code, date_system);
+    let formatted =
+        format_value_with_separators(&cell.value, &xf.format_code, date_system, separators);
     if formatted.text.is_empty() && formatted.layout.is_empty() {
         return None;
     }

@@ -728,6 +728,136 @@ fn text_run_bold_without_a_bold_face_paints_synthetic_weight() {
 }
 
 #[test]
+fn synthetic_italic_shears_glyph_run_top_right_without_moving_the_baseline() {
+    let mut fonts = FontStore::new();
+    let font = fonts.register(FONT.to_vec()).expect("font");
+    let shaped = shape(&fonts, font, "H", 96.0, &[]).expect("shape");
+    let glyphs: Vec<Value> = shaped
+        .iter()
+        .map(|glyph| {
+            json!({
+                "id": glyph.glyph_id,
+                "x": 24.0 + f64::from(glyph.x_offset),
+                "y": 136.0 - f64::from(glyph.y_offset),
+                "cluster": glyph.cluster,
+                "advance": glyph.x_advance
+            })
+        })
+        .collect();
+    let primitive = |synthetic: bool| {
+        json!({
+            "kind": "glyphRun",
+            "fontId": font.to_u32(),
+            "size": 96,
+            "color": "#000000",
+            "text": "H",
+            "syntheticItalic": synthetic,
+            "glyphs": glyphs
+        })
+    };
+    let chains = FontChains::new();
+    let images = ImageMap::new();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let plain = render_png(&list(240.0, 160.0, vec![primitive(false)]), 0, &resources)
+        .expect("plain render");
+    let italic = render_png(&list(240.0, 160.0, vec![primitive(true)]), 0, &resources)
+        .expect("italic render");
+    let (plain_left, plain_right, plain_top, plain_bottom) = ink_bounds(&plain).expect("plain ink");
+    let (italic_left, italic_right, italic_top, italic_bottom) =
+        ink_bounds(&italic).expect("italic ink");
+    assert_eq!((italic_top, italic_bottom), (plain_top, plain_bottom));
+    assert!(
+        italic_left.abs_diff(plain_left) <= 1,
+        "baseline left stays anchored ({italic_left} against {plain_left})"
+    );
+    assert!(
+        italic_right > plain_right + 8,
+        "shearing leans the top right ({italic_right} against {plain_right})"
+    );
+}
+
+#[test]
+fn synthetic_italic_shadow_pads_scratch_surface_for_right_overhang() {
+    let mut fonts = FontStore::new();
+    let font = fonts.register(FONT.to_vec()).expect("font");
+    let shaped = shape(&fonts, font, "H", 96.0, &[]).expect("shape");
+    let glyphs: Vec<Value> = shaped
+        .iter()
+        .map(|glyph| {
+            json!({
+                "id": glyph.glyph_id,
+                "x": 24.0 + f64::from(glyph.x_offset),
+                "y": 136.0 - f64::from(glyph.y_offset),
+                "cluster": glyph.cluster,
+                "advance": glyph.x_advance
+            })
+        })
+        .collect();
+    let primitive = |synthetic: bool| {
+        json!({
+            "kind": "glyphRun",
+            "fontId": font.to_u32(),
+            "size": 96,
+            "color": "#ffffff",
+            "text": "H",
+            "syntheticItalic": synthetic,
+            "textShadow": "shadow",
+            "glyphs": glyphs
+        })
+    };
+    let chains = FontChains::new();
+    let images = ImageMap::new();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let plain = render_png(&list(240.0, 160.0, vec![primitive(false)]), 0, &resources)
+        .expect("plain shadow render");
+    let italic = render_png(&list(240.0, 160.0, vec![primitive(true)]), 0, &resources)
+        .expect("italic shadow render");
+    let (_, plain_right, _, _) = ink_bounds(&plain).expect("plain shadow ink");
+    let (_, italic_right, _, _) = ink_bounds(&italic).expect("italic shadow ink");
+    assert!(
+        italic_right > plain_right + 8,
+        "synthetic-italic shadow extends right with sheared top ({italic_right} against {plain_right})"
+    );
+}
+
+#[test]
+fn text_run_italic_without_an_italic_face_paints_synthetic_slant() {
+    let mut fonts = FontStore::new();
+    let font = fonts.register(FONT.to_vec()).expect("font");
+    let chains = FontChains::from([
+        ("carlito|0|0".to_string(), vec![font]),
+        ("carlito|0|1".to_string(), vec![font]),
+    ]);
+    let images = ImageMap::new();
+    let resources = RenderResources::new(&fonts, &chains, &images);
+    let primitive = |style: &str| {
+        json!({
+            "kind": "text",
+            "text": "H",
+            "x": 24,
+            "baselineY": 136,
+            "width": 120,
+            "font": format!("{style}400 96px Carlito, sans-serif"),
+            "color": "#000000"
+        })
+    };
+    let plain =
+        render_png(&list(240.0, 160.0, vec![primitive("")]), 0, &resources).expect("plain render");
+    let italic = render_png(
+        &list(240.0, 160.0, vec![primitive("italic ")]),
+        0,
+        &resources,
+    )
+    .expect("italic render");
+    let (_, plain_right, _, _) = ink_bounds(&plain).expect("plain ink");
+    let (_, italic_right, _, _) = ink_bounds(&italic).expect("italic ink");
+    assert!(
+        italic_right > plain_right + 8,
+        "the text path shears the upright fallback face ({italic_right} against {plain_right})"
+    );
+}
+
+#[test]
 fn text_requires_the_layout_font_chain() {
     let mut fonts = FontStore::new();
     fonts.register(FONT.to_vec()).expect("font");

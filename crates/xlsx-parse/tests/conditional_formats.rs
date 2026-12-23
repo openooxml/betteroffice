@@ -103,6 +103,13 @@ fn authored_rule_writes_cfrule_and_appended_dxf() {
     assert!(styles.contains("FFFF0000"), "{styles}");
     assert!(styles.contains("FF00FF00"), "{styles}");
     assert!(
+        styles.contains(concat!(
+            r#"<dxf><font><b/><color rgb="FFFF0000"/></font>"#,
+            r#"<fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf>"#,
+        )),
+        "{styles}"
+    );
+    assert!(
         styles.find("<dxfs").unwrap() < styles.find("<tableStyles").unwrap(),
         "{styles}"
     );
@@ -122,6 +129,7 @@ fn authored_rule_writes_cfrule_and_appended_dxf() {
     let rule = &reopened.sheets[0].conditional_formats[0].rules[0];
     assert_eq!(rule.rule_type, "cellIs");
     assert_eq!(rule.dxf_id, Some(1));
+    assert_eq!(rule.format.bold, Some(true));
     assert_eq!(rule.format.font_color.as_deref(), Some("#ff0000"));
     assert_eq!(rule.format.fill.as_deref(), Some("#00ff00"));
     let _ = SheetId(0);

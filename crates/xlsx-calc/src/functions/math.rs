@@ -198,7 +198,7 @@ pub(super) fn criteria_streamed_cost(
 }
 
 mod streamed {
-    use std::collections::{HashMap, HashSet};
+    use hashbrown::{HashMap, HashSet};
 
     use xlsx_model::{CellValue, ErrorValue, SheetId};
 

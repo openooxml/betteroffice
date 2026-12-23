@@ -2072,6 +2072,17 @@ fn is_bound_namespace(namespace: &&str) -> bool {
     !namespace.starts_with('\0')
 }
 
+fn bind_root(element: &mut BytesStart<'_>, namespace: &str) -> Result<(), ParseError> {
+    if element
+        .try_get_attribute("xmlns")
+        .map_err(xml_err)?
+        .is_none()
+    {
+        element.push_attribute(("xmlns", namespace));
+    }
+    Ok(())
+}
+
 fn bind_default_namespace(fragment: &[u8], namespace: &str) -> Result<Vec<u8>, ParseError> {
     let mut reader = Reader::from_reader(fragment);
     let mut writer = Writer::new(Vec::new());
@@ -2080,14 +2091,14 @@ fn bind_default_namespace(fragment: &[u8], namespace: &str) -> Result<Vec<u8>, P
         let event = match reader.read_event().map_err(xml_err)? {
             Event::Start(mut element) => {
                 if depth == 0 {
-                    element.push_attribute(("xmlns", namespace));
+                    bind_root(&mut element, namespace)?;
                 }
                 depth += 1;
                 Event::Start(element)
             }
             Event::Empty(mut element) => {
                 if depth == 0 {
-                    element.push_attribute(("xmlns", namespace));
+                    bind_root(&mut element, namespace)?;
                 }
                 Event::Empty(element)
             }

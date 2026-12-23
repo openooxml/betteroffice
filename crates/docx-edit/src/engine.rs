@@ -15145,6 +15145,38 @@ impl EngineSession {
     }
 
     #[doc(hidden)]
+    pub fn read_pages(
+        &self,
+        start: usize,
+        limit: Option<usize>,
+    ) -> Result<crate::page_read::DocumentPages, String> {
+        let pagination = self.pagination.borrow();
+        let layout = pagination
+            .layout
+            .as_ref()
+            .ok_or("missing retained layout")?;
+        let input = pagination.input.as_ref().ok_or("missing measured blocks")?;
+        let capture = self.capture.borrow();
+        let capture = capture.as_ref().ok_or("missing region layout capture")?;
+        let regions = self.regions.borrow();
+        let regions = regions.as_ref().ok_or("missing region state")?;
+        let headings = self.page_text_headings()?;
+        crate::page_read::read_pages(
+            docx_layout::placement::PlacementInput {
+                layout,
+                measured: &input.measured,
+                headers_footers: capture.headers_footers.as_deref(),
+                bands_composed: regions.headers_footers.is_some(),
+                notes: &capture.notes,
+            },
+            &headings,
+            self.doc().source_metadata().as_deref(),
+            start,
+            limit,
+        )
+    }
+
+    #[doc(hidden)]
     pub fn retained_pages_display_list(
         &self,
         font_chains: &BTreeMap<String, Vec<u32>>,

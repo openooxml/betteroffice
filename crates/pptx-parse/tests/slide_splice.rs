@@ -290,6 +290,7 @@ fn an_added_and_a_removed_shape_keep_the_survivors_byte_identical() {
                 fill: None,
                 outline: None,
                 placeholder: None,
+                text_anchor: None,
                 autofit: None,
                 inset_left: None,
                 inset_top: None,
@@ -645,6 +646,30 @@ fn deleting_one_of_two_shapes_in_an_alternate_content_choice_keeps_the_other() {
         assert!(!xml.contains("Deleted"), "{xml}");
         assert_eq!(parse_pptx(&saved).unwrap().slides.len(), 1);
     }
+}
+
+#[test]
+fn a_caption_can_move_behind_a_wrapped_shape_inside_a_group() {
+    let caption = shape(5, "Caption", "Caption text");
+    let slide = slide_xml(&sp_tree(&format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{ALTERNATE}{caption}<p:extLst/></p:grpSp>"#
+    )));
+    let saved = save(
+        &deck(&slide),
+        vec![ShapeWrite::Patch {
+            source_index: 0,
+            patch: Box::new(ShapePatch {
+                children: vec![
+                    ShapeWrite::Keep { source_index: 1 },
+                    ShapeWrite::Keep { source_index: 0 },
+                ],
+                ..ShapePatch::default()
+            }),
+        }],
+        None,
+    );
+    let xml = saved_slide(&saved);
+    assert!(xml.contains(&format!("{caption}{ALTERNATE}<p:extLst/></p:grpSp>")));
 }
 
 #[test]

@@ -979,7 +979,7 @@ impl Layouter {
     fn bar(&self, node: &Xml<'_>, ctx: Ctx) -> Option<Bx> {
         let size = self.size(ctx.style);
         let body = self.arg(node, "e", ctx)?;
-        let top = matches!(node.props_attr("barPr", "pos"), None | Some("top"));
+        let top = node.props_attr("barPr", "pos") == Some("top");
         let t = RULE * size;
         let (w, a, d) = (body.w, body.a, body.d);
         let mut out = Bx {
@@ -1320,13 +1320,15 @@ mod tests {
     #[test]
     fn uses_geometry_defaults_for_bars_flags_and_empty_rows() {
         let bar = |props: &str| format!("<m:bar>{props}<m:e>{}</m:e></m:bar>", run("x"));
-        let default = layout_omml(&bar(""), 12.0, false).unwrap();
-        let top = bar(r#"<m:barPr><m:pos m:val="top"/></m:barPr>"#);
-        assert_eq!(default, layout_omml(&top, 12.0, false).unwrap());
-        assert!(matches!(default.items[0], MathItem::Rule { y, h, .. } if y + h < 0.0));
         let bottom = bar(r#"<m:barPr><m:pos m:val="bot"/></m:barPr>"#);
         let bottom = layout_omml(&bottom, 12.0, false).unwrap();
         assert!(matches!(bottom.items[0], MathItem::Rule { y, .. } if y > 0.0));
+        for unset in ["", "<m:barPr/>"] {
+            assert_eq!(bottom, layout_omml(&bar(unset), 12.0, false).unwrap());
+        }
+        let top = bar(r#"<m:barPr><m:pos m:val="top"/></m:barPr>"#);
+        let top = layout_omml(&top, 12.0, false).unwrap();
+        assert!(matches!(top.items[0], MathItem::Rule { y, h, .. } if y + h < 0.0));
 
         for (attr, enabled) in [
             ("", true),

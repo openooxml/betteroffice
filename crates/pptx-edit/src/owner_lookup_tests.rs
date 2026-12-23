@@ -77,6 +77,7 @@ fn add_box(session: &DeckSession, slide: &str) -> String {
                 },
                 text: "text".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },

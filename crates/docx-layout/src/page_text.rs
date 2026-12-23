@@ -37,7 +37,8 @@ pub struct PageText {
 
 /// What `PAGE` and `NUMPAGES` fields show on the page being read.
 #[derive(Clone, Copy)]
-struct PageFields<'a> {
+#[doc(hidden)]
+pub struct PageFields<'a> {
     label: Option<&'a str>,
     number: u64,
     /// The document's page count; zero while the layout is partial.
@@ -45,7 +46,8 @@ struct PageFields<'a> {
     cached_totals: bool,
 }
 
-fn run_text<'a>(run: &'a Run, page: PageFields<'_>) -> Option<Cow<'a, str>> {
+#[doc(hidden)]
+pub fn run_text<'a>(run: &'a Run, page: PageFields<'_>) -> Option<Cow<'a, str>> {
     match run {
         Run::Text(run) => Some(Cow::Borrowed(run.text.as_str())),
         Run::Field(run) => match run.field_type.as_str() {
@@ -187,7 +189,8 @@ fn first_unread_row(layout: &Layout, page_index: usize, fragment: &TableFragment
     }
 }
 
-fn page_fields<'a>(page: &'a Page, layout: &Layout) -> PageFields<'a> {
+#[doc(hidden)]
+pub fn page_fields<'a>(page: &'a Page, layout: &Layout) -> PageFields<'a> {
     PageFields {
         label: page.page_label.as_deref(),
         number: u64::from(page.number),

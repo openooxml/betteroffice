@@ -1,3 +1,4 @@
+import { numberSeparators } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
@@ -69,7 +70,7 @@ import type { XlsxAsyncExportBridge } from './createAsyncEditorApi';
 import { PeerlessWorkbookSession, type PeerlessSessionWorkbookProps } from './usePeerlessSessionWorkbook';
 import { usePeerlessSessionWorkbook } from './usePeerlessSessionWorkbook';
 import {
-  PeerlessWorkerPaintSource, type WorkerFramePaint, type WorkerPaintRequest, type WorkerPaintResult,
+  PeerlessWorkerPaintSource, sameViewport, type WorkerFramePaint, type WorkerPaintRequest, type WorkerPaintResult,
 } from './PeerlessWorkerPaintSource';
 
 import { CellClipboard, clipboardHtml, newClipboardMarker, parseCellClipboardText, readCellClipboard, type CellPaste } from '../clipboard';
@@ -192,7 +193,7 @@ function samePaintRequest(painted: WorkerPaintResult, request: WorkerPaintReques
   return previous.generation === request.generation && previous.sheet === request.sheet &&
     previous.navigation === request.navigation && previous.zoom === request.zoom &&
     previous.dpr === request.dpr && previous.width === request.width && previous.height === request.height &&
-    JSON.stringify(previous.viewport) === JSON.stringify(request.viewport);
+    sameViewport(previous.viewport, request.viewport);
 }
 
 const NEIGHBOR_FRAME_DELAY_MS = 400;
@@ -209,8 +210,7 @@ interface NeighborFrame {
 function sameFrameRequest(left: WorkerPaintRequest, right: WorkerPaintRequest): boolean {
   return left.generation === right.generation && left.sheet === right.sheet && left.zoom === right.zoom &&
     left.dpr === right.dpr && left.width === right.width && left.height === right.height &&
-    left.viewport.x === right.viewport.x && left.viewport.y === right.viewport.y &&
-    left.viewport.width === right.viewport.width && left.viewport.height === right.viewport.height;
+    sameViewport(left.viewport, right.viewport);
 }
 
 function revealAxis(position: number, size: number, frozen: boolean, band: number, scroll: number, body: number,
@@ -257,6 +257,17 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
+  const separators = useMemo(() => numberSeparators(props.formatLocale), [props.formatLocale]);
+  const separatorsRef = useRef(separators);
+  separatorsRef.current = separators;
+  const heldSeparators = useRef<{ value: typeof separators } | null>(null);
+  const holdSeparators = (task: () => void) => {
+    const held = { value: separatorsRef.current };
+    return () => {
+      heldSeparators.current = held;
+      try { task(); } finally { heldSeparators.current = null; }
+    };
+  };
   const propsRef = useRef(props);
   propsRef.current = props;
   const [commands] = useState(createXlsxCommandController);
@@ -330,7 +341,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
       return { width: scroll.clientWidth, height: scroll.clientHeight, zoom: zoomRef.current,
-        dpr: window.devicePixelRatio || 1, requestGeneration: 0 };
+        dpr: window.devicePixelRatio || 1, requestGeneration: 0, ...separators && { numberSeparators: separators } };
     },
   });
   const ownerRef = useRef(run);
@@ -669,7 +680,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     target: (sheet, row, col) => rangeTarget(sheet, selectionAt({ row, col })),
     resolveSheet: (sheetId) => (run?.session.editState.sheets ?? run?.session.state.sheets)?.find((sheet) => sheet.id === sheetId)?.index,
     editable,
-    prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell)),
+    numberSeparators: () => heldSeparators.current ? heldSeparators.current.value : separatorsRef.current,
+    prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell), cell.numberSeparators),
     select: (sheet, cell, move) => {
       const base = selectionAt(cell);
       if (sheet !== activeRef.current || !sameSelection(selectionRef.current, base)) predict(sheet, base);
@@ -702,7 +714,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       coversThroughSeq: Math.max(owner.session.throughSeq, coordinatorRef.current?.submittedThroughSeq ?? 0),
       width: scroll.clientWidth, height: scroll.clientHeight, zoom: scale, dpr: window.devicePixelRatio || 1,
       viewport: { x: scroll.scrollLeft / scale, y: scroll.scrollTop / scale,
-        width: scroll.clientWidth / scale, height: scroll.clientHeight / scale } };
+        width: scroll.clientWidth / scale, height: scroll.clientHeight / scale,
+        ...separatorsRef.current && { numberSeparators: separatorsRef.current } } };
   }, []);
   const coordinator = useMemo(() => createPeerlessWorkerInputCoordinator({
     generation: () => run?.generation ?? 0, session: () => run?.session ?? null,
@@ -1459,7 +1472,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   useEffect(() => {
     neighborFrames.clear();
     neighborRevision.current += 1;
-  }, [proposals, neighborFrames]);
+  }, [proposals, neighborFrames, separators]);
+  const paintedSeparators = useRef(separators);
+  useLayoutEffect(() => {
+    if (paintedSeparators.current === separators) return;
+    paintedSeparators.current = separators;
+    sourceRef.current?.schedule();
+  }, [separators]);
   useEffect(() => {
     const source = sourceRef.current;
     if (!run || !source) return;
@@ -1751,8 +1770,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const view = await owner.session.call.sheetView(neighbor.index);
       if (!live() || view.sheet !== neighbor.index) return;
       const started = performance.now();
-      const frame = await owner.session.call.frame({ x: position?.x ?? view.initialScrollX,
-        y: position?.y ?? view.initialScrollY, width: current.viewport.width, height: current.viewport.height },
+      const frame = await owner.session.call.frame({ ...current.viewport, x: position?.x ?? view.initialScrollX,
+        y: position?.y ?? view.initialScrollY },
       { sheet: neighbor.index });
       if (performance.now() - started > NEIGHBOR_FRAME_BUDGET_MS) {
         costlyNeighbors.add(neighbor.id);
@@ -2334,7 +2353,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       return;
     }
     event.preventDefault();
-    if (!selectionNavigation.defer(navigationContext(), act, false)) act();
+    if (!selectionNavigation.defer(navigationContext(), holdSeparators(act), false)) act();
   };
 
   const sheets = catalog;
@@ -2348,7 +2367,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const painted = sourceRef.current?.painted;
   return <XlsxCommandContext.Provider value={commands.store}><EditorChromeContext.Provider value={true}>
     <PeerlessChromeContext.Provider value={true}>
-    <PeerlessWorkerInputs onNavigate={navigateFromNameBox} controller={draftController} presentation={presentation} run={run} active={active}
+    <PeerlessWorkerInputs separators={separators} onNavigate={navigateFromNameBox} controller={draftController} presentation={presentation} run={run} active={active}
       selectedChart={selectedChart !== null} error={Boolean(error)} readOnly={Boolean(props.readOnly)} navigation={navigation}
       cellEditable={typingAllowed} gateRevision={pluginHost.activations}>
       <div dir="ltr" ref={rootRef} className={props.className} role="application" aria-label={t('editor.appLabel')}

@@ -801,6 +801,25 @@ fn accepting_or_rejecting_a_suggested_split_keeps_the_same_section_end() {
 }
 
 #[test]
+fn taking_back_a_suggested_split_keeps_the_section_end_and_its_revision() {
+    let (doc, ids) = section_story();
+    doc.merge_paragraphs(&sug("Bob"), &ids[1], MergeDirection::Forward)
+        .unwrap();
+    let before = doc.paragraphs("body").unwrap();
+    assert!(active(&before[1].properties, "sectPr"));
+    assert!(active(&before[1].properties, "pPrDel"));
+    let original = identities(&doc);
+    let split = doc
+        .split_paragraph(&sug("Ada"), Position::new("body", 5), None)
+        .unwrap();
+    assert_eq!(split.second_para_id, ids[1]);
+    doc.merge_paragraphs(&sug("Ada"), &ids[1], MergeDirection::Backward)
+        .unwrap();
+    assert_eq!(doc.paragraphs("body").unwrap(), before);
+    assert_eq!(identities(&doc), original);
+}
+
+#[test]
 fn concurrent_splits_and_joins_before_a_section_end_keep_one_boundary() {
     for join in [false, true] {
         let (a, ids) = section_story();

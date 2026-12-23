@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 /// A parsed `c:chartSpace`, free of any host-package metadata.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +35,12 @@ pub struct ChartSpace {
     /// hold: the host reads that part and fills this in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_shapes: Vec<ChartUserShape>,
+    /// Series beyond the parser's limits.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_series: usize,
+    /// Cached points beyond the parser's limits, counted once per series index.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_points: usize,
 }
 
 /// One shape a `c:userShapes` part lays over its chart, in paint order. A

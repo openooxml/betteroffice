@@ -2,8 +2,8 @@
 //! builtins. only cells the file marks `<f t="array">` take this path, and
 //! anything without an array-aware implementation falls back to `evaluate`.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use hashbrown::HashMap;
+use hashbrown::hash_map::Entry;
 use std::rc::Rc;
 
 use xlsx_model::{CellRange, CellRef, CellValue, ErrorValue, MAX_SPILL_CELLS};

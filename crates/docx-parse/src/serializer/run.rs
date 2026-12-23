@@ -719,7 +719,7 @@ pub fn serialize_drawing_content(
         .or_else(|| image.filename.as_deref().filter(|value| !value.is_empty()))
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Picture {id}"));
-    let graphic = serialize_picture_graphic(image, &id);
+    let graphic = serialize_picture_graphic(image, &id, context);
     let mut writer = XmlWriter::with_capacity(1024 + graphic.len());
     writer.start_element("w:drawing");
     if floating {
@@ -1046,7 +1046,10 @@ fn write_auto_fit(writer: &mut XmlWriter, shape: &Shape) {
     }
 }
 
-fn serialize_picture_graphic(image: &Image, id: &str) -> String {
+/// The `a:ext` uri Office writes a blip's SVG relationship under.
+pub(crate) const SVG_BLIP_EXTENSION_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
+
+fn serialize_picture_graphic(image: &Image, id: &str, context: &SerializerContext) -> String {
     let relationship_id = if image.relationship_id.is_empty() {
         "rId1"
     } else {
@@ -1092,6 +1095,21 @@ fn serialize_picture_graphic(image: &Image, id: &str) -> String {
         writer
             .start_element("a:alphaModFix")
             .attribute("amt", &int_attr(Some(amount)))
+            .end_element();
+    }
+    if let Some(svg_id) = context.svg_blips.get(&image.relationship_id) {
+        writer
+            .start_element("a:extLst")
+            .start_element("a:ext")
+            .attribute("uri", SVG_BLIP_EXTENSION_URI)
+            .start_element("asvg:svgBlip")
+            .attribute(
+                "xmlns:asvg",
+                "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+            )
+            .attribute("r:embed", svg_id)
+            .end_element()
+            .end_element()
             .end_element();
     }
     writer.end_element();

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
@@ -217,16 +217,19 @@ impl EditingDoc {
         Ok(())
     }
 
-    fn checked_seed_clients(&self, seed: &EditingDoc) -> Result<BTreeSet<u64>, PeerMetadataError> {
-        let clients: BTreeSet<_> = seed
+    fn checked_seed_clients(
+        &self,
+        seed: &EditingDoc,
+    ) -> Result<BTreeMap<u64, u32>, PeerMetadataError> {
+        let clients: BTreeMap<_, _> = seed
             .yrs_doc()
             .transact()
             .state_vector()
             .iter()
             .filter(|(_, clock)| **clock != 0)
-            .map(|(client, _)| client.get())
+            .map(|(client, clock)| (client.get(), *clock))
             .collect();
-        if clients.contains(&self.yrs_doc().client_id().get()) {
+        if clients.contains_key(&self.yrs_doc().client_id().get()) {
             return Err(PeerMetadataError::InvalidState(
                 "the replica's client ID is already in the seed".to_owned(),
             ));

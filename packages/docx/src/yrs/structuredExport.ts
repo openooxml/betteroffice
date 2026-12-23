@@ -213,7 +213,8 @@ export type DocxExportDiagnostic = ExportDiagnostic<DocxExportDiagnosticCode, Do
 /**
  * What to export. `revisionView` is required; `stories` defaults to `['body']`,
  * `includeFormatting` to `true`, `maxBlocks` to 10,000 (at most 1,000,000; every nested block
- * counts) and `maxBytes` to 8,388,608 (1,024 to 67,108,864, measured on the compact JSON).
+ * counts) and `maxBytes` to 8,388,608 (1,024 to 67,108,864, measured on the compact JSON
+ * for structured exports and on the Markdown text for Markdown exports).
  */
 export interface DocxExportOptions {
   revisionView: DocxRevisionView;

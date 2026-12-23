@@ -384,8 +384,16 @@ impl SnapshotGraphBuilder {
                         continue;
                     };
                     if self.table.is_none() {
+                        let style = table
+                            .created
+                            .as_ref()
+                            .and_then(|created| created.style.as_ref());
                         let bytes = admit(
-                            table.name.len().saturating_add(size_of::<Table>()),
+                            table
+                                .name
+                                .len()
+                                .saturating_add(style.map_or(0, String::len))
+                                .saturating_add(size_of::<Table>()),
                             max_bytes,
                         )?;
                         let mut columns = Vec::new();
@@ -400,6 +408,7 @@ impl SnapshotGraphBuilder {
                             totals_rows: table.totals_rows,
                             columns,
                             style: Vec::new(),
+                            created: table.created.clone(),
                         });
                         self.column = 0;
                         return Ok((false, 1, bytes));

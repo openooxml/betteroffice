@@ -320,6 +320,7 @@ fn all_ops() -> Vec<Op> {
                 totals_rows: 0,
                 columns: vec!["Year".into()],
                 style: Vec::new(),
+                created: None,
             }],
         },
         Op::MoveCols {
@@ -373,6 +374,7 @@ fn all_ops() -> Vec<Op> {
                         ..Default::default()
                     },
                 }],
+                created: None,
             }],
         },
     ]
@@ -450,6 +452,7 @@ fn table_header_workbook() -> Workbook {
             totals_rows: 0,
             columns: vec!["Amount".into()],
             style: Vec::new(),
+            created: None,
         }],
         defined_names: vec![DefinedName {
             name: "Amounts".into(),

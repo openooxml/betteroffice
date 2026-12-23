@@ -50,6 +50,8 @@ const STATIC_CONTENT_TYPES: Record<string, string> = {
 
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 
+const FONT_PACKAGES = ["fonts", "fonts-cjk", "fonts-intl", "fonts-latin"];
+
 /** Resolves a request path inside a root, or null when it escapes. */
 export function resolveStaticPath(root: string, requestPath: string): string | null {
   let decoded: string;
@@ -430,10 +432,7 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
       return staticFileResponse(filePath, cache, request.method) ?? respond("Not Found", "text/plain; charset=utf-8", 404);
     }
     if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/fonts/")) {
-      const fontRoots = deps.fontRoots ?? [
-        resolve(import.meta.dir, "../../../packages/fonts/assets"),
-        resolve(import.meta.dir, "../../../packages/fonts-cjk/assets"),
-      ];
+      const fontRoots = deps.fontRoots ?? FONT_PACKAGES.map((name) => resolve(import.meta.dir, `../../../packages/${name}/assets`));
       const relative = url.pathname.slice("/fonts".length);
       for (const root of fontRoots) {
         const filePath = resolveStaticPath(root, relative);

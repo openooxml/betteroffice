@@ -444,6 +444,7 @@ class Presentation:
         baseline_pct: "float | None" = None,
         kern_pt: "float | None" = None,
         caps: "Literal['none', 'small', 'all'] | None" = None,
+        text_anchor: "Literal['t', 'ctr', 'b'] | None" = None,
         autofit: "Literal['normal', 'none'] | None" = None,
         text_insets: "Mapping[str, object] | None" = None,
     ) -> ShapeEdit:
@@ -467,6 +468,7 @@ class Presentation:
             baseline_pct=baseline_pct,
             kern_pt=kern_pt,
             caps=caps,
+            text_anchor=text_anchor,
             autofit=autofit,
             text_insets=None if text_insets is None else dict(text_insets),
         )
@@ -482,10 +484,43 @@ class Presentation:
         height: int,
         fill: "str | None" = None,
         name: "str | None" = None,
+        text: "str | None" = None,
+        bold: "bool | None" = None,
+        italic: "bool | None" = None,
+        font_size: "float | None" = None,
+        color: "str | None" = None,
+        font_family: "str | None" = None,
+        underline: "str | None" = None,
+        strike: "str | None" = None,
+        spacing_pt: "float | None" = None,
+        baseline_pct: "float | None" = None,
+        kern_pt: "float | None" = None,
+        caps: "Literal['none', 'small', 'all'] | None" = None,
+        text_anchor: "Literal['t', 'ctr', 'b'] | None" = None,
     ) -> ShapeEdit:
         """Add a preset shape such as ``rect``, ``ellipse``, or ``roundRect``."""
         return self._inner.add_shape(
-            slide, geometry, x=x, y=y, width=width, height=height, fill=fill, name=name
+            slide,
+            geometry,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            fill=fill,
+            name=name,
+            text=text,
+            bold=bold,
+            italic=italic,
+            font_size=font_size,
+            color=color,
+            font_family=font_family,
+            underline=underline,
+            strike=strike,
+            spacing_pt=spacing_pt,
+            baseline_pct=baseline_pct,
+            kern_pt=kern_pt,
+            caps=caps,
+            text_anchor=text_anchor,
         )
 
     def add_line(

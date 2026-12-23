@@ -190,6 +190,7 @@ mod tests {
             totals_rows: 1,
             columns: vec!["Qty".into(), "Cost".into()],
             style: Vec::new(),
+            created: None,
         }
     }
 
@@ -276,6 +277,9 @@ mod tests {
         metadata_only
             .tables
             .push(table("Detached", SheetId(0), "A1:B4"));
+        metadata_only.tables[0].created = Some(xlsx_model::CreatedTable {
+            style: Some("TableStyleMedium2".into()),
+        });
         let model = workbook();
         for model in [&empty, &metadata_only, &model] {
             let expected = DepGraph::build(model);

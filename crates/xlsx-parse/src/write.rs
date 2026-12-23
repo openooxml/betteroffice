@@ -40,6 +40,7 @@ use crate::xml::{
 
 mod annotations;
 mod app_titles;
+mod created_tables;
 mod fragment_rename;
 mod source_coordinates;
 mod style_derivation;
@@ -179,7 +180,7 @@ fn dxf_bytes(format: &DifferentialFormat) -> Vec<u8> {
     }
     if let Some(fill) = &format.fill {
         out.push_str(&format!(
-            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{}\"/></patternFill></fill>",
+            "<fill><patternFill><bgColor rgb=\"{}\"/></patternFill></fill>",
             argb(fill)
         ));
     }
@@ -328,12 +329,13 @@ pub fn serialize_workbook_with_active_sheet(
         ));
     }
     let cf_plan = CfPlan::new(wb);
+    let tables = created_tables::created_parts(wb, NS_MAIN, 0, &mut HashSet::new())?;
     let have_sst = !wb.shared_strings.is_empty();
     let have_styles = !wb.styles.is_empty() || !cf_plan.authored.is_empty();
     let mut parts = vec![
         (
             "[Content_Types].xml".to_string(),
-            content_types(wb, have_sst, have_styles)?,
+            content_types(wb, have_sst, have_styles, &tables)?,
         ),
         ("_rels/.rels".to_string(), root_rels()?),
         (
@@ -360,17 +362,32 @@ pub fn serialize_workbook_with_active_sheet(
     }
     for (i, sheet) in wb.sheets.iter().enumerate() {
         let links = HyperlinkPlan::new(sheet, &[], REL_HYPERLINK);
-        parts.push((
-            format!("xl/worksheets/sheet{}.xml", i + 1),
-            worksheet_xml_with_namespace(sheet, wb, NS_MAIN, NS_R, &links, None, i, &cf_plan)?,
-        ));
-        if !links.relationships.is_empty() {
+        let mut bytes =
+            worksheet_xml_with_namespace(sheet, wb, NS_MAIN, NS_R, &links, None, i, &cf_plan)?;
+        let mut relationships = (!links.relationships.is_empty())
+            .then(|| relationships_xml(&links.relationships))
+            .transpose()?;
+        let paths = created_tables::paths_on(&tables, i);
+        if !paths.is_empty() {
+            let (worksheet, linked) = created_tables::link_tables(
+                &bytes,
+                relationships.as_deref(),
+                &paths,
+                created_tables::REL_TABLE,
+                NS_R,
+            )?;
+            bytes = worksheet;
+            relationships = Some(linked);
+        }
+        parts.push((format!("xl/worksheets/sheet{}.xml", i + 1), bytes));
+        if let Some(relationships) = relationships {
             parts.push((
                 format!("xl/worksheets/_rels/sheet{}.xml.rels", i + 1),
-                relationships_xml(&links.relationships)?,
+                relationships,
             ));
         }
     }
+    parts.extend(tables.into_iter().map(|table| (table.path, table.bytes)));
     Ok(parts)
 }
 
@@ -807,6 +824,42 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         }
     }
 
+    let created = created_tables::created_parts(
+        wb,
+        main_namespace,
+        created_tables::last_table_id(wb, package)?,
+        &mut used_paths,
+    )?;
+    if !created.is_empty() {
+        let relationship_type = relationship_type(package, "table", created_tables::REL_TABLE);
+        for (index, plan) in sheets.iter().enumerate() {
+            let paths = created_tables::paths_on(&created, index);
+            if paths.is_empty() {
+                continue;
+            }
+            let worksheet = parts
+                .get(&plan.path)
+                .ok_or_else(|| missing_part(&plan.path))?;
+            let relationships = relationship_part_path(&plan.path);
+            let (worksheet, linked) = created_tables::link_tables(
+                worksheet,
+                parts.get(&relationships),
+                &paths,
+                &relationship_type,
+                &relationship_namespace,
+            )?;
+            parts.set(plan.path.clone(), worksheet)?;
+            parts.set(relationships, linked)?;
+        }
+    }
+    let created = created
+        .into_iter()
+        .map(|table| {
+            parts.set(table.path.clone(), table.bytes)?;
+            Ok(table.path)
+        })
+        .collect::<Result<Vec<_>, ParseError>>()?;
+
     for (path, bytes) in annotations::followed_comment_parts_of(package, &claimed, sheet_axes)? {
         parts.set(path, bytes)?;
     }
@@ -847,6 +900,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             shared_strings.as_ref(),
             styles.as_ref(),
             theme.as_ref(),
+            &created,
             edited,
             &pruned,
         )?,
@@ -2195,12 +2249,14 @@ fn relationships_xml(relationships: &[Relationship]) -> Result<Vec<u8>, ParseErr
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merged_content_types(
     package: &PreservedPackage,
     sheets: &[PlannedSheet],
     shared_strings: Option<&PlannedPart>,
     styles: Option<&PlannedPart>,
     theme: Option<&PlannedPart>,
+    created_tables: &[String],
     edited: bool,
     pruned: &HashSet<String>,
 ) -> Result<Vec<u8>, ParseError> {
@@ -2257,6 +2313,10 @@ fn merged_content_types(
                 .and_then(|source| source_content_type(package, &source.path))
                 .unwrap_or(CT_THEME),
         );
+    }
+
+    for path in created_tables {
+        desired.insert(normalized_part_name(path), created_tables::CT_TABLE);
     }
 
     let mut source_owned = HashSet::from([normalized_part_name("xl/workbook.xml")]);
@@ -2429,7 +2489,12 @@ fn write_empty_element(
     Ok(())
 }
 
-fn content_types(wb: &Workbook, have_sst: bool, have_styles: bool) -> Result<Vec<u8>, ParseError> {
+fn content_types(
+    wb: &Workbook,
+    have_sst: bool,
+    have_styles: bool,
+    tables: &[created_tables::CreatedPart],
+) -> Result<Vec<u8>, ParseError> {
     doc(|w| {
         w.create_element("Types")
             .with_attribute(("xmlns", NS_CT))
@@ -2473,6 +2538,13 @@ fn content_types(wb: &Workbook, have_sst: bool, have_styles: bool) -> Result<Vec
                     w.create_element("Override")
                         .with_attribute(("PartName", part.as_str()))
                         .with_attribute(("ContentType", CT_WORKSHEET))
+                        .write_empty()?;
+                }
+                for table in tables {
+                    let part = format!("/{}", table.path);
+                    w.create_element("Override")
+                        .with_attribute(("PartName", part.as_str()))
+                        .with_attribute(("ContentType", created_tables::CT_TABLE))
                         .write_empty()?;
                 }
                 Ok(())

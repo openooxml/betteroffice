@@ -23,6 +23,10 @@ const MAX_DEEP_DEPTH: usize = 64;
 
 pub type ChartPartsMap = IndexMap<String, Chart>;
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 impl ChartXml for XmlElement {
     fn local_name(&self) -> &str {
         XmlElement::local_name(self)
@@ -81,6 +85,10 @@ pub struct Chart {
     /// Absent on package-level entries, which no drawing owns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing_xml: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_series: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted_points: usize,
 }
 
 pub fn parse_chart_xml(
@@ -114,6 +122,8 @@ pub fn parse_chart_xml(
         decorative: None,
         relative_height: None,
         drawing_xml: None,
+        omitted_series: space.omitted_series,
+        omitted_points: space.omitted_points,
     }))
 }
 

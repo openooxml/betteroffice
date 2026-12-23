@@ -1600,6 +1600,37 @@ mod tests {
     }
 
     #[test]
+    fn shape_json_adds_anchored_text_and_ignores_unknown_fields() {
+        let document = Document::open_collaborative(DECK, 92.0, TEST_HOST).unwrap();
+        let slide_id = &document.session().slide_ids().unwrap()[0];
+        let add = |anchor: &str| {
+            let draft = json!({
+                "name": "Card",
+                "geometry": "roundRect",
+                "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                "text": "Node",
+                "style": {"bold": true, "fontSizePt": 14},
+                "textAnchor": anchor,
+                "unknownField": true,
+            });
+            document.add_shape_json(&json!({"slideId": slide_id, "draft": draft}).to_string())
+        };
+        assert!(matches!(
+            add("middle"),
+            Err(error) if error.message.contains("unknown variant `middle`")
+        ));
+        let receipt = envelope(&add("ctr").unwrap());
+        let snapshot = document.session().snapshot().unwrap();
+        let shape = snapshot.slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == receipt["shapeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.text_stories[0].plain_text(), "Node");
+    }
+
+    #[test]
     fn batch_envelopes_default_and_refuse_as_data() {
         let document = Document::open_collaborative(DECK, 91.0, TEST_HOST).unwrap();
         let version = document.document_version();

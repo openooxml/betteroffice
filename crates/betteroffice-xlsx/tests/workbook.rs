@@ -4822,6 +4822,7 @@ fn fill_range_refuses_a_table_in_the_filled_range() {
         totals_rows: 0,
         columns: vec!["A".into(), "B".into()],
         style: Vec::new(),
+        created: None,
     });
     assert_fill_refused(model, "A1", "A1:A3", "Excel tables");
 }

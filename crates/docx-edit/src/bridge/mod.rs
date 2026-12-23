@@ -55,6 +55,7 @@ use yrs::{Any, Map, MapRef, OffsetKind, Out, ReadTxn, Text, Transact};
 use super::{COMMENTS, DEL, EditError, EditingDoc, INS, decode_anchor, is_pilcrow, story_ref};
 use crate::list_definitions::{effective_list_state, resolve_list_identity, written_numbering};
 use crate::list_marker::{ListState, compute_list_marker};
+use crate::ops::table::bare_story_id;
 use crate::seed::{RAW_INLINE_KIND, synthesized_cell_width};
 use crate::sticky_positions::sticky_offset;
 
@@ -1812,6 +1813,7 @@ fn walk_story_chunks<T: ReadTxn>(
                 let omml = shared_map_string(math, txn, "ommlXml").unwrap_or_default();
                 let display = shared_map_string(math, txn, "display").as_deref() == Some("block");
                 let font_size = math_run_size(&omml);
+                let formatting = lower_run_formatting(attributes, env);
                 paragraph_runs.push(RawRun {
                     kind: RawRunKind::Math {
                         omml,
@@ -1823,6 +1825,12 @@ fn walk_story_chunks<T: ReadTxn>(
                         font_family: Some("Cambria Math".to_owned()),
                         font_size,
                         hidden: mark_bool(attributes, "hidden"),
+                        is_insertion: formatting.is_insertion,
+                        is_deletion: formatting.is_deletion,
+                        change_revision_id: formatting.change_revision_id,
+                        revision_paint: formatting.revision_paint,
+                        change_author: formatting.change_author,
+                        change_date: formatting.change_date,
                         // Sentinel consumed by `stamp_logical_order`: a
                         // math fallback run gets no logical order.
                         logical_order: Some(u64::MAX),
@@ -1919,6 +1927,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         inline_shape: Some(Box::new(block)),
                         inline_chart: None,
                         inline_math: None,
+                        deleted_math: false,
                         baseline_depth: None,
                         horizontal_rule: None,
                         is_insertion: formatting.is_insertion,
@@ -2709,22 +2718,8 @@ fn lower_table<T: ReadTxn>(
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
     let source = local.source.upgrade();
     let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
-    let style_source = source.as_ref().filter(|_| original.is_none());
-    let style = style_source.map(|source| {
-        let theme = (!env.theme_colors.is_empty())
-            .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
-        source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
-    });
-    let mut cell_text = style
-        .as_ref()
-        .filter(|style| style.styled())
-        .and(style_source.cloned())
-        .map(|source| {
-            cell_text::CellText::new(
-                crate::seed::CellTextStyle::new(source),
-                env.font_theme.as_ref(),
-            )
-        });
+    let mut style = None;
+    let mut cell_text = None;
     let inside_cell = parent_edges.inside_cell;
     let cell_edges = CellEdges::for_cell(parent_edges.spacing);
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
@@ -2751,6 +2746,13 @@ fn lower_table<T: ReadTxn>(
             )
         })?;
         let row_formatting = tr_pr.get("_originalFormatting").and_then(any_map);
+        let row_margins_value = row_formatting
+            .and_then(|formatting| formatting.get("cellMargins"))
+            .and_then(any_json);
+        let row_margins = crate::seed::cell_margin_sides(
+            row_margins_value.as_ref(),
+            map_bool(tbl_pr, "bidi") == Some(true),
+        );
         let grid_count = |key| {
             row_formatting
                 .and_then(|value| map_number(value, key))
@@ -2825,17 +2827,40 @@ fn lower_table<T: ReadTxn>(
                 vertical_merge_end = vertical_merge_end.max(row_index.saturating_add(rowspan));
             }
             let colspan = col_span.unwrap_or(1.0) as usize;
-            let outer_cell_text = cell_text
-                .take()
-                .zip(style.as_ref())
-                .map(|(mut text, style)| {
-                    let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
-                    text.enter(
-                        cell_story.clone(),
-                        style.cell_text(row_index, start, start + colspan),
-                    );
-                    local.cell_text.replace(text)
-                });
+            let unseeded = original.is_none() || bare_story_id(&cell_story) != cell_story;
+            if unseeded
+                && style.is_none()
+                && let Some(source) = &source
+            {
+                let theme = (!env.theme_colors.is_empty())
+                    .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
+                let mut table = unseeded_style_table(tbl_pr, grid, row_values);
+                for key in ["styleRowBandSize", "styleColBandSize"] {
+                    if let Some(size) = original.and_then(|props| map_number(props, key)) {
+                        table["formatting"][key] = Value::from(size);
+                    }
+                }
+                let resolved = source.unseeded_table_style(table, theme);
+                cell_text = Some(cell_text::CellText::new(
+                    crate::seed::CellTextStyle::new(Arc::clone(source)),
+                    env.font_theme.as_ref(),
+                    resolved.styled(),
+                    original.is_some(),
+                ));
+                style = Some(resolved);
+            }
+            let outer_cell_text =
+                cell_text
+                    .take_if(|_| unseeded)
+                    .zip(style.as_ref())
+                    .map(|(mut text, style)| {
+                        let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
+                        text.enter(
+                            cell_story.clone(),
+                            style.cell_text(row_index, start, start + colspan),
+                        );
+                        local.cell_text.replace(text)
+                    });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
                 lower_story_with_preview(
                     txn,
@@ -2891,7 +2916,8 @@ fn lower_table<T: ReadTxn>(
                     }
                 }
             }
-            let style_cell = style.as_ref().map(|style| {
+            let table_style = style.as_ref().filter(|_| original.is_none());
+            let style_cell = table_style.map(|style| {
                 let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
                 style.cell(
                     row_index,
@@ -2974,7 +3000,12 @@ fn lower_table<T: ReadTxn>(
                     Some(merged) => lower_cell_borders(merged, env),
                     None => lower_cell_borders(tc_pr, env),
                 },
-                padding: Some(lower_cell_padding(tc_pr, table_margins, default_margins)),
+                padding: Some(lower_cell_padding(
+                    tc_pr,
+                    row_margins,
+                    table_margins,
+                    default_margins,
+                )),
                 no_wrap: (map_bool(tc_pr, "noWrap") == Some(true)).then_some(true),
                 tracked_marker: tc_pr.get("cellMarker").and_then(any_json),
                 merge_continuation: (v_merge == Some("continue")).then_some(true),
@@ -3413,6 +3444,7 @@ fn lower_image_values(
         inline_shape: None,
         inline_chart: None,
         inline_math: None,
+        deleted_math: false,
         baseline_depth: None,
         horizontal_rule: map_bool(values, "horizontalRule").filter(|rule| *rule),
         is_insertion: formatting.is_insertion,
@@ -3610,6 +3642,7 @@ fn lower_shape_block<T: ReadTxn>(
     let text_box = map_bool(&values, "textBox") == Some(true) || shape_type == "textBox";
     Ok(Some((
         ShapeBlock {
+            is_deletion: false,
             sdt_groups: None,
             id: BlockId::Str(format!("shape:{pm_start}")),
             shape_type,
@@ -3857,6 +3890,7 @@ fn lower_chart_block(
         env,
     );
     Ok(Some(ChartBlock {
+        is_deletion: false,
         sdt_groups: None,
         id: BlockId::Str(
             pm_start
@@ -4315,15 +4349,26 @@ fn lower_floating_table(value: &std::collections::HashMap<String, Any>) -> Float
 
 fn lower_cell_padding(
     tc_pr: &std::collections::HashMap<String, Any>,
+    row_margins: [Option<f64>; 4],
     table_margins: Option<&std::collections::HashMap<String, Any>>,
     default_margins: DefaultCellMargins,
 ) -> BoxEdges {
     let cell_margins = tc_pr.get("margins").and_then(any_map);
+    let row_side = |key: &str| {
+        match key {
+            "top" => row_margins[0],
+            "right" => row_margins[1],
+            "bottom" => row_margins[2],
+            _ => row_margins[3],
+        }
+        .map(twips_to_pixels)
+    };
     let side = |key: &str| {
         cell_margins
             .and_then(|margins| map_number(margins, key))
             .map(twips_to_pixels)
             .filter(|value| *value >= 0.0)
+            .or_else(|| row_side(key))
             .or_else(|| {
                 table_margins
                     .and_then(|margins| map_number(margins, key))
@@ -4388,7 +4433,7 @@ fn style_cell_margins(
     DefaultCellMargins(sides.map(|side| side.unwrap_or(0.0)))
 }
 
-/// A table the seed never projected, in the parsed model shape its style resolution reads.
+/// The current table grid and properties used to resolve cell styles.
 fn unseeded_style_table(
     tbl_pr: &std::collections::HashMap<String, Any>,
     grid: &[Any],
@@ -4807,8 +4852,14 @@ fn retain_visible_drawings(
     env: &RenderEnv,
     opaque_sequences: &mut BTreeSet<String>,
 ) {
-    drawings.retain(|drawing| {
+    drawings.retain_mut(|drawing| {
         if drawing.visible(env) {
+            let deleted = drawing.formatting.is_deletion == Some(true);
+            match &mut drawing.block {
+                LayoutBlock::Shape(shape) => shape.is_deletion = deleted,
+                LayoutBlock::Chart(chart) => chart.is_deletion = deleted,
+                _ => {}
+            }
             return true;
         }
         if !drawing.revision_hidden
@@ -4990,6 +5041,7 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         inline_shape,
         inline_chart,
         inline_math: None,
+        deleted_math: false,
         baseline_depth: None,
         horizontal_rule: None,
         is_insertion: formatting.is_insertion,
@@ -5379,6 +5431,9 @@ fn flush_paragraph(
                 std::mem::take(fallback),
                 run.formatting.font_size,
             );
+            if let RawRunKind::Image(image) = &mut run.kind {
+                image.deleted_math = run.formatting.is_deletion == Some(true);
+            }
         }
     }
     if toc_entry {
@@ -5452,7 +5507,7 @@ fn flush_paragraph(
     paragraph
 }
 
-/// The styled cell paragraph whose pilcrow is the first one in `chunks`.
+/// The cell paragraph whose pilcrow is the first one in `chunks`.
 fn next_cell_paragraph<T: ReadTxn>(
     cell: &cell_text::CellText,
     story_id: &str,
@@ -5806,7 +5861,11 @@ fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
             width: None,
             leader_glyphs: None,
         }),
-        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun { pm_start, pm_end }),
+        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun {
+            is_deletion: raw.formatting.is_deletion == Some(true),
+            pm_start,
+            pm_end,
+        }),
         RawRunKind::Image(mut image) => {
             image.pm_start = pm_start;
             image.pm_end = pm_end;
@@ -6803,6 +6862,7 @@ fn lower_math_kind(
         inline_shape: None,
         inline_chart: None,
         inline_math: Some(Box::new(layout)),
+        deleted_math: false,
         baseline_depth: Some(depth),
         horizontal_rule: None,
         is_insertion: None,
@@ -8177,7 +8237,8 @@ mod tests {
             ("left".to_owned(), Any::Number(108.0)),
             ("right".to_owned(), Any::Number(108.0)),
         ]);
-        let padding = lower_cell_padding(&cell, Some(&table), DefaultCellMargins([0.0; 4]));
+        let padding =
+            lower_cell_padding(&cell, [None; 4], Some(&table), DefaultCellMargins([0.0; 4]));
         assert_eq!(padding.left, 0.0);
         assert!((padding.right - 7.2).abs() < 1e-10);
     }
@@ -8186,7 +8247,7 @@ mod tests {
     fn unset_cell_sides_take_the_resolved_default_margins() {
         let empty = std::collections::HashMap::new();
         let normal_table = DefaultCellMargins([0.0, 108.0, 0.0, 108.0]);
-        let padding = lower_cell_padding(&empty, None, normal_table);
+        let padding = lower_cell_padding(&empty, [None; 4], None, normal_table);
         assert!((padding.left - 7.2).abs() < 1e-10);
         assert!((padding.right - 7.2).abs() < 1e-10);
         assert_eq!((padding.top, padding.bottom), (0.0, 0.0));
@@ -8194,13 +8255,14 @@ mod tests {
             ("left".to_owned(), Any::Number(0.0)),
             ("top".to_owned(), Any::Number(60.0)),
         ]);
-        let padding = lower_cell_padding(&empty, Some(&table), normal_table);
+        let padding = lower_cell_padding(&empty, [None; 4], Some(&table), normal_table);
         assert_eq!(padding.left, 0.0);
         assert!((padding.right - 7.2).abs() < 1e-10);
         assert!((padding.top - 4.0).abs() < 1e-10);
         assert_eq!(padding.bottom, 0.0);
         let padding = lower_cell_padding(
             &empty,
+            [None; 4],
             None,
             style_cell_margins(&empty, &RenderEnv::default(), None),
         );

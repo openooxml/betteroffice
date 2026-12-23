@@ -10,7 +10,7 @@ use docx_parse::{drawingml::resolve_color_value_to_hex, scalars::ColorValue};
 use ooxml_drawingml::ColorTransform;
 use serde_json::{Map, Value, json};
 
-use super::RenderEnv;
+use super::{RenderEnv, RevisionPreview};
 use crate::fmath;
 
 const EMU_PER_INCH: f64 = 914_400.0;
@@ -245,6 +245,7 @@ fn lower_shape(
     let position = shape_position(shape);
 
     Some(ShapeBlock {
+        is_deletion: false,
         sdt_groups: None,
         id: BlockId::Str(block_id),
         shape_type,
@@ -783,7 +784,8 @@ fn shape_content_runs(
                 .flat_map(|child| shape_content_runs(child, depth + 1, nested_sequences, styles))
                 .collect()
         }
-        Some("inlineSdt") => array(content, "content")
+        Some("insertion" | "moveTo") if rejected(content, styles.env) => Vec::new(),
+        Some("inlineSdt" | "insertion" | "moveTo") => array(content, "content")
             .into_iter()
             .flatten()
             .flat_map(|child| shape_content_runs(child, depth + 1, nested_sequences, styles))
@@ -818,6 +820,13 @@ fn shape_content_runs(
         Some("simpleField") => vec![shape_field_run(content, styles)],
         _ => Vec::new(),
     }
+}
+
+/// Whether the decisions previewed reject the revision `content` wraps.
+fn rejected(content: &Value, env: &RenderEnv) -> bool {
+    field(content, "info")
+        .and_then(|info| crate::session::args::json_to_any(&json!({"info": info})).ok())
+        .is_some_and(|info| env.revision_decision(&info) == Some(RevisionPreview::Rejected))
 }
 
 /// Content too deep to lower still names its SEQ fields, so their sequences
@@ -974,6 +983,7 @@ fn shape_document_runs(run: &Value, styles: &ShapeRunStyles<'_>) -> Vec<Run> {
                 leader_glyphs: None,
             })),
             Some("break") => Some(Run::LineBreak(LineBreakRun {
+                is_deletion: formatting.is_deletion == Some(true),
                 pm_start: None,
                 pm_end: None,
             })),
@@ -1807,6 +1817,25 @@ mod tests {
             matches!(&deep[..], [Run::Field(field)] if field.fallback.as_deref() == Some("p")),
             "{deep:?}"
         );
+    }
+
+    #[test]
+    fn shape_text_shows_a_tracked_insertion_until_its_rejection_is_previewed() {
+        let run = json!({"type": "run", "content": [{"type": "text", "text": "new"}]});
+        let shown = |kind: &str, env: &RenderEnv| {
+            let info = json!({"id": 5, "info": {"id": 7}});
+            let revision = json!({"type": kind, "info": info, "content": [run]});
+            let shape = json!({"shapeType": "rect",
+                "textBody": {"content": [{"type": "paragraph", "content": [revision]}]}});
+            let shape = lower_shape_json(&shape, 1, env).unwrap();
+            shape.inner_text.unwrap()[0].runs.len()
+        };
+        let rejected = RenderEnv::default().with_revision_preview("5", RevisionPreview::Rejected);
+        for kind in ["insertion", "moveTo"] {
+            assert_eq!(shown(kind, &RenderEnv::default()), 1);
+            assert_eq!(shown(kind, &rejected), 0);
+        }
+        assert_eq!(shown("deletion", &RenderEnv::default()), 0);
     }
 
     #[test]

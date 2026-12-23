@@ -1,7 +1,7 @@
 //! statistical functions. numeric aggregations ignore text/bool/blank inside
 //! references, coerce literal arguments, propagate errors.
 
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use xlsx_model::{CellRef, CellValue, ErrorValue, SheetId};
 

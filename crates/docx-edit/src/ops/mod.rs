@@ -651,12 +651,17 @@ pub(crate) fn adopt_pilcrow(
     survivor: &MapRef,
     donor_para_id: &str,
     donor_props: &[(String, Any)],
+    preserve: &[&str],
 ) {
     let keep_section = has_section_mark(survivor, txn);
     let existing: Vec<String> = survivor
         .iter(txn)
+        .filter(|(key, _)| {
+            *key != KIND_KEY
+                && !preserve.contains(key)
+                && !(keep_section && section_or_identity(key))
+        })
         .map(|(key, _)| key.to_string())
-        .filter(|key| key != KIND_KEY && !(keep_section && section_or_identity(key)))
         .collect();
     for key in existing {
         survivor.remove(txn, &key);

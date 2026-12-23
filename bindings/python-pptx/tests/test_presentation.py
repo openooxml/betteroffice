@@ -215,6 +215,59 @@ def test_add_shape_applies_preset_defaults(deck):
     assert added.geometry == "roundRect"
     assert added.fill_color == "#123456"
     assert "adj" in added.adjustments
+    assert added.text_anchor is None
+
+
+def test_add_shape_and_text_box_support_embedded_text_and_anchor(deck):
+    card_edit = deck.add_shape(
+        0,
+        "roundRect",
+        x=100_000,
+        y=200_000,
+        width=2_000_000,
+        height=900_000,
+        fill="#EEF2FF",
+        name="Service Card",
+        text="Service Node",
+        bold=True,
+        font_size=14.0,
+        color="#1E1B4B",
+        text_anchor="ctr",
+    )
+    footer_edit = deck.add_text_box(
+        0,
+        x=100_000,
+        y=1_300_000,
+        width=2_000_000,
+        height=400_000,
+        text="Bottom",
+        name="Footer",
+        text_anchor="b",
+    )
+
+    card = deck[0].shapes[card_edit.index]
+    assert card.name == "Service Card"
+    assert card.fill_color == "#EEF2FF"
+    assert card.text == "Service Node"
+    assert card.stories[0].paragraphs[0].runs[0].bold is True
+    assert card.text_anchor == "ctr"
+
+    footer = deck[0].shapes[footer_edit.index]
+    assert footer.text_anchor == "b"
+
+    reopened = bo.Presentation.open(deck.save())
+    reloaded_card = next(s for s in reopened[0].shapes if s.name == "Service Card")
+    assert reloaded_card.text == "Service Node"
+    assert reloaded_card.text_anchor == "ctr"
+    reloaded_footer = next(s for s in reopened[0].shapes if s.name == "Footer")
+    assert reloaded_footer.text_anchor == "b"
+
+    with pytest.raises(ValueError, match="text_anchor"):
+        deck.add_text_box(0, x=0, y=0, width=100, height=100, text="x", text_anchor="middle")
+    with pytest.raises(ValueError, match="require text"):
+        deck.add_shape(0, "rect", x=0, y=0, width=100, height=100, text_anchor="ctr")
+    with pytest.raises(ValueError, match="require text"):
+        deck.add_shape(0, "rect", x=0, y=0, width=100, height=100, bold=True)
 
 
 def test_remove_shape(deck):

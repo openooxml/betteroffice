@@ -308,7 +308,7 @@ export class PeerlessWorkbookSession {
 }
 
 export type PeerlessSessionWorkbookProps = Omit<EditableSessionWorkbookProps, 'onReady'>
-  & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts' | 'autosave' | 'onSaveState'> & {
+  & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts' | 'autosave' | 'onSaveState' | 'formatLocale'> & {
   collaboration?: XlsxEditorCollaborationOptions;
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
 };

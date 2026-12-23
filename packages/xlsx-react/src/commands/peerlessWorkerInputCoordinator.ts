@@ -681,6 +681,7 @@ export function createPeerlessWorkerInputCoordinator(
       try {
         const target = options.target ?? hooks.draftTarget?.(value) ?? hooks.target(value.sheet, value.row, value.col);
         const edit = (input: string): PeerlessWorkerCommandInput => ({ kind: 'editCell', payload: {
+          ...value.numberSeparators && { numberSeparators: value.numberSeparators },
           args: [value.sheet, value.row, value.col, input], target,
         } });
         const gated = hooks.gateCommit?.(value, target) ?? null;
@@ -815,6 +816,7 @@ export function createPeerlessWorkerInputCoordinator(
         const captured = captureComposition(finished);
         const target = hooks.draftTarget?.(captured) ?? hooks.target(captured.sheet, captured.row, captured.col);
         return { kind: 'editCell', payload: {
+          ...captured.numberSeparators && { numberSeparators: captured.numberSeparators },
           args: [captured.sheet, captured.row, captured.col, captured.value], target,
         } };
       }, run: () => {

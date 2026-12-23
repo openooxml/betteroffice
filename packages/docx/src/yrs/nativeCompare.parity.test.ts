@@ -44,6 +44,7 @@ function cases(): Case[] {
       options: { ...OPTIONS, granularity },
       nativeRefusal: 'unprojected Fields/unsourcedTab',
     })),
+    { name: 'properties', pair: redlines.properties(), options: OPTIONS },
     { name: 'blocks', pair: redlines.blocks(), options: OPTIONS },
     { name: 'repeated ids', pair: redlines.repeatedIds(), options: OPTIONS },
     ...refusalCases().flatMap(([original, revised, code]) =>

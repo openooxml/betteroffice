@@ -716,6 +716,55 @@ describe('PPTX wasm boundary', () => {
     }
   });
 
+  test('added embedded-text shape and textAnchor survive saving and reopening', async () => {
+    const source = openPresentation(await singleSlideFixture(''));
+    try {
+      const slideId = source.snapshot().slides[0]!.id;
+      const card = source.addShape(slideId, {
+        name: 'Service Card',
+        geometry: 'roundRect',
+        rect: { x: 100_000, y: 200_000, width: 2_400_000, height: 1_000_000 },
+        fill: '#EEF2FF',
+        text: 'Service Node',
+        style: { bold: true, fontSizePt: 14, color: '#1E1B4B' },
+        textAnchor: 'ctr',
+      });
+      const footer = source.addTextBox(slideId, {
+        name: 'Footer',
+        rect: { x: 100_000, y: 1_400_000, width: 2_400_000, height: 400_000 },
+        text: 'Bottom aligned',
+        style: {},
+        textAnchor: 'b',
+      });
+      const live = source.snapshot().slides[0]!.shapes;
+      const liveCard = live.find((shape) => shape.id === card.shapeId)!;
+      expect(liveCard.textBox).toBeUndefined();
+      expect(liveCard.textAnchor).toBe('ctr');
+      expect(liveCard.textStories[0]!.paragraphs[0]!.runs[0]!.text).toBe('Service Node');
+      expect(live.find((shape) => shape.id === footer.shapeId)!.textAnchor).toBe('b');
+
+      const saved = source.save();
+      const zip = await JSZip.loadAsync(saved);
+      const slideXml = await zip.file('ppt/slides/slide1.xml')!.async('string');
+      expect(slideXml).toContain('<a:bodyPr anchor="ctr"/>');
+      expect(slideXml).toContain('<a:bodyPr anchor="b"/>');
+
+      const reopened = openPresentation(saved);
+      try {
+        const shapes = reopened.snapshot().slides[0]!.shapes;
+        const reopenedCard = shapes.find((shape) => shape.name === 'Service Card')!;
+        expect(reopenedCard.textAnchor).toBe('ctr');
+        expect(reopenedCard.resolvedFillColor).toBe('#EEF2FF');
+        expect(reopenedCard.textStories[0]!.paragraphs[0]!.runs[0]!.text).toBe('Service Node');
+        expect(shapes.find((shape) => shape.name === 'Footer')!.textAnchor).toBe('b');
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      source.dispose();
+    }
+  });
+
   test('edits survive a save and reopen', () => {
     const source = openPresentation(fixture, { clientId: 9005 });
     const slide = source.snapshot().slides[0];

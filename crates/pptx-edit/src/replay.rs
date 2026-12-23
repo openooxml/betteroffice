@@ -338,11 +338,28 @@ impl WireOp {
             )?,
             "addTextBox" if self.args.len() >= 2 => fields(
                 &self.args[1],
-                &["name", "rect", "text", "style", "autofit", "textInsets"],
+                &[
+                    "name",
+                    "rect",
+                    "text",
+                    "style",
+                    "textAnchor",
+                    "autofit",
+                    "textInsets",
+                ],
             )?,
-            "addShape" if self.args.len() >= 2 => {
-                fields(&self.args[1], &["name", "geometry", "rect", "fill"])?
-            }
+            "addShape" if self.args.len() >= 2 => fields(
+                &self.args[1],
+                &[
+                    "name",
+                    "geometry",
+                    "rect",
+                    "fill",
+                    "text",
+                    "style",
+                    "textAnchor",
+                ],
+            )?,
             "addLine" if self.args.len() >= 2 => {
                 fields(&self.args[1], &["name", "from", "to", "geometry", "stroke"])?;
                 if let Some(from) = self.args[1].get("from") {
@@ -1568,5 +1585,56 @@ mod tests {
                 bottom: Some(0),
             })
         );
+    }
+
+    #[test]
+    fn add_shape_replay_accepts_embedded_text_and_anchor_and_rejects_unknown_fields() {
+        let (worker, peer) = pair();
+        let slide = worker.snapshot().unwrap().slides[0].id.clone();
+        let rect = json!({"x": 100, "y": 200, "width": 1_200_000, "height": 600_000});
+        let bad = json!({
+            "sequence": 1,
+            "baseVersion": worker.version(),
+            "op": {
+                "method": "addShape",
+                "args": [slide, {
+                    "name": "Bad",
+                    "geometry": "roundRect",
+                    "rect": rect,
+                    "text": "Card",
+                    "unknownField": true
+                }]
+            }
+        });
+        assert!(worker.replay_json(&bad.to_string()).is_err());
+
+        let result = apply_pair(
+            &worker,
+            &peer,
+            &json!({
+                "method": "addShape",
+                "args": [slide, {
+                    "name": "Card",
+                    "geometry": "roundRect",
+                    "rect": rect,
+                    "fill": "#EEF2FF",
+                    "text": "Service Node",
+                    "style": {"bold": true, "fontSizePt": 14},
+                    "textAnchor": "ctr"
+                }]
+            }),
+        );
+        let shape_id = result["outcome"]["result"]["shapeId"].as_str().unwrap();
+        let shape = worker.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == shape_id)
+            .cloned()
+            .unwrap();
+        assert!(!shape.text_box);
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.text_stories.len(), 1);
+        assert_eq!(shape.text_stories[0].plain_text(), "Service Node");
+        assert_eq!(peer.snapshot().unwrap(), worker.snapshot().unwrap());
     }
 }
