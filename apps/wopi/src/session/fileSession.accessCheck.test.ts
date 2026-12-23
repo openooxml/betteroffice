@@ -172,6 +172,31 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
+  test("the edits of one who may only read any more are still offered when the host refuses the others", async () => {
+    const s = await openShared();
+    const reply = s.h.host.fetch.bind(s.h.host);
+    let down = true;
+    s.h.host.fetch = async (request: Request) => {
+      const url = new URL(request.url);
+      const token = url.searchParams.get("access_token");
+      if (request.headers.get("X-WOPI-Override") === "PUT" && (down || token === "tok-b")) return new Response(null, { status: down ? 503 : 403 });
+      const response = await reply(request);
+      if (token !== "tok-a" || request.method !== "GET" || url.pathname.endsWith("/contents")) return response;
+      return Response.json({ ...(await response.json() as object), UserCanWrite: false });
+    };
+    try {
+      expect(s.type(s.a.user.id, "offered ").accepted).toBe(true);
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.a.user.canWrite).toBe(false);
+      expect(await s.saved("offered")).toBe(false);
+      down = false;
+      await s.pass(AUTOSAVE_MS);
+      expect(await s.saved("offered")).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
   test("two users who may only read any more are both viewers while a third saves", async () => {
     const s = await openShared();
     const c = await s.join("tok-c", "edit");
@@ -428,7 +453,7 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
-  test("a refusal before a long absence does not count when the user is back", async () => {
+  test("a few refusals do not put a user out, however long they were away in between", async () => {
     const s = await openShared();
     try {
       s.answers["tok-b"] = 403;

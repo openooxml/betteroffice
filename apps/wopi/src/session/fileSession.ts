@@ -1074,11 +1074,11 @@ export class FileSession {
     refused.push(user);
   }
 
-  /** The next writer who may still write to the file, so that a refused save is not uploaded once per writer. */
+  /** The next writer who may still write to the file, so that a refused save is not uploaded once per writer. One who may only read for now is not asked about: the host decides on the upload. */
   async #nextWriter(tried: Set<string>, refused: UserSession[]): Promise<UserSession | null> {
     while (tried.size < MAX_USERS_PER_TRY) {
       const user = this.#pickToken([], tried);
-      if (!user) return null;
+      if (!user || user.writePaused) return user;
       try {
         if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return user;
         tried.add(user.accessToken);
