@@ -301,6 +301,25 @@ fn each_equation_cell_uses_its_own_fallback() {
     assert_eq!(md.matches(MARKER).count(), 2);
 }
 
+#[test]
+fn lists_of_two_equation_cells_stay_apart() {
+    let mut shapes = equation_table();
+    for (text, level) in [("Kept", 0), ("Filled", 2)] {
+        let runs = format!("<a:r><a:t>{text}</a:t></a:r><eq:m/>");
+        let item =
+            format!(r#"<a:p><a:pPr lvl="{level}"><a:buChar char="•"/></a:pPr>{runs}"#);
+        shapes = shapes.replace(&format!("<a:p>{runs}"), &item);
+    }
+    let options = PptxMarkdownOptions {
+        block_markers: Some(false),
+        ..Default::default()
+    };
+    let md = render_pptx_markdown(&export(&shapes), &options)
+        .unwrap()
+        .markdown;
+    assert!(md.ends_with(&format!("\n- Kept{MARKER}\n* {MARKER}\n")), "{md}");
+}
+
 fn long_equation_table() -> String {
     let fallback = walk::tests::table_shape(20, false);
     let choice = fallback.replace("<a:r><a:t>right 19</a:t></a:r>", "<eq:m/>");

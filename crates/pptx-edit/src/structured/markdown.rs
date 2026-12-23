@@ -1996,27 +1996,6 @@ mod tests {
     }
 
     #[test]
-    fn each_story_of_a_shape_starts_its_own_list() {
-        let item = |level: usize| {
-            format!(
-                r#"<a:p><a:pPr lvl="{level}"><a:buChar char="•"/></a:pPr><a:r><a:t>L{level}</a:t></a:r></a:p>"#
-            )
-        };
-        let shapes = shape(2, &item(0)) + &shape(3, &item(2));
-        let mut content = exported(&deck_with_shapes(&shapes));
-        let second = content.slides[0].shapes.pop().unwrap();
-        content.slides[0].shapes[0].stories.extend(second.stories);
-        for (block_markers, expected) in [(true, "\n- L2\n"), (false, "- L0\n* L2\n")] {
-            let options = PptxMarkdownOptions {
-                block_markers: Some(block_markers),
-                ..Default::default()
-            };
-            let text = render_pptx_markdown(&content, &options).unwrap().markdown;
-            assert!(text.ends_with(expected), "{text}");
-        }
-    }
-
-    #[test]
     fn marker_free_empty_reply_gets_a_blank_line_after_comment_text() {
         for (comment, reply) in [("Text", ""), ("Text", " "), (" ", "")] {
             let mut content = exported(&deck_with_shapes(""));
