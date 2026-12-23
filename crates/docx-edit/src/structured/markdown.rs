@@ -13,8 +13,8 @@ use ooxml_text::math::{math_delimiter, math_neighbours};
 
 use super::{
     Block, BlockKind, BreakType, CachedResult, Diagnostic, DiagnosticCode, DocxLayoutMap,
-    DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, FormattingMark,
-    FragmentSlice, HeadingInfo, Inline, InlineKind, Link, ListInfo, MarkdownAnchor,
+    DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, Exported,
+    FormattingMark, FragmentSlice, HeadingInfo, Inline, InlineKind, Link, ListInfo, MarkdownAnchor,
     MarkdownContent, MarkdownOptions, NoteKind, PageFragment, PageMarkdownOptions, Revision,
     RevisionKind, Severity, StoryKind, TableData, TableRow, TextBoxes, VerticalMerge, byte_limit,
     export_fingerprint, invalid_options, span_savings,
@@ -125,7 +125,7 @@ pub(super) fn render(
     max_bytes: Option<u32>,
     pages: HashMap<String, String>,
     omit_hidden: bool,
-    boxes: Option<&TextBoxes>,
+    export: Option<&Exported>,
 ) -> Result<MarkdownContent, ExportFailure> {
     let max_bytes = byte_limit(max_bytes)?;
     let mut renderer = Renderer {
@@ -140,10 +140,11 @@ pub(super) fn render(
         in_list: false,
         paragraph_math: None,
         quoting: false,
-        boxes,
+        export,
         omit_hidden,
         pages,
     };
+    let boxes = export.map(|export| &export.boxes);
     let hidden_notes = omit_hidden.then(|| hidden_notes(content, boxes));
     'stories: for story in &content.stories {
         let note = match (story.kind, story.note_id.as_deref()) {
@@ -217,6 +218,8 @@ const UNLINKED: &str =
     "Link targets other than http, https, mailto and internal anchors are not linked.";
 const HIDDEN: &str = "Hidden text is left out.";
 pub(super) const HIDDEN_VISIBLE: &str = "Hidden text is rendered as visible text.";
+const UNKNOWN_SYMBOLS: &str =
+    "Symbol characters without a known Unicode character are written as stored.";
 
 #[derive(Default)]
 struct Renderer<'a> {
@@ -234,7 +237,7 @@ struct Renderer<'a> {
     in_list: bool,
     paragraph_math: Option<bool>,
     quoting: bool,
-    boxes: Option<&'a TextBoxes>,
+    export: Option<&'a Exported>,
     omit_hidden: bool,
     /// Page markers by block id.
     pages: HashMap<String, String>,
@@ -936,17 +939,23 @@ impl<'a> Renderer<'a> {
 
     fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
         let mut output = self.block_start(block);
+        let start = output.len();
+        let mut indent = if prefix.is_some() { 4 } else { 0 };
         let prefix = prefix.unwrap_or_default();
-        let mut indent = 0;
+        let boxed_note = !prefix.is_empty() && !self.boxes(block).is_empty();
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
-                let text = self.inlines(&paragraph.inlines);
+                let text = if boxed_note {
+                    lines(self.trimmed_inlines(&paragraph.inlines).trim_start())
+                } else {
+                    lines(&self.inlines(&paragraph.inlines))
+                };
                 if !text.is_empty()
                     || !prefix.is_empty()
                     || (!self.quoting && self.boxes(block).is_empty())
                 {
                     output.push_str(prefix);
-                    output.push_str(&lines(&text));
+                    output.push_str(&text);
                     output.push_str("\n\n");
                 }
             }
@@ -988,7 +997,7 @@ impl<'a> Renderer<'a> {
                     .trim_start_matches(|ch: char| ch != ' ')
                     .trim_start_matches(' ');
                 let level = usize::from(list.level) * 4;
-                indent = level + item.len() - content.len();
+                indent += level + item.len() - content.len();
                 output.push_str(prefix);
                 let _ = writeln!(output, "{:level$}{item}", "");
                 self.in_list = true;
@@ -1030,6 +1039,10 @@ impl<'a> Renderer<'a> {
             }
         }
         if let Some(inlines) = paragraph_of(block) {
+            // An empty line after its label ends a note, so a box alone starts on that line.
+            if boxed_note && output[start..].trim_end() == prefix.trim_end() {
+                output.truncate(start + prefix.len());
+            }
             self.quotes(block, &mut output, Some(indent));
             let results = result_blocks(inlines);
             if !results.is_empty() {
@@ -1047,8 +1060,8 @@ impl<'a> Renderer<'a> {
     }
 
     fn boxes(&self, block: &Block) -> &'a [Vec<Block>] {
-        self.boxes
-            .and_then(|boxes| boxes.get(&block.id))
+        self.export
+            .and_then(|export| export.boxes.get(&block.id))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
@@ -1072,11 +1085,12 @@ impl<'a> Renderer<'a> {
                     inner.push_str(&self.render_block(child, None));
                 }
                 self.in_list = in_list;
-                let joined = output.is_empty() || output.ends_with("\n\n");
+                let joined = !output.ends_with('\n') || output.ends_with("\n\n");
                 if !joined && !(in_list && index == 0) {
                     output.push('\n');
                 }
                 for line in inner.trim_end().lines() {
+                    let indent = if output.ends_with('\n') { indent } else { 0 };
                     let _ = write!(output, "{:indent$}>", "");
                     if !line.is_empty() {
                         output.push(' ');
@@ -1329,9 +1343,7 @@ impl<'a> Renderer<'a> {
             return String::new();
         }
         if !text.is_ascii() && text.contains(|ch| matches!(ch, '\u{f000}'..='\u{f0ff}')) {
-            self.lossy(
-                "Symbol characters without a known Unicode character are written as stored.",
-            );
+            self.lossy(UNKNOWN_SYMBOLS);
         }
         self.literal(encoded(text, html), html)
     }
@@ -1429,7 +1441,7 @@ impl<'a> Renderer<'a> {
         format!("<a href=\"{href}\"{title}>{text}</a>")
     }
 
-    /// [`Renderer::inlines`] of a heading or list item, whose leading whitespace is trimmed.
+    /// [`Renderer::inlines`] of a block whose leading whitespace is trimmed.
     fn trimmed_inlines(&mut self, inlines: &[Inline]) -> String {
         self.trimming = true;
         let text = self.inlines(inlines);
@@ -1473,6 +1485,14 @@ impl<'a> Renderer<'a> {
                 .any(|inline| inline_visible(inline) == Some(false));
         if hidden {
             self.lossy(HIDDEN);
+        }
+        if let Some(export) = self.export
+            && inlines.iter().any(|inline| {
+                export.unknown_symbols.contains(&inline.id)
+                    && !(hidden && inline_visible(inline) == Some(false))
+            })
+        {
+            self.lossy(UNKNOWN_SYMBOLS);
         }
         let quoting = self.quoting;
         if !hidden && !quoting {

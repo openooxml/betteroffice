@@ -45,6 +45,9 @@ const MAX_DIAGNOSTICS_PER_CODE: usize = 100;
 /// The client id of the private documents field results and comment bodies are read through.
 const SCRATCH_CLIENT_ID: u64 = 1;
 
+/// Stands for the id of text with a symbol whose character is unknown until its block is numbered.
+const UNKNOWN_SYMBOL: &str = "symbol";
+
 /// A lower bound of the serialized size of one inline beyond its text.
 const INLINE_OVERHEAD: usize = 48;
 
@@ -382,7 +385,9 @@ fn number_inlines(
                 ..
             } => number_blocks(blocks, &id, boxes, revisions, &enclosing()),
             _ => {
-                if !inline.id.is_empty() {
+                if inline.id == UNKNOWN_SYMBOL {
+                    boxes.unknown_symbols.insert(id.clone());
+                } else if !inline.id.is_empty() {
                     let inherited = [inline.revisions.as_slice(), wrappers, revisions].concat();
                     if boxes.attach(&inline.id, owner, &inherited) {
                         return false;
@@ -418,6 +423,9 @@ fn join(previous: Option<&mut Inline>, inline: &Inline, across_box: bool) -> Opt
         return None;
     }
     let extra = previous.join_text(inline)?;
+    if inline.id == UNKNOWN_SYMBOL {
+        previous.id.clone_from(&inline.id);
+    }
     if let (Anchor::Range(before), Anchor::Range(after)) = (&mut previous.anchor, &inline.anchor) {
         before.end = after.end.clone();
     }
@@ -934,17 +942,26 @@ impl<'a> Exporter<'a> {
         self.grow(0, leaf)
     }
 
-    fn text_inline(&mut self, text: &str, symbols: Option<Symbols>) -> Option<InlineKind> {
-        let display_text = symbols.and_then(|fonts| fonts.display_text(text));
+    /// The content of a text, and the id it has until its block is numbered.
+    fn text_inline(
+        &mut self,
+        text: &str,
+        symbols: Option<Symbols>,
+    ) -> Option<(String, InlineKind)> {
+        let (display_text, unknown) =
+            symbols.map_or((None, false), |fonts| fonts.display_text(text));
+        let id = if unknown && self.options.text_limit.is_some() {
+            UNKNOWN_SYMBOL
+        } else {
+            ""
+        };
         if let Some(shown) = &display_text
             && !self.grow(0, shown.len())
         {
             return None;
         }
-        Some(InlineKind::Text {
-            text: text.to_owned(),
-            display_text,
-        })
+        let text = text.to_owned();
+        Some((id.to_owned(), InlineKind::Text { text, display_text }))
     }
 
     /// Joins adjacent text of one attribution, looking past drawings replaced by quotes.
@@ -1185,6 +1202,7 @@ impl<'a> Exporter<'a> {
         Exported {
             structure: self.content,
             boxes: self.boxes.by_block,
+            unknown_symbols: self.boxes.unknown_symbols,
         }
     }
 
@@ -3450,12 +3468,12 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            let Some(content) = self.text_inline(segment, symbols) else {
+                            let Some((id, content)) = self.text_inline(segment, symbols) else {
                                 break;
                             };
                             let width = segment.encode_utf16().count() as u32;
                             let text = Inline {
-                                id: String::new(),
+                                id,
                                 anchor: range(raw, raw + width),
                                 marks: marks.clone(),
                                 link: link.clone(),
@@ -3908,14 +3926,14 @@ impl<'a> Exporter<'a> {
             CachedResult::Inline {
                 inlines: if !display.is_empty()
                     && self.grow(0, display.len() + INLINE_OVERHEAD)
-                    && let Some(content) = self.text_inline(display, symbols)
+                    && let Some((id, content)) = self.text_inline(display, symbols)
                 {
                     let mut marks = base.marks.clone();
                     if hidden && !any_flag(attrs.as_ref().and_then(|attrs| attrs.get("hidden"))) {
                         marks = self.without_hidden(marks.unwrap_or_default());
                     }
                     vec![Inline {
-                        id: String::new(),
+                        id,
                         anchor: ctx.anchor(base.anchor.clone()),
                         marks,
                         link: base.link.clone(),
@@ -4184,10 +4202,15 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            let Some(content) = self.text_inline(segment, child.symbols) else {
+                            let Some((id, content)) = self.text_inline(segment, child.symbols)
+                            else {
                                 break;
                             };
-                            if !self.push_text(&mut inlines, 0, child.inline(content)) {
+                            let text = Inline {
+                                id,
+                                ..child.inline(content)
+                            };
+                            if !self.push_text(&mut inlines, 0, text) {
                                 break;
                             }
                         }

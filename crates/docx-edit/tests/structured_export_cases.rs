@@ -2957,6 +2957,71 @@ fn a_reference_inside_a_box_keeps_a_note_with_a_hidden_body_reference() {
     assert!(result.markdown.contains("[^fn-1]: Note text"));
 }
 
+fn note_export(kind: &str, props: &str, blocks: &str) -> MarkdownContent {
+    let (part, story) = match kind {
+        "footnote" => ("footnotes", StorySelection::Footnotes),
+        _ => ("endnotes", StorySelection::Endnotes),
+    };
+    let notes = format!(
+        r#"<w:{part} {}><w:{kind} w:id="1">{blocks}</w:{kind}></w:{part}>"#,
+        fixture::namespaces()
+    );
+    let body =
+        format!(r#"<w:p><w:r><w:rPr>{props}</w:rPr><w:{kind}Reference w:id="1"/></w:r></w:p>"#);
+    let bytes = Package::new(&body)
+        .part(&format!("{part}.xml"), "rIdNotes", part, part, &notes)
+        .bytes();
+    let options = with_stories(RevisionView::Accepted, &[StorySelection::Body, story]);
+    export_docx_markdown(&bytes, &options).unwrap()
+}
+
+fn note_markdown(kind: &str, blocks: &str) -> String {
+    note_export(kind, "", blocks).markdown
+}
+
+#[test]
+fn a_box_in_a_note_is_quoted_inside_the_note() {
+    let two = format!("<w:p>{}</w:p><w:p>{}</w:p>", run("One"), run("Two"));
+    let mark = "<w:r><w:footnoteRef/></w:r>".to_owned();
+    for (content, expected) in [
+        (
+            run("Note") + &box_run(1, &two),
+            "Note\n\n    > One\n    >\n    > Two\n",
+        ),
+        (
+            mark + &run(" ") + &box_run(1, &two),
+            "> One\n    >\n    > Two\n",
+        ),
+        (run("    ") + &box_run(1, &two), "> One\n    >\n    > Two\n"),
+        (
+            box_text(1, "One") + &box_text(2, "Two"),
+            "> One\n\n    > Two\n",
+        ),
+    ] {
+        for (kind, label) in [("footnote", "fn"), ("endnote", "en")] {
+            let markdown = note_markdown(kind, &format!("<w:p>{content}</w:p>"));
+            let expected = format!("\n[^{label}-1]: {expected}");
+            assert!(markdown.ends_with(&expected), "{markdown}");
+        }
+    }
+    let heading = r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>"#;
+    let markdown = note_markdown(
+        "footnote",
+        &format!("{heading}{}</w:p>", box_text(1, "Box")),
+    );
+    assert!(markdown.ends_with("\n[^fn-1]: > Box\n"), "{markdown}");
+    let item = numbered("0E820020", 1, 0, "Item")
+        .replace("</w:p>", &format!("{}</w:p>", box_text(1, "Box")));
+    let markdown = note_markdown("footnote", &item);
+    assert!(markdown.ends_with("\n[^fn-1]: - Item\n      > Box\n"));
+    let later = format!(
+        "<w:p>{}</w:p>{}",
+        run("Note"),
+        para("0E820021", &box_text(1, "Box"))
+    );
+    assert!(note_markdown("footnote", &later).ends_with(" -->\n\n> Box\n"));
+}
+
 #[test]
 fn a_box_and_its_owner_fit_or_stop_together() {
     let xml = format!(
@@ -3197,6 +3262,70 @@ fn symbol_runs_use_the_character_slot_and_keep_stored_offsets() {
         let (content, result) = symbol_export(&bytes);
         assert_text(&body(&content)[0], stored, shown);
         assert!(result.markdown.lines().any(|line| line == shown));
+    }
+}
+
+#[test]
+fn unknown_symbols_are_noted_once_however_they_are_stored() {
+    let symbols = |font: &str, text: &str, props: &str| {
+        let fonts = format!(r#"<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>"#);
+        format!("<w:r><w:rPr>{fonts}{props}</w:rPr><w:t>{text}</w:t></w:r>")
+    };
+    let unknown = symbols("Wingdings", "\u{ff}", "");
+    let slot =
+        r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Symbol"/></w:rPr><w:t>aæ</w:t></w:r>"#;
+    let field = format!(r#"<w:fldSimple w:instr=" QUOTE x ">{unknown}</w:fldSimple>"#);
+    let control = format!("<w:sdt><w:sdtContent>{unknown}</w:sdtContent></w:sdt>");
+    let boxed = box_run(1, &format!("<w:p>{unknown}</w:p>"));
+    let joined = run("Text") + &unknown;
+    let both = unknown.clone() + &symbols("Wingdings", "\u{f0ff}", "");
+    let note = para("0E700011", &unknown);
+    let hidden = note_export("footnote", "<w:vanish/>", &note);
+    assert!(hidden.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+    assert_note(&note_export("footnote", "", &note), SYMBOL_NOTE);
+    let long = para("0E700012", &(run(&"x".repeat(2_000)) + &unknown));
+    let limited = ExportOptions {
+        max_bytes: Some(1_024),
+        ..options(RevisionView::Accepted)
+    };
+    let cut = export_docx_markdown(&Package::new(&long).bytes(), &limited).unwrap();
+    assert!(cut.truncated && cut.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+    let doc = open(&Package::new(&para("0E700013", &joined)).bytes());
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        docx_edit::Position::new("body", 0),
+        "Edited",
+        docx_edit::FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let edited = doc.export_markdown(&options(RevisionView::Accepted));
+    assert_note(&edited.unwrap().content, SYMBOL_NOTE);
+    for (runs, noted) in [
+        (unknown.clone(), true),
+        (joined, true),
+        (boxed.clone() + &unknown, true),
+        (slot.to_owned(), true),
+        (field, true),
+        (control, true),
+        (boxed, true),
+        (both, true),
+        (symbols("Wingdings", "\u{fc}", ""), false),
+        (symbols("Arial", "\u{ff}", ""), false),
+        (symbols("Wingdings", "\u{ff}", "<w:vanish/>"), false),
+    ] {
+        let bytes = Package::new(&para("0E700010", &runs)).bytes();
+        let options = options(RevisionView::Accepted);
+        let result = export_docx_markdown(&bytes, &options).unwrap();
+        if noted {
+            assert_note(&result, SYMBOL_NOTE);
+        } else {
+            assert!(result.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+        }
+        let structure = export(&bytes, &options);
+        let mut notes = structure.diagnostics.iter();
+        assert!(notes.all(|d| d.message != SYMBOL_NOTE));
+        let json = serde_json::to_string(&structure).unwrap();
+        assert!(!json.contains(r#""id":"symbol""#));
     }
 }
 
@@ -5066,6 +5195,22 @@ mod equations {
             markdown(&p(&box_run(2, &item)), RevisionView::Accepted),
             "> - $x^{2}$\n>   > $x^{2}$"
         );
+    }
+
+    #[test]
+    fn a_note_holds_the_equation_in_its_box() {
+        let square = om(&sup(&r("x"), &r("2")));
+        let boxed = box_run(1, &p(&square));
+        for (content, expected) in [
+            (boxed.clone(), "> $x^{2}$\n"),
+            (square.clone() + &boxed, "$x^{2}$\n\n    > $x^{2}$\n"),
+        ] {
+            let markdown = note_markdown("footnote", &p(&content));
+            assert!(
+                markdown.ends_with(&format!("\n[^fn-1]: {expected}")),
+                "{markdown}"
+            );
+        }
     }
 
     #[test]

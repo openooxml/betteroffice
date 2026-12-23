@@ -16,7 +16,7 @@ mod walk;
 
 pub(crate) use walk::header_footer_index;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::de::Error as _;
@@ -757,6 +757,8 @@ type TextBoxes = HashMap<String, Vec<Vec<Block>>>;
 pub(crate) struct Exported {
     pub(crate) structure: DocxStructuredContent,
     boxes: TextBoxes,
+    /// Inlines with a symbol whose character is unknown, read for Markdown only.
+    unknown_symbols: HashSet<String>,
 }
 
 impl Exported {
@@ -770,7 +772,7 @@ impl Exported {
             options.max_bytes,
             Default::default(),
             omit_hidden,
-            (!self.boxes.is_empty()).then_some(&self.boxes),
+            Some(self),
         )?;
         let own = self.structure.diagnostics.len();
         let cut = |note: &Diagnostic| note.code == DiagnosticCode::Truncated;

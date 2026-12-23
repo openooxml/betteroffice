@@ -12,6 +12,7 @@ pub(super) struct Boxes {
     pending: HashMap<String, DrawingText>,
     pub(super) by_block: TextBoxes,
     pub(super) cost: (usize, usize),
+    pub(super) unknown_symbols: HashSet<String>,
     /// Blocks of every box read so far.
     pub(super) read: usize,
 }
