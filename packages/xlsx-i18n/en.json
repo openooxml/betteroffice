@@ -176,7 +176,7 @@
       "invalidArguments": "This value is not valid.",
       "inputFailed": "The cell entry before this could not be saved.",
       "editUnsupported": "This edit can't be applied here. The workbook is unchanged.",
-      "editUnsupportedChart": "This edit can't be applied: a chart uses cells it would move. The workbook is unchanged.",
+      "editUnsupportedChart": "This edit can't be applied: a chart, picture or shape uses cells it would move. The workbook is unchanged.",
       "editUnsupportedTable": "This edit can't be applied: a table uses cells it would move. The workbook is unchanged.",
       "editUnsupportedPivot": "This edit can't be applied: a pivot table uses cells it would move. The workbook is unchanged.",
       "editUnsupportedFill": "This fill can't be applied: it would change cells with links, notes or rules. The workbook is unchanged.",

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 use std::hash::Hash;
 use std::mem::size_of;
 
@@ -7,7 +7,7 @@ pub(super) struct MapGrowth<K, V> {
 }
 
 struct MapMove<K, V> {
-    entries: std::collections::hash_map::IntoIter<K, V>,
+    entries: hashbrown::hash_map::IntoIter<K, V>,
     next: Option<(K, V)>,
     storage: HashMap<K, V>,
 }
@@ -68,7 +68,7 @@ pub(super) struct SetGrowth<K> {
 }
 
 struct SetMove<K> {
-    entries: std::collections::hash_set::IntoIter<K>,
+    entries: hashbrown::hash_set::IntoIter<K>,
     storage: HashSet<K>,
 }
 
