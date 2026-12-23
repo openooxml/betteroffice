@@ -413,6 +413,7 @@ pub fn paragraph_inventory(xml: &str, collect: bool) -> Option<BodyInventory> {
     let (mut occurrences, mut ranges) = (Vec::new(), Vec::new());
     let (mut transfers, mut cells) = (Vec::new(), collect);
     let mut path = [""; 7];
+    let mut has_cell = false;
     let (mut valid, mut bodies) = (true, 0);
     let (mut pending, mut last) = (None, 0);
     let (mut fields, mut cell) = (0, 0);
@@ -435,9 +436,14 @@ pub fn paragraph_inventory(xml: &str, collect: bool) -> Option<BodyInventory> {
             valid &= bodies <= 1;
             let level = depth.min(path.len());
             path[level - 1] = name;
+            has_cell |= name == "w:tc";
             let value = |key| attribute(tag, key).and_then(|r| unescaped(xml, r));
-            cells &= depth != 6 || path[4] != "w:tc" || ordinal == cell || name == "w:p";
-            cells &= path[2] != "w:tbl" || local_name(name) != "fldChar";
+            cells &= match depth {
+                4 if path[2] == "w:tbl" => matches!(name, "w:tblPr" | "w:tblGrid" | "w:tr"),
+                5 if path[3] == "w:tr" => matches!(name, "w:trPr" | "w:tblPrEx" | "w:tc"),
+                6 if path[4] == "w:tc" => name == "w:p" || name == "w:tcPr" && ordinal == cell,
+                _ => path[2] != "w:tbl" || local_name(name) != "fldChar",
+            };
             match local_name(name) {
                 "gridSpan" | "gridBefore" | "gridAfter" | "hMerge" | "sdt" | "cellIns"
                 | "cellDel" | "cellMerge" | "oMath" | "oMathPara" => cells = false,
@@ -484,6 +490,7 @@ pub fn paragraph_inventory(xml: &str, collect: bool) -> Option<BodyInventory> {
             pending =
                 pending.filter(|_| table_sequence_tag(&path[2..level], name, !bindings.is_empty()));
         }
+        cells &= tag.name != "w:tr" || !(tag.end || tag.empty) || std::mem::take(&mut has_cell);
         valid &= !tag.end || tag.name != "w:tc" || ordinal > cell;
         pending = pending.filter(|_| depth != 3 || fields == 0);
         if depth == 3 && (tag.end || tag.empty) {
@@ -845,6 +852,44 @@ mod tests {
             check_tables(&body_document(&blocks), &[(0, 1)]);
             let (_, (_, cells)) = tables(&blocks);
             assert!(!cells, "{extra}");
+        }
+    }
+
+    #[test]
+    fn cell_table_structure_is_checked_across_the_body_independently_of_deletions() {
+        let grid = "<w:tblPr/><w:tblGrid><w:gridCol w:w='1000'/></w:tblGrid>";
+        let row = "<w:tr><w:tblPrEx/><w:trPr/><w:tc><w:tcPr/><w:p/></w:tc></w:tr>";
+        let table = format!("<w:tbl>{grid}{row}</w:tbl>");
+        let tail = "<w:p/><w:p/>";
+        let bookmark = "<w:bookmarkStart w:id='1' w:name='mark'/>";
+        let check = |blocks: &str, expected: &[u32], cells: bool| {
+            let xml = body_document(blocks);
+            let (_, _, (transfers, usable)) = paragraph_inventory(&xml, true).unwrap();
+            assert_eq!(transfers, expected, "{blocks}");
+            assert_eq!(usable, cells, "{blocks}");
+        };
+        check(&format!("{table}{tail}{table}"), &[0], true);
+        for other in [
+            table.replace("</w:tbl>", "<w:tr/></w:tbl>"),
+            table.replace("</w:tbl>", "<w:tr></w:tr></w:tbl>"),
+            table.replace("</w:tbl>", "<w:tr><w:trPr/></w:tr></w:tbl>"),
+            table.replace("<w:tr>", &format!("<w:tr>{bookmark}")),
+            table.replace("<w:tbl>", &format!("<w:tbl>{bookmark}")),
+            table.replace("<w:tr>", "<w:tr><w:unknown/>"),
+            table.replace("<w:tbl>", "<w:tbl><w:unknown/>"),
+            table.replace("<w:tc>", "<w:tc><w:unknown/>"),
+            table.replace("</w:tc>", "<w:tcPr/></w:tc>"),
+        ] {
+            check(&format!("{other}{tail}"), &[0], false);
+            check(&format!("{table}{tail}{other}"), &[0], false);
+        }
+        for other in [
+            table.replace(row, &format!("<w:customXml>{row}</w:customXml>")),
+            table.replace("<w:tc><w:tcPr/><w:p/></w:tc>", "<w:tc/>"),
+            table.replace("<w:p/>", ""),
+        ] {
+            check(&format!("{other}{tail}"), &[], false);
+            check(&format!("{table}{tail}{other}"), &[], false);
         }
     }
 

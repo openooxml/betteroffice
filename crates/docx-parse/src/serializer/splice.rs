@@ -2917,7 +2917,7 @@ fn cell_slots(xml: &str) -> Option<Vec<(&str, Range<usize>)>> {
     for &(name, ref span, parent) in &pos.elements {
         let parent = parent.map(|p| pos.elements[p].0);
         match name {
-            "w:tbl" if matches!(parent, Some("w:body" | "w:hdr" | "w:ftr")) => {}
+            "w:tbl" if parent == Some("w:body") => {}
             "w:tr" if parent == Some("w:tbl") => {}
             "w:tc" if parent == Some("w:tr") => {}
             "w:ins" | "w:del" if parent == Some("w:trPr") => return None,

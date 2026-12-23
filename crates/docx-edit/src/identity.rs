@@ -5385,6 +5385,38 @@ fn admit_row_splices(
     Some(())
 }
 
+fn plain_cell_segment(run: &crate::StorySegment) -> bool {
+    use crate::SegmentContent::{OtherEmbed, Pilcrow, Text};
+    use yrs::Any::{Bool, Map, Null, Number, String};
+    let text = |v: Option<&Any>| matches!(v, Some(String(_)));
+    let num = |v: Option<&Any>| matches!(v, Some(Number(n)) if n.is_finite());
+    run.attributes.iter().all(|(k, v)| match (k.as_str(), v) {
+        ("bold" | "italic", Bool(true)) => true,
+        ("underline", Map(m)) => m.len() == 1 && text(m.get("style")),
+        ("highlight", Map(m)) => m.len() == 1 && text(m.get("color")),
+        ("fontFamily", Map(m)) => m.len() == 2 && text(m.get("ascii")) && text(m.get("hAnsi")),
+        ("fontSize", Map(m)) => m.len() == 2 && num(m.get("size")) && num(m.get("sizeCs")),
+        ("textColor", Map(m)) => matches!(
+            (m.len(), m.get("rgb"), m.get("themeColor")),
+            (2, Some(String(_)), Some(Null)) | (2, Some(Null), Some(String(_)))
+        ),
+        _ => false,
+    }) && match &run.content {
+        Text(s) => crate::ops::text::validate_text(s).is_ok(),
+        OtherEmbed { kind, payload } => (kind == "tab" || kind == "break") && payload.is_empty(),
+        Pilcrow(p) => p.values.iter().all(|(k, v)| match k.as_str() {
+            "pStyle" | "alignment" | "lineSpacingRule" => matches!(v, String(_)),
+            "hangingIndent" | "beforeAutospacing" | "afterAutospacing" => matches!(v, Bool(_)),
+            "spaceBefore" | "spaceAfter" | "spaceBeforeLines" | "spaceAfterLines" | "lineSpacing"
+            | "indentLeft" | "indentRight" | "indentFirstLine" => num(Some(v)),
+            "_originalFormatting" => matches!(v, Map(m) if m.iter().all(|(k, v)| {
+                k != "pStyle" && p.values.get(if k == "styleId" { "pStyle" } else { k }) == Some(v)
+            })),
+            _ => false,
+        }),
+    }
+}
+
 /// `source.parts[index]` as a part a save can splice: one whose stories still hold, in order
 /// and each with the block embeds it was seeded with, the paragraphs seeded from it that they
 /// hold, each the only view of its source paragraph. A removed source paragraph held no block
@@ -5495,6 +5527,7 @@ fn spliced_part<'a>(
     let mut removed = Vec::new();
     let mut replaced = Vec::new();
     let mut only_cells = true;
+    let mut new_keys = HashSet::new();
     for (story, seed) in &before {
         let Some(now) = after.get(story) else {
             if !rows.removed.contains(story.as_str()) {
@@ -5605,9 +5638,9 @@ fn spliced_part<'a>(
                 if synthetic(key) && !is.inline {
                     continue;
                 }
+                only_cells &= !key.is_empty() && new_keys.insert(key) && is.segments.is_some();
                 for run in is.segments.iter().flatten() {
-                    only_cells &= !matches!(run.content, crate::SegmentContent::OtherEmbed { .. });
-                    only_cells &= !key.is_empty() && !run.attributes.contains_key("hyperlink");
+                    only_cells &= plain_cell_segment(run);
                 }
                 match anchor {
                     Some(ordinal) => inserted.push(SpliceAnchor::After(ordinal)),

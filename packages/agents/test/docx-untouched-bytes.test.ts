@@ -236,6 +236,22 @@ async function replaceCell(doc: DocxAgentDocument) {
   await doc.edit({ version: doc.list().version, edits: [{ op: 'delete_paragraph', paragraph }] });
 }
 
+test('replacing the only paragraph in a cell preserves every other byte of the body', async () => {
+  const { caption, table, notes, end } = tableWithFloatingTextBox();
+  const source = await docx([caption, table, notes, end].join('\n'));
+  const doc = await openDocx(source.bytes);
+  try {
+    await replaceCell(doc);
+    const plan = doc.session.paragraphSavePlanWithLocalProvenance();
+    const part = plan.splicedParts!.find(part => part.part === 'word/document.xml')!;
+    expect(part.replaced?.map(([ordinal]) => ordinal)).toEqual([3]);
+    const xml = await exportedXml(await doc.export());
+    const answer = paragraphsOf(xml).find(p => textNodes(p).join('') === 'Answer')!;
+    expect(answer).toMatch(/^<w:p\b[^>]*w14:paraId=/);
+    expect(xml).toBe(source.xml.replace(paragraphsOf(table)[0]!, answer));
+  } finally { doc.close(); }
+});
+
 test.each([
   '<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:r><w:t>Value</w:t></w:r></w:sdtContent></w:sdt>',
   '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>',
