@@ -950,7 +950,7 @@ impl<'a> Exporter<'a> {
     ) -> Option<(String, InlineKind)> {
         let (display_text, unknown) =
             symbols.map_or((None, false), |fonts| fonts.display_text(text));
-        let id = if unknown && self.options.markdown {
+        let id = if unknown && self.options.text_limit.is_some() {
             UNKNOWN_SYMBOL
         } else {
             ""

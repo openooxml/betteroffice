@@ -3278,7 +3278,7 @@ fn unknown_symbols_are_noted_once_however_they_are_stored() {
     let field = format!(r#"<w:fldSimple w:instr=" QUOTE x ">{unknown}</w:fldSimple>"#);
     let control = format!("<w:sdt><w:sdtContent>{unknown}</w:sdtContent></w:sdt>");
     let boxed = box_run(1, &format!("<w:p>{unknown}</w:p>"));
-    let joined = symbols("Wingdings", "\u{fc}", "") + &unknown;
+    let joined = run("Text") + &unknown;
     let both = unknown.clone() + &symbols("Wingdings", "\u{f0ff}", "");
     let note = para("0E700011", &unknown);
     let hidden = note_export("footnote", "<w:vanish/>", &note);
@@ -3291,6 +3291,16 @@ fn unknown_symbols_are_noted_once_however_they_are_stored() {
     };
     let cut = export_docx_markdown(&Package::new(&long).bytes(), &limited).unwrap();
     assert!(cut.truncated && cut.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+    let doc = open(&Package::new(&para("0E700013", &joined)).bytes());
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        docx_edit::Position::new("body", 0),
+        "Edited",
+        docx_edit::FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let edited = doc.export_markdown(&options(RevisionView::Accepted));
+    assert_note(&edited.unwrap().content, SYMBOL_NOTE);
     for (runs, noted) in [
         (unknown.clone(), true),
         (joined, true),

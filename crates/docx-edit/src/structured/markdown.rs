@@ -1004,16 +1004,17 @@ impl<'a> Renderer<'a> {
         let boxed_note = !prefix.is_empty() && !self.boxes(block).is_empty();
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
-                let mut text = self.inlines(&paragraph.inlines);
-                if boxed_note && text.trim().is_empty() {
-                    text.clear();
-                }
+                let text = if boxed_note {
+                    lines(self.trimmed_inlines(&paragraph.inlines).trim_start())
+                } else {
+                    lines(&self.inlines(&paragraph.inlines))
+                };
                 if !text.is_empty()
                     || !prefix.is_empty()
                     || (!self.quoting && self.boxes(block).is_empty())
                 {
                     output.push_str(prefix);
-                    output.push_str(&lines(&text));
+                    output.push_str(&text);
                     output.push_str("\n\n");
                 }
             }
@@ -1499,7 +1500,7 @@ impl<'a> Renderer<'a> {
         format!("<a href=\"{href}\"{title}>{text}</a>")
     }
 
-    /// [`Renderer::inlines`] of a heading or list item, whose leading whitespace is trimmed.
+    /// [`Renderer::inlines`] of a block whose leading whitespace is trimmed.
     fn trimmed_inlines(&mut self, inlines: &[Inline]) -> String {
         self.trimming = true;
         let text = self.inlines(inlines);
