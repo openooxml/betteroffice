@@ -1555,11 +1555,11 @@ fn a_page_break_that_ends_a_section_stays_once_one_line_fits() {
     let paragraph = break_line(360, "auto", 0, "", PAGE_BREAK).replace("</w:pPr>", &end);
     for kind in ["nextPage", "continuous"] {
         let last = section(&format!(r#"<w:type w:val="{kind}"/>"#));
-        for extra in [8, 124, 144] {
+        for (extra, page) in [(-8, 3), (8, 2), (124, 2), (144, 2)] {
             let prefix = bottom_lines(single + extra, 0, "", "");
             let output = render_body(&format!("{prefix}{paragraph}{NEXT}{last}"));
             assert_eq!(text_page(&output, "LAST"), 1);
-            assert_eq!(text_page(&output, "NEXT"), 2, "{kind} {extra}");
+            assert_eq!(text_page(&output, "NEXT"), page, "{kind} {extra}");
         }
     }
 }
