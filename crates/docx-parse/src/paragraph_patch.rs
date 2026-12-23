@@ -19,6 +19,8 @@ pub struct ParagraphPatchV1 {
     pub ordinal: u32,
     pub session_key: String,
     pub seed: SeedV1,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_text: Option<String>,
     pub text_edits: Vec<TextEditV1>,
     pub run_edits: Vec<RunEditV1>,
     pub para_deltas: Vec<AttrDeltaV1>,

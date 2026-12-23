@@ -1821,6 +1821,7 @@ fn print_ignores_ghosts_on_merge_anchors_from_an_earlier_page() {
             Some(&geom),
             None,
             None,
+            NumberSeparators::default(),
             |_, _| CellFormats::new(),
         )
         .unwrap()
@@ -1871,6 +1872,7 @@ fn print_page_keeps_visible_format_ranges_and_links_across_a_merge() {
             Some(geometry),
             None,
             None,
+            NumberSeparators::default(),
             |rows, cols| {
                 request = Some((rows.to_vec(), cols.to_vec()));
                 CellFormats::new()

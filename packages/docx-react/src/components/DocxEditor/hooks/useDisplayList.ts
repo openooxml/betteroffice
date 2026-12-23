@@ -41,6 +41,7 @@ import {
   ResidentEngineWorkerClient,
   isCellHasNoStoryRefusal,
   type DocxDocumentRead,
+  type DocxEngineWorkerResponse,
   ResidentWorkerFailureError,
   preloadResidentEngineWorker,
   retainPreloadedResidentEngineWorker,
@@ -124,7 +125,9 @@ export interface WorkerOpenedDocument extends ResidentEngineWorkerOpened {
   integrateProposalUpdate(update: Uint8Array, stories: readonly string[]): readonly string[] | void;
   canSave(): boolean;
   save(
-    request: Parameters<ResidentEngineWorkerClient['save']>[0],
+    request: Parameters<ResidentEngineWorkerClient['save']>[0] & {
+      onSaveReport?: (report: Extract<DocxEngineWorkerResponse, { ok: true }>['saveReport']) => void;
+    },
     peer?: YrsSession,
     adopt?: (apply: () => void) => void
   ): Promise<ArrayBuffer>;

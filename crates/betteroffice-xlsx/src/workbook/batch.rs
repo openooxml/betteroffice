@@ -282,6 +282,19 @@ pub enum EditOperation {
         target: RangeTarget,
         enabled: bool,
     },
+    /// Makes a table of the target, header and totals rows included.
+    #[serde(rename = "addTable")]
+    AddTable {
+        target: RangeTarget,
+        name: String,
+        #[serde(rename = "headerRow", default = "enabled")]
+        header_row: bool,
+        #[serde(rename = "totalsRow", default)]
+        totals_row: bool,
+        /// A built-in style; null draws none.
+        #[serde(default = "default_table_style")]
+        style: Option<String>,
+    },
     AddConditionalFormat {
         target: RangeTarget,
         #[serde(with = "conditional_rule")]
@@ -403,6 +416,7 @@ impl EditOperation {
             | Self::MergeCells { target, .. }
             | Self::UnmergeCells { target }
             | Self::SetAutoFilter { target, .. }
+            | Self::AddTable { target, .. }
             | Self::AddConditionalFormat { target, .. }
             | Self::RemoveConditionalFormat { target, .. }
             | Self::ReplaceText { target, .. }
@@ -457,6 +471,14 @@ impl EditOperation {
             Self::AddConditionalFormat { .. } | Self::RemoveConditionalFormat { .. }
         )
     }
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn default_table_style() -> Option<String> {
+    Some(xlsx_model::table_style::DEFAULT_TABLE_STYLE.to_owned())
 }
 
 fn optional_sheet_index<'de, D: Deserializer<'de>>(
@@ -934,6 +956,7 @@ enum LayoutClaim {
     Merge,
     AutoFilter,
     ConditionalFormat,
+    Table,
 }
 
 impl LayoutClaim {
@@ -946,6 +969,7 @@ impl LayoutClaim {
             EditOperation::SetFreezePanes { .. } => Self::FreezePane,
             EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => Self::Merge,
             EditOperation::SetAutoFilter { .. } => Self::AutoFilter,
+            EditOperation::AddTable { .. } => Self::Table,
             EditOperation::AddConditionalFormat { .. }
             | EditOperation::RemoveConditionalFormat { .. } => Self::ConditionalFormat,
             _ => return None,
@@ -957,7 +981,7 @@ impl LayoutClaim {
             Self::Columns => left.start.col <= right.end.col && right.start.col <= left.end.col,
             Self::Rows => left.start.row <= right.end.row && right.start.row <= left.end.row,
             Self::FreezePane | Self::AutoFilter | Self::ConditionalFormat => true,
-            Self::Merge => left.overlaps(&right),
+            Self::Merge | Self::Table => left.overlaps(&right),
         }
     }
 }
@@ -1024,6 +1048,11 @@ impl Claims {
             && ((self.content && other.content)
                 || (self.content && other.layout == Some(LayoutClaim::Merge))
                 || (other.content && self.layout == Some(LayoutClaim::Merge))
+                || matches!(
+                    (self.layout, other.layout),
+                    (Some(LayoutClaim::Table), Some(LayoutClaim::Merge))
+                        | (Some(LayoutClaim::Merge), Some(LayoutClaim::Table))
+                )
                 || (self.number_format && other.number_format)
                 || (self.all_style && !other.style.is_empty())
                 || (other.all_style && !self.style.is_empty())
@@ -1242,6 +1271,20 @@ fn layout_ops(
             sheet,
             range: enabled.then_some(range),
         }],
+        EditOperation::AddTable {
+            name,
+            header_row,
+            totals_row,
+            style,
+            ..
+        } => vec![Op::AddTable {
+            sheet,
+            range,
+            name: name.clone(),
+            header_row: *header_row,
+            totals_row: *totals_row,
+            style: style.clone(),
+        }],
         EditOperation::AddConditionalFormat {
             rule: (kind, operator, formulas, format),
             ..
@@ -1322,6 +1365,7 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
         Error::InvalidOperation(_)
         | Error::Operation(
             OpError::InvalidAutoFilter(_)
+            | OpError::InvalidTable(_)
             | OpError::InvalidConditionalFormat(_)
             | OpError::InvalidDefinedName(_),
         ) => EditFailureCode::InvalidStep,
@@ -2853,6 +2897,7 @@ impl Workbook {
             step.operation.is_structure()
                 || step.operation.is_defined_name()
                 || step.operation.is_conditional_format()
+                || matches!(step.operation, EditOperation::AddTable { .. })
         });
         if request.steps.len() > MAX_STEPS
             && (history_step.is_some() || request.expect_version == version)
@@ -2868,6 +2913,11 @@ impl Workbook {
         {
             let message = if request.steps[index].operation.is_structure() {
                 "structure edits must be recorded in history"
+            } else if matches!(
+                request.steps[index].operation,
+                EditOperation::AddTable { .. }
+            ) {
+                "addTable edits must be recorded in history"
             } else {
                 "conditional-format and defined-name edits must be recorded in history"
             };
@@ -3162,6 +3212,14 @@ impl Workbook {
                     continue;
                 }
                 change.layout = true;
+                if matches!(op, Op::AddTable { .. }) {
+                    change
+                        .cells
+                        .extend(inverse.iter().filter_map(|undone| match undone {
+                            Op::SetCell { sheet, at, .. } => Some((*sheet, at.row, at.col)),
+                            _ => None,
+                        }));
+                }
             } else if let Op::SetCell { sheet, at, .. } = &op {
                 if moving
                     && current_cell_state(&self.model, *sheet, *at)
