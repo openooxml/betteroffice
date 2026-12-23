@@ -336,3 +336,16 @@ test('a failed save of a pair preserves the original error', async () => {
   session.recordSavedParagraphIds = () => { throw failure; };
   await expect(save(session)).rejects.toBe(failure);
 });
+
+test('an edit elsewhere leaves a row marked on the row, the paragraph mark and the text as it was', async () => {
+  const marks = (id: number) => `<w:ins w:id="${id}" ${alice}/><w:del w:id="${id + 1}" w:author="Carol" w:date="${carol.date}"/>`;
+  const text = `<w:ins w:id="36" ${alice}><w:del w:id="37" w:author="Carol" w:date="${carol.date}"><w:r><w:delText>Added row</w:delText></w:r></w:del></w:ins>`;
+  const row = `<w:tr><w:trPr>${marks(32)}</w:trPr><w:tc><w:p w14:paraId="00000010"><w:pPr><w:rPr>${marks(34)}</w:rPr></w:pPr>${text}</w:p></w:tc></w:tr>`;
+  const bytes = source(`${grid}${row}<w:tr><w:tc>${paragraph(11)}</w:tc></w:tr></w:tbl>`);
+  const session = await open(bytes);
+  expect(xml((await save(session)).bytes)).toBe(xml(bytes));
+  session.insertText(first(session), 'Edited ');
+  const edited = await save(session);
+  expectPair(edited);
+  expect(xml(edited.bytes)).toContain(row);
+});
