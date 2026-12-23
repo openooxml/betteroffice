@@ -155,6 +155,94 @@ pub fn format_value_with_separators(
     }
 }
 
+/// whether formatting `value` with `code` renders anything visible: non-empty
+/// text or a non-empty layout (`_` padding and `*` fill). applies the same
+/// emptiness rule as `FormattedValue` consumers, but decides the sections that
+/// cannot come out empty without building the string.
+#[doc(hidden)]
+pub fn renders_output(value: &CellValue, code: &str, date_system: DateSystem) -> bool {
+    match value {
+        CellValue::Empty => false,
+        CellValue::Bool { .. } | CellValue::Error { .. } => true,
+        CellValue::Text { value } => text_renders_output(value, code),
+        CellValue::Number { value } => number_renders_output(*value, code, date_system),
+    }
+}
+
+/// the section `format_text_value` renders text through: the fourth section
+/// when there is one, else the first section carrying an `@` placeholder.
+fn text_section(parsed: &[Section]) -> Option<&Section> {
+    if parsed.len() >= 4 {
+        Some(&parsed[3])
+    } else {
+        parsed.iter().find(|s| s.has(|t| matches!(t, Tok::At)))
+    }
+}
+
+fn text_renders_output(text: &str, code: &str) -> bool {
+    let parsed = parsed_sections(code);
+    let Some(sec) = text_section(&parsed) else {
+        return !text.is_empty();
+    };
+    sec.toks.iter().any(|t| match t {
+        Tok::At => !text.is_empty(),
+        Tok::Literal(l) => !l.is_empty(),
+        Tok::Width(_) | Tok::Fill(_) => true,
+        _ => false,
+    })
+}
+
+fn number_renders_output(n: f64, code: &str, ds: DateSystem) -> bool {
+    let trimmed = code.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("general") {
+        return true;
+    }
+    let parsed = parsed_sections(code);
+    let (index, auto_minus) = select(&parsed, n);
+    if auto_minus {
+        return true;
+    }
+    let sec = &parsed[index];
+    // a date, general, scientific or fraction section always writes something:
+    // a date or `#######`, a general number, `E..`, or a slash or its padding.
+    if sec.has_date()
+        || sec.fraction.is_some()
+        || degrades_to_general(sec)
+        || sec.has(|t| matches!(t, Tok::General | Tok::Exp(_)))
+    {
+        return true;
+    }
+    decimal_renders_output(&sec.toks, n.abs()).unwrap_or_else(|| {
+        let formatted = format_value(&CellValue::Number { value: n }, code, ds);
+        !(formatted.text.is_empty() && formatted.layout.is_empty())
+    })
+}
+
+/// emptiness of `render_decimal_tokens` for a section with no date, general,
+/// scientific or fraction tokens: `Some(false)` when the section cannot write a
+/// character, `None` when the answer depends on how the magnitude rounds.
+fn decimal_renders_output(toks: &[Tok], mag: f64) -> Option<bool> {
+    if toks.iter().any(|t| match t {
+        Tok::Literal(s) => !s.is_empty(),
+        Tok::Width(_) | Tok::Fill(_) | Tok::At => true,
+        _ => false,
+    }) {
+        return Some(true);
+    }
+    let kinds = digit_kinds(toks);
+    if kinds.is_empty() {
+        return Some(false);
+    }
+    if kinds.iter().any(|kind| *kind != '#') || toks.iter().any(|t| matches!(t, Tok::Percent)) {
+        // With placeholders, `%` prints and `0` and `?` write a digit or space even for zero.
+        return Some(true);
+    }
+    if mag == 0.0 {
+        return Some(false);
+    }
+    None
+}
+
 /// the implied builtin number-format table (§18.8.30); locale-dependent ids
 /// return None so callers fall back to general.
 pub fn builtin_format_code(id: u16) -> Option<&'static str> {
@@ -1572,12 +1660,7 @@ fn trim_trailing_zeros(s: &mut String) {
 
 fn format_text_value(text: &str, code: &str) -> FormattedValue {
     let parsed = parsed_sections(code);
-    let sec = if parsed.len() >= 4 {
-        Some(&parsed[3])
-    } else {
-        parsed.iter().find(|s| s.has(|t| matches!(t, Tok::At)))
-    };
-    match sec {
+    match text_section(&parsed) {
         Some(s) => {
             let mut out = FormattedValue::default();
             for t in &s.toks {
