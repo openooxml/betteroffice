@@ -269,6 +269,20 @@ impl ProposalChange {
             .clone()
             .unwrap_or_else(|| self.slide_id.clone())
     }
+
+    /// Marks a change of only the East Asian face, which snapshots leave out.
+    pub(crate) fn mark_changed_face(&mut self, changed: impl Fn(&str) -> bool) {
+        if self.kind.is_none()
+            && self.before == self.after
+            && self
+                .after
+                .iter()
+                .flat_map(|shape| &shape.text_stories)
+                .any(|story| changed(&story.id))
+        {
+            self.kind = Some(ProposalChangeKind::Content);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1441,16 +1455,7 @@ fn changes_for(
         }
     }
     for change in changes.values_mut() {
-        if change.kind.is_none()
-            && change.before == change.after
-            && change
-                .after
-                .iter()
-                .flat_map(|shape| &shape.text_stories)
-                .any(|story| faces.contains(&story.id))
-        {
-            change.kind = Some(ProposalChangeKind::Content);
-        }
+        change.mark_changed_face(|story| faces.contains(story));
     }
     Ok(changes.into_values().collect())
 }
@@ -1717,6 +1722,11 @@ mod tests {
         let proposal = session.propose(request(format)).unwrap();
         let strip = session.proposal_slide_strip(&proposal.id).unwrap();
         assert_eq!(strip[0].status, ProposalStripStatus::Changed);
+        let whole = session.preview_proposal(&proposal.id).unwrap();
+        let one = session
+            .preview_proposal_diff_slide(&proposal.id, 0)
+            .unwrap();
+        assert_eq!(one.proposal.changes, whole.proposal.changes);
         let accepted = session
             .accept_proposal_compact(&proposal.id, false)
             .unwrap();
