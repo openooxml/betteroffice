@@ -2869,6 +2869,45 @@ fn list_items_keep_their_quotes_at_each_level_inside_and_outside_boxes() {
 }
 
 #[test]
+fn lists_in_a_text_box_keep_the_indent_of_their_levels() {
+    let level = |level: u32, number: u32| {
+        format!(
+            r#"<w:lvl w:ilvl="{level}"><w:start w:val="1"/><w:numFmt w:val="decimal"/>
+            <w:lvlText w:val="%{number}."/></w:lvl>"#
+        )
+    };
+    let numbering = numbering_part(
+        &format!(
+            r#"<w:abstractNum w:abstractNumId="0">{}{}</w:abstractNum>"#,
+            level(0, 1),
+            level(1, 2)
+        ),
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    );
+    let quoted = |blocks: &str| {
+        let outer = numbered("0E820014", 1, 0, "Outer")
+            .replace("</w:p>", &format!("{}</w:p>", box_run(5, blocks)));
+        let xml = outer + &numbered("0E820015", 1, 1, "Below");
+        let bytes = Package::new(&xml).numbering(&numbering).bytes();
+        export_docx_markdown(&bytes, &options(RevisionView::Accepted))
+            .unwrap()
+            .markdown
+    };
+    let below = "    <!-- docx-export:1 -->\n    1. Below\n";
+    let parent = numbered("0E820016", 1, 0, "Parent");
+    let child = numbered("0E820019", 1, 1, "Child");
+    let tab = format!("{}<w:r><w:tab/></w:r>{}", run(" "), run("continued"));
+    for between in ["", &para("0E82001A", ""), &para("0E82001A", &tab)] {
+        let markdown = quoted(&format!("{parent}{between}{child}"));
+        let expected = format!("   >     1. Child\n{below}");
+        assert!(markdown.ends_with(&expected), "{markdown}");
+    }
+    let markdown = quoted(&(child + &parent));
+    let expected = format!("   >     1. Child\n   > 1. Parent\n{below}");
+    assert!(markdown.ends_with(&expected), "{markdown}");
+}
+
+#[test]
 fn quotes_start_below_the_text_of_long_and_empty_numbered_items() {
     let numbering = numbering_part(
         r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="100"/>

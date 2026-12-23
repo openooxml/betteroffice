@@ -142,6 +142,9 @@ pub(super) fn render(
         max_bytes,
         truncated: false,
         in_list: false,
+        list_levels: 0,
+        depth: 0,
+        columns: [0; 10],
         omit_markers: options.block_markers == Some(false),
         open_list: OpenList::default(),
         paragraph_math: None,
@@ -236,21 +239,21 @@ struct OpenList {
     split: bool,
     /// Whether the bullets are `*`, which keeps a list apart from the one above it.
     star: bool,
-    /// The last number at each level, its delimiter in the document and the one written.
+    /// The last number at each depth, its delimiter in the document and the one written.
     numbers: [Option<(u32, char, char)>; 10],
-    /// The level of the item whose text the next line would continue.
+    /// The depth of the item whose text the next line would continue.
     text: Option<usize>,
     /// Whether the last item at the first level follows the label of a note.
     label: bool,
-    /// The level at which the next item would join a list on the line of the last item.
+    /// The depth at which the next item would join a list on the line of the last item.
     joins: Option<usize>,
 }
 
 impl OpenList {
-    /// A comment at the indent of `level` ends the lists from that level on.
-    fn close(&mut self, level: usize) {
-        self.open &= level > 0;
-        self.numbers[level.min(9)..].fill(None);
+    /// A comment at the indent of `depth` ends the lists from there on.
+    fn close(&mut self, depth: usize) {
+        self.open &= depth > 0;
+        self.numbers[depth..].fill(None);
         self.text = None;
     }
 
@@ -264,12 +267,7 @@ impl OpenList {
 
     /// The marker that keeps an item out of the list above it, and whether it needs a blank line
     /// first: Markdown reads an empty item, or a number other than 1, as text of its parent.
-    fn item(&mut self, level: usize, marker: String, text: &str) -> (String, bool) {
-        let level = level.min(8);
-        // An item two levels down is text of its parent in any case.
-        if self.text.is_some_and(|parent| level > parent + 1) {
-            return (marker, false);
-        }
+    fn item(&mut self, depth: usize, marker: String, text: &str) -> (String, bool) {
         if !self.open {
             *self = Self::default();
         }
@@ -278,25 +276,25 @@ impl OpenList {
         let bare = text.trim().is_empty() && !marker.trim_end().contains(' ');
         let empty = bare && !marker.trim_end_matches(' ').contains(' ');
         let interrupts = !bare && (marker.starts_with('-') || matches!(&*marker, "1." | "1)"));
-        let nested = self.text.is_some_and(|parent| level > parent);
-        let labelled = level == 0 && std::mem::take(&mut self.label);
-        let joins = self.joins.take() == Some(level);
-        self.text = (!empty).then_some(level);
+        let nested = self.text.is_some_and(|parent| depth > parent);
+        let labelled = depth == 0 && std::mem::take(&mut self.label);
+        let joins = self.joins.take() == Some(depth);
+        self.text = (!empty).then_some(depth);
         let blank_line = labelled || (nested && !interrupts);
         // Markdown reads a literal marker such as `- 1.` as a list in the item.
         let literal = marker.strip_prefix("- ").unwrap_or_default();
         let literal = literal.split_whitespace().next().map(str::to_owned);
-        let marker = self.sign(level, marker, joins);
+        let marker = self.sign(depth, marker, joins);
         if let Some(literal) = literal.filter(|literal| is_ordered_marker(literal)) {
-            self.sign(level + 1, literal, false);
-            self.joins = Some(level + 1);
+            self.sign(depth + 1, literal, false);
+            self.joins = Some(depth + 1);
         }
         (marker, blank_line)
     }
 
-    fn sign(&mut self, level: usize, marker: String, joins: bool) -> String {
-        self.numbers[level + 1..].fill(None);
-        let previous = self.numbers[level].take();
+    fn sign(&mut self, depth: usize, marker: String, joins: bool) -> String {
+        self.numbers[depth + 1..].fill(None);
+        let previous = self.numbers[depth].take();
         if let Some(rest) = marker.strip_prefix('-') {
             self.star ^= joins && previous.is_none();
             return format!("{}{rest}", if self.star { '*' } else { '-' });
@@ -312,7 +310,7 @@ impl OpenList {
             Some((_, original, written)) if original == authored => written,
             _ => authored,
         };
-        self.numbers[level] = Some((number, authored, written));
+        self.numbers[depth] = Some((number, authored, written));
         format!("{digits}{written}")
     }
 }
@@ -331,6 +329,11 @@ struct Renderer<'a> {
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
+    /// The levels in the document of the item being written and of those it nests under.
+    list_levels: u16,
+    depth: usize,
+    /// The column at which an item of each depth starts.
+    columns: [usize; 10],
     omit_markers: bool,
     open_list: OpenList,
     paragraph_math: Option<bool>,
@@ -1022,6 +1025,23 @@ impl<'a> Renderer<'a> {
         false
     }
 
+    /// Nests an item under the open items above its level: Markdown shows a line that is indented
+    /// further than the item above it can hold as code.
+    fn nest(&mut self, list: &ListInfo) {
+        let open = if self.omit_markers {
+            self.open_list.open && !self.open_list.split
+        } else {
+            self.in_list
+        };
+        if !open {
+            self.list_levels = 0;
+        }
+        let level = 1_u16 << list.level.min(8);
+        self.list_levels &= level - 1;
+        self.depth = self.list_levels.count_ones() as usize;
+        self.list_levels |= level;
+    }
+
     fn block_start(&mut self, block: &Block) -> String {
         let mut output = String::new();
         let list_item = matches!(block.content, BlockKind::ListItem { .. });
@@ -1036,11 +1056,14 @@ impl<'a> Renderer<'a> {
         if self.quoting {
             return output;
         }
-        let marker = self.marker(block);
         if let BlockKind::ListItem { list, .. } = &block.content {
+            self.nest(list);
+        }
+        let marker = self.marker(block);
+        if list_item {
             if !marker.is_empty() {
-                output.push_str(&"    ".repeat(usize::from(list.level)));
-                self.open_list.close(usize::from(list.level));
+                output.push_str(&" ".repeat(self.columns[self.depth]));
+                self.open_list.close(self.depth);
             }
         } else if !marker.is_empty() || paragraph_of(block).is_none() {
             self.open_list = OpenList::default();
@@ -1118,9 +1141,9 @@ impl<'a> Renderer<'a> {
                 if marker.contains('$') && has_math(&paragraph.inlines) {
                     marker = marker.replace('$', r"\$");
                 }
-                let level = usize::from(list.level);
+                let depth = self.depth;
                 if unmarked {
-                    let (signed, blank_line) = self.open_list.item(level, marker, &text);
+                    let (signed, blank_line) = self.open_list.item(depth, marker, &text);
                     marker = signed;
                     if blank_line {
                         output.push('\n');
@@ -1133,10 +1156,22 @@ impl<'a> Renderer<'a> {
                 let content = item
                     .trim_start_matches(|ch: char| ch != ' ')
                     .trim_start_matches(' ');
-                let level = level * 4;
-                indent += level + item.len() - content.len();
+                // No marker keeps lists apart in a text box: items stay at their own levels.
+                let column = if self.quoting {
+                    usize::from(list.level) * 4
+                } else {
+                    self.columns[depth]
+                };
+                let width = item.len() - content.len();
+                indent += column + width;
+                if !self.quoting {
+                    // More than four blanks after a bullet belong to its text.
+                    let bullet = marker.starts_with(['-', '*']) && width > 5;
+                    let width = if bullet { 2 } else { width };
+                    self.columns[depth + 1] = column + width.max(4);
+                }
                 output.push_str(prefix);
-                let _ = writeln!(output, "{:level$}{item}", "");
+                let _ = writeln!(output, "{:column$}{item}", "");
                 self.in_list = true;
             }
             BlockKind::Table { table } => {
@@ -2301,6 +2336,73 @@ mod tests {
         for more in 0..4 {
             assert_eq!(unmarked(&doc, Some(full.markdown.len() + more)), full);
         }
+    }
+
+    #[test]
+    fn items_nest_under_the_open_items_above_them() {
+        let entry = |(level, marker): &(u8, &str)| item_at(*level, marker, vec![text("x", None)]);
+        let shown = |blocks: Vec<Block>, block_markers| {
+            let options = MarkdownOptions {
+                block_markers,
+                ..Default::default()
+            };
+            let markdown = render_docx_markdown(&content(blocks), &options)
+                .unwrap()
+                .markdown;
+            markdown
+                .lines()
+                .filter(|line| !line.is_empty() && !line.trim_start().starts_with("<!--"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (name, items, expected) in [
+            (
+                "a list that starts at a deeper level",
+                &[(1, "1."), (2, "1."), (1, "2."), (0, "3.")][..],
+                "1. x\n    1. x\n2. x\n3. x",
+            ),
+            (
+                "a level that is skipped and returned to",
+                &[(0, "1."), (2, "1."), (1, "2."), (2, "1."), (0, "2.")],
+                "1. x\n    1. x\n    2. x\n        1. x\n2. x",
+            ),
+            (
+                "items below a long number",
+                &[(0, "99."), (1, "1."), (0, "100."), (1, "1."), (2, "1.")],
+                "99. x\n    1. x\n100. x\n     1. x\n         1. x",
+            ),
+            (
+                "items below a wide literal marker",
+                &[(0, "   (a)"), (2, "1."), (0, "     (b)"), (1, "1.")],
+                "-    (a) x\n     1. x\n-      (b) x\n    1. x",
+            ),
+        ] {
+            let list: Vec<Block> = items.iter().map(entry).collect();
+            let mut after_text = list.clone();
+            after_text.insert(0, paragraph(vec![text("Text", None)]));
+            after_text.insert(0, entry(&(0, "1.")));
+            for block_markers in [None, Some(false)] {
+                assert_eq!(shown(list.clone(), block_markers), expected, "{name}");
+                assert_eq!(
+                    shown(after_text.clone(), block_markers),
+                    format!("1. x\nText\n{expected}"),
+                    "{name}, after a text"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_nests_below_a_wide_literal_marker_with_another_sign() {
+        let entry = |level, marker| item_at(level, marker, vec![text("x", None)]);
+        let list = vec![
+            entry(0, ""),
+            paragraph(vec![]),
+            entry(0, "    (a)"),
+            entry(1, "1."),
+        ];
+        let shown = unmarked(&content(list), None).markdown;
+        assert!(shown.ends_with("*     (a) x\n    1. x\n"), "{shown}");
     }
 
     #[test]
