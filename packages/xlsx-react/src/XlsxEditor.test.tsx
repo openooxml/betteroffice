@@ -2360,6 +2360,118 @@ describe('XlsxEditor host integration', () => {
     }
   });
 
+  describe('in-thread clipboard value types', () => {
+    const text = (value: string): xlsx.XlsxCellValue => ({ kind: 'text', value });
+    const number = (value: number): xlsx.XlsxCellValue => ({ kind: 'number', value });
+    const overflow = '-' + '9'.repeat(309);
+    const rows: [string, string, xlsx.XlsxCellValue][] = [
+      ['', '<v>5</v>', number(5)],
+      ['', '<v>-5</v>', number(-5)],
+      ['t="inlineStr"', '<is><t>-5</t></is>', text('-5')],
+      ['t="inlineStr"', '<is><t>=1+1</t></is>', text('=1+1')],
+      ['t="inlineStr"', '<is><t>+x</t></is>', text('+x')],
+      ['t="inlineStr"', '<is><t>-abc</t></is>', text('-abc')],
+      ['', '<f>1+1</f><v>2</v>', number(2)],
+      ['s="2"', '<v>45000</v>', number(45000)],
+      ['s="3"', '<v>-0.05</v>', number(-0.05)],
+      ['t="b"', '<v>1</v>', { kind: 'bool', value: true }],
+      ['t="e"', '<v>#DIV/0!</v>', { kind: 'error', value: '#DIV/0!' }],
+      ['', '', { kind: 'empty' }],
+      ['s="1"', '', text('-5')],
+      ['s="1" t="s"', '<v>0</v>', text('-5')],
+      ['s="1" t="inlineStr"', '<is><t>-5</t></is>', text('-5')],
+      ['t="str"', '<f>"-"&amp;5</f><v>-5</v>', text('-5')],
+      ['s="1"', '<v>-5</v>', number(-5)],
+      ['', '<v>-1.5E-7</v>', number(-1.5e-7)],
+      ['', '<v>-1.2345678901234567E+25</v>', number(-1.2345678901234567e25)],
+      ['', '<v>-0.12345678901234568</v>', number(-0.12345678901234568)],
+      ['t="inlineStr"', `<is><t>${overflow}</t></is>`, text(overflow)],
+    ];
+
+    async function clipboardBook() {
+      const zip = await JSZip.loadAsync(await hostProposalWorkbook());
+      const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+      const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+      const parts = ['styles', 'sharedStrings'];
+      const types = await zip.file('[Content_Types].xml')!.async('string');
+      zip.file('[Content_Types].xml', types.replace('</Types>', parts.map((name) =>
+        `<Override PartName="/xl/${name}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${name}+xml"/>`
+      ).join('') + '</Types>'));
+      const links = await zip.file('xl/_rels/workbook.xml.rels')!.async('string');
+      zip.file('xl/_rels/workbook.xml.rels', links.replace('</Relationships>', parts.map((name) =>
+        `<Relationship Id="${name}" Type="${rels}/${name}" Target="${name}.xml"/>`
+      ).join('') + '</Relationships>'));
+      zip.file('xl/sharedStrings.xml', `<sst xmlns="${ns}" count="1" uniqueCount="1"><si><t>-5</t></si></sst>`);
+      zip.file('xl/styles.xml', `<styleSheet xmlns="${ns}"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills>
+        <borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4">
+        ${[0, 49, 14, 9].map((id) => `<xf numFmtId="${id}" applyNumberFormat="1"/>`).join('')}</cellXfs></styleSheet>`);
+      for (const sheet of [1, 2]) {
+        const data = rows.map(([attrs, content], i) => {
+          const n = i + 1;
+          const source = sheet === 1 ? `<c r="A${n}" ${attrs}>${content}</c>` : '';
+          return `<row r="${n}">${source}<c r="B${n}"><v>99</v></c><c r="C${n}"><v>98</v></c>
+            <c r="D${n}" s="1" t="inlineStr"><is><t>before</t></is></c></row>`;
+        }).join('');
+        zip.file(`xl/worksheets/sheet${sheet}.xml`, `<worksheet xmlns="${ns}"><sheetData>${data}</sheetData></worksheet>`);
+      }
+      return fixtureFrom(await zip.generateAsync({ type: 'uint8array' }));
+    }
+
+    for (const [cut, target] of [
+      [false, 'same sheet'], [false, 'tiled'], [false, 'other sheet'], [false, 'Text format'],
+      [true, 'same sheet'], [true, 'Text format'],
+    ] as const) {
+      const action = cut ? 'unmarked cut keeps negative numbers as text'
+        : target === 'Text format' ? 'marked copy respects Text format' : 'marked copy preserves negative numbers';
+      it(`${action} and undo restores the target (${target})`, async () => {
+        const { api, workbook, surface } = await mountEditor(await clipboardBook());
+        const clipboard = gatedClipboard();
+        const book = workbook();
+        const column = (sheet: number, letter: string) => {
+          const result = book.readCells({ ranges: [{ sheetId: `sheet:${sheet}`,
+            range: { kind: 'a1', a1: `${letter}1:${letter}${rows.length}` } }] });
+          if (!result.ok) throw new Error(result.failure.message);
+          return result.ranges[0].cells.map(([cell]) => cell.value);
+        };
+        try {
+          clipboard.release();
+          const last = rows.length - 1;
+          await act(async () => {
+            book.editCells(0, [{ row: 12, col: 0, input: '-5' }]);
+            api().selectCells(0, { anchor: { row: 0, col: 0 }, focus: { row: last, col: 0 } });
+          });
+          const source = column(0, 'A');
+          expect(source).toEqual(rows.map(([, , value]) => value));
+          const inputs = book.rangeCells(0, `A1:A${rows.length}`).map(([cell]) => cell.input);
+          await act(async () => { fireEvent.keyDown(surface, { key: cut ? 'x' : 'c', ctrlKey: true }); });
+          expect(clipboard.state.items[0].types.includes('text/html')).toBe(!cut);
+          if (cut) expect(book.cell(0, 0, 0).input).toBe('');
+          const sheet = target === 'other sheet' ? 1 : 0;
+          const col = target === 'Text format' ? 3 : 1;
+          const columns = target === 'tiled' ? ['B', 'C'] : [col === 3 ? 'D' : 'B'];
+          const read = () => columns.map((letter) => column(sheet, letter));
+          const before = read();
+          await act(async () => {
+            api().selectCells(sheet, { anchor: { row: 0, col }, focus: { row: last, col: col + columns.length - 1 } });
+          });
+          await act(async () => { fireEvent.keyDown(surface, { key: 'v', ctrlKey: true }); });
+          const expected = source.map((value, i) => {
+            if (value.kind === 'empty') return value;
+            if (target === 'Text format' || value.kind === 'error' || (cut && value.kind === 'number' && value.value < 0)) {
+              return text(inputs[i].replace(/^'/, ''));
+            }
+            return value;
+          });
+          expect(read()).toEqual(columns.map(() => expected));
+          await act(async () => { expect(await api().commands.execute('undo', null)).toMatchObject({ ok: true }); });
+          expect(read()).toEqual(before);
+        } finally {
+          clipboard.restore();
+        }
+      });
+    }
+  });
+
   it('rebases a two-row copy when the async clipboard returns LF', async () => {
     const { api, workbook, surface } = await mountEditor();
     const clipboard = gatedClipboard();
@@ -7656,7 +7768,8 @@ describe('selection actions across hidden rows', () => {
       const text = await navigator.clipboard.readText();
       expect(text).toBe('pen\tX\t5\r\nink\tY\t2\r\npad\tX\t8');
       if (action === 'cut') {
-        expect(capture).not.toHaveBeenCalled();
+        if (worker) expect(capture.mock.calls[0]?.[1]).toMatchObject({ cut: true, cleared: true });
+        else expect(capture).not.toHaveBeenCalled();
         const cleared = source.flatMap((row, i) => row.map((_, col) => ({ row: i + 1, col, input: '' })));
         expect(editCells.mock.calls).toEqual([[0, cleared]]);
         if (commits) expect(commits).toEqual(cleared.map(({ row, col }) => ({ row, col })));

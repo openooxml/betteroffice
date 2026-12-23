@@ -1352,6 +1352,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     };
     pluginHost.beginLoad();
     cancelGestures();
+    cellClipboard.cancelCut();
     setRefusal(null); presentation.reset();
     activeSheetId.current = undefined;
     viewSheetId.current = undefined;
@@ -1703,6 +1704,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       else await navigator.clipboard.writeText(text);
       checkOwner();
       if (kind === 'copy') cellClipboard.capture(token, { owner, sheet, range, cells, cut: false }, Boolean(write));
+      else if (write) cellClipboard.capture(token, { owner, sheet, range, cells, cut: true, cleared: true }, true);
     });
     cellClipboard.pending = written.catch(() => {});
     if (kind === 'cut') {

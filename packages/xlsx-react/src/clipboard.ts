@@ -6,7 +6,7 @@ const MAX_CLIPBOARD_CELLS = 100_000;
 const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
 
 type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean }[][];
-type Capture = { owner: object; sheet: number; range: CellRange; cells: ClipboardCells; cut: boolean };
+type Capture = { owner: object; sheet: number; range: CellRange; cells: ClipboardCells; cut: boolean; cleared?: boolean };
 type Token = { revision: number; cancellation: number; escapes: number; marker: string };
 export type CellCapture = Capture & { text: string; marker: string };
 export type CellPaste = Capture & { edits: CellInputEdit[]; bottom: number; right: number };
@@ -15,6 +15,11 @@ export type CellPaste = Capture & { edits: CellInputEdit[]; bottom: number; righ
 // and all browsers drop a leading byte order mark.
 function normalizeClipboardText(text: string): string {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ');
+}
+
+function pasteInput(cell: ClipboardCells[number][number] | undefined, input: string): string {
+  return cell && !cell.isFormula && /^-\d+(\.\d+)?$/.test(cell.input) && Number.isFinite(Number(cell.input))
+    ? cell.input : input;
 }
 
 export class CellClipboard {
@@ -51,7 +56,7 @@ export class CellClipboard {
   }
 
   changed(): void {
-    if (this.captured?.cut || this.watching) this.cancelCut();
+    if ((this.captured?.cut && !this.captured.cleared) || this.watching) this.cancelCut();
   }
 
   escape(): void {
@@ -73,8 +78,19 @@ export class CellClipboard {
       (capture.text === text || normalizeClipboardText(capture.text) === normalizeClipboardText(text)));
     const source = [accepted?.cut ? null : accepted, this.captured].find(matches);
     if (!source) {
-      this.cancelCut();
+      if (!this.captured?.cleared || this.captured.owner !== owner) this.cancelCut();
       return null;
+    }
+    if (source.cleared) {
+      const inputs = parseCellClipboardText(text);
+      const edits: CellInputEdit[] = [];
+      let right = target.left;
+      inputs.forEach((row, dr) => {
+        right = Math.max(right, target.left + row.length - 1);
+        row.forEach((input, dc) => edits.push({ row: target.top + dr, col: target.left + dc,
+          input: pasteInput(source.cells[dr]?.[dc], input) }));
+      });
+      return { ...source, edits, bottom: target.top + Math.max(0, inputs.length - 1), right };
     }
     if (source.cut && sheet !== undefined && source.sheet !== sheet) {
       this.cancelCut();
@@ -94,9 +110,10 @@ export class CellClipboard {
       for (let dc = 0; dc < width; dc++) {
         const row = dr % rows;
         const col = dc % cols;
-        const input = inputs[row]?.[col] ?? '';
+        const cell = source.cells[row]?.[col];
+        const input = pasteInput(cell, inputs[row]?.[col] ?? '');
         edits.push({ row: target.top + dr, col: target.left + dc, input,
-          ...(source.cells[row]?.[col]?.isFormula ? {
+          ...(cell?.isFormula ? {
             copyFrom: { row: source.range.top + row, col: source.range.left + col },
           } : {}),
         });
@@ -106,7 +123,8 @@ export class CellClipboard {
   }
 
   consume(paste: CellPaste, applied: boolean): void {
-    if (applied && paste.cut && this.captured?.owner === paste.owner && this.captured.cells === paste.cells) this.cancelCut();
+    if (applied && paste.cut && !paste.cleared &&
+      this.captured?.owner === paste.owner && this.captured.cells === paste.cells) this.cancelCut();
   }
 }
 
