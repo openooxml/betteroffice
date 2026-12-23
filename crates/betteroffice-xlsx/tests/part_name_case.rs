@@ -575,7 +575,10 @@ fn a_part_with_a_name_usual_for_another_kind_is_kept() {
         type_in(&mut book, "B2", "50").unwrap();
         let saved = book.save().unwrap();
         let parts = ooxml_opc::unzip_parts(&saved).unwrap();
-        assert_eq!(&parts.iter().find(|(own, _)| own == "xl/CalcChain.xml"), kept);
+        assert_eq!(
+            &parts.iter().find(|(own, _)| own == "xl/CalcChain.xml"),
+            kept
+        );
         assert_eq!(Workbook::open(&saved).unwrap().model(), book.model());
     }
 }
