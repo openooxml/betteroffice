@@ -7,8 +7,8 @@ use docx_edit::save::session::{
 };
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{
-    ChangeTarget, EditCtx, EditingDoc, FormatPolicy, InlineFormatDelta, OpError, Patch, Position,
-    StoryRange, seed_from_docx,
+    ChangeTarget, EditCtx, EditingDoc, FormatPolicy, InlineFormatDelta, MergeDirection, OpError,
+    Patch, Position, StoryRange, seed_from_docx,
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, PatchErrorCode};
 use docx_parse::serializer::write_docx_s13_parts_with_report;
@@ -1420,6 +1420,58 @@ fn default_save_after_explicit_ids_rebuilds_saved_revision_ids() {
             .unwrap();
         assert_eq!(accepted.revision_ids, [[a, b][index].clone()]);
     }
+}
+
+#[test]
+fn taking_back_a_paragraph_end_keeps_the_next_marks_revisions() {
+    let paragraph = |id: u8, mark: &str, text: &str| {
+        format!(
+            r#"<w:p w14:paraId="1A00000{id}"><w:pPr><w:rPr>{mark}</w:rPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let bob = EditCtx::local("Bob", DATE).suggesting();
+    for next in [
+        r#"<w:ins w:id="12" w:author="Bob"/>"#,
+        r#"<w:del w:id="12" w:author="Bob"/>"#,
+        r#"<w:ins w:id="12" w:author="Ada"/><w:del w:id="13" w:author="Bob"/>"#,
+    ] {
+        let doc = EditingDoc::new(7);
+        let body = [
+            paragraph(1, r#"<w:ins w:id="11" w:author="Bob"/>"#, "Alpha"),
+            paragraph(2, next, "Beta"),
+            paragraph(3, "", "Gamma"),
+        ];
+        seed_from_docx(&doc, &package(&body.concat())).unwrap();
+        let before = doc.paragraphs("body").unwrap();
+        doc.merge_paragraphs(&bob, &before[0].para_id, MergeDirection::Forward)
+            .unwrap();
+        let after = doc.paragraphs("body").unwrap();
+        assert_eq!(after[0].text, "AlphaBeta");
+        for key in ["pPrIns", "pPrDel"] {
+            assert_eq!(
+                after[0].properties.get(key),
+                before[1].properties.get(key),
+                "{key} beside {next}"
+            );
+        }
+    }
+
+    let doc = EditingDoc::new(7);
+    let gamma = r#"<w:p w14:paraId="1A000003"><w:r><w:t>Gamma</w:t></w:r></w:p>"#;
+    seed_from_docx(&doc, &package(&format!("{SELECTIVE_BODY}{gamma}"))).unwrap();
+    let split = doc
+        .split_paragraph(&bob, Position::new("body", 2), None)
+        .unwrap();
+    let ada = EditCtx::local("Ada", DATE).suggesting();
+    doc.merge_paragraphs(&ada, &split.second_para_id, MergeDirection::Forward)
+        .unwrap();
+    doc.merge_paragraphs(&bob, &split.second_para_id, MergeDirection::Backward)
+        .unwrap();
+    let xml = document_xml(&doc.save_docx().unwrap().bytes);
+    let (alpha, _) = xml.split_once("</w:p>").unwrap();
+    assert!(alpha.contains(r#"w:author="Ada""#), "{xml}");
+    assert_eq!(xml.matches("<w:del ").count(), 1, "{xml}");
+    assert!(!xml.contains("<w:ins "), "{xml}");
 }
 
 #[test]
