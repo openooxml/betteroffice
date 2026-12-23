@@ -8,6 +8,8 @@ import {
   closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT,
   type CommandArm,
 } from './residentCommandTestSupport';
+import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
+import { readResidentCellSelectionRects, readResidentFrameGeometry } from './residentObjectGeometry';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 
 type Arm = Awaited<ReturnType<typeof openCommandEngine>>;
@@ -367,6 +369,26 @@ test('delete_in_header_footer_and_footnote_tables_deletes_one_character_in_the_c
     expect(backward.status).toBe('applied');
     expect(cellTexts(arm, story)).toEqual(['C', 'DEF']);
     expect(backward.selection?.focus).toMatchObject({ story: caret, offset: 0 });
+  }
+}, TIMEOUT);
+
+test('selected_cells_in_header_footer_and_footnote_tables_report_the_box_of_every_cell', async () => {
+  const arm = await openCommandEngine([], { bytes: await partTablesBytes() });
+  arm.engine.layoutDocumentWithRegionsRetained(JSON.stringify({
+    bodyStory: 'body', notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] },
+    regions: { sections: [{ sectionId: 'main', headerFooterRefs: { headerDefault: 'rIdHeader', footerDefault: 'rIdFooter' } }] },
+    measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' } }, renderEnv: {},
+  }));
+  const extras = JSON.stringify({ headersFooters: JSON.parse(arm.resident.retainedHeadersFootersJson()!) });
+  const frame = applyFrameDelta(null, decodeFrameDelta(arm.engine.buildDisplayListFrame(extras, 0)));
+  const { objects } = await readResidentFrameGeometry(arm.resident, frame, null, 1);
+  for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) {
+    selectRect(arm, [0, 0], [0, 1], story);
+    const boxes = anchors(arm, story).flatMap(({ story: cellStory }) => objects
+      .filter((object) => object.kind === 'cell' && object.story === cellStory)
+      .flatMap(({ rects }) => rects.map(({ pageIndex, x, y, width, height }) => ({ pageIndex, x, y, width, height }))));
+    expect(boxes).toHaveLength(2);
+    expect(readResidentCellSelectionRects(arm.resident, frame, arm.engine.cellSelection())).toEqual(boxes);
   }
 }, TIMEOUT);
 

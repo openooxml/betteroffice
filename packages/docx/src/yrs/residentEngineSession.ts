@@ -59,6 +59,7 @@ import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, 
 import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
+import { residentBodyPositions } from './residentSearch';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
@@ -341,6 +342,15 @@ export function createResidentSaveWarmupSession(): ResidentEngineSession {
   return residentEngineSession(randomClientId());
 }
 
+/** Body paragraphs by place, one without a place left out; other stories last. */
+function inDocumentOrder(reader: ResidentEngineSession['geometryReader'], paragraphs: ResidentSectionParagraphs): ResidentSectionParagraphs {
+  const placeOf = residentBodyPositions(reader);
+  return paragraphs.map(paragraph => ({ paragraph, place: paragraph.story === 'body' || paragraph.story.startsWith('body:')
+    ? placeOf({ ...paragraph, offset: 0 }) : Number.MAX_SAFE_INTEGER }))
+    .filter((entry): entry is typeof entry & { place: number } => entry.place !== null)
+    .sort((left, right) => left.place - right.place).map(({ paragraph }) => paragraph);
+}
+
 function residentEngineSession(clientId: number): ResidentEngineSession {
   const hub = editSessionUpdateEvents(createEditSession(requireUnreservedClientId(clientId)));
   const session = hub.session;
@@ -460,7 +470,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       sections: readSectionSnapshot(resident, document, margins, seededSectionMarks, sectionsTouched, []).sections };
     const live = new Set(paragraphs.length > 0 ? geometryReader.storyIds() : []);
     return { version: resident.proposalEngine.version(), sections: sectionSnapshot.sections,
-      paragraphs: paragraphs.flatMap(({ story, paraId }) => {
+      paragraphs: (paragraphs.length > 1 ? inDocumentOrder(geometryReader, paragraphs) : paragraphs).flatMap(({ story, paraId }) => {
         if (!live.has(story)) return [];
         let context: YrsSelectionContext;
         try { context = JSON.parse(session.selection_context(story, paraId, 0, paraId, 0)); } catch { return []; }
