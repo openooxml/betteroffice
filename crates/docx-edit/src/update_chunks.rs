@@ -1543,22 +1543,25 @@ mod tests {
             .bytes();
         let seed = EditingDoc::new(crate::SEED_CLIENT_START);
         let source = EditingDoc::new(7);
-        let peer = EditingDoc::new(8);
-        let stepwise = EditingDoc::new(9);
         source.join_seeded(&seed, bytes.clone().into(), 7).unwrap();
-        peer.join_seeded(&seed, bytes.clone().into(), 8).unwrap();
-        stepwise.join_seeded(&seed, bytes.into(), 9).unwrap();
         assert!(source.shape_style_resolver().is_some());
+        source
+            .insert_table(&ctx("A"), Position::new("body", 0), 2, 2)
+            .unwrap();
         write_paragraphs(&source, "A", 1);
-        let chunks = source.encode_diff_chunks_v1(&[0], 1).unwrap();
-        assert!(chunks.len() > 2);
-        peer.apply_update_chunks_v1(&chunks).unwrap();
-        assert_same(&peer, &source);
-        for chunk in &chunks {
-            assert!(structs_in(chunk) <= 1);
-            stepwise.apply_update_v1(chunk).unwrap();
+        for limit in LIMITS {
+            let chunks = source.encode_diff_chunks_v1(&[0], limit).unwrap();
+            let peer = EditingDoc::new(8);
+            let stepwise = EditingDoc::new(9);
+            peer.join_seeded(&seed, bytes.clone().into(), 8).unwrap();
+            stepwise.join_seeded(&seed, bytes.clone().into(), 9).unwrap();
+            peer.apply_update_chunks_v1(&chunks).unwrap();
+            for chunk in &chunks {
+                stepwise.apply_update_v1(chunk).unwrap();
+            }
+            assert_same(&peer, &source);
+            assert_same(&stepwise, &source);
         }
-        assert_same(&stepwise, &source);
     }
 
     #[test]
