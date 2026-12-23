@@ -143,6 +143,7 @@ pub(crate) enum SpillRead<'a> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SPILL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static READER_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl SpillEntry {
@@ -314,6 +315,7 @@ pub(crate) struct ReaderIndex<'g> {
 /// the columns or column blocks of all but the widest.
 #[derive(Debug, Default)]
 struct ReaderLookup {
+    edge_count: usize,
     cells: HashMap<(RowId, ColId), Vec<NodeKey>>,
     bands: HashMap<u32, Vec<(CellRange, NodeKey)>>,
     tall: Vec<(CellRange, NodeKey)>,
@@ -335,9 +337,30 @@ impl ReaderIndex<'_> {
             lookup.dependents_of(cell, out);
         }
     }
+
+    /// the same readers as [`Self::dependents_of`], in any order.
+    pub(crate) fn dependents_in_any_order(&self, cell: CellRef, out: &mut Vec<(SheetId, CellRef)>) {
+        let Some(lookup) = self.lookup else {
+            return;
+        };
+        let at = NodeKey::new(self.sheet, cell);
+        let Some(&spill) = self.graph.spills.get(&at) else {
+            lookup.dependents_of(cell, out);
+            return;
+        };
+        let rows = u64::from(spill.end.row - spill.start.row) + 1;
+        let cols = u64::from(spill.end.col - spill.start.col) + 1;
+        if rows * cols > lookup.edge_count as u64 || !spill.contains(cell) {
+            out.extend(self.graph.dependents_of(self.sheet, cell));
+        } else {
+            lookup.spill_readers(at, spill, out);
+        }
+    }
 }
 
 impl ReaderLookup {
+    // with two callers, size-optimised builds otherwise slow down the loop.
+    #[inline(always)]
     fn dependents_of(&self, cell: CellRef, out: &mut Vec<(SheetId, CellRef)>) {
         let target = CellRef::new(cell.row, cell.col);
         let band = cell.row / BAND_ROWS;
@@ -363,6 +386,48 @@ impl ReaderLookup {
             .filter(|(range, _)| range.contains(target));
         let nodes = readers.copied().chain(ranged.map(|&(_, node)| node));
         out.extend(nodes.map(|node| (node.sheet, node.cell())));
+    }
+
+    fn spill_readers(&self, anchor: NodeKey, spill: CellRange, out: &mut Vec<(SheetId, CellRef)>) {
+        let (start, end) = (spill.start, spill.end);
+        let mut visit = |range: CellRange, node: NodeKey| {
+            #[cfg(test)]
+            READER_CHECKS.set(READER_CHECKS.get() + 1);
+            if range.contains(anchor.cell()) || (node != anchor && range.overlaps(&spill)) {
+                out.push((node.sheet, node.cell()));
+            }
+        };
+        for row in start.row..=end.row {
+            for col in start.col..=end.col {
+                #[cfg(test)]
+                READER_CHECKS.set(READER_CHECKS.get() + 1);
+                let cell = CellRef::new(row, col);
+                for &node in self.cells.get(&(row, col)).into_iter().flatten() {
+                    visit(CellRange::new(cell, cell), node);
+                }
+            }
+        }
+        let first = (start.row / BAND_ROWS).saturating_sub(MAX_RANGE_BANDS - 1);
+        for band in first..=end.row / BAND_ROWS {
+            for &(range, node) in self.bands.get(&band).into_iter().flatten() {
+                visit(range, node);
+            }
+        }
+        for (index, width) in [(&self.tall_columns, 1), (&self.tall_blocks, BLOCK_COLUMNS)] {
+            let first = start.col / width;
+            for col in first..=end.col / width {
+                for &id in index.get(&col).into_iter().flatten() {
+                    let (range, node) = self.tall[id];
+                    if col == first || col == range.start.col / width {
+                        visit(range, node);
+                    }
+                }
+            }
+        }
+        for &id in &self.wide {
+            let (range, node) = self.tall[id];
+            visit(range, node);
+        }
     }
 }
 
@@ -791,6 +856,8 @@ impl DepGraph {
             .into_iter()
             .flat_map(|sheet| &sheet.edges)
             .filter(move |(range, node)| {
+                #[cfg(test)]
+                READER_CHECKS.set(READER_CHECKS.get() + 1);
                 range.contains(target)
                     || (*node != anchor && spill.is_some_and(|spill| range.overlaps(&spill)))
             })
@@ -811,7 +878,10 @@ impl DepGraph {
 
 impl ReaderLookup {
     fn build(edges: &[(CellRange, NodeKey)]) -> Self {
-        let mut index = Self::default();
+        let mut index = Self {
+            edge_count: edges.len(),
+            ..Self::default()
+        };
         for &(range, node) in edges {
             let (first, last) = (range.start.row / BAND_ROWS, range.end.row / BAND_ROWS);
             if range.start.row == range.end.row && range.start.col == range.end.col {
@@ -1757,21 +1827,50 @@ mod tests {
             ("D2", "SUM(A1:A256)"),
             ("D3", "SUM(A1:A257)"),
             ("D4", "SUM($A$33:$B$48)"),
+            ("D5", "SUM(A1:H300)+SUM(A1:AX300)+SUM(1:300)"),
+            ("D6", "SUM(BL1:BR300)+SUM(A290:A301)+A300"),
+            (
+                "D7",
+                "SUM(O1:T300)+SUM(Q1:V300)+SUM(Q1:BA300)+SUM(AG1:BL300)",
+            ),
         ] {
             sheet.set_cell(a1(cell), formula_cell(formula));
         }
-        wb.sheet_mut(SheetId(1))
-            .unwrap()
-            .set_cell(a1("B1"), formula_cell("Sheet1!A16+Sheet1!A2:B2"));
+        for height in 1..=8 {
+            for width in 1..=8 {
+                let row = height * 8 + width;
+                let at = CellRef::new(row, 1);
+                let start = CellRef::new(row - height / 2, u32::from(width == 1));
+                let end = CellRef::new(start.row + height - 1, start.col + width - 1);
+                let r = row + 1;
+                let formula = format!("A{r}+B{r}+D{r}+SUM(B{r}:C{r})+SUM(C{r}:D{r})");
+                sheet.set_cell(at, formula_cell(&formula));
+                sheet.set_array_formula(at, CellRange::new(start, end));
+            }
+        }
+        for (at, range) in [
+            ("B80", "A80:BL80"),
+            ("B81", "A81:BR81"),
+            ("Q82", "Q82:BR82"),
+            ("A256", "A1:A300"),
+            ("A257", "A1:XFD1048576"),
+        ] {
+            sheet.set_cell(a1(at), formula_cell("A16"));
+            sheet.set_array_formula(a1(at), CellRange::parse_a1(range).unwrap());
+        }
+        wb.sheet_mut(SheetId(1)).unwrap().set_cell(
+            a1("B1"),
+            formula_cell("Sheet1!A16+Sheet1!A2:B2+Sheet1!BR81"),
+        );
         let g = DepGraph::build(&wb);
         for sheet in [SheetId(0), SheetId(1)] {
             let index = g.reader_index(sheet);
             for row in 0..320 {
-                for col in 0..4 {
+                for col in [0, 1, 2, 3, 16] {
                     let cell = CellRef::new(row, col);
                     let mut scanned: Vec<_> = g.dependents_of(sheet, cell).collect();
                     let mut indexed = Vec::new();
-                    index.dependents_of(cell, &mut indexed);
+                    index.dependents_in_any_order(cell, &mut indexed);
                     scanned.sort_by_key(|(s, c)| (*s, c.row, c.col));
                     indexed.sort_by_key(|(s, c)| (*s, c.row, c.col));
                     assert_eq!(indexed, scanned, "{sheet:?} {}", cell.to_a1());
