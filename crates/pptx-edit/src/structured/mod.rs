@@ -283,6 +283,13 @@ pub enum ExportRunKind {
         field_type: Option<String>,
         text: String,
     },
+    /// An equation as LaTeX, `None` when LaTeX cannot say it, and its letters without structure.
+    Equation {
+        latex: Option<String>,
+        text: String,
+        /// On a line of its own.
+        display: bool,
+    },
     Unsupported {
         element: String,
     },
@@ -721,6 +728,7 @@ impl DeckSession {
 
 /// The client id of the private session a bytes export opens; exports never reveal it.
 const SNAPSHOT_CLIENT_ID: u64 = 1;
+const EQUATION: &str = "a14:m";
 
 /// Exports PPTX bytes as a snapshot: anchors address the returned content only.
 pub fn export_pptx_structured(

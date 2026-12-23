@@ -218,7 +218,7 @@ markdown = deck.export_markdown()["content"]["markdown"]
 The dictionaries are the
 [TypeScript export contract](../../packages/pptx/src/structuredExport.ts):
 slides in deck order, shapes in shape-tree order, paragraphs with levels,
-resolved list markers, runs, fields and links, tables with merges, and
+resolved list markers, runs, fields and links, equations as LaTeX, tables with merges, and
 placeholders with alternative text for pictures, media, charts, SmartArt and
 embedded objects. Every record carries an anchor and, when it was read from the
 file, its source part, SHA-256 and element path. A `range` anchor is a batch

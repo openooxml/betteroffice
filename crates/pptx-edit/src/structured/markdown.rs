@@ -6,6 +6,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use ooxml_text::math::{math_delimiter, math_neighbours};
+
 use super::*;
 
 /// Renders Markdown within `options.max_bytes`, stopping between blocks or table rows.
@@ -479,7 +481,7 @@ impl Validator {
                 let length = match &run.content {
                     ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => units(text),
                     ExportRunKind::LineBreak => 1,
-                    ExportRunKind::Unsupported { .. } => 0,
+                    ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => 0,
                 };
                 if run_range.start != at
                     || run_range.end < run_range.start
@@ -885,7 +887,9 @@ fn is_title(shape: &ExportShape) -> bool {
 fn has_text(paragraph: &ExportParagraph) -> bool {
     paragraph.runs.iter().any(|run| match &run.content {
         ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => !text.is_empty(),
-        ExportRunKind::LineBreak | ExportRunKind::Unsupported { .. } => true,
+        ExportRunKind::LineBreak
+        | ExportRunKind::Equation { .. }
+        | ExportRunKind::Unsupported { .. } => true,
     })
 }
 
@@ -897,8 +901,24 @@ fn blank_run(run: &ExportRun) -> bool {
     match &run.content {
         ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => text.trim().is_empty(),
         ExportRunKind::LineBreak => true,
-        ExportRunKind::Unsupported { .. } => false,
+        ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => false,
     }
+}
+
+/// The dollar signs around a run that Markdown can show as LaTeX.
+fn delimiter(run: &ExportRun) -> Option<&'static str> {
+    match &run.content {
+        ExportRunKind::Equation {
+            latex: Some(source),
+            display,
+            ..
+        } => math_delimiter(source, *display),
+        _ => None,
+    }
+}
+
+fn unsupported(element: &str) -> String {
+    format!("<!-- pptx-unsupported: {} -->", comment_text(element))
 }
 
 pub(super) fn least(text: &str) -> usize {
@@ -920,6 +940,10 @@ pub(super) fn least_runs(runs: &[ExportRun]) -> usize {
                 least(if index == last { text.trim_end() } else { text })
             }
             ExportRunKind::LineBreak => usize::from(total > 0),
+            ExportRunKind::Equation { latex, text, .. } => match delimiter(run) {
+                Some(delimiter) => latex.as_ref().map_or(0, String::len) + 2 * delimiter.len(),
+                None => unsupported(EQUATION).len() + least(text),
+            },
             ExportRunKind::Unsupported { element } => {
                 "<!-- pptx-unsupported:  -->".len() + least(element)
             }
@@ -1268,10 +1292,7 @@ impl Renderer {
                 format!("![{}]()", escape(alt.unwrap_or("picture")))
             }
             (ExportObjectKind::Unknown, alt) => {
-                let mut body = format!(
-                    "<!-- pptx-unsupported: {} -->",
-                    comment_text(&object.element)
-                );
+                let mut body = unsupported(&object.element);
                 if let Some(alt) = alt {
                     let _ = write!(body, "\n\\[{}\\]", escape(alt));
                 }
@@ -1287,7 +1308,11 @@ impl Renderer {
         let title = title
             && (!matches!(paragraph.anchor, PptxAnchor::SourcePart { .. })
                 || paragraph.runs.iter().any(|run| {
-                    !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
+                    let equation = matches!(
+                        run.content,
+                        ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. }
+                    );
+                    !equation && !blank_run(run)
                 }));
         let text = self.runs(&paragraph.runs, title);
         let text = text.trim_start();
@@ -1406,6 +1431,7 @@ impl Renderer {
         let mut output = String::new();
         let mut lead = None;
         let mut at_line_start = false;
+        let math = runs.iter().any(|run| delimiter(run).is_some());
         for run in runs {
             let broken = run.content == ExportRunKind::LineBreak;
             let mut rendered = if broken && single_line {
@@ -1413,6 +1439,9 @@ impl Renderer {
             } else {
                 self.run(run, false)
             };
+            if math && delimiter(run).is_none() {
+                rendered = rendered.replace('$', r"\$");
+            }
             if std::mem::take(&mut at_line_start) {
                 let trimmed = rendered.trim_start();
                 at_line_start = trimmed.is_empty();
@@ -1423,6 +1452,9 @@ impl Renderer {
                 };
             }
             at_line_start |= broken && !single_line;
+            if math && math_neighbours(&output, &rendered) {
+                output.push(' ');
+            }
             if lead.is_none() && !rendered.trim_start().is_empty() {
                 lead = Some(output.len() + rendered.len() - rendered.trim_start().len());
             }
@@ -1446,9 +1478,19 @@ impl Renderer {
             }
             ExportRunKind::LineBreak if html => "<br>".to_owned(),
             ExportRunKind::LineBreak => "\\\n".to_owned(),
-            ExportRunKind::Unsupported { element } => {
-                format!("<!-- pptx-unsupported: {} -->", comment_text(element))
-            }
+            ExportRunKind::Equation { latex, text, .. } => match delimiter(run) {
+                Some(delimiter) => {
+                    let mut source = latex.clone().unwrap_or_default();
+                    if html {
+                        source = html_text(&source);
+                    }
+                    let end = if source.ends_with('$') { "{}" } else { "" };
+                    format!("{delimiter}{source}{end}{delimiter}")
+                }
+                None if html => unsupported(EQUATION) + &html_text(text),
+                None => unsupported(EQUATION) + &escape(text),
+            },
+            ExportRunKind::Unsupported { element } => unsupported(element),
         };
         if body.is_empty()
             || !matches!(

@@ -10,6 +10,7 @@ use crate::relationships::Relationship;
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, STRICT_DRAWINGML_NS,
     STRICT_PRESENTATIONML_NS, XmlElement, alternate_content_branch, parse_xml,
+    serialize_xml_fragment,
 };
 
 /// A slide part's shapes, in the order and nesting of [`crate::Slide::shapes`], and the
@@ -321,8 +322,12 @@ fn branch_with_index(alternate: &XmlElement) -> Option<(usize, &XmlElement)> {
 
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
+const MATH_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+const STRICT_MATH_NS: &str = "http://purl.oclc.org/ooxml/officeDocument/math";
 
-type ChoiceParagraph = (usize, u32, Vec<(u32, Option<usize>)>);
+/// A child's ordinal, and its run, or its equation as OMML and whether it is on its own line.
+type ChoiceInline = (u32, Option<usize>, Option<(String, bool)>);
+type ChoiceParagraph = (usize, u32, Vec<ChoiceInline>);
 type ChoiceStory = (
     Option<(usize, usize)>,
     Vec<u32>,
@@ -406,6 +411,7 @@ impl Scoped<'_> {
                         (uri, resolved),
                         (PRESENTATIONML_NS, STRICT_PRESENTATIONML_NS)
                             | (DRAWINGML_NS, STRICT_DRAWINGML_NS)
+                            | (MATH_NS, STRICT_MATH_NS)
                     )
             })
     }
@@ -539,17 +545,29 @@ impl Scoped<'_> {
                 if local == "m" && uri == Some(A14) {
                     budget.charge_run("mc:Choice").ok()?;
                     has_equation = true;
-                    runs.push((child.ordinal, None));
+                    runs.push((child.ordinal, None, child.equation()));
                 } else if matches!(local, "r" | "br" | "fld")
                     && let Some(run) = modeled.next()
                     && matches!(uri, Some(DRAWINGML_NS | STRICT_DRAWINGML_NS))
                 {
-                    runs.push((child.ordinal, Some(run)));
+                    runs.push((child.ordinal, Some(run), None));
                 }
             }
             paragraphs.push((index, paragraph.ordinal, runs));
         }
         has_equation.then(|| (cell, self.path(), body, paragraphs))
+    }
+
+    /// The one equation an `a14:m` holds, as OMML, and whether it is on a line of its own.
+    fn equation(&self) -> Option<(String, bool)> {
+        let mut children = self.children();
+        let math = children.next().filter(|_| children.next().is_none())?;
+        let display = math.is(MATH_NS, "oMathPara");
+        if !display && !math.is(MATH_NS, "oMath") {
+            return None;
+        }
+        let omml = String::from_utf8(serialize_xml_fragment(math.xml)).ok()?;
+        Some((omml, display))
     }
 }
 

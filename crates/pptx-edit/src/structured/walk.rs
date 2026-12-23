@@ -245,7 +245,8 @@ struct SlideEntry {
     hidden: Option<bool>,
 }
 
-type ChoiceParagraph = (usize, u32, Vec<(u32, Option<usize>)>);
+type ChoiceInline = (u32, Option<usize>, Option<(String, bool)>);
+type ChoiceParagraph = (usize, u32, Vec<ChoiceInline>);
 type ChoiceStory = (
     Option<(usize, usize)>,
     Vec<u32>,
@@ -1155,7 +1156,7 @@ impl<T: ReadTxn> Walker<'_, T> {
             if !self.budget.visit() {
                 return;
             }
-            if equations_only && runs.iter().all(|(_, run)| run.is_some()) {
+            if equations_only && runs.iter().all(|(_, run, _)| run.is_some()) {
                 continue;
             }
             let source = &body.paragraphs[*index];
@@ -1167,7 +1168,7 @@ impl<T: ReadTxn> Walker<'_, T> {
             let has_text = !equations_only
                 && runs
                     .iter()
-                    .any(|(_, run)| run.is_none_or(|i| !source.runs[i].text.is_empty()));
+                    .any(|(_, run, _)| run.is_none_or(|i| !source.runs[i].text.is_empty()));
             let list = paragraph_list(
                 &mut counters,
                 &properties,
@@ -1191,7 +1192,7 @@ impl<T: ReadTxn> Walker<'_, T> {
             if !self.budget.admit(cost, 1) {
                 return;
             }
-            for (ordinal, index) in runs {
+            for (ordinal, index, equation) in runs {
                 if equations_only && index.is_some() {
                     continue;
                 }
@@ -1205,6 +1206,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                 let at = anchor([path.as_slice(), &[*paragraph_ordinal, *ordinal]].concat());
                 let run = self.choice_run(
                     run,
+                    equation.as_ref(),
                     properties.default_run.as_ref(),
                     at,
                     context,
@@ -1245,6 +1247,7 @@ impl<T: ReadTxn> Walker<'_, T> {
     fn choice_run(
         &self,
         run: Option<&TextRun>,
+        equation: Option<&(String, bool)>,
         inherited: Option<&RunProperties>,
         anchor: PptxAnchor,
         context: &SlideContext<'_>,
@@ -1252,9 +1255,21 @@ impl<T: ReadTxn> Walker<'_, T> {
     ) -> ExportRun {
         let content = match run {
             None => {
-                pending.push(unsupported_inline(&anchor, "a14:m"));
-                ExportRunKind::Unsupported {
-                    element: "a14:m".to_owned(),
+                let equation = equation.and_then(|(omml, display)| {
+                    Some((ooxml_text::math::omml_to_latex(omml, false)?, *display))
+                });
+                if equation.as_ref().is_none_or(|(math, _)| math.latex.is_none()) {
+                    pending.push(unsupported_inline(&anchor, EQUATION));
+                }
+                match equation {
+                    Some((math, display)) => ExportRunKind::Equation {
+                        latex: math.latex,
+                        text: math.text,
+                        display,
+                    },
+                    None => ExportRunKind::Unsupported {
+                        element: EQUATION.to_owned(),
+                    },
                 }
             }
             Some(run) if run.line_break => ExportRunKind::LineBreak,

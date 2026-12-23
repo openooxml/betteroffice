@@ -149,7 +149,7 @@ export type PptxExportMark =
   | { kind: 'bold' | 'italic' | 'superscript' | 'subscript' | 'smallCaps' | 'allCaps' }
   | { kind: 'underline'; style: string };
 
-/** Line breaks are one `\n` unit, fields cover their cached result; unsupported runs are zero-width. */
+/** Line breaks are one `\n` unit, fields cover their cached result; equations and unsupported runs are zero-width. */
 export type PptxExportRun = {
   anchor: PptxAnchor;
   /** `null` when the export excludes formatting. */
@@ -161,6 +161,15 @@ export type PptxExportRun = {
   | { kind: 'lineBreak' }
   /** A field's cached result; fields are never evaluated. */
   | { kind: 'field'; fieldType: string | null; text: string }
+  | {
+      kind: 'equation';
+      /** The equation as LaTeX without dollar signs, null when LaTeX cannot say it. */
+      latex: string | null;
+      /** Its letters in reading order, without their structure. */
+      text: string;
+      /** On a line of its own. */
+      display: boolean;
+    }
   | { kind: 'unsupported'; element: string }
 );
 

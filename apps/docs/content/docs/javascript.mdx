@@ -1177,7 +1177,8 @@ Slides follow deck order and shapes the current shape tree, depth first; this
 is the authored order, not one inferred from geometry. Paragraphs carry levels,
 resolved list markers, runs with marks, links, line breaks and cached field
 results; tables keep spans and merges; pictures, media, charts, SmartArt and
-embedded objects become placeholders with their alternative text. Every record
+embedded objects become placeholders with their alternative text. An `equation`
+run holds `latex`, `text` and `display` as in a DOCX export. Every record
 carries an anchor (`range` anchors are batch text targets in `readContent()`
 offsets) and, when read from the file, its source part, SHA-256 and element
 path. Hidden slides and shapes, notes and comments are explicit options, layout
