@@ -1834,7 +1834,11 @@ mod tests {
                 ("Parent", item(1, one, " "), "Parent\n\n    1."),
                 (" ", item(1, three, "Child"), "\n    3. Child"),
                 (" ", item(1, bullet, " "), "\n    -"),
-                ("Parent", item(2, three, "Child"), "Parent\n        3. Child"),
+                (
+                    "Parent",
+                    item(2, three, "Child"),
+                    "Parent\n        3. Child",
+                ),
                 (
                     "Parent",
                     item(2, bullet, "Deep") + &item(1, three, "Child"),

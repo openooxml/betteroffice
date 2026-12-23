@@ -347,6 +347,7 @@ fn a_shape_shown_whole_keeps_the_diagnostic_of_an_equation_that_does_not_fit() {
         let content = export(&(first.clone() + &shapes));
         let options = PptxMarkdownOptions {
             max_bytes: markdown(&content).find(MARKER).map(|at| at as u32),
+            ..Default::default()
         };
         let cut = render_pptx_markdown(&content, &options).unwrap();
         assert!(cut.truncated && cut.markdown.contains(last));
