@@ -1603,6 +1603,7 @@ fn place<F: PartialEq>(
                         .map_or(1.0, |c| c.count)
                         > 1.0
                     && !section_ends_with_next_column(plan, section_idx + 1)
+                    && !crate::column_balancing::section_has_own_page_break(measured, i)
                 {
                     hooks::balance_terminal_continuous_text_columns_with_marks(
                         measured,
