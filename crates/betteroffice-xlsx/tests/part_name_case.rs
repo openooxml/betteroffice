@@ -27,15 +27,15 @@ fn relationships(entries: &[(&str, &str, &str)]) -> String {
 }
 
 fn anchor(row: u32, object: &str) -> String {
-    let marker = |tag: &str, row: u32| {
+    let marker = |tag: &str, col: u32, row: u32| {
         format!(
-            "<xdr:{tag}><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>"
+            "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:{tag}>"
         )
     };
     format!(
         "<xdr:twoCellAnchor>{}{}{object}<xdr:clientData/></xdr:twoCellAnchor>",
-        marker("from", row),
-        marker("to", row + 4)
+        marker("from", 3, row),
+        marker("to", 6, row + 4)
     )
 }
 
@@ -307,7 +307,10 @@ fn outcomes(parts: &Parts) -> Vec<Outcome> {
 fn assert_same(expected: &[Outcome], parts: &Parts, renamed: &str) {
     for (expected, actual) in expected.iter().zip(outcomes(parts)) {
         let case = format!("{renamed}, {}", actual.case);
-        assert!(actual.shown == expected.shown, "{case}: shows another workbook");
+        assert!(
+            actual.shown == expected.shown,
+            "{case}: shows another workbook"
+        );
         assert!(
             actual.saved.keys().eq(expected.saved.keys()),
             "{case}: saves {:?}",
@@ -327,7 +330,10 @@ fn assert_same(expected: &[Outcome], parts: &Parts, renamed: &str) {
 /// The name with the first letter of its file name in the other case.
 fn respelled(name: &str) -> String {
     let start = name.rfind('/').map_or(0, |slash| slash + 1);
-    let at = start + name[start..].find(|c: char| c.is_ascii_alphabetic()).unwrap();
+    let at = start
+        + name[start..]
+            .find(|c: char| c.is_ascii_alphabetic())
+            .unwrap();
     let letter = name.as_bytes()[at] as char;
     let other = if letter.is_ascii_lowercase() {
         letter.to_ascii_uppercase()
@@ -341,7 +347,9 @@ fn respelled(name: &str) -> String {
 fn a_part_spelled_in_another_case_opens_edits_and_saves_like_the_usual_name() {
     let source = parts();
     let expected = outcomes(&source);
-    assert!(expected[0].shown.contains("image1.png") && expected[0].shown.contains("chart1.xml"));
+    for (kind, drawn) in [("picture", "image1.png"), ("chart", "chart1.xml")] {
+        assert!(expected[0].shown.contains(drawn), "no {kind} drawn");
+    }
     for index in 0..source.len() {
         let mut parts = source.clone();
         parts[index].0 = respelled(&parts[index].0);
@@ -370,7 +378,9 @@ fn text_survives_an_edit_when_only_the_shared_strings_entry_is_respelled() {
     let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
     type_in(&mut book, "B2", "50").unwrap();
     let saved = ooxml_opc::unzip_parts(&book.save().unwrap()).unwrap();
-    let strings = saved.iter().find(|(name, _)| name == "xl/SharedStrings.xml");
+    let strings = saved
+        .iter()
+        .find(|(name, _)| name == "xl/SharedStrings.xml");
     assert_eq!(
         strings.map(|(_, bytes)| bytes),
         parts

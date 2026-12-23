@@ -404,11 +404,10 @@ fn load_sheet_alternates(
     implicit_default_style: bool,
 ) -> std::result::Result<Option<Box<AlternateContentSources>>, xlsx_parse::ParseError> {
     let path = path.trim_start_matches('/');
-    let mut worksheet = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-        same_part(name, path)
-    })
-    .map_err(xlsx_parse::ParseError::Malformed)?
-    .pop();
+    let mut worksheet =
+        ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| same_part(name, path))
+            .map_err(xlsx_parse::ParseError::Malformed)?
+            .pop();
     let (_, bytes) = worksheet
         .as_ref()
         .ok_or_else(|| xlsx_parse::ParseError::MissingPart(path.to_owned()))?;
