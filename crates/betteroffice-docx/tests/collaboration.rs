@@ -245,6 +245,7 @@ fn longer_and_shorter_seeds_under_the_same_client_are_refused() {
     });
     let prefix = [&[1][..], client, &[1]].concat();
     edit(&mut document, json!([insert_text("1A000006", " kept")]));
+    let joined = raw_peer(&source, 8);
     for text in ["A", "A much longer opening paragraph"] {
         let other = with_body_xml(|xml| xml.replace("Alpha bold", text));
         let peer = raw_peer_with_generation(&other, 9, &generation);
@@ -255,6 +256,11 @@ fn longer_and_shorter_seeds_under_the_same_client_are_refused() {
         relay.apply_update_v1(&whole).unwrap();
         let diff = relay.encode_diff_v1(&prefix).unwrap();
         let vector = peer.encode_state_vector_v1();
+        assert_seed_mismatch(
+            joined
+                .apply_update_chunks_v1(&[whole.as_slice(), &[0, 0]])
+                .map_err(Error::Edit),
+        );
         assert_unchanged_after(&mut document, |document| {
             assert_seed_mismatch(document.apply_update_v1(&whole));
             assert_seed_mismatch(document.apply_update_v1(&diff));

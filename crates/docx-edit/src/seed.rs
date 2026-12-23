@@ -9993,8 +9993,7 @@ mod tests {
                 let doc = EditingDoc::new(4);
                 seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
                 let state = doc.encode_state_as_update_v1();
-                crate::update_chunks::validate_peer_update(&state, &BTreeMap::new(), 5, 0, false)
-                    .unwrap();
+                crate::update_chunks::validate_peer_update(&state, &BTreeMap::new(), 5, 0).unwrap();
             }
         }
 

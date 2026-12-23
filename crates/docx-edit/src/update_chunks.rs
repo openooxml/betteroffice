@@ -55,7 +55,6 @@ pub(crate) fn validate_peer_update(
     seed_clients: &BTreeMap<u64, u32>,
     own_client: u64,
     own_clock: u32,
-    chunk: bool,
 ) -> crate::EditResult<()> {
     let malformed = |_| crate::EditError::InvalidUpdate("malformed v1 update".to_owned());
     let client_limit = |client, at| {
@@ -70,11 +69,13 @@ pub(crate) fn validate_peer_update(
         }
         Ok(seed)
     };
+    let mut short_seed = false;
+    let mut has_edits = false;
     let mut scanner = Scanner::for_peer(bytes);
     for _ in 0..scanner.count().map_err(malformed)? {
         let count = scanner.count().map_err(malformed)?;
         let client = scanner.client().map_err(malformed)?;
-        let seed = client_limit(client, None)?;
+        client_limit(client, None)?;
         let mut clock = scanner.var_u32().map_err(malformed)?;
         if count == 0 {
             return Err(malformed(SplitError::Malformed));
@@ -102,9 +103,9 @@ pub(crate) fn validate_peer_update(
             }
             clock = end;
         }
-        if !chunk && seed.is_some_and(|end| clock != end) {
-            return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
-        }
+        let seed = client_limit(client, clock.checked_sub(1))?;
+        short_seed |= seed.is_some_and(|end| clock < end);
+        has_edits |= !seed_clients.contains_key(&client);
     }
     for _ in 0..scanner.count().map_err(malformed)? {
         let client = scanner.client().map_err(malformed)?;
@@ -116,9 +117,13 @@ pub(crate) fn validate_peer_update(
                 .checked_add(len)
                 .ok_or_else(|| malformed(SplitError::Malformed))?;
             if len != 0 {
+                has_edits = true;
                 client_limit(client, Some(end - 1))?;
             }
         }
+    }
+    if short_seed && has_edits {
+        return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
     }
     if scanner.pos != bytes.len() {
         return Err(malformed(SplitError::Malformed));
@@ -906,7 +911,7 @@ mod peer_decoder_tests {
 
     fn check_update(bytes: &[u8]) {
         let decoded = decode_full::<Update>(bytes);
-        let accepted = validate_peer_update(bytes, &BTreeMap::new(), u64::MAX, u32::MAX, false);
+        let accepted = validate_peer_update(bytes, &BTreeMap::new(), u64::MAX, u32::MAX);
         assert_eq!(accepted.is_ok(), decoded.is_some(), "{bytes:02x?}");
         if let Some((update, consumed)) = decoded {
             let insertions = update.insertions(true);
@@ -1502,19 +1507,37 @@ mod tests {
 
     #[test]
     fn joined_replica_accepts_a_whole_state_in_chunks() {
-        use crate::seed::fixture::{Package, para, run};
+        use crate::seed::fixture::{NS, Package, para, run};
 
-        let bytes = Package::new(&para("1A000001", &run("Original"))).bytes();
+        let text_box = concat!(
+            r#"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml">"#,
+            r#"<v:shape id="Box" style="width:216pt;height:108pt"><v:textbox><w:txbxContent>"#,
+            r#"<w:p><w:pPr><w:pStyle w:val="Box"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>"#,
+            "</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>",
+        );
+        let bytes = Package::new(&(para("1A000001", &run("Original")) + text_box))
+            .styles(&format!(
+                r#"<w:styles {NS}><w:style w:type="paragraph" w:styleId="Box"><w:rPr><w:b/></w:rPr></w:style></w:styles>"#
+            ))
+            .bytes();
         let seed = EditingDoc::new(crate::SEED_CLIENT_START);
         let source = EditingDoc::new(7);
         let peer = EditingDoc::new(8);
+        let stepwise = EditingDoc::new(9);
         source.join_seeded(&seed, bytes.clone().into(), 7).unwrap();
-        peer.join_seeded(&seed, bytes.into(), 8).unwrap();
+        peer.join_seeded(&seed, bytes.clone().into(), 8).unwrap();
+        stepwise.join_seeded(&seed, bytes.into(), 9).unwrap();
+        assert!(source.shape_style_resolver().is_some());
         write_paragraphs(&source, "A", 1);
         let chunks = source.encode_diff_chunks_v1(&[0], 1).unwrap();
         assert!(chunks.len() > 2);
         peer.apply_update_chunks_v1(&chunks).unwrap();
         assert_same(&peer, &source);
+        for chunk in &chunks {
+            assert!(structs_in(chunk) <= 1);
+            stepwise.apply_update_v1(chunk).unwrap();
+        }
+        assert_same(&stepwise, &source);
     }
 
     #[test]

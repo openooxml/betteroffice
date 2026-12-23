@@ -2663,7 +2663,7 @@ impl EditingDoc {
             .map_err(|error| EditError::InvalidStateVector(error.to_string()))
     }
 
-    fn decode_remote_update_v1(&self, bytes: &[u8], chunk: bool) -> EditResult<Update> {
+    fn decode_remote_update_v1(&self, bytes: &[u8]) -> EditResult<Update> {
         if let Some(seed_clients) = self.joined_seed_clients.get() {
             check_peer_update_size(bytes.len())?;
             update_chunks::validate_peer_update(
@@ -2671,7 +2671,6 @@ impl EditingDoc {
                 seed_clients,
                 self.client_id,
                 self.own_clock(),
-                chunk,
             )?;
         }
         decode_peer_update_v1(bytes)
@@ -2679,8 +2678,7 @@ impl EditingDoc {
 
     /// Applies a peer's update, refusing one over [`MAX_UPDATE_BYTES`].
     pub fn apply_update_v1(&self, bytes: &[u8]) -> EditResult<()> {
-        let update = self.decode_remote_update_v1(bytes, false)?;
-        self.integrate_update(update, UpdateOrigin::Remote)
+        self.integrate_update(self.decode_remote_update_v1(bytes)?, UpdateOrigin::Remote)
     }
 
     /// Applies one sync's ordered updates in a single remote transaction, so identity and
@@ -2689,7 +2687,7 @@ impl EditingDoc {
     pub fn apply_update_chunks_v1<B: AsRef<[u8]>>(&self, chunks: &[B]) -> EditResult<()> {
         let updates = chunks
             .iter()
-            .map(|chunk| self.decode_remote_update_v1(chunk.as_ref(), chunks.len() > 1))
+            .map(|chunk| self.decode_remote_update_v1(chunk.as_ref()))
             .collect::<EditResult<Vec<_>>>()?;
         self.integrate_updates(updates, UpdateOrigin::Remote)
     }
