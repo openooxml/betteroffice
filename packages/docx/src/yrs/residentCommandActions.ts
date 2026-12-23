@@ -56,6 +56,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 const PROTECTED_MARKS = new Set(['ins', 'del', 'hyperlink', 'rPrChange']);
 const IDENTITY_KEYS = new Set(['paraId', '_kind', 'ooxmlParaId', 'sourceParaId', 'paraOrigin']);
 const INLINE_FORMATTING = new Set(['toggleMark', 'toggleStrike', 'formatRange', 'formatSelection', 'clearFormatting']);
+const PARAGRAPH_FORMATTING = new Set(['setParagraphAttrs', 'applyParagraphStyle', 'toggleList', 'changeIndent', 'setTabStops', 'removeTabStop']);
 const cancelledPreeditRedo = new WeakMap<DocxWorkerCommandState, number>();
 
 /** Whether `engine` can put a paragraph on a list, which the list toggle needs. */
@@ -1009,11 +1010,13 @@ export function preflightDocxCommand(
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
-  let cellRanges = (INLINE_FORMATTING.has(command.kind) ||
+  const paragraphs = PARAGRAPH_FORMATTING.has(command.kind);
+  let cellRanges = (paragraphs || INLINE_FORMATTING.has(command.kind) ||
     (cellDelete && rootOf(resolved.selection.focus.story) === 'body' &&
       !(command.inputTime !== undefined && extensionTimes.get(state) === command.inputTime))) && collapsed(resolved.range)
-    ? selectedCellRanges(engine, resolved.selection.focus) : null;
-  if (cellDelete && cellRanges !== null && selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
+    ? selectedCellRanges(engine, resolved.selection.focus, paragraphs) : null;
+  if ((cellDelete || paragraphs) && cellRanges !== null && selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
+  if (paragraphs && cellRanges !== null && !cellRanges.some(({ story }) => story === resolved.range.story)) cellRanges.push(resolved.range);
   if (cellDelete && cellRanges !== null) {
     const insideLocked = cellRanges.length > 0 && storyInsideLockedBlockControl(engine, cellRanges[0]!.story);
     return { status: 'ready', prepared: {
@@ -1038,8 +1041,9 @@ export function preflightDocxCommand(
   }
   if (command.kind === 'toggleList' && !ensuresLists(engine)) return refuse('unsupported-command');
   if (command.kind === 'toggleList' || command.kind === 'changeIndent') return { status: 'ready', prepared: {
-    command: structuredClone(command), selection: resolved.selection, range: resolved.range,
-    ...(command.kind === 'changeIndent' ? { paragraphChanges: planResidentListChanges(engine, resolved.range, command.payload) } : {}),
+    command: structuredClone(command), selection: resolved.selection, range: resolved.range, ...(cellRanges ? { cellRanges } : {}),
+    ...(command.kind === 'changeIndent'
+      ? { paragraphChanges: (cellRanges ?? [resolved.range]).flatMap(range => planResidentListChanges(engine, range, command.payload)) } : {}),
   } };
   let range = resolved.range;
   if ((command.kind === 'insertText' || command.kind === 'replaceSelection' || command.kind === 'lineBreak') && state.storedMarks &&
@@ -1581,17 +1585,19 @@ function applyPreparedDocxCommand(
   const ranges = prepared.cellRanges ?? [range];
   switch (command.kind) {
     case 'setTabStops':
-      engine.setParagraphAttrs(range, { tabs: command.payload.tabs });
+      for (const target of ranges) engine.setParagraphAttrs(target, { tabs: command.payload.tabs });
       break;
     case 'removeTabStop': {
-      const paragraphs = engine.paragraphs(range.story);
-      const start = paragraphs.findIndex(paragraph => paragraph.paraId === range.start.paraId);
-      const end = paragraphs.findIndex(paragraph => paragraph.paraId === range.end.paraId);
-      for (const paragraph of paragraphs.slice(start, end + 1)) {
-        const tabs = nativeTabStops(paragraph.properties.tabs);
-        if (!tabs.some(tab => tab.position === command.payload.positionTwips)) continue;
-        const at = { paraId: paragraph.paraId, offset: 0 };
-        engine.setParagraphAttrs({ story: range.story, start: at, end: at }, { tabs: tabs.filter(tab => tab.position !== command.payload.positionTwips) });
+      for (const { story, start: from, end: to } of ranges) {
+        const paragraphs = engine.paragraphs(story);
+        const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
+        const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
+        for (const paragraph of paragraphs.slice(start, end + 1)) {
+          const tabs = nativeTabStops(paragraph.properties.tabs);
+          if (!tabs.some(tab => tab.position === command.payload.positionTwips)) continue;
+          const at = { paraId: paragraph.paraId, offset: 0 };
+          engine.setParagraphAttrs({ story, start: at, end: at }, { tabs: tabs.filter(tab => tab.position !== command.payload.positionTwips) });
+        }
       }
       break;
     }
@@ -1682,7 +1688,7 @@ function applyPreparedDocxCommand(
       break;
     }
     case 'toggleList':
-      if (ensuresLists(engine)) applyListToggle(engine, range, command.payload.kind, command.payload.suggesting);
+      if (ensuresLists(engine)) applyListToggle(engine, ranges, command.payload.kind, command.payload.suggesting);
       break;
     case 'changeIndent':
       for (const change of prepared.paragraphChanges ?? []) engine.setParagraphAttrs(change.range, change.attrs, command.payload.suggesting);
@@ -1772,8 +1778,12 @@ function applyPreparedDocxCommand(
       for (const target of ranges) engine.formatRange(target, command.payload.delta, command.payload.suggesting);
       break;
     case 'clearFormatting': for (const target of ranges) engine.clearFormatting(target, command.payload.suggesting); break;
-    case 'setParagraphAttrs': engine.setParagraphAttrs(range, paragraphAttrs(command.payload.attrs), command.payload.suggesting); break;
-    case 'applyParagraphStyle': engine.applyParagraphStyle(range, command.payload.styleId, command.payload.suggesting); break;
+    case 'setParagraphAttrs':
+      for (const target of ranges) engine.setParagraphAttrs(target, paragraphAttrs(command.payload.attrs), command.payload.suggesting);
+      break;
+    case 'applyParagraphStyle':
+      for (const target of ranges) engine.applyParagraphStyle(target, command.payload.styleId, command.payload.suggesting);
+      break;
   }
   resetCellSelectionForEdit(engine, state, command.kind);
   if (discrete) engine.addUndoBoundary();

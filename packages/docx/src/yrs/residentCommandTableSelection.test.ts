@@ -3,7 +3,7 @@ import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList
 import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
 import type { TextRunPrimitive } from '../layout/render/displayList';
 import { applyDocxCommand, preflightDocxCommand } from './residentCommandActions';
-import { resolveShiftArrowCellRange } from './residentCommandTableSelection';
+import { resolveShiftArrowCellRange, selectedCellRanges } from './residentCommandTableSelection';
 import { readResidentCellSelectionRects } from './residentObjectGeometry';
 import type { DocxCommandEnvelope, DocxCommandSelection } from './residentCommandProtocol';
 import { tableAnchors, type TablePayload } from './storyPlainText';
@@ -90,6 +90,66 @@ test('select_table_cells_covers_table_row_and_column_without_version_change', as
   execute(arm, command(arm, 'select', { selection: selection(arm.engine.paragraphs(storyC)[0]!.paraId, 0, 0, storyC) }));
   expect(execute(arm, command(arm, 'selectTableCells', { target: 'column' })).status).toBe('noop');
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 0 } });
+}, TIMEOUT);
+
+test('paragraph_formatting_reaches_every_selected_cell_and_undoes_in_one_step', async () => {
+  const arm = await inCell(paragraph('Before') + table([cell('A') + cell(''), cell('C') + cell('D')]) + paragraph('After'));
+  expect(execute(arm, command(arm, 'selectTableCells', { target: 'row' })).status).toBe('noop');
+  const stories = () => tableAnchors(payload(arm)!).anchors.map(({ story }) => story!);
+  const read = (key: string) => stories().map((story) => arm.engine.paragraphs(story)[0]!.properties[key] ?? null);
+  const apply = (intent: DocxCommandEnvelope) => expect(execute(arm, intent).status).toBe('applied');
+  apply(command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } }));
+  expect(read('alignment')).toEqual(['center', 'center', null, null]);
+  expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 1 } });
+  apply(command(arm, 'undo', {}));
+  expect(read('alignment')).toEqual([null, null, null, null]);
+  execute(arm, command(arm, 'selectTableCells', { target: 'column' }));
+  apply(command(arm, 'changeIndent', { direction: 'increase' }));
+  expect(read('indentLeft')).toEqual([720, null, 720, null]);
+  apply(command(arm, 'toggleList', { kind: 'numbered' }));
+  const lists = read('numPr') as Array<{ numId: number } | null>;
+  expect(lists[0]?.numId).toBeGreaterThan(0);
+  expect(lists).toEqual([lists[0]!, null, lists[0]!, null]);
+  arm.engine.setParagraphAttrs(selectedCellRanges(arm.engine, arm.state.selection!.focus)![1]!, { numPr: { ...lists[0]!, ilvl: 1 } });
+  apply(command(arm, 'toggleList', { kind: 'bullet' }));
+  expect((read('numPr') as Array<{ ilvl: number } | null>).map(list => list?.ilvl ?? null)).toEqual([0, null, 1, null]);
+  apply(command(arm, 'toggleList', { kind: 'bullet' }));
+  expect(read('numPr')).toEqual([null, null, null, null]);
+}, TIMEOUT);
+
+test('tab_stops_and_paragraph_styles_reach_every_selected_cell', async () => {
+  const arm = await inCell();
+  execute(arm, command(arm, 'selectTableCells', { target: 'column' }));
+  const stories = tableAnchors(payload(arm)!).anchors.map(({ story }) => story!);
+  const read = (key: string) => stories.map((story) => arm.engine.paragraphs(story)[0]!.properties[key] ?? null);
+  const apply = (intent: DocxCommandEnvelope) => expect(execute(arm, intent).status).toBe('applied');
+  const stops = [{ position: 720, alignment: 'left' as const }, { position: 1440, alignment: 'right' as const }];
+  apply(command(arm, 'setTabStops', { tabs: stops, expectVersion: arm.engine.proposalEngine.version() }));
+  expect(read('tabs')).toEqual([stops, null, stops, null]);
+  apply(command(arm, 'removeTabStop', { positionTwips: 720, expectVersion: arm.engine.proposalEngine.version() }));
+  expect(read('tabs')).toEqual([[stops[1]], null, [stops[1]], null]);
+  apply(command(arm, 'applyParagraphStyle', { styleId: 'Heading1' }));
+  expect(read('pStyle')).toEqual(['Heading1', null, 'Heading1', null]);
+}, TIMEOUT);
+
+test('paragraph_formatting_stays_in_the_caret_cell_of_a_table_with_a_late_row', async () => {
+  const late = '<w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell('C');
+  const arm = await inCell(paragraph('Before') + table([cell('A') + cell('B'), late]) + paragraph('After'));
+  execute(arm, command(arm, 'selectTableCells', { target: 'table' }));
+  expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe('applied');
+  expect(tableAnchors(payload(arm)!).anchors.map(({ story }) => arm.engine.paragraphs(story!)[0]!.properties.alignment ?? null))
+    .toEqual(['center', null, null]);
+}, TIMEOUT);
+
+test('paragraph_formatting_of_selected_cells_keeps_the_caret_paragraph_in_a_nested_table', async () => {
+  const nested = `<w:tc><w:tcPr/>${table([cell('N1') + cell('N2')])}${paragraph('Tail')}</w:tc>`;
+  const arm = await inCell(paragraph('Before') + table([nested + cell('B'), cell('C') + cell('D')]) + paragraph('After'), 'N1');
+  const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  arm.engine.setCellSelection({ anchor: at, head: { ...at, column: 1 } });
+  expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe('applied');
+  const centered = arm.engine.geometryReader.storyIds().flatMap((story) => arm.engine.paragraphs(story))
+    .filter(({ properties }) => properties.alignment === 'center').map(({ text }) => text);
+  expect(centered.sort()).toEqual(['B', 'N1', 'Tail']);
 }, TIMEOUT);
 
 test('select_table_cells_reports_merged_spans_and_targets_the_innermost_table', async () => {
