@@ -5,8 +5,8 @@ use xlsx_model::styles::{
     Theme, VAlign, Xf,
 };
 use xlsx_model::{
-    AnchorCell, AutoFilter, ChartRefKind, ConditionalFormatRule, DifferentialFormat, RunUnderline,
-    TableStyleElement, TableStyleElementType,
+    AnchorCell, AutoFilter, ChartRefKind, ConditionalFormatRule, CreatedTable, DifferentialFormat,
+    RunUnderline, TableStyleElement, TableStyleElementType,
 };
 
 use crate::snapshot::growth::Growth;
@@ -1056,7 +1056,8 @@ struct_codec!(Table {
     header_rows,
     totals_rows,
     columns
-}; style = Vec::new());
+}; style = Vec::new(); created = None);
+struct_codec!(CreatedTable { style });
 enum_codec!(TableStyleElementType {
     WholeTable = 0, FirstColumnStripe = 1, SecondColumnStripe = 2, FirstRowStripe = 3,
     SecondRowStripe = 4, LastColumn = 5, FirstColumn = 6, HeaderRow = 7, TotalRow = 8,
@@ -1070,6 +1071,17 @@ pub(crate) type StyledTable = (Table, Vec<TableStyleElement>);
 
 pub(crate) fn styled_table((table, style): StyledTable) -> Table {
     Table { style, ..table }
+}
+
+/// A table as a `CREATED_TABLE_TAG` record lays it out: a `StyledTable`, then the name of the
+/// style its part is written with.
+pub(crate) type CreatedTableRecord = (StyledTable, Option<String>);
+
+pub(crate) fn created_table((table, style): CreatedTableRecord) -> Table {
+    Table {
+        created: Some(CreatedTable { style }),
+        ..styled_table(table)
+    }
 }
 struct_codec!(Hyperlink {
     range,
@@ -1681,6 +1693,8 @@ const BORDER_RECORD: usize = 19;
 /// Tags a table section record that carries the table's style; a record
 /// tagged with the section itself predates it.
 const STYLED_TABLE_TAG: usize = 30;
+/// Tags a table section record of a table no source part defines.
+const CREATED_TABLE_TAG: usize = 31;
 
 fn base_section(tag: usize) -> usize {
     match tag {
@@ -1690,7 +1704,7 @@ fn base_section(tag: usize) -> usize {
         21 => ROW_STYLE_SECTION,
         XF_V2_TAG => XF_SECTION,
         CHART_XML_TAG => 7,
-        STYLED_TABLE_TAG => 16,
+        STYLED_TABLE_TAG | CREATED_TABLE_TAG => 16,
         SIZED_FORMAT_TAG | GRIDLESS_FORMAT_TAG => 4,
         FILL_RECORD => 11,
         BORDER_RECORD => 12,
@@ -1899,7 +1913,11 @@ impl BaseCursor {
             && charts[self.index]
                 .iter()
                 .any(|chart| chart.raw_xml.is_some());
-        let styled = self.section == 16 && !tables[self.index].style.is_empty();
+        let created = (self.section == 16)
+            .then(|| tables[self.index].created.as_ref())
+            .flatten();
+        let styled =
+            self.section == 16 && (created.is_some() || !tables[self.index].style.is_empty());
         let gridless = self.section == 4 && formats[self.index].hide_gridlines;
         let sized = self.section == 4
             && (formats[self.index].default_col_width.is_some()
@@ -1915,6 +1933,7 @@ impl BaseCursor {
             12 => BORDER_RECORD,
             XF_SECTION if !released => XF_V2_TAG,
             7 if edited => CHART_XML_TAG,
+            16 if created.is_some() => CREATED_TABLE_TAG,
             16 if styled => STYLED_TABLE_TAG,
             4 if gridless => GRIDLESS_FORMAT_TAG,
             4 if sized => SIZED_FORMAT_TAG,
@@ -1960,6 +1979,9 @@ impl BaseCursor {
                 tables[index].write(&mut w);
                 if styled {
                     tables[index].style.write(&mut w);
+                }
+                if let Some(CreatedTable { style }) = created {
+                    style.write(&mut w);
                 }
             }
             17 => row_styles[index].write(&mut w),
@@ -2279,6 +2301,7 @@ impl BaseRecord {
             14 => r.value::<(u16, String)>()?,
             16 => r.value::<Table>()?,
             STYLED_TABLE_TAG => r.value::<StyledTable>()?,
+            CREATED_TABLE_TAG => r.value::<CreatedTableRecord>()?,
             21 => r.value::<BTreeMap<u32, u32>>()?,
             FILL_RECORD => r.value::<Fill>()?,
             BORDER_RECORD => r.value::<Border>()?,
@@ -2318,6 +2341,7 @@ impl BaseRecord {
             14 => <(u16, String)>::decode_cost(),
             16 => Table::decode_cost(),
             STYLED_TABLE_TAG => StyledTable::decode_cost(),
+            CREATED_TABLE_TAG => CreatedTableRecord::decode_cost(),
             21 => <BTreeMap<u32, u32>>::decode_cost(),
             FILL_RECORD => Fill::decode_cost(),
             BORDER_RECORD => Border::decode_cost(),
@@ -2387,6 +2411,7 @@ impl BaseRecord {
             15 => Self::Color(r.value()?),
             16 => Self::Table(r.value()?),
             STYLED_TABLE_TAG => Self::Table(styled_table(r.value()?)),
+            CREATED_TABLE_TAG => Self::Table(created_table(r.value()?)),
             21 => Self::Rows(r.value()?),
             FILL_RECORD => Self::Fill(r.value()?),
             BORDER_RECORD => Self::Border(r.value()?),
@@ -2640,6 +2665,7 @@ impl BaseBuilder {
                 15 => base.styles.indexed_colors.push(Codec::read(&mut r)?),
                 16 => base.tables.push(Codec::read(&mut r)?),
                 STYLED_TABLE_TAG => base.tables.push(styled_table(Codec::read(&mut r)?)),
+                CREATED_TABLE_TAG => base.tables.push(created_table(Codec::read(&mut r)?)),
                 21 => base.row_styles.push(Codec::read(&mut r)?),
                 FILL_RECORD => base.styles.fills.push(Codec::read(&mut r)?),
                 BORDER_RECORD => base.styles.borders.push(Codec::read(&mut r)?),
@@ -4120,7 +4146,19 @@ mod tests {
                     ..Default::default()
                 },
             }],
+            created: None,
         }];
+        base.tables.push(Table {
+            created: Some(CreatedTable {
+                style: Some("TableStyleMedium2".into()),
+            }),
+            ..base.tables[0].clone()
+        });
+        base.tables.push(Table {
+            style: Vec::new(),
+            created: Some(CreatedTable::default()),
+            ..base.tables[0].clone()
+        });
         let budget = SnapshotBudget::new(1, 128).unwrap();
         let mut encoder = AuthoritySnapshotEncoder::new(&a, budget).unwrap();
         let header = header(&a, &encoder, budget);
@@ -4809,7 +4847,7 @@ mod tests {
             unknown
                 .iter_mut()
                 .find(|record| usize::from(record[0]) == tag)
-                .unwrap()[0] = STYLED_TABLE_TAG as u8 + 1;
+                .unwrap()[0] = CREATED_TABLE_TAG as u8 + 1;
             let mut whole = BaseBuilder::default();
             assert!(
                 unknown

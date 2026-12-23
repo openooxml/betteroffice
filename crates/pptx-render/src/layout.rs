@@ -1412,6 +1412,7 @@ impl<'a> TextScope<'a> {
     {
         BodyCascade {
             fit_to_box,
+            anchor_override: None,
             autofit_override: None,
             insets_override: None,
             primary: nodes[0].and_then(node_text),
@@ -2431,6 +2432,8 @@ impl<'a> LayoutBuilder<'a> {
             false,
         );
         if shape.source_id == 0 {
+            body_cascade.anchor_override =
+                shape.text_anchor.map(pptx_edit::TextVerticalAnchor::as_str);
             body_cascade.autofit_override = shape.autofit.map(|mode| match mode {
                 pptx_edit::TextAutofitMode::Normal => TextAutofit::Normal {
                     font_scale: None,
@@ -2728,6 +2731,7 @@ impl<'a> LayoutBuilder<'a> {
                 content,
                 BodyCascade {
                     fit_to_box: fit_text,
+                    anchor_override: None,
                     autofit_override: None,
                     insets_override: None,
                     primary: Some(body),
@@ -4033,6 +4037,7 @@ fn direct_cell_style(cell: &TableCell) -> TableCellStyle {
 fn cell_cascade<'a>(text: &'a TextBody, inherited: &'a TextBody) -> BodyCascade<'a> {
     BodyCascade {
         fit_to_box: false,
+        anchor_override: None,
         autofit_override: None,
         insets_override: None,
         primary: Some(text),
@@ -4214,6 +4219,7 @@ fn text_transform(shape: Transform, flow: TextFlow) -> Transform {
 #[derive(Clone, Copy)]
 struct BodyCascade<'a> {
     fit_to_box: bool,
+    anchor_override: Option<&'a str>,
     autofit_override: Option<TextAutofit>,
     insets_override: Option<pptx_edit::TextInsets>,
     primary: Option<&'a TextBody>,
@@ -4276,8 +4282,8 @@ impl<'a> BodyCascade<'a> {
     }
 
     fn anchor(&self) -> Option<&str> {
-        self.primary
-            .and_then(|body| body.anchor.as_deref())
+        self.anchor_override
+            .or_else(|| self.primary.and_then(|body| body.anchor.as_deref()))
             .or_else(|| self.layout.and_then(|body| body.anchor.as_deref()))
             .or_else(|| self.master.and_then(|body| body.anchor.as_deref()))
     }
@@ -13106,6 +13112,9 @@ mod tests {
                         height: 952_500,
                     },
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
             .unwrap();
@@ -13174,6 +13183,9 @@ mod tests {
                         height: 952_500,
                     },
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
             .unwrap();
@@ -14652,6 +14664,7 @@ mod tests {
             inherited: None,
             hidden: false,
             text_box: false,
+            text_anchor: None,
             aspect_ratio_locked: false,
             geometry: "rect".to_owned(),
             adjust_values: BTreeMap::new(),
@@ -15120,6 +15133,7 @@ mod tests {
                         bold: Some(true),
                         ..pptx_edit::TextStyle::default()
                     },
+                    text_anchor: None,
                     autofit: Some(pptx_edit::TextAutofitMode::Normal),
                     text_insets: Some(pptx_edit::TextInsets {
                         left: Some(0),
@@ -15149,6 +15163,7 @@ mod tests {
                         font_size_pt: Some(14.0),
                         ..pptx_edit::TextStyle::default()
                     },
+                    text_anchor: None,
                     autofit: Some(pptx_edit::TextAutofitMode::None),
                     text_insets: Some(pptx_edit::TextInsets {
                         left: Some(0),
@@ -15218,6 +15233,107 @@ mod tests {
         assert_eq!(narrow_body.autofit, Some(TextAutofit::None));
         assert_eq!(narrow_body.inset_left, Some(0));
         assert_eq!(narrow_body.inset_right, Some(0));
+    }
+
+    #[test]
+    fn added_text_anchor_moves_lines_the_same_before_and_after_save() {
+        let session = DeckSession::open(FIXTURE, 748).unwrap();
+        let ctx = EditCtx::local("test");
+        let slide = session.insert_slide(&ctx, 1, None).unwrap();
+        let rect = pptx_edit::ShapeRect {
+            x: 100 * 9_525,
+            y: 100 * 9_525,
+            width: 300 * 9_525,
+            height: 200 * 9_525,
+        };
+        let style = pptx_edit::TextStyle {
+            font_family: Some("Liberation Sans".to_owned()),
+            font_size_pt: Some(16.0),
+            ..pptx_edit::TextStyle::default()
+        };
+        let anchors = [
+            None,
+            Some(pptx_edit::TextVerticalAnchor::Top),
+            Some(pptx_edit::TextVerticalAnchor::Center),
+            Some(pptx_edit::TextVerticalAnchor::Bottom),
+        ];
+        let geometries = ["textBox", "rect", "roundRect", "ellipse"];
+        for geometry in geometries {
+            for text_anchor in anchors {
+                let name = format!("{geometry} {text_anchor:?}");
+                if geometry == "textBox" {
+                    session
+                        .add_text_box(
+                            &ctx,
+                            &slide.slide_id,
+                            &pptx_edit::ShapeDraft {
+                                name,
+                                rect,
+                                text: "Label".to_owned(),
+                                style: style.clone(),
+                                text_anchor,
+                                autofit: None,
+                                text_insets: None,
+                            },
+                        )
+                        .unwrap();
+                } else {
+                    session
+                        .add_shape(
+                            &ctx,
+                            &slide.slide_id,
+                            &pptx_edit::PresetShapeDraft {
+                                name,
+                                geometry: geometry.to_owned(),
+                                rect,
+                                fill: None,
+                                text: Some("Label".to_owned()),
+                                style: Some(style.clone()),
+                                text_anchor,
+                            },
+                        )
+                        .unwrap();
+                }
+            }
+        }
+
+        let renderer = renderer();
+        let line_tops = |session: &DeckSession| {
+            let snapshot = session.snapshot().unwrap();
+            let list = renderer
+                .layout_slide(session.package(), &snapshot, 1)
+                .unwrap()
+                .display_list;
+            geometries.map(|geometry| {
+                anchors.map(|anchor| {
+                    let name = format!("{geometry} {anchor:?}");
+                    let shape = snapshot.slides[1]
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.name == name)
+                        .unwrap();
+                    list.primitives
+                        .iter()
+                        .find_map(|primitive| match primitive {
+                            Primitive::TextBox {
+                                shape_id, lines, ..
+                            } if shape_id.as_deref() == Some(&shape.id) => Some(lines[0].y),
+                            _ => None,
+                        })
+                        .unwrap()
+                })
+            })
+        };
+        let live = line_tops(&session);
+        for (geometry, [unset, top, center, bottom]) in geometries.into_iter().zip(live) {
+            assert_eq!(unset, top, "{geometry}");
+            assert!(
+                top + 10.0 < center && ((center - top) - (bottom - center)).abs() < 0.01,
+                "{geometry}: {top} {center} {bottom}"
+            );
+        }
+        let reopened = DeckSession::open(&renderer.save(&session).unwrap(), 749).unwrap();
+        assert_eq!(line_tops(&reopened), live);
     }
 
     #[test]
@@ -16240,6 +16356,7 @@ mod tests {
             inherited: None,
             hidden: false,
             text_box: false,
+            text_anchor: None,
             geometry: "rect".to_owned(),
             adjust_values: BTreeMap::new(),
             placeholder: Some(title.clone()),
@@ -17869,6 +17986,7 @@ mod tests {
         };
         let cascade = BodyCascade {
             fit_to_box: true,
+            anchor_override: None,
             autofit_override: None,
             insets_override: None,
             primary: Some(&body),
