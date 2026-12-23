@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import JSZip from 'jszip';
 import { cliEnv } from '../../agents/test/cli-env';
 import { commentFixture, fixture } from '../../agents/test/fixture';
 import { implicitFontWorkbook, pptxFixture } from '../../agents/test/format-fixtures';
+import { scratchDirectory } from '../../../scripts/test-scratch';
 import manifest from '../package.json';
 import { prepareOutput, writeOutput } from '../src/io';
 
@@ -60,7 +60,7 @@ function sha256(bytes: Uint8Array) {
 }
 
 async function withFile(format: string, bytes: Uint8Array, check: (file: string, directory: string) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), 'betteroffice-cli-test-'));
+  const directory = scratchDirectory('betteroffice-cli-test-');
   const file = join(directory, `literal [report]~.${format}`);
   try {
     await writeFile(file, bytes);
