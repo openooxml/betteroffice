@@ -289,6 +289,7 @@ function bodyEdits(session: YrsSession, mixed: boolean) {
   expect(split.revisionId).toBeTruthy();
   // The save finds a section by the id of its last paragraph, so the half that keeps the section keeps the id.
   expect(closesSection ? split.secondParaId : split.firstParaId).toBe(at.paraId);
+  expect(split.firstParaId).not.toBe(split.secondParaId);
   at.paraId = split.firstParaId;
 
   if (mixed) {

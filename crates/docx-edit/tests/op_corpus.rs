@@ -804,6 +804,39 @@ fn rejecting_a_paragraph_change_after_enter_keeps_one_section_end() {
 }
 
 #[test]
+fn rejecting_a_suggested_section_change_restores_the_section() {
+    let section = |json: &str| Any::from_json(json).unwrap();
+    let narrow = section(r#"{"marginLeft":720}"#);
+    let wide = section(r#"{"marginLeft":1440}"#);
+    for (before, after) in [
+        (None, Some(&narrow)),
+        (Some(&narrow), None),
+        (Some(&narrow), Some(&wide)),
+    ] {
+        let (doc, id) = doc_with("Ending");
+        if let Some(before) = before {
+            doc.set_paragraph_attr(&id, "sectPr", before.clone())
+                .unwrap();
+        }
+        let delta = ParaAttrDelta {
+            other: BTreeMap::from([("sectPr".into(), after.cloned())]),
+            ..ParaAttrDelta::default()
+        };
+        let change = doc
+            .set_paragraph_attrs(&sug("Ada"), &ParaSelector::One(id), &delta)
+            .unwrap();
+        let held = || {
+            let paragraph = doc.paragraphs("body").unwrap().remove(0);
+            paragraph.properties.get("sectPr").cloned()
+        };
+        assert_eq!(held().filter(|v| *v != Any::Null).as_ref(), after);
+        let target = ChangeTarget::Revision(change.revision_ids[0].clone());
+        doc.reject_change(&ctx(), &target).unwrap();
+        assert_eq!(held().filter(|v| *v != Any::Null).as_ref(), before);
+    }
+}
+
+#[test]
 fn accepting_or_rejecting_a_suggested_split_keeps_the_same_section_end() {
     for accept in [false, true] {
         let (doc, id) = doc_with("Ending");

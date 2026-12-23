@@ -229,14 +229,15 @@ fn property_map<'a>(
 /// Rewinds a pilcrow to the `previousFormatting` a `pPrChange` captured:
 /// properties the change introduced are removed, then the previous values are
 /// written back. Introducing `numPr` also clears the derived list attributes.
-/// Schema-managed keys are never touched, nor is a section that ends in the paragraph.
+/// Schema-managed keys are never touched, nor is a section the change only
+/// recorded: Enter may have left it with the other half since.
 fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, change: &Any) {
     let previous = property_map(change, "previousFormatting");
     let current = property_map(change, "currentFormatting");
     if let Some(current) = current {
         for key in current.keys() {
             if previous.is_none_or(|prior| !prior.contains_key(key))
-                && !super::section_or_identity(key)
+                && !crate::is_identity_key(key)
                 && !matches!(key.as_str(), PPR_INS | PPR_DEL | PPR_CHANGE)
             {
                 map.remove(txn, key);
@@ -260,7 +261,10 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
     }
     if let Some(previous) = previous {
         for (key, value) in previous {
-            if !super::section_or_identity(key)
+            let copied = super::SECTION_KEYS.contains(&key.as_str())
+                && current.and_then(|now| now.get(key)) == Some(value);
+            if !copied
+                && !crate::is_identity_key(key)
                 && !matches!(key.as_str(), PPR_INS | PPR_DEL | PPR_CHANGE)
             {
                 map.insert(txn, key.clone(), value.clone());
