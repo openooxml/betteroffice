@@ -37,15 +37,17 @@ pub(crate) fn validate_peer_state_vector(
 ) -> crate::EditResult<()> {
     let malformed =
         |_| crate::EditError::InvalidStateVector("malformed v1 state vector".to_owned());
+    let mut other_seed = false;
     let mut scanner = Scanner::for_peer(bytes);
     for _ in 0..scanner.count().map_err(malformed)? {
         let (client, clock) = scanner.id().map_err(malformed)?;
-        if seed_clock(seed_clients, client).is_some_and(|seed| clock != seed) {
-            return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
-        }
+        other_seed |= seed_clock(seed_clients, client).is_some_and(|seed| clock != seed);
     }
     if scanner.pos != bytes.len() {
         return Err(malformed(SplitError::Malformed));
+    }
+    if other_seed {
+        return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
     }
     Ok(())
 }
@@ -1502,6 +1504,25 @@ mod tests {
                 expected,
                 "limit {limit}"
             );
+        }
+    }
+
+    #[test]
+    fn only_seed_content_may_end_before_the_seed() {
+        let (seed, marker, peer) = (crate::SEED_CLIENT_START, 77, 8);
+        let clients = BTreeMap::from([(seed, 5), (marker, 1)]);
+        let check = |client, end| {
+            let mut update = vec![2, 1];
+            write_var(&mut update, seed);
+            update.extend([0, BLOCK_GC_REF_NUMBER, end, 1]);
+            write_var(&mut update, client);
+            update.extend([0, BLOCK_GC_REF_NUMBER, 1, 0]);
+            validate_peer_update(&update, &clients, 9, 0)
+        };
+        check(marker, 4).unwrap();
+        check(peer, 5).unwrap();
+        for (client, end) in [(peer, 4), (peer, 6), (marker, 6)] {
+            check(client, end).unwrap_err();
         }
     }
 

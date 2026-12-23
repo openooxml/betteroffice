@@ -256,11 +256,8 @@ fn longer_and_shorter_seeds_under_the_same_client_are_refused() {
         relay.apply_update_v1(&whole).unwrap();
         let diff = relay.encode_diff_v1(&prefix).unwrap();
         let vector = peer.encode_state_vector_v1();
-        assert_seed_mismatch(
-            joined
-                .apply_update_chunks_v1(&[whole.as_slice(), &[0, 0]])
-                .map_err(Error::Edit),
-        );
+        let parts = peer.encode_diff_chunks_v1(&[0], 1).unwrap();
+        assert_seed_mismatch(joined.apply_update_chunks_v1(&parts).map_err(Error::Edit));
         assert_unchanged_after(&mut document, |document| {
             assert_seed_mismatch(document.apply_update_v1(&whole));
             assert_seed_mismatch(document.apply_update_v1(&diff));

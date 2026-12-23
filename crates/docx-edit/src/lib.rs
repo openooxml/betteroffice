@@ -2689,6 +2689,16 @@ impl EditingDoc {
             .iter()
             .map(|chunk| self.decode_remote_update_v1(chunk.as_ref()))
             .collect::<EditResult<Vec<_>>>()?;
+        if let Some(seed_clients) = self.joined_seed_clients.get().filter(|_| chunks.len() > 1) {
+            let whole = yrs::merge_updates_v1(chunks)
+                .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+            update_chunks::validate_peer_update(
+                &whole,
+                seed_clients,
+                self.client_id,
+                self.own_clock(),
+            )?;
+        }
         self.integrate_updates(updates, UpdateOrigin::Remote)
     }
 
