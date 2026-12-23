@@ -1731,7 +1731,17 @@ async function unknownOutcome(call: Promise<unknown>, seq: number, typed = true)
   }
 }
 
-test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements', async () => {
+const replacementThrows: ['before' | 'after', string][] = [['before', 'alpha'], ['after', 'aXha']];
+
+function trapInsertion(document: PptxDocument, when: 'before' | 'after') {
+  const insert = document.insertTextJson.bind(document);
+  return spyOn(document, 'insertTextJson').mockImplementation((args) => {
+    if (when === 'after') insert(args);
+    throw new Error('insertion trapped');
+  });
+}
+
+test.each(replacementThrows)('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements (%s edit)', async (when, expected) => {
   const session = await open(['alpha']);
   let restore = () => {};
   try {
@@ -1739,12 +1749,12 @@ test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements
     const initial = session.state;
     const acknowledgements: PresentationCommandAck[] = [];
     session.rpc.on('ack', (ack) => acknowledgements.push(ack));
-    const insertion = spyOn(session.document(), 'insertTextJson').mockImplementation(() => { throw new Error('insertion trapped'); });
+    const insertion = trapInsertion(session.document(), when);
     restore = () => insertion.mockRestore();
     await unknownOutcome(session.rpc.call.command(envelope(initial, 1, { kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } })), 1, false);
     expect(insertion).toHaveBeenCalledTimes(1);
-    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
+    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
     await unknownOutcome(session.rpc.call.flushCommandEditor(session.fence(1)), 1, false);
     await unknownOutcome(session.rpc.call.saveCommandEditor(session.fence(1)), 1, false);
     await unknownOutcome(session.rpc.call.readEditor(session.fence(1)), 1, false);
@@ -1752,11 +1762,11 @@ test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements
     await unknownOutcome(session.rpc.call.command(envelope(initial, 1, insert(selection(story), 'retry'))), 1, false);
     await unknownOutcome(session.rpc.call.thumbnailFrame({ ...identity, slideId: story.slideId }), 1, false);
     expect(acknowledgements).toEqual([]);
-    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
+    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
   } finally { restore(); await session.dispose(); }
 });
 
-test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame', async () => {
+test.each(replacementThrows)('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame (%s edit)', async (when, expected) => {
   const host = await engineHost();
   let client: PresentationCommandClient | undefined;
   let restore = () => {};
@@ -1768,12 +1778,12 @@ test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame
     const failures: Error[] = [];
     client.subscribe((ack) => acknowledgements.push(ack));
     client.subscribeFailure((error) => failures.push(error));
-    const insertion = spyOn(host.document(), 'insertTextJson').mockImplementation(() => { throw new Error('insertion trapped'); });
+    const insertion = trapInsertion(host.document(), when);
     restore = () => insertion.mockRestore();
     await unknownOutcome(client.dispatch({ kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } }), 1);
     expect(insertion).toHaveBeenCalledTimes(1);
-    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
+    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
     await unknownOutcome(client.flush(), 1);
     await unknownOutcome(client.dispatch(insert(selection(story), 'later')), 1);
     await unknownOutcome(client.save(), 1);
@@ -1784,7 +1794,7 @@ test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame
     expect(failures[0]).toBeInstanceOf(CommandOutcomeUnknown);
     expect(client.state.frame).toBe(initial.frame);
     expect(client.state).toMatchObject({ throughSeq: 0, editState: { readOnly: true, toolbar: { canEditText: false } } });
-    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('alpha');
+    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
   } finally { restore(); try { await client?.dispose(); } finally { host.dispose(); } }
 });
 

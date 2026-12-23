@@ -1406,9 +1406,10 @@ describe('PptxEditor in-thread editing cues', () => {
 
   it('keeps a whole link when typing over it, with one undo step for each key', async () => {
     const { api, view, shape, saved, action } = await openLinkedText();
+    const storyId = shape.textStories[0]!.id;
     act(() => {
       expect(api.selectText({
-        slide: 1, shapeId: shape.id, storyId: shape.textStories[0]!.id, start: 0, end: 'docs'.length,
+        slide: 1, shapeId: shape.id, storyId, start: 0, end: 'docs'.length,
       })).toBe(true);
     });
     const stage = view.getByRole('application');
@@ -1418,7 +1419,11 @@ describe('PptxEditor in-thread editing cues', () => {
     expect(run).toContain(action);
     expect(run).toContain('tooltip="Read help"');
     expect(run).not.toContain('hlinkClr');
-    for (const _key of 'help') fireEvent.keyDown(stage, { key: 'z', ...mod() });
+    for (const text of ['hel', 'he', 'h', 'docs']) {
+      fireEvent.keyDown(stage, { key: 'z', ...mod() });
+      const runs = api.handle.story(storyId).paragraphs[0]!.runs;
+      expect(runs.map((run) => run.text).join('')).toBe(text);
+    }
     expect(await saved()).toContain('<a:t>docs</a:t>');
     expect(api.handle.canUndo()).toBe(false);
   }, 60_000);
@@ -1430,16 +1435,22 @@ describe('PptxEditor in-thread editing cues', () => {
     await act(async () => {
       expect(await api.commands.execute('textColor', { color: '#008833' })).toMatchObject({ ok: true });
     });
-    fireEvent.keyDown(view.getByRole('application'), { key: 'X' });
+    const stage = view.getByRole('application');
+    for (const key of 'XY') fireEvent.keyDown(stage, { key });
     const box = api.handle.layoutSlide(0).primitives.find((item) =>
       item.kind === 'textBox' && item.storyId === caret.storyId);
     if (box?.kind !== 'textBox') throw new Error('Missing link text');
-    expect(box.paragraphs[0]!.runs.find((run) => run.text === 'X')).toMatchObject({
-      color: '#008833', underline: true,
-    });
-    const run = (await saved()).split('<a:r>').find((part) => part.includes('<a:t>X</a:t>'))!;
-    expect(run).toContain(action);
-    expect(run).toContain('hlinkClr');
+    const runs = box.paragraphs[0]!.runs;
+    expect(runs.map((run) => run.text).join('')).toBe('doXYcs');
+    expect(runs.find((run) => run.text === 'X')).toMatchObject({ color: '#008833', underline: true });
+    expect(runs.find((run) => run.text.includes('Y'))).toMatchObject({ color: runs[0]!.color, underline: true });
+    const parts = (await saved()).split('<a:r>');
+    const x = parts.find((part) => part.includes('<a:t>X</a:t>'))!;
+    const y = parts.find((part) => part.includes('<a:t>Y'))!;
+    expect(x).toContain(action);
+    expect(x).toContain('hlinkClr');
+    expect(y).toContain(action);
+    expect(y).not.toContain('hlinkClr');
   }, 60_000);
 
   async function open(readOnly: boolean, source = file) {

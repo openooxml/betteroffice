@@ -1046,6 +1046,29 @@ fn type_colored(session: &DeckSession, at: u32, text: &str, color: Option<&str>)
 }
 
 #[test]
+fn type_at_recolored_link_boundary() {
+    for fill in [RED, ""] {
+        for (start, left, right) in [(0, GREEN, THEME_LINK), (2, THEME_LINK, GREEN)] {
+            for (typed, expected) in [
+                (Some(GREEN), GREEN),
+                (Some("#FF0000"), THEME_LINK),
+                (Some("#000000"), THEME_LINK),
+                (None, THEME_LINK),
+            ] {
+                let run = styled("Link", "", fill, "");
+                let session = open_linked(&format!("<a:p>{run}</a:p>"));
+                choose_green(&session, start, start + 2);
+                type_colored(&session, 2, "X", typed);
+                check_colors(
+                    &session,
+                    &[("Li", left, true), ("X", expected, true), ("nk", right, true)],
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn successive_letters_inherit_the_left_links_colour() {
     let session = red_link();
     for (at, text, color) in [(2, "X", "#FF0000"), (3, "Y", GREEN), (4, "Z", GREEN)] {

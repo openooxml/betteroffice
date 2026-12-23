@@ -885,14 +885,20 @@ impl DeckSession {
         )
     }
 
-    fn typing_mark(&self, story_id: &str, diffs: &[Diff<YChange>], index: u32) -> Option<Any> {
-        link_in_range(diffs, index, index).or_else(|| {
+    fn typing_mark(
+        &self,
+        story_id: &str,
+        diffs: &[Diff<YChange>],
+        index: u32,
+        color: Option<&str>,
+    ) -> Option<Any> {
+        link_in_range(diffs, index, index, color).or_else(|| {
             let state = self.typing_link.borrow();
             let (story, end, mark) = state.as_ref()?;
             if story != story_id || *end != index {
                 return None;
             }
-            link_in_range(diffs, index.checked_sub(1)?, index).filter(|left| left == mark)
+            link_in_range(diffs, index.checked_sub(1)?, index, None).filter(|left| left == mark)
         })
     }
 
@@ -934,9 +940,9 @@ impl DeckSession {
                 .iter()
                 .any(|(at, _)| (start..end).contains(at));
             let link = if start == end {
-                self.typing_mark(story_id, &diffs, start)
+                self.typing_mark(story_id, &diffs, start, style.color.as_deref())
             } else {
-                link_in_range(&diffs, start, end)
+                link_in_range(&diffs, start, end, None)
             };
             let link = link.map(|mark| {
                 if color_chosen {
@@ -997,9 +1003,9 @@ impl DeckSession {
                 .filter(|(latin, _)| *latin == style.font_family.as_deref())
                 .and_then(|(_, east_asian)| east_asian)
                 .map(str::to_owned);
-            let link = link_in_range(&diffs, start, end).map(|mark| {
-                Link::with_color(&mark, style.color.as_deref(), color_at(&diffs, start))
-            });
+            let color = style.color.as_deref();
+            let link = link_in_range(&diffs, start, end, color)
+                .map(|mark| Link::with_color(&mark, color, color_at(&diffs, start)));
             (family, link)
         } else {
             (None, None)
@@ -1071,10 +1077,11 @@ impl DeckSession {
             };
             let (east_asian, inherit_strike, link) = match mode {
                 TextInsertion::Typing => {
+                    let color = style.color.as_deref();
                     let link = if context.origin == crate::EditOrigin::Local {
-                        self.typing_mark(story_id, &diffs, index)
+                        self.typing_mark(story_id, &diffs, index, color)
                     } else {
-                        link_in_range(&diffs, index, index)
+                        link_in_range(&diffs, index, index, color)
                     };
                     (typing_font(), true, link)
                 }
@@ -1398,7 +1405,7 @@ impl DeckSession {
                         .nth(index)
                 })
                 .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
-            let attrs = link_in_range(&story.diff(&txn, YChange::identity), index, index)
+            let attrs = link_in_range(&story.diff(&txn, YChange::identity), index, index, None)
                 .map(|mark| Attrs::from([("link".into(), mark)]))
                 .unwrap_or_default();
             (story, has_fields, properties, own_xml, inherited, attrs)
@@ -2219,8 +2226,14 @@ pub(crate) fn link_color_changes<T: ReadTxn>(
     ranges
 }
 
-fn link_in_range(diffs: &[Diff<YChange>], start: u32, end: u32) -> Option<Any> {
-    let (start, end) = if start == end {
+fn link_in_range(
+    diffs: &[Diff<YChange>],
+    start: u32,
+    end: u32,
+    color: Option<&str>,
+) -> Option<Any> {
+    let caret = start == end;
+    let (start, end) = if caret {
         (start.checked_sub(1)?, end.checked_add(1)?)
     } else {
         (start, end)
@@ -2234,10 +2247,27 @@ fn link_in_range(diffs: &[Diff<YChange>], start: u32, end: u32) -> Option<Any> {
                 return None;
             }
             let current = diff.attributes.as_ref()?.get("link")?;
-            if mark.is_some_and(|first| !Link::same_target(first, current)) {
-                return None;
+            let first = *mark.get_or_insert(current);
+            if first != current {
+                let left = Link::decode(first)?;
+                let right = Link::decode(current)?;
+                if left.target() != right.target() {
+                    return None;
+                }
+                if caret && left.keeps_color() != right.keeps_color() {
+                    let (flagged, plain, at) = if left.keeps_color() {
+                        (first, current, start)
+                    } else {
+                        (current, first, offset)
+                    };
+                    let stored = color_at(diffs, at);
+                    let matches = color.zip(stored).is_some_and(|(new, old)| {
+                        new.trim_start_matches('#')
+                            .eq_ignore_ascii_case(old.trim_start_matches('#'))
+                    });
+                    mark = Some(if matches { flagged } else { plain });
+                }
             }
-            mark.get_or_insert(current);
         }
         if next >= end {
             return mark
