@@ -279,13 +279,6 @@ fn source_with_gained_breaks<'s>(
         if kinds.len() != projected.0 + projected.1 {
             return off;
         }
-        // A paragraph between the one that gave the break and this one is a table's or a control's:
-        // the break belongs in front of that, so only the forms always written keep it here.
-        let from = changed
-            .iter()
-            .chain(&part.removed)
-            .filter(|&at| *at < ordinal && gave(at))
-            .max();
         let plain = ["<w:r", "</w:p>"]
             .iter()
             .any(|start| paragraph[at.end..].starts_with(start))
@@ -293,8 +286,22 @@ fn source_with_gained_breaks<'s>(
                 .split("<w:br")
                 .next()
                 .is_none_or(|head| !head.contains("<w:lastRenderedPageBreak"));
-        let apart = |from: &u32| (from + 1..ordinal).any(|at| recorded.written.contains_key(&at));
-        if !plain && from.is_some_and(apart) {
+        // A break in front of a table, a control or a section's end belongs there: only the forms
+        // always written take it behind those.
+        let last = (0..ordinal)
+            .rev()
+            .find(|at| recorded.written.contains_key(at))
+            .unwrap_or(0);
+        let behind = occurrences
+            .get(last as usize)
+            .and_then(|at| source.get(paragraph_span(source, at)?.start..span.start))
+            .is_none_or(|before| {
+                ["</w:tbl>", "</w:sdt>", "<w:sectPr", "<w:altChunk"]
+                    .iter()
+                    .any(|tag| before.contains(tag))
+            });
+        let mut givers = changed.iter().chain(&part.removed);
+        if !plain && behind && givers.any(|at| *at <= last && gave(at)) {
             return off;
         }
         let runs: String = kinds
@@ -7152,6 +7159,19 @@ mod tests {
             );
             for saved in splice_paths(&source, &[(1, cell), (2, &written)], &[], &[0], &[]) {
                 assert_eq!(saved.unwrap(), source.replace(lone, ""), "{next}");
+            }
+            let second = lone.replace("0000000A", "0000000D");
+            let both = format!("{ROOT}<w:body>{lone}{table}{second}{next}</w:body></w:document>");
+            let page = "<w:br w:type=\"page\"/>";
+            let two = written.replace(page, &page.repeat(2));
+            let texts = [(0, edited), (1, cell), (3, two.as_str())];
+            for saved in splice_paths(&both, &texts, &[0], &[2], &[]) {
+                let kept = both.replace(&second, "").replace(lone, edited);
+                assert_eq!(saved.unwrap(), kept, "{next}");
+            }
+            let texts = [(0, lone), (1, cell), (3, written.as_str())];
+            for saved in splice_paths(&both, &texts, &[], &[2], &[]) {
+                assert!(saved.unwrap().contains(&format!("{start}{gained}")));
             }
             let direct = format!("{ROOT}<w:body>{lone}{next}</w:body></w:document>");
             let saved = splice(&direct, &[(0, edited), (1, &written)], &[0]).expect(&next);

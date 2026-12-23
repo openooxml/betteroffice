@@ -6,4 +6,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Typing in a paragraph that holds only a page break no longer loses the break when the next paragraph starts a page in Word, starts with a bookmark, a link or a comment, or is empty.
+Typing in a paragraph that holds only a page break now keeps the break in many more documents. A break directly before a table can still get lost.
