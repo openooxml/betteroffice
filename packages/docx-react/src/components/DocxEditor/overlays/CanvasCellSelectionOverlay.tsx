@@ -152,7 +152,7 @@ function selectedCellSpecs(
   return specs;
 }
 
-/** Boxes are found by a page's own vertical lines, which start later where every row on the page skips columns. */
+/** No line is painted for a skipped grid column, so in such a table a cell's painted area says where it starts. */
 export function selectedCellRects(
   list: DisplayListQueries['displayList'],
   specs: DisplayListSelectedCellSpec[],
@@ -160,46 +160,34 @@ export function selectedCellRects(
   region: DisplayListTableRegion
 ): DisplayListSelectedCellRect[] {
   const keyOf = createTableKeyResolver(projection);
+  const rects = deriveDisplayListSelectedCellRects(list, specs, keyOf, region);
   const { tableKey } = specs[0];
-  const boxes = (skipped: number) =>
-    deriveDisplayListSelectedCellRects(
-      list,
-      specs.map((spec) => ({ ...spec, col: spec.col - skipped })),
-      keyOf,
-      region
-    ).map((rect) => ({ ...rect, col: rect.col + skipped }));
-  const rects = boxes(0);
-  const table = projection.tableAtStart(Number(tableKey));
-  if (!table?.cells.some((cell) => cell.gridColumn !== cell.column)) return rects;
-  const tableId = list.pages
-    .flatMap((page) => page.primitives)
-    .find((p) => p.table?.tableId && keyOf(p.docStart) === tableKey)?.table?.tableId;
-  const shifted = new Map<number, DisplayListSelectedCellRect[]>();
-  return list.pages.flatMap(({ pageIndex, primitives }) => {
-    const here = rects.filter((rect) => rect.pageIndex === pageIndex);
-    const own = primitives.filter((p) => tableId && p.table?.tableId === tableId);
-    const cells = own
-      .flatMap(({ cell, clipGroup }) => (cell && clipGroup?.clip ? [{ ...cell, x: 0, w: 0, ...clipGroup.clip }] : []))
-      .sort((a, b) => a.col - b.col);
-    const lines = own.flatMap((p) =>
-      p.kind === 'line' && p.role?.startsWith('table-') && Math.abs(p.x1 - p.x2) < 0.5 ? [Math.min(p.x1, p.x2)] : []
-    );
-    const xs = lines.sort((a, b) => a - b).filter((x, i) => i === 0 || x - lines[i - 1] > 0.5);
-    const first = xs.findIndex((x) => cells.length > 0 && Math.abs(x - cells[0].x) < 1);
-    const skipped = first < 0 ? 0 : cells[0].col - first;
-    if (skipped <= 0) return here;
-    if (!shifted.has(skipped)) shifted.set(skipped, boxes(skipped));
-    const same = (a: { row: number; col: number }) => (b: { row: number; col: number }) => a.row === b.row && a.col === b.col;
-    const more = shifted.get(skipped)!.filter((rect) => rect.pageIndex === pageIndex && !here.some(same(rect)));
-    return [...here, ...more].flatMap((rect) => {
-      const cell = cells.find(same(rect));
-      const left = xs[rect.col - skipped];
-      const right = xs[rect.col - skipped + 1];
-      if (left !== undefined && right !== undefined && (!cell || right < cell.x + cell.w + 1)) {
-        return { ...rect, x: left, w: right - left };
-      }
-      return rect.col >= skipped && here.includes(rect) ? rect : [];
-    });
+  const cells = projection.tableAtStart(Number(tableKey))?.cells ?? [];
+  if (!cells.some((cell) => cell.gridColumn !== cell.column)) return rects;
+  const areas = new Map<string, { x: number; w: number }>();
+  for (const page of list.pages) {
+    const part = region.kind === 'header' ? page.header : region.kind === 'footer' ? page.footer : page;
+    for (const { cell, clipGroup, docStart } of part?.primitives ?? []) {
+      if (!cell || !clipGroup?.clip || keyOf(docStart) !== tableKey) continue;
+      const { x = 0, w = 0 } = clipGroup.clip;
+      const key = `${page.pageIndex}:${cell.row}:${cell.col}`;
+      if (w > (areas.get(key)?.w ?? 0)) areas.set(key, { x, w });
+    }
+  }
+  const shown = new Set<string>();
+  return rects.flatMap((rect) => {
+    const { pageIndex, row, col } = rect;
+    const cell = areas.has(`${pageIndex}:${row}:${col}`)
+      ? { row, gridColumn: col }
+      : cells.find(
+          (c) => c.row <= row && row < c.row + c.rowspan && c.gridColumn <= col && col < c.gridColumn + c.colspan
+        );
+    const area = cell && areas.get(`${pageIndex}:${cell.row}:${cell.gridColumn}`);
+    const key = `${pageIndex}:${row}:${cell?.gridColumn}`;
+    if (!cell || (area && shown.has(key))) return [];
+    shown.add(key);
+    const fits = area && rect.x < area.x + 1 && area.x + area.w < rect.x + rect.w + 1;
+    return fits ? rect : { ...rect, ...area };
   });
 }
 
