@@ -31,7 +31,7 @@ function projectedCells(engine: DocxWorkerCommandEngine, root: string): Projecte
   return { projection, tables: projection.allTables().map((table) => ({
     story: table.story,
     tableIndex: table.tableIndex,
-    cells: table.cells.map((cell) => ({ story: cell.story, row: cell.row, column: cell.column })),
+    cells: table.cells.map((cell) => ({ story: cell.story, row: cell.row, column: cell.gridColumn })),
   })) };
 }
 

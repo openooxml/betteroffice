@@ -14,8 +14,8 @@ import { PeerlessInput, type PeerlessInputProps, type PeerlessPasteRecorder } fr
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import type { PeerlessCompositionState } from './composition';
 import { captureSelectionIntent } from './selection';
-import { holdPointerExtension, type PeerlessAdmissionResult } from './inputAdmission';
-import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from './viewStore';
+import { holdPointerExtension, isCollapsed, type PeerlessAdmissionResult } from './inputAdmission';
+import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewSnapshot, type PeerlessViewStore } from './viewStore';
 import { clientPointToPage } from './pagePoint';
 import { beginPictureDrag, floatingPictureAt, inlinePictureAt, movePictureDrag, pictureAt, pictureDropIntent, pictureInSelection, type PictureDrag } from './pictureDrag';
 import { beginPictureResize, movePictureResize, pictureResizeIntent, type PictureResize, type PictureResizeHandle } from './pictureResize';
@@ -184,6 +184,14 @@ function PeerlessCaret({ caret, input, pages }: { caret: DocxEchoRect; input: Re
     return peerlessCaretPaint(page?.displayPage, page ? { ...caret, x: caret.x - page.bounds.x, y: caret.y - page.bounds.y } : caret);
   }, [pages, caret]);
   return <div aria-hidden data-docx-caret style={{ position: 'absolute', left: 0, top: 0, transform: `translate(${caret.x}px, ${caret.y}px)`, willChange: 'transform', width: Math.max(1, caret.width), height: caret.height, background: color, boxShadow: halo ? `0 0 0 1px ${halo}` : undefined, opacity: focused && lit ? 1 : 0, pointerEvents: 'none' }} />;
+}
+
+/** The engine gives a caret for the body only. In a header, footer or note it stands at the focus; a header or footer shows it on the opened page. */
+function partCaret({ workerSelection: selection, geometry, editState }: PeerlessViewSnapshot, pages: readonly PageGeometry[]): DocxEchoRect | null {
+  const focus = geometry?.selectionFocus;
+  if (!focus || geometry.selectionRects.length || !selection || !isCollapsed(selection) || /^body(?::|$)/u.test(selection.focus.story)) return null;
+  const page = clientPointToPage(focus.x, focus.y, { left: 0, top: 0 }, 1, pages)?.page.page.pageIndex;
+  return selection.focus.story.startsWith('hf:') && editState?.activePart?.page !== page ? null : focus;
 }
 
 function useShownProvisionalCaret(viewStore: PeerlessViewStore): PeerlessProvisionalCaret | null {
@@ -921,7 +929,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {highlights?.map((rect, index) => <div key={`find-${index}`} aria-hidden style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.width, height: rect.height, background: rect.current ? 'rgba(255, 150, 0, 0.4)' : 'rgba(255, 220, 0, 0.3)', pointerEvents: 'none' }} />)}
         <PeerlessSelectionLayer viewStore={binding.viewStore} rects={geometry?.selectionRects}
           visible={composition?.phase !== 'active' && geometryMatchesDocument(snapshot)} />
-        <PeerlessCaretLayer viewStore={binding.viewStore} geometryCaret={geometry?.caret ?? null} pages={pages}
+        <PeerlessCaretLayer viewStore={binding.viewStore} geometryCaret={geometry?.caret ?? partCaret(snapshot, pages)} pages={pages}
           matches={geometryMatchesDocument(snapshot)} composition={composition} coversThroughSeq={geometry?.coversThroughSeq}
           multiCell={snapshot.editState?.tableContext?.hasMultiCellSelection === true} input={input} />
         {picturePreview && <div className="paged-editor__picture-drag-preview" aria-hidden style={{ position: 'absolute', left: picturePreview.x, top: picturePreview.y,
