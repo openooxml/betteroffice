@@ -280,17 +280,25 @@ pub(crate) struct PreparedSave {
 impl PreparedSave {
     fn assign_revision_ids(
         &mut self,
+        doc: &EditingDoc,
         original_parts: &[(String, Vec<u8>)],
-        previous: Option<&BTreeMap<u32, String>>,
-    ) -> Result<BTreeMap<u32, String>, SessionSaveError> {
+    ) -> Result<(), SessionSaveError> {
+        let mut saved = doc.saved_revision_ids.lock().unwrap();
         assign_projected_revision_ids(
             &mut self.request,
             &self.session_revision_placeholders,
             original_parts,
             &self.save_revision_ids,
-            previous,
+            &mut saved.ledger,
         )
-        .map_err(SessionSaveError::RevisionIds)
+        .map_err(SessionSaveError::RevisionIds)?;
+        for (&id, revision) in &self.save_revision_ids.explicit {
+            let owner = saved.ledger.entry(id).or_default();
+            if owner.as_ref() != Some(revision) {
+                *owner = None;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -385,7 +393,7 @@ impl EditingDoc {
                 }
             };
             if !options.revision_ids.is_empty() {
-                *self.saved_revision_ids.lock().unwrap() = None;
+                self.saved_revision_ids.lock().unwrap().held_version = None;
             }
             return Ok(saved);
         };
@@ -393,7 +401,7 @@ impl EditingDoc {
         let (bytes, report) = {
             let original_parts =
                 ooxml_opc::unzip_parts(&source).map_err(SessionSaveError::Write)?;
-            prepared.assign_revision_ids(&original_parts, None)?;
+            prepared.assign_revision_ids(self, &original_parts)?;
             let write = if prepared.request.selective.is_some() {
                 write_docx_s13_parts_with_report
             } else {
@@ -439,7 +447,7 @@ impl EditingDoc {
         changed_parts.extend(saved_parts.into_keys());
         let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap();
         if !options.revision_ids.is_empty() || self.version() == version {
-            *saved_revision_ids = None;
+            saved_revision_ids.held_version = None;
         }
         Ok(SessionSave {
             bytes,
@@ -533,7 +541,7 @@ impl EditingDoc {
         if self.version() != version {
             return None;
         }
-        *self.saved_revision_ids.lock().unwrap() = None;
+        self.saved_revision_ids.lock().unwrap().held_version = None;
         Some(saved)
     }
 
@@ -553,7 +561,16 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<(), SessionSaveError> {
-        if !options.revision_ids.is_empty() && self.saved_revision_ids.lock().unwrap().is_some() {
+        if options.revision_ids.is_empty() {
+            return Ok(());
+        }
+        if self
+            .saved_revision_ids
+            .lock()
+            .unwrap()
+            .held_version
+            .is_some()
+        {
             return Err(SessionSaveError::Write(
                 "explicit revision ids need a session that holds no saved revision ids".to_owned(),
             ));
@@ -582,14 +599,6 @@ impl EditingDoc {
             return Ok(None);
         }
         let version = self.version();
-        let mut saved_ids = options.revision_ids.is_empty().then(|| {
-            self.saved_revision_ids
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|(_, ids)| ids.clone())
-                .unwrap_or_default()
-        });
         let mut prepared = self.prepare_save(
             options,
             &source,
@@ -597,18 +606,19 @@ impl EditingDoc {
             determinism,
             SaveTarget::Request(retain_plain_text_edits),
         )?;
-        if let Some(prepared) = &mut prepared
-            && !prepared.session_revision_placeholders.is_empty()
-        {
-            let parts = ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?;
-            let revision_ids = prepared.assign_revision_ids(&parts, saved_ids.as_ref())?;
-            if let Some(ids) = &mut saved_ids {
-                ids.extend(revision_ids);
-            }
+        if let Some(prepared) = &mut prepared {
+            let parts = if prepared.session_revision_placeholders.is_empty() {
+                Vec::new()
+            } else {
+                ooxml_opc::unzip_parts(&source.bytes()).map_err(SessionSaveError::Write)?
+            };
+            prepared.assign_revision_ids(self, &parts)?;
         }
         let mut saved = self.saved_revision_ids.lock().unwrap();
-        if saved_ids.is_none() || (prepared.is_some() && self.version() == version) {
-            *saved = saved_ids.map(|ids| (version, ids));
+        if !options.revision_ids.is_empty() {
+            saved.held_version = None;
+        } else if prepared.is_some() && self.version() == version {
+            saved.held_version = Some(version);
         }
         Ok(prepared)
     }
@@ -3299,6 +3309,23 @@ mod inline_tests {
             assert_eq!(INLINE_SPAN_BYTES.get(), 0);
             assert_eq!(INLINE_PROJECTIONS.get(), 0);
         }
+    }
+
+    #[test]
+    fn inline_insertion_save_keeps_earlier_revision_numbers() {
+        let doc = seeded(&fixture("sdt", false).0);
+        insert(&doc, 1);
+        let ledger = BTreeMap::from([(7, Some("earlier".to_owned()))]);
+        let version = doc.version();
+        {
+            let mut saved = doc.saved_revision_ids.lock().unwrap();
+            saved.ledger = ledger.clone();
+            saved.held_version = Some(version);
+        }
+        assert!(doc.save_inline_insertion(0, "sdt").is_some());
+        let saved = doc.saved_revision_ids.lock().unwrap();
+        assert_eq!(saved.ledger, ledger);
+        assert!(saved.held_version.is_none());
     }
 
     #[test]

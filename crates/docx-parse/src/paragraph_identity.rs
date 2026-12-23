@@ -458,8 +458,8 @@ pub fn paragraph_inventory(xml: &str, collect: bool) -> Option<BodyInventory> {
                     let block = if depth == 3 { 0 } else { last };
                     valid &= sections.insert((name, depth), block) != Some(block);
                 }
-                "tc" | "vMerge" | "ins" | "del" | "footnoteRef" | "endnoteRef" | "commentReference"
-                | "footnoteReference" | "endnoteReference" => valid = false,
+                "tc" | "vMerge" | "ins" | "del" | "footnoteRef" | "endnoteRef"
+                | "commentReference" | "footnoteReference" | "endnoteReference" => valid = false,
                 "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => {
                     cells &= path[2] == "w:p" && local_name(name).starts_with("bookmark");
                     valid &= tag.empty && attribute(tag, "w:id").is_some();
