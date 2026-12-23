@@ -980,14 +980,18 @@ fn html_table(
         clipped |= row_clipped;
         shown += 1;
     }
-    for (offset, span) in rowspans.into_iter().rev() {
-        if span.rows.start < shown && shown < span.rows.end {
-            let end = offset + span.rows.len().to_string().len();
-            writer
-                .out
-                .replace_range(offset..end, &(shown - span.rows.start).to_string());
-            clipped = true;
+    rowspans.retain(|(_, span)| span.rows.start < shown && shown < span.rows.end);
+    if let Some(&(first, _)) = rowspans.first() {
+        clipped = true;
+        let tail = writer.out.split_off(first);
+        let mut from = 0;
+        for (offset, span) in rowspans {
+            let at = offset - first;
+            writer.out.push_str(&tail[from..at]);
+            writer.out.push_str(&(shown - span.rows.start).to_string());
+            from = at + span.rows.len().to_string().len();
         }
+        writer.out.push_str(&tail[from..]);
     }
     if suppressed {
         writer.lossy(
