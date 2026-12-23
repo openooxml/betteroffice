@@ -1657,7 +1657,7 @@ impl<'de> Deserialize<'de> for OrderedValue {
 #[serde(deny_unknown_fields)]
 pub struct StyleResolver {
     enabled: bool,
-    styles: BTreeMap<String, Value>,
+    styles: Arc<BTreeMap<String, Value>>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
     doc_defaults: Option<Value>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
@@ -2543,17 +2543,19 @@ impl StyleResolver {
         let Some(definitions) = object(definitions) else {
             return Self::default();
         };
+        let styles = array(definitions.get("styles"))
+            .iter()
+            .filter_map(|style| {
+                let style_id = string(field(Some(style), "styleId"))?;
+                Some((style_id.to_owned(), style.clone()))
+            })
+            .collect();
         let mut resolver = Self {
             enabled: true,
+            styles: Arc::new(styles),
             doc_defaults: definitions.get("docDefaults").cloned(),
             ..Self::default()
         };
-        for style in array(definitions.get("styles")) {
-            let Some(style_id) = string(field(Some(style), "styleId")) else {
-                continue;
-            };
-            resolver.styles.insert(style_id.to_owned(), style.clone());
-        }
         resolver.default_paragraph = resolver.find_default("paragraph").or_else(|| {
             resolver
                 .styles
@@ -2567,7 +2569,7 @@ impl StyleResolver {
 
     pub(crate) fn for_shape_styles(&self) -> Self {
         let mut styles = self.clone();
-        styles.styles.retain(|_, style| {
+        Arc::make_mut(&mut styles.styles).retain(|_, style| {
             matches!(
                 style.get("type").and_then(Value::as_str),
                 Some("paragraph" | "character")
