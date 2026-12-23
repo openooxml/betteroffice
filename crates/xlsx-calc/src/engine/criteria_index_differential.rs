@@ -960,6 +960,7 @@ fn criteria_index_formula_names_tables_and_cross_sheet_dependencies() {
         totals_rows: 0,
         columns: vec!["Value".into()],
         style: Vec::new(),
+        created: None,
     });
     wb.defined_names.push(xlsx_model::DefinedName {
         name: "InputValue".into(),

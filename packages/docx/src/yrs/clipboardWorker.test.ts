@@ -1066,3 +1066,30 @@ test('keep text only after a paste of text and a table without an input time hol
     client.destroy();
   }
 }, TIMEOUT);
+
+test('a clipboard PNG without surrounding text or dimensions survives save and reopen', async () => {
+  const { client, engine } = await openTableWorker();
+  const next = startWorker(8402);
+  const reopened = new ResidentEngineWorkerClient(next);
+  try {
+    const at = { story: 'body', paraId: engine.paragraphs('body').at(-1)!.paraId, offset: 0 };
+    const src = `data:image/png;base64,${PICTURE}`;
+    const pasted = await client.edit(intent(1, 0, 'pasteFragment', {
+      selection: { anchor: at, focus: at },
+      fragment: { paragraphs: [{ text: '', inlines: [{ image: { src } }] }] },
+    }));
+    expect(pasted.outcomes[0]?.status).toBe('applied');
+    const saved = await client.save({ comments: [] });
+    const bytes = new Uint8Array(saved.bytes);
+    const parts = unzipContainer(bytes);
+    expect(new TextDecoder().decode(parts['word/document.xml'])).toContain('r:embed=');
+    expect(Object.keys(parts).some(path => path.startsWith('word/media/') &&
+      Buffer.from(parts[path]).toString('base64') === PICTURE)).toBe(true);
+    await reopened.open(bytes, { generation: 'reopened-picture' });
+    expect(next.sessions[0]!.storySegments('body').some(segment =>
+      segment.kind === 'embed' && segment.embedKind === 'image')).toBe(true);
+  } finally {
+    reopened.destroy();
+    client.destroy();
+  }
+}, TIMEOUT);

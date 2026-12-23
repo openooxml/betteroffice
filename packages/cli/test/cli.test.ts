@@ -10,6 +10,7 @@ import { commentFixture, fixture } from '../../agents/test/fixture';
 import { implicitFontWorkbook, pptxFixture } from '../../agents/test/format-fixtures';
 import manifest from '../package.json';
 import { prepareOutput, writeOutput } from '../src/io';
+import { markdownToText } from '../src/presentation';
 
 const entry = resolve(import.meta.dir, '../src/cli.ts');
 const preload = resolve(import.meta.dir, 'source-preload.ts');
@@ -76,6 +77,17 @@ function edited(args: string[], summary: string) {
   expect(stdout).toBe('');
   expect(stderr).toBe(`${summary}\n`);
 }
+
+test('plain text keeps equations as written and shows escaped dollar signs', () => {
+  const equation = String.raw`$x_{1}\text{\_}y_{2}=\{4\}\text{ a*b*c}$`;
+  expect(markdownToText(String.raw`**Pay** \$5 when ${equation} and $$a\ast b\ast c$$`))
+    .toBe(`Pay $5 when ${equation} and ${String.raw`$$a\ast b\ast c$$`}`);
+  expect(markdownToText(String.raw`$5 \* _two_ and $6`)).toBe('$5 * two and $6');
+  expect(markdownToText(String.raw`$first\_name$, US$**5** and A$, $\\alpha$`))
+    .toBe(String.raw`$first_name$, US$5 and A$, $\alpha$`);
+  expect(markdownToText(String.raw`a\\$x_{1}+y_{2}$ \$$x_{1}+y_{2}$`)).toBe(String.raw`a\$x_{1}+y_{2}$ $$x_{1}+y_{2}$`);
+  expect(markdownToText(String.raw`$\text{A<br>B}$`)).toBe(`${String.raw`$\text{A`}\nB}$`);
+});
 
 test('entry import, help and version leave the engine loader untouched', () => {
   const opts = { noAgents: true };

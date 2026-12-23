@@ -6,7 +6,7 @@ import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import type { PeerlessFrameGeometry, PeerlessViewSnapshot, PeerlessViewStore } from './viewStore';
 import { Activity } from 'react';
 import { PeerlessInput, type PeerlessInputProps, type PeerlessPasteRecorder } from './PeerlessInput';
-import { clipboardFragmentHtml } from '../internals/clipboardHtml';
+import { clipboardFragmentHtml, parseClipboardHtml, readClipboardFragment } from '../internals/clipboardHtml';
 import type { DocxClipboardFragment, DocxTableFragment } from '@betteroffice/docx/yrs';
 import { admitIntent, createInputAdmission, submitFormattingIntent, submitInputIntent, submitPasteFragment, type PeerlessInputAdmission } from './inputAdmission';
 import { clipboardFragmentPlainText, plainTextClipboardFragment } from '../pasteOptions/pasteText';
@@ -1247,6 +1247,19 @@ test('d2b_multiline_paste_forms_one_ordered_chain', () => {
   }
 });
 
+test('a forbidden-only IME commit at a caret sends and recovers nothing', () => {
+  const recovered: string[] = [];
+  const input = mount(false, { onRecoverableText: text => recovered.push(text) });
+  const point = { story: 'body', paraId: 'p1', offset: 2 };
+  input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+  pasteWith(input, '', '\f');
+  fireEvent.compositionStart(input.textarea);
+  fireEvent.compositionUpdate(input.textarea, { data: '\u0001' });
+  fireEvent.compositionEnd(input.textarea, { data: '\u0001' });
+  expect(input.submitted).toEqual([]);
+  expect(recovered).toEqual([]);
+});
+
 test('d2b_terminal_failure_settles_admission_and_recovers_composition_text', async () => {
   const recovered: string[] = [];
   const phases: string[] = [];
@@ -1413,6 +1426,76 @@ test('Shift+Delete keeps later typing behind a pending range cut', async () => {
   } finally { finishCopy(); input.unmount(); input.admission.dispose(); }
 });
 
+test('Shift+Delete copies highlighted table cells without deleting them', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([true]);
+    expect(input.submitted).toEqual([]);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('Shift+Delete at a single caret in a cell deletes forward', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: false, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([]);
+    expect(input.submitted).toEqual(['deleteForward']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('Shift+Delete over highlighted cells while typing is pending submits no delete', async () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'body', paraId: 'cell', offset: 1 };
+    const selection = { anchor: point, focus: point };
+    input.snapshot.workerSelection = input.session.state.selection = selection;
+    input.snapshot.editState!.tableContext = {
+      story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    beforeinput(input.textarea, 'insertText', 'x');
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(input.submitted).toEqual(['insertText']);
+    await act(async () => {
+      input.entries[0]!.settle({ status: 'applied', seq: 1 }, selection);
+    });
+    expect(cuts).toEqual([true]);
+    expect(input.submitted).toEqual(['insertText']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
+test('Shift+Delete over selected cells of a header table deletes forward', () => {
+  const cuts: boolean[] = [];
+  const input = mount(false, { onClipboard: async (cut) => { cuts.push(cut); } });
+  try {
+    const point = { story: 'hf:rIdHeader:t0:r0c0', paraId: 'cell', offset: 1 };
+    input.snapshot.workerSelection = input.session.state.selection = { anchor: point, focus: point };
+    input.snapshot.editState!.tableContext = {
+      story: 'hf:rIdHeader', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 2,
+      hasMultiCellSelection: true, canSplitCell: false,
+    };
+    expect(fireEvent.keyDown(input.textarea, { key: 'Delete', shiftKey: true })).toBe(false);
+    expect(cuts).toEqual([]);
+    expect(input.submitted).toEqual(['deleteForward']);
+  } finally { input.unmount(); input.admission.dispose(); }
+});
+
 test('worker input enables spelling and follows acknowledged caret geometry', () => {
   const input = mount();
   expect(input.textarea.getAttribute('spellcheck')).toBe('true');
@@ -1499,8 +1582,8 @@ function tableFragment(): DocxClipboardFragment {
   };
 }
 
-function pasteWith(input: { textarea: HTMLTextAreaElement }, html: string, text: string) {
-  fireEvent.paste(input.textarea, { clipboardData: { getData: (type: string) => type === 'text/html' ? html : text } });
+function pasteWith(input: { textarea: HTMLTextAreaElement }, html: string, text: string, files?: File[]) {
+  fireEvent.paste(input.textarea, { clipboardData: { files, getData: (type: string) => type === 'text/html' ? html : text } });
 }
 
 test('paste_html_table_calls_onPasteFragment_and_suppresses_text_intents', () => {
@@ -1526,6 +1609,24 @@ test('paste_text_only_html_keeps_text_intents', () => {
     expect(calls).toBe(0);
     expect(input.submitted).toEqual(['replaceSelection']);
     expect(input.entries.map(({ payload }) => payload)).toEqual([{ text: 'Hello' }]);
+  } finally {
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('invalid bold HTML bypasses rich paste and submits filtered plain text', () => {
+  let calls = 0;
+  const input = mount(false, { onPasteFragment: () => { calls += 1; return true; } });
+  try {
+    const html = '<p><strong>Ri\u0001ch</strong></p>';
+    expect(new DOMParser().parseFromString(html, 'text/html').body.textContent).toContain('Ri\u0001ch');
+    expect(parseClipboardHtml(html.replace('\u0001', ''), { formatted: true })).not.toBeNull();
+    expect(parseClipboardHtml(html, { formatted: true })).toBeNull();
+    pasteWith(input, html, 'A\f😀');
+    expect(calls).toBe(0);
+    expect(input.submitted).toEqual(['replaceSelection']);
+    expect(input.entries.map(({ payload }) => payload)).toEqual([{ text: 'A😀' }]);
   } finally {
     input.unmount();
     input.admission.dispose();
@@ -2478,5 +2579,348 @@ test('a paste whose control was not yet shown shows none after viewing mode is e
     expect(paste.control() !== null).toBe(false);
   } finally {
     paste.dispose();
+  }
+});
+
+const pictureSrc = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+const pictureFile = new File([Uint8Array.from(atob(pictureSrc.split(',')[1]), c => c.charCodeAt(0))], 'picture.png', { type: 'image/png' });
+const pictureHtml = `<img src="${pictureSrc}">`;
+
+function mockPictureLoad() {
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 1200;
+    naturalHeight = 600;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  return () => { globalThis.Image = original; };
+}
+
+for (const { name, html, text, file = pictureFile, picture = false } of [
+  { name: 'plain text wins over a PNG file', html: '', text: 'hello' },
+  { name: 'plain text wins over a PNG file with a matching HTML image', html: pictureHtml, text: 'hello' },
+  { name: 'a PNG pastes with unformatted HTML and no plain text', html: '<p>Hello</p>', text: '', picture: true },
+  { name: 'a PNG pastes instead of its data address', html: '', text: pictureSrc, picture: true },
+  { name: 'an HTML picture pastes alongside a PDF file', html: pictureHtml, text: 'doc.pdf', picture: true,
+    file: new File([], 'doc.pdf', { type: 'application/pdf' }) },
+]) {
+  test(name, async () => {
+    const restore = mockPictureLoad();
+    const input = mount(false, {
+      onPasteFragment: (fragment, _, queued) => queued?.pasteFragment(fragment, () => {}).status === 'submitted',
+    });
+    try {
+      pasteWith(input, html, text, [file]);
+      await waitFor(() => expect(input.submitted).toEqual([picture ? 'pasteFragment' : 'replaceSelection']));
+      if (picture) expect(input.entries[0]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { src: pictureSrc } }] }] } });
+      else expect(input.entries[0]!.payload).toEqual({ text });
+    } finally {
+      restore();
+      input.unmount();
+      input.admission.dispose();
+    }
+  });
+}
+
+test('three letters typed before a pasted PNG is read follow it in order', async () => {
+  const restore = mockPictureLoad();
+  const input = mount(false, {
+    onPasteFragment: (fragment, _, queued) => queued?.pasteFragment(fragment, () => {}).status === 'submitted',
+  });
+  try {
+    pasteWith(input, '', '', [pictureFile]);
+    for (const letter of 'abc') beforeinput(input.textarea, 'insertText', letter);
+    expect(input.submitted).toEqual([]);
+    await input.waitForSubmitted(4);
+    expect(input.submitted).toEqual(['pasteFragment', 'insertText', 'insertText', 'insertText']);
+    expect(input.entries[0]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { src: pictureSrc } }] }] } });
+    expect(input.entries.slice(1).map(entry => entry.payload)).toEqual([{ text: 'a' }, { text: 'b' }, { text: 'c' }]);
+    for (let i = 1; i < 4; i++) expect(input.entries[i]!.options.after).toBe(input.entries[i - 1]!.ticket);
+  } finally {
+    restore();
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('an ancestor preventing paste skips file and HTML pictures but keeps text and formatting', async () => {
+  const restore = mockPictureLoad();
+  const seen: DocxClipboardFragment[] = [];
+  const input = mount(false, { onPasteFragment: fragment => { seen.push(fragment); return true; } });
+  const host = input.textarea.parentElement!;
+  const prevent = (event: Event) => event.preventDefault();
+  host.addEventListener('paste', prevent, true);
+  try {
+    pasteWith(input, '', '', [pictureFile]);
+    pasteWith(input, pictureHtml, '');
+    pasteWith(input, '', 'hello');
+    pasteWith(input, '<p><strong>Bold</strong></p>', 'Bold');
+    await input.waitForSubmitted(1);
+    expect(seen).toEqual([boldFragment()]);
+    expect(input.submitted).toEqual(['replaceSelection']);
+    expect(input.entries[0]!.payload).toEqual({ text: 'hello' });
+  } finally {
+    host.removeEventListener('paste', prevent, true);
+    restore();
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+const textAndPng = ['text/plain', 'image/png'];
+const tableHtml = '<table><tr><td>Cell</td></tr></table>';
+for (const { name, items = [textAndPng], text = 'hello', html = '', picture = false } of [
+  { name: 'keeps tabular text', text: 'Q1\t10' },
+  { name: 'falls back to text when reading it fails', text: null },
+  { name: 'ignores whitespace', text: ' \t', picture: true },
+  { name: 'ignores the picture URL', text: 'https://example.com/a.png', picture: true },
+  { name: 'ignores the data address', text: pictureSrc, picture: true },
+  { name: 'keeps text beside an HTML picture and a PNG', items: [[...textAndPng, 'text/html']], html: pictureHtml },
+  { name: 'keeps text before a PNG', items: [['text/plain'], ['image/png']] },
+  { name: 'keeps text after a PNG', items: [['image/png'], ['text/plain']] },
+  { name: 'keeps a table after text and a PNG', items: [textAndPng, ['text/html']], html: tableHtml },
+  { name: 'keeps a table when text rejects', items: [['text/html', 'text/plain']], html: tableHtml, text: null },
+  { name: 'keeps a table when text rejects beside a PNG', items: [textAndPng, ['text/html']], html: tableHtml, text: null },
+  { name: 'skips both pictures when text rejects', items: [textAndPng, ['text/html']], html: pictureHtml, text: null },
+  { name: 'skips reading text without a picture', items: [['text/html', 'text/plain']], html: tableHtml },
+]) {
+  test(`readClipboardFragment ${name}`, async () => {
+    const restore = mockPictureLoad();
+    let readText = false;
+    let readPicture = false;
+    const read = spyOn(navigator.clipboard, 'read').mockResolvedValue(items.map(types => ({
+      types, presentationStyle: 'unspecified' as const,
+      getType: async (type: string) => {
+        if (type === 'text/html') return new Blob([html]);
+        if (type === 'image/png') {
+          readPicture = true;
+          return pictureFile;
+        }
+        readText = true;
+        if (text === null) throw new Error();
+        return new Blob([text]);
+      },
+    })));
+    try {
+      const fragment = await readClipboardFragment();
+      if (picture) expect(fragment?.paragraphs[0]?.inlines).toMatchObject([{ image: { src: pictureSrc } }]);
+      else if (html === tableHtml) expect(fragment?.paragraphs[0]?.tables).toHaveLength(1);
+      else expect(fragment).toBeNull();
+      if (!items.some(types => types.includes('image/png'))) expect(readText).toBe(false);
+      expect(readPicture).toBe(picture);
+    } finally {
+      read.mockRestore();
+      restore();
+    }
+  });
+}
+
+test('single picture paste preserves dimensions and falls back to text when refused', async () => {
+  const restore = mockPictureLoad();
+  const seen: DocxClipboardFragment[] = [];
+  const input = mount(false, { onPasteFragment: fragment => { seen.push(fragment); return seen.length < 4; } });
+  try {
+    const src = pictureSrc;
+    pasteWith(input, '<img alt="diagram" width="240" src="' + src + '">', '');
+    await waitFor(() => expect(seen).toHaveLength(1));
+    expect(seen[0]?.paragraphs[0]?.inlines).toEqual([{ image: { src, alt: 'diagram', width: 240, height: 120 } }]);
+    pasteWith(input, '<img width="80" height="50" src="' + src + '">', '');
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen[1]?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 80, height: 50 } }]);
+    const file = pictureFile;
+    const pasteFile = () => pasteWith(input, '', 'picture.png', [file]);
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    try {
+      const tall = new Blob(['<img width="1" height="9007199254740991" src="' + src + '">']);
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true, value: { read: async () => [{ types: ['text/html'], getType: async () => tall }] },
+      });
+      expect((await readClipboardFragment())?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 1, height: 792 } }]);
+      for (const type of ['text/html', 'image/png']) {
+        const getType = async () => type === 'text/html' ? new Blob(['<img src="' + src + '">']) : file;
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true, value: { read: async () => [{ types: [type], getType }] },
+        });
+        expect((await readClipboardFragment())?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 612, height: 306 } }]);
+      }
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+    pasteFile();
+    await waitFor(() => expect(seen).toHaveLength(3));
+    expect(seen[2]?.paragraphs[0]?.inlines).toEqual([{ image: { src, width: 612, height: 306 } }]);
+    expect(input.submitted).toEqual([]);
+    pasteFile();
+    await waitFor(() => expect(input.submitted).toEqual(['replaceSelection']));
+    expect(seen).toHaveLength(4);
+    expect(input.entries[0]?.payload).toEqual({ text: 'picture.png' });
+  } finally {
+    restore();
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('typing before and during async picture decode preserves order without dropping the picture', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onload: (() => void) | null; onerror: (() => void) | null; src: string }> = [];
+  globalThis.Image = class {
+    naturalWidth = 1200;
+    naturalHeight = 600;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(value: string) { pending.push({ onload: () => this.onload?.(), onerror: () => this.onerror?.(), src: value }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const input = mount(false, {
+    onPasteFragment: (fragment, _inputTime, queuedPaste) => {
+      if (!queuedPaste) return false;
+      return queuedPaste.pasteFragment(fragment, () => {}).status === 'submitted';
+    },
+  });
+  try {
+    beforeinput(input.textarea, 'insertText', 'A');
+    expect(input.submitted).toEqual(['insertText']);
+    pasteWith(input, `<img style="width:240px;height:120px" src="${src}">`, 'fallback');
+    input.snapshot.version = 1;
+    input.entries[0]!.settle({ status: 'applied', seq: 1 }, {
+      anchor: { story: 'body', paraId: 'a', offset: 1 },
+      focus: { story: 'body', paraId: 'a', offset: 1 },
+    });
+    beforeinput(input.textarea, 'insertText', 'B');
+    await Promise.resolve();
+    expect(input.submitted).toEqual(['insertText']);
+    expect(pending).toHaveLength(1);
+    pending[0]!.onload?.();
+    await waitFor(() => expect(input.submitted).toEqual(['insertText', 'pasteFragment', 'insertText']));
+    expect(input.entries[1]!.payload).toEqual({
+      fragment: { paragraphs: [{ text: '', inlines: [{ image: { src, width: 240, height: 120 } }] }] },
+    });
+    expect(input.entries[1]!.options.after).toBe(input.entries[0]!.ticket);
+    expect(input.entries[1]!.options.fence).toBe(true);
+    expect(input.entries[2]!.payload).toEqual({ text: 'B' });
+    expect(input.entries[2]!.options.after).toBe(input.entries[1]!.ticket);
+  } finally {
+    globalThis.Image = original;
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('failed picture decode falls back to text or passes predecessor through ahead of later typing', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onerror: (() => void) | null }> = [];
+  globalThis.Image = class {
+    naturalWidth = 100;
+    naturalHeight = 100;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { pending.push({ onerror: () => this.onerror?.() }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const input = mount(false, { onPasteFragment: () => true });
+  try {
+    beforeinput(input.textarea, 'insertText', 'A');
+    pasteWith(input, `<img src="${src}">`, 'line1\nline2');
+    beforeinput(input.textarea, 'insertText', 'Z');
+    expect(input.submitted).toEqual(['insertText']);
+    pending[0]!.onerror?.();
+    await waitFor(() => expect(input.submitted).toEqual(['insertText', 'replaceSelection', 'paragraphBreak', 'insertText', 'insertText']));
+    expect(input.entries.map(({ payload }) => payload)).toEqual([
+      { text: 'A' }, { text: 'line1' }, {}, { text: 'line2' }, { text: 'Z' },
+    ]);
+    for (let i = 1; i < input.entries.length; i++) {
+      expect(input.entries[i]!.options.after).toBe(input.entries[i - 1]!.ticket);
+    }
+
+    pasteWith(input, `<img src="${src}">`, '');
+    beforeinput(input.textarea, 'insertText', 'Y');
+    expect(input.submitted).toHaveLength(5);
+    pending[1]!.onerror?.();
+    await waitFor(() => expect(input.submitted).toHaveLength(6));
+    expect(input.entries[5]!.payload).toEqual({ text: 'Y' });
+    expect(input.entries[5]!.options.after).toBe(input.entries[4]!.ticket);
+  } finally {
+    globalThis.Image = original;
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('out-of-order picture decodes preserve paste order and composition queues behind a decoding picture', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onload: (() => void) | null }> = [];
+  globalThis.Image = class {
+    naturalWidth = 10;
+    naturalHeight = 10;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { pending.push({ onload: () => this.onload?.() }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const input = mount(false, {
+    onPasteFragment: (fragment, _inputTime, queuedPaste) => queuedPaste?.pasteFragment(fragment, () => {}).status === 'submitted',
+  });
+  try {
+    pasteWith(input, `<img alt="first" src="${src}">`, '');
+    pasteWith(input, `<img alt="second" src="${src}">`, '');
+    act(() => {
+      input.textarea.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      input.textarea.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: '가' }));
+      input.textarea.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '가' }));
+    });
+    expect(input.submitted).toEqual([]);
+    pending[1]!.onload?.();
+    await Promise.resolve();
+    expect(input.submitted).toEqual([]);
+    pending[0]!.onload?.();
+    await waitFor(() => expect(input.submitted).toEqual(['pasteFragment', 'pasteFragment', 'replaceSelection']));
+    expect(input.entries[0]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { alt: 'first' } }] }] } });
+    expect(input.entries[1]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { alt: 'second' } }] }] } });
+    expect(input.entries[1]!.options.after).toBe(input.entries[0]!.ticket);
+    expect(input.entries[2]!.payload).toEqual({ text: '가' });
+    expect(input.entries[2]!.options.after).toBe(input.entries[1]!.ticket);
+  } finally {
+    globalThis.Image = original;
+    input.unmount();
+    input.admission.dispose();
+  }
+});
+
+test('identity change, recovery, read-only transition, or unmount discards a decoding picture', async () => {
+  const original = globalThis.Image;
+  const pending: Array<{ onload: (() => void) | null }> = [];
+  globalThis.Image = class {
+    naturalWidth = 10;
+    naturalHeight = 10;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    set src(_value: string) { pending.push({ onload: () => this.onload?.() }); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  try {
+    for (const invalidate of ['identity', 'recovering', 'readOnly', 'unmount'] as const) {
+      let called = 0;
+      const input = mount(false, { onPasteFragment: () => { called += 1; return true; } });
+      try {
+        pasteWith(input, `<img src="${src}">`, 'fallback');
+        const current = pending.at(-1)!;
+        if (invalidate === 'identity') input.snapshot.identity.epoch += 1;
+        else if (invalidate === 'recovering') markRecovering(input.viewStore);
+        else if (invalidate === 'readOnly') act(() => { input.admission.setReadOnly(true); });
+        else input.unmount();
+        current.onload?.();
+        await act(() => new Promise(resolve => setTimeout(resolve, 10)));
+        expect(called).toBe(0);
+        expect(input.submitted.filter(kind => kind !== 'setReadOnly')).toEqual([]);
+      } finally {
+        if (invalidate !== 'unmount') input.unmount();
+        input.admission.dispose();
+      }
+    }
+  } finally {
+    globalThis.Image = original;
   }
 });

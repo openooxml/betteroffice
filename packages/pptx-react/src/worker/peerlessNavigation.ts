@@ -17,6 +17,10 @@ export function activatePeerlessSlide(run: PeerlessPresentation, slideId: string
   });
 }
 
+export function peerlessPendingSlideId(run: PeerlessPresentation): string | null {
+  return targets.get(run)?.slideId ?? null;
+}
+
 export function jumpPeerlessSlide(run: PeerlessPresentation, jump: SlideJump, fromSlideId?: string): string | null {
   if (!run.current) return null;
   const slides = run.client.state.slides;
@@ -29,6 +33,15 @@ export function jumpPeerlessSlide(run: PeerlessPresentation, jump: SlideJump, fr
   const target = slides[next]!.id;
   void activatePeerlessSlide(run, target).catch(() => {});
   return target;
+}
+
+export function peerlessJumpIndex(run: PeerlessPresentation, jump: SlideJump): number | null {
+  const slides = run.client.state.slides;
+  const active = targets.get(run)?.slideId ?? run.store.getSnapshot().confirmed?.frame.slideId;
+  const index = slides.findIndex((slide) => slide.id === active);
+  if (index < 0) return null;
+  const next = jumpIndex(index, slides.length, jump);
+  return next === index ? null : next;
 }
 
 function jumpIndex(index: number, length: number, jump: SlideJump): number {

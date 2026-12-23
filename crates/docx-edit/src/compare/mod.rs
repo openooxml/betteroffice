@@ -1,5 +1,5 @@
 //! Comparison of two DOCX packages into tracked changes. Only text in body paragraphs of
-//! unchanged structure is compared; every other difference is a blocking diagnostic.
+//! unchanged structure is compared; nearly every other difference is a blocking diagnostic.
 
 mod align;
 mod format;
@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use yrs::{ReadTxn, Transact};
+
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+pub use self::options::normalize_date;
 
 use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
@@ -985,10 +989,10 @@ fn inspect_comparison(
         max_paragraphs: limits.max_paragraphs,
         text_units: limits.max_text_units,
     };
-    package::scan(&original, &mut budget, diagnostics)?;
-    package::scan(&revised, &mut budget, diagnostics)?;
+    let mut shows_properties = package::scan(&original, &mut budget, diagnostics)?;
+    shows_properties |= package::scan(&revised, &mut budget, diagnostics)?;
     let existing_revisions = diagnostics.blocked;
-    package::compare_parts(&original, &revised, diagnostics)?;
+    package::compare_parts(&original, &revised, shows_properties, diagnostics)?;
     if existing_revisions {
         return Err(Stop);
     }

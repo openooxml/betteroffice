@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { docxInputText } from '../../../../shared/docxText';
 import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
@@ -2679,7 +2680,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
         break;
       case 'headings':
-        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion);
+        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
+          new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
       case 'pageTexts':
         value = !retainedFrame || retainedLayoutVersion !== engine.version() ||
@@ -2986,7 +2988,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     if (request.type === 'applyInput') {
       const sent = request.selection.head;
       const head = session.selection()?.head;
-      const expected = sent.offset + request.text.length;
+      const expected = sent.offset + docxInputText(request.text).length;
       if (head && (head.paraId !== sent.paraId || head.offset !== expected)) {
         settled = session.encodeSelection();
       }

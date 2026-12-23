@@ -104,10 +104,16 @@ impl<'a> Zip<'a> {
 
     pub(crate) fn read(&mut self, name: &str) -> Result<Option<Cow<'a, [u8]>>, PreflightError> {
         self.reads = self.reads.checked_sub(1).ok_or(PreflightError::Limit)?;
-        let Ok(index) = self
+        let index = self
             .entries
             .binary_search_by(|entry| entry.name.cmp(name.as_bytes()))
-        else {
+            .ok()
+            .or_else(|| {
+                let mut equal = (0..self.entries.len())
+                    .filter(|&at| self.entries[at].name.eq_ignore_ascii_case(name.as_bytes()));
+                equal.next().filter(|_| equal.next().is_none())
+            });
+        let Some(index) = index else {
             return Ok(None);
         };
         let entry = &self.entries[index];

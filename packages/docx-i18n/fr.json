@@ -543,6 +543,10 @@
     "tableDeleted": "Tableau supprimé"
   },
   "pasteOptions": {
+    "menu": "Options de collage",
+    "pasteTextOnly": "Coller le texte uniquement",
+    "clipboardUnsupported": "Ce navigateur ne peut pas lire le presse-papiers.",
+    "clipboardDenied": "L’accès en lecture au presse-papiers a été refusé.",
     "button": "Options de collage (Ctrl)",
     "keepSource": "Conserver la mise en forme source",
     "merge": "Fusionner la mise en forme",

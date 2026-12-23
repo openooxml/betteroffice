@@ -496,6 +496,21 @@ test('held selection deletion follows select-all on the full session', async () 
   expect(text(preview)).toBe('Seed');
 });
 
+test('held form feed paste clears a preceding select-all on replay', async () => {
+  const preview = await seededSession();
+  const full = await seededSession();
+  const input = createRef<YrsInputRef>();
+  const view = render(inputFor(preview, input, undefined, undefined, { holdInput: true, inputScope: 1 }));
+  const textarea = view.getByTestId('yrs-input');
+  fireEvent.keyDown(textarea, { key: 'a', ctrlKey: true });
+  fireEvent.paste(textarea, { clipboardData: { getData: (type: string) => type === 'text/plain' ? '\f' : '' } });
+  expect(text(preview)).toBe('Seed');
+  view.rerender(inputFor(full, input, undefined, undefined, { inputScope: 1 }));
+  await act(async () => { await input.current!.flushPendingInput(); });
+  expect(text(full)).toBe('');
+  expect(full.selection()?.head.offset).toBe(0);
+});
+
 test.each([100, 499, 500, 501, 650])(
   'worker opening replay groups undo by a %i ms held-input gap', async (gap) => {
     const session = await seededSession();
@@ -1157,6 +1172,29 @@ test('suggesting type-over places the caret and stored formatting on the inserte
   });
   expect(text(session)).toBe('SeeXYd');
   expect(session.selection()?.head).toEqual({ story: 'body', paraId, offset: 5 });
+});
+
+test('known_limit suggesting U+0001 over a source U+0001 skips stored bold', async () => {
+  const session = await createYrsSession();
+  sessions.push(session);
+  const { paraId } = session.createStory('body', 'a\u0001b');
+  session.setSelection(
+    { story: 'body', paraId, offset: 1 },
+    { story: 'body', paraId, offset: 2 }
+  );
+  const input = createRef<YrsInputRef>();
+  render(inputFor(session, input, undefined, undefined, { isSuggesting: true, author: 'Ada' }));
+  act(() => {
+    input.current!.applyStoredFormatting({ type: 'set', delta: { bold: true } });
+    expect(input.current!.storedFormatting()?.delta.bold).toBe(true);
+    input.current!.insertText('\u0001');
+  });
+  await act(async () => { await input.current!.flushPendingInput(); });
+  expect(text(session)).toBe('a\u0001\u0001b');
+  const symbols = session.storySegments('body').filter(segment => segment.kind === 'text' && segment.text === '\u0001');
+  expect(symbols[0]?.attributes.del).toMatchObject({ author: 'Ada' });
+  expect(symbols[1]?.attributes.ins).toMatchObject({ author: 'Ada' });
+  expect(symbols[1]?.attributes.bold).not.toBe(true);
 });
 
 test('suggesting type-over across paragraphs keeps the stored formatting at the caret', async () => {

@@ -33,6 +33,7 @@ import * as presenceRendering from './presence-rendering';
 import { workerEditorSessionOpener } from './worker/useEditableSessionPresentation';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import { MOUNTED } from './__fixtures__/mounted';
+import { engineKind } from '../../pptx/src/wasm/engine';
 
 const mod = () => (isMacPlatform() ? { metaKey: true } : { ctrlKey: true });
 
@@ -1387,13 +1388,83 @@ describe('PptxEditor in-thread editing cues', () => {
     }
   });
 
-  async function open(readOnly: boolean) {
+  async function openLinkedText() {
+    const zip = await JSZip.loadAsync(file);
+    const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/);
+    const target = (await Promise.all(slides.map(async (part) => ({
+      path: part.name, xml: await part.async('string'),
+    })))).find(({ xml }) => xml.includes('Select this text'))!;
+    const action = 'ppaction://hlinkshowjump?jump=nextslide';
+    const link = '<a:hlinkClick action="' + action + '" tooltip="Read help"/>';
+    zip.file(target.path, target.xml.replace('</a:rPr><a:t>Select this text</a:t>',
+      link + '</a:rPr><a:t>docs</a:t>'));
+    const linked = await zip.generateAsync({ type: 'uint8array' });
+    const { api, view, slide } = await open(false, linked);
+    const shape = slide.shapes.find(({ name }) => name === textBoxName)!;
+    const saved = async () => (await JSZip.loadAsync(api.save())).file(target.path)!.async('string');
+    return { api, view, shape, saved, action };
+  }
+
+  it('keeps a whole link when typing over it, and brings it back with undo', async () => {
+    const { api, view, shape, saved, action } = await openLinkedText();
+    const storyId = shape.textStories[0]!.id;
+    act(() => {
+      expect(api.selectText({
+        slide: 1, shapeId: shape.id, storyId, start: 0, end: 'docs'.length,
+      })).toBe(true);
+    });
+    const stage = view.getByRole('application');
+    for (const key of 'help') fireEvent.keyDown(stage, { key });
+    const xml = await saved();
+    const run = xml.split('<a:r>').find((part) => part.includes('<a:t>help</a:t>'))!;
+    expect(run).toContain(action);
+    expect(run).toContain('tooltip="Read help"');
+    expect(run).not.toContain('hlinkClr');
+    const steps = ['hel', 'he', 'h', 'docs'];
+    const seen: string[] = [];
+    while (api.handle.canUndo() && seen.length <= steps.length) {
+      fireEvent.keyDown(stage, { key: 'z', ...mod() });
+      const runs = api.handle.story(storyId).paragraphs[0]!.runs;
+      seen.push(runs.map((run) => run.text).join(''));
+    }
+    // The native engine puts keys typed within half a second into one undo step.
+    expect(seen).toEqual(engineKind === 'native' ? steps.filter((text) => seen.includes(text)) : steps);
+    expect(seen[seen.length - 1]).toBe('docs');
+    expect(await saved()).toContain('<a:t>docs</a:t>');
+  }, 60_000);
+
+  it('uses the colour chosen at the caret inside a link', async () => {
+    const { api, view, shape, saved, action } = await openLinkedText();
+    const caret = { slide: 1, shapeId: shape.id, storyId: shape.textStories[0]!.id, start: 2, end: 2 };
+    act(() => { expect(api.selectText(caret)).toBe(true); });
+    await act(async () => {
+      expect(await api.commands.execute('textColor', { color: '#008833' })).toMatchObject({ ok: true });
+    });
+    const stage = view.getByRole('application');
+    for (const key of 'XY') fireEvent.keyDown(stage, { key });
+    const box = api.handle.layoutSlide(0).primitives.find((item) =>
+      item.kind === 'textBox' && item.storyId === caret.storyId);
+    if (box?.kind !== 'textBox') throw new Error('Missing link text');
+    const runs = box.paragraphs[0]!.runs;
+    expect(runs.map((run) => run.text).join('')).toBe('doXYcs');
+    expect(runs.find((run) => run.text === 'X')).toMatchObject({ color: '#008833', underline: true });
+    expect(runs.find((run) => run.text.includes('Y'))).toMatchObject({ color: runs[0]!.color, underline: true });
+    const parts = (await saved()).split('<a:r>');
+    const x = parts.find((part) => part.includes('<a:t>X</a:t>'))!;
+    const y = parts.find((part) => part.includes('<a:t>Y'))!;
+    expect(x).toContain(action);
+    expect(x).toContain('hlinkClr');
+    expect(y).toContain(action);
+    expect(y).not.toContain('hlinkClr');
+  }, 60_000);
+
+  async function open(readOnly: boolean, source = file) {
     const opened: PptxEditorApi[] = [];
     let selection: PptxPluginSelection = null;
     const plugin = definePptxPlugin({ id: 'test.editing-cues', createState: () => null, onEvent(_context, event) {
       if (event.type === 'selection-change') selection = event.selection;
     } });
-    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={file} fonts={fonts}
+    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={source} fonts={fonts}
       readOnly={readOnly} plugins={[plugin]} onReady={(api) => { opened.push(api); }} />);
     await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
     const api = opened[0]!;
@@ -2695,6 +2766,45 @@ describe('PptxEditor commands', () => {
     });
     expect(view.queryByTestId('pptx-editor-toolbar')).toBeNull();
     expect(view.getByTestId('pptx-present')).toBeDefined();
+  }, 60_000);
+
+  it('hides the slide panel and speaker notes', async () => {
+    let ready = false;
+    const fonts = faces();
+    const ui = (shown: boolean) => (
+      <PptxEditor legacySyncApi experimentalWorkerOpen={false} file={fixture} fonts={fonts}
+        showSlidePanel={shown} showNotes={shown} onReady={() => { ready = true; }} />
+    );
+    const view = render(ui(true));
+    await waitFor(() => expect(ready).toBe(true), { timeout: 15_000 });
+    expect(view.getByRole('complementary', { name: 'Slides' })).toBeDefined();
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    view.rerender(ui(false));
+    expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull();
+    expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
+  }, 60_000);
+
+  it('shows the proposal strip during a preview with the slide panel hidden', async () => {
+    const { view, api, story } = await open({ showSlidePanel: false });
+    expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull();
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    const slides = api.handle.snapshot().slides;
+    await act(async () => {
+      api.handle.propose('Review agent', 'Review both slides', [
+        { type: 'replaceText', storyId: story.id, start: 0, end: 0, text: 'Proposed ' },
+        { type: 'setSlideNotes', slideId: slides[1].id, text: 'Second slide' },
+      ]);
+      api.refreshProposals();
+    });
+    await waitFor(() => expect(view.getByTestId('pptx-proposal-slide-strip')).toBeDefined(), { timeout: 15_000 });
+    const panel = view.getByRole('complementary', { name: 'Slides' });
+    const expected = api.handle.proposalSlideStrip(api.handle.listProposals()[0].id).map((entry) => entry.slideId);
+    expect([...panel.querySelectorAll('button[data-slide-id]')].map((button) => button.getAttribute('data-slide-id'))).toEqual(expected);
+    expect(expected).toEqual(expect.arrayContaining(slides.slice(0, 2).map((slide) => slide.id)));
+    expect(view.getByTestId('pptx-notes-textarea')).toBeDefined();
+    await act(async () => { await api.commands.execute('proposalDiff', { enabled: false }); });
+    await waitFor(() => expect(view.queryByRole('complementary', { name: 'Slides' })).toBeNull(), { timeout: 15_000 });
+    expect(view.queryByTestId('pptx-proposal-slide-strip')).toBeNull();
   }, 60_000);
 
   it('hides built-in commands in a host replacement toolbar', async () => {
