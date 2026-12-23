@@ -146,10 +146,10 @@ describe('pptx native/wasm package parity', () => {
       });
       const ids = [turned.shapeId, placed.shapeId, cornered.shapeId];
       const shapes = presentation.snapshot().slides[0].shapes.filter((shape) => ids.includes(shape.id));
-      expect(shapes.map((shape) => [shape.geometry, shape.rotationDeg, shape.adjustValues.adj1])).toEqual([
-        ['bentConnector3', 0, 2],
-        ['bentConnector3', 90, 1.75],
-        ['bentConnector2', 90, undefined],
+      expect(shapes.map((shape) => [shape.geometry, shape.rotationDeg, shape.adjustValues])).toEqual([
+        ['bentConnector3', 0, { adj1: 2 }],
+        ['bentConnector3', 90, { adj1: 1.75 }],
+        ['bentConnector2', 90, {}],
       ]);
       const drawn = presentation.layoutSlide(0).primitives;
       const primitives = ids.map((id) =>
