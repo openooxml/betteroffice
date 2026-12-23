@@ -237,6 +237,13 @@ fn source_with_gained_breaks<'s>(
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
     let occurrences = paragraph_occurrences(source)?;
     let mut insertions = Vec::new();
+    let gave = |ordinal: &u32| {
+        let had = occurrences
+            .get(*ordinal as usize)
+            .and_then(|occurrence| breaks(&source[paragraph_span(source, occurrence)?]));
+        let has = recorded.written.get(ordinal);
+        had > has.map_or(Some((0, 0)), |xml| breaks(xml))
+    };
     for (&ordinal, xml) in &recorded.written {
         let occurrence = occurrences
             .get(ordinal as usize)
@@ -270,6 +277,25 @@ fn source_with_gained_breaks<'s>(
             return off;
         };
         if kinds.len() != projected.0 + projected.1 {
+            return off;
+        }
+        // A paragraph between the one that gave the break and this one is a table's or a control's:
+        // the break belongs in front of that, so only the forms always written keep it here.
+        let from = changed
+            .iter()
+            .chain(&part.removed)
+            .filter(|at| **at < ordinal && gave(*at))
+            .max();
+        let plain = ["<w:r", "</w:p>"]
+            .iter()
+            .any(|start| paragraph[at.end..].starts_with(start))
+            && !xml
+                .split("<w:br")
+                .next()
+                .is_some_and(|head| head.contains("<w:lastRenderedPageBreak"));
+        if !plain
+            && from.is_some_and(|from| recorded.written.range(from + 1..ordinal).next().is_some())
+        {
             return off;
         }
         let runs: String = kinds
@@ -7093,6 +7119,46 @@ mod tests {
                     "{first}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_break_in_front_of_a_table_is_not_written_behind_it() {
+        let lone = "<w:p w14:paraId=\"0000000A\"><w:r><w:br w:type=\"page\"/></w:r></w:p>";
+        let edited = "<w:p w14:paraId=\"0000000A\"><w:r><w:t>x</w:t></w:r></w:p>";
+        let cell = "<w:p w14:paraId=\"0000000C\"><w:r><w:t>c</w:t></w:r></w:p>";
+        let table = format!("<w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>");
+        let gained = "<w:r><w:br w:type=\"page\"/></w:r>";
+        let text = "<w:r><w:t>b</w:t></w:r>";
+        let marker = "<w:lastRenderedPageBreak/>";
+        let start = "<w:p w14:paraId=\"0000000B\">";
+        let bookmark = "<w:bookmarkStart w:id=\"1\" w:name=\"m\"/>";
+        for (next, written) in [
+            (
+                "<w:p w14:paraId=\"0000000B\"/>".to_owned(),
+                format!("{start}{gained}</w:p>"),
+            ),
+            (
+                format!("{start}<w:r>{marker}<w:t>b</w:t></w:r></w:p>"),
+                format!("{start}<w:r>{marker}<w:br w:type=\"page\"/></w:r>{text}</w:p>"),
+            ),
+            (
+                format!("{start}{bookmark}{text}</w:p>"),
+                format!("{start}{gained}{bookmark}{text}</w:p>"),
+            ),
+        ] {
+            let source = format!("{ROOT}<w:body>{lone}{table}{next}</w:body></w:document>");
+            assert_eq!(
+                splice(&source, &[(0, edited), (1, cell), (2, &written)], &[0]),
+                Some(source.replace(lone, edited)),
+                "{next}"
+            );
+            for saved in splice_paths(&source, &[(1, cell), (2, &written)], &[], &[0], &[]) {
+                assert_eq!(saved.unwrap(), source.replace(lone, ""), "{next}");
+            }
+            let direct = format!("{ROOT}<w:body>{lone}{next}</w:body></w:document>");
+            let saved = splice(&direct, &[(0, edited), (1, &written)], &[0]).expect(&next);
+            assert!(saved.contains(&format!("{start}{gained}")), "{saved}");
         }
     }
 
