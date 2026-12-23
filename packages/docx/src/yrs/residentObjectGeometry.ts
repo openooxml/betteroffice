@@ -263,6 +263,7 @@ export function readResidentCellSelectionRects(
   if (!engine.geometryReader.hasStory(root)) return [];
   const table = createYrsPositionProjection(engine.geometryReader, root)?.allTables()
     .find((entry) => entry.story === range.anchor.story && entry.tableIndex === range.anchor.tableIndex);
+  if (root !== 'body' && table?.cells.some((cell) => cell.gridColumn !== cell.column)) return [];
   const covering = (at: YrsCellLoc) => table?.cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
     cell.column <= at.column && at.column < cell.column + cell.colspan);
   const anchorCell = covering(range.anchor);

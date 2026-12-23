@@ -313,11 +313,10 @@ test('readonly_refuses_multi_cell_delete_and_insert_text_keeps_its_present_resul
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 0 } });
 }, TIMEOUT);
 
-async function partTablesBytes(): Promise<Uint8Array> {
+async function partTablesBytes(partTable = bodyOf([[textCell('ABC'), textCell('DEF')]], 2)): Promise<Uint8Array> {
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(
     process.cwd(), 'packages/docx/src/wasm/generated/opc/ooxml_opc_bg.wasm'
   ))));
-  const partTable = bodyOf([[textCell('ABC'), textCell('DEF')]], 2);
   const parts = new Map<string, Uint8Array>([
     ['[Content_Types].xml', toBytes(
       '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -372,8 +371,8 @@ test('delete_in_header_footer_and_footnote_tables_deletes_one_character_in_the_c
   }
 }, TIMEOUT);
 
-test('selected_cells_in_header_footer_and_footnote_tables_report_the_box_of_every_cell', async () => {
-  const arm = await openCommandEngine([], { bytes: await partTablesBytes() });
+async function partTablesFrame(partTable?: string) {
+  const arm = await openCommandEngine([], { bytes: await partTablesBytes(partTable) });
   arm.engine.layoutDocumentWithRegionsRetained(JSON.stringify({
     bodyStory: 'body', notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] },
     regions: { sections: [{ sectionId: 'main', headerFooterRefs: { headerDefault: 'rIdHeader', footerDefault: 'rIdFooter' } }] },
@@ -382,6 +381,11 @@ test('selected_cells_in_header_footer_and_footnote_tables_report_the_box_of_ever
   const extras = JSON.stringify({ headersFooters: JSON.parse(arm.resident.retainedHeadersFootersJson()!) });
   const frame = applyFrameDelta(null, decodeFrameDelta(arm.engine.buildDisplayListFrame(extras, 0)));
   const { objects } = await readResidentFrameGeometry(arm.resident, frame, null, 1);
+  return { arm, frame, objects };
+}
+
+test('selected_cells_in_header_footer_and_footnote_tables_report_the_box_of_every_cell', async () => {
+  const { arm, frame, objects } = await partTablesFrame();
   for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) {
     selectRect(arm, [0, 0], [0, 1], story);
     const boxes = anchors(arm, story).flatMap(({ story: cellStory }) => objects
@@ -389,6 +393,21 @@ test('selected_cells_in_header_footer_and_footnote_tables_report_the_box_of_ever
       .flatMap(({ rects }) => rects.map(({ pageIndex, x, y, width, height }) => ({ pageIndex, x, y, width, height }))));
     expect(boxes).toHaveLength(2);
     expect(readResidentCellSelectionRects(arm.resident, frame, arm.engine.cellSelection())).toEqual(boxes);
+  }
+}, TIMEOUT);
+
+test('selected_cells_in_header_footer_and_footnote_tables_report_no_box_where_a_row_skips_a_column', async () => {
+  const row = (...texts: string[]) => texts.map((text) => textCell(text));
+  const late = (...texts: string[]) => ['<w:trPr><w:gridBefore w:val="1"/></w:trPr>', ...row(...texts)];
+  for (const rows of [[row('A1', 'B1', 'C1'), late('B2', 'C2'), row('A3', 'B3', 'C3')], [late('B1', 'C1'), late('B2', 'C2')]]) {
+    const { arm, frame } = await partTablesFrame(bodyOf(rows, 3));
+    for (const story of ['hf:rIdHeader', 'hf:rIdFooter', 'fn:1'] as const) for (const [anchor, head] of [
+      [[0, 0], [2, 2]], [[0, 0], [1, 1]], [[1, 1], [1, 2]], [[0, 1], [1, 2]],
+    ] as Array<[[number, number], [number, number]]>) {
+      if (rows.length === 2 && anchor[1] === 0) continue;
+      selectRect(arm, anchor, head, story);
+      expect(readResidentCellSelectionRects(arm.resident, frame, arm.engine.cellSelection())).toEqual([]);
+    }
   }
 }, TIMEOUT);
 
