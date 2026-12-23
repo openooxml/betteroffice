@@ -1,7 +1,8 @@
 //! Table, row, cell, and table-property serializers.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
+use crate::block::BlockContent;
 use crate::borders::Borders;
 use crate::formatting::{
     CellMargins, FloatingTableProperties, TableCellFormatting, TableFormatting, TableLook,
@@ -10,7 +11,7 @@ use crate::formatting::{
 use crate::paragraph::{RawAttribute, TrackedChangeInfo};
 use crate::table::{
     Table, TableCell, TableCellPropertyChange, TablePropertyChange, TableRow,
-    TableRowPropertyChange, TableStructuralChangeInfo,
+    TableRowPropertyChange, TableStructuralChangeInfo, row_grid_span, row_skipped_columns,
 };
 use crate::xml::{ParseError, canonical_namespace};
 
@@ -52,20 +53,35 @@ pub fn serialize_table(
     Ok(writer.finish())
 }
 
+/// Whether a cell holds nothing but empty paragraphs.
+fn is_blank_cell(cell: &TableCell) -> bool {
+    cell.content.iter().all(
+        |block| matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.is_empty()),
+    )
+}
+
 /// Per row, whether each cell continues a vertical merge restarted above its start column.
 fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
-    let mut active = BTreeSet::new();
+    let mut active = BTreeMap::new();
+    let columns = table
+        .rows
+        .iter()
+        .map(|row| (row_skipped_columns(row) + row_grid_span(row)) as usize)
+        .chain(table.column_widths.iter().map(Vec::len))
+        .max()
+        .unwrap_or(0);
     table
         .rows
         .iter()
         .map(|row| {
-            let mut column = row
+            let before = row
                 .formatting
                 .as_ref()
                 .and_then(|formatting| formatting.grid_before)
                 .filter(|value| value.is_finite())
                 .unwrap_or(0.0)
                 .clamp(0.0, f64::from(u16::MAX)) as usize;
+            let mut column = before;
             let cells: Vec<_> = row
                 .cells
                 .iter()
@@ -73,29 +89,36 @@ fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
                     let start = column;
                     let formatting = cell.formatting.as_ref();
                     let span = formatting.and_then(|formatting| formatting.grid_span);
-                    column = column.saturating_add(span.unwrap_or(1.0) as usize);
+                    let span = span.unwrap_or(1.0) as usize;
+                    column = column.saturating_add(span);
                     let merge = formatting.and_then(|formatting| formatting.v_merge.as_deref());
-                    (start, merge)
+                    (start, span, merge)
                 })
                 .collect();
-            if !cells.is_empty()
+            let continues = cells
+                .iter()
+                .all(|(start, _, merge)| *merge == Some("continue") && active.contains_key(start));
+            // Joining leaves the row no cell, so the merges must fill it and hide nothing in it.
+            let joins = before == 0
+                && column == columns
                 && cells
                     .iter()
-                    .all(|(start, merge)| *merge == Some("continue") && active.contains(start))
-            {
-                for (start, _) in &cells {
+                    .all(|(start, span, _)| active.get(start) == Some(span))
+                && row.cells.iter().all(is_blank_cell);
+            if continues && !joins {
+                for (start, ..) in &cells {
                     active.remove(start);
                 }
                 return vec![false; cells.len()];
             }
             cells
                 .into_iter()
-                .map(|(start, merge)| match merge {
+                .map(|(start, span, merge)| match merge {
                     Some("restart") => {
-                        active.insert(start);
+                        active.insert(start, span);
                         false
                     }
-                    Some("continue") => active.contains(&start),
+                    Some("continue") => active.contains_key(&start),
                     _ => {
                         active.remove(&start);
                         false
@@ -1176,11 +1199,34 @@ mod tests {
     }
 
     #[test]
-    fn a_full_row_of_covered_merge_continuations_conflicts() {
+    fn a_blank_full_row_of_covered_merge_continuations_keeps_the_splice() {
         assert_eq!(
             exempt_cells(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]),
-            [[false], [false]]
+            [[false], [true]]
         );
+    }
+
+    #[test]
+    fn a_continuation_wider_than_the_merge_above_conflicts() {
+        assert_eq!(
+            exempt_cells(&[&[(1, Some("restart")), (1, None)], &[(2, Some("continue"))]]),
+            vec![vec![false, false], vec![false]]
+        );
+    }
+
+    #[test]
+    fn a_full_row_of_covered_merge_continuations_with_content_stays_apart() {
+        let mut table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        for content in [
+            serde_json::json!({"type": "text", "text": "Kept"}),
+            serde_json::json!({"type": "symbol", "font": "Wingdings", "char": "F0FC"}),
+        ] {
+            table.rows[1].cells[0].content = serde_json::from_value(serde_json::json!([
+                {"type": "paragraph", "content": [{"type": "run", "content": [content]}]}
+            ]))
+            .unwrap();
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        }
     }
 
     #[test]

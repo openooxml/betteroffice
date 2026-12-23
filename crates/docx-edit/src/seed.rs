@@ -6121,41 +6121,58 @@ fn cell_grid_span(cell: &Value) -> usize {
     number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0) as usize
 }
 
+/// Whether a source cell holds nothing but empty paragraphs.
+fn is_blank_cell(cell: &Value) -> bool {
+    array(field(Some(cell), "content")).iter().all(|block| {
+        string(field(Some(block), "type")) == Some("paragraph")
+            && array(field(Some(block), "content")).is_empty()
+    })
+}
+
 fn calculate_row_spans(table: &Value) -> BTreeMap<(usize, usize), (usize, bool)> {
     let mut result = BTreeMap::new();
-    let mut active = BTreeMap::<usize, usize>::new();
+    let mut active = BTreeMap::<usize, (usize, usize)>::new();
+    let columns = table_column_count(table);
     for (row_index, row) in array(field(Some(table), "rows")).iter().enumerate() {
         let mut column = row_grid_before(row);
         let cells: Vec<_> = array(field(Some(row), "cells"))
             .iter()
             .map(|cell| {
                 let current = column;
-                column = column.saturating_add(cell_grid_span(cell));
+                let span = cell_grid_span(cell);
+                column = column.saturating_add(span);
                 (
                     current,
+                    span,
                     string(field(field(Some(cell), "formatting"), "vMerge")),
                 )
             })
             .collect();
-        let empty = !cells.is_empty()
-            && cells
-                .iter()
-                .all(|(column, merge)| *merge == Some("continue") && active.contains_key(column));
-        if empty {
-            for (column, _) in cells {
+        let continues = cells
+            .iter()
+            .all(|(column, _, merge)| *merge == Some("continue") && active.contains_key(column));
+        // Joining leaves the row no cell, so the merges must fill it and hide nothing in it.
+        let joins = row_grid_before(row) == 0
+            && column == columns
+            && cells.iter().all(|(column, span, _)| {
+                active.get(column).is_some_and(|(_, owner)| owner == span)
+            })
+            && array(field(Some(row), "cells")).iter().all(is_blank_cell);
+        if continues && !joins {
+            for (column, ..) in cells {
                 active.remove(&column);
                 result.insert((row_index, column), (1, false));
             }
             continue;
         }
-        for (column, merge) in cells {
+        for (column, span, merge) in cells {
             match merge {
                 Some("restart") => {
-                    active.insert(column, row_index);
+                    active.insert(column, (row_index, span));
                     result.insert((row_index, column), (1, false));
                 }
                 Some("continue") => {
-                    if let Some(start) = active.get(&column).copied() {
+                    if let Some((start, _)) = active.get(&column).copied() {
                         if let Some(owner) = result.get_mut(&(start, column)) {
                             owner.0 += 1;
                         }
@@ -6396,16 +6413,12 @@ fn table_column_count(table: &Value) -> usize {
         .iter()
         .map(|row| {
             let row_formatting = field(Some(row), "formatting");
-            let omitted = number(field(row_formatting, "gridBefore")).unwrap_or(0.0) as usize
-                + number(field(row_formatting, "gridAfter")).unwrap_or(0.0) as usize;
-            omitted
-                + array(field(Some(row), "cells"))
-                    .iter()
-                    .map(|cell| {
-                        number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0)
-                            as usize
-                    })
-                    .sum::<usize>()
+            let before = number(field(row_formatting, "gridBefore")).unwrap_or(0.0) as usize;
+            let after = number(field(row_formatting, "gridAfter")).unwrap_or(0.0) as usize;
+            array(field(Some(row), "cells"))
+                .iter()
+                .map(cell_grid_span)
+                .fold(before.saturating_add(after), usize::saturating_add)
         })
         .max()
         .unwrap_or(0)
@@ -6801,7 +6814,7 @@ fn project_row<'a>(
         );
         cells.push(projected);
     }
-    if cells.is_empty() {
+    if cells_source.is_empty() {
         let synthetic = if total_columns > 1 {
             json!({
                 "type": "tableCell",
@@ -10497,7 +10510,7 @@ mod tests {
     }
 
     #[test]
-    fn full_width_vertical_merge_keeps_the_base_continuation_story() {
+    fn full_width_vertical_merge_leaves_no_cell_in_a_blank_continuation_row() {
         let bytes = fixture::Package::new(concat!(
             "<w:tbl><w:tblPr/><w:tblGrid>",
             "<w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/>",
@@ -10515,10 +10528,10 @@ mod tests {
         else {
             panic!("expected a table");
         };
-        assert_eq!(rows[0]["cells"][0]["tcPr"]["rowspan"], 1);
+        assert_eq!(rows[0]["cells"][0]["tcPr"]["rowspan"], 2);
         assert_eq!(rows[0]["cells"][0]["tcPr"]["colspan"], 2);
-        assert_eq!(rows[1]["cells"].as_array().unwrap().len(), 1);
-        assert_eq!(doc.paragraphs("body:t0:r1c0").unwrap().len(), 1);
+        assert!(rows[1]["cells"].as_array().unwrap().is_empty());
+        assert!(doc.paragraphs("body:t0:r1c0").is_err());
     }
 
     #[test]
@@ -10546,7 +10559,7 @@ mod tests {
                 })
                 .collect::<Vec<Vec<bool>>>()
         };
-        let cases: [(Rows<'_>, &[&[bool]]); 6] = [
+        let cases: [(Rows<'_>, &[&[bool]]); 7] = [
             (
                 &[
                     &[(1, Some("restart")), (1, None)],
@@ -10584,7 +10597,11 @@ mod tests {
             ),
             (
                 &[&[(2, Some("restart"))], &[(2, Some("continue"))]],
-                &[&[false], &[false]],
+                &[&[false], &[true]],
+            ),
+            (
+                &[&[(1, Some("restart")), (1, None)], &[(2, Some("continue"))]],
+                &[&[false, false], &[false]],
             ),
         ];
         for (rows, expected) in cases {
@@ -13679,7 +13696,6 @@ mod tests {
                     "body:t0:r1c0",
                     "body:t0:r2c0",
                     "body:t1:r0c0",
-                    "body:t1:r1c0",
                 ]
             );
             for (parent, table_index, source) in [
@@ -13735,7 +13751,6 @@ mod tests {
                 "body:t0:r0c1",
                 "body:t0:r2c0",
                 "body:t1:r0c0",
-                "body:t1:r1c0",
             ] {
                 let plan = context
                     .plans
