@@ -160,6 +160,8 @@ class Shape:
     @property
     def media_path(self) -> str | None: ...
     @property
+    def text_anchor(self) -> Literal['t', 'ctr', 'b'] | None: ...
+    @property
     def autofit(self) -> Literal['normal', 'none'] | None: ...
     @property
     def text_insets(self) -> dict[str, int] | None: ...
@@ -418,7 +420,7 @@ class Presentation:
     def validate_edits_json(self, request: str) -> str: ...
     def apply_edits_json(self, request: str) -> str: ...
     def export_structured_json(self, options: str) -> str: ...
-    def export_markdown_json(self, options: str) -> str: ...
+    def export_markdown_json(self, options: str, markdown_options: str = ...) -> str: ...
     def render_proposal(self, id: str, slide: int | str) -> DisplayList: ...
     def layout_proposal_diff_slide(
         self, id: str, slide: int | str,
@@ -496,6 +498,7 @@ class Presentation:
         baseline_pct: float | None = ...,
         kern_pt: float | None = ...,
         caps: Literal['none', 'small', 'all'] | None = ...,
+        text_anchor: Literal['t', 'ctr', 'b'] | None = ...,
         autofit: Literal['normal', 'none'] | None = ...,
         text_insets: dict[str, Any] | None = ...,
     ) -> ShapeEdit: ...
@@ -510,6 +513,19 @@ class Presentation:
         height: int,
         fill: str | None = ...,
         name: str | None = ...,
+        text: str | None = ...,
+        bold: bool | None = ...,
+        italic: bool | None = ...,
+        font_size: float | None = ...,
+        color: str | None = ...,
+        font_family: str | None = ...,
+        underline: str | None = ...,
+        strike: str | None = ...,
+        spacing_pt: float | None = ...,
+        baseline_pct: float | None = ...,
+        kern_pt: float | None = ...,
+        caps: Literal['none', 'small', 'all'] | None = ...,
+        text_anchor: Literal['t', 'ctr', 'b'] | None = ...,
     ) -> ShapeEdit: ...
     def add_line(
         self,
@@ -526,6 +542,10 @@ class Presentation:
         dash: str | None = ...,
         head_end: dict[str, Any] | None = ...,
         tail_end: dict[str, Any] | None = ...,
+        from_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        to_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        detour: int | None = ...,
+        adjust_values: dict[str, float] | None = ...,
     ) -> ShapeEdit: ...
     def set_shape_fill(
         self, slide: int | str, shape_id: str, color: str | None
@@ -661,5 +681,5 @@ class Presentation:
     def __getitem__(self, slide: int | str) -> Slide: ...
 
 def export_pptx_structured_json(data: bytes, options: str) -> str: ...
-def export_pptx_markdown_json(data: bytes, options: str) -> str: ...
+def export_pptx_markdown_json(data: bytes, options: str, markdown_options: str = ...) -> str: ...
 def render_pptx_markdown_json(content: str, options: str) -> str: ...

@@ -228,8 +228,9 @@ describe('CollaborationProvider chunked sync answers', () => {
 
     expect(transport.sent).toEqual([]);
     expect(errors.map((error) => [error.code, error.message])).toEqual([
-      ['protocol', 'Failed to encode SyncStep2: Frame exceeds 32 bytes'],
+      ['protocol', 'This document is too large to be edited together.'],
     ]);
+    expect((errors[0].cause as Error).message).toBe('Failed to encode SyncStep2: Frame exceeds 32 bytes');
     expect(provider.status).toBe('disconnected');
   });
 

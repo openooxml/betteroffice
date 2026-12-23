@@ -4,7 +4,36 @@ import type { PeerlessInputIntent } from './inputEvents';
 export type WorkerShellController = ReturnType<typeof createPeerlessShellController>;
 export type WorkerPropertyQuery = PeerlessWorkerQuery<'properties'>;
 
-export async function readWorkerSection(controller: WorkerShellController): Promise<WorkerPropertyQuery> {
+function sectionAt(paragraphs: readonly { story: string; paraId: string }[], closings: readonly string[],
+  end: { story: string; paraId: string }): string {
+  const at = paragraphs.findIndex(({ story, paraId }) => story === end.story && paraId === end.paraId);
+  return paragraphs.slice(at).find(({ story, paraId }) => story === 'body' && closings.includes(paraId))?.paraId ?? 'final';
+}
+
+export async function readWorkerSection(controller: WorkerShellController, { atCaret = true }: { atCaret?: boolean } = {}): Promise<WorkerPropertyQuery> {
+  const inBody = ({ story }: { story: string }) => story === 'body' || story.startsWith('body:');
+  const identity = () => JSON.stringify(controller.getSnapshot().view?.identity);
+  const opened = identity();
+  for (let attempt = 0; atCaret && attempt < 3 && controller.getSnapshot().view?.workerSelection; attempt += 1) {
+    try {
+      const { version, value: { sections }, selection } = await controller.query({ kind: 'sectionProperties', paragraphs: [] });
+      const closings = sections.map(({ section }) => section).filter(section => section !== 'final');
+      if (!selection || !inBody(selection.anchor) || !inBody(selection.focus)) break;
+      let target = 'final';
+      if (closings.length > 0) {
+        const ends = [selection.anchor, selection.focus].map(({ story, paraId }) => ({ story, paraId }));
+        const ordered = await controller.query({ kind: 'sectionProperties',
+          paragraphs: [...ends, ...closings.map(paraId => ({ story: 'body', paraId }))] });
+        if (ordered.version !== version) continue;
+        const { paragraphs } = ordered.value;
+        const [section, other] = ends.map(end => sectionAt(paragraphs, closings, end));
+        if (paragraphs.length !== ends.length + closings.length || section !== other) break;
+        target = section!;
+      }
+      const result = await controller.query({ kind: 'properties', target: { kind: 'section', section: target } });
+      if (result.value && result.version === version) return result;
+    } catch (error) { if (identity() !== opened) throw error; }
+  }
   const parts = await controller.query({ kind: 'partSnapshot' });
   const pageIndex = controller.ref.getCurrentPage() - 1;
   const page = controller.getSnapshot().view?.geometry?.pages.find(page => page.page.pageIndex === pageIndex);

@@ -9,14 +9,15 @@ use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
 
 use crate::read::{
     IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
-    parse_index, unescape_name, workbook_style_and_string_paths,
+    parse_index, unescape_name, workbook_style_and_string_parts,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
 use crate::write::{NS_MAIN, NS_STRICT_MAIN};
 use crate::xml::{
-    PartNames, attr, collect_text, find_part, local_name, next_event, reader, resolve_part_name,
-    resolve_part_path, text_attribute, utf8_bom_len, xml_err,
+    PartNames, attr, collect_text, find_entry, find_exact, find_part, in_own_case, local_name,
+    next_event, own_part_name, reader, resolve_part_name, resolve_part_path, text_attribute,
+    utf8_bom_len, xml_err,
 };
 use crate::{MAX_DEPTH, ParseError};
 
@@ -99,8 +100,8 @@ impl PreservedPackage {
                 .and_then(Relationship::target)
                 .map(|target| resolve_part_path("xl", target))
                 .unwrap_or_else(|| format!("xl/worksheets/sheet{}.xml", index + 1));
-            let bytes =
-                find_part(&parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+            let (own, bytes) =
+                find_entry(&parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
             let relationship_type = relationship
                 .and_then(|relationship| relationship.attribute("Type"))
                 .map(str::to_owned);
@@ -108,7 +109,7 @@ impl PreservedPackage {
             let mut facts = cell_facts.next().unwrap_or_default();
             template.capture_sheet_data_alternates(bytes, &mut facts.source)?;
             sheets.push(PreservedSheet {
-                path,
+                path: in_own_case(own, path),
                 relationship_id: entry.relationship_id,
                 relationship_type,
                 sheet_id: entry.sheet_id.unwrap_or((index + 1) as u32),
@@ -147,12 +148,12 @@ impl PreservedPackage {
             .filter(|relationship| relationship.has_type("calcChain"))
             .filter_map(|relationship| {
                 relationship.target().map(|target| PartReference {
-                    path: resolve_part_path("xl", target),
+                    path: own_part_name(&parts, resolve_part_path("xl", target)),
                     relationship_id: relationship.id().map(str::to_owned),
                 })
             })
             .collect::<Vec<_>>();
-        if calc_chains.is_empty() && find_part(&parts, "xl/calcChain.xml").is_some() {
+        if calc_chains.is_empty() && find_exact(&parts, "xl/calcChain.xml").is_some() {
             calc_chains.push(PartReference {
                 path: "xl/calcChain.xml".to_owned(),
                 relationship_id: None,
@@ -1038,9 +1039,9 @@ fn single_print_child<'a>(
 
 fn print_normal_family(package: &PreservedPackage) -> Option<&'static str> {
     let rels = package.part_bytes("xl/_rels/workbook.xml.rels");
-    let [_, styles_path, theme_path] = workbook_style_and_string_paths(rels).ok()?;
-    let styles = package.part_bytes(&styles_path);
-    let theme = package.part_bytes(&theme_path);
+    let [_, styles, theme] = workbook_style_and_string_parts(rels)
+        .ok()?
+        .map(|part| part.find(&package.parts));
     for (suffix, part) in [("/styles", styles), ("/theme", theme)] {
         if package
             .workbook_relationships
@@ -2072,6 +2073,17 @@ fn is_bound_namespace(namespace: &&str) -> bool {
     !namespace.starts_with('\0')
 }
 
+fn bind_root(element: &mut BytesStart<'_>, namespace: &str) -> Result<(), ParseError> {
+    if element
+        .try_get_attribute("xmlns")
+        .map_err(xml_err)?
+        .is_none()
+    {
+        element.push_attribute(("xmlns", namespace));
+    }
+    Ok(())
+}
+
 fn bind_default_namespace(fragment: &[u8], namespace: &str) -> Result<Vec<u8>, ParseError> {
     let mut reader = Reader::from_reader(fragment);
     let mut writer = Writer::new(Vec::new());
@@ -2080,14 +2092,14 @@ fn bind_default_namespace(fragment: &[u8], namespace: &str) -> Result<Vec<u8>, P
         let event = match reader.read_event().map_err(xml_err)? {
             Event::Start(mut element) => {
                 if depth == 0 {
-                    element.push_attribute(("xmlns", namespace));
+                    bind_root(&mut element, namespace)?;
                 }
                 depth += 1;
                 Event::Start(element)
             }
             Event::Empty(mut element) => {
                 if depth == 0 {
-                    element.push_attribute(("xmlns", namespace));
+                    bind_root(&mut element, namespace)?;
                 }
                 Event::Empty(element)
             }
@@ -2264,16 +2276,15 @@ fn part_reference(
         .iter()
         .find(|relationship| relationship.has_type(relationship_type))
         && let Some(target) = relationship.target()
+        && let path = resolve_part_path("xl", target)
+        && let Some((own, _)) = find_entry(parts, &path)
     {
-        let path = resolve_part_path("xl", target);
-        if find_part(parts, &path).is_some() {
-            return Some(PartReference {
-                path,
-                relationship_id: relationship.id().map(str::to_owned),
-            });
-        }
+        return Some(PartReference {
+            path: in_own_case(own, path),
+            relationship_id: relationship.id().map(str::to_owned),
+        });
     }
-    find_part(parts, fallback).map(|_| PartReference {
+    find_exact(parts, fallback).map(|_| PartReference {
         path: fallback.to_owned(),
         relationship_id: None,
     })

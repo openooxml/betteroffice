@@ -15,7 +15,7 @@ use serde_json::Value;
 use xlsx_calc::graph::DepGraph;
 use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
-use xlsx_model::numfmt::format_renders_date;
+use xlsx_model::numfmt::{format_renders_date, format_value};
 use xlsx_model::{
     CellRange, CellRef, CellValue, DifferentialFormat, FreezePane, MAX_COLS, MAX_ROWS, Sheet,
     SheetId,
@@ -27,14 +27,15 @@ use xlsx_ops::{
 use xlsx_parse::{DefinedFunctionNames, FormulaNames, display_formula};
 use xlsx_render::{display_text, format_code_for_cell};
 
+use super::rich_text::ExportText;
 use super::staging::CommitHistory;
 use super::target::{
     CellTarget, FindRequest, ProtectedSheets, RangeAddress, RangeTarget, ReadRequest, Resolved,
     cell_target, parse_cell, parse_range,
 };
 use super::{
-    ActiveSheetHistory, CalculationInputs, CalculationScope, FILTER_DATABASE_NAME, FormulaEntry,
-    HiddenSizes, PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
+    CalculationInputs, CalculationScope, FILTER_DATABASE_NAME, FormulaEntry, HiddenSizes,
+    PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
     cell_states_semantically_equal, cell_write_is_unchanged, cells_in, committed_formula,
     current_cell_state, edit_cell_state, entered_formula, entered_text, reached_sheets,
     refuse_collaborative_structure, refuse_rule_growth, typed_formula_fails,
@@ -135,7 +136,7 @@ pub struct CellGuard {
         skip_serializing_if = "Option::is_none"
     )]
     pub formula: Option<Option<String>>,
-    /// The exact text the engine formats the cell as.
+    /// The formatted text or the structured export's display text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
 }
@@ -282,6 +283,19 @@ pub enum EditOperation {
         target: RangeTarget,
         enabled: bool,
     },
+    /// Makes a table of the target, header and totals rows included.
+    #[serde(rename = "addTable")]
+    AddTable {
+        target: RangeTarget,
+        name: String,
+        #[serde(rename = "headerRow", default = "enabled")]
+        header_row: bool,
+        #[serde(rename = "totalsRow", default)]
+        totals_row: bool,
+        /// A built-in style; null draws none.
+        #[serde(default = "default_table_style")]
+        style: Option<String>,
+    },
     AddConditionalFormat {
         target: RangeTarget,
         #[serde(with = "conditional_rule")]
@@ -403,6 +417,7 @@ impl EditOperation {
             | Self::MergeCells { target, .. }
             | Self::UnmergeCells { target }
             | Self::SetAutoFilter { target, .. }
+            | Self::AddTable { target, .. }
             | Self::AddConditionalFormat { target, .. }
             | Self::RemoveConditionalFormat { target, .. }
             | Self::ReplaceText { target, .. }
@@ -457,6 +472,14 @@ impl EditOperation {
             Self::AddConditionalFormat { .. } | Self::RemoveConditionalFormat { .. }
         )
     }
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn default_table_style() -> Option<String> {
+    Some(xlsx_model::table_style::DEFAULT_TABLE_STYLE.to_owned())
 }
 
 fn optional_sheet_index<'de, D: Deserializer<'de>>(
@@ -934,6 +957,7 @@ enum LayoutClaim {
     Merge,
     AutoFilter,
     ConditionalFormat,
+    Table,
 }
 
 impl LayoutClaim {
@@ -946,6 +970,7 @@ impl LayoutClaim {
             EditOperation::SetFreezePanes { .. } => Self::FreezePane,
             EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => Self::Merge,
             EditOperation::SetAutoFilter { .. } => Self::AutoFilter,
+            EditOperation::AddTable { .. } => Self::Table,
             EditOperation::AddConditionalFormat { .. }
             | EditOperation::RemoveConditionalFormat { .. } => Self::ConditionalFormat,
             _ => return None,
@@ -957,7 +982,7 @@ impl LayoutClaim {
             Self::Columns => left.start.col <= right.end.col && right.start.col <= left.end.col,
             Self::Rows => left.start.row <= right.end.row && right.start.row <= left.end.row,
             Self::FreezePane | Self::AutoFilter | Self::ConditionalFormat => true,
-            Self::Merge => left.overlaps(&right),
+            Self::Merge | Self::Table => left.overlaps(&right),
         }
     }
 }
@@ -1024,6 +1049,11 @@ impl Claims {
             && ((self.content && other.content)
                 || (self.content && other.layout == Some(LayoutClaim::Merge))
                 || (other.content && self.layout == Some(LayoutClaim::Merge))
+                || matches!(
+                    (self.layout, other.layout),
+                    (Some(LayoutClaim::Table), Some(LayoutClaim::Merge))
+                        | (Some(LayoutClaim::Merge), Some(LayoutClaim::Table))
+                )
                 || (self.number_format && other.number_format)
                 || (self.all_style && !other.style.is_empty())
                 || (other.all_style && !self.style.is_empty())
@@ -1242,6 +1272,20 @@ fn layout_ops(
             sheet,
             range: enabled.then_some(range),
         }],
+        EditOperation::AddTable {
+            name,
+            header_row,
+            totals_row,
+            style,
+            ..
+        } => vec![Op::AddTable {
+            sheet,
+            range,
+            name: name.clone(),
+            header_row: *header_row,
+            totals_row: *totals_row,
+            style: style.clone(),
+        }],
         EditOperation::AddConditionalFormat {
             rule: (kind, operator, formulas, format),
             ..
@@ -1322,6 +1366,7 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
         Error::InvalidOperation(_)
         | Error::Operation(
             OpError::InvalidAutoFilter(_)
+            | OpError::InvalidTable(_)
             | OpError::InvalidConditionalFormat(_)
             | OpError::InvalidDefinedName(_),
         ) => EditFailureCode::InvalidStep,
@@ -1550,6 +1595,7 @@ impl Workbook {
         at: CellRef,
         guard: &CellGuard,
         names: FormulaNames<'_>,
+        export: &ExportText<'_>,
     ) -> Option<&'static str> {
         let stored = self.model.sheet(sheet).and_then(|sheet| sheet.cell(at));
         if let Some(value) = &guard.value
@@ -1568,10 +1614,13 @@ impl Workbook {
             return Some("formula");
         }
         if let Some(text) = &guard.display_text {
-            let current = stored.map_or_else(String::new, |cell| {
-                display_text(&self.model.styles, self.model.date_system, cell)
+            let matches = stored.map_or(text.is_empty(), |cell| {
+                let code = format_code_for_cell(&self.model.styles, cell);
+                let current = format_value(&cell.value, &code, self.model.date_system);
+                current.text == *text
+                    || export.symbol_text(sheet, at, cell, &current).as_ref() == Some(text)
             });
-            if current != *text {
+            if !matches {
                 return Some("display text");
             }
         }
@@ -1775,8 +1824,9 @@ impl Workbook {
                 );
             }
             let names = defined.visible_from(Some(sheet));
+            let text = self.export_text();
             for (cell, guard) in requested.iter().zip(guard.cells.iter().flatten()) {
-                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names) {
+                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names, &text) {
                     return refuse(
                         EditFailureCode::ContentMismatch,
                         format!("the {field} of {} does not match its guard", cell.to_a1()),
@@ -2070,8 +2120,10 @@ impl Workbook {
             ));
         }
         if let Some(guard) = &step.expect {
+            let text = self.export_text();
             for (cell, guard) in resolved.iter().zip(guard.cells.iter().flatten()) {
-                if let Some(field) = self.guard_mismatch(resolved.sheet, cell, guard, names) {
+                if let Some(field) = self.guard_mismatch(resolved.sheet, cell, guard, names, &text)
+                {
                     return Err(at(
                         EditFailureCode::ContentMismatch,
                         format!("the {field} of {} does not match its guard", cell.to_a1()),
@@ -2384,7 +2436,7 @@ impl Workbook {
                         continue;
                     }
                     let place = format!("{}!{}", sheet_ref.name, cell.to_a1());
-                    if self.cell_text_may_be_rich(resolved.sheet, cell, &rich_texts) {
+                    if self.cell_text_may_be_rich(resolved.sheet, cell, stored, &rich_texts) {
                         let reason = if self
                             .cell_text_runs(resolved.sheet, cell)
                             .is_some_and(|runs| !runs.is_empty())
@@ -2671,15 +2723,6 @@ impl Workbook {
         options: CalculationOptions,
         allow_protected: bool,
     ) -> Result<Option<PreparedOps>> {
-        let active = match op {
-            Op::RemoveSheet { index } if index == self.active_sheet().0 as usize => self
-                .visible_sheet_neighbor(index)
-                .map(|next| ActiveSheetHistory {
-                    before: SheetId(index as u32),
-                    after: SheetId((next - usize::from(next > index)) as u32),
-                }),
-            _ => None,
-        };
         let mut ops = vec![op];
         self.check_ops_available(&ops)?;
         let mut preview = self.model.clone();
@@ -2696,11 +2739,7 @@ impl Workbook {
             }
             return Ok(None);
         }
-        let mut prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
-        if let Some(active) = active {
-            prepared.active_sheet = Some(active.after);
-            prepared.active_sheet_history = Some(active);
-        }
+        let prepared = self.prepare_ops(ops, staged.apply, options, &[])?;
         self.validate_prepared_alternate_preview(&prepared.commit.model, &prepared.commit.ops)?;
         if let Some(update) = prepared.commit.update() {
             let authority = self.authority()?;
@@ -2782,7 +2821,7 @@ impl Workbook {
             let options = CalculationOptions {
                 now_serial: request.calculation.now_serial,
             };
-            let result = self.commit_ops(prepared, options, &[], &mut |_| {})?;
+            let result = self.commit_ops(prepared, options, &[], true, &mut |_| {})?;
             let keys = self.sheet_keys();
             let edited = match op {
                 Op::AddSheet { index, .. } => Some(SheetId(index as u32)),
@@ -2853,6 +2892,7 @@ impl Workbook {
             step.operation.is_structure()
                 || step.operation.is_defined_name()
                 || step.operation.is_conditional_format()
+                || matches!(step.operation, EditOperation::AddTable { .. })
         });
         if request.steps.len() > MAX_STEPS
             && (history_step.is_some() || request.expect_version == version)
@@ -2868,6 +2908,11 @@ impl Workbook {
         {
             let message = if request.steps[index].operation.is_structure() {
                 "structure edits must be recorded in history"
+            } else if matches!(
+                request.steps[index].operation,
+                EditOperation::AddTable { .. }
+            ) {
+                "addTable edits must be recorded in history"
             } else {
                 "conditional-format and defined-name edits must be recorded in history"
             };
@@ -3162,6 +3207,14 @@ impl Workbook {
                     continue;
                 }
                 change.layout = true;
+                if matches!(op, Op::AddTable { .. }) {
+                    change
+                        .cells
+                        .extend(inverse.iter().filter_map(|undone| match undone {
+                            Op::SetCell { sheet, at, .. } => Some((*sheet, at.row, at.col)),
+                            _ => None,
+                        }));
+                }
             } else if let Op::SetCell { sheet, at, .. } = &op {
                 if moving
                     && current_cell_state(&self.model, *sheet, *at)

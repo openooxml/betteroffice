@@ -34,6 +34,7 @@ function cases(): Case[] {
     { name: 'maxChanges', pair, options: { ...OPTIONS, limits: { maxChanges: 2 } } },
     { name: 'maxOutputBytes', pair, options: { ...OPTIONS, limits: { maxOutputBytes: 64 } } },
     { name: 'formatting', pair: redlines.formatting(), options: OPTIONS },
+    { name: 'shared formatting', pair: redlines.sharedFormatting(), options: { ...OPTIONS, granularity: 'char' } },
     ...(['implicit', 'explicit'] as const).map((defaults) => ({ name: `complex script ${defaults}`, pair: redlines.complexScript(defaults), options: OPTIONS })),
     ...(['Off', 'Toggled'] as const).map((style) => ({ name: `style toggle ${style}`, pair: redlines.styleToggle(style), options: OPTIONS })),
     { name: 'bold styles', pair: redlines.boldStyles(), options: OPTIONS },
@@ -95,6 +96,12 @@ describe('native compare', () => {
     for (const { name, pair, options, nativeRefusal } of cases()) {
       const typescript = await compareDocx(pair[0], pair[1], options);
       const native = nativeCompare(pair, options);
+      if (name === 'shared formatting') {
+        expect(typescript.ok).toBe(true);
+        expect(typescript.diagnostics[0]).toMatchObject({ code: 'formatting-change', severity: 'info' });
+      } else if (typescript.ok) {
+        expect(typescript.diagnostics.some(({ code }) => code === 'formatting-change'), name).toBe(false);
+      }
       if (nativeRefusal) {
         expect(typescript.ok, name).toBe(true);
         expect(native.ok, name).toBe(false);

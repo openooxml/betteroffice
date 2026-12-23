@@ -463,6 +463,35 @@ describe('saving table rows with grid offsets', () => {
     )));
   }, 30_000);
 
+  it('saves the skipped columns after inserting a row, splitting a cell and deleting a column', async () => {
+    const grid = '<w:gridCol w:w="4680"/>'.repeat(4);
+    const body = `<w:tbl><w:tblPr/><w:tblGrid>${grid}</w:tblGrid>` +
+      `<w:tr>${['A', 'B', 'C', 'D'].map((text) => cell(paragraph(text))).join('')}</w:tr>` +
+      '<w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/>' +
+      '<w:wBefore w:w="4680" w:type="dxa"/><w:wAfter w:w="4680" w:type="dxa"/></w:trPr>' +
+      `${cell(paragraph('E'))}${cell(paragraph('F'))}</w:tr></w:tbl>${paragraph('Tail')}`;
+    const session = await opened(docx(body));
+    try {
+      session.insertRow({ ...FIRST_ROW.head, row: 1 }, 'below');
+      session.splitCell(FIRST_ROW.anchor, 1, 2);
+      const last = { ...FIRST_ROW.anchor, column: 4 };
+      session.deleteColumn({ anchor: last, head: last });
+      const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+      const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
+      const rows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
+      expect(rows).toHaveLength(3);
+      for (const row of rows.slice(1)) {
+        expect(row.match(/<w:tc>/g)).toHaveLength(2);
+        expect(row).toContain('<w:gridBefore w:val="2"/>');
+        expect(row).toContain('<w:wBefore w:w="4680" w:type="dxa"/>');
+        expect(row).not.toContain('gridAfter');
+        expect(row).not.toContain('wAfter');
+      }
+    } finally {
+      session.destroy();
+    }
+  });
+
   it('keeps row grid offsets and their widths when another row is rewritten', async () => {
     const offsets = '<w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/>' +
       '<w:wBefore w:w="4680" w:type="dxa"/><w:wAfter w:w="4680" w:type="dxa"/></w:trPr>';

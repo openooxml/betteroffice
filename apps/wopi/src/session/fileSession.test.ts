@@ -1042,8 +1042,8 @@ describe("review fixes: expiry, fallback and departure races", () => {
     const session = [...h.registry.list()][0]!;
     const client = await clientFor(session, a.joinPayload);
     try {
-      await session.leave(b.user.id);
       edit(session, a.user.id, client, "revoked-edit ", 0);
+      await session.leave(b.user.id);
       const entry = h.host.tokens.get("tok-a");
       if (typeof entry === "object" && entry !== null) entry.expiresAt = h.clock.t - 1000;
       await session.leave(a.user.id);
