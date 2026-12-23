@@ -145,6 +145,8 @@ export type DocxExportInline = {
 } & ({
     kind: 'text';
     text: string;
+    /** The text as a reader sees it, present only where a symbol font changes it. */
+    displayText?: string;
 } | {
     kind: 'tab';
 } | {

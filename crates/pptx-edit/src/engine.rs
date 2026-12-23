@@ -204,6 +204,9 @@ struct CaretAnchorJson {
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
+    replace_end: Option<u32>,
+    #[serde(default)]
+    color_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -735,14 +738,21 @@ impl Document {
         .map_err(message_error)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> Result<String, EngineError> {
-        let options: PptxExportOptions = parse_args(options)?;
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> Result<String, EngineError> {
         export_outcome_json(
             &self
                 .session
-                .export_markdown(&options)
+                .export_markdown_with_options(&parse_args(options)?, &parse_args(markdown_options)?)
                 .map_err(message_error)?,
         )
         .map_err(message_error)
@@ -1412,6 +1422,19 @@ impl Document {
     }
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
+        if let Some(end) = args.replace_end {
+            return self
+                .session
+                .replace_input(
+                    &local_context(),
+                    &args.story_id,
+                    args.index..end,
+                    &args.text,
+                    &args.style,
+                    args.color_chosen,
+                )
+                .map_err(message_error);
+        }
         self.session
             .insert_text(
                 &local_context(),

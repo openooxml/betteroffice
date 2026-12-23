@@ -17,6 +17,10 @@ export function activatePeerlessSlide(run: PeerlessPresentation, slideId: string
   });
 }
 
+export function peerlessPendingSlideId(run: PeerlessPresentation): string | null {
+  return targets.get(run)?.slideId ?? null;
+}
+
 export function jumpPeerlessSlide(run: PeerlessPresentation, jump: SlideJump, fromSlideId?: string): string | null {
   if (!run.current) return null;
   const slides = run.client.state.slides;

@@ -120,6 +120,22 @@ describe('pptx native/wasm package parity', () => {
     });
   });
 
+  test('Markdown without block markers matches wasm', async () => {
+    const options = { includeNotes: true };
+    const markdownOptions = { blockMarkers: false, maxBytes: 1_024 };
+    const snapshot = await native.exportPptxMarkdown(fixture, options, markdownOptions);
+    expect(snapshot.anchors).toEqual([]);
+    expect(snapshot.markdown).not.toContain('<!-- pptx-export:');
+    expect(Buffer.byteLength(snapshot.markdown)).toBeLessThanOrEqual(markdownOptions.maxBytes);
+    expect(snapshot).toEqual(await wasm.exportPptxMarkdown(fixture, options, markdownOptions));
+    await compare((presentation) => {
+      const read = presentation.exportMarkdown(options, markdownOptions);
+      if (!read.ok) throw new Error(read.failure.message);
+      expect(read.content.markdown).toBe(snapshot.markdown);
+      return read.content;
+    });
+  });
+
   test('content reads and structured exports', async () => {
     await compare((presentation) => {
       const read = presentation.readContent();

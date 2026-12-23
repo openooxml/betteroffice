@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
-use crate::save::collect_east_asian_fonts;
+use crate::save::collect_run_data;
 use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
@@ -546,7 +546,9 @@ impl DeckSession {
             ..
         } = self.preview_edits(&proposal.edits, force)?;
         let faces = self.changed_faces(&before, &preview, &snapshot)?;
-        let applied = before != snapshot || !faces.is_empty();
+        let applied = before != snapshot
+            || !faces.is_empty()
+            || collect_run_data(&preview, &snapshot)? != collect_run_data(self, &before)?;
         if applied {
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {
@@ -628,8 +630,8 @@ impl DeckSession {
         stage: &DeckSession,
         after: &DeckSnapshot,
     ) -> ProposalResult<BTreeSet<String>> {
-        let old = collect_east_asian_fonts(&self.doc, before)?;
-        let new = collect_east_asian_fonts(&stage.doc, after)?;
+        let (old, _) = collect_run_data(self, before)?;
+        let (new, _) = collect_run_data(stage, after)?;
         let stories = old.keys().chain(new.keys());
         Ok(stories
             .filter(|story| old.get(*story) != new.get(*story))
