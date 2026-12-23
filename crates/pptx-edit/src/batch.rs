@@ -1573,10 +1573,28 @@ impl DeckSession {
             let deck = Deck::new(&before, &self.package);
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
-                let planned = match plan_step(&deck, index, step) {
+                let mut planned = match plan_step(&deck, index, step) {
                     Ok(planned) => planned,
                     Err(failure) => return refuse(failure.at(index)),
                 };
+                if planned.effect.is_none()
+                    && let EditStep::FormatText { patch, .. } = step
+                    && let Some(color) = patch.color.as_deref()
+                    && let EditTarget::Range(range) = &planned.target
+                    && range.start < range.end
+                {
+                    let txn = self.doc.transact();
+                    let story = crate::story::story_ref(&txn, &range.story_id)?;
+                    let (start, end) = (range.start, range.end);
+                    if !crate::story::link_color_changes(&story, &txn, start, end, color).is_empty()
+                    {
+                        planned.effect = Some(Effect::Format {
+                            start,
+                            end,
+                            patch: patch.clone(),
+                        });
+                    }
+                }
                 if let Some(earlier) = steps.iter().find(|earlier| earlier.conflicts(&planned)) {
                     let mut conflict = failure(
                         EditFailureCode::OverlappingSteps,
@@ -1630,8 +1648,8 @@ impl DeckSession {
             }
         };
         if staged == plan.before
-            && crate::save::collect_east_asian_fonts(&stage.doc, &staged)?
-                == crate::save::collect_east_asian_fonts(&self.doc, &plan.before)?
+            && crate::save::collect_run_data(&stage, &staged)?
+                == crate::save::collect_run_data(self, &plan.before)?
         {
             return Ok(Ok(None));
         }
