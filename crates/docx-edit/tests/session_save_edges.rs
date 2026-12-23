@@ -169,6 +169,31 @@ fn saves_an_edit_without_options() {
 }
 
 #[test]
+fn saves_an_edit_beside_a_symbol_and_a_missing_comment() {
+    let first = paragraph("10000001", &run("Body"));
+    for id in ["7", "07"] {
+        let untouched = paragraph(
+            "10000002",
+            &format!(
+                r#"<w:commentRangeStart w:id="{id}"/><w:r><w:sym w:char="0009"/></w:r><w:commentRangeEnd w:id="{id}"/><w:r><w:commentReference w:id="{id}"/></w:r>"#
+            ),
+        );
+        let doc = open(&package(&format!("{first}{untouched}"), false, &[]));
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 0),
+            "Edited ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+
+        let xml = document_xml(&doc.save_docx().unwrap().bytes);
+        assert!(xml.contains("Edited"), "{xml}");
+        assert!(xml.contains(&untouched), "{xml}");
+    }
+}
+
+#[test]
 fn refuses_save_without_source() {
     assert!(matches!(
         EditingDoc::new(7).save_docx(),
@@ -479,12 +504,45 @@ fn refuses_fractional_footnote_id() {
     ));
 }
 
+fn source_comments(id: &str) -> String {
+    format!(
+        r#"<w:comments {NS}><w:comment w:id="{id}" w:author="Reviewer">{}</w:comment></w:comments>"#,
+        paragraph("10000011", &run("Source comment")),
+    )
+}
+
+#[test]
+fn refuses_deleting_the_only_reference_to_an_empty_range_in_an_untouched_cell() {
+    for id in ["1", "1e3", "9007199254740993"] {
+        let first = paragraph(
+            "10000001",
+            &format!(r#"<w:r><w:t>Removed</w:t><w:commentReference w:id="{id}"/></w:r>"#),
+        );
+        let kept = paragraph("10000002", &run("Keep"));
+        let cell = paragraph(
+            "10000003",
+            &format!(r#"<w:commentRangeStart w:id="{id}"/><w:commentRangeEnd w:id="{id}"/>"#),
+        );
+        let body = format!(
+            r#"{first}{kept}<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+        );
+        let doc = open(&package(
+            &body,
+            false,
+            &[("comments.xml", "comments", &source_comments(id))],
+        ));
+        remove_first_body_paragraph(&doc);
+
+        assert_eq!(
+            doc.save_docx().unwrap_err().to_string(),
+            "the native session save does not write a whole write of word/document.xml",
+            "{id}"
+        );
+    }
+}
+
 #[test]
 fn refuses_removing_a_source_comment() {
-    let comments = format!(
-        r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
-        paragraph("10000011", &run("Source comment")),
-    );
     let body = paragraph(
         "10000001",
         r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
@@ -492,7 +550,7 @@ fn refuses_removing_a_source_comment() {
     let doc = open(&package(
         &body,
         false,
-        &[("comments.xml", "comments", &comments)],
+        &[("comments.xml", "comments", &source_comments("1"))],
     ));
     doc.apply_raw_ops(
         "body",
@@ -763,10 +821,7 @@ fn stamps_modified_date_without_body_edits() {
 
 #[test]
 fn stamp_with_source_review_markup() {
-    let comments = format!(
-        r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
-        paragraph("10000011", &run("Source comment")),
-    );
+    let comments = source_comments("1");
     let commented = paragraph(
         "10000001",
         r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Commented text</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
