@@ -24,7 +24,7 @@ function structural(cause: string): CommandStatus {
 describe('refusal banner mapping', () => {
   test('each structural cause names what the edit would have broken, and says nothing changed', () => {
     for (const [cause, text] of [
-      ['chart', "This edit can't be applied: a chart uses cells it would move. The workbook is unchanged."],
+      ['chart', "This edit can't be applied: a chart, picture or shape uses cells it would move. The workbook is unchanged."],
       ['table', "This edit can't be applied: a table uses cells it would move. The workbook is unchanged."],
       ['pivot', "This edit can't be applied: a pivot table uses cells it would move. The workbook is unchanged."],
       ['other', "This edit can't be applied here. The workbook is unchanged."],
