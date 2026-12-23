@@ -39,6 +39,69 @@ pub fn omml_to_latex(omml: &str, original: bool) -> Option<Equation> {
     Some(Equation { latex, text })
 }
 
+/// The delimiter of an equation readable as LaTeX. A reader takes a lone `$` inside `$...$` as its
+/// end even when escaped, so an equation that holds one gets the wide delimiter.
+#[doc(hidden)]
+pub fn math_delimiter(source: &str, display: bool) -> Option<&'static str> {
+    let wide = display || source.contains('$');
+    let refused = [
+        "\\href",
+        "\\url",
+        "\\html",
+        "\\csname",
+        "\\includegraphics",
+        "\\mmlToken",
+        "\\style",
+        "\\class",
+        "\\cssId",
+    ];
+    if refused.iter().any(|command| source.contains(command)) {
+        return None;
+    }
+    let (mut escaped, mut depth) = (false, 0i32);
+    let mut chars = source.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let tag = ch == '<'
+            && chars
+                .peek()
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
+        if tag || matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}' | '`' | '|') {
+            return None;
+        }
+        if !escaped {
+            match ch {
+                '$' | '%' | '#' => return None,
+                '{' => depth += 1,
+                '}' if depth == 0 => return None,
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    let bare = source.trim() == source && !source.contains("](");
+    let whole = !source.is_empty() && bare && !escaped && depth == 0;
+    whole.then_some(if wide { "$$" } else { "$" })
+}
+
+/// Whether an equation and the text beside it would run together.
+#[doc(hidden)]
+pub fn math_neighbours(left: &str, right: &str) -> bool {
+    let slashes = |text: &str| {
+        let count = text.bytes().rev().take_while(|&b| b == b'\\').count();
+        !count.is_multiple_of(2)
+    };
+    if right.starts_with('$') {
+        return left.ends_with(|c: char| c.is_alphanumeric() || c == '$')
+            || left.ends_with("&#36;")
+            || slashes(left);
+    }
+    left.strip_suffix('$').is_some_and(|left| !slashes(left))
+        && (right.starts_with(char::is_alphanumeric)
+            || right.starts_with(r"\$")
+            || right.starts_with("&#36;"))
+}
+
 fn blank(node: &Xml<'_>) -> bool {
     node.text.trim().is_empty() && node.children.iter().all(blank)
 }

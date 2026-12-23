@@ -9,6 +9,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use ooxml_text::math::{math_delimiter, math_neighbours};
+
 use super::{
     Block, BlockKind, BreakType, CachedResult, Diagnostic, DiagnosticCode, DocxLayoutMap,
     DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, FormattingMark,
@@ -771,50 +773,6 @@ fn hidden_notes<'a>(
     hidden
 }
 
-/// The delimiter of an equation readable as LaTeX. A reader takes a lone `$` inside `$...$` as its
-/// end even when escaped, so an equation that holds one gets the wide delimiter.
-fn math_delimiter(source: &str, display: bool) -> Option<&'static str> {
-    let wide = display || source.contains('$');
-    let refused = [
-        "\\href",
-        "\\url",
-        "\\html",
-        "\\csname",
-        "\\includegraphics",
-        "\\mmlToken",
-        "\\style",
-        "\\class",
-        "\\cssId",
-    ];
-    if refused.iter().any(|command| source.contains(command)) {
-        return None;
-    }
-    let (mut escaped, mut depth) = (false, 0i32);
-    let mut chars = source.chars().peekable();
-    while let Some(ch) = chars.next() {
-        let tag = ch == '<'
-            && chars
-                .peek()
-                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
-        if tag || line_break(ch) || matches!(ch, '`' | '|') {
-            return None;
-        }
-        if !escaped {
-            match ch {
-                '$' | '%' | '#' => return None,
-                '{' => depth += 1,
-                '}' if depth == 0 => return None,
-                '}' => depth -= 1,
-                _ => {}
-            }
-        }
-        escaped = ch == '\\' && !escaped;
-    }
-    let bare = source.trim() == source && !source.contains("](");
-    let whole = !source.is_empty() && bare && !escaped && depth == 0;
-    whole.then_some(if wide { "$$" } else { "$" })
-}
-
 fn has_math(inlines: &[Inline]) -> bool {
     inlines.iter().any(|inline| match &inline.content {
         InlineKind::Equation {
@@ -829,23 +787,6 @@ fn has_math(inlines: &[Inline]) -> bool {
         | InlineKind::ContentControl { inlines, .. } => has_math(inlines),
         _ => false,
     })
-}
-
-/// Whether an equation and the text beside it would run together.
-fn math_neighbours(left: &str, right: &str) -> bool {
-    let slashes = |text: &str| {
-        let count = text.bytes().rev().take_while(|&b| b == b'\\').count();
-        !count.is_multiple_of(2)
-    };
-    if right.starts_with('$') {
-        return left.ends_with(|c: char| c.is_alphanumeric() || c == '$')
-            || left.ends_with("&#36;")
-            || slashes(left);
-    }
-    left.strip_suffix('$').is_some_and(|left| !slashes(left))
-        && (right.starts_with(char::is_alphanumeric)
-            || right.starts_with(r"\$")
-            || right.starts_with("&#36;"))
 }
 
 impl<'a> Renderer<'a> {
