@@ -1247,12 +1247,9 @@ impl Renderer {
     fn paragraph(&mut self, paragraph: &ExportParagraph, title: bool) -> String {
         let title = title
             && (!matches!(paragraph.anchor, PptxAnchor::SourcePart { .. })
-                || paragraph
-                    .runs
-                    .iter()
-                    .any(|run| {
-                        !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
-                    }));
+                || paragraph.runs.iter().any(|run| {
+                    !matches!(run.content, ExportRunKind::Unsupported { .. }) && !blank_run(run)
+                }));
         let text = self.runs(&paragraph.runs, title);
         let mut output = String::new();
         match &paragraph.list {
