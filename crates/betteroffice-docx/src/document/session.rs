@@ -677,7 +677,8 @@ impl Document {
         })
     }
 
-    /// The Yrs update a peer at `remote_state_vector` lacks.
+    /// The Yrs update a peer at `remote_state_vector` lacks. A peer whose library version seeded
+    /// this file differently is refused.
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         let mut clients = BTreeSet::new();
         let mut reserved = BTreeSet::new();
@@ -751,9 +752,9 @@ impl Document {
     /// Applies a peer's Yrs update and returns whether it changed the document. The update is
     /// adopted only when it integrates completely and the session save can write the result;
     /// otherwise the error is returned and the document is unchanged.
-    /// An update is refused when it shows that another library version seeded this file differently.
-    /// An update that only names shared positions, or a relay's merge of both versions, does not
-    /// show it; pass the peer's state vector to [`Self::encode_diff_v1`] first, which refuses it.
+    /// An update is refused when it shows that another library version seeded the file differently.
+    /// An update that only names shared positions does not show it: pass the peer's state vector to
+    /// [`Self::encode_diff_v1`] first. A relay's merge of both versions cannot be recognised.
     pub fn apply_update_v1(&mut self, update: &[u8]) -> Result<bool> {
         let Some(client_id) = self.client_id else {
             return Err(Error::NotCollaborative);

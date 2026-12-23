@@ -122,11 +122,11 @@ pub(crate) fn validate_peer_update(
             }
         }
     }
-    if short_seed && has_edits {
-        return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
-    }
     if scanner.pos != bytes.len() {
         return Err(malformed(SplitError::Malformed));
+    }
+    if short_seed && has_edits {
+        return Err(crate::EditError::InvalidUpdate(SEED_MISMATCH.to_owned()));
     }
     Ok(())
 }
