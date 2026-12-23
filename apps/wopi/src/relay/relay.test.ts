@@ -423,7 +423,7 @@ describe("collab relay", () => {
     }
   });
 
-  test("a paused TCP reader receives a maximum sync reply and subsequent frames in order", async () => {
+  test("a paused TCP reader receives a very large sync reply and subsequent frames in order", async () => {
     const h = makeHarness();
     addToken(h, TOKENS[0]!, "user-a");
     const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
@@ -433,10 +433,10 @@ describe("collab relay", () => {
     const { websocket, socket, raw, chunks } = paused;
 
     const replica = a.session.replica!;
-    const syncHeaderBytes = 2 + encodeVarUint(MAX_COLLABORATION_FRAME_BYTES).byteLength;
-    const update = new Uint8Array(MAX_COLLABORATION_FRAME_BYTES - syncHeaderBytes).fill(0x5a);
+    const size = MAX_COLLABORATION_FRAME_BYTES - 4096;
+    const update = new Uint8Array(size - 2 - encodeVarUint(size).byteLength).fill(0x5a);
     const reply = encodeSyncStep2(update);
-    expect(reply.byteLength).toBe(MAX_COLLABORATION_FRAME_BYTES);
+    expect(reply.byteLength).toBe(size);
     const connectionId = crypto.randomUUID();
     const acks = [1, 2, 3, 4].map((seq) => encodeSequenceAck({ connectionId, seq }));
     const small = [encodeSyncStep1(replica.encodeStateVector()), ...acks];
@@ -531,6 +531,54 @@ describe("collab relay", () => {
     expect(relay.hasSocket(session, joins[0]!.user.id)).toBe(true);
   });
 
+  test("a page never has more than one largest frame of data to work through", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a", { canWrite: false });
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "view" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const large = new Uint8Array(9 * 1024 * 1024).fill(0x5a);
+    const encode = spyOn(a.session.replica!, "encodeStateAsUpdate").mockReturnValue(large);
+    const started = Date.now();
+    let now = started;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    cleanups.push(() => { encode.mockRestore(); clock.mockRestore(); });
+    const connect = () => {
+      const log: string[] = [];
+      let queued = 0;
+      const socket: RelaySocket = {
+        send: () => { log.push("send"); return queued > 0 ? -1 : 1; },
+        close: (code) => { log.push(`close ${code}`); },
+        getBufferedAmount: () => queued,
+      };
+      relay.attach(socket, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+      return {
+        log,
+        ask: () => relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0))),
+        queue: (bytes: number) => { queued = bytes; if (bytes === 0) relay.drained(socket); },
+      };
+    };
+    const quick = connect();
+    quick.ask();
+    now += 9_999;
+    quick.ask();
+    expect(quick.log).toEqual(["send", "close 1013"]);
+
+    const later = connect();
+    later.ask();
+    now += 10_000;
+    later.ask();
+    expect(later.log).toEqual(["send", "send"]);
+
+    const slow = connect();
+    slow.ask();
+    slow.queue(5);
+    slow.ask();
+    now += 60_000;
+    slow.queue(0);
+    expect(slow.log).toEqual(["send", "close 1013"]);
+  });
+
   test("requests that come while bytes are queued get one answer each once the queue is empty", async () => {
     const h = makeHarness();
     addToken(h, TOKENS[0]!, "user-a");
@@ -584,7 +632,7 @@ describe("collab relay", () => {
     const relay = new CollabRelay(h.registry);
     const paused = await startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
     const { socket, raw, chunks } = paused;
-    const update = new Uint8Array(MAX_COLLABORATION_FRAME_BYTES - 2 - encodeVarUint(MAX_COLLABORATION_FRAME_BYTES).byteLength).fill(0x5a);
+    const update = new Uint8Array(MAX_COLLABORATION_FRAME_BYTES / 2 - 1024).fill(0x5a);
     const reply = encodeSyncStep2(update);
     const encode = spyOn(a.session.replica!, "encodeStateAsUpdate").mockReturnValue(update);
     cleanups.push(() => { encode.mockRestore(); });

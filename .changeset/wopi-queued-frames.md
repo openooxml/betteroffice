@@ -2,4 +2,4 @@
 "@betteroffice/wopi": patch
 ---
 
-On slower connections, edits are saved instead of the page reconnecting endlessly.
+The page no longer reconnects endlessly on slower connections, so edits reach the host.

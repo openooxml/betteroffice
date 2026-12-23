@@ -44,6 +44,9 @@ export interface ResolvedHandle {
 const BACKPRESSURE_LIMIT_BYTES = MAX_COLLABORATION_FRAME_BYTES + 2 * 1024 * 1024;
 const CONTROL_FRAME_HEADROOM_BYTES = 64 * 1024;
 const MAX_FRAME_HEADER_BYTES = 10;
+/** How long a page may still work on what it has read, and what each frame counts beside its bytes. */
+const CLIENT_WORK_MS = 10_000;
+const CLIENT_FRAME_COST = 64;
 const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
 /** Client ids one socket may keep in awareness; a page announces only its own. */
@@ -69,6 +72,9 @@ interface SocketState {
   /** Requests that came while bytes were queued: the newest state vector, and whether awareness was asked for. */
   owedSync: Uint8Array | null;
   owesAwareness: boolean;
+  /** Bytes the page may not have worked through yet, and when it last had something to read. */
+  unread: number;
+  readingAt: number;
 }
 
 /** A socket out of its room that closes once the client has read its queue. */
@@ -193,6 +199,8 @@ export class CollabRelay {
       sequenceFailed: false,
       owedSync: null,
       owesAwareness: false,
+      unread: 0,
+      readingAt: Date.now(),
     };
     this.#byUser.set(resolved.user.id, state);
     this.#bySocket.set(ws, state);
@@ -321,7 +329,9 @@ export class CollabRelay {
     const closing = this.#closing.get(ws);
     if (!closing) {
       const state = this.#bySocket.get(ws);
-      if (state && this.#authorize(state)) this.#answer(state);
+      if (!state || !this.#authorize(state)) return;
+      state.readingAt = Date.now();
+      this.#answer(state);
       return;
     }
     if (closing.pinged) return;
@@ -354,14 +364,26 @@ export class CollabRelay {
     else this.ping(ws);
   }
 
+  /** A page with more than one largest frame of unfinished work disconnects for good; closing first lets it come back. A lone frame is always sent. */
+  #pageTakes(state: SocketState, frame: Uint8Array, queued: number): boolean {
+    const now = Date.now();
+    if (queued > 0) state.readingAt = now;
+    else if (now - state.readingAt >= CLIENT_WORK_MS) {
+      state.unread = 0;
+      state.readingAt = now;
+    }
+    return state.unread === 0 || state.unread + frame.byteLength + CLIENT_FRAME_COST <= MAX_COLLABORATION_FRAME_BYTES;
+  }
+
   #send(state: SocketState, frame: Uint8Array): boolean {
     if (!this.#authorize(state)) return false;
     try {
       const queued = queuedBytes(state.ws);
       const held = queued + (state.owedSync?.byteLength ?? 0);
-      if (queued === 0 || held + frame.byteLength + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES) {
-        const sent = state.ws.send(frame.slice());
-        if (sent !== 0) return true;
+      const fits = queued === 0 || held + frame.byteLength + MAX_FRAME_HEADER_BYTES <= BACKPRESSURE_LIMIT_BYTES;
+      if (fits && this.#pageTakes(state, frame, queued) && state.ws.send(frame.slice()) !== 0) {
+        state.unread += frame.byteLength + CLIENT_FRAME_COST;
+        return true;
       }
     } catch {}
     this.#close(state, 1013, "delivery dropped, reconnect");
@@ -505,7 +527,7 @@ export class CollabRelay {
           this.#close(state, 1013, "delivery dropped, reconnect");
           return;
         }
-        state.owedSync = vector.slice();
+        state.owedSync = new Uint8Array(vector);
         this.#answer(state);
       } else if (message.type === "sync-step-2" || message.type === "update") {
         if (isEmptyUpdate(message.update)) continue;
