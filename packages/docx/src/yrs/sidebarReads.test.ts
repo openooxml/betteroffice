@@ -83,3 +83,55 @@ test('outline headings have trimmed text and the editor display positions', asyn
     session.destroy();
   }
 });
+
+test('outline headings match accepted paragraph text and search results', async () => {
+  const writer = { name: 'Alice', date: '2026-10-03T00:00:00Z' };
+  const reviewer = { name: 'Bob', date: '2026-10-04T00:00:00Z' };
+  const cases = [
+    { initial: 'Annual old report', strike: ['old '], expected: 'Annual report' },
+    { initial: 'Old annual report draft', strike: ['Old ', ' draft'], expected: 'annual report' },
+    { initial: 'Obsolete', strike: ['Obsolete'], expected: '' },
+    { initial: 'Annxyzual report', strike: ['xyz'], expected: 'Annual report' },
+    { initial: 'Annual report', insert: 'draft ', strike: ['draft '], expected: 'Annual report' },
+    { initial: 'Annual report', insert: 'sales ', strike: [], expected: 'Annual sales report' },
+  ];
+  for (const { initial, insert, strike, expected } of cases) {
+    const session = await createYrsSession();
+    try {
+      session.openDocx(sidebarDocx(), true);
+      const story = 'body';
+      const paraId = '00000004';
+      const range = (start: number, end: number) => ({
+        story, start: { paraId, offset: start }, end: { paraId, offset: end },
+      });
+      session.replaceRange(range(0, 'Second heading'.length), initial);
+      if (insert) session.insertText({ story, paraId, offset: 'Annual '.length }, insert, writer);
+      const original = session.paragraphs(story).find((p) => p.paraId === paraId)!.text;
+      for (const part of strike) {
+        const start = original.indexOf(part);
+        session.deleteRange(range(start, start + part.length), reviewer);
+      }
+
+      const read = session.readParagraphs({ story, paraIds: [paraId], view: 'accepted' });
+      if (!read.ok) throw new Error(read.failure.message);
+      expect(read.paragraphs[0]!.text.trim()).toBe(expected);
+      const headings = readOutlineHeadings(session, session.version())!;
+      expect(headings.map(({ text }) => text)).toEqual(
+        expected ? ['First heading', expected] : ['First heading']
+      );
+      const find = (text: string, id: string) => session.findText({
+        text, within: { kind: 'paragraph', story, paraId: id }, view: 'accepted',
+      });
+      for (const heading of headings) {
+        expect(find(heading.text, heading.paraId)).toMatchObject({
+          ok: true, matches: [{ text: heading.text }],
+        });
+      }
+      for (const part of strike) {
+        expect(find(part.trim(), paraId)).toMatchObject({ ok: true, matches: [] });
+      }
+    } finally {
+      session.destroy();
+    }
+  }
+});

@@ -104,10 +104,11 @@ export function readOutlineHeadings(
   const headings: DocxOutlineHeading[] = [];
   if (levels.size === 0) return headings;
   const projection = createYrsSidebarProjection(reader);
-  // A paragraph's text is its text segments up to its pilcrow, as `paragraphs()` reads it.
+  // Outline text uses the accepted view up to each paragraph's pilcrow.
   const parts: string[] = [];
   for (const segment of reader.storySegments('body')) {
     if (segment.kind === 'text') {
+      if (segment.attributes?.del != null) continue;
       parts.push(segment.text);
       continue;
     }

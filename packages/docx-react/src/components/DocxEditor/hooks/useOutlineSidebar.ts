@@ -15,16 +15,26 @@ export function collectYrsHeadings(editor: PagedEditorRef | null): HeadingInfo[]
   const levels = new Map(
     session.headings('body').map((entry) => [entry.paraId, entry.heading.outlineLevel])
   );
-  for (const paragraph of session.paragraphs('body')) {
-    const level = levels.get(paragraph.paraId);
-    if (level == null || !paragraph.text.trim()) continue;
+  if (levels.size === 0) return headings;
+  const parts: string[] = [];
+  for (const segment of session.storySegments('body')) {
+    if (segment.kind === 'text') {
+      if (segment.attributes?.del != null) continue;
+      parts.push(segment.text);
+      continue;
+    }
+    if (segment.kind !== 'pilcrow') continue;
+    const level = levels.get(segment.paraId);
+    const text = level == null ? '' : parts.join('').trim();
+    parts.length = 0;
+    if (level == null || !text) continue;
     const contentPosition = editor.yrsLocToDisplayPosition({
       story: 'body',
-      paraId: paragraph.paraId,
+      paraId: segment.paraId,
       offset: 0,
     });
     if (contentPosition == null) continue;
-    headings.push({ text: paragraph.text.trim(), level, pmPos: Math.max(0, contentPosition - 1) });
+    headings.push({ text, level, pmPos: Math.max(0, contentPosition - 1) });
   }
   return headings;
 }
