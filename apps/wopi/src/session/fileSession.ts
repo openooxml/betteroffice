@@ -996,6 +996,7 @@ export class FileSession {
     this.#checkLockLease();
     if (!this.#lockHeld && !this.#lockNeedsRecovery) return;
     const tried = new Set<string>();
+    const refused: UserSession[] = [];
     let tokenUser: UserSession | null = this.#leader && this.#leader.isTokenValidAt(this.#now()) ? this.#leader : this.#pickToken([]);
     while (tokenUser) {
       const refreshing = this.#lockHeld && !this.#lockNeedsRecovery;
@@ -1032,8 +1033,8 @@ export class FileSession {
           this.#checkLockLease();
           return;
         }
-        this.#refuse(tokenUser, err, tried, []);
-        tokenUser = tried.size < MAX_USERS_PER_TRY ? this.#pickToken([], tried) : null;
+        this.#refuse(tokenUser, err, tried, refused);
+        tokenUser = tried.size < MAX_USERS_PER_TRY ? this.#nextToken(tried, refused) : null;
       }
     }
     this.#refreshFailures += 1;
@@ -1043,15 +1044,15 @@ export class FileSession {
     return this.#viewOnlyReason !== "lockedElsewhere" || this.#lockNeedsRecovery;
   }
 
-  /** With no editor connected, a try starts with the preferred users or the one who joined first (`inOrder`), then goes on with those whose access has not failed lately. While one is connected, those who left come last. */
-  #pickToken(preferred: UserSession[], excluded?: Set<string>, inOrder = !excluded): UserSession | null {
+  /** With no editor connected, a try starts with the preferred users or the one who joined first (`inOrder`), then goes on with those whose access has not failed lately. While one is connected, those who left count only with `leavers`. */
+  #pickToken(preferred: UserSession[], excluded?: Set<string>, inOrder = !excluded, leavers = false): UserSession | null {
     if (!this.#canUseSaveCredentials()) return null;
     const now = this.#now();
     const seen = new Set<string>();
     const candidates: UserSession[] = [];
     const connected = [...this.#users.values()].filter((user) => user.connected);
     const editing = this.#connectedEditors().length > 0;
-    const joined = this.#history.filter((user) => connected.includes(user) || this.#unsavedLeavers.has(user));
+    const joined = this.#history.filter((user) => connected.includes(user) || ((leavers || !editing) && this.#unsavedLeavers.has(user)));
     for (const user of [...preferred, ...(editing ? connected : []), ...joined]) {
       if (seen.has(user.id)) continue;
       seen.add(user.id);
@@ -1059,14 +1060,18 @@ export class FileSession {
     }
     const usable = candidates.filter((user) => user.isEditor && user.accessToken && user.isTokenValidAt(now) && !excluded?.has(user.accessToken));
     if (inOrder && !editing) return usable[0] ?? null;
-    const writers = usable.filter((user) => this.#isConnectedEditor(user));
-    return (writers.length > 0 ? writers : usable).reduce<UserSession | null>((best, user) => (best && best.refusal <= user.refusal ? best : user), null);
+    return usable.reduce<UserSession | null>((best, user) => (best && best.refusal <= user.refusal ? best : user), null);
   }
 
   /** Gives this access, with every handle that uses it, the last turn in the next try. */
   #putLast(user: UserSession): void {
     this.#refusals += 1;
     for (const candidate of this.#history) if (candidate.accessToken === user.accessToken) candidate.refusal = this.#refusals;
+  }
+
+  /** The next access in the same try. While an editor is connected, that of one who left is the last resort after a 401, and never used after another refusal. */
+  #nextToken(tried: Set<string>, refused: UserSession[]): UserSession | null {
+    return this.#pickToken([], tried) ?? (refused.length === 0 ? this.#pickToken([], tried, false, true) : null);
   }
 
   /** Skips every handle with this user's token. A 401 ends them, unless they are there and may only read for now; the others are out only if the host takes the save from another writer. */
@@ -1080,7 +1085,7 @@ export class FileSession {
   /** The next writer who may still write to the file, so that a refused save is not uploaded once per writer. One who may only read for now is not asked about: the host decides on the upload. */
   async #nextWriter(tried: Set<string>, refused: UserSession[], until = Infinity): Promise<UserSession | null> {
     while (tried.size < MAX_USERS_PER_TRY && this.#now() < until) {
-      const user = this.#pickToken([], tried);
+      const user = this.#nextToken(tried, refused);
       if (!user || user.writePaused) return user;
       try {
         if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return this.#now() < until ? user : null;
@@ -1400,7 +1405,7 @@ export class FileSession {
     while (tokenUser) {
       const current = tokenUser;
       if (this.#viewOnlyReason === "externalChange") {
-        return this.#saveConflictCopy(bytes, versionAtStart, current, tried);
+        return this.#saveConflictCopy(bytes, versionAtStart, current, tried, refused);
       }
       this.#checkLockLease();
       if (!this.#lockHeld) return { saved: false, itemVersion: this.#itemVersion, by: current.id };
@@ -1424,7 +1429,7 @@ export class FileSession {
         const ours = sameSize && (await this.#readBackMatches(current, bytes));
         const written = result.itemVersion ?? (ours ? info?.Version : undefined) ?? null;
         if ((sameSize && !ours) || (info?.Version && info.Version !== written)) {
-          return this.#saveCurrentConflict(current, tried);
+          return this.#saveCurrentConflict(current, tried, refused);
         }
         if (result.itemVersion === null && written !== null) this.#recordWritten(written);
         this.#itemVersion = written ?? this.#itemVersion;
@@ -1459,7 +1464,7 @@ export class FileSession {
             this.#loseLock();
             this.#scheduleRefresh();
           }
-          return this.#saveCurrentConflict(current, tried);
+          return this.#saveCurrentConflict(current, tried, refused);
         }
         const nobodyEdits = this.#connectedEditors().length === 0;
         if (nobodyEdits || current.writePaused) this.#putLast(current);
@@ -1479,12 +1484,12 @@ export class FileSession {
     return { saved: false, itemVersion: this.#itemVersion, by: null };
   }
 
-  async #saveCurrentConflict(tokenUser: UserSession, tried: Set<string>): Promise<SaveResult> {
+  async #saveCurrentConflict(tokenUser: UserSession, tried: Set<string>, refused: UserSession[]): Promise<SaveResult> {
     this.#setViewOnly("externalChange");
     const version = this.#replica!.version;
     try {
       const bytes = (await this.#replica!.save()).bytes;
-      return this.#saveConflictCopy(bytes, version, tokenUser, tried);
+      return this.#saveConflictCopy(bytes, version, tokenUser, tried, refused);
     } catch {
       this.#emit("saveFailed", { kind: "invalidResponse" });
       return { saved: false, itemVersion: this.#itemVersion, by: tokenUser.id };
@@ -1503,7 +1508,7 @@ export class FileSession {
     });
   }
 
-  async #saveConflictCopy(bytes: Uint8Array, versionAtStart: number | null, tokenUser: UserSession, tried: Set<string>): Promise<SaveResult> {
+  async #saveConflictCopy(bytes: Uint8Array, versionAtStart: number | null, tokenUser: UserSession, tried: Set<string>, refused: UserSession[] = []): Promise<SaveResult> {
     const target = conflictTargetName(this.#fileName, this.#now());
     let current: UserSession | null = tokenUser;
     while (current) {
@@ -1541,7 +1546,7 @@ export class FileSession {
         if (kind === "unauthorized") {
           tried.add(candidate.accessToken);
           if (!this.#isPausedReader(candidate)) this.#markTokenDead(candidate);
-          current = versionAtStart === null ? null : this.#pickToken([], tried);
+          current = versionAtStart === null ? null : this.#nextToken(tried, refused);
           if (current) continue;
         }
         this.#emit("saveFailed", { kind });
@@ -1674,7 +1679,7 @@ export class FileSession {
     this.#log("warn", "no valid token for final flush, holding the session");
   }
 
-  /** An editor is connected again. The access of those who left stays the last resort until their edits are saved. */
+  /** An editor is connected again. The access of those who left is kept until their edits are saved. */
   #endHold(): void {
     this.#holdPending = false;
     this.#clearTimer("hold");
