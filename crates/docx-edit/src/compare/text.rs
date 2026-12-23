@@ -72,6 +72,38 @@ pub(crate) struct Hunk {
     pub revised: Range<u32>,
 }
 
+pub(super) fn formatting(
+    original: &super::SourceParagraph,
+    revised: &super::SourceParagraph,
+    shared: &[Hunk],
+) -> Vec<Hunk> {
+    let properties = |i: u32, j: u32| {
+        (
+            &original.units[i as usize].rpr,
+            &revised.units[j as usize].rpr,
+        )
+    };
+    let mut changes = Vec::new();
+    for span in shared {
+        let mut units = span.original.clone().zip(span.revised.clone()).peekable();
+        while let Some((i, j)) = units.next() {
+            let pair = properties(i, j);
+            if pair.0 == pair.1 {
+                continue;
+            }
+            let mut len = 1;
+            while units.next_if(|&(a, b)| properties(a, b) == pair).is_some() {
+                len += 1;
+            }
+            changes.push(Hunk {
+                original: i..i + len,
+                revised: j..j + len,
+            });
+        }
+    }
+    changes
+}
+
 /// The differences between two paragraph texts and the stretches they share.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct TextDiff {
