@@ -698,7 +698,7 @@ fn collect_recompute(graph: &DepGraph, seeds: &[(SheetId, CellRef)]) -> HashSet<
             continue;
         }
         progress();
-        readers.dependents_of(k, ReaderOrder::Any, &mut found);
+        readers.dependents_of(k, ReaderOrder::Once, &mut found);
         for (ds, dc) in found.drain(..) {
             let dk = key(ds, dc);
             recompute.insert(dk);
@@ -728,6 +728,7 @@ enum SheetReaders<'g> {
 enum ReaderOrder {
     Derivation,
     Any,
+    Once,
 }
 
 impl<'g> Readers<'g> {
@@ -739,6 +740,8 @@ impl<'g> Readers<'g> {
     }
 
     fn dependents_of(&mut self, k: Key, order: ReaderOrder, out: &mut Vec<(SheetId, CellRef)>) {
+        #[cfg(test)]
+        let before = out.len();
         let readers = self.sheets.entry(k.0).or_insert(SheetReaders::Scanned(0));
         if let SheetReaders::Scanned(lookups) = readers {
             *lookups += 1;
@@ -749,10 +752,16 @@ impl<'g> Readers<'g> {
         match readers {
             SheetReaders::Indexed(index) => match order {
                 ReaderOrder::Derivation => index.dependents_of(cell_of(k), out),
-                ReaderOrder::Any => index.dependents_in_any_order(cell_of(k), out),
+                // a second call keeps size-optimised builds from inlining it.
+                ReaderOrder::Any | ReaderOrder::Once => {
+                    let once = matches!(order, ReaderOrder::Once);
+                    index.dependents_in_any_order(cell_of(k), once, out);
+                }
             },
             SheetReaders::Scanned(_) => out.extend(self.graph.dependents_of(k.0, cell_of(k))),
         }
+        #[cfg(test)]
+        crate::graph::READER_CHECKS.with_borrow_mut(|checks| checks.names += out.len() - before);
     }
 }
 
@@ -913,7 +922,7 @@ fn dependents_closure(graph: &DepGraph, seeds: &[(SheetId, CellRef)]) -> HashSet
             continue;
         }
         progress();
-        readers.dependents_of(node, ReaderOrder::Any, &mut dependents);
+        readers.dependents_of(node, ReaderOrder::Once, &mut dependents);
         for (sheet, cell) in dependents.drain(..) {
             let dependent = key(sheet, cell);
             if found.insert(dependent) {
@@ -3977,6 +3986,152 @@ mod tests {
     }
 
     #[test]
+    fn set_walks_match_scanned_readers() {
+        use crate::graph::READER_CHECKS;
+
+        fn scanned(g: &DepGraph, seeds: &[(SheetId, CellRef)], recompute: bool) -> HashSet<Key> {
+            let mut work = seeds.to_vec();
+            if recompute {
+                work.extend(g.volatile_cells());
+            }
+            let mut seen = HashSet::new();
+            let mut found = HashSet::new();
+            while let Some((s, at)) = work.pop() {
+                if !seen.insert(key(s, at)) {
+                    continue;
+                }
+                if recompute && g.is_formula(s, at) {
+                    found.insert(key(s, at));
+                }
+                for (sheet, cell) in g.dependents_of(s, at) {
+                    found.insert(key(sheet, cell));
+                    work.push((sheet, cell));
+                }
+            }
+            found
+        }
+
+        let mut state = 0x5eed_3264_u32;
+        let mut next = |limit: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % limit
+        };
+        for case in 0..300 {
+            let (mut wb, s) = one_sheet();
+            wb.sheets.push(Sheet::new("Data"));
+            wb.tables.push(Table {
+                name: "Sales".into(),
+                sheet: s,
+                range: CellRange::parse_a1("D1:D400").unwrap(),
+                header_rows: 1,
+                totals_rows: 0,
+                columns: vec!["Qty".into()],
+                style: Vec::new(),
+                created: None,
+            });
+            for sheet in [s, SheetId(1)] {
+                put_formula(&mut wb, sheet, "CZ701", "Sheet1!CZ700");
+                for row in 702..=724 {
+                    let previous = format!("CZ{}", row - 1);
+                    put_formula(&mut wb, sheet, &format!("CZ{row}"), &previous);
+                }
+                for (cell, formula) in [
+                    ("A2", "SUM(B:B)"),
+                    ("D3", "CZ724+SUM(D:D)"),
+                    ("E4", "D3+Q5"),
+                    ("Q5", "E4"),
+                    ("H6", "CZ724"),
+                    ("CA1", "SUM(AA:AA)"),
+                    ("CA2", "SUM(D1:E300)"),
+                    ("CA3", "SUM(D1:Q300)"),
+                    ("CA4", "SUM(1:300)"),
+                    ("CA5", "SUM(Sales[Qty])"),
+                    ("CA6", "SUM(D2:E5)"),
+                    ("DB800", "SUM(CZ724:CZ1024)"),
+                    ("DD800", "RAND()+SUM(CZ724:CZ1024)"),
+                    ("DE800", "SUM(DC800:DC1200)"),
+                ] {
+                    put_formula(&mut wb, sheet, cell, formula);
+                }
+                for spill in ["A2:B2", "H6:AL6", "DB800:DC1800"] {
+                    let range = CellRange::parse_a1(spill).unwrap();
+                    wb.sheet_mut(sheet)
+                        .unwrap()
+                        .set_array_formula(range.start, range);
+                }
+                for row in 1..=32 {
+                    let at = CellRef::new(row * 12, 2 + next(70));
+                    let start = CellRef::new(next(350), 2 + next(70));
+                    let end = CellRef::new(start.row + 256 + next(50), start.col + next(70));
+                    let range = CellRange::new(start, end).to_a1();
+                    let prefix = ["", "Data!", "Sheet1!"][next(3) as usize];
+                    let trigger = if next(5) == 0 { "+CZ724" } else { "" };
+                    let formula = format!("SUM({prefix}{range}){trigger}");
+                    put_formula(&mut wb, sheet, &at.to_a1(), &formula);
+                }
+            }
+            put_formula(&mut wb, s, "DA1", "RAND()");
+            put_formula(&mut wb, s, "DA2", "DA1");
+            let graph = DepGraph::build(&wb);
+            // after both chains, A2 skips its own spill read until B3 is visited.
+            let seeds = [(s, a1("B3")), (s, a1("A2")), (s, a1("CZ700"))];
+            let seeds = &seeds[next(3) as usize..];
+            for recompute in [false, true] {
+                let expected = scanned(&graph, seeds, recompute);
+                READER_CHECKS.take();
+                let actual = if recompute {
+                    collect_recompute(&graph, seeds)
+                } else {
+                    dependents_closure(&graph, seeds)
+                };
+                assert_eq!(READER_CHECKS.take().indexed.len(), 2, "case {case}");
+                for sheet in [s, SheetId(1)] {
+                    assert!(actual.contains(&key(sheet, a1("DD800"))));
+                    assert!(actual.contains(&key(sheet, a1("DE800"))));
+                }
+                assert_eq!(actual, expected, "case {case}, recompute {recompute}");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_column_reader_names_are_bounded_per_row() {
+        use crate::graph::READER_CHECKS;
+
+        const ROWS: usize = 2_000;
+        for (columns, spill) in [("A:A", false), ("B:B", true), ("A:C", false)] {
+            let (mut wb, s) = one_sheet();
+            put_num(&mut wb, s, "E1", 1.0);
+            let sum = format!("SUM({columns})");
+            let alternate = if columns == "A:C" { 'C' } else { 'A' };
+            for row in 1..=ROWS {
+                let col = if row % 2 == 0 { alternate } else { 'A' };
+                let anchor = format!("{col}{row}");
+                let source = if spill { "SEQUENCE(1,2,E1)" } else { "E1" };
+                put_formula(&mut wb, s, &anchor, source);
+                if spill {
+                    let range = CellRange::new(a1(&anchor), a1(&format!("B{row}")));
+                    wb.sheets[0].set_array_formula(range.start, range);
+                }
+                put_formula(&mut wb, s, &format!("D{row}"), &sum);
+            }
+            let graph = DepGraph::build(&wb);
+            let seeds = [(s, a1("E1"))];
+            for walk in [collect_recompute, dependents_closure] {
+                READER_CHECKS.take();
+                let found = walk(&graph, &seeds);
+                let names = READER_CHECKS.take().names;
+                assert_eq!(found.len(), 2 * ROWS);
+                // one name per anchor, then each sum once by scan and once by index.
+                // popping the first batch of sums uses up the remaining scans.
+                let bound = 3 * ROWS;
+                assert!(names <= bound, "{names} names, {columns}");
+                assert!(ROWS + ROWS * ROWS > 100 * bound);
+            }
+        }
+    }
+
+    #[test]
     fn spill_reader_checks_are_bounded_per_row() {
         use crate::graph::READER_CHECKS;
 
@@ -3991,9 +4146,9 @@ mod tests {
             wb.sheets[0].set_array_formula(a1(&anchor), CellRange::new(a1(&anchor), a1(&read)));
         }
         let graph = DepGraph::build(&wb);
-        READER_CHECKS.set(0);
+        READER_CHECKS.take();
         let recompute = collect_recompute(&graph, &[(s, a1("E1"))]);
-        let checks = READER_CHECKS.replace(0);
+        let checks = READER_CHECKS.take().probes;
         assert_eq!(recompute.len(), 2 * ROWS);
         let edges = graph.edges().count();
         let bound = SCANNED_LOOKUPS * edges + 4 * ROWS;

@@ -143,7 +143,15 @@ pub(crate) enum SpillRead<'a> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SPILL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static READER_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static READER_CHECKS: std::cell::RefCell<ReaderChecks> = Default::default();
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ReaderChecks {
+    pub(crate) probes: usize,
+    pub(crate) names: usize,
+    pub(crate) indexed: HashSet<SheetId>,
 }
 
 impl SpillEntry {
@@ -308,6 +316,14 @@ pub(crate) struct ReaderIndex<'g> {
     graph: &'g DepGraph,
     sheet: SheetId,
     lookup: Option<&'g ReaderLookup>,
+    remaining: Option<Box<Remaining>>,
+}
+
+#[derive(Default)]
+struct Remaining {
+    lists: HashMap<(u32, u32), Vec<usize>>,
+    wide: Option<Vec<usize>>,
+    named: HashSet<usize>,
 }
 
 /// the reverse edges into one sheet by cell: single-cell reads by address,
@@ -338,14 +354,26 @@ impl ReaderIndex<'_> {
         }
     }
 
-    /// the same readers as [`Self::dependents_of`], in any order.
-    pub(crate) fn dependents_in_any_order(&self, cell: CellRef, out: &mut Vec<(SheetId, CellRef)>) {
+    /// readers in any order. `once` skips tall edges already returned by
+    /// the index. fallback scans always return every matching edge.
+    pub(crate) fn dependents_in_any_order(
+        &mut self,
+        cell: CellRef,
+        once: bool,
+        out: &mut Vec<(SheetId, CellRef)>,
+    ) {
         let Some(lookup) = self.lookup else {
             return;
         };
         let at = NodeKey::new(self.sheet, cell);
+        let remaining = (once && !lookup.tall.is_empty())
+            .then(|| self.remaining.get_or_insert_default().as_mut());
         let Some(&spill) = self.graph.spills.get(&at) else {
-            lookup.dependents_of(cell, out);
+            if remaining.is_some() {
+                lookup.spill_readers(at, CellRange::new(cell, cell), remaining, out);
+            } else {
+                lookup.dependents_of(cell, out);
+            }
             return;
         };
         let rows = u64::from(spill.end.row - spill.start.row) + 1;
@@ -353,7 +381,7 @@ impl ReaderIndex<'_> {
         if rows * cols > lookup.edge_count as u64 || !spill.contains(cell) {
             out.extend(self.graph.dependents_of(self.sheet, cell));
         } else {
-            lookup.spill_readers(at, spill, out);
+            lookup.spill_readers(at, spill, remaining, out);
         }
     }
 }
@@ -388,19 +416,28 @@ impl ReaderLookup {
         out.extend(nodes.map(|node| (node.sheet, node.cell())));
     }
 
-    fn spill_readers(&self, anchor: NodeKey, spill: CellRange, out: &mut Vec<(SheetId, CellRef)>) {
+    fn spill_readers(
+        &self,
+        anchor: NodeKey,
+        spill: CellRange,
+        remaining: Option<&mut Remaining>,
+        out: &mut Vec<(SheetId, CellRef)>,
+    ) {
         let (start, end) = (spill.start, spill.end);
-        let mut visit = |range: CellRange, node: NodeKey| {
+        let matches = |range: CellRange, node: NodeKey| {
             #[cfg(test)]
-            READER_CHECKS.set(READER_CHECKS.get() + 1);
-            if range.contains(anchor.cell()) || (node != anchor && range.overlaps(&spill)) {
+            READER_CHECKS.with_borrow_mut(|checks| checks.probes += 1);
+            range.overlaps(&spill) && (node != anchor || range.contains(anchor.cell()))
+        };
+        let mut visit = |range, node: NodeKey| {
+            if matches(range, node) {
                 out.push((node.sheet, node.cell()));
             }
         };
         for row in start.row..=end.row {
             for col in start.col..=end.col {
                 #[cfg(test)]
-                READER_CHECKS.set(READER_CHECKS.get() + 1);
+                READER_CHECKS.with_borrow_mut(|checks| checks.probes += 1);
                 let cell = CellRef::new(row, col);
                 for &node in self.cells.get(&(row, col)).into_iter().flatten() {
                     visit(CellRange::new(cell, cell), node);
@@ -413,7 +450,41 @@ impl ReaderLookup {
                 visit(range, node);
             }
         }
-        for (index, width) in [(&self.tall_columns, 1), (&self.tall_blocks, BLOCK_COLUMNS)] {
+        let lists = [(&self.tall_columns, 1), (&self.tall_blocks, BLOCK_COLUMNS)];
+        if let Some(rest) = remaining {
+            let mut drain = |list: &mut Vec<usize>, wide: bool| {
+                list.retain(|&id| {
+                    let (range, node) = self.tall[id];
+                    if !matches(range, node) {
+                        return true;
+                    }
+                    // a multi-column edge can be filed under several columns or blocks.
+                    if wide || range.start.col == range.end.col || rest.named.insert(id) {
+                        out.push((node.sheet, node.cell()));
+                    }
+                    false
+                });
+            };
+            for (index, width) in lists {
+                for col in start.col / width..=end.col / width {
+                    let Some(ids) = index.get(&col) else {
+                        continue;
+                    };
+                    #[cfg(test)]
+                    READER_CHECKS.with_borrow_mut(|checks| {
+                        checks.indexed.insert(anchor.sheet);
+                    });
+                    let list = rest
+                        .lists
+                        .entry((width, col))
+                        .or_insert_with(|| ids.clone());
+                    drain(list, false);
+                }
+            }
+            drain(rest.wide.get_or_insert_with(|| self.wide.clone()), true);
+            return;
+        }
+        for (index, width) in lists {
             let first = start.col / width;
             for col in first..=end.col / width {
                 for &id in index.get(&col).into_iter().flatten() {
@@ -857,7 +928,7 @@ impl DepGraph {
             .flat_map(|sheet| &sheet.edges)
             .filter(move |(range, node)| {
                 #[cfg(test)]
-                READER_CHECKS.set(READER_CHECKS.get() + 1);
+                READER_CHECKS.with_borrow_mut(|checks| checks.probes += 1);
                 range.contains(target)
                     || (*node != anchor && spill.is_some_and(|spill| range.overlaps(&spill)))
             })
@@ -872,6 +943,7 @@ impl DepGraph {
             graph: self,
             sheet,
             lookup: edges.map(|s| s.lookup(ReaderLookup::build)),
+            remaining: None,
         }
     }
 }
@@ -1864,13 +1936,13 @@ mod tests {
         );
         let g = DepGraph::build(&wb);
         for sheet in [SheetId(0), SheetId(1)] {
-            let index = g.reader_index(sheet);
+            let mut index = g.reader_index(sheet);
             for row in 0..320 {
                 for col in [0, 1, 2, 3, 16] {
                     let cell = CellRef::new(row, col);
                     let mut scanned: Vec<_> = g.dependents_of(sheet, cell).collect();
                     let mut indexed = Vec::new();
-                    index.dependents_in_any_order(cell, &mut indexed);
+                    index.dependents_in_any_order(cell, false, &mut indexed);
                     scanned.sort_by_key(|(s, c)| (*s, c.row, c.col));
                     indexed.sort_by_key(|(s, c)| (*s, c.row, c.col));
                     assert_eq!(indexed, scanned, "{sheet:?} {}", cell.to_a1());
