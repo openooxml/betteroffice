@@ -1114,12 +1114,12 @@ export class FileSession {
     return [...this.#users.values()].filter((user) => this.#isConnectedEditor(user));
   }
 
-  /** Whether an editor is there, or one who may only read for now while no other access could finish the work. */
+  /** Whether an editor is there. One who may only read for now counts while edits are not saved, and afterwards when no other access could finish the work. */
   #hasEditor(departing: UserSession[]): boolean {
     if (this.#connectedEditors().length > 0) return true;
     const now = this.#now();
     return [...this.#users.values()].some((user) => user.connected && user.writePaused && user.isTokenValidAt(now))
-      && ![...departing, ...this.#unsavedLeavers].some((user) => user.canWrite && user.isTokenValidAt(now));
+      && (this.dirty || ![...departing, ...this.#unsavedLeavers].some((user) => user.canWrite && user.isTokenValidAt(now)));
   }
 
   #markTokenDead(user: UserSession): void {
@@ -1662,14 +1662,9 @@ export class FileSession {
     this.#holdTimer = this.#scheduler.setTimeout(() => {
       this.#enqueueTask(async () => {
         if (!this.#holdPending || this.#state !== "open") return;
-        if (this.#connectedEditors().length > 0) return;
+        if (this.#hasEditor([])) return;
         if (!this.dirty) {
           await this.#maybeCloseAfterDeparture([]);
-          return;
-        }
-        if (this.#hasEditor([])) {
-          this.#endHold();
-          this.#scheduleAutosave();
           return;
         }
         this.#holdPending = false;

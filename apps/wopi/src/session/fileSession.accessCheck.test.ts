@@ -11,9 +11,9 @@ const ACCESS_CHECK_MS = 5 * 60_000;
 const ACCESS_REFUSED_MS = 2 * 60_000;
 const AUTOSAVE_MS = 30_000;
 
-type Answer = number | "readOnly" | "no connection";
+type Answer = number | "readOnly" | "mayLock" | "no connection";
 
-/** Two users in one document; `answers` decides what the host says about a token: a status, that the user may only read, or nothing. */
+/** Two users in one document; `answers` decides what the host says about a token: a status, that the user may only read (and still lock), or nothing. */
 async function openShared(modeB: "edit" | "view" = "edit") {
   const h: Harness = makeHarness({ reconnectGraceMs: 0 });
   addToken(h, "tok-a", "user-a");
@@ -26,8 +26,9 @@ async function openShared(modeB: "edit" | "view" = "edit") {
     if (answer === "no connection") throw new Error("connection reset");
     if (typeof answer === "number") return new Response(null, { status: answer });
     if (answer === "readOnly" && request.method !== "GET") return new Response(null, { status: 403 });
+    if (answer === "mayLock" && request.headers.get("X-WOPI-Override") === "PUT") return new Response(null, { status: 403 });
     const response = await reply(request);
-    if (answer !== "readOnly" || new URL(request.url).pathname.endsWith("/contents")) return response;
+    if ((answer !== "readOnly" && answer !== "mayLock") || request.method !== "GET" || new URL(request.url).pathname.endsWith("/contents")) return response;
     return Response.json({ ...(await response.json() as object), UserCanWrite: false });
   };
   const join = (token: string, mode: "edit" | "view") => h.registry.join({ wopiSrc: SRC, accessToken: token, accessTokenTtl: 0, mode });
@@ -327,47 +328,70 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
-  test("the last editor's edits are saved and the file is unlocked while another user may only read", async () => {
+  test("the last editor's edits are saved while another user may only read, and the file is unlocked when that one leaves", async () => {
     const s = await openShared();
     try {
       s.answers["tok-a"] = "readOnly";
       await s.pass(ACCESS_CHECK_MS);
       expect(s.a.user.canWrite).toBe(false);
       expect(s.type(s.b.user.id, "leaving ").accepted).toBe(true);
-      s.answers["tok-b"] = 403;
       await s.session.leave(s.b.user.id);
-      expect(s.session.awaitingFlushToken).toBe(true);
-      delete s.answers["tok-b"];
       await s.pass(AUTOSAVE_MS);
       expect(await s.saved("leaving")).toBe(true);
-      expect(s.h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-b", "tok-a", "tok-a", "tok-b"]);
-      expect(s.h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
+      expect(s.h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-a", "tok-b"]);
+      expect(s.session.state).toBe("open");
+      expect(s.a.user.connected).toBe(true);
+      await s.session.leave(s.a.user.id);
       expect(s.h.host.files.get("file1")!.lock).toBeNull();
+      expect(s.session.state).toBe("closed");
     } finally {
       s.end();
     }
   });
 
-  test("the edits of one who left are kept for more than 30 minutes while a user who may only read is there", async () => {
+  test.each(["is refused", "ends"])("the edits of one who left and whose access %s are kept for more than 30 minutes while a user who may only read is there", async (access) => {
     const s = await openShared();
     const lost: unknown[] = [];
-    s.session.on("lostFlush", (event) => lost.push(event));
+    s.session.on("lostFlush", () => lost.push(true));
     try {
       s.answers["tok-a"] = "readOnly";
       await s.pass(ACCESS_CHECK_MS);
       expect(s.a.user.canWrite).toBe(false);
       expect(s.type(s.b.user.id, "kept ").accepted).toBe(true);
       s.answers["tok-b"] = 403;
-      s.b.user.expiresAt = s.h.clock.t + 10 * 60_000;
+      if (access === "ends") s.b.user.expiresAt = s.h.clock.t + 10 * 60_000;
       await s.session.leave(s.b.user.id);
-      expect(s.session.awaitingFlushToken).toBe(true);
       await s.pass(31 * 60_000);
       expect(lost).toEqual([]);
       expect(s.session.state).toBe("open");
       expect(s.a.user.connected).toBe(true);
       delete s.answers["tok-a"];
-      await s.pass(ACCESS_CHECK_MS + AUTOSAVE_MS);
+      await s.pass(ACCESS_CHECK_MS + 2 * AUTOSAVE_MS);
       expect(s.a.user.canWrite).toBe(true);
+      expect(await s.saved("kept")).toBe(true);
+    } finally {
+      s.end();
+    }
+  });
+
+  test("the last save is tried for as long as ever after a user who may only read has left too", async () => {
+    const s = await openShared();
+    const lost: unknown[] = [];
+    s.session.on("lostFlush", () => lost.push(true));
+    try {
+      s.answers["tok-a"] = "mayLock";
+      await s.pass(ACCESS_CHECK_MS);
+      expect(s.a.user.canWrite).toBe(false);
+      expect(s.type(s.b.user.id, "kept ").accepted).toBe(true);
+      s.answers["tok-b"] = 403;
+      await s.session.leave(s.b.user.id);
+      await s.pass(29 * 60_000);
+      await s.session.leave(s.a.user.id);
+      expect(s.session.awaitingFlushToken).toBe(true);
+      await s.h.clock.advance(5 * 60_000);
+      expect(lost).toEqual([]);
+      delete s.answers["tok-a"];
+      await s.h.clock.advance(AUTOSAVE_MS);
       expect(await s.saved("kept")).toBe(true);
     } finally {
       s.end();
@@ -391,8 +415,9 @@ describe("access is checked again while a document is open", () => {
         s.answers[user.accessToken] = 403;
         await s.session.leave(user.id);
       }
-      expect(s.session.awaitingFlushToken).toBe(true);
+      expect(s.session.awaitingFlushToken).toBe(false);
       await s.session.leave(s.b.user.id);
+      expect(s.session.awaitingFlushToken).toBe(true);
       delete s.answers["tok-b"];
       s.only();
       await s.pass(4 * 60_000);
@@ -541,7 +566,7 @@ describe("access is checked again while a document is open", () => {
       expect(s.type(s.a.user.id, "kept ").accepted).toBe(true);
       s.answers["tok-a"] = 403;
       await s.session.leave(s.a.user.id);
-      expect(s.session.awaitingFlushToken).toBe(true);
+      expect(s.session.awaitingFlushToken).toBe(false);
       s.answers["tok-a"] = 401;
       await s.pass(35 * 60_000);
       expect(lost).toEqual([]);
