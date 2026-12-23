@@ -2957,7 +2957,7 @@ fn a_reference_inside_a_box_keeps_a_note_with_a_hidden_body_reference() {
     assert!(result.markdown.contains("[^fn-1]: Note text"));
 }
 
-fn note_markdown(kind: &str, blocks: &str) -> String {
+fn note_export(kind: &str, props: &str, blocks: &str) -> MarkdownContent {
     let (part, story) = match kind {
         "footnote" => ("footnotes", StorySelection::Footnotes),
         _ => ("endnotes", StorySelection::Endnotes),
@@ -2966,12 +2966,18 @@ fn note_markdown(kind: &str, blocks: &str) -> String {
         r#"<w:{part} {}><w:{kind} w:id="1">{blocks}</w:{kind}></w:{part}>"#,
         fixture::namespaces()
     );
-    let body = format!(r#"<w:p><w:r><w:{kind}Reference w:id="1"/></w:r></w:p>"#);
+    let body = format!(
+        r#"<w:p><w:r><w:rPr>{props}</w:rPr><w:{kind}Reference w:id="1"/></w:r></w:p>"#
+    );
     let bytes = Package::new(&body)
         .part(&format!("{part}.xml"), "rIdNotes", part, part, &notes)
         .bytes();
     let options = with_stories(RevisionView::Accepted, &[StorySelection::Body, story]);
-    export_docx_markdown(&bytes, &options).unwrap().markdown
+    export_docx_markdown(&bytes, &options).unwrap()
+}
+
+fn note_markdown(kind: &str, blocks: &str) -> String {
+    note_export(kind, "", blocks).markdown
 }
 
 #[test]
@@ -2987,6 +2993,7 @@ fn a_box_in_a_note_is_quoted_inside_the_note() {
             mark + &run(" ") + &box_run(1, &two),
             "> One\n    >\n    > Two\n",
         ),
+        (run("    ") + &box_run(1, &two), "> One\n    >\n    > Two\n"),
         (
             box_text(1, "One") + &box_text(2, "Two"),
             "> One\n\n    > Two\n",
@@ -2999,13 +3006,20 @@ fn a_box_in_a_note_is_quoted_inside_the_note() {
         }
     }
     let heading = r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr>"#;
-    let markdown = note_markdown("footnote", &format!("{heading}{}</w:p>", box_text(1, "Box")));
+    let markdown = note_markdown(
+        "footnote",
+        &format!("{heading}{}</w:p>", box_text(1, "Box")),
+    );
     assert!(markdown.ends_with("\n[^fn-1]: > Box\n"), "{markdown}");
     let item = numbered("0E820020", 1, 0, "Item")
         .replace("</w:p>", &format!("{}</w:p>", box_text(1, "Box")));
     let markdown = note_markdown("footnote", &item);
     assert!(markdown.ends_with("\n[^fn-1]: - Item\n      > Box\n"));
-    let later = format!("<w:p>{}</w:p>{}", run("Note"), para("0E820021", &box_text(1, "Box")));
+    let later = format!(
+        "<w:p>{}</w:p>{}",
+        run("Note"),
+        para("0E820021", &box_text(1, "Box"))
+    );
     assert!(note_markdown("footnote", &later).ends_with(" -->\n> Box\n"));
 }
 
@@ -3259,13 +3273,28 @@ fn unknown_symbols_are_noted_once_however_they_are_stored() {
         format!("<w:r><w:rPr>{fonts}{props}</w:rPr><w:t>{text}</w:t></w:r>")
     };
     let unknown = symbols("Wingdings", "\u{ff}", "");
-    let slot = r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Symbol"/></w:rPr><w:t>aæ</w:t></w:r>"#;
+    let slot =
+        r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Symbol"/></w:rPr><w:t>aæ</w:t></w:r>"#;
     let field = format!(r#"<w:fldSimple w:instr=" QUOTE x ">{unknown}</w:fldSimple>"#);
     let control = format!("<w:sdt><w:sdtContent>{unknown}</w:sdtContent></w:sdt>");
-    let boxed = unknown.clone() + &box_run(1, &format!("<w:p>{unknown}</w:p>"));
+    let boxed = box_run(1, &format!("<w:p>{unknown}</w:p>"));
+    let joined = symbols("Wingdings", "\u{fc}", "") + &unknown;
     let both = unknown.clone() + &symbols("Wingdings", "\u{f0ff}", "");
+    let note = para("0E700011", &unknown);
+    let hidden = note_export("footnote", "<w:vanish/>", &note);
+    assert!(hidden.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+    assert_note(&note_export("footnote", "", &note), SYMBOL_NOTE);
+    let long = para("0E700012", &(run(&"x".repeat(2_000)) + &unknown));
+    let limited = ExportOptions {
+        max_bytes: Some(1_024),
+        ..options(RevisionView::Accepted)
+    };
+    let cut = export_docx_markdown(&Package::new(&long).bytes(), &limited).unwrap();
+    assert!(cut.truncated && cut.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
     for (runs, noted) in [
-        (unknown, true),
+        (unknown.clone(), true),
+        (joined, true),
+        (boxed.clone() + &unknown, true),
         (slot.to_owned(), true),
         (field, true),
         (control, true),
@@ -3284,7 +3313,10 @@ fn unknown_symbols_are_noted_once_however_they_are_stored() {
             assert!(result.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
         }
         let structure = export(&bytes, &options);
-        assert!(structure.diagnostics.iter().all(|d| d.message != SYMBOL_NOTE));
+        let mut notes = structure.diagnostics.iter();
+        assert!(notes.all(|d| d.message != SYMBOL_NOTE));
+        let json = serde_json::to_string(&structure).unwrap();
+        assert!(!json.contains(r#""id":"symbol""#));
     }
 }
 

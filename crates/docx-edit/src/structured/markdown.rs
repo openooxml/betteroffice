@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 
 use super::{
     Block, BlockKind, BreakType, CachedResult, Diagnostic, DiagnosticCode, DocxLayoutMap,
-    DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, FormattingMark,
-    FragmentSlice, HeadingInfo, Inline, InlineKind, Link, ListInfo, MarkdownAnchor,
+    DocxSnapshotLayoutMap, DocxStructuredContent, ExportFailure, ExportPage, Exported,
+    FormattingMark, FragmentSlice, HeadingInfo, Inline, InlineKind, Link, ListInfo, MarkdownAnchor,
     MarkdownContent, MarkdownOptions, NoteKind, PageFragment, PageMarkdownOptions, Revision,
     RevisionKind, Severity, StoryKind, TableData, TableRow, TextBoxes, VerticalMerge, byte_limit,
     export_fingerprint, invalid_options, span_savings,
@@ -123,7 +123,7 @@ pub(super) fn render(
     max_bytes: Option<u32>,
     pages: HashMap<String, String>,
     omit_hidden: bool,
-    boxes: Option<&TextBoxes>,
+    export: Option<&Exported>,
 ) -> Result<MarkdownContent, ExportFailure> {
     let max_bytes = byte_limit(max_bytes)?;
     let mut renderer = Renderer {
@@ -138,10 +138,11 @@ pub(super) fn render(
         in_list: false,
         paragraph_math: None,
         quoting: false,
-        boxes,
+        export,
         omit_hidden,
         pages,
     };
+    let boxes = export.map(|export| &export.boxes);
     let hidden_notes = omit_hidden.then(|| hidden_notes(content, boxes));
     'stories: for story in &content.stories {
         let note = match (story.kind, story.note_id.as_deref()) {
@@ -215,7 +216,7 @@ const UNLINKED: &str =
     "Link targets other than http, https, mailto and internal anchors are not linked.";
 const HIDDEN: &str = "Hidden text is left out.";
 pub(super) const HIDDEN_VISIBLE: &str = "Hidden text is rendered as visible text.";
-pub(super) const UNKNOWN_SYMBOLS: &str =
+const UNKNOWN_SYMBOLS: &str =
     "Symbol characters without a known Unicode character are written as stored.";
 
 #[derive(Default)]
@@ -234,7 +235,7 @@ struct Renderer<'a> {
     in_list: bool,
     paragraph_math: Option<bool>,
     quoting: bool,
-    boxes: Option<&'a TextBoxes>,
+    export: Option<&'a Exported>,
     omit_hidden: bool,
     /// Page markers by block id.
     pages: HashMap<String, String>,
@@ -1000,9 +1001,13 @@ impl<'a> Renderer<'a> {
         let start = output.len();
         let mut indent = if prefix.is_some() { 4 } else { 0 };
         let prefix = prefix.unwrap_or_default();
+        let boxed_note = !prefix.is_empty() && !self.boxes(block).is_empty();
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
-                let text = self.inlines(&paragraph.inlines);
+                let mut text = self.inlines(&paragraph.inlines);
+                if boxed_note && text.trim().is_empty() {
+                    text.clear();
+                }
                 if !text.is_empty()
                     || !prefix.is_empty()
                     || (!self.quoting && self.boxes(block).is_empty())
@@ -1093,8 +1098,7 @@ impl<'a> Renderer<'a> {
         }
         if let Some(inlines) = paragraph_of(block) {
             // An empty line after its label ends a note, so a box alone starts on that line.
-            let empty = output[start..].trim_end() == prefix.trim_end();
-            if !prefix.is_empty() && empty && !self.boxes(block).is_empty() {
+            if boxed_note && output[start..].trim_end() == prefix.trim_end() {
                 output.truncate(start + prefix.len());
             }
             self.quotes(block, &mut output, Some(indent));
@@ -1114,8 +1118,8 @@ impl<'a> Renderer<'a> {
     }
 
     fn boxes(&self, block: &Block) -> &'a [Vec<Block>] {
-        self.boxes
-            .and_then(|boxes| boxes.get(&block.id))
+        self.export
+            .and_then(|export| export.boxes.get(&block.id))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
@@ -1539,6 +1543,14 @@ impl<'a> Renderer<'a> {
                 .any(|inline| inline_visible(inline) == Some(false));
         if hidden {
             self.lossy(HIDDEN);
+        }
+        if let Some(export) = self.export
+            && inlines.iter().any(|inline| {
+                export.unknown_symbols.contains(&inline.id)
+                    && !(hidden && inline_visible(inline) == Some(false))
+            })
+        {
+            self.lossy(UNKNOWN_SYMBOLS);
         }
         let quoting = self.quoting;
         if !hidden && !quoting {
