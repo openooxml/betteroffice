@@ -10,6 +10,8 @@ import { createWopiTransport, type WopiTransport } from "./transport";
 type SaveState = "idle" | "saving" | "saved" | "failed";
 const COMPOSITION_ACTIVE_MESSAGE = "Finish typing before saving or closing the document.";
 const LOCKED_ELSEWHERE_MESSAGE = "This file is being edited elsewhere. You are viewing a live read-only copy.";
+const CUT_OFF_MESSAGE = "This page has lost its connection. What you type now is not saved or shared. Copy what you need, then reload the page.";
+const NOT_SYNCED_MESSAGE = "Your latest changes could not be saved yet. Keep this page open and try again.";
 const MAX_TIMER_MS = 2_147_483_647;
 
 function sessionEndedMessage(tokenExpiresAt: number | null, withDownload = false, tokenExpiring = false): string {
@@ -20,6 +22,17 @@ function sessionEndedMessage(tokenExpiresAt: number | null, withDownload = false
   return withDownload
     ? "This session has ended. Download your recovered document before reloading the page to continue editing."
     : "This session has ended. Reload the page to continue editing.";
+}
+
+function downloadFile(bytes: Uint8Array, name: string): void {
+  const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: "application/octet-stream" }));
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 /** Records page progress for diagnostics. */
@@ -114,6 +127,9 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
   const recoveryVersion = useRef(0);
   const downloadedVersion = useRef(0);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
+  const [saveProblem, setSaveProblem] = useState<"refused" | "failing" | null>(null);
+  const failedSaves = useRef(0);
+  const changedOutside = useRef(false);
   const editorApi = useRef<EditorApi | null>(null);
   const transportRef = useRef<WopiTransport | null>(null);
   const editorContainer = useRef<HTMLElement | null>(null);
@@ -189,6 +205,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       if (editorContainer.current && !closing.current && !recoveryController.current && !closeRecovery.current) editorContainer.current.inert = false;
       setReadOnly(false);
     } else {
+      if (localVersion.current <= savedLocalVersion.current) setSaveProblem((problem) => problem === "failing" ? null : problem);
       if (compositionActive.current) {
         readOnlyPending.current = true;
         if (editorContainer.current) editorContainer.current.inert = false;
@@ -290,6 +307,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
   const endSession = useCallback(() => {
     if (lifetime.signal.aborted || sessionEnded.current) return;
     sessionEnded.current = true;
+    setSaveProblem((problem) => problem === "failing" ? null : problem);
     permissionController.current?.abort();
     handleClosed.resolve();
     transportRef.current?.disconnect();
@@ -331,7 +349,9 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       lifetime.signal.throwIfAborted();
       savedLocalVersion.current = Math.max(savedLocalVersion.current, local);
       setSaveState(localVersion.current <= savedLocalVersion.current ? "saved" : "idle");
-      setBanner((message) => message === COMPOSITION_ACTIVE_MESSAGE ? null : message);
+      failedSaves.current = 0;
+      setSaveProblem(null);
+      setBanner((message) => message === COMPOSITION_ACTIVE_MESSAGE || (message === NOT_SYNCED_MESSAGE && localVersion.current <= savedLocalVersion.current) ? null : message);
       if (modified.current && changeVersion.current === version && localVersion.current <= savedLocalVersion.current) {
         modified.current = false;
         bridge.modified(false);
@@ -412,24 +432,28 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
           return;
         }
         setSaveState("failed");
+        if (sessionEnded.current && !finalSaved.current) return;
         const message = error instanceof Error ? error.message : "Could not close the document.";
-        setBanner(message === "compositionActive" ? COMPOSITION_ACTIVE_MESSAGE : message);
+        if (!sessionEnded.current && transportRef.current?.hasStopped()) setBanner(CUT_OFF_MESSAGE);
+        else if (message === "saveFailed" || message === "saveTimeout") setSaveProblem((problem) => problem ?? "failing");
+        else if (message === "compositionActive") setBanner(COMPOSITION_ACTIVE_MESSAGE);
+        else setBanner(message === "notSynced" ? NOT_SYNCED_MESSAGE : message);
       },
     }, completeClose).catch(() => {}).finally(() => { closing.current = null; });
     closing.current = pending;
     return pending;
   }, [api, completeClose, handleClosed, lifetime, endSession, offerLocalRecovery]);
 
+  const downloadCopy = useCallback(async () => {
+    const editor = editorApi.current;
+    if (!editor) return;
+    await editor.flushPendingInput();
+    downloadFile(await editor.serialize(), config.fileName);
+  }, [config.fileName]);
+
   const downloadRecovery = useCallback(() => {
     if (!localRecovery) return;
-    const url = URL.createObjectURL(new Blob([localRecovery.bytes.slice().buffer], { type: "application/octet-stream" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = localRecovery.name;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+    downloadFile(localRecovery.bytes, localRecovery.name);
     if (closeRecovery.current === "pending") {
       closeRecovery.current = "downloaded";
       downloadedVersion.current = recoveryVersion.current;
@@ -474,10 +498,18 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
       } else if (event.type === "rejoinRequired") {
         rejoin();
       } else if (event.type === "saved") {
+        failedSaves.current = 0;
+        setSaveProblem(null);
         if (localVersion.current <= savedLocalVersion.current) setSaveState("saved");
       } else if (event.type === "saveFailed") {
         setSaveState("failed");
+        failedSaves.current += 1;
+        if (writable.current || localVersion.current > savedLocalVersion.current) {
+          if (event.kind === "refused") setSaveProblem("refused");
+          else if (failedSaves.current > 1) setSaveProblem((problem) => problem ?? "failing");
+        }
       } else if (event.type === "conflict") {
+        if (changedOutside.current) setSaveProblem(null);
         setConflictName(event.copyName || "a copy");
         setBanner(`The file changed on the host. Your edits were saved as ${event.copyName || "a copy"}.`);
       } else if (event.type === "tokenExpiring") {
@@ -485,11 +517,14 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         setBanner("Your access is about to expire. Save your work and reopen the document from the host.");
       } else if (event.type === "viewOnly") {
         setWritable(false);
+        if (event.reason === "externalChange") changedOutside.current = true;
         if (event.reason === "lockedElsewhere") {
           setBanner(LOCKED_ELSEWHERE_MESSAGE);
         }
       } else if (event.type === "snapshot") {
         setWritable(event.canWrite);
+        setSaveProblem(null);
+        if (event.viewOnlyReason === "externalChange") changedOutside.current = true;
         setBanner((message) => event.viewOnlyReason === "lockedElsewhere"
           ? LOCKED_ELSEWHERE_MESSAGE
           : message === LOCKED_ELSEWHERE_MESSAGE ? null : message);
@@ -581,6 +616,13 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         {localRecovery ? <button type="button" onClick={downloadRecovery}>Download recovered document</button> : null}
         {recoveryFailed ? <button type="button" onClick={() => recover(rejoining.current ? "baseline" : "local")}>Retry</button> : null}
       </div> : null}
+      {saveProblem && !localRecovery ? <div className="wopi-banner" role="alert">
+        {saveProblem === "refused"
+          ? "The host refused to save this document. The file may no longer exist, or your access may have changed."
+          : `This document cannot be saved at the moment. Your text is still here. Keep this page open: saving is tried again. You can also ${readOnly ? "" : "save now with your own access, or "}download a copy.`}
+        {saveProblem === "failing" && !readOnly ? <button type="button" onClick={() => void requestSave().catch(() => {})}>Save now</button> : null}
+        <button type="button" onClick={() => void downloadCopy().catch(() => setBanner("Could not download a copy."))}>Download a copy</button>
+      </div> : null}
       {conflictName ? <div className="wopi-banner" role="alert">Saved as a conflict copy: {conflictName}</div> : null}
       <main className="wopi-editor" ref={editorContainer}>
         <Editor
@@ -612,7 +654,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
           onError={(error) => {
             if (lifetime.signal.aborted) return;
             if (!loadedSent.current) bridge.bootFailed();
-            setBanner(error.message);
+            setBanner("code" in error && error.code === "backpressure" ? CUT_OFF_MESSAGE : error.message);
           }}
           onReady={(ready) => {
             if (!ready) compositionActive.current = false;

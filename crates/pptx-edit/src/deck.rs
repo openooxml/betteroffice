@@ -31,12 +31,12 @@ use crate::inherit::{
 };
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
-    DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META, MIGRATE_ORIGIN,
-    PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES,
-    ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect,
-    ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets, TextStyle,
-    TextVerticalAnchor, TransformReceipt,
+    ConnectorSide, DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META,
+    MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
+    STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
+    ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets,
+    TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
@@ -1189,8 +1189,6 @@ impl DeckSession {
                 "line endpoints must differ".to_owned(),
             ));
         }
-        let x = draft.from.x.min(draft.to.x);
-        let y = draft.from.y.min(draft.to.y);
         let width_u = draft.from.x.abs_diff(draft.to.x);
         let height_u = draft.from.y.abs_diff(draft.to.y);
         if width_u > MAX_GEOMETRY as u64 || height_u > MAX_GEOMETRY as u64 {
@@ -1198,10 +1196,41 @@ impl DeckSession {
                 "line span exceeds the safe range".to_owned(),
             ));
         }
-        let width = width_u as i64;
-        let height = height_u as i64;
-        let flip_h = draft.to.x < draft.from.x;
-        let flip_v = draft.to.y < draft.from.y;
+        let placement = match (draft.from_side, draft.to_side) {
+            (Some(from_side), Some(to_side)) => {
+                if draft.geometry.is_some() && !geometry.starts_with("bentConnector") {
+                    return Err(EditError::InvalidGeometry(format!(
+                        "{geometry} does not support fromSide and toSide"
+                    )));
+                }
+                let detour = draft.detour.unwrap_or(DEFAULT_CONNECTOR_DETOUR);
+                if !(MIN_CONNECTOR_DETOUR..=MAX_CONNECTOR_DETOUR).contains(&detour) {
+                    return Err(EditError::InvalidGeometry(format!(
+                        "detour must be between {MIN_CONNECTOR_DETOUR} and {MAX_CONNECTOR_DETOUR} EMU"
+                    )));
+                }
+                route_connector(draft.from, draft.to, from_side, to_side, detour)
+            }
+            (None, None) if draft.detour.is_none() => LinePlacement {
+                geometry,
+                rect: ShapeRect {
+                    x: draft.from.x.min(draft.to.x),
+                    y: draft.from.y.min(draft.to.y),
+                    width: width_u as i64,
+                    height: height_u as i64,
+                },
+                rotation_deg: 0.0,
+                flip_h: draft.to.x < draft.from.x,
+                flip_v: draft.to.y < draft.from.y,
+                adjustments: Vec::new(),
+            },
+            _ => {
+                return Err(EditError::InvalidGeometry(
+                    "a routed connector needs both fromSide and toSide".to_owned(),
+                ));
+            }
+        };
+        validate_shape_rect(placement.rect, true)?;
         let default_stroke = ShapeStroke {
             color: Some("#000000".to_owned()),
             width_pt: Some(1.0),
@@ -1214,9 +1243,16 @@ impl DeckSession {
         let outline = stroked_outline(None, stroke)?;
         let outline_json =
             serde_json::to_string(&outline).map_err(|error| EditError::Json(error.to_string()))?;
-        let adjust_values = preset_geometry_default_adjustments(geometry)
+        let mut adjust_values = preset_geometry_default_adjustments(placement.geometry)
             .into_iter()
             .collect::<BTreeMap<_, _>>();
+        for (index, value) in placement.adjustments.iter().enumerate() {
+            adjust_values.insert(format!("adj{}", index + 1), *value);
+        }
+        if let Some(custom) = &draft.adjust_values {
+            validate_connector_adjustments(placement.geometry, custom)?;
+            adjust_values.extend(custom.clone());
+        }
         let adjust_values_json = serde_json::to_string(&adjust_values)
             .map_err(|error| EditError::Json(error.to_string()))?;
         let (order, index, shapes) = {
@@ -1233,14 +1269,14 @@ impl DeckSession {
         shape.insert(&mut txn, "sourceId", 0_f64);
         shape.insert(&mut txn, "kind", "shape");
         shape.insert(&mut txn, "name", draft.name.as_str());
-        shape.insert(&mut txn, "x", x as f64);
-        shape.insert(&mut txn, "y", y as f64);
-        shape.insert(&mut txn, "width", width as f64);
-        shape.insert(&mut txn, "height", height as f64);
-        shape.insert(&mut txn, "rotationDeg", 0_f64);
-        shape.insert(&mut txn, "flipH", flip_h);
-        shape.insert(&mut txn, "flipV", flip_v);
-        shape.insert(&mut txn, "geometry", geometry);
+        shape.insert(&mut txn, "x", placement.rect.x as f64);
+        shape.insert(&mut txn, "y", placement.rect.y as f64);
+        shape.insert(&mut txn, "width", placement.rect.width as f64);
+        shape.insert(&mut txn, "height", placement.rect.height as f64);
+        shape.insert(&mut txn, "rotationDeg", placement.rotation_deg);
+        shape.insert(&mut txn, "flipH", placement.flip_h);
+        shape.insert(&mut txn, "flipV", placement.flip_v);
+        shape.insert(&mut txn, "geometry", placement.geometry);
         shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
         shape.insert(&mut txn, "outlineJson", outline_json);
         shape.insert(&mut txn, "textStories", string_array(&[]));
@@ -1417,12 +1453,7 @@ impl DeckSession {
         let before = optional_json(&shape, &txn, "adjustValuesJson")?.unwrap_or_else(BTreeMap::new);
         let mut after = BTreeMap::new();
         for (name, value) in adjustments {
-            let maximum = if geometry == "roundRect" && name == "adj" {
-                0.5
-            } else {
-                1.0
-            };
-            after.insert(name.clone(), value.clamp(0.0, maximum));
+            after.insert(name.clone(), clamp_adjustment(&geometry, name, *value));
         }
         insert_json(&shape, &mut txn, "adjustValuesJson", Some(&after))?;
         Ok(ShapeAdjustReceipt {
@@ -4059,6 +4090,160 @@ pub(crate) fn is_connector_geometry(geometry: &str) -> bool {
     )
 }
 
+const DEFAULT_CONNECTOR_DETOUR: i64 = 342_900;
+/// A shorter detour can be lost to `MIN_ROUTED_EXTENT` or to rounding on save.
+const MIN_CONNECTOR_DETOUR: i64 = 2_500;
+const MAX_CONNECTOR_DETOUR: i64 = 50_000_000;
+/// Smallest extent of an axis with a computed adjustment, which is a fraction of that extent.
+const MIN_ROUTED_EXTENT: i64 = 2_500;
+/// `a:gd` values are 32-bit integers of 1/100000.
+const MAX_CONNECTOR_ADJUSTMENT: f64 = 21_474.0;
+
+struct LinePlacement<'a> {
+    geometry: &'a str,
+    rect: ShapeRect,
+    rotation_deg: f64,
+    flip_h: bool,
+    flip_v: bool,
+    adjustments: Vec<f64>,
+}
+
+struct RouteAxis {
+    start: i64,
+    end: i64,
+    extent: i64,
+}
+
+impl RouteAxis {
+    fn new(start: i64, end: i64) -> Self {
+        Self {
+            start,
+            end,
+            extent: start.abs_diff(end) as i64,
+        }
+    }
+
+    fn reversed(&self) -> bool {
+        self.end < self.start
+    }
+
+    fn leads(&self, direction: i64) -> bool {
+        (self.end - self.start) * direction > 0
+    }
+
+    /// The adjustment that puts a segment at `target`; ends that line up get a minimal extent.
+    fn adjust_to(&mut self, target: i64) -> f64 {
+        self.extent = self.extent.max(MIN_ROUTED_EXTENT);
+        let offset = (2 * target - self.start - self.end) as f64 / (2 * self.extent) as f64;
+        0.5 + if self.reversed() { -offset } else { offset }
+    }
+}
+
+/// Whether a side faces along the x axis, and its outward direction on its own axis.
+fn side_direction(side: ConnectorSide) -> (bool, i64) {
+    match side {
+        ConnectorSide::Left => (true, -1),
+        ConnectorSide::Right => (true, 1),
+        ConnectorSide::Top => (false, -1),
+        ConnectorSide::Bottom => (false, 1),
+    }
+}
+
+/// Places the bent connector that leaves `from_side` and arrives at `to_side` at right angles.
+///
+/// The presets leave their frame along its width, so a vertical exit is the same route with the
+/// axes swapped and the frame turned by 90 degrees.
+fn route_connector(
+    from: ShapePoint,
+    to: ShapePoint,
+    from_side: ConnectorSide,
+    to_side: ConnectorSide,
+    detour: i64,
+) -> LinePlacement<'static> {
+    let (horizontal, exit) = side_direction(from_side);
+    let (arrives_horizontal, outward) = side_direction(to_side);
+    let arrival = -outward;
+    let x = RouteAxis::new(from.x, to.x);
+    let y = RouteAxis::new(from.y, to.y);
+    let (mut along, mut across) = if horizontal { (x, y) } else { (y, x) };
+    let (geometry, adjustments) = if horizontal != arrives_horizontal {
+        let exits = along.leads(exit);
+        let enters = across.leads(arrival);
+        if exits && enters {
+            ("bentConnector2", Vec::new())
+        } else {
+            let first = if exits {
+                0.5
+            } else {
+                along.adjust_to(along.start + exit * detour)
+            };
+            let second = if enters {
+                0.5
+            } else {
+                across.adjust_to(across.end - arrival * detour)
+            };
+            ("bentConnector4", vec![first, second])
+        }
+    } else if exit != arrival {
+        let turn = if exit > 0 {
+            along.start.max(along.end) + detour
+        } else {
+            along.start.min(along.end) - detour
+        };
+        ("bentConnector3", vec![along.adjust_to(turn)])
+    } else if along.leads(exit) {
+        ("bentConnector3", vec![0.5])
+    } else {
+        let first = along.adjust_to(along.start + exit * detour);
+        let second = if across.extent >= MIN_ROUTED_EXTENT {
+            0.5
+        } else {
+            across.adjust_to(across.start.max(across.end) + detour)
+        };
+        let third = along.adjust_to(along.end - exit * detour);
+        ("bentConnector5", vec![first, second, third])
+    };
+    LinePlacement {
+        geometry,
+        rect: ShapeRect {
+            x: (from.x + to.x - along.extent).div_euclid(2),
+            y: (from.y + to.y - across.extent).div_euclid(2),
+            width: along.extent,
+            height: across.extent,
+        },
+        rotation_deg: if horizontal { 0.0 } else { 90.0 },
+        flip_h: along.reversed(),
+        flip_v: across.reversed() == horizontal,
+        adjustments,
+    }
+}
+
+fn validate_connector_adjustments(
+    geometry: &str,
+    adjustments: &BTreeMap<String, f64>,
+) -> EditResult<()> {
+    validate_adjustments(adjustments)?;
+    let guides: &[&str] = match geometry {
+        "bentConnector3" => &["adj1"],
+        "bentConnector4" => &["adj1", "adj2"],
+        "bentConnector5" => &["adj1", "adj2", "adj3"],
+        _ => &[],
+    };
+    for (name, value) in adjustments {
+        if !guides.contains(&name.as_str()) {
+            return Err(EditError::InvalidAdjustment(format!(
+                "{geometry} has no guide {name:?} to adjust"
+            )));
+        }
+        if value.abs() > MAX_CONNECTOR_ADJUSTMENT {
+            return Err(EditError::InvalidAdjustment(format!(
+                "guide {name:?} must be between -{MAX_CONNECTOR_ADJUSTMENT} and {MAX_CONNECTOR_ADJUSTMENT}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_rect(rect: ShapeRect) -> EditResult<()> {
     validate_shape_rect(rect, false)
 }
@@ -4089,6 +4274,17 @@ fn validate_coordinate(value: i64) -> EditResult<()> {
         )));
     }
     Ok(())
+}
+
+/// Guides are fractions of 100000. The arc angles are in 60000ths of a degree
+/// instead, so just under a full turn is 215.99999.
+pub(crate) fn clamp_adjustment(geometry: &str, name: &str, value: f64) -> f64 {
+    let maximum = match (geometry, name) {
+        ("roundRect", "adj") => 0.5,
+        ("arc" | "blockArc" | "chord" | "pie", "adj1" | "adj2") => 215.999_99,
+        _ => 1.0,
+    };
+    value.clamp(0.0, maximum)
 }
 
 pub(crate) fn validate_adjustments(adjustments: &BTreeMap<String, f64>) -> EditResult<()> {

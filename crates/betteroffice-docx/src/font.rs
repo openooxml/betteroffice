@@ -407,7 +407,7 @@ impl Document {
         bytes: &[u8],
     ) -> Result<u32> {
         self.fonts
-            .get_mut()
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .register(family, bold, italic, bytes, 1)
     }
@@ -429,7 +429,7 @@ impl Document {
         for font in fonts {
             match self
                 .fonts
-                .get_mut()
+                .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .register(&font.family, font.bold, font.italic, &font.data, 0)
             {

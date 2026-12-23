@@ -6,6 +6,7 @@ mod crop;
 pub mod docx;
 mod error;
 pub mod pptx;
+mod proposals;
 #[cfg(feature = "raster")]
 mod render;
 pub mod xlsx;

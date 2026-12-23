@@ -127,6 +127,7 @@ export type {
   CommentReceipt,
   CommentSnapshot,
   ConnectorGeometry,
+  ConnectorSide,
   DeckSnapshot,
   EditProfile,
   GeometryPathCommand,

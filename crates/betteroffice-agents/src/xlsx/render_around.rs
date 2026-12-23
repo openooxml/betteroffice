@@ -1,14 +1,8 @@
-use std::collections::HashMap;
-use std::sync::PoisonError;
-
-use betteroffice_xlsx::{
-    CellRange, CellRef, Error, GridGeometry, MAX_COLS, MAX_ROWS, SheetId, Viewport, Workbook,
-};
+use betteroffice_xlsx::{CellRange, CellRef, Error, GridGeometry, MAX_COLS, MAX_ROWS, Viewport};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use xlsx_render::region::viewport_for_range_with_geometry;
 
-use super::XlsxAgentWorkbook;
+use super::{XlsxAgentWorkbook, corners};
 use crate::render::default_scale;
 use crate::{DocumentToolError, Rect, Result};
 
@@ -68,99 +62,6 @@ pub struct RenderedArea {
     pub bounds: Rect,
     pub anchor_bounds: Vec<Rect>,
     pub scale: f32,
-}
-
-/// Sheet IDs by sheet name, as the TypeScript package keeps them: a renamed sheet gets a new ID.
-#[derive(Default)]
-pub(super) struct SheetCatalog {
-    entries: Vec<(String, String)>,
-    next: usize,
-}
-
-impl SheetCatalog {
-    pub(super) fn new(workbook: &Workbook) -> Self {
-        let mut catalog = Self::default();
-        catalog.refresh(workbook);
-        catalog
-    }
-
-    fn refresh(&mut self, workbook: &Workbook) {
-        let sheets = &workbook.model().sheets;
-        let names = self.entries.iter().map(|(name, _)| name);
-        if names.eq(sheets.iter().map(|sheet| &sheet.name)) {
-            return;
-        }
-        let mut previous: HashMap<_, _> = self.entries.drain(..).collect();
-        for sheet in sheets {
-            let id = previous.remove(&sheet.name).unwrap_or_else(|| {
-                let id = format!("sheet:{}", self.next);
-                self.next += 1;
-                id
-            });
-            self.entries.push((sheet.name.clone(), id));
-        }
-    }
-
-    fn resolve(&mut self, workbook: &Workbook, sheet: &str) -> Result<(SheetId, String)> {
-        self.refresh(workbook);
-        let entries = &self.entries;
-        let index = entries
-            .iter()
-            .position(|(_, id)| id == sheet)
-            .or_else(|| entries.iter().position(|(name, _)| name == sheet));
-        if let Some(index) = index {
-            return Ok((SheetId(index as u32), entries[index].1.clone()));
-        }
-        let mut catalog = Vec::new();
-        let mut names = Vec::new();
-        for (name, id) in entries.iter().take(30) {
-            catalog.push(json!({ "sheetId": id, "name": name }));
-            names.push(format!("{id} ({name})"));
-        }
-        Err(DocumentToolError {
-            code: "UNKNOWN_SHEET".into(),
-            message: format!(
-                "Unknown sheet {}. Use a sheetId or exact name from xlsx_outline. \
-                 Valid sheets: {}.",
-                json!(sheet),
-                names.join(", ")
-            ),
-            details: Some(json!({ "sheets": catalog, "total": entries.len() })),
-        })
-    }
-}
-
-fn cell_syntax(address: &str) -> bool {
-    let address = address.strip_prefix('$').unwrap_or(address);
-    let rest = address.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-    let row = rest.strip_prefix('$').unwrap_or(rest);
-    (1..=3).contains(&(address.len() - rest.len()))
-        && !row.is_empty()
-        && !row.starts_with('0')
-        && row.bytes().all(|b| b.is_ascii_digit())
-}
-
-fn corners(range: &str) -> Result<CellRange> {
-    let (first, last) = range.split_once(':').unwrap_or((range, range));
-    if !cell_syntax(first) || !cell_syntax(last) {
-        return Err(DocumentToolError::new(
-            "INVALID_RANGE",
-            "Use one A1 cell or a rectangular A1:B2 range, without a sheet prefix.",
-        ));
-    }
-    let invalid = || {
-        DocumentToolError::new(
-            "INVALID_RANGE",
-            "Range must be ordered and inside the Excel grid.",
-        )
-    };
-    let parse = |s: &str| CellRef::parse_a1(&s.to_ascii_uppercase()).map_err(|_| invalid());
-    let start = parse(first)?;
-    let end = parse(last)?;
-    if start.row > end.row || start.col > end.col {
-        return Err(invalid());
-    }
-    Ok(CellRange { start, end })
 }
 
 fn capped_extent(cap: Option<u32>, scale: f32) -> f32 {
@@ -327,11 +228,7 @@ fn rect(viewport: Viewport) -> Rect {
 impl XlsxAgentWorkbook {
     /// Renders the committed range with as much of its margin as the caps allow.
     pub fn render_around(&self, request: &RenderAround) -> Result<RenderedArea> {
-        let (sheet, id) = self
-            .catalog
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .resolve(&self.workbook, &request.anchor.sheet)?;
+        let (sheet, id) = self.catalog().resolve(&request.anchor.sheet)?;
         if self
             .workbook
             .sheet(sheet)?

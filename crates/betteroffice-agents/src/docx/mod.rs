@@ -2,14 +2,17 @@ use betteroffice_docx::Document;
 
 use crate::Result;
 
+mod proposals;
 #[cfg(feature = "raster")]
 mod render_around;
 
+pub use proposals::*;
 #[cfg(feature = "raster")]
 pub use render_around::Anchor;
 
 pub struct DocxAgentDocument {
     document: Document,
+    proposals: proposals::Store,
 }
 
 pub fn open_docx(bytes: &[u8]) -> Result<DocxAgentDocument> {
@@ -17,7 +20,10 @@ pub fn open_docx(bytes: &[u8]) -> Result<DocxAgentDocument> {
 }
 
 pub fn attach_docx(document: Document) -> DocxAgentDocument {
-    DocxAgentDocument { document }
+    DocxAgentDocument {
+        document,
+        proposals: proposals::Store::default(),
+    }
 }
 
 impl DocxAgentDocument {

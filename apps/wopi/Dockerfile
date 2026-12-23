@@ -47,6 +47,9 @@ RUN mkdir -p /manifests \
   && find apps packages bindings crates shared -name package.json -not -path "*/node_modules/*" -exec cp --parents {} /manifests/ \; \
   && cp package.json bun.lock /manifests/
 RUN find /app/apps/wopi/src /app/packages/docx/src /app/packages/xlsx/src /app/packages/pptx/src /app/shared -type f \( -name "*.test.ts" -o -name "*.test.tsx" -o -name "*.test.d.ts" \) -delete
+RUN find /app/packages/fonts/assets -name "*.ttf" -delete
+# The runtime stage keeps these rights. Changing them there would store every file a second time.
+RUN chmod -R a-w /manifests apps/wopi packages/docx/src packages/xlsx/src packages/pptx/src packages/*/tsconfig.json packages/fonts*/assets packages/fonts/dist shared
 
 FROM oven/bun:1.4.3-slim@sha256:14a223fa35747ec728bce300ef85888bc5f7958164d15bbba6a54b22b52a3288 AS runtime
 
@@ -57,9 +60,9 @@ ENV WOPI_PROOF_KEY_FILE=/data/proof-key.pem
 WORKDIR /app
 
 COPY --from=build --chown=root:root /manifests ./
-RUN bun install --production --frozen-lockfile --filter @betteroffice/wopi
+RUN bun install --production --frozen-lockfile --filter @betteroffice/wopi \
+  && find /app ! -type l -perm /222 -exec chmod a-w {} +
 
-COPY --from=build --chown=root:root /app/apps/wopi/package.json ./apps/wopi/package.json
 COPY --from=build --chown=root:root /app/apps/wopi/src ./apps/wopi/src
 COPY --from=build --chown=root:root /app/apps/wopi/web/dist ./apps/wopi/web/dist
 COPY --from=build --chown=root:root /app/packages/docx/src ./packages/docx/src
@@ -85,8 +88,7 @@ COPY --from=build --chown=root:root /app/shared/pptxDefaultFonts.ts ./shared/ppt
 COPY --from=build --chown=root:root /app/shared/office-session ./shared/office-session
 COPY --from=build --chown=root:root /app/shared/safeHref.ts ./shared/safeHref.ts
 
-RUN chown -R root:root /app \
-  && chmod -R a-w /app \
+RUN find /app -type d -perm /222 -exec chmod a-w {} + \
   && mkdir -p /data && chown bun:bun /data
 
 USER bun

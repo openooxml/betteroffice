@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Result<T> = std::result::Result<T, DocumentToolError>;
 
@@ -22,9 +22,145 @@ impl DocumentToolError {
         }
     }
 
-    #[cfg(feature = "raster")]
     pub(crate) fn engine(error: impl fmt::Display) -> Self {
         Self::new("ENGINE_ERROR", error.to_string())
+    }
+
+    pub(crate) fn refusal(
+        document: &betteroffice_docx::Document,
+        refusal: docx_edit::EditRefusal,
+    ) -> Result<Self> {
+        use betteroffice_docx::Error;
+        use docx_edit::{ChangeKind, EditFailureCode, EditTarget, FindTextRequest, SearchScope};
+
+        if refusal.failure.code != EditFailureCode::TrackedRevisionConflict {
+            return Ok(refusal.into());
+        }
+        let target = refusal.failure.target.as_deref();
+        // A target's offsets are in its own view, so every change in its paragraphs is named.
+        let conflicts = document.with_session(|doc, ids| -> Result<Vec<Value>> {
+            let (story, targets) = match target {
+                Some(EditTarget::Paragraph(p))
+                | Some(EditTarget::Search {
+                    within: SearchScope::Paragraph(p),
+                    ..
+                }) => (&p.story, vec![p.para_id.clone()]),
+                Some(EditTarget::Search {
+                    text,
+                    within: SearchScope::Story { story },
+                    view,
+                }) => {
+                    let found = doc.find_text(&FindTextRequest {
+                        text: text.clone(),
+                        within: SearchScope::Story {
+                            story: story.clone(),
+                        },
+                        view: *view,
+                        limit: Some(1),
+                    })?;
+                    let targets = found
+                        .matches
+                        .iter()
+                        .map(|hit| ids(story, &hit.range.start.para_id))
+                        .collect();
+                    (story, targets)
+                }
+                Some(EditTarget::Range(r)) => (&r.story, vec![r.start.para_id.clone()]),
+                Some(EditTarget::Paragraphs {
+                    story,
+                    first_para_id,
+                    last_para_id,
+                }) => {
+                    let mut targets: Vec<_> = doc
+                        .paragraphs(story)
+                        .map_err(Error::Edit)?
+                        .iter()
+                        .map(|p| ids(story, &p.para_id))
+                        .skip_while(|id| id != first_para_id)
+                        .take_while(|id| id != last_para_id)
+                        .collect();
+                    targets.push(last_para_id.clone());
+                    (story, targets)
+                }
+                _ => return Ok(Vec::new()),
+            };
+            let mut conflicts = Vec::new();
+            for change in doc.list_changes(story).map_err(Error::Operation)? {
+                let range = change.range;
+                let first = ids(story, &range.start.para);
+                let last = ids(story, &range.end.para);
+                // Paragraph formatting is the paragraph's own; a revised mark also holds the next one.
+                let formatting = change.kind == ChangeKind::ParagraphPropertiesChanged;
+                if targets.contains(&first) || !formatting && targets.contains(&last) {
+                    let kind = match change.kind {
+                        ChangeKind::Insertion => "insertion",
+                        ChangeKind::Deletion => "deletion",
+                        ChangeKind::ParagraphMarkInsertion => "pPrIns",
+                        ChangeKind::ParagraphMarkDeletion => "pPrDel",
+                        ChangeKind::ParagraphPropertiesChanged => "pPrChange",
+                        ChangeKind::RunPropertiesChanged => "rPrChange",
+                        ChangeKind::TableRowInsertion => "trIns",
+                        ChangeKind::TableRowDeletion => "trDel",
+                        ChangeKind::TableInsertion => "tableIns",
+                        ChangeKind::TableDeletion => "tableDel",
+                    };
+                    conflicts.push(json!({
+                        "revisionId": change.revision_id, "author": change.author,
+                        "kind": kind, "ref": first, "range": {
+                            "story": story,
+                            "start": { "paraId": first, "offset": range.start.offset },
+                            "end": { "paraId": last, "offset": range.end.offset },
+                        }
+                    }));
+                }
+            }
+            Ok(conflicts)
+        })?;
+        if conflicts.is_empty() {
+            return Ok(refusal.into());
+        }
+        Ok(Self {
+            details: Some(json!({ "conflicts": conflicts })),
+            ..Self::new("TRACKED_REVISION_CONFLICT", refusal.failure.message)
+        })
+    }
+}
+
+impl From<docx_edit::EditRefusal> for DocumentToolError {
+    fn from(refusal: docx_edit::EditRefusal) -> Self {
+        use docx_edit::EditFailureCode;
+
+        let failure = refusal.failure;
+        let code = match failure.code {
+            EditFailureCode::StaleVersion => "STALE_TARGET",
+            EditFailureCode::TrackedRevisionConflict => "PROTECTED_CONTENT",
+            EditFailureCode::MissingTarget => "missing-target",
+            EditFailureCode::AmbiguousTarget => "ambiguous-target",
+            EditFailureCode::ContentMismatch => "content-mismatch",
+            EditFailureCode::OverlappingSteps => "overlapping-steps",
+            EditFailureCode::LockedTarget => "locked-target",
+            EditFailureCode::Unsupported => "unsupported",
+            EditFailureCode::InvalidStep => "invalid-step",
+            EditFailureCode::LimitExceeded => "limit-exceeded",
+            _ => "ENGINE_ERROR",
+        };
+        Self {
+            details: Some(json!(failure)),
+            ..Self::new(code, failure.message)
+        }
+    }
+}
+
+impl From<betteroffice_xlsx::EditRefusal> for DocumentToolError {
+    fn from(refusal: betteroffice_xlsx::EditRefusal) -> Self {
+        let mut failure = refusal.failure;
+        // Its sheet id is the engine's own, not one an agent can use.
+        failure.target = None;
+        let code = json!(failure.code);
+        Self {
+            details: Some(json!(failure)),
+            ..Self::new(code.as_str().unwrap_or("ENGINE_ERROR"), failure.message)
+        }
     }
 }
 
@@ -39,10 +175,17 @@ impl std::error::Error for DocumentToolError {}
 impl From<betteroffice_docx::Error> for DocumentToolError {
     fn from(error: betteroffice_docx::Error) -> Self {
         use betteroffice_docx::structured::ExportFailureCode;
-        use betteroffice_docx::{EditError, Error, OpError};
+        use betteroffice_docx::{EditError, Error, OpError, SessionSaveError};
         use docx_parse::ParseError;
 
         let code = match &error {
+            Error::SessionConflict => {
+                return Self::new(
+                    "UNSUPPORTED",
+                    "The editing session is unavailable after a direct model change.",
+                );
+            }
+            Error::SessionSave(SessionSaveError::Unsupported(_)) => "UNSUPPORTED",
             Error::ParagraphNotFound(_)
             | Error::Edit(EditError::ParagraphNotFound(_))
             | Error::Operation(OpError::UnknownPara(_)) => "UNKNOWN_REF",
@@ -79,22 +222,35 @@ impl From<betteroffice_docx::Error> for DocumentToolError {
 impl From<betteroffice_pptx::Error> for DocumentToolError {
     fn from(error: betteroffice_pptx::Error) -> Self {
         use betteroffice_pptx::{
-            EditError, Error, ExportError, ExportFailureCode, PptxError, RenderError,
+            EditError, Error, ExportError, ExportFailureCode, PptxError, ProposalError, RenderError,
         };
 
         let code = match &error {
-            Error::Edit(EditError::SlideNotFound(_)) => "UNKNOWN_SLIDE",
+            Error::Proposal(ProposalError::NotFound(_)) => return crate::proposals::closed(),
+            Error::Proposal(ProposalError::Stale(refs)) => return crate::proposals::stale(refs),
+            Error::Proposal(ProposalError::Invalid(_)) => "INVALID_ARGUMENT",
+            Error::Proposal(ProposalError::PictureMediaTooLarge { .. }) => "LIMIT_EXCEEDED",
+            Error::Edit(edit) | Error::Proposal(ProposalError::Edit(edit)) => match edit {
+                EditError::SlideNotFound(_) => "UNKNOWN_SLIDE",
+                EditError::ShapeNotFound(_) => "UNKNOWN_SHAPE",
+                EditError::StoryNotFound(_) => "UNKNOWN_STORY",
+                EditError::OutOfBounds { .. } | EditError::ParagraphBoundary { .. } => {
+                    "INVALID_RANGE"
+                }
+                EditError::InvalidGeometry(_)
+                | EditError::InvalidText(_)
+                | EditError::InvalidFill(_)
+                | EditError::InvalidAdjustment(_)
+                | EditError::InvalidTable(_) => "INVALID_ARGUMENT",
+                EditError::CollaborativeStructureOperation => "UNSUPPORTED",
+                _ => "ENGINE_ERROR",
+            },
             #[cfg(feature = "fonts")]
             Error::FontSource(_) => "FONT_UNAVAILABLE",
             Error::Render(RenderError::NoFont) => "FONT_UNAVAILABLE",
             Error::Render(RenderError::SlideNotFound(index)) => {
                 let page = index.saturating_add(1);
                 return Self::new("SLIDE_OUT_OF_RANGE", format!("slide {page} does not exist"));
-            }
-            Error::Edit(EditError::ShapeNotFound(_)) => "UNKNOWN_SHAPE",
-            Error::Edit(EditError::StoryNotFound(_)) => "UNKNOWN_STORY",
-            Error::Edit(EditError::OutOfBounds { .. } | EditError::ParagraphBoundary { .. }) => {
-                "INVALID_RANGE"
             }
             Error::Parse(PptxError::ResourceLimit { .. })
             | Error::Render(RenderError::ResourceLimit(_)) => "LIMIT_EXCEEDED",
@@ -115,6 +271,19 @@ impl From<betteroffice_xlsx::Error> for DocumentToolError {
         use xlsx_parse::ParseError;
 
         let code = match &error {
+            Error::ProposalNotFound(_) => return crate::proposals::closed(),
+            Error::StaleProposal(cells) => {
+                let refs: Vec<_> = cells
+                    .iter()
+                    .map(|at| format!("sheet:{}!{}", at.sheet.0, at.cell.to_a1()))
+                    .collect();
+                return crate::proposals::stale(&refs);
+            }
+            Error::LockedTarget(_) => "LOCKED_SHEET",
+            Error::InvalidOperation(_) => "invalid-step",
+            Error::Operation(_) | Error::Spreadsheet(ParseError::UnsupportedEdit(_)) => {
+                "unsupported"
+            }
             Error::SheetOutOfRange(_) => "UNKNOWN_SHEET",
             Error::CellOutOfRange(_) => "INVALID_RANGE",
             Error::InvalidScale(_) => "INVALID_SCALE",
