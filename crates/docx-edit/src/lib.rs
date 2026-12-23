@@ -1019,6 +1019,12 @@ struct WorkCounts {
     provenance_story_scans: AtomicU64,
 }
 
+#[derive(Clone, Default)]
+struct SavedRevisionIds {
+    ledger: BTreeMap<u32, Option<String>>,
+    held_version: Option<DocumentVersion>,
+}
+
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
@@ -1027,7 +1033,7 @@ pub struct EditingDoc {
     joined_seed_clients: OnceCell<BTreeMap<u64, u32>>,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
-    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
+    saved_revision_ids: Mutex<SavedRevisionIds>,
     direct_batches: AtomicBool,
     direct_batches_applied: AtomicU64,
     host_edit_depth: Arc<AtomicU32>,
