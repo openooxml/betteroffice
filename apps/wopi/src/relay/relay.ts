@@ -374,7 +374,7 @@ export class CollabRelay {
       if (fits && pageTakes) {
         const sent = state.ws.send(frame.slice());
         if (isData && (sent === -1 || state.slowData > 0)) state.slowData += bytes;
-        if (sent !== 0 && (sent !== -1 || bytes <= MAX_COLLABORATION_FRAME_BYTES)) return true;
+        if (sent !== 0 && (sent !== -1 || state.slowData <= SLOW_DATA_LIMIT_BYTES)) return true;
       }
     } catch {}
     this.#close(state, 1013, "delivery dropped, reconnect");

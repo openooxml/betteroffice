@@ -175,7 +175,7 @@ async function closeWhileQueued() {
   const relay = new CollabRelay(h.registry);
   const connect = () => startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
   const slow = await connect();
-  const update = new Uint8Array(MAX_COLLABORATION_FRAME_BYTES - 2 - encodeVarUint(MAX_COLLABORATION_FRAME_BYTES).byteLength).fill(0x5a);
+  const update = new Uint8Array(14 * 1024 * 1024).fill(0x5a);
   const reply = encodeSyncStep2(update);
   const encode = spyOn(a.session.replica!, "encodeStateAsUpdate").mockReturnValue(update);
   try {
@@ -571,10 +571,12 @@ describe("collab relay", () => {
     expect(slow.log).toEqual(["data", "other", "data", "other", 1013]);
 
     const large = connect(-1);
-    large.ask(MAX_COLLABORATION_FRAME_BYTES - 16);
-    expect(large.log).toEqual(["data"]);
+    large.ask(15 * MiB - 16);
+    announce();
+    expect(large.log).toEqual(["data", "other"]);
     const tooLarge = connect(-1);
-    tooLarge.ask(MAX_COLLABORATION_FRAME_BYTES);
+    tooLarge.ask(15 * MiB);
+    announce();
     expect(tooLarge.log).toEqual(["data", 1013]);
   });
 
@@ -631,8 +633,8 @@ describe("collab relay", () => {
     const relay = new CollabRelay(h.registry);
     const paused = await startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
     const { socket, raw, chunks } = paused;
-    const first = new Uint8Array(10 * 1024 * 1024).fill(0x5a);
-    const second = new Uint8Array(4 * 1024 * 1024).fill(0x5b);
+    const first = new Uint8Array(12 * 1024 * 1024).fill(0x5a);
+    const second = new Uint8Array(2 * 1024 * 1024).fill(0x5b);
     const encode = spyOn(a.session.replica!, "encodeStateAsUpdate").mockReturnValueOnce(first).mockReturnValue(second);
     cleanups.push(() => { encode.mockRestore(); });
     relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0)));
