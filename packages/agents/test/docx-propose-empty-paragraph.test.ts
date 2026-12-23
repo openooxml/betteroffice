@@ -174,21 +174,22 @@ test('a session without its source file refuses every paragraph', async () => {
 
 test('an editor whose worker holds the document fills an empty paragraph and refuses a stale one', async () => {
   const { session } = await sample('<w:p/><w:p/>');
-  const suggest = { author: 'Form filler', date: '2026-12-17T00:00:00Z' };
+  let suggest = { author: '', date: '' };
   const mirror = () => {
     const { version, proposals, ...state } = session.getProposals();
     session.mirrorWorkerDocument({ version: `worker:${version}`, proposals: { ...state, entries: proposals.map(record => ({ record, key: record.id, suggest })) } });
   };
   const worker = <T extends { expectVersion: string }>(act: (request: T) => ReturnType<typeof session.proposeChanges>) => async (request: T) => {
     session.mirrorWorkerDocument(null);
-    try {
-      const result = act({ ...request, expectVersion: request.expectVersion.replace('worker:', '') });
-      mirror();
-      return result.ok ? { ...result, snapshot: session.getProposals() } : result;
-    } finally { if (!session.workerDocumentMirrored()) mirror(); }
+    const result = act({ ...request, expectVersion: request.expectVersion.replace('worker:', '') });
+    mirror();
+    return result.ok ? { ...result, snapshot: session.getProposals() } : result;
   };
   const doc = attachDocx(session, { editPeer: {
-    proposeChanges: worker(request => session.proposeChanges(request)),
+    proposeChanges: worker(request => {
+      suggest = request.proposals[0]!.suggest;
+      return session.proposeChanges(request);
+    }),
     setProposalStates: worker(request => session.setProposalStates(request)),
     withdrawProposals: worker(request => session.withdrawProposals(request)),
   } });
