@@ -3,6 +3,7 @@ import type { GlobalWindow } from "happy-dom";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { useEffect } from "react";
 import * as ReactDOMClient from "react-dom/client";
+import { CollaborationError } from "@betteroffice/docx/collaboration";
 import type { EditorApi, EditorProps, PreparedFile } from "../../../../shared/editor-host/Editor";
 import { SessionApi } from "./api";
 import { parseWopiConfig } from "./config";
@@ -943,6 +944,25 @@ test("deleting while disconnected then Close reports notSynced and keeps the edi
     expect(h.view.getByTestId("editor")).toBeDefined();
     expect(h.view.container.querySelector("main")!.inert).toBe(false);
   } finally { doc.destroy(); warning.mockRestore(); }
+});
+
+test("a page that was sent more than it can take asks for a reload, also after Close failed", async () => {
+  const h = await mount();
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  const reload = /lost its connection.*not saved or shared.*reload the page/i;
+  try {
+    await act(async () => mounts[0]!.onError(new CollaborationError("backpressure", "Pending replica data exceeds the byte limit")));
+    expect(h.view.getByRole("alert").textContent).toMatch(reload);
+    await act(async () => {
+      sockets[0]!.drop(1006);
+      await h.loaded.actions.close!();
+    });
+    expect(h.calls.filter((path) => path.endsWith("/save") || path.endsWith("/close"))).toEqual([]);
+    expect(h.view.getByRole("alert").textContent).toMatch(reload);
+    expect(h.view.getByTestId("editor")).toBeDefined();
+    await act(async () => mounts[0]!.onError(new CollaborationError("protocol", "This document is too large to be edited together.")));
+    expect(h.view.getByRole("alert").textContent).toBe("This document is too large to be edited together.");
+  } finally { warning.mockRestore(); }
 });
 
 test("a stalled Close completes after timeout and a second Close is a no-op", async () => {

@@ -10,6 +10,7 @@ import { createWopiTransport, type WopiTransport } from "./transport";
 type SaveState = "idle" | "saving" | "saved" | "failed";
 const COMPOSITION_ACTIVE_MESSAGE = "Finish typing before saving or closing the document.";
 const LOCKED_ELSEWHERE_MESSAGE = "This file is being edited elsewhere. You are viewing a live read-only copy.";
+const CUT_OFF_MESSAGE = "This page has lost its connection. What you type now is not saved or shared. Copy what you need, then reload the page.";
 const MAX_TIMER_MS = 2_147_483_647;
 
 function sessionEndedMessage(tokenExpiresAt: number | null, withDownload = false, tokenExpiring = false): string {
@@ -427,7 +428,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
         }
         setSaveState("failed");
         const message = error instanceof Error ? error.message : "Could not close the document.";
-        setBanner(message === "compositionActive" ? COMPOSITION_ACTIVE_MESSAGE : message);
+        setBanner((shown) => shown === CUT_OFF_MESSAGE ? shown : message === "compositionActive" ? COMPOSITION_ACTIVE_MESSAGE : message);
       },
     }, completeClose).catch(() => {}).finally(() => { closing.current = null; });
     closing.current = pending;
@@ -636,7 +637,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
           onError={(error) => {
             if (lifetime.signal.aborted) return;
             if (!loadedSent.current) bridge.bootFailed();
-            setBanner(error.message);
+            setBanner("code" in error && error.code === "backpressure" ? CUT_OFF_MESSAGE : error.message);
           }}
           onReady={(ready) => {
             if (!ready) compositionActive.current = false;
