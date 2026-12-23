@@ -1839,3 +1839,31 @@ test('a quiet collaboration frame that advances the epoch asks the painter to re
     expect(resync).toHaveBeenCalledTimes(1);
   } finally { store.dispose(); }
 });
+
+test.each([false, true])('refused applyEdits with a waiting setSelection keeps the worker object selection (shared: %p)', async (shared) => {
+  const client = new FakeCommandClient();
+  const bounds = { x: 20, y: 40, width: 300, height: 40 };
+  const shape = {
+    ...selection(0), kind: 'object' as const, token: 'box-token', bounds, rect: bounds,
+    canMove: true, canResize: true, units: { x: 1, y: 1 },
+  };
+  client.state.selection = shape;
+  if (shared) enableSharedInput(client);
+  const store = createPeerlessViewStore(client, { paintFrame() {}, paintEcho() {}, restoreLine() {} });
+  try {
+    const edit = store.dispatch({ kind: 'applyEdits', payload: {
+      request: { expectVersion: 'v0', steps: [] }, inputTime: 1, undoGroup: 'batch',
+    } }, { reportRefusal: false });
+    const select = store.dispatch({ kind: 'setSelection', payload: {
+      selection: selection(1), inputTime: 2, undoGroup: 'selection',
+    } }, { reportRefusal: false });
+    client.ack(1, { version: 'v0', selection: shape, dirtySlideIds: [],
+      outcomes: [{ seq: 1, status: 'refused', reason: 'invalid-payload', committed: false }],
+      frame: frame('abc', 0, 1) });
+    const [editAck, selectAck] = await Promise.all([edit, select]);
+    expect(editAck.outcomes[0]?.status).toBe('refused');
+    expect(selectAck.outcomes[0]?.status).toBe('cancelled');
+    expect(store.getSnapshot().selection).toEqual(client.state.selection);
+    expect(store.getSnapshot().selection).toEqual(shape);
+  } finally { store.dispose(); }
+});

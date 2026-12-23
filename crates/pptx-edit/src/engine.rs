@@ -735,14 +735,21 @@ impl Document {
         .map_err(message_error)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> Result<String, EngineError> {
-        let options: PptxExportOptions = parse_args(options)?;
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> Result<String, EngineError> {
         export_outcome_json(
             &self
                 .session
-                .export_markdown(&options)
+                .export_markdown_with_options(&parse_args(options)?, &parse_args(markdown_options)?)
                 .map_err(message_error)?,
         )
         .map_err(message_error)
@@ -1597,6 +1604,37 @@ mod tests {
         ] {
             assert!(matches!(result, Err(error) if error.message.contains("unknown field `lIns`")));
         }
+    }
+
+    #[test]
+    fn shape_json_adds_anchored_text_and_ignores_unknown_fields() {
+        let document = Document::open_collaborative(DECK, 92.0, TEST_HOST).unwrap();
+        let slide_id = &document.session().slide_ids().unwrap()[0];
+        let add = |anchor: &str| {
+            let draft = json!({
+                "name": "Card",
+                "geometry": "roundRect",
+                "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                "text": "Node",
+                "style": {"bold": true, "fontSizePt": 14},
+                "textAnchor": anchor,
+                "unknownField": true,
+            });
+            document.add_shape_json(&json!({"slideId": slide_id, "draft": draft}).to_string())
+        };
+        assert!(matches!(
+            add("middle"),
+            Err(error) if error.message.contains("unknown variant `middle`")
+        ));
+        let receipt = envelope(&add("ctr").unwrap());
+        let snapshot = document.session().snapshot().unwrap();
+        let shape = snapshot.slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == receipt["shapeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.text_stories[0].plain_text(), "Node");
     }
 
     #[test]

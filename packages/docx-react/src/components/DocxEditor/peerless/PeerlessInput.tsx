@@ -424,7 +424,9 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       const onClipboard = callbacks.current.onClipboard;
       if (event.key === 'Delete' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
         onClipboard && !isReadOnly()) {
-        const { identity, workerSelection } = viewStore.getSnapshot();
+        const { identity, workerSelection, editState } = viewStore.getSnapshot();
+        const table = editState?.tableContext;
+        const multiCell = !!table?.hasMultiCellSelection && (table.story === 'body' || table.story.startsWith('body:'));
         if (admission.getSnapshot().pendingInputs > 0) {
           event.preventDefault();
           active = { id: ++nextEventId, phase: 'start', inputType: 'deleteContentForward', keyboard: true };
@@ -444,7 +446,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
           });
           return;
         }
-        if (workerSelection && !caretPoint(workerSelection)) {
+        if (multiCell || (workerSelection && !caretPoint(workerSelection))) {
           event.preventDefault();
           active = null;
           void onClipboard(true, null);

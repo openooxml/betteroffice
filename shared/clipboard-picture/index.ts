@@ -1,7 +1,6 @@
 import { readImageHeader } from './imageHeader';
 
 export const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
-export const MAX_PICTURE_PIXELS = 16_777_216;
 export const MAX_CLIPBOARD_PICTURES = 8;
 
 const imageTypes: Readonly<Record<string, string>> = Object.freeze({
@@ -44,9 +43,12 @@ function matchedFileName(line: string, names: Set<string>): string | null {
     if (!['http:', 'https:', 'file:'].includes(url.protocol)) return null;
     path = url.pathname;
   }
-  let name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
-  if (names.has(name)) return name;
-  try { name = decodeURIComponent(name); } catch { return null; }
+  const name = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  if (path === line) return names.has(name) ? name : null;
+  try {
+    const decoded = decodeURIComponent(name);
+    if (names.has(decoded)) return decoded;
+  } catch {}
   return names.has(name) ? name : null;
 }
 
@@ -59,18 +61,17 @@ export function clipboardPictureFiles<T extends { type: string; name?: string }>
   if (!pictures.length) return [];
 
   const text = data.getData('text/plain').trim();
-  if (text && !isWebImageAddress(text)) {
+  if (text) {
     const names = new Set(files.map(file => file.name).filter(name => name !== undefined));
-    if (!names.size) return [];
     const matched = new Set<string>();
     for (const raw of text.split(/[\r\n]/)) {
       const line = raw.trim();
       if (!line) continue;
       const name = matchedFileName(line, names);
-      if (name === null) return [];
+      if (name === null) { if (!isWebImageAddress(text)) return []; break; }
       matched.add(name);
     }
-    pictures = pictures.filter((file) => file.name !== undefined && matched.has(file.name));
+    if (matched.size) pictures = pictures.filter((file) => file.name !== undefined && matched.has(file.name));
   }
   const html = data.getData('text/html').trim();
   if (html) {
@@ -103,8 +104,6 @@ export async function readClipboardPictures(files: readonly File[]): Promise<{
     const header = readImageHeader(bytes);
     if (!header || (header.type !== 'image/png' && header.type !== 'image/jpeg')) {
       refused.push('unsupported');
-    } else if (header.width * header.height > MAX_PICTURE_PIXELS) {
-      refused.push('too-large');
     } else {
       pictures.push({ bytes, type: header.type, name: file.name });
     }

@@ -268,12 +268,24 @@ fn write_row(
     covered: &[bool],
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    let properties = serialize_table_row_formatting(
+    let properties = row_formatting(
         row.formatting.as_ref(),
         row.property_changes.as_deref(),
         row.structural_change.as_ref(),
+        row.structural_deletion.as_ref(),
     );
-    let mut content = properties;
+    let mut content = if let Some(margins) = row
+        .formatting
+        .as_ref()
+        .and_then(|f| f.cell_margins.as_ref())
+    {
+        let mut body = XmlWriter::with_capacity(160);
+        write_margins(&mut body, Some(margins), "w:tblCellMar");
+        wrap_properties("w:tblPrEx", body.finish())
+    } else {
+        String::new()
+    };
+    content.push_str(&properties);
     for (index, cell) in row.cells.iter().enumerate() {
         content.push_str(&bookmarks(cell.leading_bookmarks.as_deref())?);
         let covered = covered.get(index).copied().unwrap_or(false);
@@ -298,6 +310,15 @@ pub fn serialize_table_row_formatting(
     formatting: Option<&TableRowFormatting>,
     changes: Option<&[TableRowPropertyChange]>,
     structural: Option<&TableStructuralChangeInfo>,
+) -> String {
+    row_formatting(formatting, changes, structural, None)
+}
+
+fn row_formatting(
+    formatting: Option<&TableRowFormatting>,
+    changes: Option<&[TableRowPropertyChange]>,
+    structural: Option<&TableStructuralChangeInfo>,
+    deletion: Option<&TrackedChangeInfo>,
 ) -> String {
     let mut body = XmlWriter::with_capacity(320);
     if let Some(formatting) = formatting {
@@ -331,15 +352,15 @@ pub fn serialize_table_row_formatting(
             body.start_element("w:hidden").end_element();
         }
     }
-    if let Some(structural) = structural {
-        let element = match structural.node_type.as_str() {
-            "tableRowInsertion" => Some("w:ins"),
-            "tableRowDeletion" => Some("w:del"),
-            _ => None,
-        };
-        if let Some(element) = element {
-            write_tracked_empty(&mut body, element, &structural.info);
-        }
+    if let Some(change) = structural.filter(|change| change.node_type == "tableRowInsertion") {
+        write_tracked_empty(&mut body, "w:ins", &change.info);
+    }
+    if let Some(info) = structural
+        .filter(|change| change.node_type == "tableRowDeletion")
+        .map(|change| &change.info)
+        .or(deletion)
+    {
+        write_tracked_empty(&mut body, "w:del", info);
     }
     if let Some(change) = changes.and_then(|changes| changes.first()) {
         append_generated(&mut body, &serialize_table_row_property_change(change));
@@ -731,6 +752,7 @@ mod tests {
                 formatting: None,
                 property_changes: None,
                 structural_change: None,
+                structural_deletion: None,
                 cells: vec![TableCell {
                     node_type: "tableCell".to_owned(),
                     formatting: Some(TableCellFormatting {
@@ -837,6 +859,29 @@ mod tests {
              <w:top w:w=\"10\" w:type=\"dxa\"/><w:left w:w=\"20\" w:type=\"dxa\"/>\
              <w:bottom w:w=\"30\" w:type=\"dxa\"/><w:right w:w=\"40\" w:type=\"dxa\"/>\
              </w:tcMar></w:tcPr><w:p/></w:tc>"
+        );
+    }
+
+    #[test]
+    fn row_margin_exceptions_precede_row_properties() {
+        let row: TableRow=serde_json::from_value(serde_json::json!({
+            "type":"tableRow","formatting":{"header":true,"cellMargins":{"left":{"value":180,"type":"dxa"}}},"cells":[]
+        })).unwrap();
+        let xml = serialize_table_row(&row, &mut context()).unwrap();
+        assert!(xml.starts_with("<w:tr><w:tblPrEx><w:tblCellMar><w:left "));
+        assert!(xml.contains("</w:tblCellMar></w:tblPrEx><w:trPr>"));
+    }
+
+    #[test]
+    fn a_row_whose_only_property_is_the_margin_exception_has_no_empty_row_properties() {
+        let row: TableRow=serde_json::from_value(serde_json::json!({
+            "type":"tableRow","formatting":{"cellMargins":{"top":{"value":200,"type":"dxa"},"left":{"value":180,"type":"dxa"}}},"cells":[]
+        })).unwrap();
+        let xml = serialize_table_row(&row, &mut context()).unwrap();
+        assert_eq!(
+            xml,
+            "<w:tr><w:tblPrEx><w:tblCellMar><w:top w:w=\"200\" w:type=\"dxa\"/>\
+             <w:left w:w=\"180\" w:type=\"dxa\"/></w:tblCellMar></w:tblPrEx></w:tr>"
         );
     }
 
