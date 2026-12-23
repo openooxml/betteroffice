@@ -1407,6 +1407,35 @@ impl SourceMetadata {
         self.styles.style(style_id).is_some()
     }
 
+    /// Whether one style hides text and another turns hidden off: how the two combine in a run is
+    /// in doubt.
+    pub(crate) fn styles_disagree_on_hidden(&self) -> bool {
+        let styles = self.styles.styles.values().chain(&self.styles.doc_defaults);
+        let any = |hidden| {
+            styles
+                .clone()
+                .any(|style| boolean(field(style.get("rPr"), "hidden")) == Some(hidden))
+        };
+        any(true) && any(false)
+    }
+
+    pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
+        let hides = |style: &Value| boolean(field(style.get("rPr"), "hidden")) == Some(true);
+        let mut current = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let mut seen = HashSet::new();
+        while let Some(style) = current {
+            if hides(style) || array(style.get("tblStylePr")).iter().any(hides) {
+                return true;
+            }
+            current = string(style.get("basedOn"))
+                .filter(|id| seen.insert(*id))
+                .and_then(|id| self.styles.style(id));
+        }
+        false
+    }
+
     /// The paragraph style that applies when a paragraph names none or an undefined one.
     pub(crate) fn default_paragraph_style(&self) -> Option<&str> {
         self.styles.default_paragraph.as_deref()
@@ -1429,6 +1458,14 @@ impl SourceMetadata {
             field(self.styles.style(style_id), "pPr"),
             "outlineLevel",
         ))
+    }
+
+    pub(crate) fn hidden_result_run(&self, style: Option<&str>, run: &Value, text: &str) -> bool {
+        let formatting = self
+            .styles
+            .effective_run_formatting(style, run.get("formatting"));
+        boolean(field(formatting.as_ref(), "hidden")) == Some(true)
+            && cached_run_texts(run).flat_map(str::bytes).eq(text.bytes())
     }
 
     /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
@@ -1462,6 +1499,9 @@ impl SourceMetadata {
     }
 
     pub(crate) fn run_revision(&self, story: &str, para_id: &str) -> bool {
+        if self.structure.run_revisions.is_empty() {
+            return false;
+        }
         self.structure
             .run_revisions
             .contains(&(story.to_owned(), para_id.to_owned()))
