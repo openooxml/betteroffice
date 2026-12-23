@@ -1403,6 +1403,10 @@ impl SourceMetadata {
         self.read.comment_writes = CommentWrites::watch(doc);
     }
 
+    pub(crate) fn styles(&self) -> StyleResolver {
+        self.styles.clone()
+    }
+
     pub(crate) fn has_style(&self, style_id: &str) -> bool {
         self.styles.style(style_id).is_some()
     }
@@ -8894,15 +8898,22 @@ pub(crate) fn seed_blocks(
     source: Option<&SourceMetadata>,
     stories: &[(String, &[Value])],
 ) -> Result<Provenance, String> {
-    let mut context = scratch_context(
-        source
-            .map(|source| source.styles.clone())
-            .unwrap_or_default(),
-        doc.package_depth.get(),
-    );
+    let mut styles = source.map(SourceMetadata::styles).unwrap_or_default();
+    seed_styled_blocks(doc, &mut styles, stories)
+}
+
+/// [`seed_blocks`] with a style resolver the caller keeps, so many small stories share one copy
+/// of the styles and what it already resolved.
+pub(crate) fn seed_styled_blocks(
+    doc: &EditingDoc,
+    styles: &mut StyleResolver,
+    stories: &[(String, &[Value])],
+) -> Result<Provenance, String> {
+    let mut context = scratch_context(std::mem::take(styles), doc.package_depth.get());
     for (story, blocks) in stories {
         visit_story(&mut context, story.clone(), blocks, scratch_options());
     }
+    *styles = std::mem::take(&mut context.styles);
     doc.create_empty_stories(
         &context
             .plans

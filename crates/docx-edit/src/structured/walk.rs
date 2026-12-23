@@ -26,7 +26,7 @@ use crate::read_types::{
     block_control_id, control_metadata, inline_control_id, nested_control_id, payload_json,
     payload_str as any_str,
 };
-use crate::seed::{SourceMetadata, numeric_field_instruction};
+use crate::seed::{SourceMetadata, StyleResolver, numeric_field_instruction};
 use crate::sticky_positions::sticky_offset;
 use crate::target::{EditTextView, StoryView, TextPosition, Views, drawing_from_payload};
 use crate::{
@@ -696,6 +696,8 @@ struct Exporter<'a> {
     comment_ids: BTreeSet<String>,
     /// Private documents for comment bodies and field results, one per walk reading at once.
     scratch: Vec<Rc<EditingDoc>>,
+    /// The document's styles as every private document is seeded with them.
+    scratch_styles: Option<StyleResolver>,
     /// How many private documents a walk is reading now: the first that many, which seeding
     /// never writes to.
     reading: usize,
@@ -818,6 +820,7 @@ impl<'a> Exporter<'a> {
             story_ids: BTreeSet::new(),
             comment_ids: BTreeSet::new(),
             scratch: Vec::new(),
+            scratch_styles: None,
             reading: 0,
             scratch_stories: 0,
             projected_result: None,
@@ -1247,8 +1250,12 @@ impl<'a> Exporter<'a> {
         }
         let doc = Rc::clone(&self.scratch[self.reading]);
         doc.package_depth.set(self.package_depth);
+        let source = self.source;
+        let styles = self
+            .scratch_styles
+            .get_or_insert_with(|| source.map(SourceMetadata::styles).unwrap_or_default());
         let provenance =
-            crate::seed::seed_blocks(&doc, self.source, &[(story.to_owned(), blocks)])?;
+            crate::seed::seed_styled_blocks(&doc, styles, &[(story.to_owned(), blocks)])?;
         Ok((doc, provenance))
     }
 
