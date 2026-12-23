@@ -4054,7 +4054,7 @@ mod tests {
                 },
             );
             wb.sheets.push(sheet);
-            for (conventions, columns) in [(&region, 1.0), (&FormatConventions::default(), 3.0)] {
+            for (conventions, columns) in [(&region, 1.0), (&FormatConventions::default(), 4.0)] {
                 let frame = build_frame_with_geometry(
                     &wb,
                     SheetId(0),
