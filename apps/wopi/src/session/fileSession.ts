@@ -1336,7 +1336,12 @@ export class FileSession {
           }
           return this.#saveCurrentConflict(current, tried);
         }
-        if (this.#connectedEditors().length === 0) this.#putLast(current);
+        if (this.#connectedEditors().length === 0) {
+          this.#putLast(current);
+          tried.add(current.accessToken);
+          tokenUser = kind === "server" ? this.#pickToken([], tried) : null;
+          if (tokenUser) continue;
+        }
         this.#emit("saveFailed", { kind });
         this.#log("error", this.#scrub(`save failed (${kind})`));
         return { saved: false, itemVersion: this.#itemVersion, by: current.id };

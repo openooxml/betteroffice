@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { initEngines } from "../replica/engines";
 import { openFreshClient, openTestClient, sourceBytes, type TestClient } from "../../test/replica/clients";
 import { addToken, makeHarness, SRC, type Harness } from "../../test/session/harness";
-import { AUTOSAVE_DEBOUNCE_MS, LOCK_REFRESH_MS, type FileSession } from "./fileSession";
+import { AUTOSAVE_DEBOUNCE_MS, HOLD_FLUSH_MS, LOCK_REFRESH_MS, type FileSession } from "./fileSession";
 
 beforeAll(async () => {
   await initEngines();
@@ -391,6 +391,29 @@ describe("the token of a user who left", () => {
       refused = false;
       await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
       expect(putTokens(h)).toEqual(["tok-a", "tok-b", "tok-a"]);
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
+  test("gets a turn in every try, however many left whose uploads always fail", async () => {
+    const h = refusingHost({});
+    const others = ["tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h"];
+    for (const token of others) addToken(h, token, `user-${token.at(-1)}`);
+    const a = await joinEditor(h, "tok-a");
+    const { session } = a;
+    const left = [a];
+    for (const token of others) left.push(await joinEditor(h, token));
+    let failures = 1;
+    refuse(h, (request, token) => overrideOf(request) === "PUT" && (token !== "tok-a" || failures-- > 0) && 503);
+    const typing = await typist(session, a);
+    try {
+      typing.type("kept ");
+      for (const { user } of left) await session.leave(user.id);
+      expect(putTokens(h)).toEqual(["tok-h", "tok-a", ...others.slice(0, -1)]);
+      await h.clock.advance(HOLD_FLUSH_MS);
       expect(await saved(h, "kept")).toBe(true);
     } finally {
       typing.destroy();
