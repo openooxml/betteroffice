@@ -253,16 +253,18 @@ mod tests {
             let styles = json!({"docDefaults": {"rPr": {"fontSize": size}}});
             StyleResolver::new(Some(&styles))
         };
-        for size in [20, 22, 24, 26, 20, 26, 22] {
-            let styles = sized(size);
-            seed(&doc, Some(&styles));
-            let seeded = serde_json::to_string(&*doc.shape_style_resolver().unwrap()).unwrap();
-            assert_eq!(seeded, serde_json::to_string(&styles).unwrap());
+        for remove in [false, true] {
+            for size in [20, 22, 24, 26, 28, 30, 20, 30, 22, 28] {
+                if remove {
+                    seed(&doc, None);
+                    assert!(doc.shape_style_resolver().is_none());
+                }
+                let styles = sized(size);
+                seed(&doc, Some(&styles));
+                let seeded = serde_json::to_string(&*doc.shape_style_resolver().unwrap()).unwrap();
+                assert_eq!(seeded, serde_json::to_string(&styles).unwrap());
+            }
         }
-        seed(&doc, None);
-        assert!(doc.shape_style_resolver().is_none());
-        seed(&doc, Some(&sized(22)));
-        assert!(doc.shape_style_resolver().is_some());
     }
 
     #[test]

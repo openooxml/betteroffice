@@ -141,15 +141,15 @@ pub(crate) fn seed_entry(
         }
         return;
     };
-    if previous.is_some() || txn.before_state().get(&yrs::ClientID::new(client)) != 0 {
-        if previous != Some(Out::Any(value.clone())) {
-            map.insert(&mut txn, key, value);
-        }
-        return;
+    if previous.is_none() {
+        let update = seed_marker(client, root, key, value.clone());
+        txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
+            .expect("a one-entry update applies");
     }
-    let update = seed_marker(client, root, key, value);
-    txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
-        .expect("a one-entry update applies");
+    // A removed entry can still win over the one just applied.
+    if map.get(&txn, key) != Some(Out::Any(value.clone())) {
+        map.insert(&mut txn, key, value);
+    }
 }
 
 fn seed_marker(client: u64, root: &'static str, key: &'static str, value: Any) -> Vec<u8> {
@@ -9955,6 +9955,26 @@ mod tests {
             let merged = cell_spacing_entry(left.yrs_doc());
             assert!(merged == a || merged == b);
             assert_eq!(merged, cell_spacing_entry(right.yrs_doc()));
+        }
+    }
+
+    #[test]
+    fn a_removed_cell_spacing_decision_can_be_seeded_again() {
+        let spacings = [("N", false), ("N", true), ("Other", false), ("Other", true)];
+        for first in spacings {
+            for second in spacings {
+                let doc = EditingDoc::new(2);
+                seed_cell_edge_spacing(&doc, Some(first));
+                seed_cell_edge_spacing(&doc, None);
+                assert_eq!(cell_spacing_entry(doc.yrs_doc()), None);
+                seed_cell_edge_spacing(&doc, Some(second));
+                let fresh = EditingDoc::new(3);
+                seed_cell_edge_spacing(&fresh, Some(second));
+                assert_eq!(
+                    cell_spacing_entry(doc.yrs_doc()),
+                    cell_spacing_entry(fresh.yrs_doc())
+                );
+            }
         }
     }
 
