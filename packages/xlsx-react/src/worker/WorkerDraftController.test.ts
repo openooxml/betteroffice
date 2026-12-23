@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { createElement } from 'react';
 import type { Direction, Selection } from '@betteroffice/xlsx';
+import type { FormatConventions } from '../formatLocale';
 import type { PeerlessWorkerInputCoordinator, PeerlessWorkerPendingInput } from '../commands/peerlessWorkerInputCoordinator';
 import { WorkerDraftController, type WorkerNativeDraft } from './WorkerDraftController';
 
@@ -19,7 +20,7 @@ function setup(defer?: (task: () => void, pendingOnly?: boolean) => boolean,
   const prefill = mock(() => new Promise<string>((done) => { resolve = done; }));
   const edits: WorkerNativeDraft[] = [];
   const state = { navigation: 0, identity: 'book', sheet: 0, throughSeq: 0, pending: false, valueRevision: 'v1',
-    separators: undefined as { decimal: string; group: string } | undefined,
+    separators: undefined as FormatConventions | undefined,
     selection: { anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } } as Selection };
   const select = mock((_sheet: number, _cell: { row: number; col: number }, _move?: Direction) => {});
   const focus = mock(() => {});
@@ -198,9 +199,12 @@ describe('loading cell input', () => {
     });
   }
 
-  for (const changed of ['identity', 'navigation', 'sheet', 'anchor', 'value'] as const) {
+  for (const changed of ['identity', 'navigation', 'sheet', 'anchor', 'value', 'month names'] as const) {
     test(`discards the focused input preview after ${changed} changes`, () => {
       const { controller, state } = setup();
+      const inLanguage = (language: string, month: string): FormatConventions => ({ decimal: ',', group: '.', dates: {
+        language, shortDate: 'dd/mm/yyyy', longDate: 'd mmmm yyyy', time: 'hh:mm:ss', months: Array(12).fill(month) } });
+      state.separators = inLanguage('it', 'maggio');
       controller.focusedCellInput = {
         identity: controller.focusedCellIdentity,
         value: 'stale',
@@ -209,7 +213,8 @@ describe('loading cell input', () => {
       else if (changed === 'navigation') state.navigation++;
       else if (changed === 'sheet') state.sheet++;
       else if (changed === 'anchor') state.selection.anchor = { row: 1, col: 0 };
-      else state.valueRevision = 'v2';
+      else if (changed === 'value') state.valueRevision = 'v2';
+      else state.separators = inLanguage('pt', 'maio');
       controller.open();
       expect(controller.getSnapshot().cell?.value).toBe('');
     });

@@ -669,9 +669,12 @@ fn regional_date(raw: &str, dates: &DateConventions) -> Option<(Option<i64>, i64
         .strip_suffix('.')
         .filter(|_| dot || named)
         .unwrap_or(raw);
+    let doubled = |gap: &str| {
+        let marks: String = gap.chars().filter(|c| "/-,.".contains(*c)).collect();
+        marks == ".." || marks.strip_prefix('.').unwrap_or(&marks).len() > 1
+    };
     if !(fields.starts_with(char::is_alphanumeric) && fields.ends_with(char::is_alphanumeric))
-        || raw.contains("..")
-        || raw.split(['/', '-']).any(|part| part.trim().is_empty())
+        || fields.split(char::is_alphanumeric).any(doubled)
     {
         return None;
     }

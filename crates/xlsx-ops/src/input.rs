@@ -934,6 +934,8 @@ mod tests {
                 ("Dez.-31", None),
                 ("31--Dec", None),
                 ("31..Dezember", None),
+                ("31. .Dezember 2026", None),
+                ("31,,Dezember 2026", None),
                 ("31 - Dec", if us { None } else { dec }),
                 ("31/Dec.", if us { None } else { dec }),
             ] {

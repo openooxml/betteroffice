@@ -1047,7 +1047,7 @@ fn renders_output_agrees_with_format_value_for_every_builtin_code() {
             let formatted = format_value(value, code, DateSystem::V1900);
             let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
             assert_eq!(
-                renders_output(value, code, DateSystem::V1900),
+                renders_output(value, code, DateSystem::V1900, None),
                 expected,
                 "code {code:?} value {value:?} -> {:?}",
                 formatted.text
@@ -1061,8 +1061,8 @@ fn renders_output_agrees_with_format_value_for_every_token_class() {
     let tokens = [
         "0", "#", "?", ".", "#.##", "#,##0", "#,", ",", "%", "\"x\"", "\"\"", "\\x", "_x", "*x",
         "@", "General", "E+", "E-", "?/?", "?/8", "# ?/?", "#/#", "/", "yy", "mm", "dd", "hh",
-        "h:mm", "ss", "[h]", "AM/PM", "ss.000", "[Red]", "[>0]", "[$-409]", "[$$-409]", "\"x", "[",
-        "\\", "_", "*",
+        "h:mm", "ss", "[h]", "AM/PM", "ss.000", "[Red]", "[>0]", "[$-409]", "[$$-409]", "[$-F800]",
+        "[$-F400]", "\"x", "[", "\\", "_", "*",
     ];
     let values = [
         num(0.0),
@@ -1088,17 +1088,26 @@ fn renders_output_agrees_with_format_value_for_every_token_class() {
             value: ErrorValue::Div0,
         },
     ];
+    let region: FormatConventions = serde_json::from_value(serde_json::json!({
+        "decimal": ",", "group": ".", "dates": {
+            "language": "de", "shortDate": "dd.mm.yyyy", "longDate": "dddd, d. mmmm yyyy",
+            "time": "hh:mm:ss"
+        }
+    }))
+    .unwrap();
     let check = |code: &str| {
         for value in &values {
             for ds in [DateSystem::V1900, DateSystem::V1904] {
-                let formatted = format_value(value, code, ds);
-                let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
-                assert_eq!(
-                    renders_output(value, code, ds),
-                    expected,
-                    "code {code:?} value {value:?} date system {ds:?} -> {:?}",
-                    formatted.text
-                );
+                for conventions in [&FormatConventions::default(), &region] {
+                    let formatted = format_value_with_separators(value, code, ds, conventions);
+                    let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
+                    assert_eq!(
+                        renders_output(value, code, ds, conventions.dates.as_deref()),
+                        expected,
+                        "code {code:?} value {value:?} date system {ds:?} -> {:?}",
+                        formatted.text
+                    );
+                }
             }
         }
     };

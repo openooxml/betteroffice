@@ -235,12 +235,17 @@ pub fn format_value_with_separators(
 /// emptiness rule as `FormattedValue` consumers, but decides the sections that
 /// cannot come out empty without building the string.
 #[doc(hidden)]
-pub fn renders_output(value: &CellValue, code: &str, date_system: DateSystem) -> bool {
+pub fn renders_output(
+    value: &CellValue,
+    code: &str,
+    date_system: DateSystem,
+    dates: Option<&DateConventions>,
+) -> bool {
     match value {
         CellValue::Empty => false,
         CellValue::Bool { .. } | CellValue::Error { .. } => true,
         CellValue::Text { value } => text_renders_output(value, code),
-        CellValue::Number { value } => number_renders_output(*value, code, date_system),
+        CellValue::Number { value } => number_renders_output(*value, code, date_system, dates),
     }
 }
 
@@ -267,7 +272,12 @@ fn text_renders_output(text: &str, code: &str) -> bool {
     })
 }
 
-fn number_renders_output(n: f64, code: &str, ds: DateSystem) -> bool {
+fn number_renders_output(
+    n: f64,
+    code: &str,
+    ds: DateSystem,
+    dates: Option<&DateConventions>,
+) -> bool {
     let trimmed = code.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("general") {
         return true;
@@ -281,6 +291,7 @@ fn number_renders_output(n: f64, code: &str, ds: DateSystem) -> bool {
     // a date, general, scientific or fraction section always writes something:
     // a date or `#######`, a general number, `E..`, or a slash or its padding.
     if sec.has_date()
+        || dates.is_some_and(|dates| dates.system_pattern(sec).is_some())
         || sec.fraction.is_some()
         || degrades_to_general(sec)
         || sec.has(|t| matches!(t, Tok::General | Tok::Exp(_)))

@@ -2494,11 +2494,13 @@ fn spill_clip(
     else {
         return cell_box.clip;
     };
+    let dates = fx.conventions.dates.as_deref();
     let mut blank = |col: u32| {
         let neighbour = CellRef::new(at.row, col);
         merges.covering(neighbour).is_none()
             && sheet.cell(neighbour).is_none_or(|cell| {
-                !renders_output(&cell.value, &fx.xf(cell.style).format_code, date_system)
+                let xf = fx.xf(cell.style);
+                !renders_output(&cell.value, &xf.format_code, date_system, dates)
             })
             && !draws_hyperlink_label(links, neighbour)
     };
@@ -4016,6 +4018,65 @@ mod tests {
             })
             .unwrap();
         assert_eq!((clip.x, clip.w), (dc, dc));
+    }
+
+    #[test]
+    fn spilling_text_stops_at_a_system_date_of_the_region() {
+        let region: FormatConventions = serde_json::from_value(serde_json::json!({
+            "decimal": ",", "group": ".", "dates": {
+                "language": "de", "shortDate": "dd.mm.yyyy", "longDate": "d. mmmm yyyy",
+                "time": "hh:mm:ss"
+            }
+        }))
+        .unwrap();
+        let long = "a very long label that overflows its cell";
+        let dc = geometry::col_chars_to_px(geometry::DEFAULT_COL_WIDTH_CHARS);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: dc * 3.0,
+            height: 100.0,
+        };
+        for code in ["[$-F800]", "[$-F400]"] {
+            let mut wb = Workbook::default();
+            wb.styles.num_fmts.push((164, code.into()));
+            wb.styles.cell_xfs.push(Xf {
+                num_fmt_id: Some(164),
+                ..Xf::default()
+            });
+            let mut sheet = Sheet::new("Sheet1");
+            sheet.set_cell(CellRef::new(0, 0), text_cell(long));
+            sheet.set_cell(
+                CellRef::new(0, 1),
+                Cell {
+                    style: Some(0),
+                    ..num_cell(46054.0)
+                },
+            );
+            wb.sheets.push(sheet);
+            for (conventions, columns) in [(&region, 1.0), (&FormatConventions::default(), 3.0)] {
+                let frame = build_frame_with_geometry(
+                    &wb,
+                    SheetId(0),
+                    &vp,
+                    &[],
+                    &[],
+                    |_| -> Result<ChartSpace, _> { unreachable!() },
+                    None,
+                    None,
+                    None,
+                    None,
+                    conventions,
+                    |_, _| CellFormats::new(),
+                )
+                .unwrap();
+                let clip = frame.commands.iter().find_map(|command| match command {
+                    DrawCmd::Text { text, clip, .. } if &**text == long => Some(*clip),
+                    _ => None,
+                });
+                assert_eq!(clip.unwrap().w, dc * columns, "{code}");
+            }
+        }
     }
 
     #[test]
