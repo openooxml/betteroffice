@@ -15,7 +15,7 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    is_connector_geometry, normalized_background, shape_fill, stroked_outline,
+    clamp_adjustment, is_connector_geometry, normalized_background, shape_fill, stroked_outline,
     validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
@@ -1409,12 +1409,8 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             let adjusted: BTreeMap<_, _> = adjustments
                 .iter()
                 .map(|(name, value)| {
-                    let maximum = if shape.geometry == "roundRect" && name == "adj" {
-                        0.5
-                    } else {
-                        1.0
-                    };
-                    (name.clone(), value.clamp(0.0, maximum))
+                    let value = clamp_adjustment(&shape.geometry, name, *value);
+                    (name.clone(), value)
                 })
                 .collect();
             let effect = (shape.adjust_values != adjusted).then_some(Effect::Adjust(adjusted));
