@@ -4,6 +4,7 @@ import type { ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
 import type { DisplayListQueries } from '@betteroffice/docx/layout/render';
 import { presentedWorkerVersion } from '../internals/layoutProvenance';
 import { ViewerOutlineReads } from '../internals/viewerOutlineReads';
+import { hasEditorWorkerProposalRounds, registeredWorkerProposalAuthority } from '../internals/workerProposalAuthority';
 import type { PagedEditorRef } from '../PagedEditor';
 
 /** The body's headings as the engine classifies them, with their display positions. */
@@ -16,10 +17,20 @@ export function collectYrsHeadings(editor: PagedEditorRef | null): HeadingInfo[]
     session.headings('body').map((entry) => [entry.paraId, entry.heading.outlineLevel])
   );
   if (levels.size === 0) return headings;
+  const proposalRevisions = new Set(session.getProposals().proposals.flatMap((proposal) => proposal.revisionIds));
+  if (hasEditorWorkerProposalRounds(session)) {
+    for (const proposal of registeredWorkerProposalAuthority(session)?.snapshot()?.proposals ?? []) {
+      for (const id of proposal.revisionIds) proposalRevisions.add(id);
+    }
+  }
   const parts: string[] = [];
   for (const segment of session.storySegments('body')) {
     if (segment.kind === 'text') {
-      if (segment.attributes?.del != null) continue;
+      const deletion = segment.attributes?.del as { revisionId?: unknown; id?: unknown } | undefined;
+      if (deletion != null) {
+        const id = deletion.revisionId ?? deletion.id;
+        if (typeof id !== 'string' || !proposalRevisions.has(id)) continue;
+      }
       parts.push(segment.text);
       continue;
     }

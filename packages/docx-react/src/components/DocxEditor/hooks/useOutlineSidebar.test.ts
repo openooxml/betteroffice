@@ -72,3 +72,46 @@ test('editor and viewer outlines omit suggested deletions and wholly deleted hea
     session.destroy();
   }
 });
+
+test('editor outline keeps a rejected host deletion and hides an ordinary deletion', async () => {
+  const session = await createYrsSession();
+  try {
+    session.openDocx(sidebarDocx(), true);
+    session.deleteRange({
+      story: 'body',
+      start: { paraId: '00000004', offset: 0 },
+      end: { paraId: '00000004', offset: 'Second '.length },
+    }, { name: 'Reviewer', date: '2026-10-03T00:00:00Z' });
+    const proposed = session.proposeChanges({
+      expectVersion: session.version(),
+      proposals: [{
+        id: 'remove-first',
+        paragraph: {
+          kind: 'persisted',
+          story: { partUri: '/word/document.xml', kind: 'body' },
+          paraId: '00000001',
+        },
+        suggest: { author: 'Assistant', date: '2026-10-04T00:00:00Z' },
+        op: 'replaceText',
+        search: 'First ',
+        replaceWith: '',
+      }],
+    });
+    if (!proposed.ok) throw new Error(proposed.failure.message);
+    const rejected = session.setProposalStates({
+      expectVersion: session.version(),
+      expectPreviewVersion: proposed.snapshot.previewVersion,
+      changes: [{ id: 'remove-first', state: 'rejected' }],
+    });
+    if (!rejected.ok) throw new Error(rejected.failure.message);
+    const editor = {
+      getYrsSession: () => session,
+      yrsLocToDisplayPosition: () => 3,
+    } as unknown as PagedEditorRef;
+    expect(collectYrsHeadings(editor).map(({ text, level }) => [text, level])).toEqual([
+      ['First heading', 0], ['heading', 1],
+    ]);
+  } finally {
+    session.destroy();
+  }
+});

@@ -135,3 +135,51 @@ test('outline headings match accepted paragraph text and search results', async 
     }
   }
 });
+
+test('outline keeps host proposal deletions in every state and hides ordinary deletions', async () => {
+  const session = await createYrsSession();
+  try {
+    session.openDocx(sidebarDocx(), true);
+    session.deleteRange({
+      story: 'body',
+      start: { paraId: '00000004', offset: 0 },
+      end: { paraId: '00000004', offset: 'Second '.length },
+    }, { name: 'Reviewer', date: '2026-10-03T00:00:00Z' });
+    const proposed = session.proposeChanges({
+      expectVersion: session.version(),
+      proposals: [{
+        id: 'remove-first',
+        paragraph: {
+          kind: 'persisted',
+          story: { partUri: '/word/document.xml', kind: 'body' },
+          paraId: '00000001',
+        },
+        suggest: { author: 'Assistant', date: '2026-10-04T00:00:00Z' },
+        op: 'replaceText',
+        search: 'First ',
+        replaceWith: '',
+      }],
+    });
+    if (!proposed.ok) throw new Error(proposed.failure.message);
+    expect(readOutlineHeadings(session, session.version())!.map(({ text }) => text))
+      .toEqual(['heading', 'heading']);
+
+    const outline = () => {
+      const ids = new Set(session.getProposals().proposals.flatMap((proposal) => proposal.revisionIds));
+      return readOutlineHeadings(session, session.version(), ids)!.map(({ text }) => text);
+    };
+    const expected = ['First heading', 'heading'];
+    expect(outline()).toEqual(expected);
+    for (const state of ['rejected', 'accepted'] as const) {
+      const result = session.setProposalStates({
+        expectVersion: session.version(),
+        expectPreviewVersion: session.getProposals().previewVersion,
+        changes: [{ id: 'remove-first', state }],
+      });
+      if (!result.ok) throw new Error(result.failure.message);
+      expect(outline()).toEqual(expected);
+    }
+  } finally {
+    session.destroy();
+  }
+});

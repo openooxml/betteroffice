@@ -95,7 +95,8 @@ export function readAdjacentRevision(
 
 export function readOutlineHeadings(
   reader: DocxSidebarReader,
-  expectVersion: string
+  expectVersion: string,
+  proposalRevisions?: ReadonlySet<string>
 ): DocxOutlineHeading[] | null {
   if (reader.version() !== expectVersion) return null;
   const levels = new Map(
@@ -104,11 +105,15 @@ export function readOutlineHeadings(
   const headings: DocxOutlineHeading[] = [];
   if (levels.size === 0) return headings;
   const projection = createYrsSidebarProjection(reader);
-  // Outline text uses the accepted view up to each paragraph's pilcrow.
+  // Host proposal decisions affect rendering only, so their text stays in the outline until withdrawal.
   const parts: string[] = [];
   for (const segment of reader.storySegments('body')) {
     if (segment.kind === 'text') {
-      if (segment.attributes?.del != null) continue;
+      const deletion = segment.attributes?.del as { revisionId?: unknown; id?: unknown } | undefined;
+      if (deletion != null) {
+        const id = deletion.revisionId ?? deletion.id;
+        if (typeof id !== 'string' || !proposalRevisions?.has(id)) continue;
+      }
       parts.push(segment.text);
       continue;
     }

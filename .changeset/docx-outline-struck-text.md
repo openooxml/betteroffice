@@ -3,4 +3,4 @@
 '@betteroffice/docx-react': patch
 ---
 
-The document outline now hides words marked for deletion and omits headings with no text left.
+The document outline now hides tracked deletions except those in host proposals and omits headings with no text left.
