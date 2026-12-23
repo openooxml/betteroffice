@@ -2543,13 +2543,13 @@ impl StyleResolver {
         let Some(definitions) = object(definitions) else {
             return Self::default();
         };
-        let styles = array(definitions.get("styles"))
-            .iter()
-            .filter_map(|style| {
-                let style_id = string(field(Some(style), "styleId"))?;
-                Some((style_id.to_owned(), style.clone()))
-            })
-            .collect();
+        let mut styles = BTreeMap::new();
+        for style in array(definitions.get("styles")) {
+            let Some(style_id) = string(field(Some(style), "styleId")) else {
+                continue;
+            };
+            styles.insert(style_id.to_owned(), style.clone());
+        }
         let mut resolver = Self {
             enabled: true,
             styles: Arc::new(styles),
@@ -8915,7 +8915,7 @@ pub(crate) fn seed_styled_blocks(
     for (story, blocks) in stories {
         visit_story(&mut context, story.clone(), blocks, scratch_options());
     }
-    *styles = std::mem::take(&mut context.styles);
+    *styles = context.styles;
     doc.create_empty_stories(
         &context
             .plans
