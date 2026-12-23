@@ -12,6 +12,8 @@ pub(super) struct Boxes {
     pending: HashMap<String, DrawingText>,
     pub(super) by_block: TextBoxes,
     pub(super) cost: (usize, usize),
+    /// Blocks of every box read so far.
+    pub(super) read: usize,
 }
 
 impl Boxes {
@@ -119,6 +121,7 @@ impl Exporter<'_> {
                     .unzip();
                 if has_text(&blocks, self.options.markdown) {
                     self.pending.extend(notes.into_iter().flatten().chain(rest));
+                    self.boxes.read += count_blocks(&blocks);
                     stories.push(blocks);
                 } else {
                     self.building = before;

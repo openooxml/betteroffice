@@ -3009,8 +3009,12 @@ fn a_cut_table_keeps_the_boxes_of_its_kept_rows() {
             format!("<w:tr><w:tc><w:p>{cell}{boxed}</w:p></w:tc></w:tr>")
         })
         .collect();
-    let grid = r#"<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#;
-    let bytes = Package::new(&format!("<w:tbl>{grid}{rows}</w:tbl>")).bytes();
+    let table = |rows: &str| {
+        let grid = r#"<w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#;
+        Package::new(&format!("<w:tbl>{grid}{rows}</w:tbl>")).bytes()
+    };
+    let bytes = table(&rows);
+    let full = export_docx_markdown(&bytes, &options(RevisionView::Accepted)).unwrap();
     for (max_bytes, max_blocks) in [(Some(2_048), None), (None, Some(20))] {
         let options = ExportOptions {
             max_bytes,
@@ -3018,13 +3022,28 @@ fn a_cut_table_keeps_the_boxes_of_its_kept_rows() {
             ..options(RevisionView::Accepted)
         };
         let cut = export_docx_markdown(&bytes, &options).unwrap();
-        assert!(cut.truncated && cut.markdown.ends_with("</table>\n"));
-        let kept = cut.markdown.matches("<tr>").count();
+        assert!(cut.truncated);
+        let rows = cut.markdown.strip_suffix("</table>\n").unwrap();
+        assert!(full.markdown.starts_with(rows));
+        let kept = rows.matches("<tr>").count();
         assert!((1..40).contains(&kept));
-        assert!(max_blocks.is_none_or(|limit| 1 + 2 * kept <= limit as usize));
-        assert_eq!(cut.markdown.matches("<blockquote>").count(), kept);
-        assert!(cut.markdown.contains(&format!("Box {kept}.")));
+        assert_eq!(rows.matches("<blockquote>").count(), kept);
+        if max_blocks.is_some() {
+            assert_eq!(kept, 9);
+        }
     }
+
+    let boxed = group_run(1, &box_shape(2, &format!("<w:p>{}</w:p>", run("Inside"))));
+    let field = format!(r#"<w:fldSimple w:instr=" AUTHOR ">{boxed}</w:fldSimple>"#);
+    let rows = [field, run("Next")]
+        .map(|cell| format!("<w:tr><w:tc><w:p>{cell}</w:p></w:tc></w:tr>"))
+        .concat();
+    let options = ExportOptions {
+        max_blocks: Some(3),
+        ..options(RevisionView::Accepted)
+    };
+    let cut = export_docx_markdown(&table(&rows), &options).unwrap();
+    assert!(cut.markdown.contains("Inside") && !cut.markdown.contains("Next"));
 }
 
 #[test]

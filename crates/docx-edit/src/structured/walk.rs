@@ -4021,11 +4021,13 @@ impl<'a> Exporter<'a> {
             "content": nodes,
         });
         let before = self.building.0;
+        let boxes = self.boxes.read;
         self.wrappers += usize::from(!output);
         let built = self.scratch_blocks(ctx, &story, &[paragraph], owner, depth);
         if !output {
             self.wrappers -= 1;
-            self.building.0 = before;
+            // Only the boxes inside the wrapper are output.
+            self.building.0 = before + self.boxes.read - boxes;
         }
         let Ok(built) = built else {
             self.note(
