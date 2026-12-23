@@ -776,6 +776,34 @@ fn reopening_after_enter_at_a_section_end_keeps_both_paragraph_keys_reserved() {
 }
 
 #[test]
+fn rejecting_a_paragraph_change_after_enter_keeps_one_section_end() {
+    let centered = ParaAttrDelta {
+        alignment: Patch::Set("center".into()),
+        ..ParaAttrDelta::default()
+    };
+    for offset in [0, 3, 6] {
+        let (doc, ids) = section_story();
+        let change = doc
+            .set_paragraph_attrs(&sug("Ada"), &ParaSelector::One(ids[1].clone()), &centered)
+            .unwrap();
+        doc.split_paragraph(&ctx(), Position::new("body", 2 + offset), None)
+            .unwrap();
+        doc.reject_change(
+            &ctx(),
+            &ChangeTarget::Revision(change.revision_ids[0].clone()),
+        )
+        .unwrap();
+        let paragraphs = doc.paragraphs("body").unwrap();
+        assert_eq!(paragraphs.len(), 4);
+        for p in paragraphs {
+            assert_eq!(active(&p.properties, "sectPr"), p.para_id == ids[1]);
+            assert_ne!(p.properties.get("alignment"), Some(&Any::from("center")));
+            assert!(!active(&p.properties, "pPrChange"));
+        }
+    }
+}
+
+#[test]
 fn accepting_or_rejecting_a_suggested_split_keeps_the_same_section_end() {
     for accept in [false, true] {
         let (doc, id) = doc_with("Ending");
