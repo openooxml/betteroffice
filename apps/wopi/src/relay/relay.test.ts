@@ -498,11 +498,12 @@ describe("collab relay", () => {
       return { frames, closed, socket, readAll: () => { queued = 0; relay.drained(socket); relay.websocket.pong(socket, ping); } };
     };
     const peer = connect(0, 0);
-    const announce = encodeAwarenessFrame([{ clientId: 954001, clock: 1, state: { user: { name: "Peer", color: "#000000" }, cursor: null } }]);
-    const blocked = connect(1, limit - announce.byteLength - 10 + 1);
-    const fits = connect(2, limit - announce.byteLength - 10);
-    relay.handleMessage(peer.socket, announce);
-    expect(fits.frames.map((frame) => frame.byteLength)).toEqual([announce.byteLength]);
+    const leave = (clock: number) => encodeAwarenessFrame([{ clientId: 954001, clock, state: null }]);
+    const size = leave(1).byteLength;
+    const blocked = connect(1, limit - size - 10 + 1);
+    const fits = connect(2, limit - size - 10);
+    relay.handleMessage(peer.socket, leave(1));
+    expect(fits.frames).toEqual([leave(1)]);
     expect(fits.closed).toEqual([]);
     expect(relay.hasSocket(session, joins[2]!.user.id)).toBe(true);
     expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(false);
@@ -512,10 +513,10 @@ describe("collab relay", () => {
 
     const entries = Array.from({ length: 300 }, (_, i) => [...encodeVarUint(1000 + i), ...encodeVarUint(1)]);
     const vector = Uint8Array.from([...encodeVarUint(entries.length), ...entries.flat()]);
-    const owed = connect(1, limit - vector.byteLength - announce.byteLength);
+    const owed = connect(1, limit - vector.byteLength - size);
     relay.handleMessage(owed.socket, encodeSyncStep1(vector));
     expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(true);
-    relay.handleMessage(peer.socket, encodeAwarenessFrame([{ clientId: 954001, clock: 2, state: { user: { name: "Peer", color: "#000000" }, cursor: null } }]));
+    relay.handleMessage(peer.socket, leave(2));
     expect(owed.frames).toEqual([]);
     expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(false);
 
