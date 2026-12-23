@@ -475,8 +475,8 @@ pub fn paragraph_occurrences_with_body_tables(
                     let block = if depth == 3 { 0 } else { last };
                     valid &= sections.insert((name, depth), block) != Some(block);
                 }
-                "tc" | "vMerge" | "ins" | "del" | "footnoteRef" | "endnoteRef" | "commentReference"
-                | "footnoteReference" | "endnoteReference" => valid = false,
+                "tc" | "vMerge" | "ins" | "del" | "footnoteRef" | "endnoteRef"
+                | "commentReference" | "footnoteReference" | "endnoteReference" => valid = false,
                 "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" => {
                     valid &= tag.empty && attribute(tag, "w:id").is_some();
                 }
