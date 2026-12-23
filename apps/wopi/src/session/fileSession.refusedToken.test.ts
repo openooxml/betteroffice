@@ -145,6 +145,48 @@ describe("a token the host refuses", () => {
     });
   }
 
+  for (const status of [401, 403]) {
+    test(`with ${status} counts once for a user who has the file open five times`, async () => {
+      const statuses: Record<string, number> = {};
+      const h = refusingHost(statuses);
+      const { session } = await joinEditor(h, "tok-a");
+      for (let again = 0; again < 4; again++) await joinEditor(h, "tok-a");
+      const b = await joinEditor(h, "tok-b");
+      const typing = await typist(session, b);
+      try {
+        typing.type("one-user ");
+        statuses["tok-a"] = status;
+        await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+        expect(putTokens(h)).toEqual(["tok-a", "tok-b"]);
+        expect(await saved(h, "one-user")).toBe(true);
+      } finally {
+        typing.destroy();
+        session.abandon();
+      }
+    });
+  }
+
+  test("with 401 for all writers but the last still saves at once", async () => {
+    const statuses: Record<string, number> = {};
+    const h = refusingHost(statuses);
+    const tokens = ["tok-a", "tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h"];
+    for (const token of tokens) addToken(h, token, `user-${token.at(-1)}`);
+    const joined: Array<Awaited<ReturnType<typeof joinEditor>>> = [];
+    for (const token of tokens) joined.push(await joinEditor(h, token));
+    const { session } = joined[0]!;
+    const typing = await typist(session, joined.at(-1)!);
+    try {
+      typing.type("last-writer ");
+      for (const token of tokens.slice(0, -1)) statuses[token] = 401;
+      await h.clock.advance(AUTOSAVE_DEBOUNCE_MS);
+      expect(putTokens(h).at(-1)).toBe("tok-h");
+      expect(await saved(h, "last-writer")).toBe(true);
+    } finally {
+      typing.destroy();
+      session.abandon();
+    }
+  });
+
   test("comes last in the next try, so that every editor's access is tried", async () => {
     const h = refusingHost({});
     const tokens = ["tok-a", "tok-b", "tok-c", "tok-d", "tok-e", "tok-f", "tok-g", "tok-h"];
@@ -177,7 +219,7 @@ describe("a token the host refuses", () => {
     }
   });
 
-  test("on a lock refresh hands the lock to the next writer", async () => {
+  test("on a lock refresh hands the lock to the next writer and puts nobody out", async () => {
     const statuses: Record<string, number> = {};
     const h = refusingHost(statuses);
     const a = await joinEditor(h, "tok-a");
@@ -192,8 +234,7 @@ describe("a token the host refuses", () => {
       }
       expect(h.callsFor("REFRESH_LOCK").map((call) => call.token).slice(0, 2)).toEqual(["tok-a", "tok-b"]);
       expect(session.lockHeld).toBe(true);
-      expect(session.isUserTokenValid(a.user.id)).toBe(false);
-      expect(session.leader?.id).toBe(b.user.id);
+      expect(session.isUserTokenValid(a.user.id)).toBe(true);
     } finally {
       session.abandon();
     }

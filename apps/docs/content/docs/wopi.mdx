@@ -32,8 +32,8 @@ All editors of one file share one file session in one app process:
 - The app holds the WOPI lock for the session. A save leader (the earliest
   connected editor whose token can write and stays valid) signs host calls
   such as lock refresh and save. Leadership hands over when the leader leaves,
-  when their token nears expiry, or when the host refuses it and accepts
-  another editor's.
+  when their token nears expiry, or when the host refuses their save and
+  accepts another editor's.
 - When the last editor leaves, the app flushes pending edits before it
   unlocks. A crash loses at most the edits since the last autosave, unless
   the optional journal is on (see Security).

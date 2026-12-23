@@ -15,7 +15,7 @@ export const LOCK_LEASE_MS = 30 * 60 * 1000;
 export const AUTOSAVE_DEBOUNCE_MS = 30 * 1000;
 export const AUTOSAVE_MAX_MS = 5 * 60 * 1000;
 const MAX_UPLOADS_PER_SAVE = 3;
-/** Users whose access one save or lock refresh may try; the next try starts with those not refused lately. */
+/** Users whose access one save or lock refresh may try, without those answered with 401; the next try starts with those not refused lately. */
 const MAX_USERS_PER_TRY = 5;
 export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
@@ -900,7 +900,6 @@ export class FileSession {
     this.#checkLockLease();
     if (!this.#lockHeld && !this.#lockNeedsRecovery) return;
     const tried = new Set<string>();
-    const refused: UserSession[] = [];
     let tokenUser: UserSession | null = this.#leader && this.#leader.isTokenValidAt(this.#now()) ? this.#leader : this.#pickToken([]);
     while (tokenUser) {
       const refreshing = this.#lockHeld && !this.#lockNeedsRecovery;
@@ -918,7 +917,6 @@ export class FileSession {
           await this.#host.lock({ wopiSrc: this.wopiSrc, accessToken: tokenUser.accessToken, lock: this.lockId });
         }
         this.#renewLock(requestedAt);
-        for (const user of refused) this.#markTokenDead(user);
         if (!refreshing) {
           await this.#refreshSourceUnderLock(tokenUser.accessToken);
           this.#lockNeedsRecovery = false;
@@ -938,7 +936,7 @@ export class FileSession {
           this.#checkLockLease();
           return;
         }
-        this.#refuse(tokenUser, err, tried, refused);
+        this.#refuse(tokenUser, err, tried, []);
         tokenUser = tried.size < MAX_USERS_PER_TRY ? this.#pickToken([], tried) : null;
       }
     }
@@ -962,24 +960,24 @@ export class FileSession {
     }
     let best: UserSession | null = null;
     for (const user of candidates) {
-      if (excluded?.has(user.id)) continue;
+      if (excluded?.has(user.accessToken)) continue;
       if (user.canWrite && user.accessToken && user.isTokenValidAt(now) && (!best || user.refusal < best.refusal)) best = user;
     }
     return best;
   }
 
-  /** Skips every handle with this user's token. A 401 ends them; the others are out only if another writer is accepted. A leaver's token is given up while an editor is connected. */
+  /** Skips every handle with this user's token. A 401 ends them; the others are out only if the host takes the save from another writer. A leaver's token is given up while an editor is connected. */
   #refuse(user: UserSession, err: WopiHostError, tried: Set<string>, refused: UserSession[]): void {
     const editorConnected = this.#connectedEditors().length > 0;
     this.#refusals += 1;
     for (const candidate of this.#history) {
       if (candidate.accessToken !== user.accessToken) continue;
-      tried.add(candidate.id);
       candidate.refusal = this.#refusals;
       if (editorConnected) this.#unsavedLeavers.delete(candidate);
     }
-    if (err.kind === "unauthorized") this.#markTokenDead(user);
-    else refused.push(user);
+    if (err.kind === "unauthorized") return this.#markTokenDead(user);
+    tried.add(user.accessToken);
+    refused.push(user);
   }
 
   /** The next writer who may still write to the file, so that a refused save is not uploaded once per writer. */
@@ -989,7 +987,7 @@ export class FileSession {
       if (!user) return null;
       try {
         if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return user;
-        tried.add(user.id);
+        tried.add(user.accessToken);
         user.refusal = ++this.#refusals;
       } catch (err) {
         if (!refusesUser(err)) return user;
@@ -1274,10 +1272,7 @@ export class FileSession {
     const refused: UserSession[] = [];
     let uploads = 0;
     let tokenUser: UserSession | null = options.tokenUser ?? this.#leader ?? this.#pickToken([]);
-    if (tokenUser && !tokenUser.isTokenValidAt(this.#now())) {
-      tried.add(tokenUser.id);
-      tokenUser = this.#pickToken([], tried);
-    }
+    if (tokenUser && !tokenUser.isTokenValidAt(this.#now())) tokenUser = this.#pickToken([]);
     while (tokenUser) {
       const current = tokenUser;
       if (this.#viewOnlyReason === "externalChange") {
@@ -1324,7 +1319,8 @@ export class FileSession {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
         if (refusesUser(err)) {
           this.#refuse(current, err, tried, refused);
-          tokenUser = ++uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused) : null;
+          if (kind !== "unauthorized") uploads += 1;
+          tokenUser = uploads < MAX_UPLOADS_PER_SAVE ? await this.#nextWriter(tried, refused) : null;
           if (tokenUser) continue;
           this.#emit("saveFailed", { kind: refused.length > 0 ? "refused" : kind });
           this.#log("error", `save failed (${kind})`);
@@ -1407,7 +1403,7 @@ export class FileSession {
       } catch (err) {
         const kind = err instanceof WopiHostError ? err.kind : "unknown";
         if (kind === "unauthorized") {
-          tried.add(candidate.id);
+          tried.add(candidate.accessToken);
           this.#markTokenDead(candidate);
           current = versionAtStart === null ? null : this.#pickToken([], tried);
           if (current) continue;
