@@ -3,7 +3,7 @@ import type { GlobalWindow } from "happy-dom";
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { useEffect } from "react";
 import * as ReactDOMClient from "react-dom/client";
-import { CollaborationError } from "@betteroffice/docx/collaboration";
+import { CollaborationError } from "../../../../packages/docx/src/collaboration/types";
 import type { EditorApi, EditorProps, PreparedFile } from "../../../../shared/editor-host/Editor";
 import { SessionApi } from "./api";
 import { parseWopiConfig } from "./config";
