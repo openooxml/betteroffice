@@ -1812,18 +1812,24 @@ fn walk_story_chunks<T: ReadTxn>(
                 let omml = shared_map_string(math, txn, "ommlXml").unwrap_or_default();
                 let display = shared_map_string(math, txn, "display").as_deref() == Some("block");
                 let font_size = math_run_size(&omml);
+                let formatting = lower_run_formatting(attributes, env);
                 paragraph_runs.push(RawRun {
                     kind: RawRunKind::Math {
                         omml,
                         display,
                         fallback: text,
-                        deleted: attribute(attributes, DEL).is_some(),
                     },
                     formatting: RunFormatting {
                         italic: Some(true),
                         font_family: Some("Cambria Math".to_owned()),
                         font_size,
                         hidden: mark_bool(attributes, "hidden"),
+                        is_insertion: formatting.is_insertion,
+                        is_deletion: formatting.is_deletion,
+                        change_revision_id: formatting.change_revision_id,
+                        revision_paint: formatting.revision_paint,
+                        change_author: formatting.change_author,
+                        change_date: formatting.change_date,
                         // Sentinel consumed by `stamp_logical_order`: a
                         // math fallback run gets no logical order.
                         logical_order: Some(u64::MAX),
@@ -4223,7 +4229,6 @@ fn lower_inline_sdt_values(
                         omml,
                         display,
                         fallback: text,
-                        deleted: formatting.is_deletion == Some(true),
                     },
                     formatting: RunFormatting {
                         italic: Some(true),
@@ -4566,7 +4571,6 @@ enum RawRunKind {
         omml: String,
         display: bool,
         fallback: String,
-        deleted: bool,
     },
 }
 
@@ -5385,10 +5389,8 @@ fn flush_paragraph(
             omml,
             display,
             fallback,
-            deleted,
         } = &mut run.kind
         {
-            let deleted = *deleted || run.formatting.is_deletion == Some(true);
             run.kind = lower_math_kind(
                 omml,
                 *display,
@@ -5396,7 +5398,7 @@ fn flush_paragraph(
                 run.formatting.font_size,
             );
             if let RawRunKind::Image(image) = &mut run.kind {
-                image.deleted_math = deleted;
+                image.deleted_math = run.formatting.is_deletion == Some(true);
             }
         }
     }

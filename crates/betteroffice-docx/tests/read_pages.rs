@@ -709,6 +709,9 @@ fn a_deleted_equation_is_left_out() {
         delete(&format!(
             "<w:sdt><w:sdtContent>{math}</w:sdtContent></w:sdt>"
         )),
+        delete(math),
+        // Nothing to typeset, so it is laid out as text.
+        delete(&math.replace("<m:r><m:t>x=2</m:t></m:r>", "")),
     ] {
         let body = format!("<w:p><w:r><w:t>A</w:t></w:r>{deleted}</w:p>");
         let read = document(&body).read_pages(0, None).unwrap();
