@@ -129,7 +129,7 @@ test('editing beside AlternateContent keeps the complete text box run and VML fa
   } finally { doc.close(); }
 });
 
-test.each([false, true])('deleting a paragraph after a table keeps the text box, fallback and all surrounding bytes (prior text edit=%s)', async (editFirst) => {
+function tableWithFloatingTextBox() {
   const box = ALTERNATE_TEXTBOX_RUN
     .replace('<wp:inline ', '<wp:anchor simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1" ')
     .replace('<wp:extent ', '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent ')
@@ -139,6 +139,11 @@ test.each([false, true])('deleting a paragraph after a table keeps the text box,
   const table = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
   const notes = '<w:p w14:paraId="40000002"><w:r><w:t>Notes.</w:t></w:r></w:p>';
   const end = '<w:p w14:paraId="40000003"><w:r><w:t>End of form.</w:t></w:r></w:p>';
+  return { caption, table, notes, end };
+}
+
+test.each([false, true])('deleting a paragraph after a table keeps the text box, fallback and all surrounding bytes (prior text edit=%s)', async (editFirst) => {
+  const { caption, table, notes, end } = tableWithFloatingTextBox();
   const status = editFirst ? '\n<w:p w14:paraId="40000004"><w:r><w:t>Draft copy.</w:t></w:r></w:p>' : '';
   const source = await docx(`${caption}\n${table}\n${notes}\n${end}${status}`);
   const doc = await openDocx(source.bytes);
@@ -159,6 +164,34 @@ test.each([false, true])('deleting a paragraph after a table keeps the text box,
     expect(part.paragraphPatches?.map(patch => patch.ordinal) ?? []).toEqual(part.changed);
     expect(part.legacyParagraphs ?? []).toEqual([]);
     expect(await exportedXml(await doc.export())).toBe(expected);
+  } finally { doc.close(); }
+});
+
+test.each([
+  { name: 'the section ending before the table', section: 2, originalWidth: 11000 },
+  { name: 'the section ending after the table', section: 3, originalWidth: 11906 },
+  { name: 'the final section', section: 4, originalWidth: 12240 },
+])('deleting a paragraph after a table and resizing $name preserve all other bytes', async ({ section, originalWidth }) => {
+  const { caption, table, notes, end } = tableWithFloatingTextBox();
+  const closing = (id: string, text: string, width: number) =>
+    `<w:p w14:paraId="${id}"><w:pPr><w:sectPr w:rsidSect="00752A6D"><w:pgSz w:h="15840" w:w="${width}"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const source = await docx([
+    closing('40000004', 'Cover', 10000), caption, closing('40000005', 'Instructions', 11000),
+    table, notes, end, closing('40000006', 'Signature', 11906),
+    '<w:p w14:paraId="40000007"><w:r><w:t>Appendix</w:t></w:r></w:p>',
+  ].join('\n'));
+  const doc = await openDocx(source.bytes);
+  try {
+    const { items, version } = doc.list();
+    const paragraph = items.find(item => item.story === 'body' && item.text.endsWith('Notes.'))!.ref;
+    await doc.edit({ version, edits: [
+      { op: 'set_section', section, pageWidth: 12000 },
+      { op: 'delete_paragraph', paragraph },
+    ] });
+    const expected = source.xml.replace(notes, '').replace(`w:w="${originalWidth}"`, 'w:w="12000"');
+    expect(await exportedXml(await doc.export())).toBe(expected);
+    const part = doc.session.paragraphSavePlanWithLocalProvenance().splicedParts?.find(part => part.part === 'word/document.xml');
+    expect(part?.removed).toEqual([6]);
   } finally { doc.close(); }
 });
 
