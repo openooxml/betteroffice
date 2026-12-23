@@ -272,7 +272,7 @@ def test_read_pages_warns_once_about_missing_fonts(font_bytes: bytes) -> None:
     runs = "".join(
         f'<w:r><w:rPr>{style}<w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr>'
         "<w:t>Text</w:t></w:r>"
-        for family in ("Calibri", "Imaginary One", "Imaginary Two", "Symbol", "Cambria Math")
+        for family in ("Calibri", "Imaginary One", "Imaginary Two", "Webdings", "Segoe UI Symbol", "Cambria Math")
         for style in ("", "<w:b/>")
     )
     parts["word/document.xml"] = parts["word/document.xml"].replace(

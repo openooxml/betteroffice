@@ -61,8 +61,10 @@ impl Document {
                 .filter(|font| font.reason == SubstitutionReason::Fallback)
                 .map(|font| font.requested)
                 .filter(|family| {
+                    let name = family.to_ascii_lowercase();
                     ooxml_text::symbol_font::SymbolFont::named(family).is_none()
-                        && !family.to_ascii_lowercase().ends_with(" math")
+                        && !name.contains("symbol")
+                        && !name.ends_with(" math")
                 })
                 .collect();
             missing.dedup_by(|a, b| a.eq_ignore_ascii_case(b));

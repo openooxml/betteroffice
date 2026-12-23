@@ -5388,7 +5388,7 @@ fn flush_paragraph(
             deleted,
         } = &mut run.kind
         {
-            let deleted = *deleted;
+            let deleted = *deleted || run.formatting.is_deletion == Some(true);
             run.kind = lower_math_kind(
                 omml,
                 *display,

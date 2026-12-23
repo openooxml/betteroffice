@@ -572,6 +572,28 @@ fn text_merged_into_deleted_rows_is_read_in_its_column() {
 }
 
 #[test]
+fn a_deleted_cell_in_a_deleted_row_keeps_its_column() {
+    let words = numbered(120);
+    let row = |mark: &str, cell: &str, last: String| {
+        let first = paragraph("first");
+        format!("<w:tr>{mark}<w:tc>{first}</w:tc><w:tc>{cell}{first}</w:tc>{last}</w:tr>")
+    };
+    let mut rows = row("", "", merge("restart", &paragraphs(&words)));
+    let deleted = row(
+        r#"<w:trPr><w:del w:id="1" w:author="Editor"/></w:trPr>"#,
+        r#"<w:tcPr><w:cellDel w:id="2" w:author="Editor"/></w:tcPr>"#,
+        merge("continue", "<w:p/>"),
+    );
+    rows.push_str(&deleted.repeat(119));
+    let read = document(&columns(3, &rows)).read_pages(0, None).unwrap();
+    assert!(read.page_count >= 3);
+    for page in &read.pages[1..] {
+        assert!(page.text.starts_with("\t\tword"), "{:?}", page.text);
+        assert_eq!(page.tables[0].rows[0].cells.len(), 3);
+    }
+}
+
+#[test]
 fn a_nested_table_in_a_merged_cell_says_that_it_goes_on() {
     let words = numbered(120);
     let nested = format!("{}<w:p/>", table(&row(&paragraphs(&words))));
@@ -684,6 +706,9 @@ fn a_deleted_equation_is_left_out() {
             "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
             delete(math)
         ),
+        delete(&format!(
+            "<w:sdt><w:sdtContent>{math}</w:sdtContent></w:sdt>"
+        )),
     ] {
         let body = format!("<w:p><w:r><w:t>A</w:t></w:r>{deleted}</w:p>");
         let read = document(&body).read_pages(0, None).unwrap();

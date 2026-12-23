@@ -628,10 +628,7 @@ impl Reader<'_> {
             .and_then(|a| a.list_marker.as_ref())
             .filter(|s| !s.is_empty())
             .cloned();
-        if blank(&text) {
-            text.clear();
-        }
-        if !text.is_empty() || marker.is_some() {
+        if !blank(&text) || marker.is_some() {
             match &marker {
                 Some(label) if text.is_empty() => append(out, label),
                 Some(label) => append(out, &format!("{label} {text}")),
@@ -740,7 +737,7 @@ impl Reader<'_> {
             let mut cells = Vec::new();
             for &(_, origin, c) in &grid[r] {
                 let cell = &table.block.rows[origin].cells[c];
-                if deleted_cell(cell) {
+                if deleted_cell(cell) && row.tracked_del.is_none() {
                     continue;
                 }
                 let mut value = content.remove(&(origin, c)).unwrap_or_default();
