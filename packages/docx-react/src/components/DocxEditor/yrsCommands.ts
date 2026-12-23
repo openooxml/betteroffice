@@ -64,6 +64,7 @@ export type YrsEditorCommand =
   | { type: 'tableMergeCells' }
   | { type: 'tableSplitCell'; rows?: number; columns?: number }
   | { type: 'tableCellShading'; color: string | null }
+  | { type: 'tableCellTextDirection'; direction: 'btLr' | 'tbRl' | null }
   | {
       type: 'tableProperties';
       properties: {
@@ -433,6 +434,7 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
     : undefined;
   const justification = payload.tblPr?.justification;
   const backgroundColor = focusedCell?.tcPr?.backgroundColor;
+  const textDirection = focusedCell?.tcPr?.textDirection;
   return {
     isInTable: true,
     table:
@@ -450,6 +452,7 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
       typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,
+    cellTextDirection: typeof textDirection === 'string' ? textDirection : undefined,
   };
 }
 

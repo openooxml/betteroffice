@@ -54,6 +54,8 @@ export interface DocxCommandTableContext {
     justification?: string;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** The cell's `w:textDirection`, when it has one. */
+    cellTextDirection?: string;
 }
 export type DocxEffectiveFormatting = Pick<YrsSelectionContext, 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript' | 'fontFamily' | 'color' | 'highlight' | 'styleId' | 'alignment'> & {
     fontSizePt: number | null;
@@ -423,6 +425,10 @@ export interface DocxCommandPayloads {
     };
     setTableBorders: DocxSelectionIntent & {
         borders: YrsCellBorders;
+    };
+    /** Turns the selected cells' text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
+    setTableCellTextDirection: DocxSelectionIntent & {
+        direction: 'btLr' | 'tbRl' | null;
     };
     setTableProperties: DocxSelectionIntent & {
         op: 'patch';

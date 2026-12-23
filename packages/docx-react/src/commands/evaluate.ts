@@ -203,6 +203,7 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'tableProperties',
   'openTableProperties',
   'applyTableStyle',
+  'cellTextDirection',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
@@ -397,6 +398,8 @@ function validTableAction(value: unknown): boolean {
         finite(value.size) &&
         hex(value.color)
       );
+    case 'cellTextDirection':
+      return value.direction === null || value.direction === 'btLr' || value.direction === 'tbRl';
     case 'tableProperties':
       return isRecord(value.props);
     case 'applyTableStyle':

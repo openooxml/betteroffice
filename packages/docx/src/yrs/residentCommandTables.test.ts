@@ -458,6 +458,28 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
+test('set_table_cell_text_direction_turns_the_cell_and_back', async () => {
+  const arm = await inCell();
+  const direction = () => payload(arm)!.rows[0]!.cells[0]!.tcPr?.textDirection;
+  expect(direction()).toBeUndefined();
+  for (const turned of ['btLr', 'tbRl']) {
+    const applied = execute(arm, tableCommand(arm, 'setTableCellTextDirection', { direction: turned }));
+    expect(applied.status).toBe('applied');
+    expect(applied.editState?.tableContext?.cellTextDirection).toBe(turned);
+    expect(direction()).toBe(turned);
+  }
+  expect(undo(arm).status).toBe('applied');
+  expect(direction()).toBe('btLr');
+  expect(redo(arm).status).toBe('applied');
+  expect(direction()).toBe('tbRl');
+  expect(execute(arm, tableCommand(arm, 'setTableCellTextDirection', { direction: null })).status).toBe('applied');
+  expect(direction()).toBeUndefined();
+  for (const bad of ['sideways', undefined]) {
+    expect(execute(arm, tableCommand(arm, 'setTableCellTextDirection', { direction: bad })))
+      .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+}, TIMEOUT);
+
 test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_mutation', async () => {
   const arm = await openCommandEngine([], { bodyXml: body });
   const kinds: [string, Record<string, unknown>][] = [
@@ -470,6 +492,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['splitTableCell', { rows: 1, columns: 2 }],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
+    ['setTableCellTextDirection', { direction: 'btLr' }],
   ];
   for (const [kind, extra] of kinds) {
     const version = arm.engine.proposalEngine.version();

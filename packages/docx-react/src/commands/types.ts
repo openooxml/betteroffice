@@ -55,7 +55,7 @@ export type DocxTableAction =
       type: 'cellMargins';
       margins: { top?: number; bottom?: number; left?: number; right?: number };
     }
-  | { type: 'cellTextDirection'; direction: string | null }
+  | { type: 'cellTextDirection'; direction: 'btLr' | 'tbRl' | null }
   | { type: 'toggleNoWrap' }
   | { type: 'rowHeight'; height: number | null; rule?: 'auto' | 'atLeast' | 'exact' }
   | { type: 'toggleHeaderRow' }
