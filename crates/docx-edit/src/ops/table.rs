@@ -1117,8 +1117,8 @@ fn resize_omissions(
                 && value.get("type") != Some(&Any::from("pct"))
             {
                 if value.get("type") == Some(&Any::from("dxa")) {
-                    let start = start.min(range.start);
-                    let widths = &grid[start..start + count];
+                    let first = start.min(range.start);
+                    let widths = &grid[first..first + count];
                     let sum = widths.iter().filter_map(|w| any_number(Some(w))).sum();
                     Arc::make_mut(&mut value).insert("value".to_owned(), Any::Number(sum));
                 }
@@ -3614,6 +3614,48 @@ mod tests {
         assert_eq!(doc.paragraphs("body:t0:r1c1").unwrap()[0].text, "Kept");
         assert!(undo.redo());
         assert_eq!(state(), after);
+    }
+
+    #[test]
+    fn delete_column_removes_a_table_whose_rows_all_lose_their_cells() {
+        let row = format!(
+            "<w:tr>{}<w:tc><w:tcPr/><w:p/></w:tc></w:tr>",
+            offset_xml(1, 0, 1000, 0)
+        );
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid>{}</w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(2),
+            row.repeat(2),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let state = || (project_story(&doc, "body").unwrap(), doc.story_ids_for_test());
+        let before = state();
+        let mut undo = doc.undo_manager();
+        let range = TableRange::new(cell(0, 1), cell(0, 1));
+        assert!(doc.delete_column(&direct(), &range).unwrap().deleted_table);
+        assert_ne!(state(), before);
+        assert!(undo.undo());
+        assert_eq!(state(), before);
+    }
+
+    #[test]
+    fn delete_column_leaves_no_outdated_percentage_width() {
+        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr>{}{tc}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(3),
+            tc.repeat(3),
+            r#"<w:trPr><w:gridBefore w:val="2"/><w:wBefore w:w="3333" w:type="pct"/></w:trPr>"#,
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let range = TableRange::new(cell(0, 0), cell(0, 0));
+        doc.delete_column(&direct(), &range).unwrap();
+        assert_eq!(
+            row_properties_xml(&doc, 1),
+            r#"<w:trPr><w:gridBefore w:val="1"/></w:trPr>"#
+        );
     }
 
     #[test]
