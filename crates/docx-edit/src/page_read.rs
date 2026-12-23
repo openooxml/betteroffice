@@ -329,14 +329,11 @@ pub(crate) fn read_pages(
     Ok(result)
 }
 
-/// A drawn rule is laid out as a zero-width space.
-fn blank(text: &str) -> bool {
-    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{200b}')
-        .is_empty()
-}
+/// The text a drawn rule is laid out as.
+const RULE: &str = "\u{200b}";
 
 fn append(out: &mut String, text: &str) {
-    if !blank(text) {
+    if !text.trim().is_empty() {
         if !out.is_empty() {
             out.push('\n');
         }
@@ -551,6 +548,7 @@ impl Reader<'_> {
                 return;
             };
             let format = match run {
+                Run::Text(t) if t.text == RULE => return,
                 Run::Text(t) => &t.fmt,
                 Run::LineBreak(br) => {
                     if !br.is_deletion {
@@ -628,7 +626,7 @@ impl Reader<'_> {
             .and_then(|a| a.list_marker.as_ref())
             .filter(|s| !s.is_empty())
             .cloned();
-        if !blank(&text) || marker.is_some() {
+        if !text.trim().is_empty() || marker.is_some() {
             match &marker {
                 Some(label) if text.is_empty() => append(out, label),
                 Some(label) => append(out, &format!("{label} {text}")),

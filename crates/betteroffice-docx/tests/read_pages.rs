@@ -663,6 +663,12 @@ fn a_drawn_rule_is_no_paragraph() {
     let page = &document(&body).read_pages(0, None).unwrap().pages[0];
     assert_eq!(page.text, "A\nB");
     assert_eq!(page.paragraphs.len(), 2);
+    let item = rule.replace(
+        "<w:p>",
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>"#,
+    );
+    let page = &document(&item).read_pages(0, None).unwrap().pages[0];
+    assert_eq!((page.text.as_str(), page.paragraphs[0].text.as_str()), ("1.", ""));
 }
 
 #[test]
@@ -709,9 +715,11 @@ fn a_deleted_equation_is_left_out() {
         delete(&format!(
             "<w:sdt><w:sdtContent>{math}</w:sdtContent></w:sdt>"
         )),
-        delete(math),
         // Nothing to typeset, so it is laid out as text.
-        delete(&math.replace("<m:r><m:t>x=2</m:t></m:r>", "")),
+        delete(&format!(
+            r#"<w:hyperlink w:anchor="b">{}</w:hyperlink>"#,
+            math.replace("<m:r><m:t>x=2</m:t></m:r>", "")
+        )),
     ] {
         let body = format!("<w:p><w:r><w:t>A</w:t></w:r>{deleted}</w:p>");
         let read = document(&body).read_pages(0, None).unwrap();
