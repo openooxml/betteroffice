@@ -2680,7 +2680,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
         break;
       case 'headings':
-        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion);
+        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
+          new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
       case 'pageTexts':
         value = !retainedFrame || retainedLayoutVersion !== engine.version() ||
