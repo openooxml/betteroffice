@@ -237,6 +237,9 @@ for slide in &read.content.slides {
 let markdown = betteroffice_pptx::export_pptx_markdown(&pptx_bytes, &options)?;
 ```
 
+When a symbol font changes what a reader sees, Markdown uses the run's
+`display_text`.
+
 ## PowerPoint comments
 
 `comment_flavor` reports whether a deck uses legacy or modern comments. Modern

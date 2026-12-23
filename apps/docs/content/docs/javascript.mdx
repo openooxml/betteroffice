@@ -1181,7 +1181,9 @@ embedded objects become placeholders with their alternative text. An `equation`
 run holds `latex`, `text` and `display` as in a DOCX export. Every record
 carries an anchor (`range` anchors are batch text targets in `readContent()`
 offsets) and, when read from the file, its source part, SHA-256 and element
-path. Hidden slides and shapes, notes and comments are explicit options, layout
+path. When a symbol font changes what a reader sees in a text or field run,
+Markdown uses `displayText` while offsets and edit guards use the stored `text`.
+Hidden slides and shapes, notes and comments are explicit options, layout
 and master content is not exported, and every omission is a diagnostic.
 `maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
 Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an

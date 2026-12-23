@@ -223,6 +223,8 @@ placeholders with alternative text for pictures, media, charts, SmartArt and
 embedded objects. Every record carries an anchor and, when it was read from the
 file, its source part, SHA-256 and element path. A `range` anchor is a batch
 text target: pass it as a step's `"target"` at the version it was read at.
+When a symbol font changes what a reader sees in a text or field run, Markdown
+uses `displayText` while offsets and edit guards use the stored `text`.
 Hidden slides and shapes, notes and comments are keyword options, and every
 omission is listed in `diagnostics`; a slide whose visibility an older collaboration update does not
 record is exported with `hidden: None` and a `visibility-unknown` diagnostic. Unusable limits come back with `"ok": False`.

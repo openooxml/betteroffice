@@ -276,12 +276,17 @@ pub struct ExportRun {
 pub enum ExportRunKind {
     Text {
         text: String,
+        /// The text as a reader sees it, present only where a symbol font changes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
     },
     LineBreak,
     /// A field's cached result; fields are never evaluated.
     Field {
         field_type: Option<String>,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
     },
     /// An equation as LaTeX, `None` when LaTeX cannot say it, and its letters without structure.
     Equation {
@@ -293,6 +298,29 @@ pub enum ExportRunKind {
     Unsupported {
         element: String,
     },
+}
+
+impl ExportRunKind {
+    fn stored_text(&self) -> &str {
+        match self {
+            Self::Text { text, .. } | Self::Field { text, .. } => text,
+            Self::LineBreak => "\n",
+            Self::Equation { .. } | Self::Unsupported { .. } => "",
+        }
+    }
+
+    fn display_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { display_text, .. } | Self::Field { display_text, .. } => {
+                display_text.as_deref()
+            }
+            Self::LineBreak | Self::Equation { .. } | Self::Unsupported { .. } => None,
+        }
+    }
+
+    fn shown_text(&self) -> &str {
+        self.display_text().unwrap_or_else(|| self.stored_text())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

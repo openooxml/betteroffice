@@ -142,13 +142,77 @@ fn choice_words_and_equations_keep_their_order_and_source_paths() {
     }));
     let second = &story.paragraphs[1].runs;
     assert_eq!(second[0].anchor, at(&[0, 0, 2, 0, 0, 2, 3, 0]));
-    assert!(matches!(&second[0].content, ExportRunKind::Text { text } if text == "Next"));
+    assert!(matches!(&second[0].content, ExportRunKind::Text { text, .. } if text == "Next"));
     assert_eq!(second[1].content, ExportRunKind::LineBreak);
     assert!(matches!(&second[2].content, ExportRunKind::Field { text, .. } if text == "7"));
     let md = markdown(&content);
     assert_eq!(md.matches("pptx-unsupported:").count(), 1);
     assert!(md.contains(&format!("- First {MARKER} last")));
     assert!(md.contains("**Next**\\\n7"));
+}
+
+#[test]
+fn choice_symbols_join_without_changing_source_text_or_exceeding_the_json_limit() {
+    let prefix = "A\"".repeat(300);
+    let lines = format!(
+        r#"<a:p><a:r><a:t>{prefix}</a:t></a:r>
+        <a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>&#xF0E0;</a:t></a:r>
+        <a:r><a:t> end</a:t></a:r><eq:m/>
+        <a:fld id="f" type="custom"><a:rPr><a:latin typeface="Symbol"/></a:rPr>
+        <a:t>a</a:t></a:fld></a:p>"#
+    );
+    let blank = r#"<a:p><a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr>
+        <a:t>&#xF020;</a:t></a:r></a:p>"#;
+    let bytes = deck(&alternate(&shape(2, &lines), &shape(2, blank)));
+    let content = export_pptx_structured(&bytes, &Default::default()).unwrap();
+    let runs = &content.slides[0].shapes[1].stories[0].paragraphs[0].runs;
+    assert_eq!(runs.len(), 3);
+    assert_eq!(
+        runs[0].content,
+        ExportRunKind::Text {
+            text: format!("{prefix}\u{f0e0} end"),
+            display_text: Some(format!("{prefix}→ end")),
+        }
+    );
+    assert!(markdown(&content).contains(&format!("→ end{MARKER}α")));
+    let limit = serde_json::to_vec(&content).unwrap().len() - 1;
+    let options = PptxExportOptions {
+        max_bytes: Some(limit as u32),
+        ..Default::default()
+    };
+    let cut = export_pptx_structured(&bytes, &options).unwrap();
+    assert!(cut.truncated);
+    assert!(serde_json::to_vec(&cut).unwrap().len() <= limit);
+}
+
+#[test]
+fn private_symbols_survive_word_edits_and_slide_and_row_copies() {
+    let table = walk::tests::table_shape(2, false).replace(
+        "<a:t>left 0</a:t>",
+        r#"<a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>&#xF0E0; more text</a:t>"#,
+    );
+    let session = DeckSession::open(&deck(&table), 1).unwrap();
+    let slide = &session.snapshot().unwrap().slides[0];
+    let shape = &slide.shapes[0];
+    let story = &shape.text_stories[0];
+    let ctx = crate::EditCtx::local("test");
+    session
+        .replace_text(&ctx, &story.id, 2, 6, "less", &Default::default())
+        .unwrap();
+    session.duplicate_slide(&ctx, &slide.id, 1).unwrap();
+    session
+        .insert_table_row(
+            &ctx,
+            &slide.id,
+            &shape.id,
+            0,
+            crate::TableInsertPosition::After,
+            &["\u{f0e0} more text".into(), String::new()],
+        )
+        .unwrap();
+    let md = markdown(&read(&session));
+    assert_eq!(md.matches("→ less text").count(), 2);
+    assert!(md.contains("→ more text"));
 }
 
 #[test]
