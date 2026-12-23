@@ -2966,9 +2966,8 @@ fn note_export(kind: &str, props: &str, blocks: &str) -> MarkdownContent {
         r#"<w:{part} {}><w:{kind} w:id="1">{blocks}</w:{kind}></w:{part}>"#,
         fixture::namespaces()
     );
-    let body = format!(
-        r#"<w:p><w:r><w:rPr>{props}</w:rPr><w:{kind}Reference w:id="1"/></w:r></w:p>"#
-    );
+    let body =
+        format!(r#"<w:p><w:r><w:rPr>{props}</w:rPr><w:{kind}Reference w:id="1"/></w:r></w:p>"#);
     let bytes = Package::new(&body)
         .part(&format!("{part}.xml"), "rIdNotes", part, part, &notes)
         .bytes();
@@ -3020,7 +3019,7 @@ fn a_box_in_a_note_is_quoted_inside_the_note() {
         run("Note"),
         para("0E820021", &box_text(1, "Box"))
     );
-    assert!(note_markdown("footnote", &later).ends_with(" -->\n> Box\n"));
+    assert!(note_markdown("footnote", &later).ends_with(" -->\n\n> Box\n"));
 }
 
 #[test]
@@ -5207,7 +5206,10 @@ mod equations {
             (square.clone() + &boxed, "$x^{2}$\n\n    > $x^{2}$\n"),
         ] {
             let markdown = note_markdown("footnote", &p(&content));
-            assert!(markdown.ends_with(&format!("\n[^fn-1]: {expected}")), "{markdown}");
+            assert!(
+                markdown.ends_with(&format!("\n[^fn-1]: {expected}")),
+                "{markdown}"
+            );
         }
     }
 
