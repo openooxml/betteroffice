@@ -1319,10 +1319,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     const section = 'final';
     const targets = geometry?.parts?.filter(part => part.pageId === page.page.pageId &&
       x >= part.x && x <= part.x + part.width && y >= part.y && y <= part.y + part.height) ?? [];
-    if (targets.some(part => part.kind === 'footnote' || part.kind === 'endnote')) {
-      void parts.openAtPoint(intent, section);
-      return true;
-    }
+    if (targets.some(part => part.kind === 'footnote' || part.kind === 'endnote')) return false;
     const body = page.displayPage?.contentBounds;
     const band = targets.find(part => part.kind === 'header' || part.kind === 'footer')?.kind ?? (body &&
       (y < body.y ? 'header' : y > body.y + body.height ? 'footer' : null));

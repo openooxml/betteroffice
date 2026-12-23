@@ -597,6 +597,7 @@ const typedCharacters = new WeakMap<DocxTypedText, {
   replacedSelection: DocxCommandSelection | undefined;
 }>();
 const trailingTypedRanges = new WeakMap<PreparedDocxCommand, readonly YrsStoryRange[]>();
+const pressedNotes = new WeakMap<PreparedDocxCommand, { story: string; pageIndex: number }>();
 const extensionTimes = new WeakMap<DocxWorkerCommandState, number>();
 
 function typedTextOf(
@@ -861,10 +862,12 @@ export function preflightDocxCommand(
       const resolved = resolveDocxSelectionIntent({
         engine, state, command, context, readLayout: environment?.readSelectionLayout,
       });
-      return { status: 'ready', prepared: {
+      const prepared: PreparedDocxCommand = {
         command: structuredClone(command), selection: resolved.selection, range: resolved.range,
         cells: resolved.cells ?? cellsForCaret(engine, resolved.selection.focus.story),
-      } };
+      };
+      if (command.kind === 'selectPoint' && resolved.note) pressedNotes.set(prepared, resolved.note);
+      return { status: 'ready', prepared };
     }
     case 'selectTableCells': {
       const resolved = resolveCommandSelection(engine, state, command, context);
@@ -1536,6 +1539,11 @@ function applyPreparedDocxCommand(
     if (command.kind === 'navigate' && command.payload.extend && command.inputTime !== undefined) extensionTimes.set(state, command.inputTime);
     else extensionTimes.delete(state);
     publish(selection, true);
+    const note = pressedNotes.get(prepared);
+    if (note) {
+      const [kind, id] = note.story.split(':');
+      state.activePart = { kind: kind === 'fn' ? 'footnote' : 'endnote', noteId: Number(id), section: 'final', page: note.pageIndex, story: note.story };
+    }
     return result('noop');
   }
   if (prepared.cellRanges?.length === 0) {

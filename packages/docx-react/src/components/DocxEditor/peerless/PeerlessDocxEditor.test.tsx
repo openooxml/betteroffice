@@ -473,6 +473,19 @@ test('paint-only frame bursts keep the shell toolbar stable and point reads use 
   view.unmount(); h.controller.dispose();
 });
 
+test('a press in a note goes the way of every press, in order with what follows it', async () => {
+  const { h, view, present } = await shellRenderFixture();
+  await present(geometry => {
+    const { page: { pageId, pageIndex } } = geometry.pages[0]!;
+    geometry.parts = [{ kind: 'footnote', story: 'fn:2', pageId, pageIndex, x: 0, y: 90, width: 100, height: 20 }];
+  });
+  const page = h.binding.viewStore.getSnapshot().geometry!.pages[0]!;
+  const intent = { page: page.page, x: 10, y: 100, clickCount: 1, frameEpoch: 1, layoutRevision: 1,
+    modifiers: { shift: false, alt: false, ctrl: false, meta: false } };
+  expect(surface.mock.calls.at(-1)![0].onPartPoint!({ page, x: 10, y: 100, clickCount: 1, intent })).toBe(false);
+  view.unmount(); h.controller.dispose();
+});
+
 for (const [name, change] of [
   ['page bounds', (geometry: PeerlessFrameGeometry) => { geometry.pages[0]!.bounds.width++; }],
   ['caret', (geometry: PeerlessFrameGeometry) => { geometry.caret = { x: 10, y: 20, width: 1, height: 12 }; }],

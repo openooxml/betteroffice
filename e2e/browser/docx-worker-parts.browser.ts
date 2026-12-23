@@ -74,3 +74,16 @@ test('worker note clicks edit the second native story in a shared note area', as
   await page.getByRole('button', { name: 'Close note', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Close note', exact: true })).toHaveCount(0);
 });
+
+test('worker text typed right after a click in a note lands at the click', async ({ page }, info) => {
+  await open(page, true);
+  const note = page.locator('.layout-note[data-note-id="2"] .layout-run[data-doc-start]').last();
+  await expect(note).toBeAttached();
+  await note.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  const box = (await note.boundingBox())!;
+  await page.mouse.click(box.x + box.width - 1, box.y + box.height / 2);
+  await page.keyboard.type(' typed right after the click');
+  await expect(page.getByRole('button', { name: 'Close note', exact: true })).toBeVisible();
+  const second = (await savedXml(page, info, 'word/footnotes.xml')).split('<w:footnote w:id="2"')[1]!;
+  expect([...second.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map(match => match[1]).join('')).toBe('Second note typed right after the click');
+});
