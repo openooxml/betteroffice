@@ -46,7 +46,7 @@ import type { DocxContentControlsResult } from './contentControls';
 import type { YrsPositionOutline } from './yrsPositionProjection';
 import type { ResidentSaveRecord } from './residentSave';
 import type { Comment } from '../types/content';
-import type { Document, SectionProperties } from '../types/document';
+import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
 import type { DocxSvgMedia } from './residentCommandProtocol';
@@ -410,6 +410,17 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     return result;
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
+  /** What `save` writes, without references to new headers and footers whose part is gone. Later saves start from what `save` wrote. */
+  const withoutMissingReferences = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    // Page setup of the last section alone leaves `sections: null` in the metadata.
+    const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
+    const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
+    const opened = new Set(partBase ? [...listed(partBase.package.document), ...partBase.package.headers?.keys() ?? [], ...partBase.package.footers?.keys() ?? []] : []);
+    const marks = partBase ? resident.paragraphs('body').map(({ properties }) => (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined) : [];
+    const added = new Set([...marks.flatMap(named), ...partBase ? listed(partDocument().package.document) : []].filter(id => !opened.has(id)));
+    const saved = await save();
+    return added.size ? (await import('./headerFooterSave')).withoutMissingHeadersFooters(saved, added) : saved;
+  };
   const partLayoutInput = (input: string): string => {
     if (!partsTouched && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
       session.document_properties_json() === '{}' && session.section_margins_json() === '{}') return input;
@@ -1125,13 +1136,16 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
       const { saveEditorDocument } = await import('./editorSave');
       const facade = parsedFacade;
-      const { document, pending, revision } = await projectParsedDocument(facade, record.base ?? partBase, host);
-      const saved = await saveEditorDocument(facade, document, comments, record);
-      document.originalBuffer = saved;
-      record.base = document;
-      pending.clear();
-      parsedStoryRevision = revision;
-      return saved;
+      const base = record.base ?? partBase;
+      return withoutMissingReferences(async () => {
+        const { document, pending, revision } = await projectParsedDocument(facade, base, host);
+        const saved = await saveEditorDocument(facade, document, comments, record);
+        document.originalBuffer = saved;
+        record.base = document;
+        pending.clear();
+        parsedStoryRevision = revision;
+        return saved;
+      });
     },
     openDocx: (bytes, digest, generation, seedStories = true) => {
       commentAliases.clear();
@@ -1209,9 +1223,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     save: async (source, hostJson, host, comments, record, stories, yieldSave) => {
       const { saveResidentDocument } = await import('./residentSave');
       if (yieldSave) await yieldSave();
-      return saveResidentDocument(
+      return withoutMissingReferences(() => saveResidentDocument(
         session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
-      );
+      ));
     },
     markProjectionStories,
     revisionCount: (excluding) =>

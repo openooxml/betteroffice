@@ -2276,6 +2276,83 @@ test('removing a header from a section whose references were cleared leaves the 
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+const PAGE_SETUP_SECTIONS = ((sectPr: string) => ({ sectPr, bodyXml: `${['One', 'Two'].map(text => `<w:p><w:pPr>${sectPr}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('')}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>` }))(
+  '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>');
+
+for (const source of ['bytes', 'parsed'] as const) for (const kind of ['header', 'footer'] as const) for (const patch of [{ titlePg: true }, { pageWidth: 10000 }]) {
+  test(`a new ${kind} removed while a colleague changes page setup leaves no reference in either file: ${source}, ${Object.keys(patch)}`, async () => {
+    const { client, engine, initial } = await openWorker({ source, ...PAGE_SETUP_SECTIONS });
+    const colleague = await createResidentEngineSession(undefined, 8302);
+    try {
+      const bytes = syntheticDocument(false, false, false, PAGE_SETUP_SECTIONS.bodyXml, PAGE_SETUP_SECTIONS.sectPr);
+      const [first, second] = engine.paragraphs('body').map(({ paraId }) => paraId);
+      const added = await client.edit(intent(1, 0, 'ensurePart', { kind, section: second!, page: 1, expectVersion: initial.frame.payload.documentVersion! }));
+      const story = added.selection!.focus.story;
+      const hostJson = colleague.openSourceDocx(bytes.slice(), { state: engine.encodeState() });
+      const changed = await client.edit(intent(2, added.version, 'setSectionProperties', { section: first!, patch, expectVersion: added.frame!.payload.documentVersion! }));
+      expect(changed.outcomes[0]?.status).toBe('applied');
+      const document = colleague.partDocument(), key = kind === 'header' ? 'headers' : 'footers', references = `${kind}References` as const;
+      const [id] = [...document.package[key]!.keys()];
+      const relationships = new Map(document.package.relationships);
+      relationships.delete(id!);
+      expect(colleague.setPartDocument({ ...document, package: { ...document.package, [key]: new Map(), relationships, document: { ...document.package.document,
+        sections: document.package.document.sections!.map(section => ({ ...section, properties: { ...section.properties, [references]: [] } })) } } }, [story])).toBe(true);
+      const fromColleague = colleague.encodeStateAsUpdate(engine.encodeStateVector());
+      colleague.applyUpdate(engine.encodeStateAsUpdate(colleague.encodeStateVector()));
+      engine.applyUpdate(fromColleague);
+      for (const [session, save] of [[engine, async () => (await client.save({ comments: [] })).bytes], [colleague, () => colleague.save(bytes.slice(), hostJson, undefined, [], { full: false })]] as const) {
+        const mark = session.paragraphs('body')[1]!.properties;
+        expect((mark.sectPr ?? mark._sectionProperties) as SectionProperties).toMatchObject({ [references]: [{ rId: id }] });
+        const files = unzipContainer(new Uint8Array(await save()));
+        expect(new TextDecoder().decode(files['word/document.xml']!)).not.toContain(`w:${kind}Reference`);
+        expect(Object.keys(files).filter(name => name.startsWith(`word/${kind}`))).toEqual([]);
+      }
+    } finally { colleague.destroy(); client.destroy(); }
+  }, TIMEOUT);
+}
+
+test('a header reference that comes from a colleague without its header is not saved', async () => {
+  const { client, engine } = await openWorker(PAGE_SETUP_SECTIONS);
+  const colleague = await createResidentEngineSession(undefined, 8302);
+  try {
+    colleague.openSourceDocx(syntheticDocument(false, false, false, PAGE_SETUP_SECTIONS.bodyXml, PAGE_SETUP_SECTIONS.sectPr), { state: engine.encodeState() });
+    const { paraId, properties } = colleague.paragraphs('body')[0]!, at = { paraId, offset: 0 };
+    colleague.setParagraphAttrs({ story: 'body', start: at, end: at }, { other: { sectPr: {
+      ...(properties.sectPr ?? properties._sectionProperties) as SectionProperties, headerReferences: [{ type: 'default', rId: 'rIdLost' }] } } });
+    engine.applyUpdate(colleague.encodeStateAsUpdate(engine.encodeStateVector()));
+    engine.markProjectionStories(['body']);
+    expect(engine.paragraphs('body')[0]!.properties.sectPr).toMatchObject({ headerReferences: [{ rId: 'rIdLost' }] });
+    const files = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+    expect(new TextDecoder().decode(files['word/document.xml']!)).not.toContain('w:headerReference');
+  } finally { colleague.destroy(); client.destroy(); }
+}, TIMEOUT);
+
+test('a document of one section is saved after a program changes its page setup', async () => {
+  const { client, engine } = await openWorker();
+  try {
+    const applied = await client.edit(intent(1, 0, 'applyEdits', { request: { expectVersion: engine.proposalEngine.version(),
+      steps: [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 15000 } }] } } as never));
+    expect(applied.outcomes[0]?.status).toBe('applied');
+    const files = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+    expect(new TextDecoder().decode(files['word/document.xml']!)).toContain('w:w="15000"');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+for (const patch of [{ titlePg: true }, { pageWidth: 10000 }]) test(`a new header removed after page setup leaves no reference in the file: ${Object.keys(patch)}`, async () => {
+  const { client, engine, initial } = await openWorker(PAGE_SETUP_SECTIONS);
+  try {
+    const [first, second] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    let expectVersion = initial.frame.payload.documentVersion!;
+    for (const [index, [command, payload]] of ([['ensurePart', { kind: 'header', section: second, page: 1 }], ['setSectionProperties', { section: first, patch }],
+      ['removePart', { kind: 'header', section: second, page: 1 }]] as const).entries()) {
+      const receipt = await client.edit(intent(index + 1, index, command, { ...payload, expectVersion } as never));
+      expect(receipt.outcomes[0]?.status).toBe('applied');
+      expectVersion = receipt.frame!.payload.documentVersion!;
+    }
+    expect(new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!)).not.toContain('w:headerReference');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 for (const clientId of [8300, 8302]) {
   test(`a new header survives page setup by colleague ${clientId} at the same time, and undo removes it`, async () => {
     const bodyXml = '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p>';
