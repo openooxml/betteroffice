@@ -1349,7 +1349,10 @@ what a reader sees, Markdown uses the inline's `displayText`.
 A list number its format cannot write, such as a Roman numeral past 3,999, is
 drawn and exported without a marker, with an `unsupported-numbering` diagnostic.
 Fields export their cached result and are never evaluated; images export alt
-text and relationship metadata, not image data. Only direct Markdown export
+text and relationship metadata, not image data. An `equation` inline
+holds the equation as `latex` (null when it cannot be read), its letters as
+`text`, and `display` when Word shows it on its own line; Markdown writes the
+LaTeX between `$` signs, or `$$` for a display equation. Only direct Markdown export
 includes the text of text boxes and the state of empty checkbox and drop-down
 fields and empty checkbox controls. `exportDocxMarkdown` leaves out text that
 Word hides. A live session does the same, but prints hidden text once the

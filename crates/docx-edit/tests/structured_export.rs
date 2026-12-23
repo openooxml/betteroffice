@@ -619,6 +619,7 @@ fn unsupported_content_keeps_placeholders_and_source_provenance() {
             InlineKind::Unsupported {
                 element, alt_text, ..
             } => Some((element.clone(), alt_text.clone())),
+            InlineKind::Equation { latex, .. } => Some(("equation".to_owned(), latex.clone())),
             _ => None,
         })
         .collect();
@@ -626,7 +627,7 @@ fn unsupported_content_keeps_placeholders_and_source_provenance() {
         elements,
         [
             ("wps:wsp".to_owned(), Some("Process arrow".to_owned())),
-            ("m:oMath".to_owned(), Some("x=1".to_owned())),
+            ("equation".to_owned(), Some("x=1".to_owned())),
             ("w:drawing".to_owned(), None),
         ]
     );
@@ -635,7 +636,7 @@ fn unsupported_content_keeps_placeholders_and_source_provenance() {
         .iter()
         .filter(|diagnostic| diagnostic.code == DiagnosticCode::UnsupportedContent)
         .count();
-    assert_eq!(unsupported, 4);
+    assert_eq!(unsupported, 3);
 }
 
 #[test]
