@@ -730,7 +730,7 @@ export interface XlsxCellGuard {
     value?: XlsxCellValue;
     /** Formula source without the leading `=`; `null` asserts there is no formula. */
     formula?: string | null;
-    /** The exact text the engine formats the cell as. */
+    /** The formatted text or the structured export's display text. */
     displayText?: string;
 }
 /** Matrices are row-major and exactly the target's shape. */
@@ -1059,7 +1059,7 @@ export type XlsxReadResult = {
     ranges: XlsxRangeRead[];
     calculation: XlsxReadCalculation;
 } | XlsxEditRefusal;
-/** A literal substring search over display text, case-insensitive unless `matchCase`. */
+/** A literal substring search over formatted text, case-insensitive unless `matchCase`. */
 export interface XlsxFindRequest {
     text: string;
     /** Defaults to every sheet. */
@@ -1067,7 +1067,7 @@ export interface XlsxFindRequest {
     /** Restricts the search to one rectangle. Takes precedence over `sheetIds`. */
     range?: XlsxRangeTarget;
     /**
-     * Omit or pass `values` to search the display text of every stored cell; `formulas`
+     * Omit or pass `values` to search the formatted text of every stored cell; `formulas`
      * searches the entered text the formula bar shows, which is what `replaceText` edits.
      */
     lookIn?: 'values' | 'formulas';
@@ -1080,7 +1080,7 @@ export interface XlsxFindRequest {
 }
 export interface XlsxFindMatch {
     cell: XlsxCellAddress;
-    /** The cell's whole display text. */
+    /** The cell's whole formatted text. */
     text: string;
 }
 export type XlsxFindResult = {
@@ -1202,7 +1202,10 @@ export interface XlsxExportCell {
     value: XlsxExportValue;
     /** Without the leading `=`. */
     formula: string | null;
-    /** The engine's formatting of the value, without column-width clipping or overflow. */
+    /**
+     * The engine's formatting of the value, without column-width clipping or overflow.
+     * Text in a symbol font appears as the characters a reader sees.
+     */
     displayText: string;
     numberFormat: string;
     /** `null` for cells without a formula. */
@@ -4764,7 +4767,7 @@ export interface WorkbookHandle extends CollaborationReplica {
     listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
     /** Cells with the version they were read at; empty `ranges` reads the sheet catalog. */
     readCells(request: XlsxReadRequest): XlsxReadResult;
-    /** Literal search over display text, one match per cell; ignores case unless `matchCase`. */
+    /** Literal search over formatted text, one match per cell; ignores case unless `matchCase`. */
     findText(request: XlsxFindRequest): XlsxFindResult;
     /** Resolves, stages and rehearses a batch like `applyEdits`, changing nothing. */
     validateEdits(request: XlsxEditRequest): XlsxValidationResult;

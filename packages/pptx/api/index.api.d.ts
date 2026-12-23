@@ -2213,7 +2213,11 @@ export type PptxExportMark = {
     kind: 'underline';
     style: string;
 };
-/** Line breaks are one `\n` unit, fields cover their cached result; equations and unsupported runs are zero-width. */
+/**
+ * Line breaks are one `\n` unit, fields cover their cached result, and equations and unsupported
+ * runs are zero-width. When a symbol font changes what a reader sees, Markdown uses `displayText`
+ * while offsets and edit guards use the stored `text`.
+ */
 export type PptxExportRun = {
     anchor: PptxAnchor;
     /** `null` when the export excludes formatting. */
@@ -2226,6 +2230,7 @@ export type PptxExportRun = {
 } & ({
     kind: 'text';
     text: string;
+    displayText?: string;
 } | {
     kind: 'lineBreak';
 }
@@ -2234,6 +2239,7 @@ export type PptxExportRun = {
     kind: 'field';
     fieldType: string | null;
     text: string;
+    displayText?: string;
 } | {
     kind: 'equation';
     /** The equation as LaTeX without dollar signs, null when LaTeX cannot say it. */
