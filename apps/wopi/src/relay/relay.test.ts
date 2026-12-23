@@ -645,6 +645,53 @@ describe("collab relay", () => {
     expect(closed).toEqual([]);
   });
 
+  test("cursors that move while bytes are queued arrive once, the newest, and hold up no answer", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a");
+    addToken(h, TOKENS[1]!, "user-b");
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
+    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "edit" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const peer: RelaySocket = { send: (frame) => frame.length, close: () => {} };
+    relay.attach(peer, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+    let clock = 0;
+    const move = (gone = false) => relay.handleMessage(peer, encodeAwarenessFrame([
+      { clientId: 954301, clock: ++clock, state: gone ? null : { user: { name: "Peer", color: "#000000" }, cursor: null } },
+    ]));
+    const cursors: number[] = [];
+    let states = 0;
+    let queued = 0;
+    const slow: RelaySocket = {
+      send: (frame) => {
+        for (const message of decodeMessages(frame)) {
+          if (message.type === "awareness") cursors.push(...message.entries.map((entry) => entry.clock));
+          if (message.type === "sync-step-2") states += 1;
+        }
+        queued += frame.byteLength;
+        return -1;
+      },
+      close: () => {},
+      getBufferedAmount: () => queued,
+    };
+    const drain = () => { queued = 0; relay.drained(slow); };
+    relay.attach(slow, relay.resolve(b.user.id)!, b.session.baselineGeneration);
+    move();
+    expect(cursors).toEqual([1]);
+    const waiting = queued;
+    relay.handleMessage(slow, encodeSyncStep1(Uint8Array.of(0)));
+    for (let i = 0; i < 5; i++) move();
+    expect({ cursors, states, queued }).toEqual({ cursors: [1], states: 0, queued: waiting });
+    drain();
+    expect({ cursors, states }).toEqual({ cursors: [1], states: 1 });
+    drain();
+    expect(cursors).toEqual([1, 6]);
+    move(true);
+    expect(cursors).toEqual([1, 6, 7]);
+    drain();
+    expect(cursors).toEqual([1, 6, 7]);
+  });
+
   test("a paused TCP reader that keeps asking gets the state once more after its queue", async () => {
     const h = makeHarness();
     addToken(h, TOKENS[0]!, "user-a", { canWrite: false });

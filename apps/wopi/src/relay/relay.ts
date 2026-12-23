@@ -74,7 +74,7 @@ interface SocketState {
   connectionId: string | null;
   appliedSeq: number;
   sequenceFailed: boolean;
-  /** Requests that came while bytes were queued: the newest state vector, and whether awareness was asked for. */
+  /** What waits for an empty queue: the state for the newest state vector asked for, and everybody's newest cursor. */
   owedSync: Uint8Array | null;
   owesAwareness: boolean;
   /** Bytes of document data since the first such frame that had to wait, that one included. */
@@ -398,11 +398,14 @@ export class CollabRelay {
     return false;
   }
 
-  #broadcast(from: SocketState, frame: Uint8Array): void {
+  /** Cursors go out of date: with `cursors`, a socket with queued bytes gets only the newest ones, once its queue is empty. */
+  #broadcast(from: SocketState, frame: Uint8Array, cursors = false): void {
     const room = this.#rooms.get(from.session.fileKey);
     if (!room) return;
     for (const peer of [...room]) {
-      if (peer !== from) this.#send(peer, frame);
+      if (peer === from) continue;
+      if (cursors && queuedBytes(peer.ws) > 0) peer.owesAwareness = true;
+      else this.#send(peer, frame);
     }
   }
 
@@ -592,7 +595,9 @@ export class CollabRelay {
           }
           accepted.push(entry);
         }
-        if (accepted.length > 0) this.#broadcast(state, encodeAwarenessFrameRaw(accepted));
+        if (accepted.length > 0) {
+          this.#broadcast(state, encodeAwarenessFrameRaw(accepted), !accepted.some((entry) => entry.isNull));
+        }
       } else if (message.type === "query-awareness") {
         state.owesAwareness = true;
         this.#answer(state);
