@@ -582,6 +582,7 @@ mod tests {
         let font = store.register(bytes).unwrap();
         let glyphs = shape(&store, font, "A", 16.0, &[]).unwrap();
         assert_eq!(glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>(), [0]);
+        assert!(!store.covers(font, 'A').unwrap());
     }
 
     #[test]

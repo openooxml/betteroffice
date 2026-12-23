@@ -1271,7 +1271,10 @@ impl FontStore {
             return Ok(*cached);
         }
         let font = Self::font_ref(entry);
-        let mapped = font.charmap().map(ch);
+        let mapped = font
+            .charmap()
+            .map(ch)
+            .filter(|glyph| u16::try_from(glyph.to_u32()).is_ok());
         let advance = mapped.and_then(|gid| {
             font.glyph_metrics(
                 skrifa::instance::Size::unscaled(),
