@@ -188,8 +188,18 @@ fn locks_apply_to_the_entire_contents_field() {
 #[test]
 fn skips_unrelated_locked_unsupported_and_multiple_references() {
     let entry = field("99");
+    let locked = simple("77").replace("w:instr", r#"w:fldLock="true" w:instr"#);
     for contents in [
         format!("<w:p>{}</w:p>", link(&entry)),
+        format!(
+            "<w:p>{locked}{BEGIN}<w:r><w:tab/></w:r>{}{END}</w:p>",
+            simple("98")
+        ),
+        format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>
+            <w:r><w:instrText>PAGEREF Silver</w:instrText></w:r>{END}{BEGIN}{}{END}</w:p>"#,
+            simple("98")
+        ),
         toc(&link(
             &entry.replace("begin\"", "begin\" w:fldLock=\"true\""),
         )),
@@ -204,6 +214,26 @@ fn skips_unrelated_locked_unsupported_and_multiple_references() {
         unchanged(&engine, json!({"ok":true,"changed":0}));
         assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
     }
+}
+
+#[test]
+fn a_pasted_copy_makes_the_embedded_reference_ambiguous() {
+    let xml = format!("{}<w:p>{MARK}</w:p>{SMALL}", toc(&simple("99")));
+    let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    let doc = engine.doc();
+    let segments = doc.story_segments("body").unwrap();
+    let SegmentContent::OtherEmbed { kind, payload } = &segments[0].content else {
+        panic!("missing field");
+    };
+    doc.insert_embed(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        kind,
+        payload.clone().into_iter().collect(),
+    )
+    .unwrap();
+    assert_eq!(shown(&engine, "body"), "9999");
+    unchanged(&engine, json!({"ok":true,"changed":0}));
 }
 
 fn second_page(entry: &str) -> (EngineSession, String) {
@@ -381,6 +411,33 @@ fn a_missing_number_never_takes_the_last_digit_of_the_title() {
 }
 
 #[test]
+fn deleting_the_last_tab_keeps_the_title_digits_and_the_number() {
+    for (title, tab, expected) in [
+        ("Chapter 1", 9, "Chapter 112"),
+        ("1.</w:t><w:tab/><w:t>2024", 7, "1.\t202412"),
+    ] {
+        let contents = toc(&link(&field("9"))).replace("Chapter", title);
+        let xml = format!("{contents}<w:p>{MARK}</w:p>{SMALL}");
+        let (engine, request) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+        renumber(&engine, &request, 12);
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok":true,"changed":1})
+        );
+        engine
+            .doc()
+            .delete_range(
+                &EditCtx::local("", ""),
+                StoryRange::new("body", tab, tab + 1),
+            )
+            .unwrap();
+        renumber(&engine, &request, 3);
+        unchanged(&engine, json!({"ok":true,"changed":0}));
+        assert_eq!(shown(&engine, "body"), expected);
+    }
+}
+
+#[test]
 fn hand_corrected_numbers_are_replaced_in_full() {
     for append in [true, false] {
         let (engine, _) = second_page(&field("1"));
@@ -450,7 +507,7 @@ fn a_suggested_replacement_leaves_both_numbers_untouched() {
 }
 
 #[test]
-fn the_bookmark_end_follows_the_text_after_a_number() {
+fn text_after_a_number_and_its_bookmark_end_stay_in_place() {
     let xml = format!(
         r#"<w:p><w:bookmarkStart w:id="1" w:name="Line"/>{BEGIN}{}{END}
         <w:r><w:t>abc</w:t></w:r><w:bookmarkEnd w:id="1"/><w:r><w:t>def</w:t></w:r></w:p>
@@ -469,16 +526,32 @@ fn the_bookmark_end_follows_the_text_after_a_number() {
         u32::try_from(end["offset"].clone()).unwrap()
     };
     let before = end();
-    let mut undo = doc.undo_manager();
-    assert_eq!(
-        engine.refresh_page_numbers(),
-        json!({"ok":true,"changed":1})
-    );
-    assert_eq!(shown(&engine, "body"), "Chapter\t1abcdef");
-    assert_eq!(end(), before - 1);
-    assert!(undo.undo());
+    unchanged(&engine, json!({"ok":true,"changed":0}));
+    assert_eq!(shown(&engine, "body"), "Chapter\t99abcdef");
     assert_eq!(end(), before);
     assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+}
+
+#[test]
+fn bookmark_offsets_after_numbers_protect_only_their_own_lines() {
+    let entry = link(&field("9"));
+    let xml = format!(
+        r#"<w:p>{BEGIN}{entry}</w:p>
+        <w:p>{entry}<w:bookmarkStart w:id="1" w:name="Line"/></w:p>
+        <w:p>{entry}<w:bookmarkEnd w:id="1"/></w:p>
+        <w:p>{entry}{END}</w:p><w:p>{MARK}</w:p>{SMALL}"#
+    );
+    let (engine, request) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    renumber(&engine, &request, 22);
+    let before = engine.doc().paragraphs("body").unwrap();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":2})
+    );
+    let after = engine.doc().paragraphs("body").unwrap();
+    assert_eq!(after[0].text, "Chapter\t22");
+    assert_eq!(after[1..3], before[1..3]);
+    assert_eq!(after[3].text, "Chapter\t22");
 }
 
 #[test]
@@ -745,15 +818,16 @@ fn header_comment_and_section_edits_allow_refresh() {
 
 #[test]
 fn title_edits_and_typing_between_refreshed_digits_undo_in_order() {
-    let entry = toc(&link(&field("99")));
-    let bytes = Package::new(&format!("{entry}<w:p>{MARK}</w:p>{SMALL}")).bytes();
+    let entry = link(&field("99"));
+    let xml = format!("<w:p>{BEGIN}{entry}</w:p><w:p>{entry}{END}</w:p><w:p>{MARK}</w:p>{SMALL}");
+    let bytes = Package::new(&xml).bytes();
     let (engine, request) = lowering_pages::laid_out(&bytes, 1);
     let mut undo = engine.doc().undo_manager();
     insert(&engine, "body", 2, "X");
     renumber(&engine, &request, 17);
     assert_eq!(
         engine.refresh_page_numbers(),
-        json!({"ok":true,"changed":1})
+        json!({"ok":true,"changed":2})
     );
     assert_eq!(shown(&engine, "body"), "ChXapter\t17");
     insert(&engine, "body", 10, "a");
@@ -764,9 +838,17 @@ fn title_edits_and_typing_between_refreshed_digits_undo_in_order() {
         engine.refresh_page_numbers(),
         json!({"ok":true,"changed":1})
     );
-    assert_eq!(shown(&engine, "body"), "ChXapter\t3");
+    assert_eq!(shown(&engine, "body"), "ChXapter\t1ab7");
+    assert_eq!(
+        engine.doc().paragraphs("body").unwrap()[1].text,
+        "Chapter\t3"
+    );
     assert!(undo.undo());
     assert_eq!(shown(&engine, "body"), "ChXapter\t1ab7");
+    assert_eq!(
+        engine.doc().paragraphs("body").unwrap()[1].text,
+        "Chapter\t17"
+    );
     while undo.undo() {}
     assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
 }
@@ -871,8 +953,7 @@ fn typing_after_refresh_measures_only_the_edit() {
 /// Find the line width where only the longer result pushes the target onto page two.
 fn boundary(short: &str, long: &str, format: &str, start: usize) -> EngineSession {
     let package = |width: usize, value: &str| {
-        let contents =
-            toc(&link(&field(value))).replace("<w:tab/>", r#"<w:t xml:space="preserve"> </w:t>"#);
+        let contents = toc(&link(&field(value)));
         let xml = format!(
             r#"{contents}<w:p>{MARK}</w:p><w:sectPr>
             <w:pgSz w:w="{width}" w:h="1500"/>
@@ -910,7 +991,7 @@ fn growing_a_digit_pushes_the_bookmark_and_settles() {
         engine.refresh_page_numbers(),
         json!({"ok":true,"changed":1})
     );
-    assert_eq!(shown(&engine, "body"), "Chapter 11");
+    assert_eq!(shown(&engine, "body"), "Chapter\t11");
     unchanged(&engine, json!({"ok":true,"changed":0}));
 }
 

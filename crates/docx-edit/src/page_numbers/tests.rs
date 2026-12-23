@@ -307,13 +307,21 @@ fn undo_after_typing_inside_a_number_keeps_the_following_text() {
         let source = seed(&linked(&["3"], suffix, 1));
         let mut a = Peer::replica(101, &source);
         let at = a.doc.paragraph_mark_position("body:p0").unwrap().index + 8;
-        assert_eq!(refresh(&a.doc, "12"), 1);
-        let mut old = "3";
-        if suffix.is_empty() {
+        let replace = |doc: &EditingDoc, start, end, value: &str| {
+            let change = (StoryRange::new(BODY, start, end), value.to_owned());
+            assert_eq!(doc.write_page_numbers(&[change]).unwrap(), 1);
+        };
+        let old = if suffix.is_empty() {
+            assert_eq!(refresh(&a.doc, "12"), 1);
             type_at(&a.doc, at + 1, " draft");
-            assert_eq!(refresh(&a.doc, "56"), 1);
-            old = "12";
-        }
+            assert_eq!(refresh(&a.doc, "56"), 0);
+            replace(&a.doc, at - 1, at + 1, "56");
+            "12"
+        } else {
+            assert_eq!(refresh(&a.doc, "12"), 0);
+            replace(&a.doc, at - 1, at, "12");
+            "3"
+        };
         let b = Peer::replica(102, &a.doc);
         type_at(&b.doc, at, "x");
         a.read(&b);
@@ -322,7 +330,9 @@ fn undo_after_typing_inside_a_number_keeps_the_following_text() {
         settle(&group);
         let doc = &group[0].doc;
         assert_eq!(text(doc), format!("Intro\tx{old} draft"));
-        assert_eq!(refresh(doc, "34"), 1);
+        assert_eq!(refresh(doc, "34"), 0);
+        assert_eq!(text(doc), format!("Intro\tx{old} draft"));
+        replace(doc, at, at + utf16_len(old), "34");
         settle(&group);
         assert_eq!(text(doc), "Intro\tx34 draft");
         // Text typed right behind a link stands outside it, which no patch writes.
@@ -467,6 +477,109 @@ fn redo_skips_a_number_replaced_after_undo() {
         a.read(&b);
         assert_eq!(a.undo.redo(), next);
         assert_eq!(text(&a.doc), if next { "xIntro\t34" } else { "Intro\t34" });
+    }
+}
+
+#[test]
+fn undo_and_redo_skip_replaced_numbers_after_a_split_or_join() {
+    let bytes = Package::new(
+        "<w:p><w:r><w:t>Top</w:t></w:r></w:p>\
+         <w:p><w:r><w:t>Intro</w:t><w:tab/><w:t>9</w:t></w:r></w:p>",
+    )
+    .bytes();
+    let base = seed(&bytes).encode_state_as_update_v1();
+    let ctx = EditCtx::local("", "");
+    for redo in [false, true] {
+        for split in [Some(2), Some(0), Some(5), None] {
+            let mut a = Peer::new(101, &base);
+            let b = Peer::new(102, &base);
+            let write = |peer: &Peer, end, value: &str| {
+                let change = (StoryRange::new(BODY, 10, end), value.to_owned());
+                assert_eq!(peer.doc.write_page_numbers(&[change]).unwrap(), 1);
+            };
+            write(&a, 11, "12");
+            if redo {
+                assert!(a.undo.undo());
+            }
+            b.read(&a);
+            write(&b, if redo { 11 } else { 12 }, "34");
+            if let Some(offset) = split {
+                b.doc
+                    .split_paragraph(&ctx, Position::new(BODY, 4 + offset), None)
+                    .unwrap();
+            } else {
+                b.doc
+                    .merge_paragraphs(&ctx, "body:p1", crate::MergeDirection::Backward)
+                    .unwrap();
+            }
+            let expected = b.doc.paragraphs(BODY).unwrap();
+            let text: String = expected.iter().map(|p| p.text.as_str()).collect();
+            assert_eq!(text, "TopIntro\t34");
+            a.read(&b);
+            if redo {
+                assert!(!a.undo.redo());
+            } else {
+                assert!(a.undo.undo());
+            }
+            assert_eq!(a.doc.paragraphs(BODY).unwrap(), expected);
+            b.read(&a);
+            assert_eq!(b.doc.paragraphs(BODY).unwrap(), expected);
+            assert_eq!(a.state(), b.state());
+        }
+    }
+}
+
+#[test]
+fn joined_entries_undo_and_redo_only_the_number_still_replaced() {
+    for redo in [false, true] {
+        let [mut a, b] = peers(&["9", "8"]);
+        assert_eq!(write(&a.doc, &["12", "13"]), 2);
+        if redo {
+            assert!(a.undo.undo());
+        }
+        b.read(&a);
+        assert_eq!(write(&b.doc, &["34"]), 1);
+        let first = &b.doc.paragraphs(BODY).unwrap()[0].para_id;
+        b.doc
+            .merge_paragraphs(
+                &EditCtx::local("", ""),
+                first,
+                crate::MergeDirection::Forward,
+            )
+            .unwrap();
+        a.read(&b);
+        assert!(if redo { a.undo.redo() } else { a.undo.undo() });
+        b.read(&a);
+        let second = if redo { "13" } else { "8" };
+        for peer in [&a, &b] {
+            assert_eq!(text(&peer.doc), format!("Intro\t34Intro\t{second}"));
+        }
+        assert_eq!(a.state(), b.state());
+    }
+}
+
+#[test]
+fn undo_and_redo_mark_the_new_paragraph_after_a_split() {
+    let [mut a, b] = peers(&["9"]);
+    assert_eq!(write(&a.doc, &["12"]), 1);
+    b.read(&a);
+    let split = b
+        .doc
+        .split_paragraph(&EditCtx::local("", ""), Position::new(BODY, 2), None)
+        .unwrap();
+    a.read(&b);
+    for (undo, value) in [(true, "9"), (false, "12")] {
+        assert!(if undo { a.undo.undo() } else { a.undo.redo() });
+        b.read(&a);
+        for peer in [&a, &b] {
+            let line = &peer.doc.paragraphs(BODY).unwrap()[1];
+            assert_eq!(line.text, format!("tro\t{value}"));
+            let marked = super::ranges(&peer.doc.doc.transact(), BODY);
+            let ranges = &marked[&split.second_para_id];
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(ranges[0], 4..4 + utf16_len(value));
+        }
+        assert_eq!(a.state(), b.state());
     }
 }
 

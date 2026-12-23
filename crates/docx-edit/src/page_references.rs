@@ -80,21 +80,20 @@ impl Contents {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Position {
     paragraph: u32,
     offset: u32,
-    text: u32,
-    previous: Option<char>,
+    tabs: usize,
+    after_tab: bool,
     references: u32,
 }
 
 struct Entry {
-    start: Position,
+    paragraph: u32,
+    text_tabs: Option<usize>,
     bookmark: String,
     cached: String,
-    after: u32,
-    next: Option<char>,
 }
 
 fn reference(instruction: &str) -> Option<String> {
@@ -174,34 +173,44 @@ impl Scan {
             return;
         };
         field.result = true;
-        let kind = docx_parse::parse_field_instruction(&field.code).field_type;
+        let kind = docx_parse::parse_field_type(&field.code);
         field.toc = kind == "TOC";
         if field.toc {
             self.contents.extend(field.first..=self.pos.paragraph);
-        } else if kind == "PAGEREF" && outer.iter().any(|parent| parent.toc) {
+        } else if kind == "PAGEREF" {
             self.pos.references += 1;
-            if field.locked || outer.iter().any(|parent| parent.toc && parent.locked) {
+            if field.locked
+                || !outer.iter().any(|parent| parent.toc)
+                || outer.iter().any(|parent| parent.toc && parent.locked)
+            {
                 return;
             }
             let Some(bookmark) = reference(&field.code) else {
                 return;
             };
             field.entry = Some(Entry {
-                start: self.pos,
+                paragraph: self.pos.paragraph,
+                text_tabs: self.pos.after_tab.then_some(self.pos.tabs),
                 bookmark,
                 cached: String::new(),
-                after: 0,
-                next: None,
             });
         }
     }
 
     fn end(&mut self) {
-        if let Some(field) = self.stack.pop()
-            && let Some(entry) = field.entry
+        let Some(field) = self.stack.pop() else {
+            return;
+        };
+        if !field.result && docx_parse::parse_field_type(&field.code) == "PAGEREF" {
+            self.pos.references += 1;
+        }
+        if let Some(mut entry) = field.entry
             && !entry.cached.is_empty()
-            && entry.start.paragraph == self.pos.paragraph
+            && entry.paragraph == self.pos.paragraph
         {
+            if entry.cached.contains('\t') {
+                entry.text_tabs = None;
+            }
             self.entries.insert(self.pos.paragraph, entry);
         }
     }
@@ -224,13 +233,12 @@ impl Scan {
     }
 
     fn advance(&mut self, text: &str) {
-        if let Some(last) = text.chars().next_back() {
-            if let Some(entry) = self.entries.get_mut(&self.pos.paragraph)
-                && entry.next.is_none()
-            {
-                entry.next = text.chars().next();
+        if !text.is_empty() {
+            if let Some(entry) = self.entries.get_mut(&self.pos.paragraph) {
+                entry.text_tabs = None;
             }
-            self.pos.previous = Some(last);
+            self.pos.tabs += text.matches('\t').count();
+            self.pos.after_tab = text.ends_with('\t');
             self.pos.offset += utf16_len(text);
         }
     }
@@ -264,9 +272,6 @@ impl Scan {
             self.children(node, true, false);
             if self.pos.references > 1 {
                 self.entries.remove(&ordinal);
-            } else if let Some(entry) = self.entries.get_mut(&ordinal) {
-                let end = entry.start.text + utf16_len(&entry.cached);
-                entry.after = self.pos.text.saturating_sub(end);
             }
             return;
         }
@@ -308,7 +313,6 @@ impl Scan {
             "t" | "delText" => {
                 let text = node.text_content();
                 self.advance(&text);
-                self.pos.text += utf16_len(&text) - text.matches('\t').count() as u32;
                 if let Some(entry) = self.stack.last_mut().and_then(|f| f.entry.as_mut()) {
                     entry.cached.push_str(&text);
                 }

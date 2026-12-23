@@ -10,7 +10,6 @@ use yrs::{
     Any, Doc, Map, MapRef, Out, ReadTxn, Subscription, Text, TextRef, Transact, TransactionMut,
 };
 
-use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{After, Chunk, ChunkKind, remove_units, snapshot_range, utf16_len};
 use crate::page_references::field_update;
 use crate::segments::utf16_byte_offset;
@@ -202,13 +201,7 @@ impl State {
     }
 }
 
-type Entries = BTreeMap<String, StoryEntries>;
-
-#[derive(Clone, Default)]
-struct StoryEntries {
-    text: BTreeSet<String>,
-    fields: Vec<Field>,
-}
+type Entries = BTreeMap<String, Vec<Field>>;
 
 #[derive(Clone)]
 struct Field {
@@ -366,7 +359,8 @@ impl EditingDoc {
         let mut count = 0;
         for (story, group) in stories {
             let chunks = snapshot_range(&story, &txn, 0, story.len(&txn));
-            let mut saved = StoryEntries::default();
+            let before_count = count;
+            let mut fields = Vec::new();
             for (range, value) in group.iter().rev() {
                 let at = range.start;
                 let i = chunks.partition_point(|c| c.end() <= at);
@@ -376,7 +370,7 @@ impl EditingDoc {
                 {
                     if let Some((before, after)) = field_update(map, &txn, value) {
                         set_field(map, &mut txn, &after);
-                        saved.fields.push(Field {
+                        fields.push(Field {
                             map: yrs::SharedRef::hook(map),
                             before,
                             after,
@@ -388,19 +382,14 @@ impl EditingDoc {
                 if current(&chunks[i..], range).is_none_or(|old| old == *value) {
                     continue;
                 }
-                let pilcrow = chunks
-                    .iter()
-                    .enumerate()
-                    .skip(i)
-                    .find_map(|(j, chunk)| match &chunk.kind {
-                        ChunkKind::Pilcrow(map) => Some((j, map)),
-                        _ => None,
-                    });
-                let Some((end, map)) = pilcrow else { continue };
+                let pilcrow = chunks[i..].iter().find_map(|chunk| match &chunk.kind {
+                    ChunkKind::Pilcrow(map) => Some(map),
+                    _ => None,
+                });
+                let Some(map) = pilcrow else { continue };
                 let Some(id) = crate::map_string(map, &txn, PARA_ID) else {
                     continue;
                 };
-                let carry = Carry::from_chunks(&story, &txn, &chunks[..end], map);
                 let mut attrs: Attrs = first
                     .attrs
                     .iter()
@@ -431,21 +420,10 @@ impl EditingDoc {
                     &chunks[i..],
                     After::Inserted(len),
                 );
-                if let Some(carry) = carry {
-                    let changes = [
-                        Change::Insert { at, len },
-                        Change::Remove {
-                            from: at + len,
-                            to: range.end + len,
-                        },
-                    ];
-                    carry.apply(&mut txn, &changes, &[]);
-                }
-                saved.text.insert(id);
                 count += 1;
             }
-            if !saved.text.is_empty() || !saved.fields.is_empty() {
-                entries.insert(group[0].0.story.clone(), saved);
+            if count != before_count {
+                entries.insert(group[0].0.story.clone(), fields);
             }
         }
         *self.page_numbers.pending.0.lock().unwrap() = entries;
@@ -463,7 +441,7 @@ struct Restored {
 
 #[derive(Default)]
 struct StoryChanges {
-    inserted: Vec<(Range<u32>, Option<String>)>,
+    inserted: Vec<(Range<u32>, bool)>,
     deleted: BTreeSet<u32>,
 }
 
@@ -525,11 +503,11 @@ impl Pop {
                 Delta::Inserted(value, attrs) => {
                     let end = at + crate::out_len(value);
                     if matches!(value, Out::Any(Any::String(_))) {
-                        let entry = match attrs.as_ref().and_then(|a| a.get(MARK)) {
-                            Some(Any::String(value)) => parse(value).map(|n| n.entry.to_owned()),
-                            _ => None,
-                        };
-                        changes.inserted.push((at..end, entry));
+                        let marked = matches!(
+                            attrs.as_ref().and_then(|a| a.get(MARK)),
+                            Some(Any::String(_))
+                        );
+                        changes.inserted.push((at..end, marked));
                     }
                     at = end;
                 }
@@ -554,11 +532,11 @@ impl Pop {
     ) -> bool {
         let restored = self.0.lock().unwrap();
         let mut stamp = None;
-        for (key, entries) in &restored.entries {
+        for (key, fields) in &restored.entries {
             let Some(story) = crate::story_text(txn, key) else {
                 continue;
             };
-            for field in &entries.fields {
+            for field in fields {
                 if let Some(map) = field.map.get(txn)
                     && !(map.contains_key(txn, "displayText") && map.contains_key(txn, "fieldData"))
                 {
@@ -577,26 +555,43 @@ impl Pop {
             for span in changes.inserted.chunk_by(|a, b| a.0.end == b.0.start).rev() {
                 let start = span[0].0.start;
                 let slot = bounds.partition_point(|para| para.pilcrow < start);
-                let Some(para) = bounds
-                    .get(slot)
-                    .filter(|p| entries.text.contains(&p.para_id))
-                else {
+                let Some(para) = bounds.get(slot) else {
                     continue;
                 };
                 let chunks: &[Chunk] =
                     chunks.get_or_insert_with(|| snapshot_range(&story, txn, 0, story.len(txn)));
-                let mut deleted = changes.deleted.range(para.start..=para.pilcrow);
-                if deleted.next().is_none() {
+                let first = chunks.partition_point(|c| c.end() <= para.start);
+                let mut line = chunks[first..]
+                    .iter()
+                    .take_while(|c| c.start < para.pilcrow);
+                let (mut from, mut to) = (para.start, para.pilcrow);
+                'tabs: for chunk in line.clone() {
+                    let ChunkKind::Text(text) = &chunk.kind else {
+                        continue;
+                    };
+                    for (at, unit) in (chunk.start..).zip(text.encode_utf16()) {
+                        if unit == u16::from(b'\t') {
+                            if at >= start {
+                                to = at;
+                                break 'tabs;
+                            }
+                            from = at + 1;
+                        }
+                    }
+                }
+                if changes.deleted.range(from..=to).next().is_none() {
                     let len = span.last().unwrap().0.end - start;
                     discard(&story, txn, chunks, start, len);
                     continue;
                 }
+                // A fresh stamp would make repair discard the other number on a joined line.
+                if line.any(|c| c.marked && !(from..=to).contains(&c.start)) {
+                    continue;
+                }
                 let stamp = *stamp.get_or_insert_with(|| state.stamp(txn));
-                let marked = span
-                    .iter()
-                    .any(|(_, id)| id.as_ref() == Some(&para.para_id));
-                for (range, id) in span {
-                    if !marked || id.as_ref() == Some(&para.para_id) {
+                let marked = span.iter().any(|(_, marked)| *marked);
+                for (range, was_marked) in span {
+                    if !marked || *was_marked {
                         restamp(&story, txn, chunks, range.clone(), &para.para_id, stamp);
                     }
                 }
@@ -604,7 +599,7 @@ impl Pop {
         }
         undoing
             || restored.entries.is_empty()
-            || restored.entries.values().any(|e| !e.fields.is_empty())
+            || restored.entries.values().any(|fields| !fields.is_empty())
             || restored.stories.values().any(|s| !s.deleted.is_empty())
     }
 }

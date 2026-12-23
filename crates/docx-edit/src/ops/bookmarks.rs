@@ -160,25 +160,6 @@ impl Carry {
         Self::from_paragraphs(story, txn, base, paragraphs)
     }
 
-    pub(crate) fn from_chunks(
-        story: &TextRef,
-        txn: &impl ReadTxn,
-        before: &[super::Chunk],
-        map: &MapRef,
-    ) -> Option<Self> {
-        entries(map, txn)?;
-        let chunks = before
-            .rsplit(|c| matches!(c.kind, super::ChunkKind::Pilcrow(_)))
-            .next()?;
-        let paragraph = Paragraph {
-            pilcrow: Some(chunks.last()?.end()),
-            lead: chunks.iter().take_while(|c| c.is_block_embed(txn)).count() as u32,
-            map: map.clone(),
-            added: false,
-        };
-        Self::from_paragraphs(story, txn, chunks[0].start, vec![paragraph])
-    }
-
     fn from_paragraphs(
         story: &TextRef,
         txn: &impl ReadTxn,

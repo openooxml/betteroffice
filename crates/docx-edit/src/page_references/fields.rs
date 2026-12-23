@@ -74,7 +74,7 @@ pub(super) fn read(
                         })
                     });
             };
-            bookmarks(map, &txn, &mut |name, offset| record(name, id, offset));
+            let last_bookmark = bookmarks(map, &txn, |name, offset| record(name, id, offset));
             let Some(ordinal) = source else { continue };
             if let Some(links) = scan.links.get(ordinal) {
                 for (name, offset) in links {
@@ -92,6 +92,7 @@ pub(super) fn read(
             }
             if let Some(entry) = scan.entries.get(ordinal)
                 && let Some(number) = locate(story, &text, id, *base, runs, &txn, entry)
+                && (number.field || last_bookmark <= number.range.start - *base)
             {
                 pending.push((number, &entry.bookmark));
             }
@@ -105,39 +106,28 @@ pub(super) fn read(
     References(numbers)
 }
 
-fn bookmarks(map: &MapRef, txn: &impl ReadTxn, record: &mut impl FnMut(&str, u32)) {
+fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)) -> u32 {
     let Some(Out::Any(Any::Array(entries))) = map.get(txn, "bookmarks") else {
-        return;
+        return 0;
     };
+    let mut last = 0;
     for entry in entries.iter() {
         let Any::Map(entry) = entry else { continue };
+        let offset = entry
+            .get("offset")
+            .and_then(|n| u32::try_from(n.clone()).ok())
+            .unwrap_or_default();
+        last = last.max(offset);
         let Some(Any::String(name)) = entry.get("name") else {
             continue;
         };
         match entry.get("kind") {
-            Some(Any::String(kind)) if kind.as_ref() == "start" => {
-                let offset = entry
-                    .get("offset")
-                    .and_then(|n| u32::try_from(n.clone()).ok());
-                record(name, offset.unwrap_or_default());
-            }
+            Some(Any::String(kind)) if kind.as_ref() == "start" => record(name, offset),
             None => record(name, 0),
             _ => {}
         }
     }
-}
-
-struct Unit {
-    ch: Option<char>,
-    at: u32,
-    distance: u32,
-    blocked: bool,
-}
-
-impl Unit {
-    fn digit(&self) -> bool {
-        self.ch.is_some_and(|ch| ch.is_ascii_digit())
-    }
+    last
 }
 
 fn locate(
@@ -149,127 +139,75 @@ fn locate(
     txn: &impl ReadTxn,
     entry: &Entry,
 ) -> Option<Number> {
-    let mut units = Vec::new();
-    let mut marked: Option<Range<usize>> = None;
-    let (mut at, mut distance) = (start, 0);
+    let mut field = None;
+    let mut tabs = 0;
+    let mut at = start;
+    let mut span = start..start;
+    let mut shown = String::new();
+    let mut marked = true;
+    let mut blocked = false;
     for diff in runs {
+        let from = at;
+        at += out_len(&diff.insert);
         let pending = diff
             .attributes
             .as_ref()
             .is_some_and(|a| a.contains_key(crate::INS) || a.contains_key(crate::DEL));
         if let Out::Any(Any::String(value)) = &diff.insert {
-            let number = crate::page_numbers::number(diff).filter(|n| n.entry == id);
-            for ch in value.chars() {
-                if number.as_ref().is_some_and(|n| n.contains(text, txn, at)) {
-                    let i = units.len();
-                    marked.get_or_insert(i..i).end = i + 1;
-                }
-                units.push(Unit {
-                    ch: Some(ch),
-                    at,
-                    distance,
-                    blocked: pending || ch == '\t',
-                });
-                let width = ch.len_utf16() as u32;
-                at += width;
-                if ch != '\t' {
-                    distance += width;
-                }
+            let mut parts = value.rsplit('\t');
+            let tail = parts.next()?;
+            tabs += parts.count();
+            if entry.text_tabs != Some(tabs) || tail.is_empty() {
+                continue;
             }
+            let first = at - utf16_len(tail);
+            if shown.is_empty() {
+                span.start = first;
+            } else if span.end != first {
+                blocked = true;
+            }
+            span.end = at;
+            shown.push_str(tail);
+            blocked |= pending;
+            marked = marked
+                && crate::page_numbers::number(diff).is_some_and(|n| {
+                    n.entry == id && (first..at).all(|i| n.contains(text, txn, i))
+                });
             continue;
         }
-        let mut ch = Some('\u{fffc}');
-        let mut width = 0;
         if let Out::YMap(map) = &diff.insert
             && map_string(map, txn, KIND_KEY).as_deref() == Some("field")
         {
             let display = map_string(map, txn, "displayText").unwrap_or_default();
-            let range = StoryRange::new(story, at, at + 1);
-            if !pending && let Some(number) = embedded(map, txn, entry, range, &display) {
-                return Some(number);
+            let range = StoryRange::new(story, from, at);
+            if let Some(number) = embedded(map, txn, entry, range, &display) {
+                if pending || field.is_some() {
+                    return None;
+                }
+                field = Some(number);
             }
             if display.is_empty() && map.contains_key(txn, "resultProjection") {
-                ch = None;
+                continue;
             }
-            width = utf16_len(&display);
         }
-        units.push(Unit {
-            ch,
-            at,
-            distance,
-            blocked: true,
-        });
-        distance += width;
-        at += out_len(&diff.insert);
+        blocked |= entry.text_tabs == Some(tabs);
     }
-
-    let before = entry.start.previous;
-    let after = entry.next;
-    let widen = |mut span: Range<usize>| {
-        if !before.is_some_and(|ch| ch.is_ascii_digit()) {
-            while span.start > 0 && units[span.start - 1].digit() {
-                span.start -= 1;
-            }
-        }
-        if !after.is_some_and(|ch| ch.is_ascii_digit()) {
-            while units.get(span.end).is_some_and(Unit::digit) {
-                span.end += 1;
-            }
-        }
-        span
-    };
-    let span = if let Some(span) = marked {
-        widen(span)
-    } else {
-        let len = entry.cached.chars().count();
-        let find = |anchor: u32, right: bool| {
-            let i = if right {
-                units.partition_point(|u| u.distance < anchor)
-            } else if anchor == distance {
-                units.len()
-            } else {
-                units
-                    .partition_point(|u| u.distance <= anchor)
-                    .checked_sub(1)?
-            };
-            if units.get(i).map_or(distance, |u| u.distance) != anchor {
-                return None;
-            }
-            let candidate = if right {
-                i.saturating_sub(len)..i
-            } else {
-                i..(i + len).min(units.len())
-            };
-            let matched = units[candidate.clone()]
-                .iter()
-                .map(|u| u.ch)
-                .eq(entry.cached.chars().map(Some));
-            let span = widen(if matched { candidate } else { i..i });
-            let left = units[..span.start].iter().rev().find_map(|u| u.ch);
-            let right = units[span.end..].iter().find_map(|u| u.ch);
-            (left == before && right == after && !units[span.clone()].iter().any(|u| u.blocked))
-                .then_some((span, matched))
-        };
-        let left = find(entry.start.text, false);
-        let right = distance
-            .checked_sub(entry.after)
-            .and_then(|at| find(at, true));
-        match (left, right) {
-            (Some((a, _)), Some((b, _))) if a == b => a,
-            (Some((a, true)), None) | (None, Some((a, true))) => a,
-            _ => return None,
-        }
-    };
-    if span.is_empty() || units[span.clone()].iter().any(|u| u.blocked) {
+    if field.is_some() {
+        return field;
+    }
+    if blocked
+        || entry.text_tabs != Some(tabs)
+        || shown.is_empty()
+        || !(shown == entry.cached || marked || shown.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
-    let end = units.get(span.end).map_or(at, |u| u.at);
     Some(Number {
-        range: StoryRange::new(story, units[span.start].at, end),
+        range: StoryRange::new(story, span.start, span.end),
         field: false,
         prefix: String::new(),
         suffix: String::new(),
-        shown: units[span].iter().filter_map(|u| u.ch).collect(),
+        shown,
     })
 }
 
