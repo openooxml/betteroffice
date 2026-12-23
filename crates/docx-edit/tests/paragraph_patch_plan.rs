@@ -3898,7 +3898,11 @@ fn concrete_paragraph_property_change_still_patches() {
 fn unsupported_source_structures_have_typed_reason_prefixes() {
     for (content, prefix) in [
         (
-            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            "sdt:",
+        ),
+        (
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:lock w:val="contentLocked"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
             "sdt:",
         ),
         (
