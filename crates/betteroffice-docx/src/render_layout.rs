@@ -63,7 +63,9 @@ impl Document {
                 .filter(|family| {
                     let name = family.to_ascii_lowercase();
                     ooxml_text::symbol_font::SymbolFont::named(family).is_none()
-                        && !name.split_whitespace().any(|w| matches!(w, "symbol" | "symbols"))
+                        && !name
+                            .split_whitespace()
+                            .any(|word| word.ends_with("symbol") || word.ends_with("symbols"))
                         && !name.ends_with(" math")
                 })
                 .collect();

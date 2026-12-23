@@ -277,6 +277,7 @@ def test_read_pages_warns_once_about_missing_fonts(font_bytes: bytes) -> None:
             "Imaginary One",
             "Symbolic Serif",
             "Webdings",
+            "OpenSymbol",
             "Segoe UI Symbol",
             "Cambria Math",
         )
