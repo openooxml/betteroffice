@@ -103,8 +103,7 @@ impl Presentation {
     ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
         let scope = slide_scope(&preview, slide_index)?;
-        let (rendered, _) =
-            self.render_scoped_slide_with_fonts(&preview, &scope, policy)?;
+        let (rendered, _) = self.render_scoped_slide_with_fonts(&preview, &scope, policy)?;
         Ok(rendered)
     }
 
@@ -1227,7 +1226,8 @@ impl Presentation {
             Err(error @ Error::Render(RenderError::NoFont)) if policy == FontPolicy::Fallback => {
                 #[cfg(feature = "raster")]
                 if let Some(fallback) = crate::render::backstop_renderer()? {
-                    let rendered = fallback.layout_scoped_slide_with_links(package, scope, &marks)?;
+                    let rendered =
+                        fallback.layout_scoped_slide_with_links(package, scope, &marks)?;
                     return Ok((rendered, Some(fallback)));
                 }
                 Err(error)

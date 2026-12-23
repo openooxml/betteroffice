@@ -29,7 +29,7 @@ import {
 } from './commandShapes';
 import {
   decodeTiffImage, decodeFontFace, initWasm, inspectPresentationLayouts, openPresentation, presentationMetadata, presentationStoryFormatting,
-  presentationDeleteTextJoiningParagraphs, type PresentationCommandReadResult,
+  presentationDeleteTextJoiningParagraphs, presentationReplaceText, type PresentationCommandReadResult,
   type PresentationHandle, type PresentationHistoryReceipt,
 } from '../wasm/loader';
 import {
@@ -1810,11 +1810,7 @@ export function registerPresentationCommandHandlers(
       const colorChosen = (command.kind === 'insertText' || command.kind === 'replaceText' ||
         command.kind === 'compositionCommit') && (command.payload.style ?? storedMarks).color !== undefined;
       if (text && (end > start || text.includes('\n') || colorChosen)) {
-        const context = presentationContexts.get(opened);
-        if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
-        context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
-          storyId: at.storyId, index: start, replaceEnd: end, text, colorChosen, style: style && insertionStyle(style),
-        })), true);
+        presentationReplaceText(opened, at.storyId, start, end, text, style && insertionStyle(style), colorChosen);
       } else if (end > start) {
         if (joinsParagraphs) presentationDeleteTextJoiningParagraphs(opened, at.storyId, start, end);
         else opened.deleteText(at.storyId, start, end);

@@ -76,7 +76,11 @@ fn rendered_at(session: &DeckSession, index: usize) -> Vec<TextParagraph> {
         .layout_slide_with_links(session.package(), &snapshot, index, &marks)
         .unwrap();
     let scoped = renderer
-        .layout_scoped_slide_with_links(session.package(), &session.slide_scope(index).unwrap(), &marks)
+        .layout_scoped_slide_with_links(
+            session.package(),
+            &session.slide_scope(index).unwrap(),
+            &marks,
+        )
         .unwrap();
     assert_eq!(full.display_list, scoped.display_list);
     full.display_list
@@ -121,8 +125,18 @@ fn adjacent_ids_for_one_address_have_a_plain_boundary() {
     let saved = DeckSession::open(&session.save().unwrap(), 942).unwrap();
     for deck in [&session, &saved] {
         let paragraph = rendered(deck);
-        assert_eq!(paragraph.links, [link(0, 1, url(href)), link(3, 4, url(href))]);
-        assert!(!paragraph.runs.iter().find(|r| r.text == "😀").unwrap().underline);
+        assert_eq!(
+            paragraph.links,
+            [link(0, 1, url(href)), link(3, 4, url(href))]
+        );
+        assert!(
+            !paragraph
+                .runs
+                .iter()
+                .find(|r| r.text == "😀")
+                .unwrap()
+                .underline
+        );
     }
 }
 
@@ -269,7 +283,10 @@ fn changed_paragraphs_shift_live_links() {
         )
         .unwrap();
     assert!(session.slide_scope(0).unwrap().slide_part_paths.is_empty());
-    assert_eq!(rendered(&session).links, [link(4, 13, url("https://example.test"))]);
+    assert_eq!(
+        rendered(&session).links,
+        [link(4, 13, url("https://example.test"))]
+    );
 }
 
 #[test]
@@ -658,7 +675,12 @@ fn link_work_exhaustion_preserves_earlier_links_and_all_later_text() {
     assert!(paragraphs[1].links.is_empty());
     assert!(paragraphs[2].links.is_empty());
     assert_eq!(paragraph_text(&paragraphs), "EarlyTriggerLater");
-    assert!(paragraphs.iter().flat_map(|p| &p.runs).all(|run| run.underline));
+    assert!(
+        paragraphs
+            .iter()
+            .flat_map(|p| &p.runs)
+            .all(|run| run.underline)
+    );
     let saved = DeckSession::open(&session.save().unwrap(), 939).unwrap();
     assert_eq!(rendered_at(&saved, 0), paragraphs);
 }
@@ -935,6 +957,58 @@ fn type_inside_recolored_link() {
 }
 
 #[test]
+fn successive_letters_inherit_the_left_links_colour() {
+    let session = red_link();
+    let id = story_id(&session);
+    let ctx = EditCtx::local("test");
+    for (at, text) in [(2, "X"), (3, "Y"), (4, "Z")] {
+        session
+            .insert_text(&ctx, &id, at, text, &TextStyle::default())
+            .unwrap();
+        if at == 2 {
+            choose_green(&session, 2, 3);
+        }
+        assert_eq!(
+            rendered(&session).links,
+            [link(0, at + 3, url("https://example.test"))]
+        );
+    }
+    check_colors(
+        &session,
+        &[
+            ("Li", THEME_LINK, true),
+            ("XYZ", GREEN, true),
+            ("nk", THEME_LINK, true),
+        ],
+    );
+}
+
+#[test]
+fn rebuilding_a_partly_recoloured_link_uses_the_first_mark() {
+    use pptx_edit::{TextParagraphDraft, TextRunDraft};
+    for (start, color) in [(0, GREEN), (1, THEME_LINK)] {
+        let session = red_link();
+        choose_green(&session, start, 3);
+        let id = story_id(&session);
+        let style = session.story(&id).unwrap().paragraphs[0].runs[0]
+            .style
+            .clone();
+        let draft = TextParagraphDraft {
+            alignment: None,
+            bullet: None,
+            runs: vec![TextRunDraft {
+                text: "Help".into(),
+                style,
+            }],
+        };
+        session
+            .set_story_paragraphs(&EditCtx::local("test"), &id, &[draft])
+            .unwrap();
+        check_colors(&session, &[("Help", color, true)]);
+    }
+}
+
+#[test]
 fn rebuild_compares_link_colors() {
     use pptx_edit::{TextParagraphDraft, TextRunDraft};
     for (color, expected) in [
@@ -1037,7 +1111,12 @@ fn proposal_chooses_existing_text_color() {
             }],
         })
         .unwrap();
-    assert!(session.accept_proposal(&proposal.id, false).unwrap().applied);
+    assert!(
+        session
+            .accept_proposal(&proposal.id, false)
+            .unwrap()
+            .applied
+    );
     check_colors(&session, &[("Link", "#FF0000", true)]);
 }
 
@@ -1067,7 +1146,11 @@ fn a_bullet_keeps_the_text_color_of_its_link() {
         renderer.register_font("Arial", false, false, FONT).unwrap();
         let scope = session.slide_scope(0).unwrap();
         let slide = renderer
-            .layout_scoped_slide_with_links(session.package(), &scope, &session.slide_links(&scope.slide).unwrap())
+            .layout_scoped_slide_with_links(
+                session.package(),
+                &scope,
+                &session.slide_links(&scope.slide).unwrap(),
+            )
             .unwrap();
         let json = serde_json::to_value(slide.display_list).unwrap();
         fn marker(value: &serde_json::Value) -> Option<(String, bool)> {
@@ -1142,7 +1225,16 @@ fn check_join(session: &DeckSession) {
     assert_eq!(paragraph_text(&paragraphs), "FreshSee docs");
     assert!(paragraphs[0].links.is_empty());
     assert!(paragraphs[0].runs.iter().all(|run| !run.underline));
-    assert_eq!(paragraphs[1].links, [link(4, 8, TextLinkTarget::Jump { jump: "next".into() })]);
+    assert_eq!(
+        paragraphs[1].links,
+        [link(
+            4,
+            8,
+            TextLinkTarget::Jump {
+                jump: "next".into()
+            }
+        )]
+    );
     assert!(paragraphs[1].runs.last().unwrap().underline);
 }
 
@@ -1210,9 +1302,13 @@ fn legacy_state(recolored: bool) -> (Vec<u8>, Vec<u8>) {
     let paragraph = format!("<a:p><a:r><a:t>a</a:t></a:r>{}</a:p>", run("a😀", JUMP));
     let bytes = bytes(&paragraph, "");
     let package = pptx_parse::parse_pptx(&bytes).unwrap();
-    let stored = serde_json::to_string(&package).unwrap().replace(r#","hyperlinkTextColor":false"#, "");
+    let stored = serde_json::to_string(&package)
+        .unwrap()
+        .replace(r#","hyperlinkTextColor":false"#, "");
     let mut seed = package;
-    let pptx_parse::ShapeNode::Shape(shape) = &mut seed.slides[0].shapes[0] else { panic!() };
+    let pptx_parse::ShapeNode::Shape(shape) = &mut seed.slides[0].shapes[0] else {
+        panic!()
+    };
     shape.text.as_mut().unwrap().paragraphs[0].runs[1].properties = Default::default();
     let session = DeckSession::from_package_with_source(seed, &bytes, 923).unwrap();
     if recolored {
@@ -1222,7 +1318,11 @@ fn legacy_state(recolored: bool) -> (Vec<u8>, Vec<u8>) {
         let mut txn = session.yrs_doc().transact_mut();
         let meta = txn.get_map("pptx:meta").unwrap();
         meta.insert(&mut txn, "schemaVersion", 2.4);
-        meta.insert(&mut txn, "packageJson", Any::Buffer(stored.into_bytes().into()));
+        meta.insert(
+            &mut txn,
+            "packageJson",
+            Any::Buffer(stored.into_bytes().into()),
+        );
     }
     (bytes, session.encode_state_as_update_v1())
 }
@@ -1233,18 +1333,146 @@ fn legacy_without_file() {
     let session = DeckSession::open_from_update(&update, 924).unwrap();
     let paragraph = rendered(&session);
     assert_eq!(paragraph_text(std::slice::from_ref(&paragraph)), "aa😀");
-    assert!(paragraph.runs.iter().all(|run| !run.underline && run.color == "#000000"));
+    assert!(
+        paragraph
+            .runs
+            .iter()
+            .all(|run| !run.underline && run.color == "#000000")
+    );
     let links = rendered(&session).links;
     assert_eq!((links[0].start, links[0].end), (1, 4));
     assert!(session.save().is_err());
-    session.delete_text(&EditCtx::local("test"), &story_id(&session), 0, 1).unwrap();
+    session
+        .delete_text(&EditCtx::local("test"), &story_id(&session), 0, 1)
+        .unwrap();
     assert!(rendered(&session).links.is_empty());
     let session = session.attach_source_if_matching(&source).unwrap();
     let paragraph = rendered(&session);
     assert_eq!(paragraph_text(std::slice::from_ref(&paragraph)), "a😀");
-    assert!(paragraph.runs.iter().all(|run| run.underline && run.color == "#0563C1"));
+    assert!(
+        paragraph
+            .runs
+            .iter()
+            .all(|run| run.underline && run.color == "#0563C1")
+    );
     assert_eq!(rendered(&session).links[0].end, 3);
-    assert_eq!(looks(&DeckSession::open(&session.save().unwrap(), 925).unwrap()), looks(&session));
+    assert_eq!(
+        looks(&DeckSession::open(&session.save().unwrap(), 925).unwrap()),
+        looks(&session)
+    );
+}
+
+#[test]
+fn source_less_migration_cannot_hide_filled_links() {
+    let (source, update) = legacy();
+    for (a, b) in [(950, 951), (951, 950)] {
+        for attached in [false, true] {
+            let left = DeckSession::open_from_update_with_source(&update, &source, a).unwrap();
+            let right = if attached {
+                DeckSession::open_from_update_with_source(&update, &source, b).unwrap()
+            } else {
+                DeckSession::open_from_update(&update, b).unwrap()
+            };
+            let state = left.encode_state_as_update_v1();
+            left.apply_update_v1(&right.encode_state_as_update_v1())
+                .unwrap();
+            right.apply_update_v1(&state).unwrap();
+            for deck in [&left, &right] {
+                let slide = deck.slide_scope(0).unwrap().slide;
+                assert!(deck.slide_links(&slide).unwrap().known());
+                let paragraph = rendered(deck);
+                assert_eq!(
+                    paragraph.links,
+                    [link(
+                        1,
+                        4,
+                        TextLinkTarget::Jump {
+                            jump: "next".into()
+                        }
+                    )]
+                );
+                let colors: Vec<_> = paragraph
+                    .runs
+                    .iter()
+                    .flat_map(|run| {
+                        run.text
+                            .chars()
+                            .map(move |_| (run.color.as_str(), run.underline))
+                    })
+                    .collect();
+                assert_eq!(
+                    colors,
+                    [("#000000", false), (THEME_LINK, true), (THEME_LINK, true)]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mark_on_a_paragraph_sign_never_links_typing_at_either_edge() {
+    let (source, update) = legacy();
+    let left = DeckSession::open_from_update_with_source(&update, &source, 952).unwrap();
+    let right = DeckSession::open_from_update(&update, 953).unwrap();
+    let ctx = EditCtx::local("test");
+    let id = story_id(&right);
+    right.insert_paragraph_break(&ctx, &id, 2).unwrap();
+    let state = left.encode_state_as_update_v1();
+    left.apply_update_v1(&right.encode_state_as_update_v1())
+        .unwrap();
+    right.apply_update_v1(&state).unwrap();
+    let right = right.attach_source_if_matching(&source).unwrap();
+    for deck in [&left, &right] {
+        for at in [3, 2] {
+            deck.insert_text(&ctx, &id, at, "X", &TextStyle::default())
+                .unwrap();
+        }
+        let saved = DeckSession::open(&deck.save().unwrap(), 954).unwrap();
+        for view in [deck, &saved] {
+            let paragraphs = rendered_at(view, 0);
+            assert_eq!(paragraph_text(&paragraphs), "aaXX😀");
+            let jump = TextLinkTarget::Jump {
+                jump: "next".into(),
+            };
+            assert_eq!(paragraphs[0].links, [link(1, 2, jump.clone())]);
+            assert_eq!(paragraphs[1].links, [link(1, 3, jump)]);
+        }
+    }
+}
+
+#[test]
+fn concurrent_split_and_recolour_keep_both_halves_green() {
+    let source = bytes(&format!("<a:p>{}</a:p>", run("docs", JUMP)), "");
+    for (a, b) in [(955, 956), (956, 955)] {
+        let left = DeckSession::open(&source, a).unwrap();
+        let right = DeckSession::open_from_update_with_source(
+            &left.encode_state_as_update_v1(),
+            &source,
+            b,
+        )
+        .unwrap();
+        left.insert_paragraph_break(&EditCtx::local("test"), &story_id(&left), 2)
+            .unwrap();
+        choose_green(&right, 0, 4);
+        let state = left.encode_state_as_update_v1();
+        left.apply_update_v1(&right.encode_state_as_update_v1())
+            .unwrap();
+        right.apply_update_v1(&state).unwrap();
+        for deck in [&left, &right] {
+            let saved = DeckSession::open(&deck.save().unwrap(), 957).unwrap();
+            for view in [deck, &saved] {
+                let paragraphs = rendered_at(view, 0);
+                assert_eq!(paragraphs.len(), 2);
+                assert_eq!(paragraph_text(&paragraphs), "docs");
+                assert!(
+                    paragraphs
+                        .iter()
+                        .flat_map(|p| &p.runs)
+                        .all(|run| run.color == GREEN && run.underline)
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1273,16 +1501,24 @@ fn delete_before_slide_number() {
     for linked in [false, true] {
         let mut field = support::field("slidenum", "9");
         if linked {
-            field = field.replace("<a:t>", &format!("<a:rPr><a:hlinkClick {JUMP}/></a:rPr><a:t>"));
+            field = field.replace(
+                "<a:t>",
+                &format!("<a:rPr><a:hlinkClick {JUMP}/></a:rPr><a:t>"),
+            );
         }
         let session = open(&format!("<a:p>{}{field}</a:p>", run("gone", JUMP)), "");
-        session.delete_text(&EditCtx::local("test"), &story_id(&session), 0, 4).unwrap();
+        session
+            .delete_text(&EditCtx::local("test"), &story_id(&session), 0, 4)
+            .unwrap();
         let saved = DeckSession::open(&session.save().unwrap(), 929).unwrap();
         for session in [&session, &saved] {
             let paragraph = rendered(session);
             assert_eq!(paragraph_text(std::slice::from_ref(&paragraph)), "12");
             assert_eq!(paragraph.runs[0].underline, linked);
-            assert_eq!(paragraph.links.first().map(|link| link.end), linked.then_some(2));
+            assert_eq!(
+                paragraph.links.first().map(|link| link.end),
+                linked.then_some(2)
+            );
         }
     }
 }
@@ -1290,19 +1526,34 @@ fn delete_before_slide_number() {
 #[test]
 fn east_asian_font_and_rebuild() {
     use pptx_edit::{TextParagraphDraft, TextRunDraft};
-    let session = open(&format!("<a:p>{}<a:r><a:t>字</a:t></a:r></a:p>", run("漢", JUMP)), "");
+    let session = open(
+        &format!("<a:p>{}<a:r><a:t>字</a:t></a:r></a:p>", run("漢", JUMP)),
+        "",
+    );
     let ctx = EditCtx::local("test");
     let id = story_id(&session);
-    session.format_text(&ctx, &id, 0, 2, &TextStylePatch {
-        font_family: Some("Meiryo".into()),
-        ..Default::default()
-    }).unwrap();
+    session
+        .format_text(
+            &ctx,
+            &id,
+            0,
+            2,
+            &TextStylePatch {
+                font_family: Some("Meiryo".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let draft = TextParagraphDraft {
         alignment: None,
         bullet: None,
         runs: vec![TextRunDraft {
             text: "漢字".into(),
-            style: TextStyle { font_family: Some("Meiryo".into()), bold: Some(true), ..Default::default() },
+            style: TextStyle {
+                font_family: Some("Meiryo".into()),
+                bold: Some(true),
+                ..Default::default()
+            },
         }],
     };
     session.set_story_paragraphs(&ctx, &id, &[draft]).unwrap();
@@ -1310,9 +1561,14 @@ fn east_asian_font_and_rebuild() {
     let saved = DeckSession::open(&bytes, 930).unwrap();
     assert_eq!(rendered(&session).links, rendered(&saved).links);
     assert_eq!(rendered(&saved).links[0].end, 1);
-    let pptx_parse::ShapeNode::Shape(shape) = &saved.package().slides[0].shapes[0] else { panic!() };
+    let pptx_parse::ShapeNode::Shape(shape) = &saved.package().slides[0].shapes[0] else {
+        panic!()
+    };
     for run in &shape.text.as_ref().unwrap().paragraphs[0].runs {
-        assert_eq!(run.properties.east_asian_font_family.as_deref(), Some("Meiryo"));
+        assert_eq!(
+            run.properties.east_asian_font_family.as_deref(),
+            Some("Meiryo")
+        );
     }
 }
 
@@ -1322,7 +1578,10 @@ fn two_hundred_thousand_runs() {
     let source = bytes(&format!("<a:p>{}</a:p>", pair.repeat(100_000)), "");
     let session = DeckSession::open(&source, 931).unwrap();
     let paragraph = rendered(&session);
-    assert_eq!(paragraph_text(std::slice::from_ref(&paragraph)), "ab".repeat(100_000));
+    assert_eq!(
+        paragraph_text(std::slice::from_ref(&paragraph)),
+        "ab".repeat(100_000)
+    );
     assert!(paragraph.runs.iter().all(|run| run.underline));
     assert_eq!(paragraph.links.len(), 1024);
     assert_eq!(session.save().unwrap(), source);
@@ -1330,7 +1589,10 @@ fn two_hundred_thousand_runs() {
 
 #[test]
 fn tooltip_only_is_plain() {
-    let source = bytes(&format!("<a:p>{}</a:p>", run("Hint", r#"tooltip="hello""#)), "");
+    let source = bytes(
+        &format!("<a:p>{}</a:p>", run("Hint", r#"tooltip="hello""#)),
+        "",
+    );
     let session = DeckSession::open(&source, 932).unwrap();
     assert_eq!(looks(&session), [look("Hint", "#000000", false)]);
     assert!(rendered(&session).links.is_empty());
@@ -1346,10 +1608,14 @@ fn concurrent_typing_and_history() {
             .unwrap();
     let id = story_id(&left);
     let ctx = EditCtx::local("test");
-    left.insert_text(&ctx, &id, 1, "😀", &TextStyle::default()).unwrap();
-    right.insert_text(&ctx, &id, 2, "!", &TextStyle::default()).unwrap();
+    left.insert_text(&ctx, &id, 1, "😀", &TextStyle::default())
+        .unwrap();
+    right
+        .insert_text(&ctx, &id, 2, "!", &TextStyle::default())
+        .unwrap();
     let a = left.encode_state_as_update_v1();
-    left.apply_update_v1(&right.encode_state_as_update_v1()).unwrap();
+    left.apply_update_v1(&right.encode_state_as_update_v1())
+        .unwrap();
     right.apply_update_v1(&a).unwrap();
     assert_eq!(rendered(&left), rendered(&right));
     assert_eq!(rendered(&left).links[0].end, 4);
@@ -1357,7 +1623,10 @@ fn concurrent_typing_and_history() {
     assert_eq!(rendered(&left).links[0].end, 2);
     assert!(left.redo());
     assert_eq!(rendered(&left), rendered(&right));
-    assert_eq!(rendered(&left).links, rendered(&DeckSession::open(&left.save().unwrap(), 935).unwrap()).links);
+    assert_eq!(
+        rendered(&left).links,
+        rendered(&DeckSession::open(&left.save().unwrap(), 935).unwrap()).links
+    );
 }
 
 #[test]
@@ -1365,11 +1634,16 @@ fn invalid_remote_link_is_atomic() {
     let source = bytes(&support::text("plain"), "");
     let session = DeckSession::open(&source, 936).unwrap();
     let state = session.encode_state_as_update_v1();
-    for mark in [
-        Any::Bool(true),
-        Any::from(format!(r#"["{}",null,false,false]"#, "a".repeat(2049))),
-        Any::from(r#"["https://example.test",null,false,false]"#),
-        Any::from(r#"[null,"https://example.test",false,false]"#),
+    for (at, mark) in [
+        (0, Any::Bool(true)),
+        (
+            0,
+            Any::from(format!(r#"["{}",null,false,false]"#, "a".repeat(2049))),
+        ),
+        (0, Any::from(r#"["https://example.test",null,false,false]"#)),
+        (0, Any::from(r#"[null,"https://example.test",false,false]"#)),
+        (5, Any::from(r#"[null,null,false,false]"#)),
+        (5, Any::from(r#"["",null,false,false]"#)),
     ] {
         let other = DeckSession::open_from_update(&state, 937).unwrap();
         let id = story_id(&other);
@@ -1382,9 +1656,13 @@ fn invalid_remote_link_is_atomic() {
                 .unwrap()
                 .cast::<TextRef>()
                 .unwrap();
-            text.format(&mut txn, 0, 1, Attrs::from([("link".into(), mark)]));
+            text.format(&mut txn, at, 1, Attrs::from([("link".into(), mark)]));
         }
-        assert!(session.apply_update_v1(&other.encode_state_as_update_v1()).is_err());
+        assert!(
+            session
+                .apply_update_v1(&other.encode_state_as_update_v1())
+                .is_err()
+        );
         assert_eq!(session.encode_state_as_update_v1(), state);
     }
 }
@@ -1395,8 +1673,21 @@ fn duplicate_keeps_own_relationships() {
     let session = open_linked(&paragraph);
     let ctx = EditCtx::local("test");
     let id = story_id(&session);
-    session.format_text(&ctx, &id, 0, 1, &TextStylePatch { bold: Some(true), ..Default::default() }).unwrap();
-    session.duplicate_slide(&ctx, &session.slide_ids().unwrap()[0], 1).unwrap();
+    session
+        .format_text(
+            &ctx,
+            &id,
+            0,
+            1,
+            &TextStylePatch {
+                bold: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+        .duplicate_slide(&ctx, &session.slide_ids().unwrap()[0], 1)
+        .unwrap();
     let bytes = session.save().unwrap();
     let saved = DeckSession::open(&bytes, 938).unwrap();
     for index in 0..2 {
@@ -1405,8 +1696,14 @@ fn duplicate_keeps_own_relationships() {
         assert_eq!(rendered_at(&saved, index)[0].links, expected);
     }
     let parts = ooxml_opc::unzip_parts(&bytes).unwrap();
-    assert!(parts.iter().filter(|(path, _)| path.starts_with("ppt/slides/slide"))
-        .filter(|(_, bytes)| String::from_utf8_lossy(bytes).contains("tooltip=\"keep\"")).count() >= 2);
+    assert!(
+        parts
+            .iter()
+            .filter(|(path, _)| path.starts_with("ppt/slides/slide"))
+            .filter(|(_, bytes)| String::from_utf8_lossy(bytes).contains("tooltip=\"keep\""))
+            .count()
+            >= 2
+    );
 }
 
 #[test]
@@ -1424,7 +1721,10 @@ fn whole_link_replacement() {
         source: Default::default(),
         history: Default::default(),
         steps: vec![EditStep::ReplaceText {
-            target: TextTarget::Search { within, text: "docs".into() },
+            target: TextTarget::Search {
+                within,
+                text: "docs".into(),
+            },
             text: "help😀".into(),
             expect: None,
         }],
@@ -1444,7 +1744,9 @@ fn same_text_without_mark_saves_plain() {
     let id = story_id(&session);
     let ctx = EditCtx::local("test");
     session.delete_text(&ctx, &id, 0, 4).unwrap();
-    session.insert_text(&ctx, &id, 0, "docs", &TextStyle::default()).unwrap();
+    session
+        .insert_text(&ctx, &id, 0, "docs", &TextStyle::default())
+        .unwrap();
     let saved = DeckSession::open(&session.save().unwrap(), 941).unwrap();
     for deck in [&session, &saved] {
         assert!(rendered(deck).links.is_empty());

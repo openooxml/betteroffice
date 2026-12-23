@@ -2278,7 +2278,6 @@ pub(crate) fn migrate_doc(doc: &Doc) -> EditResult<()> {
         if version < 2.4 {
             meta.insert(&mut txn, "strikePendingSource", true);
         }
-        meta.insert(&mut txn, crate::links::PENDING, true);
         meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
         return Ok(());
     } else {
@@ -2293,7 +2292,6 @@ fn migrate_doc_to_v2_3(doc: &Doc) -> EditResult<()> {
     let meta = required_map(&txn, META)?;
     meta.insert(&mut txn, "kernPendingSource", true);
     meta.insert(&mut txn, "strikePendingSource", true);
-    meta.insert(&mut txn, crate::links::PENDING, true);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
     Ok(())
 }
@@ -2314,7 +2312,6 @@ fn migrate_doc_to_v2_2(doc: &Doc) -> EditResult<PptxPackage> {
     meta.insert(&mut txn, "kernPendingSource", true);
     meta.insert(&mut txn, "strikePendingSource", true);
     defer_legacy_runs(&mut txn, &meta);
-    meta.insert(&mut txn, crate::links::PENDING, true);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
     Ok(package)
 }
@@ -2503,7 +2500,6 @@ fn migrate_doc_to_v2_1(doc: &Doc) -> EditResult<PptxPackage> {
         meta.insert(&mut txn, "olePicturesPendingSource", true);
     }
     defer_legacy_runs(&mut txn, &meta);
-    meta.insert(&mut txn, crate::links::PENDING, true);
     meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
     Ok(package)
 }

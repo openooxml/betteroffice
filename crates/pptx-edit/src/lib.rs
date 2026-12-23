@@ -318,10 +318,10 @@ impl DeckSession {
             source_run_properties::SourceProperty::Caps,
             source_run_properties::SourceProperty::Strike,
             source_run_properties::SourceProperty::Color,
-            source_run_properties::SourceProperty::Link,
         ] {
             source_run_properties::import_source(&self, &mut import, property)?;
         }
+        source_run_properties::import_links(&self, &mut import)?;
         story::import_source_numbering_restarts(&self.doc, import.source)?;
         outline_gradients::import_source(&self, &mut import)?;
         import.sync_package_json(&self.doc, self.package())?;

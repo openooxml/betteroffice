@@ -236,7 +236,11 @@ fn link_looks_survive_save() {
                 if kind == "tx" {
                     assert_eq!(choices, links, "{row}");
                 } else {
-                    assert_eq!(choices > 0, matches!(op, "recolour" | "part" | "then-type"), "{row}");
+                    assert_eq!(
+                        choices > 0,
+                        matches!(op, "recolour" | "part" | "then-type"),
+                        "{row}"
+                    );
                 }
                 if op == "none" {
                     assert_eq!(saved, bytes, "{row}");
@@ -338,6 +342,59 @@ fn deleting_a_link_leaves_its_twin_with_a_different_east_asian_font_plain() {
 }
 
 #[test]
+fn removing_a_link_releases_its_hidden_underline() {
+    let bytes = deck(&run("docs", "hidden"));
+    let deck = open(&bytes);
+    let ctx = EditCtx::local("test");
+    let id = story(&deck);
+    deck.delete_text(&ctx, &id, 0, 4).unwrap();
+    deck.insert_text(&ctx, &id, 0, "plain", &TextStyle::default())
+        .unwrap();
+    let patch = TextStylePatch {
+        underline: Some("sng".into()),
+        ..Default::default()
+    };
+    deck.format_text(&ctx, &id, 0, 5, &patch).unwrap();
+    let saved = deck.save().unwrap();
+    let parts = ooxml_opc::unzip_parts(&saved).unwrap();
+    let (_, part) = parts
+        .iter()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    let xml = std::str::from_utf8(part).unwrap();
+    assert!(!xml.contains("hlinkClick"));
+    assert!(!xml.contains("uFill"));
+    assert!(xml.contains(r#"u="sng""#));
+    assert_look(&drawn(&open(&saved)), "plain", "#000000", true);
+}
+
+#[test]
+fn empty_relationship_without_action_is_plain_and_preserved() {
+    let runs =
+        run("docs", "no-fill").replace(r#" action="ppaction://hlinkshowjump?jump=nextslide""#, "");
+    let bytes = deck(&runs);
+    let deck = open(&bytes);
+    assert_look(&drawn(&deck), "docs", "#000000", false);
+    assert_eq!(deck.save().unwrap(), bytes);
+    let patch = TextStylePatch {
+        bold: Some(true),
+        ..Default::default()
+    };
+    deck.format_text(&EditCtx::local("test"), &story(&deck), 0, 4, &patch)
+        .unwrap();
+    let parts = ooxml_opc::unzip_parts(&deck.save().unwrap()).unwrap();
+    let (_, part) = parts
+        .iter()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    assert!(
+        std::str::from_utf8(part)
+            .unwrap()
+            .contains(r#"<a:hlinkClick r:id="""#)
+    );
+}
+
+#[test]
 fn joining_a_split_link_keeps_both_halves_linked() {
     let deck = open(&deck(&run("docs", "no-fill")));
     let ctx = EditCtx::local("test");
@@ -364,7 +421,10 @@ fn a_mixed_hebrew_run_in_a_left_to_right_paragraph_stays_whole() {
     let runs = run("שלום ", "plain") + &run("עולם", "no-fill");
     let paragraph = drawn(&open(&deck(&runs)));
     assert_eq!(paragraph.runs.len(), 1);
-    assert_eq!(run_look(&paragraph.runs[0]), ("שלום עולם", "#000000", false));
+    assert_eq!(
+        run_look(&paragraph.runs[0]),
+        ("שלום עולם", "#000000", false)
+    );
     let whole = drawn(&open(&deck(&run("שלום עולם", "no-fill"))));
     assert_eq!(run_look(&whole.runs[0]), ("שלום עולם", "#0563C1", true));
     let runs = run("שלום ", "no-fill") + &run("עולם", "no-fill");

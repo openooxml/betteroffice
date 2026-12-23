@@ -8,7 +8,7 @@ use yrs::types::text::{Diff, YChange};
 use yrs::updates::{decoder::Decode, encoder::Encode};
 use yrs::{
     Any, Assoc, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StickyIndex, Text,
-    TextPrelim, TextRef, Transact, TransactionMut,
+    TextPrelim, TextRef, Transact, TransactionMut, WriteTxn,
 };
 
 use crate::links::{self, Link};
@@ -151,11 +151,16 @@ pub(crate) fn seed_story(
         return Ok(());
     }
     if links
-        && body.paragraphs.iter().flat_map(|p| &p.runs).any(|run| {
-            run.properties.hyperlink_relationship_id.is_some()
-                || run.properties.hyperlink_action.is_some()
-        })
+        && body
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.runs)
+            .any(|run| Link::from_run(&run.properties).is_some())
     {
+        if !links::filled(txn) {
+            txn.get_or_insert_map(crate::META)
+                .insert(txn, links::FILLED, true);
+        }
         return seed_linked_story(&story, txn, story_id, body, theme);
     }
     for (paragraph_index, paragraph) in body.paragraphs.iter().enumerate() {
@@ -1291,7 +1296,7 @@ impl DeckSession {
     ) -> EditResult<TextReceipt> {
         let snapshot = self.snapshot()?;
         let fields = crate::target::field_paragraphs(&self.package, &snapshot, story_id);
-        let (story, has_fields, properties, own_xml, inherited) = {
+        let (story, has_fields, properties, own_xml, inherited, attrs) = {
             let txn = self.doc.transact();
             let story = self.story_mut(&txn, story_id)?;
             let final_pilcrow = final_pilcrow_index(&story, &txn)?;
@@ -1340,16 +1345,15 @@ impl DeckSession {
                         .nth(index)
                 })
                 .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
-            (story, has_fields, properties, own_xml, inherited)
+            let attrs = link_in_range(&story.diff(&txn, YChange::identity), index, index)
+                .map(|mark| Attrs::from([("link".into(), mark)]))
+                .unwrap_or_default();
+            (story, has_fields, properties, own_xml, inherited, attrs)
         };
         let paragraph_id = self.next_id("para");
         let mut txn = self.transact_for(context);
-        let pilcrow = story.insert_embed_with_attributes(
-            &mut txn,
-            index,
-            MapPrelim::default(),
-            Attrs::default(),
-        );
+        let pilcrow =
+            story.insert_embed_with_attributes(&mut txn, index, MapPrelim::default(), attrs);
         pilcrow.insert(&mut txn, KIND, PILCROW_KIND);
         pilcrow.insert(&mut txn, PARA_ID, paragraph_id);
         pilcrow.insert(&mut txn, "level", 0_f64);
@@ -1485,9 +1489,15 @@ pub(crate) fn validate_story<T: ReadTxn>(
         if let Some(attrs) = diff.attributes.as_deref() {
             if let Some(mark) = attrs.get("link")
                 && !matches!(mark, Any::Null)
-                && (!matches!(diff.insert, Out::Any(Any::String(_))) || Link::decode(mark).is_none())
+                && !Link::decode(mark).is_some_and(|link| match &diff.insert {
+                    Out::Any(Any::String(_)) => true,
+                    Out::YMap(_) => link.has_target(),
+                    _ => false,
+                })
             {
-                return Err(EditError::InvalidState(format!("story {story_id} has an invalid link")));
+                return Err(EditError::InvalidState(format!(
+                    "story {story_id} has an invalid link"
+                )));
             }
             if let Some(kern) = attrs.get("kern")
                 && !valid_kern(kern)
@@ -1618,23 +1628,26 @@ fn visible_runs<T: ReadTxn>(
     txn: &T,
 ) -> impl Iterator<Item = (Diff<YChange>, bool)> {
     let mut previous = None;
-    story.diff(txn, YChange::identity).into_iter().map(move |mut diff| {
-        let merge = if matches!(diff.insert, Out::Any(Any::String(_))) {
-            if let Some(attrs) = diff.attributes.as_mut() {
-                attrs.remove("link");
-                if attrs.is_empty() {
-                    diff.attributes = None;
+    story
+        .diff(txn, YChange::identity)
+        .into_iter()
+        .map(move |mut diff| {
+            let merge = if matches!(diff.insert, Out::Any(Any::String(_))) {
+                if let Some(attrs) = diff.attributes.as_mut() {
+                    attrs.remove("link");
+                    if attrs.is_empty() {
+                        diff.attributes = None;
+                    }
                 }
-            }
-            let merge = previous.as_ref() == Some(&diff.attributes);
-            previous = Some(diff.attributes.clone());
-            merge
-        } else {
-            previous = None;
-            false
-        };
-        (diff, merge)
-    })
+                let merge = previous.as_ref() == Some(&diff.attributes);
+                previous = Some(diff.attributes.clone());
+                merge
+            } else {
+                previous = None;
+                false
+            };
+            (diff, merge)
+        })
 }
 
 pub(crate) fn snapshot_story<T: ReadTxn>(
@@ -2056,6 +2069,11 @@ fn replacement_links(
     let text: String = old.iter().map(|(ch, _)| *ch).collect();
     let links = marks.characters(&text);
     let replacement = replacement_link(&links, changed.start, changed.end);
+    let donor = if changed.is_empty() {
+        changed.start.saturating_sub(1)
+    } else {
+        changed.start
+    };
     let suffix = old.len() - changed.end;
     let mut ranges: Vec<(u32, u32, Any)> = Vec::new();
     for i in inserted {
@@ -2065,7 +2083,7 @@ fn replacement_links(
             let from = old.len() - (draft.len() - i);
             (&links[from], from)
         } else {
-            (&replacement, changed.start)
+            (&replacement, donor)
         };
         let end = at + draft[i].0.len_utf16() as u32;
         if let Some(link) = link {
@@ -2090,13 +2108,16 @@ fn replacement_links(
 
 fn replacement_link(links: &[Option<Any>], start: usize, end: usize) -> Option<Any> {
     if start == end {
-        let left = links.get(start.checked_sub(1)?)?;
-        return (Some(left) == links.get(end)).then(|| left.clone()).flatten();
+        let left = links.get(start.checked_sub(1)?)?.as_ref()?;
+        return Link::same_target(left, links.get(end)?.as_ref()?).then(|| left.clone());
     }
     let first = links[start].as_ref()?;
     links[start..end]
         .iter()
-        .all(|link| link.as_ref() == Some(first))
+        .all(|link| {
+            link.as_ref()
+                .is_some_and(|mark| Link::same_target(first, mark))
+        })
         .then(|| first.clone())
 }
 
@@ -2127,6 +2148,7 @@ pub(crate) fn link_color_changes<T: ReadTxn>(
         let next = offset + out_len(&diff.insert);
         let (from, to) = (start.max(offset), end.min(next));
         if from < to
+            && matches!(diff.insert, Out::Any(Any::String(_)))
             && let Some(mark) = diff.attributes.as_ref().and_then(|attrs| attrs.get("link"))
         {
             let changed = Link::with_color(mark, Some(color), None);
@@ -2157,13 +2179,15 @@ fn link_in_range(diffs: &[Diff<YChange>], start: u32, end: u32) -> Option<Any> {
                 return None;
             }
             let current = diff.attributes.as_ref()?.get("link")?;
-            if mark.is_some_and(|previous| previous != current) {
+            if mark.is_some_and(|first| !Link::same_target(first, current)) {
                 return None;
             }
-            mark = Some(current);
+            mark.get_or_insert(current);
         }
         if next >= end {
-            return mark.cloned();
+            return mark
+                .filter(|value| Link::decode(value).is_some_and(|link| link.has_target()))
+                .cloned();
         }
         offset = next;
     }

@@ -7,10 +7,11 @@ use yrs::types::Attrs;
 use yrs::types::text::YChange;
 use yrs::{
     Any, Assoc, ClientID, Doc, ID, IdSet, IndexedSequence, Map, MapRef, Out, ReadTxn, Snapshot,
-    StateVector, StickyIndex, Text, TextRef, Transact,
+    StateVector, StickyIndex, Text, TextRef, Transact, WriteTxn,
 };
 
 use crate::deck::{SourceImport, map_string};
+use crate::links::{self, Link};
 use crate::story::style_from_attrs;
 use crate::{
     BOOTSTRAP_CLIENT_ID, DeckSession, DeckSnapshot, EditError, EditResult, META, MIGRATE_ORIGIN,
@@ -24,7 +25,6 @@ pub(crate) enum SourceProperty {
     Kern,
     Caps,
     Strike,
-    Link,
     Color,
 }
 
@@ -37,11 +37,6 @@ impl SourceProperty {
             Self::Kern => ("kernPendingSource", &["kernPt"], "kern"),
             Self::Caps => ("capsPendingSource", &["caps"], "caps"),
             Self::Strike => ("strikePendingSource", &["strike"], "strike"),
-            Self::Link => (
-                crate::links::PENDING,
-                &["hyperlinkTextColor", "underlineNoFill"],
-                "link",
-            ),
             Self::Color => (
                 "colorsPendingSource",
                 &["colorMap", "colorMapOverride"],
@@ -63,7 +58,6 @@ impl SourceProperty {
             Self::Kern => style.kern_pt.map(Any::Number),
             Self::Caps => style.caps.map(|caps| Any::from(caps.as_attribute())),
             Self::Strike => style.strike.as_deref().map(Any::from),
-            Self::Link => None,
             Self::Color => style.color.as_deref().map(Any::from),
         }
     }
@@ -141,14 +135,7 @@ pub(crate) fn import_source(
     };
     let source_json =
         serde_json::to_value(import.source).map_err(|error| EditError::Json(error.to_string()))?;
-    let links = matches!(property, SourceProperty::Link);
     if !json_keys.iter().any(|key| has_property(&source_json, key)) {
-        if links {
-            let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
-            if let Some(meta) = txn.get_map(META) {
-                meta.remove(&mut txn, pending_key);
-            }
-        }
         return Ok(());
     }
     let legacy_snapshot = match property {
@@ -160,22 +147,10 @@ pub(crate) fn import_source(
         collect_stories(&slide.shapes, &mut legacy);
     }
     let mut sources = Vec::new();
-    let mut fields = HashMap::new();
-    let package = import.source;
-    for (slide, source) in import.source_snapshot()?.slides.iter().zip(&package.slides) {
-        if links {
-            collect_links(source, slide, &mut sources, &mut fields)?;
-        } else {
-            collect_source_tokens(&slide.shapes, &legacy, property, &mut sources);
-        }
+    for slide in &import.source_snapshot()?.slides {
+        collect_source_tokens(&slide.shapes, &legacy, property, &mut sources);
     }
-    let mut package = serde_json::to_value(&import.package)
-        .map_err(|error| EditError::Json(error.to_string()))?;
-    for key in json_keys {
-        merge_property(&mut package, &source_json, key);
-    }
-    import.package =
-        serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    merge_package(import, &source_json, json_keys)?;
     let mut patches = Vec::new();
     let mut unresolved = Unresolved::new();
     for (id, source) in &sources {
@@ -196,7 +171,7 @@ pub(crate) fn import_source(
         };
         let (ranges, left) = recover_story(story, replayed, source, property, only.as_ref());
         patches.push((story.text.clone(), ranges));
-        if !links && !left.is_empty() {
+        if !left.is_empty() {
             unresolved.insert(
                 id.clone(),
                 left.into_iter()
@@ -207,33 +182,13 @@ pub(crate) fn import_source(
     }
     let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
     for (story, ranges) in patches {
-        if links {
-            crate::links::apply_links(&story, &mut txn, ranges);
-        } else {
-            for (start, end, value) in ranges {
-                story.format(
-                    &mut txn,
-                    start,
-                    end - start,
-                    Attrs::from([(attribute.into(), value)]),
-                );
-            }
-        }
-    }
-    for (story_id, indexed) in fields {
-        let Some(Out::YText(story)) = txn
-            .get_map(crate::STORIES)
-            .and_then(|map| map.get(&txn, &story_id))
-        else {
-            continue;
-        };
-        for diff in story.diff(&txn, YChange::identity) {
-            if let Out::YMap(marker) = diff.insert
-                && let Some(id) = map_string(&marker, &txn, PARA_ID)
-                && let Some(value) = indexed.get(&id)
-            {
-                marker.insert(&mut txn, crate::links::EMPTY_FIELDS, value.clone());
-            }
+        for (start, end, value) in ranges {
+            story.format(
+                &mut txn,
+                start,
+                end - start,
+                Attrs::from([(attribute.into(), value)]),
+            );
         }
     }
     let meta = txn
@@ -260,7 +215,6 @@ struct SourceToken {
     token: Token,
     value: Option<Any>,
     legacy: Option<Any>,
-    link_color: Option<Any>,
 }
 
 /// A story's live content, read once per attachment and shared by every pass.
@@ -551,7 +505,7 @@ fn recover_story(
     let value = |unit: &Unit| property.value(&story.styles[unit.style]);
     let mut ranges = Vec::new();
     let mut unresolved = Vec::new();
-    if let Some(positions) = exact_positions(story, replayed, source) {
+    if let Some(positions) = exact_positions(story, replayed, source.iter().map(|s| s.token)) {
         let mut from = 0;
         let mut gap = Vec::new();
         for (unit, position) in story.units.iter().zip(positions) {
@@ -574,7 +528,7 @@ fn recover_story(
                         && candidate.value != candidate.legacy
                         && value(unit) == candidate.legacy
                     {
-                        push_range(&mut ranges, unit, candidate, story);
+                        push_range(&mut ranges, unit, candidate);
                     }
                 }
                 None if foreign(unit) => gap.push(unit),
@@ -603,7 +557,7 @@ fn recover_story(
                 paragraphs.insert(index, position);
             }
             _ => {
-                let values = (&token.value, &token.legacy, &token.link_color);
+                let values = (&token.value, &token.legacy);
                 count += usize::from(previous.is_some_and(|previous| previous != values));
                 previous = Some(values);
             }
@@ -625,7 +579,6 @@ fn recover_story(
             let stretch: Vec<_> = stretch.iter().map(|unit| (*unit, value(unit))).collect();
             recover_stretch(
                 source,
-                story,
                 &changes,
                 window,
                 &stretch,
@@ -678,7 +631,7 @@ fn recover_gap(
         if candidate.value != candidate.legacy
             && property.value(&story.styles[unit.style]) == candidate.legacy
         {
-            push_range(ranges, unit, candidate, story);
+            push_range(ranges, unit, candidate);
         }
     }
 }
@@ -733,16 +686,10 @@ fn common_pairs(window: &[SourceToken], stretch: &[&Unit]) -> Option<Vec<(usize,
 fn exact_positions(
     story: &Story,
     replayed: Option<&Replayed>,
-    source: &[SourceToken],
+    source: impl Iterator<Item = Token>,
 ) -> Option<Vec<Option<usize>>> {
     let replayed = replayed?;
-    if replayed.tokens.len() != source.len()
-        || replayed
-            .tokens
-            .iter()
-            .zip(source)
-            .any(|(token, source)| *token != source.token)
-    {
+    if replayed.tokens.iter().copied().ne(source) {
         return None;
     }
     let bootstrap = ClientID::new(BOOTSTRAP_CLIENT_ID);
@@ -761,21 +708,12 @@ fn exact_positions(
         .collect()
 }
 
-fn push_range(
-    ranges: &mut Vec<(u32, u32, Any)>,
-    unit: &Unit,
-    candidate: &SourceToken,
-    story: &Story,
-) {
-    let mut value = candidate.value.clone().unwrap_or(Any::Null);
-    if let Some(seed) = &candidate.link_color {
-        let previous = match seed {
-            Any::String(color) => Some(color.as_ref()),
-            _ => None,
-        };
-        let color = story.styles[unit.style].color.as_deref();
-        value = crate::links::Link::with_color(&value, color, previous);
-    }
+fn push_range(ranges: &mut Vec<(u32, u32, Any)>, unit: &Unit, candidate: &SourceToken) {
+    let value = candidate.value.clone().unwrap_or(Any::Null);
+    append_range(ranges, unit, value);
+}
+
+fn append_range(ranges: &mut Vec<(u32, u32, Any)>, unit: &Unit, value: Any) {
     match ranges.last_mut() {
         Some((_, end, last)) if *end == unit.start && *last == value => *end = unit.end,
         _ => ranges.push((unit.start, unit.end, value)),
@@ -787,7 +725,6 @@ fn push_range(
 /// values and left unresolved when they do not.
 fn recover_stretch(
     source: &[SourceToken],
-    story: &Story,
     changes: &[usize],
     window: Range<usize>,
     stretch: &[(&Unit, Option<Any>)],
@@ -807,7 +744,7 @@ fn recover_stretch(
         if changes[earliest] != changes[latest] {
             unresolved.extend(unit.id);
         } else if candidate.value != candidate.legacy && *value == candidate.legacy {
-            push_range(ranges, unit, candidate, story);
+            push_range(ranges, unit, candidate);
         }
     }
 }
@@ -854,57 +791,248 @@ fn collect_stories<'a>(
     }
 }
 
-fn collect_links(
-    source: &pptx_parse::Slide,
-    slide: &crate::SlideSnapshot,
-    sources: &mut Vec<(String, Vec<SourceToken>)>,
-    fields: &mut HashMap<String, HashMap<String, String>>,
-) -> EditResult<()> {
-    crate::links::visit(&slide.shapes, &mut |shape, story| {
-        let id = &story.id;
-        let Some(body) = crate::target::slide_body(source, slide, shape, id) else {
-            return Ok(());
+struct LinkToken {
+    token: Token,
+    mark: Option<Any>,
+    color: Option<std::sync::Arc<str>>,
+}
+
+fn link_tokens(
+    body: &pptx_parse::TextBody,
+    theme: &ooxml_drawingml::Theme,
+    key: &str,
+) -> (Vec<LinkToken>, HashMap<String, String>) {
+    let mut tokens = Vec::new();
+    let mut empty = HashMap::new();
+    for (index, paragraph) in body.paragraphs.iter().enumerate() {
+        let mut fields = Vec::new();
+        for run in &paragraph.runs {
+            let mark = Link::from_run(&run.properties);
+            if run.text.is_empty() && run.field_type.as_deref() == Some("slidenum") {
+                fields.push(mark);
+                continue;
+            }
+            let mark = mark.map(|link| link.attribute());
+            let color = crate::style_from_run_properties(&run.properties, Some(theme))
+                .color
+                .map(std::sync::Arc::<str>::from);
+            tokens.extend(run.text.chars().map(|ch| LinkToken {
+                token: Token::Char(ch),
+                mark: mark.clone(),
+                color: color.clone(),
+            }));
+        }
+        if fields.iter().any(Option::is_some) {
+            empty.insert(
+                format!("para:{key}:{index}"),
+                serde_json::to_string(&fields).unwrap(),
+            );
+        }
+        tokens.push(LinkToken {
+            token: Token::Paragraph(index),
+            mark: None,
+            color: None,
+        });
+    }
+    (tokens, empty)
+}
+
+pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>) -> EditResult<()> {
+    if links::filled(&session.doc.transact()) {
+        return Ok(());
+    }
+    let package = import.source;
+    let snapshot = session.snapshot()?;
+    let parts: HashMap<_, _> = package
+        .slides
+        .iter()
+        .map(|part| (part.part_path.as_str(), part))
+        .collect();
+    let mut patches = Vec::new();
+    let mut fields = Vec::new();
+    let projection = std::cell::LazyCell::new(|| projected_links(session, &snapshot, package));
+    let mut complete = true;
+    for slide in &snapshot.slides {
+        let Some(part) = slide
+            .source_part_path
+            .as_deref()
+            .and_then(|path| parts.get(path))
+        else {
+            continue;
         };
-        let mut colors = token_values(story, SourceProperty::Color).into_iter();
-        let mut tokens = Vec::new();
-        for (index, paragraph) in body.paragraphs.iter().enumerate() {
-            let mut empty = Vec::new();
-            for run in &paragraph.runs {
-                let mark = crate::links::Link::from_run(&run.properties);
-                if run.text.is_empty() && run.field_type.as_deref() == Some("slidenum") {
-                    empty.push(mark);
+        let theme = std::cell::LazyCell::new(|| {
+            pptx_parse::slide_theme(package, Some(&part.part_path), None)
+        });
+        links::visit(&slide.shapes, &mut |shape, live| {
+            let Some(body) = crate::target::slide_body(part, slide, shape, &live.id) else {
+                return Ok(());
+            };
+            if !body
+                .paragraphs
+                .iter()
+                .flat_map(|p| &p.runs)
+                .any(|run| Link::from_run(&run.properties).is_some())
+            {
+                return Ok(());
+            }
+            let key = crate::table::storage_key(&session.doc.transact(), &live.id)?;
+            let (tokens, empty) = link_tokens(body, &theme, &key);
+            let Some((story, replayed)) =
+                import
+                    .recovery
+                    .story(&session.doc, session.package(), &key)?
+            else {
+                complete = false;
+                return Ok(());
+            };
+            if !empty.is_empty() {
+                let txn = session.doc.transact();
+                for diff in story.text.diff(&txn, YChange::identity) {
+                    if let Out::YMap(marker) = diff.insert
+                        && let Some(id) = map_string(&marker, &txn, PARA_ID)
+                        && let Some(value) = empty.get(&id)
+                    {
+                        fields.push((marker, value.clone()));
+                    }
+                }
+            }
+            let mut positions = exact_positions(story, replayed, tokens.iter().map(|s| s.token))
+                .unwrap_or_else(|| vec![None; story.units.len()]);
+            if story
+                .units
+                .iter()
+                .map(|u| u.token)
+                .eq(tokens.iter().map(|s| s.token))
+            {
+                for (i, position) in positions.iter_mut().enumerate() {
+                    position.get_or_insert(i);
+                }
+            } else if let ([source], [paragraph]) = (&body.paragraphs[..], &live.paragraphs[..])
+                && matches!(&source.runs[..], [run] if !run.text.is_empty() && !run.line_break)
+                && paragraph.preserved_xml.is_none()
+                && paragraph.source_paragraphs.is_empty()
+                && crate::paragraph::source_paragraph(body, &live.id, &paragraph.id).is_some()
+            {
+                for (unit, position) in story.units.iter().zip(&mut positions) {
+                    if matches!(unit.token, Token::Char(ch) if ch != '\n') {
+                        position.get_or_insert(0);
+                    }
+                }
+            }
+            let mut ranges = Vec::new();
+            let mut colors = live.paragraphs.iter().flat_map(|p| {
+                p.runs
+                    .iter()
+                    .flat_map(|run| run.text.chars().map(move |_| run.style.color.as_deref()))
+            });
+            for (i, (unit, position)) in story.units.iter().zip(positions).enumerate() {
+                if !matches!(unit.token, Token::Char(_)) {
                     continue;
                 }
-                let value = mark.map(|link| link.attribute());
-                tokens.extend(run.text.chars().map(|ch| {
-                    let color = colors.next().flatten().unwrap_or(Any::Null);
-                    SourceToken {
-                        token: Token::Char(ch),
-                        value: value.clone(),
-                        legacy: None,
-                        link_color: value.is_some().then_some(color),
+                let color = colors.next().flatten();
+                let mark = if let Some(position) = position {
+                    let source = &tokens[position];
+                    source
+                        .mark
+                        .as_ref()
+                        .map(|mark| Link::with_color(mark, color, source.color.as_deref()))
+                } else if let Some(mark) = projection.get(&live.id).and_then(|marks| marks.get(i)) {
+                    mark.clone()
+                } else {
+                    complete = false;
+                    return Ok(());
+                };
+                if let Some(mark) = mark {
+                    append_range(&mut ranges, unit, mark);
+                }
+            }
+            patches.push((story.text.clone(), ranges));
+            Ok(())
+        })?;
+    }
+    if !complete || patches.is_empty() {
+        return Ok(());
+    }
+    let json = serde_json::to_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    merge_package(import, &json, &["hyperlinkTextColor", "underlineNoFill"])?;
+    let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
+    for (story, ranges) in patches {
+        links::apply_links(&story, &mut txn, ranges);
+    }
+    for (marker, value) in fields {
+        marker.insert(&mut txn, links::EMPTY_FIELDS, value);
+    }
+    txn.get_or_insert_map(META)
+        .insert(&mut txn, links::FILLED, true);
+    Ok(())
+}
+
+/// One legacy write shares run alignment, field donors and joined XML with save.
+fn projected_links(
+    session: &DeckSession,
+    current: &DeckSnapshot,
+    package: &pptx_parse::PptxPackage,
+) -> HashMap<String, Vec<Option<Any>>> {
+    fn collect(
+        live: &[ShapeSnapshot],
+        saved: &[pptx_parse::ShapeNode],
+        marks: &mut HashMap<String, Vec<Option<Any>>>,
+    ) {
+        use pptx_parse::{GraphicFrameData, ShapeNode};
+        for (shape, node) in live.iter().zip(saved) {
+            let mut record = |story: &StorySnapshot, body: &pptx_parse::TextBody| {
+                if story.paragraphs.len() != body.paragraphs.len()
+                    || story
+                        .paragraphs
+                        .iter()
+                        .zip(&body.paragraphs)
+                        .any(|(live, saved)| {
+                            live.runs
+                                .iter()
+                                .flat_map(|run| run.text.chars())
+                                .ne(saved.runs.iter().flat_map(|run| run.text.chars()))
+                        })
+                {
+                    return;
+                }
+                let mut values = Vec::new();
+                for paragraph in &body.paragraphs {
+                    for run in &paragraph.runs {
+                        let mark = Link::from_run(&run.properties).map(|m| m.attribute());
+                        values.extend(run.text.chars().map(|_| mark.clone()));
                     }
-                }));
+                    values.push(None);
+                }
+                marks.insert(story.id.clone(), values);
+            };
+            match node {
+                ShapeNode::Group(group) => collect(&shape.children, &group.children, marks),
+                ShapeNode::Shape(source) => {
+                    if let (Some(story), Some(body)) = (shape.text_stories.first(), &source.text) {
+                        record(story, body);
+                    }
+                }
+                ShapeNode::GraphicFrame(frame) => {
+                    if let GraphicFrameData::Table(table) = &frame.data {
+                        let cells = table.rows.iter().flat_map(|row| &row.cells);
+                        for (story, cell) in shape.text_stories.iter().zip(cells) {
+                            record(story, &cell.text);
+                        }
+                    }
+                }
+                _ => {}
             }
-            if empty.iter().any(Option::is_some) {
-                fields.entry(id.to_owned()).or_default().insert(
-                    format!("para:{id}:{index}"),
-                    serde_json::to_string(&empty).unwrap(),
-                );
-            }
-            let _ = colors.next();
-            tokens.push(SourceToken {
-                token: Token::Paragraph(index),
-                value: None,
-                legacy: None,
-                link_color: None,
-            });
         }
-        if tokens.iter().any(|token| token.value.is_some()) {
-            sources.push((id.to_owned(), tokens));
+    }
+    let mut marks = HashMap::new();
+    if let Ok(baseline) = crate::baseline_snapshot(package)
+        && let Ok(saved) = crate::save::legacy_text_projection(session, current, &baseline, package)
+    {
+        for (slide, part) in current.slides.iter().zip(&saved.slides) {
+            collect(&slide.shapes, &part.shapes, &mut marks);
         }
-        Ok(())
-    })
+    }
+    marks
 }
 
 /// Tokenizes each source story whose values differ anywhere from what a legacy seed stored.
@@ -940,7 +1068,6 @@ fn collect_source_tokens(
                     token,
                     value,
                     legacy,
-                    link_color: None,
                 })
                 .collect();
             sources.push((story.id.clone(), tokens));
@@ -959,6 +1086,17 @@ fn token_values(story: &StorySnapshot, property: SourceProperty) -> Vec<Option<A
         values.push(None);
     }
     values
+}
+
+fn merge_package(import: &mut SourceImport<'_>, source: &Value, keys: &[&str]) -> EditResult<()> {
+    let mut package = serde_json::to_value(&import.package)
+        .map_err(|error| EditError::Json(error.to_string()))?;
+    for key in keys {
+        merge_property(&mut package, source, key);
+    }
+    import.package =
+        serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    Ok(())
 }
 
 fn merge_property(target: &mut Value, source: &Value, key: &str) {

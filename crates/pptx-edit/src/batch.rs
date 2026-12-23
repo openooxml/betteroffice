@@ -1586,7 +1586,8 @@ impl DeckSession {
                     let txn = self.doc.transact();
                     let story = crate::story::story_ref(&txn, &range.story_id)?;
                     let (start, end) = (range.start, range.end);
-                    if !crate::story::link_color_changes(&story, &txn, start, end, color).is_empty() {
+                    if !crate::story::link_color_changes(&story, &txn, start, end, color).is_empty()
+                    {
                         planned.effect = Some(Effect::Format {
                             start,
                             end,

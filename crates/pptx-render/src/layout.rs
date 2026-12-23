@@ -5085,8 +5085,9 @@ fn content_from_story(
                             })
                     } else {
                         match sources.as_slice() {
-                            [source] if paragraph.source_paragraphs.len() <= 1
-                                && same_text(&live, &source.runs) =>
+                            [source]
+                                if paragraph.source_paragraphs.len() <= 1
+                                    && same_text(&live, &source.runs) =>
                             {
                                 source_links(source, slide_number, links)
                             }
@@ -5186,7 +5187,9 @@ fn numbered_spans<'a>(
         }
         first
     };
-    let fields = source.and_then(|p| field_spans(p, text)).unwrap_or_default();
+    let fields = source
+        .and_then(|p| field_spans(p, text))
+        .unwrap_or_default();
     for (span, kind) in fields {
         if kind.as_deref() != Some("slidenum") {
             continue;
@@ -5229,7 +5232,12 @@ fn apply_link_styles(
 }
 
 fn link_paint(source: &RunProperties) -> Option<LinkPaint> {
-    if source.hyperlink_relationship_id.is_none() && source.hyperlink_action.is_none() {
+    if source
+        .hyperlink_relationship_id
+        .as_deref()
+        .is_none_or(str::is_empty)
+        && source.hyperlink_action.as_deref().is_none_or(str::is_empty)
+    {
         return None;
     }
     Some(LinkPaint {
@@ -8198,7 +8206,10 @@ fn body_text_effects(body: &TextBody) -> Option<&ShapeEffects> {
 }
 
 fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle {
-    let linked = properties.hyperlink_relationship_id.is_some();
+    let linked = properties
+        .hyperlink_relationship_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty());
     TextStyle {
         bold: properties.bold,
         italic: properties.italic,
@@ -17501,7 +17512,15 @@ mod tests {
 
     fn resolved_story_colors(body: &TextBody, story: &StorySnapshot) -> Vec<Vec<String>> {
         let theme = Theme::default();
-        let content = content_from_story(story, Some(body), 1, &theme, false, None, &SlideLinks::default());
+        let content = content_from_story(
+            story,
+            Some(body),
+            1,
+            &theme,
+            false,
+            None,
+            &SlideLinks::default(),
+        );
         resolve_content(
             &renderer(),
             &theme,
@@ -17674,7 +17693,8 @@ mod tests {
         );
     }
 
-    static NO_LINKS: std::sync::LazyLock<SlideLinks> = std::sync::LazyLock::new(SlideLinks::default);
+    static NO_LINKS: std::sync::LazyLock<SlideLinks> =
+        std::sync::LazyLock::new(SlideLinks::default);
 
     fn test_layout_builder<'a>(
         renderer: &'a SlideRenderer,

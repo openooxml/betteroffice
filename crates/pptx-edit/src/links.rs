@@ -7,9 +7,11 @@ use yrs::types::{Attrs, Delta};
 use yrs::{Any, In, Map, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
 use crate::story::story_ref;
-use crate::{DeckSession, EditError, EditResult, META, ShapeSnapshot, SlideSnapshot, StorySnapshot};
+use crate::{
+    DeckSession, EditError, EditResult, META, ShapeSnapshot, SlideSnapshot, StorySnapshot,
+};
 
-pub(crate) const PENDING: &str = "linksPendingSource";
+pub(crate) const FILLED: &str = "linksFilled";
 pub(crate) const EMPTY_FIELDS: &str = "emptyFieldLinks";
 const LIMIT: usize = 2048;
 
@@ -27,15 +29,23 @@ impl Link {
             run.hyperlink_text_color.unwrap_or(false),
             run.underline_no_fill,
         );
-        mark.valid().then_some(mark)
+        (mark.has_target() && mark.valid()).then_some(mark)
+    }
+
+    pub(crate) fn has_target(&self) -> bool {
+        self.0.iter().chain(&self.1).any(|s| !s.is_empty())
     }
 
     fn valid(&self) -> bool {
         (self.0.is_some() || self.1.is_some())
-            && self.0.as_ref().is_none_or(|id| !id.contains([':', '/', '\\']))
-            && self.1.as_ref().is_none_or(|action| {
-                !action.contains(':') || action.starts_with("ppaction://")
-            })
+            && self
+                .0
+                .as_ref()
+                .is_none_or(|id| !id.contains([':', '/', '\\']))
+            && self
+                .1
+                .as_ref()
+                .is_none_or(|action| !action.contains(':') || action.starts_with("ppaction://"))
             && self
                 .0
                 .iter()
@@ -85,6 +95,12 @@ impl Link {
 
     pub fn target(&self) -> (Option<&str>, Option<&str>) {
         (self.0.as_deref(), self.1.as_deref())
+    }
+
+    pub(crate) fn same_target(a: &Any, b: &Any) -> bool {
+        a == b
+            || matches!((Self::decode(a), Self::decode(b)),
+                (Some(left), Some(right)) if left.target() == right.target())
     }
 
     pub fn appearance(&self) -> (bool, bool) {
@@ -182,17 +198,17 @@ pub(crate) fn apply_links(
     }
 }
 
-pub(crate) fn story_links<T: ReadTxn>(
-    story: &TextRef,
-    txn: &T,
-) -> EditResult<Vec<ParagraphLinks>> {
+pub(crate) fn story_links<T: ReadTxn>(story: &TextRef, txn: &T) -> EditResult<Vec<ParagraphLinks>> {
     let mut paragraphs = Vec::new();
     let mut links = ParagraphLinks::default();
     for diff in story.diff(txn, YChange::identity) {
         match diff.insert {
             Out::Any(Any::String(text)) => {
                 let mark = diff.attributes.as_ref().and_then(|a| a.get("link"));
-                links.push(text.len(), mark.and_then(Link::decode));
+                links.push(
+                    text.len(),
+                    mark.and_then(Link::decode).filter(Link::has_target),
+                );
             }
             Out::YMap(map) => {
                 links.fields = field_links(&map, txn)?;
@@ -212,14 +228,17 @@ pub(crate) fn field_links<T: ReadTxn>(map: &yrs::MapRef, txn: &T) -> EditResult<
         && let Ok(fields) = serde_json::from_str::<Vec<Option<Link>>>(&json)
         && fields.iter().flatten().all(Link::valid)
     {
-        return Ok(fields);
+        return Ok(fields
+            .into_iter()
+            .map(|link| link.filter(Link::has_target))
+            .collect());
     }
     Err(EditError::InvalidState("invalid slide number links".into()))
 }
 
-pub(crate) fn pending<T: ReadTxn>(txn: &T) -> bool {
+pub(crate) fn filled<T: ReadTxn>(txn: &T) -> bool {
     matches!(
-        txn.get_map(META).and_then(|meta| meta.get(txn, PENDING)),
+        txn.get_map(META).and_then(|meta| meta.get(txn, FILLED)),
         Some(Out::Any(Any::Bool(true)))
     )
 }
@@ -251,7 +270,7 @@ impl SlideLinks {
     }
 
     pub(crate) fn collect<T: ReadTxn>(txn: &T, slide: &SlideSnapshot) -> EditResult<Self> {
-        if pending(txn) {
+        if !filled(txn) {
             return Ok(Self::default());
         }
         let mut stories = HashMap::new();

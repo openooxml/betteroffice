@@ -1387,13 +1387,44 @@ describe('PptxEditor in-thread editing cues', () => {
     }
   });
 
-  async function open(readOnly: boolean) {
+  it('keeps a whole link when typing over it and undoes the replacement in one step', async () => {
+    const zip = await JSZip.loadAsync(file);
+    const slides = zip.file(/^ppt\/slides\/slide\d+\.xml$/);
+    const target = (await Promise.all(slides.map(async (part) => ({
+      path: part.name, xml: await part.async('string'),
+    })))).find(({ xml }) => xml.includes('Select this text'))!;
+    const action = 'ppaction://hlinkshowjump?jump=nextslide';
+    const link = '<a:hlinkClick action="' + action + '" tooltip="Read help"/>';
+    zip.file(target.path, target.xml.replace('</a:rPr><a:t>Select this text</a:t>',
+      link + '</a:rPr><a:t>docs</a:t>'));
+    const linked = await zip.generateAsync({ type: 'uint8array' });
+    const { api, click, view, frame, slide } = await open(false, linked);
+    const shape = slide.shapes.find(({ name }) => name === textBoxName)!;
+    const box = frame.primitives.find((item) => item.kind === 'textBox' && item.shapeId === shape.id);
+    if (box?.kind !== 'textBox') throw new Error('Missing link text');
+    const line = box.lines[0]!;
+    act(() => click(pointer(line.caretStops[2]!.x, line.y + line.height / 2)));
+    const stage = view.getByRole('application');
+    const saved = async () => (await JSZip.loadAsync(api.save())).file(target.path)!.async('string');
+    fireEvent.keyDown(stage, { key: 'Home' });
+    fireEvent.keyDown(stage, { key: 'End', shiftKey: true });
+    fireEvent.keyDown(stage, { key: 'X' });
+    const xml = await saved();
+    const run = xml.split('<a:r>').find((part) => part.includes('<a:t>X</a:t>'))!;
+    expect(run).toContain(action);
+    expect(run).toContain('tooltip="Read help"');
+    fireEvent.keyDown(stage, { key: 'z', ...mod() });
+    expect(await saved()).toContain('<a:t>docs</a:t>');
+    expect(api.handle.canUndo()).toBe(false);
+  }, 60_000);
+
+  async function open(readOnly: boolean, source = file) {
     const opened: PptxEditorApi[] = [];
     let selection: PptxPluginSelection = null;
     const plugin = definePptxPlugin({ id: 'test.editing-cues', createState: () => null, onEvent(_context, event) {
       if (event.type === 'selection-change') selection = event.selection;
     } });
-    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={file} fonts={fonts}
+    const view = render(<PptxEditor legacySyncApi experimentalWorkerOpen={false} file={source} fonts={fonts}
       readOnly={readOnly} plugins={[plugin]} onReady={(api) => { opened.push(api); }} />);
     await waitFor(() => expect(opened).toHaveLength(1), MOUNTED);
     const api = opened[0]!;

@@ -935,7 +935,9 @@ mod tests {
         let key = renderer.slide_layout_key(&session, 0).unwrap();
         let ctx = EditCtx::local("test");
         session.delete_text(&ctx, id, 0, 2).unwrap();
-        session.insert_text(&ctx, id, 0, "Go", &TextStyle::default()).unwrap();
+        session
+            .insert_text(&ctx, id, 0, "Go", &TextStyle::default())
+            .unwrap();
         assert_eq!(session.snapshot().unwrap(), before);
         assert_ne!(renderer.slide_layout_key(&session, 0).unwrap(), key);
         let plain = renderer.layout_slide_json(&session, 0).unwrap();

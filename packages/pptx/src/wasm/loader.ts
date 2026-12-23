@@ -504,6 +504,18 @@ export function presentationDeleteTextJoiningParagraphs(
   })), true);
 }
 
+/** @internal */
+export function presentationReplaceText(
+  handle: PresentationHandle, storyId: string, start: number, end: number, text: string,
+  style?: TextStyle, colorChosen = false
+): TextReceipt {
+  const context = presentationContexts.get(handle);
+  if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
+  return context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
+    storyId, index: start, replaceEnd: end, text, colorChosen, style,
+  })), true);
+}
+
 const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
 
 export function presentationMetadata(handle: PresentationHandle): PresentationMetadata {

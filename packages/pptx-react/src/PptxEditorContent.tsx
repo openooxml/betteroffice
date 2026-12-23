@@ -11,7 +11,7 @@ import type {
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { presentationMetadata, presentationReplaceText, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { guardedSaves } from './guardedSaves';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
@@ -2316,15 +2316,17 @@ export function PptxEditorContent({
         }
         return { handled: true, selection };
       }
-      if (input.key === 'Enter') {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertParagraphBreak(selection.storyId, start);
-        return edited({ ...selection, anchor: start + 1, focus: start + 1 });
-      }
-      if (isCharacter(input)) {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertText(selection.storyId, start, input.key, insertionStyle(textStyleRef.current));
-        const next = start + input.key.length;
+      if (input.key === 'Enter' || isCharacter(input)) {
+        const text = input.key === 'Enter' ? '\n' : input.key;
+        const style = insertionStyle(textStyleRef.current);
+        if (start !== end && !backend) {
+          presentationReplaceText(handle, selection.storyId, start, end, text, style);
+        } else {
+          if (start !== end) handle.deleteText(selection.storyId, start, end);
+          if (text === '\n') handle.insertParagraphBreak(selection.storyId, start);
+          else handle.insertText(selection.storyId, start, text, style);
+        }
+        const next = start + text.length;
         return edited({ ...selection, anchor: next, focus: next });
       }
       return unhandled;

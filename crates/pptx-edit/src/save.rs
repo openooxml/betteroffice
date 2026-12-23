@@ -72,7 +72,7 @@ impl DeckSession {
             &copy_origins,
             &run_data,
         )?;
-        pptx_parse::write_pptx_with_links(&self.package, &deck, !links::pending(&self.doc.transact()))
+        pptx_parse::write_pptx_with_links(&self.package, &deck, links::filled(&self.doc.transact()))
             .map_err(|error| EditError::Write(error.to_string()))
     }
 }
@@ -92,7 +92,24 @@ impl ParagraphData {
 
 type RunData = HashMap<String, Vec<ParagraphData>>;
 
-pub(crate) fn collect_run_data(session: &DeckSession, snapshot: &DeckSnapshot) -> EditResult<RunData> {
+pub(crate) fn legacy_text_projection(
+    session: &DeckSession,
+    current: &DeckSnapshot,
+    baseline: &DeckSnapshot,
+    source: &PptxPackage,
+) -> EditResult<PptxPackage> {
+    let data = collect_run_data(session, current)?;
+    let origins = comment_copy_origins(&session.doc.transact())?;
+    let deck = deck_write(current, baseline, session, &HashMap::new(), &origins, &data)?;
+    let bytes = pptx_parse::write_pptx_with_edits(source, &deck)
+        .map_err(|error| EditError::Write(error.to_string()))?;
+    crate::parse_source_package(source, &bytes)
+}
+
+pub(crate) fn collect_run_data(
+    session: &DeckSession,
+    snapshot: &DeckSnapshot,
+) -> EditResult<RunData> {
     let txn = session.doc.transact();
     let mut result = HashMap::new();
     let parts: HashMap<_, _> = session
@@ -102,23 +119,33 @@ pub(crate) fn collect_run_data(session: &DeckSession, snapshot: &DeckSnapshot) -
         .map(|slide| (slide.part_path.as_str(), slide))
         .collect();
     for slide in &snapshot.slides {
-        let part = slide.source_part_path.as_deref().and_then(|path| parts.get(path));
+        let part = slide
+            .source_part_path
+            .as_deref()
+            .and_then(|path| parts.get(path));
         let marks = links::SlideLinks::collect(&txn, slide)?;
         links::visit(&slide.shapes, &mut |shape, story| {
             let id = &story.id;
             let fonts = crate::story::story_east_asian_fonts_by_id(&txn, id)?;
-            let source = part.and_then(|source| crate::target::slide_body(source, slide, shape, id));
+            let source =
+                part.and_then(|source| crate::target::slide_body(source, slide, shape, id));
             let mut paragraphs = Vec::new();
             for (index, fonts) in fonts.into_iter().enumerate() {
                 let links = marks.paragraph(id, index).cloned().unwrap_or_default();
                 let paragraph = &story.paragraphs[index];
                 let links_changed = marks.known()
                     && source
-                        .and_then(|body| crate::paragraph::source_paragraph(body, id, &paragraph.id))
+                        .and_then(|body| {
+                            crate::paragraph::source_paragraph(body, id, &paragraph.id)
+                        })
                         .map(ParagraphLinks::from_source)
                         .unwrap_or_default()
                         != links;
-                paragraphs.push(ParagraphData { fonts, links, links_changed });
+                paragraphs.push(ParagraphData {
+                    fonts,
+                    links,
+                    links_changed,
+                });
             }
             if paragraphs
                 .iter()
@@ -134,12 +161,19 @@ pub(crate) fn collect_run_data(session: &DeckSession, snapshot: &DeckSnapshot) -
 
 fn shape_has_run_changes(shape: &ShapeSnapshot, data: &RunData) -> bool {
     shape.text_stories.iter().any(|story| {
-        data.get(&story.id).is_some_and(|p| p.iter().any(ParagraphData::changed))
-    }) || shape.children.iter().any(|child| shape_has_run_changes(child, data))
+        data.get(&story.id)
+            .is_some_and(|p| p.iter().any(ParagraphData::changed))
+    }) || shape
+        .children
+        .iter()
+        .any(|child| shape_has_run_changes(child, data))
 }
 
 fn slide_has_run_changes(slide: &SlideSnapshot, data: &RunData) -> bool {
-    slide.shapes.iter().any(|shape| shape_has_run_changes(shape, data))
+    slide
+        .shapes
+        .iter()
+        .any(|shape| shape_has_run_changes(shape, data))
 }
 
 fn deck_write(
@@ -164,9 +198,7 @@ fn deck_write(
             slide.layout_part_path.as_deref(),
         );
         let write = match baseline_slides.get(slide.id.as_str()) {
-            Some(base)
-                if *base == slide && !slide_has_run_changes(slide, run_data) =>
-            {
+            Some(base) if *base == slide && !slide_has_run_changes(slide, run_data) => {
                 SlideWrite::Keep {
                     part_path: source_part_path(slide)?,
                 }
@@ -635,9 +667,7 @@ fn shape_writes(
     let mut writes = Vec::with_capacity(current.len());
     for shape in current {
         let write = match baseline_shapes.get(shape.id.as_str()) {
-            Some(base)
-                if *base == shape && !shape_has_run_changes(shape, run_data) =>
-            {
+            Some(base) if *base == shape && !shape_has_run_changes(shape, run_data) => {
                 ShapeWrite::Keep {
                     source_index: addressed_source_index(shape, source)?,
                 }
@@ -658,12 +688,7 @@ fn shape_writes(
                     )?),
                 }
             }
-            None => ShapeWrite::Add(Box::new(shape_add(
-                shape,
-                autofit,
-                context,
-                run_data,
-            )?)),
+            None => ShapeWrite::Add(Box::new(shape_add(shape, autofit, context, run_data)?)),
         };
         writes.push(write);
     }
@@ -965,7 +990,8 @@ fn write_runs(paragraph: &ParagraphSnapshot, data: Option<&ParagraphData>) -> Ve
         let mut text = run.text.as_str();
         loop {
             if remaining == 0 {
-                (remaining, mark) = spans.next()
+                (remaining, mark) = spans
+                    .next()
                     .map_or((text.len(), None), |(len, mark)| (*len, mark.as_ref()));
             }
             let len = remaining.min(text.len());
@@ -984,7 +1010,11 @@ fn write_runs(paragraph: &ParagraphSnapshot, data: Option<&ParagraphData>) -> Ve
     writes
 }
 
-fn run_write(run: &TextRunSnapshot, text: &str, east_asian_font_family: Option<String>) -> RunWrite {
+fn run_write(
+    run: &TextRunSnapshot,
+    text: &str,
+    east_asian_font_family: Option<String>,
+) -> RunWrite {
     RunWrite {
         text: text.to_owned(),
         properties: RunProperties {
@@ -1061,13 +1091,7 @@ fn shape_add(
     let paragraphs = shape
         .text_stories
         .first()
-        .map(|story| {
-            paragraph_writes(
-                story,
-                None,
-                run_data.get(&story.id).map(Vec::as_slice),
-            )
-        })
+        .map(|story| paragraph_writes(story, None, run_data.get(&story.id).map(Vec::as_slice)))
         .transpose()?;
     let connector = is_connector_geometry(&shape.geometry)
         && paragraphs.is_none()

@@ -496,7 +496,9 @@ pub fn slide_link_dependencies(
     let links = SlideLinkDependencies::new(package);
     if let Some(source) = parents.slide {
         if marks.depends_on_slides(|| {
-            links.part_has_slide_relationship(&source.part_path).unwrap_or(true)
+            links
+                .part_has_slide_relationship(&source.part_path)
+                .unwrap_or(true)
         }) {
             return true;
         }

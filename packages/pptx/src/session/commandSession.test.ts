@@ -1275,6 +1275,34 @@ for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) 
   });
 }
 
+test('successive letters in a chosen colour stay in the link', async () => {
+  const zip = await JSZip.loadAsync(await deck(['docs']));
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+    '$&<a:hlinkClick action="ppaction://hlinkshowjump?jump=nextslide" tooltip="keep"/>'));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const story = (await session.read()).stories[0]!;
+    let state: PresentationCommandAck = session.state;
+    for (const [index, text] of [...'XYZ'].entries()) {
+      state = await session.rpc.call.command(envelope(state, index + 1, { kind: 'insertText', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, index + 2) },
+        text, style: { color: '#008833' },
+      } }));
+      const box = decode(covering(state, story.slideId)).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing link text');
+      const paragraph = box.paragraphs[0]!;
+      expect(paragraph.links).toMatchObject([{ start: 0, end: 5 + index }]);
+      expect(paragraph.runs.filter((run) => run.color === '#008833').map((run) => run.text).join(''))
+        .toBe('XYZ'.slice(0, index + 1));
+    }
+    const saved = await JSZip.loadAsync(session.handle().save());
+    const xml = await saved.file(path)!.async('string');
+    expect(xml).toContain('<a:t>XYZ</a:t>');
+    expect(xml.match(/tooltip="keep"/g)).toHaveLength(3);
+  } finally { await session.dispose(); }
+});
+
 test('only a chosen typing colour sets hlinkClr', async () => {
   const zip = await JSZip.loadAsync(await deck(['alpha']));
   const path = 'ppt/slides/slide1.xml';

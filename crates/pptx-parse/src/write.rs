@@ -3271,12 +3271,14 @@ fn build_paragraph(
     let shrinking = source_span_len(&source_runs, 0..source_runs.len())
         > target_span_len(&segments, 0..segments.len());
     let matches = |src: usize, seg: usize| {
-        segment_matches(&source_runs[src], &segments[seg], theme, prefixes.live_links)
+        segment_matches(
+            &source_runs[src],
+            &segments[seg],
+            theme,
+            prefixes.live_links,
+        )
     };
-    while front < source_runs.len()
-        && front < segments.len()
-        && matches(front, front)
-    {
+    while front < source_runs.len() && front < segments.len() && matches(front, front) {
         if shrinking && front + 1 < source_runs.len() - back && matches(front + 1, front) {
             break;
         }
@@ -4079,15 +4081,23 @@ fn run_properties_element(properties: &RunProperties, prefixes: &Prefixes) -> Op
 }
 
 fn has_link(run: &RunProperties) -> bool {
-    run.hyperlink_relationship_id.is_some() || run.hyperlink_action.is_some()
+    run.hyperlink_relationship_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty())
+        || run
+            .hyperlink_action
+            .as_deref()
+            .is_some_and(|action| !action.is_empty())
 }
 
 fn same_link(a: &RunProperties, b: &RunProperties) -> bool {
+    if !has_link(b) {
+        return !has_link(a);
+    }
     a.hyperlink_relationship_id == b.hyperlink_relationship_id
         && a.hyperlink_action == b.hyperlink_action
-        && (!has_link(b)
-            || (a.hyperlink_text_color == b.hyperlink_text_color
-                && a.underline_no_fill == b.underline_no_fill))
+        && a.hyperlink_text_color == b.hyperlink_text_color
+        && a.underline_no_fill == b.underline_no_fill
 }
 
 fn keep_link_text_color(link: &mut XmlElement, prefixes: &Prefixes) {
@@ -4117,10 +4127,12 @@ fn keep_link_text_color(link: &mut XmlElement, prefixes: &Prefixes) {
 }
 
 fn apply_link(base: &mut XmlElement, run: &RunProperties, prefixes: &Prefixes) {
+    let removing = !has_link(run);
     base.children.retain(|node| {
-        !matches!(node, XmlNode::Element(element) if element.local_name() == "hlinkClick")
+        !matches!(node, XmlNode::Element(element) if element.local_name() == "hlinkClick"
+            || (removing && element.local_name() == "uFill" && element.child("noFill").is_some()))
     });
-    if !has_link(run) {
+    if removing {
         return;
     }
     let mut link = XmlElement::new(prefixes.drawing("hlinkClick"));
@@ -4147,7 +4159,15 @@ fn apply_link(base: &mut XmlElement, run: &RunProperties, prefixes: &Prefixes) {
             insert_before(
                 base,
                 fill,
-                &["latin", "ea", "cs", "sym", "hlinkMouseOver", "rtl", "extLst"],
+                &[
+                    "latin",
+                    "ea",
+                    "cs",
+                    "sym",
+                    "hlinkMouseOver",
+                    "rtl",
+                    "extLst",
+                ],
             );
         }
     }
@@ -4155,9 +4175,11 @@ fn apply_link(base: &mut XmlElement, run: &RunProperties, prefixes: &Prefixes) {
 }
 
 fn insert_before(base: &mut XmlElement, child: XmlElement, following: &[&str]) {
-    let at = base.children.iter().position(|node| {
-        matches!(node, XmlNode::Element(e) if following.contains(&e.local_name()))
-    }).unwrap_or(base.children.len());
+    let at = base
+        .children
+        .iter()
+        .position(|node| matches!(node, XmlNode::Element(e) if following.contains(&e.local_name())))
+        .unwrap_or(base.children.len());
     base.children.insert(at, XmlNode::Element(child));
 }
 
