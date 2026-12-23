@@ -294,17 +294,13 @@ pub(crate) fn find_entry<'a>(
     name: &str,
 ) -> Option<(&'a str, &'a [u8])> {
     let want = name.trim_start_matches('/');
-    let mut equivalent = None;
-    for (own, bytes) in parts {
-        let own = own.trim_start_matches('/');
-        if own == want {
-            return Some((own, bytes));
-        }
-        if equivalent.is_none() && own.eq_ignore_ascii_case(want) {
-            equivalent = Some((own, bytes.as_slice()));
-        }
-    }
-    equivalent
+    let named = |same: fn(&str, &str) -> bool| {
+        parts
+            .iter()
+            .map(|(own, bytes)| (own.trim_start_matches('/'), bytes.as_slice()))
+            .find(|(own, _)| same(own, want))
+    };
+    named(|own, want| own == want).or_else(|| named(str::eq_ignore_ascii_case))
 }
 
 /// `name` as the package spells it, unchanged when no part answers to it.
