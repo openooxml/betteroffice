@@ -401,16 +401,9 @@ fn walk<'a>(xml: &'a str, mut visit: impl FnMut(&Tag<'a>, &Scopes<'a>)) -> Optio
 /// Every `w:p` start tag of a part in document order. `None` when the XML
 /// cannot be scanned.
 pub fn paragraph_occurrences(xml: &str) -> Option<Vec<ParagraphOccurrence>> {
-    collect_occurrences(xml, |_, _, _| {})
-}
-
-fn collect_occurrences<'a>(
-    xml: &'a str,
-    mut observe: impl FnMut(&Tag<'a>, &Scopes<'a>, u32),
-) -> Option<Vec<ParagraphOccurrence>> {
     let mut items: Vec<Option<String>> = Vec::new();
     let mut occurrences = Vec::new();
-    let mut record = |tag: &Tag<'_>, scopes: &Scopes<'_>, out: &mut Vec<_>| match tag.name {
+    walk(xml, |tag, scopes| match tag.name {
         "w:comment" | "w:footnote" | "w:endnote" => {
             if tag.end {
                 items.pop();
@@ -420,18 +413,14 @@ fn collect_occurrences<'a>(
         }
         "w:p" if !tag.end => {
             ooxml_opc::progress::tick();
-            out.push(ParagraphOccurrence {
-                ordinal: out.len() as u32,
+            occurrences.push(ParagraphOccurrence {
+                ordinal: occurrences.len() as u32,
                 para_id: scopes.para_id(tag).and_then(|range| unescaped(xml, range)),
                 item_id: items.last().cloned().flatten(),
                 tag: tag.range.clone(),
             });
         }
         _ => {}
-    };
-    walk(xml, |tag, scopes| {
-        observe(tag, scopes, occurrences.len() as u32);
-        record(tag, scopes, &mut occurrences);
     })?;
     Some(occurrences)
 }
@@ -441,11 +430,13 @@ pub fn paragraph_occurrences_with_body_tables(
     xml: &str,
 ) -> Option<(Vec<ParagraphOccurrence>, Vec<Range<u32>>)> {
     use crate::xml::{local_name, namespaces, rebinds_standard_prefix};
-    let mut ranges = Vec::new();
+    let mut items: Vec<Option<String>> = Vec::new();
+    let (mut occurrences, mut ranges) = (Vec::new(), Vec::new());
     let mut path = [""; 7];
     let (mut valid, mut body) = (true, false);
     let (mut pending, mut last) = (None, 0);
-    let occurrences = collect_occurrences(xml, |tag, scopes, ordinal| {
+    walk(xml, |tag, scopes| {
+        let ordinal = occurrences.len() as u32;
         let depth = scopes.0.len();
         if !tag.end {
             let name = tag.name;
@@ -453,7 +444,10 @@ pub fn paragraph_occurrences_with_body_tables(
             valid &= !tag.attributes.iter().any(|(key, _)| *key == "xmlns")
                 && bindings.iter().all(|&(prefix, uri)| {
                     !rebinds_standard_prefix(prefix, uri)
-                        && !parents.iter().flatten().any(|&(p, u)| p == prefix && u != uri)
+                        && !parents
+                            .iter()
+                            .flatten()
+                            .any(|&(p, u)| p == prefix && u != uri)
                 });
             if depth == 1 {
                 valid &= name == "w:document" && scopes.resolve("w") == Some(namespaces::W);
@@ -473,8 +467,8 @@ pub fn paragraph_occurrences_with_body_tables(
                     _ => None,
                 };
             }
-            pending = pending
-                .filter(|_| table_sequence_tag(&path[2..level], name, !bindings.is_empty()));
+            pending =
+                pending.filter(|_| table_sequence_tag(&path[2..level], name, !bindings.is_empty()));
         }
         if depth == 3 && (tag.end || tag.empty) {
             last = tag.range.end;
@@ -483,6 +477,25 @@ pub fn paragraph_occurrences_with_body_tables(
                 ranges.push(start..after - 2);
                 pending = None;
             }
+        }
+        match tag.name {
+            "w:comment" | "w:footnote" | "w:endnote" => {
+                if tag.end {
+                    items.pop();
+                } else if !tag.empty {
+                    items.push(attribute(tag, "w:id").and_then(|range| unescaped(xml, range)));
+                }
+            }
+            "w:p" if !tag.end => {
+                ooxml_opc::progress::tick();
+                occurrences.push(ParagraphOccurrence {
+                    ordinal,
+                    para_id: scopes.para_id(tag).and_then(|range| unescaped(xml, range)),
+                    item_id: items.last().cloned().flatten(),
+                    tag: tag.range.clone(),
+                });
+            }
+            _ => {}
         }
     })?;
     Some((occurrences, if valid { ranges } else { Vec::new() }))
@@ -499,10 +512,11 @@ fn table_sequence_tag(path: &[&str], name: &str, declares: bool) -> bool {
         _ if path[0] == "w:tbl" => true,
         _ if declares || !name.starts_with("w:") => false,
         "sectPr" | "numberingChange" | "pPrChange" | "rPrChange" | "ins" | "del" | "moveFrom"
-        | "moveTo" | "conflictIns" | "conflictDel" | "pict" | "drawing" | "br" | "cr" | "fldChar"
-        | "fldSimple" | "instrText" => false,
+        | "moveTo" | "conflictIns" | "conflictDel" | "pict" | "drawing" | "br" | "cr"
+        | "fldChar" | "fldSimple" | "instrText" => false,
         "p" => path.len() == 1,
-        _ if matches!(path, [_, "w:pPr", ..] | [_, "w:r"] | [_, "w:r", "w:rPr", ..]) => true,
+        _ if matches!(path, [_, "w:pPr", ..] | [_, "w:r", "w:rPr", ..]) => true,
+        _ if matches!(path, [_, "w:r"]) => true,
         "t" | "tab" | "noBreakHyphen" | "softHyphen" | "sym" | "lastRenderedPageBreak" => {
             matches!(path, [_, "w:r", _])
         }
@@ -759,6 +773,17 @@ mod tests {
         let reset = format!("{TABLE}<w:p/>{TABLE}<w:p/><w:p/>");
         check_tables(&body_document(&reset), &[(2, 3)]);
         check_tables(PART, &[]);
+        for item in ["comment", "footnote", "endnote"] {
+            let xml = format!(
+                "<w:{item}s xmlns:w='{}' xmlns:w14='{W14_NAMESPACE}'>\
+                 <w:{item} w:id='&#55;'><w:p w14:paraId='0000001&#x41;'>\
+                 <w:r><w:pict><w:txbxContent><w:p paraId='0000001&#66;'/></w:txbxContent>\
+                 </w:pict></w:r></w:p></w:{item}>\
+                 <w:{item} w:id='8'><w:p w:paraId='0000001&#67;'/></w:{item}></w:{item}s>",
+                crate::xml::namespaces::W
+            );
+            check_tables(&xml, &[]);
+        }
         assert_eq!(paragraph_occurrences_with_body_tables("<w:p"), None);
         assert_eq!(paragraph_occurrences("<w:p"), None);
     }

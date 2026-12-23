@@ -1650,8 +1650,13 @@ pub(crate) fn strict_namespace(namespace: &str) -> Option<&'static str> {
 /// Whether `element` binds a standard prefix to a foreign namespace.
 fn rebinds_a_standard_prefix(element: &XmlElement) -> bool {
     element.attributes.iter().any(|(key, uri)| {
-        key.strip_prefix("xmlns:")
-            .is_some_and(|prefix| rebinds_standard_prefix(prefix, uri))
+        key.strip_prefix("xmlns:").is_some_and(|prefix| {
+            STANDARD_NAMESPACES.iter().any(|standard| {
+                standard.prefix == prefix
+                    && uri != standard.transitional
+                    && standard.strict != Some(uri.as_str())
+            })
+        })
     })
 }
 

@@ -826,6 +826,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            false,
         );
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());

@@ -6041,13 +6041,24 @@ mod tests {
                 ..Default::default()
             };
             let doc = EditingDoc::new(1);
-            crate::seed_from_docx_with_generation_and_limits(&doc, &bytes, "local", &limits)
+            crate::seed_from_docx_with_generation_and_limits(&doc, &bytes, "local", &limits, true)
                 .unwrap();
             assert_eq!(
                 body_tables(&doc).len(),
                 usize::from(max_paragraphs == default)
             );
         }
+
+        let scratch = EditingDoc::new(1);
+        crate::seed_from_docx_with_generation_and_limits(
+            &scratch,
+            &bytes,
+            "save",
+            &docx_parse::ParseLimits::default(),
+            false,
+        )
+        .unwrap();
+        assert!(body_tables(&scratch).is_empty());
 
         let commented = save_seed_package(&format!("<!--before-->{TABLE_BODY}"));
         assert!(body_tables(bytes_session(&commented).engine.doc()).is_empty());

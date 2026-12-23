@@ -9246,11 +9246,12 @@ pub fn seed_from_docx_with_generation_and_limits(
     bytes: &[u8],
     generation: &str,
     limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
     if fresh_seed && document.client_id() != 1 {
         let base = EditingDoc::new(1);
-        seed_package(&base, bytes, limits, true)?;
+        seed_package(&base, bytes, limits, local_open)?;
         begin_seeded_opening(&base, Some(generation), true);
         let source = base.source.lock().unwrap().take().expect("DOCX source");
         let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
@@ -9269,7 +9270,7 @@ pub fn seed_from_docx_with_generation_and_limits(
         document.mark_seeded();
         return Ok(());
     }
-    seed_package(document, bytes, limits, true)?;
+    seed_package(document, bytes, limits, local_open)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())
 }
@@ -9981,6 +9982,7 @@ mod tests {
                 bytes,
                 "fixed",
                 &docx_parse::ParseLimits::default(),
+                true,
             )
             .unwrap();
             doc
