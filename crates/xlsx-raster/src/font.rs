@@ -8,6 +8,7 @@ use ooxml_text::{FontId, FontStore, ShapedGlyph};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::os2::SelectionFlags;
+use skrifa::raw::types::Version16Dot16;
 use skrifa::{FontRef, MetadataProvider};
 use tiny_skia::{Color, FillRule, IntRect, Paint, Pixmap, Rect, Transform};
 
@@ -37,10 +38,19 @@ pub(crate) struct FaceInfo {
 impl FaceInfo {
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
         let font = FontRef::new(bytes).ok()?;
-        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
-        if !(16..=16_384).contains(&metrics.units_per_em) || metrics.glyph_count == 0 {
+        let head = font.head().ok()?;
+        let maxp = font.maxp().ok()?;
+        let usable = (16..=16_384).contains(&head.units_per_em())
+            && matches!(head.index_to_loc_format(), 0 | 1)
+            && matches!(
+                maxp.version(),
+                Version16Dot16::VERSION_0_5 | Version16Dot16::VERSION_1_0
+            )
+            && maxp.num_glyphs() > 0;
+        if !usable {
             return None;
         }
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let hhea = font.hhea().ok()?;
         let os2 = font.os2().ok();
         let typographic = os2.as_ref().is_some_and(|os2| {
@@ -1165,7 +1175,13 @@ mod tests {
 
     #[test]
     fn fonts_without_a_usable_em_or_glyph_count_are_refused() {
-        for edit in [(b"head", 18, 0), (b"head", 18, 16_385), (b"maxp", 4, 0)] {
+        for edit in [
+            (b"head", 18, 0),
+            (b"head", 18, 16_385),
+            (b"head", 50, 2),
+            (b"maxp", 2, 1),
+            (b"maxp", 4, 0),
+        ] {
             assert!(FaceInfo::read(&patched(&[edit])).is_none());
         }
     }
