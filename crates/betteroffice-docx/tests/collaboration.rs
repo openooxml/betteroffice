@@ -201,12 +201,177 @@ fn source_seed_client(generation: &str) -> u64 {
 /// A bare editing session that joins `source` as a peer would, outside `Document`.
 fn raw_peer(source: &[u8], client_id: u64) -> EditingDoc {
     let generation = format!("{:x}", Sha256::digest(source));
-    let seeded = EditingDoc::new(source_seed_client(&generation));
+    raw_peer_with_generation(source, client_id, &generation)
+}
+
+fn raw_peer_with_generation(source: &[u8], client_id: u64, generation: &str) -> EditingDoc {
+    let seeded = EditingDoc::new(source_seed_client(generation));
     seed_from_docx_with_generation(&seeded, source, &generation[..32]).unwrap();
     let peer = EditingDoc::new(client_id);
     peer.join_seeded(&seeded, source.to_vec().into(), client_id)
         .unwrap();
     peer
+}
+
+fn assert_seed_mismatch<T>(result: Result<T, Error>) {
+    let Err(Error::Edit(EditError::InvalidUpdate(message))) = result else {
+        panic!("expected an incompatible collaboration state");
+    };
+    assert_eq!(
+        message,
+        "this collaboration state was made from a different version of the document or of the \
+         library; save it with the version that made it"
+    );
+}
+
+fn seed_entry(vector: &[u8]) -> (&[u8], &[u8]) {
+    assert_eq!(vector[0], 1);
+    let entry = &vector[1..];
+    let client_len = entry.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
+    entry.split_at(client_len)
+}
+
+#[test]
+fn longer_and_shorter_seeds_under_the_same_client_are_refused() {
+    let source = package();
+    let generation = format!("{:x}", Sha256::digest(&source));
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let base = document.encode_state_vector_v1().unwrap();
+    let (client, _) = seed_entry(&base);
+    let zero = [&[1][..], client, &[0]].concat();
+    assert_unchanged_after(&mut document, |document| {
+        document.encode_diff_v1(&[0]).unwrap();
+        assert_seed_mismatch(document.encode_diff_v1(&zero));
+    });
+    let prefix = [&[1][..], client, &[1]].concat();
+    edit(&mut document, json!([insert_text("1A000006", " kept")]));
+    let joined = raw_peer(&source, 8);
+    for text in ["A", "A much longer opening paragraph"] {
+        let other = with_body_xml(|xml| xml.replace("Alpha bold", text));
+        let peer = raw_peer_with_generation(&other, 9, &generation);
+        assert_ne!(base, peer.encode_state_vector_v1());
+        raw_append(&peer, " from peer");
+        let whole = peer.encode_state_as_update_v1();
+        let relay = EditingDoc::new(10);
+        relay.apply_update_v1(&whole).unwrap();
+        let diff = relay.encode_diff_v1(&prefix).unwrap();
+        let vector = peer.encode_state_vector_v1();
+        let parts = peer.encode_diff_chunks_v1(&[0], 1).unwrap();
+        assert_seed_mismatch(joined.apply_update_chunks_v1(&parts).map_err(Error::Edit));
+        assert_unchanged_after(&mut document, |document| {
+            assert_seed_mismatch(document.apply_update_v1(&whole));
+            assert_seed_mismatch(document.apply_update_v1(&diff));
+            assert_seed_mismatch(document.encode_diff_v1(&vector));
+        });
+    }
+}
+
+#[test]
+fn a_state_stored_by_0_7_1_is_refused_and_the_file_stays_usable() {
+    let source = include_bytes!("fixtures/no-paragraph-defaults.docx");
+    let state = include_bytes!("fixtures/no-paragraph-defaults-0.7.1.update.bin");
+    let mut document = Document::open_collaborative(source, 8).unwrap();
+    assert_unchanged_after(&mut document, |document| {
+        assert_seed_mismatch(document.apply_update_v1(state));
+    });
+    assert_eq!(document.save().unwrap(), source);
+    edit(&mut document, json!([insert_text("1A000005", " New")]));
+    let saved = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(texts(&saved)[1..3], ["Line 2", "Line 3 New"]);
+}
+
+#[test]
+fn references_and_deletions_at_the_seed_end_are_refused_without_seed_structs() {
+    let mut document = Document::open_collaborative(&package(), 7).unwrap();
+    let vector = document.encode_state_vector_v1().unwrap();
+    let (client, clock) = seed_entry(&vector);
+    assert_unchanged_after(&mut document, |document| {
+        for header in [&[0x84][..], &[0x44], &[4, 0]] {
+            let update = [&[1, 1, 9, 0][..], header, client, clock, &[1, b'x', 0]].concat();
+            assert_seed_mismatch(document.apply_update_v1(&update));
+        }
+        let deletes = [&[0, 1][..], client, &[1], clock, &[1]].concat();
+        assert_seed_mismatch(document.apply_update_v1(&deletes));
+    });
+}
+
+#[test]
+fn same_seed_survives_random_edits_merges_and_reopens() {
+    fn merged_state(left: &Document, right: &Document) -> Vec<u8> {
+        let relay = EditingDoc::new(100);
+        let (send, receive) = std::sync::mpsc::channel();
+        let _subscription = relay
+            .yrs_doc()
+            .observe_update_v1(move |_, event| send.send(event.update.clone()).unwrap())
+            .unwrap();
+        let states = [left, right].map(|peer| peer.encode_state_as_update_v1().unwrap());
+        relay.apply_update_chunks_v1(&states).unwrap();
+        receive.try_recv().unwrap()
+    }
+
+    let mut seed = 0x7d06_ba31_u32;
+    let mut random = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize % n
+    };
+    let source = package();
+    let mut peers = [7, 8].map(|id| Document::open_collaborative(&source, id).unwrap());
+    let mut pending = [None, None];
+    for step in 0..48 {
+        let writer = random(2);
+        let document = &mut peers[writer];
+        let paragraph = ["1A000005", "1A000006"][writer];
+        let text = format!(" edit {step}");
+        if let Some(target) = pending[writer].take() {
+            if random(2) == 0 {
+                document.accept_change(&target).unwrap();
+            } else {
+                document.reject_change(&target).unwrap();
+            }
+        } else {
+            match random(3) {
+                0 => {
+                    edit(document, json!([insert_text(paragraph, &text)]));
+                }
+                1 => {
+                    document.replace_paragraph_text(paragraph, &text).unwrap();
+                }
+                _ => {
+                    let applied = edit(document, json!([suggested_replace(paragraph, &text)]));
+                    let id = applied.receipts[0].revision_ids[0].clone();
+                    pending[writer] = Some(ChangeTarget::Revision(id));
+                }
+            }
+        }
+
+        let from = random(2);
+        let to = 1 - from;
+        let update = match random(4) {
+            0 => peers[from].encode_state_as_update_v1().unwrap(),
+            1 => peers[from]
+                .encode_diff_v1(&peers[to].encode_state_vector_v1().unwrap())
+                .unwrap(),
+            2 => merged_state(&peers[from], &peers[to]),
+            _ => {
+                let state = peers[from].encode_state_as_update_v1().unwrap();
+                let mut reopened = Document::open_collaborative(&source, 10 + step).unwrap();
+                reopened.apply_update_v1(&state).unwrap();
+                reopened.encode_state_as_update_v1().unwrap()
+            }
+        };
+        peers[to].apply_update_v1(&update).unwrap();
+    }
+    for (peer, target) in peers.iter_mut().zip(pending) {
+        if let Some(target) = target {
+            peer.accept_change(&target).unwrap();
+        }
+    }
+    let [mut left, mut right] = peers;
+    sync(&left, &mut right);
+    sync(&right, &mut left);
+    assert_converged(&left, &right);
 }
 
 #[test]
@@ -621,12 +786,8 @@ fn different_sources_refuse_update_blocks_and_state_vectors() {
     edit(&mut a, json!([insert_text("1A000005", "!")]));
     let diff = a.encode_diff_v1(&base).unwrap();
     let whole = a.encode_state_as_update_v1().unwrap();
-    assert_eq!(base[0], 1);
-    let client = &base[1..];
-    let client_len = client.iter().position(|byte| byte & 0x80 == 0).unwrap() + 1;
-    let mut deletes = vec![0, 1];
-    deletes.extend_from_slice(&client[..client_len]);
-    deletes.extend_from_slice(&[1, 0, 1]);
+    let (client, _) = seed_entry(&base);
+    let deletes = [&[0, 1][..], client, &[1, 0, 1]].concat();
     assert_unchanged_after(&mut b, |b| {
         for update in [&diff, &whole, &deletes] {
             assert!(matches!(
