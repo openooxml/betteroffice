@@ -135,7 +135,7 @@ export function createPeerlessEditorApi(run: PeerlessPresentation, canvas: HTMLC
     readContent: (request) => fenced(async () => (await run.client.read(request)).result),
     findText: (request) => read('findText', request),
     exportStructured: (options) => read('exportStructured', options),
-    exportMarkdown: (options) => read('exportMarkdown', options),
+    exportMarkdown: (...args) => read('exportMarkdown', ...args),
     validateEdits: (request) => read('validateEdits', request),
     applyEdits: async (request) => {
       admit();

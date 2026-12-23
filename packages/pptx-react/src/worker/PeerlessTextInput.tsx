@@ -19,11 +19,12 @@ export interface PeerlessTextInputProps {
   viewport?: { left: number; top: number; scale: number };
   commands?: PptxCommandStore;
   onShortcut?: (shortcut: PeerlessInputShortcut) => void;
+  onPicturePaste?: (event: ClipboardEvent) => boolean;
 }
 
 let nextInputGroup = 0;
 
-export function PeerlessTextInput({ store, visual = store, viewport, onShortcut, commands, inputRef: providedInputRef }: PeerlessTextInputProps): ReactElement {
+export function PeerlessTextInput({ store, visual = store, viewport, onShortcut, commands, onPicturePaste, inputRef: providedInputRef }: PeerlessTextInputProps): ReactElement {
   const { t } = useTranslation();
   const textInput = t('editor.textInput');
   const selectionAnnouncement = t('editor.selectionAnnouncement');
@@ -33,6 +34,8 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
   commandsRef.current = commands;
   const shortcutRef = useRef(onShortcut);
   shortcutRef.current = onShortcut;
+  const picturePasteRef = useRef(onPicturePaste);
+  picturePasteRef.current = onPicturePaste;
   const view = useSyncExternalStore(visual.subscribePresentation, visual.getSnapshot, visual.getSnapshot);
   const { move, selectAll } = usePeerlessTextSelection(store);
 
@@ -204,8 +207,11 @@ export function PeerlessTextInput({ store, visual = store, viewport, onShortcut,
 
     function paste(event: ClipboardEvent): void {
       if (store.getSnapshot().composition || store.getSnapshot().editState.readOnly) return;
+      const prevented = event.defaultPrevented;
       event.preventDefault();
-      if (takeClipboardGesture(input!) === 'ignore') return;
+      const gesture = takeClipboardGesture(input!);
+      if (gesture === 'ignore') return;
+      if (!prevented && !gesture && picturePasteRef.current?.(event)) { clearInput(); return; }
       const text = event.clipboardData?.getData('text/plain') ?? '';
       pastedText = text;
       insert(text, event.timeStamp, true);

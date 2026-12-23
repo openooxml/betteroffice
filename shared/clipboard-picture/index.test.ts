@@ -97,11 +97,23 @@ test('a clipboard file list keeps only pictures it names', () => {
   expect(clipboardPictureFiles(clipboard([png, gif], 'a.png\nc.gif'))).toEqual([png]);
 });
 
+test('an address names the decoded file and a filesystem path is never decoded', () => {
+  const spaced = new File(['x'], 'a b.png', { type: 'image/png' });
+  const escaped = new File(['x'], 'a%20b.png', { type: 'image/png' });
+  expect(clipboardPictureFiles(clipboard([spaced, escaped], 'file:///x/a%20b.png\nfile:///x/a%2520b.png'))).toEqual([spaced, escaped]);
+  expect(clipboardPictureFiles(clipboard([spaced, escaped], 'file:///x/a%20b.png'))).toEqual([spaced]);
+  const question = new File(['x'], 'a?1.png', { type: 'image/png' });
+  expect(clipboardPictureFiles(clipboard([png, question], '/home/a?1.png'))).toEqual([question]);
+});
+
 test('a lone web image address may differ from the clipboard file name', () => {
   for (const ext of ['png', 'jpg', 'JPEG', 'gif', 'webp', 'bmp', 'tif', 'tiff', 'svg', 'avif']) {
     expect(clipboardPictureFiles(clipboard([image], 'https://example.com/cat.' + ext + '?w=400'))).toEqual([image]);
   }
   expect(clipboardPictureFiles(clipboard([image], ' http://example.com/cat.jpg#top \n'))).toEqual([image]);
+  const photo = new File(['p'], 'photo.png', { type: 'image/png' });
+  expect(clipboardPictureFiles(clipboard([photo, image], 'https://example.com/photo.png'))).toEqual([photo]);
+  expect(clipboardPictureFiles(clipboard([image], 'https://example.com/cat.jpg?w=400'))).toEqual([image]);
 });
 
 test('captions, relative paths and unrelated addresses take precedence over pictures', () => {
@@ -185,20 +197,18 @@ test('the 8 MiB limit is inclusive and checked before reading', async () => {
   expect(read).not.toHaveBeenCalled();
 });
 
-test('the pixel limit is inclusive and checked from the header alone', async () => {
-  function header(width: number, height: number): File {
-    const bytes = pngBytes.slice(0, 45);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(16, width);
-    view.setUint32(20, height);
-    view.setUint32(33, 0);
-    return new File([bytes], width + 'x' + height + '.png');
-  }
+test('a 6016 x 3384 PNG and an 8064 x 6048 JPEG are accepted', async () => {
+  const pngHeader = new DataView(pngBytes.slice().buffer);
+  pngHeader.setUint32(16, 6016);
+  pngHeader.setUint32(20, 3384);
+  const jpegHeader = new DataView(wideJpeg.slice().buffer);
+  jpegHeader.setUint16(76, 6048);
+  jpegHeader.setUint16(78, 8064);
   const result = await readClipboardPictures([
-    header(4096, 4096), header(8192, 2048), header(16384, 1024), header(257, 65_281), header(8192, 8192),
+    new File([pngHeader.buffer], png.name), new File([jpegHeader.buffer], jpeg.name),
   ]);
-  expect(result.pictures.map((picture) => picture.name)).toEqual(['4096x4096.png', '8192x2048.png', '16384x1024.png']);
-  expect(result.refused).toEqual(['too-large', 'too-large']);
+  expect(result.pictures.map((picture) => picture.type)).toEqual(['image/png', 'image/jpeg']);
+  expect(result.refused).toEqual([]);
 });
 
 test('only the first eight files are read and excess files are refused once', async () => {

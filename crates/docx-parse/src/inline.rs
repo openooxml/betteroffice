@@ -1121,6 +1121,7 @@ fn raw_inline_xml(element: &XmlElement, budget: &ParseBudget<'_>) -> RawInlineXm
 pub(crate) fn raw_text_inline(
     element: &XmlElement,
     budget: &ParseBudget<'_>,
+    in_header_footer: bool,
 ) -> Option<RawInlineXml> {
     let content = |node: &XmlNode| match node {
         XmlNode::Element(_) => true,
@@ -1140,6 +1141,7 @@ pub(crate) fn raw_text_inline(
         };
         match child.name.as_str() {
             "w:rPr" | "w:lastRenderedPageBreak" => {}
+            "w:ptab" if in_header_footer => keep = true,
             "w:ruby" | "mc:AlternateContent" if !contains_drawing_owned_content(child) => {
                 keep |= child.children.iter().any(content);
             }

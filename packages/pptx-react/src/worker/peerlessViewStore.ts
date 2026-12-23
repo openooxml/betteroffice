@@ -362,7 +362,23 @@ export function createPeerlessViewStore(
         ? [new PptxCommandRefusedError(record.intent.kind, outcome)] : [];
     });
     for (const outcome of ack.outcomes) quietSeqs.delete(outcome.seq);
-    const selection = allowsSelection() ? ack.selection : null;
+    let selection = allowsSelection() ? ack.selection : null;
+    const picture = view.pending.some((record) => record.seq === ack.throughSeq && record.intent.kind === 'insertPicture')
+      ? ack.outcomes.find((outcome) => outcome.seq === ack.throughSeq) : undefined;
+    if (selection?.kind === 'object' && picture?.committed) {
+      const later = [
+        ...view.pending.filter((record) => record.seq > ack.throughSeq).map((record) => record.intent),
+        ...waiting.map((input) => input.intent),
+      ];
+      for (const intent of later) {
+        if (preservesSelection(intent)) continue;
+        if (intent.kind === 'setSelection') {
+          const target = intent.payload.selection;
+          if (target && target.kind !== 'shape' && target.slideId === selection.slideId) selection = target;
+        }
+        break;
+      }
+    }
     if (ack.historyThroughSeq === ack.throughSeq) {
       localOnlySelection = false;
       localSelectionSeq = ack.throughSeq;
@@ -397,6 +413,19 @@ export function createPeerlessViewStore(
       const at = 'at' in input.intent.payload ? input.intent.payload.at : undefined;
       return sharedInput ? input.after?.ticket?.seq : at?.source === 'afterSeq' ? at.seq : undefined;
     };
+    const restore = waiting[0];
+    if (picture?.status === 'refused' && restore?.quiet && restore.waitForPredecessor &&
+      restore.intent.kind === 'setSelection' && dependencySeq(restore) === picture.seq &&
+      !ack.editState.readOnly && selection && selection.kind === undefined) {
+      const { selection: original, inputTime, undoGroup } = restore.intent.payload;
+      if (original && original.kind === undefined && original.slideId === selection.slideId &&
+        original.shapeId === selection.shapeId && original.storyId === selection.storyId) {
+        restore.intent = { kind: 'setSelection', payload: { selection, inputTime, undoGroup } };
+        restore.after = undefined;
+        restore.basis = { epoch: ack.epoch, version: ack.version };
+        restore.basisThroughSeq = ack.throughSeq;
+      }
+    }
     const recover = unchanged && !lost && !ack.editState.readOnly && selection && selection.kind === undefined &&
       caret && caret.kind === undefined && (unchanged.host?.exact ? sameSelection(caret, selection) :
         caret.slideId === selection.slideId && caret.shapeId === selection.shapeId && caret.storyId === selection.storyId) &&
