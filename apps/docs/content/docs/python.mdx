@@ -172,6 +172,8 @@ content = document.export_structured(revision_view="accepted", stories=["body", 
 markdown = document.export_markdown(revision_view="markup")["markdown"]
 ```
 
+Text inlines keep the stored `text` for offsets. When a symbol font changes
+what a reader sees, Markdown uses the inline's `displayText`.
 Omitted and unsupported content is listed in `diagnostics`; unusable limits raise
 `ExportError`. Python exports do not generate page maps; the JavaScript
 packages attach them from a layout of the current document.

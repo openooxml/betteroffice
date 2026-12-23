@@ -4942,6 +4942,8 @@ type PptxStoryFormattingTarget = {
 };
 export declare function presentationStoryFormatting(handle: PresentationHandle, target: PptxStoryFormattingTarget): StorySnapshot;
 export declare function presentationDeleteTextJoiningParagraphs(handle: PresentationHandle, storyId: string, start: number, end: number): TextReceipt;
+/** @internal */
+export declare function presentationReplaceText(handle: PresentationHandle, storyId: string, start: number, end: number, text: string, style?: TextStyle, colorChosen?: boolean): TextReceipt;
 export declare function presentationMetadata(handle: PresentationHandle): PresentationMetadata;
 /** @experimental */
 export declare function presentationDisplayListJson(handle: PresentationHandle, slideIndex: number): string;
@@ -4998,7 +5000,7 @@ export { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection, selectionFormat
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting, presentationReplaceText } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 /** @internal */

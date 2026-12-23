@@ -45,7 +45,7 @@ fn body_text(content: &betteroffice_docx::DocxStructuredContent) -> Vec<String> 
                     .inlines
                     .iter()
                     .filter_map(|inline| match &inline.content {
-                        InlineKind::Text { text } => Some(text.as_str()),
+                        InlineKind::Text { text, .. } => Some(text.as_str()),
                         _ => None,
                     })
                     .collect(),
