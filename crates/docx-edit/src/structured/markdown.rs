@@ -995,8 +995,9 @@ impl<'a> Renderer<'a> {
 
     fn render_block(&mut self, block: &Block, prefix: Option<&str>) -> String {
         let mut output = self.block_start(block);
+        let start = output.len();
+        let mut indent = if prefix.is_some() { 4 } else { 0 };
         let prefix = prefix.unwrap_or_default();
-        let mut indent = 0;
         match &block.content {
             BlockKind::Paragraph { paragraph } => {
                 let text = self.inlines(&paragraph.inlines);
@@ -1047,7 +1048,7 @@ impl<'a> Renderer<'a> {
                     .trim_start_matches(|ch: char| ch != ' ')
                     .trim_start_matches(' ');
                 let level = usize::from(list.level) * 4;
-                indent = level + item.len() - content.len();
+                indent += level + item.len() - content.len();
                 output.push_str(prefix);
                 let _ = writeln!(output, "{:level$}{item}", "");
                 self.in_list = true;
@@ -1089,6 +1090,11 @@ impl<'a> Renderer<'a> {
             }
         }
         if let Some(inlines) = paragraph_of(block) {
+            // An empty line after its label ends a note, so a box alone starts on that line.
+            let empty = output[start..].trim_end() == prefix.trim_end();
+            if !prefix.is_empty() && empty && !self.boxes(block).is_empty() {
+                output.truncate(start + prefix.len());
+            }
             self.quotes(block, &mut output, Some(indent));
             let results = result_blocks(inlines);
             if !results.is_empty() {
@@ -1131,11 +1137,12 @@ impl<'a> Renderer<'a> {
                     inner.push_str(&self.render_block(child, None));
                 }
                 self.in_list = in_list;
-                let joined = output.is_empty() || output.ends_with("\n\n");
+                let joined = !output.ends_with('\n') || output.ends_with("\n\n");
                 if !joined && !(in_list && index == 0) {
                     output.push('\n');
                 }
                 for line in inner.trim_end().lines() {
+                    let indent = if output.ends_with('\n') { indent } else { 0 };
                     let _ = write!(output, "{:indent$}>", "");
                     if !line.is_empty() {
                         output.push(' ');
