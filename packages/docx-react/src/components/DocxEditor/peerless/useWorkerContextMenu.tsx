@@ -83,7 +83,7 @@ export function useWorkerContextMenu(options: {
   submit?(intent: PeerlessPropertyIntent): Promise<DocxCommandResult>;
   onWrapImage?: (handle: string, wrap: ImageLayoutTarget) => void | Promise<boolean>;
   onPaste?: () => void;
-  onPasteRefused?: () => void;
+  onPasteRefused?: (message?: string) => void;
   recordPaste?: PeerlessPasteRecorder;
   onError?: (error: Error) => void;
   beginAddComment?(): Promise<void>;
@@ -177,7 +177,7 @@ export function useWorkerContextMenu(options: {
     current: PeerlessEditSessionBinding,
     action: 'paste' | 'pasteAsPlainText',
     opened: PeerlessViewSnapshot,
-    refuseMenuPaste: ((error: unknown) => void) | undefined,
+    refuseMenuPaste: ((error: unknown, message?: string) => void) | undefined,
     clipboardText?: Promise<string>,
     merge = false,
   ) => {
@@ -203,11 +203,12 @@ export function useWorkerContextMenu(options: {
     };
     if (refuseMenuPaste) canPaste();
     const submissionOptions: PeerlessAdmissionOptions = { source: 'paste', fence: true };
+    let reason: string | undefined;
     if (action === 'paste') {
       const fragment = await readClipboardFragment({ formatted: true });
       if (fragment) {
         if (!canPaste()) return;
-        if (isPasteFragmentAllowed(options.commands, fragment)) {
+        if (isPasteFragmentAllowed(options.commands, fragment, message => { reason = message; })) {
           const submission = submitPasteFragment(current.admission, merge ? mergeFormattingFragment(fragment) : fragment, submissionOptions, () => {
             if (!refuseMenuPaste) options.onPasteRefused?.();
           }, merge);
@@ -219,7 +220,8 @@ export function useWorkerContextMenu(options: {
     }
     const text = await (clipboardText ?? navigator.clipboard.readText());
     if (!canPaste()) return;
-    if (refuseMenuPaste && !text) throw new Error('Clipboard is empty');
+    if (!text && refuseMenuPaste) return refuseMenuPaste(new Error('Clipboard is empty'), reason);
+    if (!text && reason) return options.onPasteRefused?.(reason);
     const intents = normalizeInputEvent({ source: 'paste', text, eventId: 1, inputTime: performance.now() },
       { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null }).intents;
     if (refuseMenuPaste && intents.length === 0) throw new Error('Clipboard is empty');
@@ -268,10 +270,10 @@ export function useWorkerContextMenu(options: {
     close();
     if (action === 'paste' || action === 'pasteAsPlainText') {
       let reported = false;
-      const refuse = (error: unknown) => {
+      const refuse = (error: unknown, message?: string) => {
         if (reported) return;
         reported = true;
-        options.onPasteRefused?.();
+        options.onPasteRefused?.(message);
         options.onError?.(error instanceof Error ? error : new Error(String(error)));
       };
       await pasteClipboard(menu.binding, action, menu.snapshot, refuse).catch(refuse);

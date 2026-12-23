@@ -53,7 +53,7 @@ import { workerRevisionCallbacks, workerRevisionRequest } from './workerRevision
 import { PluginDock } from '../../../plugins/PluginPanels';
 import { useIsDark } from '../hooks/useIsDark';
 import { copyWorkerSelection, createClipboardPrefetch, writeClipboardCapture, type ClipboardCapture, isPasteFragmentAllowed } from './clipboard';
-import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
+import { submitInputIntent, submitPasteFragment, type PeerlessAdmissionResult, type PeerlessQueuedCut } from './inputAdmission';
 import { DocxCutRefusedError } from '../internals/cutRefused';
 import type { DocxClipboardFragment, DocxCommandSelection, DocxReservationsPayload } from '@betteroffice/docx/yrs';
 import { useWorkerFileIO } from './useWorkerFileIO';
@@ -87,7 +87,7 @@ import { fontEnvironmentForRegistrations, prepareWorkerFontEnvironment, uncovere
 import type { Document } from '@betteroffice/docx/types/document';
 import type { DocxFontEnvironment } from '@betteroffice/docx/yrs';
 import { PeerlessPagedEditor } from './PeerlessPagedEditor';
-import type { PeerlessPasteRecorder } from './PeerlessInput';
+import type { PeerlessInputProps, PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
 import { useWorkerCollaboration } from './useWorkerCollaboration';
 import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessViewIdentity } from './viewStore';
@@ -1234,12 +1234,12 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       reportRecoverableError(error instanceof Error ? error : new Error(String(error)));
     }
   }, [controller, props.onCopy, props.onCut, read, reportRecoverableError, t]);
-  const notifyPasteRefused = useCallback(() => { toast(t('editor.pasteFailed')); }, [t]);
+  const notifyPasteRefused = useCallback((message?: string) => { toast(message ?? t('editor.pasteFailed')); }, [t]);
   const pasteRecorder = useRef<PeerlessPasteRecorder | null>(null);
-  const onPasteFragment = useCallback((fragment: DocxClipboardFragment, inputTime: number, queuedPaste?: PeerlessQueuedPaste): boolean => {
+  const onPasteFragment = useCallback<NonNullable<PeerlessInputProps['onPasteFragment']>>((fragment, inputTime, queuedPaste, onSuggestionRefused) => {
     const current = active.current;
     if (!current) return false;
-    if (!isPasteFragmentAllowed(controller.commands.store, fragment)) return false;
+    if (!isPasteFragmentAllowed(controller.commands.store, fragment, onSuggestionRefused)) return false;
     const submission = queuedPaste
       ? queuedPaste.pasteFragment(fragment, notifyPasteRefused)
       : submitPasteFragment(current.binding.admission, fragment, { inputTime, source: 'paste', fence: true }, notifyPasteRefused);
@@ -1616,7 +1616,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       {shellState.status === 'failed' && shellState.error ? <ParseError message={shellState.error.message} recoveryFailed={shellState.recoveryFailed} /> : sessionOptions ? (
         <MirrorLinkRouteContext.Provider value={mirrorLinkRoute}><PeerlessPagedEditor sessionOptions={sessionOptions} zoom={zoom} fitToWidth={!!fitted} onReady={onReady} autoFocus={!effectiveReadOnly} inputRef={documentInput}
           overlay={workerCollaboration.overlay(displayWindow)}
-          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
+          displayWindow={displayWindow} onDisplayWindowChange={showWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={notifyPasteRefused}
+          pasteOptions={props.pasteOptions !== false && (props.mode ?? shellState.mode) !== 'suggesting'} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={searchState.highlights} onNavigateCell={controller.navigateCell} onPartPoint={onPartPoint} onDragSelectionChange={dragSelection} pictures={pictureMoves} tables={tableResize}
           pageMirror={props.pageMirror} unbuiltPageMirror={props.unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={navigation.scrollToPage} pageOverlays={<>
             {partChrome}<WorkerContentControls controller={controller} onError={reportRecoverableError} />
             {paragraphFlash && <div key={paragraphFlash.nonce} data-testid="canvas-paragraph-flash" aria-hidden

@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
+import { armClipboardGesture } from '../../../../../../shared/keyboard/nativeGesture';
 import type { DocxCommandPayload, DocxCommandSelection, DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { CommandTicket, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
@@ -24,7 +25,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-function mount(readOnly = false, callbacks: Pick<PeerlessInputProps, 'onCompositionChange' | 'onRecoverableText' | 'onClipboard' | 'onNavigateCell' | 'onPasteFragment' | 'pasteRecorder' | 'caretHostRef' | 'zoom' | 'autoFocus'> = {}) {
+function mount(readOnly = false, callbacks: Pick<PeerlessInputProps, 'onCompositionChange' | 'onRecoverableText' | 'onClipboard' | 'onNavigateCell' | 'onPasteFragment' | 'onPasteRefused' | 'pasteRecorder' | 'caretHostRef' | 'zoom' | 'autoFocus'> = {}) {
   const submitted: string[] = [];
   const entries: Array<{
     payload: DocxCommandPayload; options: SubmitOptions<PeerlessEchoIntent>; ticket: CommandTicket;
@@ -2603,20 +2604,23 @@ const pictureSrc = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAA
 const pictureFile = new File([Uint8Array.from(atob(pictureSrc.split(',')[1]), c => c.charCodeAt(0))], 'picture.png', { type: 'image/png' });
 const pictureHtml = `<img src="${pictureSrc}">`;
 
-function mockPictureLoad() {
+function mockPictureLoad(fail = false) {
   const original = globalThis.Image;
   globalThis.Image = class {
     naturalWidth = 1200;
     naturalHeight = 600;
     onload: (() => void) | null = null;
-    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+    onerror: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => fail ? this.onerror?.() : this.onload?.()); }
   } as never;
   return () => { globalThis.Image = original; };
 }
 
+const gif = new File([], 'a.gif', { type: 'image/gif' });
 for (const { name, html, text, file = pictureFile, picture = false } of [
   { name: 'plain text wins over a PNG file', html: '', text: 'hello' },
   { name: 'plain text wins over a PNG file with a matching HTML image', html: pictureHtml, text: 'hello' },
+  { name: 'plain text replaces an unsupported picture', html: '', text: 'hello', file: gif },
   { name: 'a PNG pastes with unformatted HTML and no plain text', html: '<p>Hello</p>', text: '', picture: true },
   { name: 'a PNG pastes instead of its data address', html: '', text: pictureSrc, picture: true },
   { name: 'an HTML picture pastes alongside a PDF file', html: pictureHtml, text: 'doc.pdf', picture: true,
@@ -2624,7 +2628,9 @@ for (const { name, html, text, file = pictureFile, picture = false } of [
 ]) {
   test(name, async () => {
     const restore = mockPictureLoad();
+    const onPasteRefused = mock(() => {});
     const input = mount(false, {
+      onPasteRefused,
       onPasteFragment: (fragment, _, queued) => queued?.pasteFragment(fragment, () => {}).status === 'submitted',
     });
     try {
@@ -2632,6 +2638,41 @@ for (const { name, html, text, file = pictureFile, picture = false } of [
       await waitFor(() => expect(input.submitted).toEqual([picture ? 'pasteFragment' : 'replaceSelection']));
       if (picture) expect(input.entries[0]!.payload).toMatchObject({ fragment: { paragraphs: [{ inlines: [{ image: { src: pictureSrc } }] }] } });
       else expect(input.entries[0]!.payload).toEqual({ text });
+      expect(onPasteRefused).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      input.unmount();
+      input.admission.dispose();
+    }
+  });
+}
+
+const oversized = Object.defineProperty(new File([], 'a.png', { type: 'image/png' }), 'size', { value: 48 * 1024 * 1024 });
+for (const { name, files, html = '', fail = false, plain = false, readOnly = false, notices = 1 } of [
+  { name: 'broken PNG', files: [pictureFile], fail: true },
+  { name: 'broken HTML picture', html: pictureHtml, fail: true },
+  { name: 'refused decoded picture', html: pictureHtml },
+  { name: 'SVG', files: [new File([], 'a.svg', { type: 'image/svg+xml' })] },
+  { name: 'GIF', files: [gif] },
+  { name: 'two PNGs', files: [pictureFile, pictureFile] },
+  { name: 'oversized PNG', files: [oversized] },
+  { name: 'empty clipboard', notices: 0 },
+  { name: 'PDF only', files: [new File([], 'a.pdf', { type: 'application/pdf' })], notices: 0 },
+  { name: 'plain paste', files: [gif], plain: true, notices: 0 },
+  { name: 'read-only', files: [gif], readOnly: true, notices: 0 },
+]) {
+  test(`keyboard paste notices for ${name}`, async () => {
+    const restore = mockPictureLoad(fail);
+    const onPasteRefused = mock(() => {});
+    const onPasteFragment = mock(() => false);
+    const input = mount(readOnly, { onPasteFragment, onPasteRefused });
+    try {
+      if (plain) armClipboardGesture(input.textarea, 'plain');
+      pasteWith(input, html, '', files);
+      await input.admission.getSnapshot().tail?.ack;
+      expect(onPasteRefused).toHaveBeenCalledTimes(notices);
+      expect(onPasteFragment).toHaveBeenCalledTimes(html && !fail ? 1 : 0);
+      expect(input.submitted).toEqual([]);
     } finally {
       restore();
       input.unmount();
@@ -2664,7 +2705,8 @@ test('three letters typed before a pasted PNG is read follow it in order', async
 test('an ancestor preventing paste skips file and HTML pictures but keeps text and formatting', async () => {
   const restore = mockPictureLoad();
   const seen: DocxClipboardFragment[] = [];
-  const input = mount(false, { onPasteFragment: fragment => { seen.push(fragment); return true; } });
+  const onPasteRefused = mock(() => {});
+  const input = mount(false, { onPasteRefused, onPasteFragment: fragment => { seen.push(fragment); return true; } });
   const host = input.textarea.parentElement!;
   const prevent = (event: Event) => event.preventDefault();
   host.addEventListener('paste', prevent, true);
@@ -2675,6 +2717,7 @@ test('an ancestor preventing paste skips file and HTML pictures but keeps text a
     pasteWith(input, '<p><strong>Bold</strong></p>', 'Bold');
     await input.waitForSubmitted(1);
     expect(seen).toEqual([boldFragment()]);
+    expect(onPasteRefused).not.toHaveBeenCalled();
     expect(input.submitted).toEqual(['replaceSelection']);
     expect(input.entries[0]!.payload).toEqual({ text: 'hello' });
   } finally {
@@ -2837,7 +2880,8 @@ test('failed picture decode falls back to text or passes predecessor through ahe
     set src(_value: string) { pending.push({ onerror: () => this.onerror?.() }); }
   } as never;
   const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
-  const input = mount(false, { onPasteFragment: () => true });
+  const onPasteRefused = mock(() => {});
+  const input = mount(false, { onPasteRefused, onPasteFragment: () => true });
   try {
     beforeinput(input.textarea, 'insertText', 'A');
     pasteWith(input, `<img src="${src}">`, 'line1\nline2');
@@ -2845,6 +2889,7 @@ test('failed picture decode falls back to text or passes predecessor through ahe
     expect(input.submitted).toEqual(['insertText']);
     pending[0]!.onerror?.();
     await waitFor(() => expect(input.submitted).toEqual(['insertText', 'replaceSelection', 'paragraphBreak', 'insertText', 'insertText']));
+    expect(onPasteRefused).not.toHaveBeenCalled();
     expect(input.entries.map(({ payload }) => payload)).toEqual([
       { text: 'A' }, { text: 'line1' }, {}, { text: 'line2' }, { text: 'Z' },
     ]);
@@ -2857,6 +2902,7 @@ test('failed picture decode falls back to text or passes predecessor through ahe
     expect(input.submitted).toHaveLength(5);
     pending[1]!.onerror?.();
     await waitFor(() => expect(input.submitted).toHaveLength(6));
+    expect(onPasteRefused).toHaveBeenCalledTimes(1);
     expect(input.entries[5]!.payload).toEqual({ text: 'Y' });
     expect(input.entries[5]!.options.after).toBe(input.entries[4]!.ticket);
   } finally {
@@ -2908,29 +2954,34 @@ test('out-of-order picture decodes preserve paste order and composition queues b
 
 test('identity change, recovery, read-only transition, or unmount discards a decoding picture', async () => {
   const original = globalThis.Image;
-  const pending: Array<{ onload: (() => void) | null }> = [];
+  const pending: Array<{ onload: () => void; onerror: () => void }> = [];
   globalThis.Image = class {
     naturalWidth = 10;
     naturalHeight = 10;
     onload: (() => void) | null = null;
     onerror: (() => void) | null = null;
-    set src(_value: string) { pending.push({ onload: () => this.onload?.() }); }
+    set src(_value: string) { pending.push({ onload: () => this.onload?.(), onerror: () => this.onerror?.() }); }
   } as never;
   const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
   try {
     for (const invalidate of ['identity', 'recovering', 'readOnly', 'unmount'] as const) {
       let called = 0;
-      const input = mount(false, { onPasteFragment: () => { called += 1; return true; } });
+      const onPasteRefused = mock(() => {});
+      const input = mount(false, { onPasteRefused, onPasteFragment: () => { called += 1; return true; } });
       try {
         pasteWith(input, `<img src="${src}">`, 'fallback');
+        pasteWith(input, `<img src="${src}">`, '');
+        const first = pending.at(-2)!;
         const current = pending.at(-1)!;
         if (invalidate === 'identity') input.snapshot.identity.epoch += 1;
         else if (invalidate === 'recovering') markRecovering(input.viewStore);
         else if (invalidate === 'readOnly') act(() => { input.admission.setReadOnly(true); });
         else input.unmount();
-        current.onload?.();
+        first.onload();
+        current.onerror();
         await act(() => new Promise(resolve => setTimeout(resolve, 10)));
         expect(called).toBe(0);
+        expect(onPasteRefused).not.toHaveBeenCalled();
         expect(input.submitted.filter(kind => kind !== 'setReadOnly')).toEqual([]);
       } finally {
         if (invalidate !== 'unmount') input.unmount();

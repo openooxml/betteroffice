@@ -1139,6 +1139,10 @@ const PICTURE_TYPE = /^image\/(png|jpeg)$/i;
 type ClipboardImage = { type: string; read(): Promise<Blob> };
 type ClipboardData = { files: ArrayLike<File | ClipboardImage>; getData(type: string): string };
 
+export function clipboardHasImageFile(data: ClipboardData | null): boolean {
+  return Array.from(data?.files ?? []).some(file => file.type.startsWith('image/'));
+}
+
 export function clipboardContent(data: ClipboardData | null, prevented = false, formatted = false) {
   if (!data) return null;
   const html = data.getData('text/html');
