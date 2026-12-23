@@ -14,7 +14,19 @@ const simple = (name: string, value: string) => `<w:fldSimple w:instr=" PAGEREF 
 
 /** Fields, links, bold and text in document order, so that a number outside its field shows. */
 const outline = (xml: string) =>
-  xml.match(/ TOC | PAGEREF \w+ |fldCharType="\w+"|<\/?w:fldSimple|<\/?w:hyperlink|<w:tab\/>|<w:b\/>|[^<>]+(?=<\/w:t>)/g);
+  xml.match(/ TOC | PAGEREF \w+ |fldCharType="\w+"|<\/?w:fldSimple|<\/?w:hyperlink|<w:tab\/>|<w:b\/>|<w:bookmark(?:Start|End)|w:name="\w+"|<\/w:p>|[^<>]+(?=<\/w:t>)/g);
+
+async function savedXml(bytes: Uint8Array, state: Uint8Array) {
+  const session = await createYrsSession();
+  try {
+    session.openDocx(bytes, false);
+    session.loadState(state);
+    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+    return new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
+  } finally {
+    session.destroy();
+  }
+}
 
 test.each([
   ['complex', complex, ['First', 'Middle', 'Last']], ['simple', simple, ['First', 'Middle', 'Last']],
@@ -28,14 +40,25 @@ test.each([
   const bytes = makeDocx(entries('99') + headings);
   const { resident } = await openCommandEngine([], { bytes });
   expect(resident.refreshPageNumbers()).toEqual({ ok: true, changed: names.length });
-  const session = await createYrsSession();
-  try {
-    session.openDocx(bytes, false);
-    session.loadState(resident.encodeState());
-    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
-    const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
-    expect(outline(xml)).toEqual(outline(entries('1') + headings));
-  } finally {
-    session.destroy();
-  }
+  const xml = await savedXml(bytes, resident.encodeState());
+  expect(outline(xml)).toEqual(outline(entries('1') + headings));
+}, TIMEOUT);
+
+test.each([
+  ['range', run('Z')], ['point', ''],
+] as const)('a bookmark %s stays after a one-line contents field on refresh and typing', async (_kind, text) => {
+  const body = (title: string) =>
+    `<w:p>${open('TOC \\h')}<w:hyperlink w:anchor="Only">${run(title)}<w:r><w:tab/></w:r>${complex('Only', '99')}</w:hyperlink>${character('end')}` +
+    `<w:bookmarkStart w:id="1" w:name="Zed"/>${text}<w:bookmarkEnd w:id="1"/></w:p>` +
+    `<w:p><w:bookmarkStart w:id="0" w:name="Only"/>${run('Only')}<w:bookmarkEnd w:id="0"/></w:p>`;
+  const bytes = makeDocx(body('Only'));
+  const { engine } = await openCommandEngine([], { bytes });
+  const before = engine.encodeState();
+  expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 0 });
+  const refreshed = engine.encodeState();
+  expect(refreshed).toEqual(before);
+  expect(outline(await savedXml(bytes, refreshed))).toEqual(outline(body('Only')));
+  engine.insertText({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 2 }, 'X');
+  const xml = await savedXml(bytes, engine.encodeState());
+  expect(outline(xml)?.join('')).toEqual(outline(body('OnXly'))?.join(''));
 }, TIMEOUT);

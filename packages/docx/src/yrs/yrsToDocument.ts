@@ -801,7 +801,7 @@ function fieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleField | 
       ) {
         const displayMode = asString(payload.displayMode) as 'result' | 'code' | undefined;
         if (stored.fieldTree && displayMode) stored.fieldTree.displayMode = displayMode;
-        if (stored.type === 'complexField' && payload.spanningFieldProjection !== undefined) {
+        if (stored.type === 'complexField' && (item.projectedFieldLengths || payload.spanningFieldProjection !== undefined)) {
           projectedFieldLengths.set(stored, item.projectedFieldLengths ?? { live: 1, seeded: 1 });
         }
         return stored;
@@ -1505,19 +1505,16 @@ function restoreProjectedFieldResults(
     const replacements = new Map<number, FieldInlineContent[]>();
     const currentGroups = groups.get(owner);
     const units = (length: number, item: InlineItem) => length + (item.kind === 'text' ? item.text.length : 1);
-    if (marked) {
-      const lengths = { live: 1, seeded: 1 };
-      for (const group of currentGroups?.values() ?? []) {
-        lengths.live = group.reduce(units, lengths.live);
-      }
-      owner.projectedFieldLengths = lengths;
+    const lengths = { live: 1, seeded: 1 };
+    for (const group of currentGroups?.values() ?? []) {
+      lengths.live = group.reduce(units, lengths.live);
     }
+    if (marked) owner.projectedFieldLengths = lengths;
     for (const raw of originals) {
       const child = asObject(raw);
       const index = asFiniteNumber(child?.index);
       if (index === undefined || !Array.isArray(child?.items)) continue;
-      const lengths = owner.projectedFieldLengths;
-      if (lengths) lengths.seeded = (child.items as InlineItem[]).reduce(units, lengths.seeded);
+      lengths.seeded = (child.items as InlineItem[]).reduce(units, lengths.seeded);
       const current = currentGroups?.get(index) ?? [];
       if (projectionSignature(current) === projectionSignature(child.items as InlineItem[])) continue;
       const rebuilt = fieldInlineContent(buildParagraphContent(current, recovery, format));
@@ -1525,6 +1522,7 @@ function restoreProjectedFieldResults(
       if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
         const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
         rebuilt[0] = restorePageReference(link, original);
+        if (rebuilt[0] !== link) owner.projectedFieldLengths = lengths;
       }
       replacements.set(index, rebuilt);
     }
@@ -3975,7 +3973,7 @@ function restoreSpanningPageReferences(
     if (current?.type !== 'paragraph') continue;
     for (const field of spanningFields(block.content)) {
       if (current.content.some(child => child.type === 'complexField' &&
-        projectedFieldLengths.has(child) && child.instruction === field.instruction)) {
+        projectedFieldLengths.has(child) && spansParagraphs(child) && child.instruction === field.instruction)) {
         end = Math.max(end, index + parsedBlockCount(field.structuredCode) + parsedBlockCount(field.structuredResult));
       }
     }
