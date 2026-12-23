@@ -218,6 +218,8 @@ export type ResidentEngineSession = Pick<
   partDocument(): Document;
   /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
   inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
+  /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
+  storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
   partStory(relationshipId: string): string;
   partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
@@ -803,6 +805,13 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const inherited = (kind: 'headerReferences' | 'footerReferences') =>
         opened?.[kind]?.filter(({ type }) => !own[kind]?.some(ref => ref.type === type));
       return { headerReferences: inherited('headerReferences'), footerReferences: inherited('footerReferences') };
+    },
+    storesAddedReferences: section => {
+      const key = sectionNames.resident.get(section) ?? section;
+      const seeded = seededSectionMarks.get(key);
+      if (!seeded || sectionsTouched || session.section_margins_json() === '{}') return true;
+      const mark = resident.paragraphs('body').find(({ paraId }) => paraId === key)?.properties;
+      return sectionMarkKey(mark?.sectPr ?? mark?._sectionProperties) === seeded;
     },
     partGeometry: frame => readPartGeometry(resident, frame),
     partStory: (id) => `hf:${(JSON.parse(session.header_footer_aliases_json()) as Record<string, string>)[id] ?? id}`,
