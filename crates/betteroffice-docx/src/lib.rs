@@ -29,6 +29,9 @@ pub use error::Error;
 pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
+#[cfg(feature = "raster")]
+#[doc(hidden)]
+pub use render_layout::RenderLayout;
 pub use types::{
     DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
 };
