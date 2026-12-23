@@ -221,6 +221,12 @@
       "id": 36266435,
       "signed_at": "2026-12-21T18:40:17Z",
       "pull_request_no": 3484
+    },
+    {
+      "name": "emmapereira",
+      "id": 47674911,
+      "signed_at": "2026-12-23T14:20:26Z",
+      "pull_request_no": 3543
     }
   ]
 }
