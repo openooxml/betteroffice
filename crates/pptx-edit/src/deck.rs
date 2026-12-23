@@ -1453,12 +1453,7 @@ impl DeckSession {
         let before = optional_json(&shape, &txn, "adjustValuesJson")?.unwrap_or_else(BTreeMap::new);
         let mut after = BTreeMap::new();
         for (name, value) in adjustments {
-            let maximum = if geometry == "roundRect" && name == "adj" {
-                0.5
-            } else {
-                1.0
-            };
-            after.insert(name.clone(), value.clamp(0.0, maximum));
+            after.insert(name.clone(), clamp_adjustment(&geometry, name, *value));
         }
         insert_json(&shape, &mut txn, "adjustValuesJson", Some(&after))?;
         Ok(ShapeAdjustReceipt {
@@ -4279,6 +4274,17 @@ fn validate_coordinate(value: i64) -> EditResult<()> {
         )));
     }
     Ok(())
+}
+
+/// Guides are fractions of 100000. The arc angles are in 60000ths of a degree
+/// instead, so just under a full turn is 215.99999.
+pub(crate) fn clamp_adjustment(geometry: &str, name: &str, value: f64) -> f64 {
+    let maximum = match (geometry, name) {
+        ("roundRect", "adj") => 0.5,
+        ("arc" | "blockArc" | "chord" | "pie", "adj1" | "adj2") => 215.999_99,
+        _ => 1.0,
+    };
+    value.clamp(0.0, maximum)
 }
 
 pub(crate) fn validate_adjustments(adjustments: &BTreeMap<String, f64>) -> EditResult<()> {

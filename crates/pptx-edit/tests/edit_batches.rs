@@ -933,6 +933,28 @@ fn adjustment_batches_validate_apply_clamp_and_undo() {
 }
 
 #[test]
+fn adjustment_batches_keep_arc_angles() {
+    let session = open();
+    let slide_id = read(&session).slides[0].id.clone();
+    let draft = serde_json::from_value(json!({
+        "name": "Slice", "geometry": "pie",
+        "rect": {"x": 0, "y": 0, "width": 914_400, "height": 914_400}
+    }))
+    .unwrap();
+    session
+        .add_shape(&EditCtx::local("test"), &slide_id, &draft)
+        .unwrap();
+    let target = shape_target(&read(&session), "Slice");
+    let steps = json!([{
+        "op": "setShapeAdjust", "target": target, "adjustments": {"adj1": 171.0, "adj2": 300.0}
+    }]);
+    assert!(edit(&session, steps).unwrap().applied);
+    let after = read(&session);
+    let adjusted = &shape(&after, "Slice").adjust_values;
+    assert_eq!((adjusted["adj1"], adjusted["adj2"]), (171.0, 215.999_99));
+}
+
+#[test]
 fn overlapping_text_writes_refuse_with_both_step_indices() {
     let session = open();
     let title = story(&read(&session), "Title");

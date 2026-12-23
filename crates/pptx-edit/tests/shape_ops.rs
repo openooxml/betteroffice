@@ -813,3 +813,67 @@ fn added_shape_text_and_anchor_round_trip() {
         assert_eq!(label.text_anchor, Some(TextVerticalAnchor::Bottom));
     }
 }
+
+#[test]
+fn arc_angles_are_not_clamped_to_a_fraction() {
+    let degrees = |value: f64| value * 60_000.0 / 100_000.0;
+    let session = DeckSession::open(FIXTURE, 703).unwrap();
+    let context = EditCtx::local("test");
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+    for geometry in ["arc", "blockArc", "chord", "pie"] {
+        let shape_id = session
+            .add_shape(
+                &context,
+                &slide_id,
+                &PresetShapeDraft {
+                    name: geometry.to_owned(),
+                    geometry: geometry.to_owned(),
+                    rect: ShapeRect {
+                        x: 0,
+                        y: 0,
+                        width: 914_400,
+                        height: 914_400,
+                    },
+                    fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
+                },
+            )
+            .unwrap()
+            .shape_id;
+        let angles = BTreeMap::from([
+            ("adj1".to_owned(), degrees(285.0)),
+            ("adj2".to_owned(), degrees(345.0)),
+        ]);
+        let adjust = session
+            .set_shape_adjust(&context, &slide_id, &shape_id, &angles)
+            .unwrap();
+        assert_eq!(adjust.after, angles, "{geometry}");
+
+        let beyond = session
+            .set_shape_adjust(
+                &context,
+                &slide_id,
+                &shape_id,
+                &BTreeMap::from([("adj1".to_owned(), 300.0), ("adj2".to_owned(), -1.0)]),
+            )
+            .unwrap();
+        assert_eq!(beyond.after.get("adj1"), Some(&215.999_99), "{geometry}");
+        assert_eq!(beyond.after.get("adj2"), Some(&0.0), "{geometry}");
+
+        session
+            .set_shape_adjust(&context, &slide_id, &shape_id, &angles)
+            .unwrap();
+        let reopened = DeckSession::open(&session.save().unwrap(), 704).unwrap();
+        let saved = &reopened.snapshot().unwrap().slides[0];
+        let saved = saved
+            .shapes
+            .iter()
+            .find(|shape| shape.name == geometry)
+            .unwrap();
+        for (name, angle) in &angles {
+            assert_eq!(saved.adjust_values.get(name), Some(angle), "{geometry}");
+        }
+    }
+}
