@@ -537,7 +537,8 @@ export function createWorkbookSessionHost(
         if (!initial) return state;
         const view = sheetView(info.activeSheet);
         const paint = { ...frame({ x: view.initialScrollX, y: view.initialScrollY,
-          width: initial.width / initial.zoom, height: initial.height / initial.zoom }, info.activeSheet),
+          width: initial.width / initial.zoom, height: initial.height / initial.zoom,
+          ...initial.numberSeparators && { numberSeparators: initial.numberSeparators } }, info.activeSheet),
           ...commandIdentity, coversThroughSeq: 0, requestGeneration: initial.requestGeneration,
           zoom: initial.zoom, dpr: initial.dpr };
         commandHost!.rememberFrame({ sheet: info.activeSheet, viewport: paint.viewport,
@@ -686,10 +687,10 @@ export function createWorkbookSessionHost(
       checkSheet(opened, sheet);
       return opened.selectionData(sheet, row, col, direction);
     },
-    cellInputs(_, sheet, range) {
+    cellInputs(_, sheet, range, numberSeparators) {
       const opened = workbook();
       checkSheet(opened, sheet);
-      return { sheet, version: opened.version(), cells: opened.rangeCells(sheet, range) };
+      return { sheet, version: opened.version(), cells: opened.rangeCells(sheet, range, numberSeparators) };
     },
     translateFormulas: (_, items) => translateFormulasOn(workbook(), items),
     captureFormat(_, sheet, range) {

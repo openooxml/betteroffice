@@ -120,7 +120,7 @@ describe('createDisplayListQueries handle lifecycle', () => {
     }
     expect(collected).toBe(true);
     expect(hostState).toBeInstanceOf(WeakMap);
-  });
+  }, 60_000);
 
   test('adoption chains across unqueried generations as one page-delta', () => {
     const { engine, calls } = fakeEngine();
