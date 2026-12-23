@@ -483,6 +483,28 @@ fn section_note_layout(ending: &str) -> Value {
 }
 
 #[test]
+fn document_endnotes_follow_a_page_break_on_the_final_section_mark() {
+    let section = format!(r#"<w:sectPr><w:type w:val="nextPage"/>{NARROW_PAGE}</w:sectPr>"#);
+    let first = fixture::p(
+        "30000001",
+        &format!("{}{}", fixture::r("First"), reference(1)),
+    );
+    let mark = fixture::p(
+        "30000002",
+        &format!(r#"<w:pPr>{section}</w:pPr><w:r><w:br w:type="page"/></w:r>"#),
+    );
+    let body = format!("{first}{mark}{section}");
+    let bytes = endnotes_docx(&body, &["Note".to_owned()], None);
+    let (_, _, layout) = laid_out(&bytes, 71);
+    let pages = pages(&layout);
+    assert_eq!(pages.len(), 2);
+    assert!(endnote_area(&pages[0]).is_none());
+    let area = endnote_area(&pages[1]).unwrap();
+    assert_eq!(area["placement"], "docEnd");
+    assert_eq!(note_ids(area), [1]);
+}
+
+#[test]
 fn section_endnotes_precede_a_page_break_on_the_section_end() {
     let page_break = r#"<w:r><w:br w:type="page"/></w:r>"#;
     for (before, note_page) in [(String::new(), 0), (fixture::p("30000002", page_break), 1)] {

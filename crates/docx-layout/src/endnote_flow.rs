@@ -253,7 +253,7 @@ pub fn flow_endnotes(
         .map(|(index, _)| index)
         .collect();
     let document_end = match section_ends.last() {
-        Some(&last) if last + 1 == measured.len() => last,
+        Some(&i) if i + 1 == measured.len() && !section_has_own_page_break(measured, i) => i,
         _ => measured.len(),
     };
 

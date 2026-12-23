@@ -561,6 +561,33 @@ fn a_single_page_break_on_the_section_end_opens_only_one_page() {
 }
 
 #[test]
+fn an_empty_section_after_a_section_end_page_break_keeps_its_page() {
+    let next = section(r#"<w:type w:val="nextPage"/>"#);
+    let output = render_body(&format!(
+        "<w:p>{}</w:p><w:p><w:pPr>{next}</w:pPr>{PAGE_BREAK}</w:p><w:p><w:pPr>{next}</w:pPr></w:p><w:p>{}</w:p>{next}",
+        fixture::r("A"),
+        fixture::r("B"),
+    ));
+    assert_eq!(text_page(&output, "A"), 1);
+    assert_eq!(text_page(&output, "B"), 3);
+}
+
+#[test]
+fn a_section_end_with_its_own_page_break_needs_room_for_one_line() {
+    let next = section(r#"<w:type w:val="nextPage"/>"#);
+    let spacing = r#"<w:spacing w:before="0" w:after="0" w:line="360" w:lineRule="exact"/>"#;
+    let line = format!("<w:p><w:pPr>{spacing}</w:pPr>{}</w:p>", fixture::r("A"));
+    for (lines, page) in [(8, 3), (7, 2)] {
+        let output = render_body(&format!(
+            "{}<w:p><w:pPr>{spacing}{next}</w:pPr>{PAGE_BREAK}</w:p><w:p>{}</w:p>{next}",
+            line.repeat(lines),
+            fixture::r("B"),
+        ));
+        assert_eq!(text_page(&output, "B"), page, "{lines} lines");
+    }
+}
+
+#[test]
 fn a_section_end_with_text_keeps_its_page_break_after_the_section_break() {
     let content = format!("{}{PAGE_BREAK}", fixture::r("MARK"));
     let output = render_body(&section_end_body(&content, "nextPage"));
@@ -749,23 +776,46 @@ fn saving_and_reopening_preserves_the_section_end_break_and_following_page() {
 #[test]
 fn a_numbered_section_end_with_only_a_page_break_paints_no_number() {
     let (engine, request) = section_end_session(PAGE_BREAK);
+    assert_hidden_section_number(&engine, &request, "71000002");
+}
+
+#[test]
+fn a_page_break_alone_in_a_numbered_section_paints_no_number() {
+    let next = section(r#"<w:type w:val="nextPage"/>"#);
+    let previous = format!("<w:p><w:pPr>{next}</w:pPr>{}</w:p>", fixture::r("A"));
+    let mark = fixture::p("71000002", &format!("<w:pPr>{next}</w:pPr>{PAGE_BREAK}"));
+    let after = fixture::p("71000003", &fixture::r("B"));
+    for before in ["", previous.as_str()] {
+        let bytes = fixture::with_body(&format!("{before}{mark}{after}{next}"));
+        let engine = EngineSession::new(9410);
+        seed_from_docx(engine.doc(), &bytes).unwrap();
+        assert_hidden_section_number(&engine, &section_layout_request(&bytes), "71000002");
+    }
+}
+
+fn assert_hidden_section_number(engine: &EngineSession, request: &Value, mark: &str) {
     let doc = engine.doc();
-    let mark = doc.paragraphs("body").unwrap()[2].para_id.clone();
     let ctx = EditCtx::local("", "");
     let attrs = doc
-        .ensure_list_definition(&ctx, "body", &mark, docx_edit::ListKind::Numbered)
+        .ensure_list_definition(&ctx, "body", mark, docx_edit::ListKind::Numbered)
         .unwrap();
     doc.set_paragraph_attrs(
         &ctx,
-        &docx_edit::ParaSelector::One(mark),
+        &docx_edit::ParaSelector::One(mark.to_owned()),
         &docx_edit::ParaAttrDelta {
             other: attrs.into_iter().map(|(k, v)| (k, Some(v))).collect(),
             ..Default::default()
         },
     )
     .unwrap();
-    let output = render_sections(&engine, &request);
-    let attrs = &output["measured"][3]["block"]["attrs"];
+    let output = render_sections(engine, request);
+    let measured = output["measured"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["block"]["id"] == mark)
+        .unwrap();
+    let attrs = &measured["block"]["attrs"];
     assert_eq!(attrs["listMarker"], "1.");
     assert_eq!(attrs["listMarkerHidden"], true);
     let display = engine.build_display_list_json(&output.to_string()).unwrap();
