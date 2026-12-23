@@ -5661,7 +5661,10 @@ fn spliced_part<'a>(
                 return None;
             }
             replaced.push((ordinal, is_units[0].key.clone()?));
-            inserted.extend(std::iter::repeat_n(SpliceAnchor::After(ordinal), pending - 1));
+            inserted.extend(std::iter::repeat_n(
+                SpliceAnchor::After(ordinal),
+                pending - 1,
+            ));
         }
     }
     for (story, now) in &after {

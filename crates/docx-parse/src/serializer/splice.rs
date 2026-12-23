@@ -2909,7 +2909,10 @@ pub(crate) fn splice_section_story_part(
 
 fn cell_slots(xml: &str) -> Option<Vec<(&str, Range<usize>)>> {
     let pos = xml_positions(xml)?;
-    let starts = |at| pos.paragraphs.partition_point(|&p| pos.elements[p].1.start < at);
+    let starts = |at| {
+        pos.paragraphs
+            .partition_point(|&p| pos.elements[p].1.start < at)
+    };
     let mut slots = Vec::new();
     for &(name, ref span, parent) in &pos.elements {
         let parent = parent.map(|p| pos.elements[p].0);
@@ -6306,13 +6309,15 @@ mod tests {
                 source,
                 |blocks| {
                     let cells = &mut blocks[1]["rows"][0]["cells"];
-                    cells[0]["content"] = json!((0..count)
-                        .map(|n| json!({"type": "paragraph", "content": [
-                            {"type": "run", "content": [
-                                {"type": "text", "text": format!("Answer {n}")}
-                            ]}
-                        ]}))
-                        .collect::<Vec<_>>());
+                    cells[0]["content"] = json!(
+                        (0..count)
+                            .map(|n| json!({"type": "paragraph", "content": [
+                                {"type": "run", "content": [
+                                    {"type": "text", "text": format!("Answer {n}")}
+                                ]}
+                            ]}))
+                            .collect::<Vec<_>>()
+                    );
                 },
                 Some(json!({
                     "paragraphs": [0, 4, 5], "removed": [3], "replaced": [[3, "7:1"]],
@@ -6428,7 +6433,12 @@ mod tests {
             "part": "word/document.xml", "sha256": "", "paragraphs": [0]
         }))
         .unwrap();
-        assert!(serde_json::to_value(part).unwrap().get("replaced").is_none());
+        assert!(
+            serde_json::to_value(part)
+                .unwrap()
+                .get("replaced")
+                .is_none()
+        );
     }
 
     /// A body paragraph, then a table whose first column merges its two rows, then a paragraph:

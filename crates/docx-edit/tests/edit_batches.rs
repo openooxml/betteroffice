@@ -1627,7 +1627,11 @@ fn replacing_single_paragraph_cells_keeps_seeded_keys_and_undo_restores_the_plan
             expected.iter().map(|p| p.0).collect::<Vec<_>>()
         );
         for (ordinal, key) in &expected {
-            assert!(part.paragraphs.iter().all(|(i, k)| i != ordinal && k != key));
+            assert!(
+                part.paragraphs
+                    .iter()
+                    .all(|(i, k)| i != ordinal && k != key)
+            );
         }
         assert_eq!(
             part.inserted,
