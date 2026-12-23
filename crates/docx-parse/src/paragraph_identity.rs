@@ -887,6 +887,7 @@ mod tests {
     fn body_tables_require_one_body_and_consistent_bindings_through_the_part_end() {
         let body = format!("{TABLE}<w:p/><w:p/>");
         let xml = body_document(&body);
+        check_tables(&xml, &[(0, 1)]);
         for invalid in [
             format!(
                 "<w:body xmlns:w='{}'>{body}</w:body>",
@@ -913,6 +914,7 @@ mod tests {
 
     #[test]
     fn body_tables_require_direct_unwrapped_rows_cells_and_paragraphs() {
+        check_tables(&body_document(&format!("{TABLE}<w:p/><w:p/>")), &[(0, 1)]);
         check_tables(&body_document("<w:tbl/><w:p/><w:p/>"), &[]);
         for element in ["tbl", "tr", "tc", "p"] {
             let name = format!("w:{element}");
@@ -954,6 +956,7 @@ mod tests {
 
     #[test]
     fn body_tables_need_two_adjacent_plain_paragraphs() {
+        check_tables(&body_document(&format!("{TABLE}<w:p/><w:p/>")), &[(0, 1)]);
         check_tables(&body_document(&format!("{TABLE}<w:p/>")), &[]);
         for bad in ["<p/>", "<x:p/>", "<alias:p/>", "<w:p xmlns:y='urn:y'/>"] {
             check_tables(&body_document(&format!("{TABLE}{bad}<w:p/>")), &[]);
