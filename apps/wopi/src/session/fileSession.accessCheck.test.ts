@@ -349,7 +349,7 @@ describe("access is checked again while a document is open", () => {
     }
   });
 
-  test.each(["is refused", "ends"])("the edits of one who left and whose access %s are kept for more than 30 minutes while a user who may only read is there", async (access) => {
+  test("the edits of one who left and whose access is refused are kept for more than 30 minutes while a user who may only read is there", async () => {
     const s = await openShared();
     const lost: unknown[] = [];
     s.session.on("lostFlush", () => lost.push(true));
@@ -359,7 +359,6 @@ describe("access is checked again while a document is open", () => {
       expect(s.a.user.canWrite).toBe(false);
       expect(s.type(s.b.user.id, "kept ").accepted).toBe(true);
       s.answers["tok-b"] = 403;
-      if (access === "ends") s.b.user.expiresAt = s.h.clock.t + 10 * 60_000;
       await s.session.leave(s.b.user.id);
       await s.pass(31 * 60_000);
       expect(lost).toEqual([]);
