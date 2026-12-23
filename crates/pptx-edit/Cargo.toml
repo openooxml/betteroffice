@@ -26,7 +26,6 @@ base64 = "0.22"
 js-sys = { version = "0.3", optional = true }
 ooxml-drawingml.workspace = true
 ooxml-diff.workspace = true
-ooxml-edit.workspace = true
 ooxml-metafile.workspace = true
 ooxml-text.workspace = true
 pptx-parse.workspace = true
@@ -43,7 +42,3 @@ ooxml-opc.workspace = true
 [[test]]
 name = "attach_scaling"
 required-features = ["test-counters"]
-
-[[test]]
-name = "edit_wire_golden"
-required-features = ["engine"]

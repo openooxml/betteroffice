@@ -632,9 +632,16 @@ impl EditingDoc {
                 }
             } else {
                 let (donor_id, mut donor_props) = capture_pilcrow(&boundary.map, &txn);
-                donor_props.retain(|(key, _)| !matches!(key.as_str(), PPR_INS | PPR_DEL));
+                let mark_revisions = [PPR_INS, PPR_DEL];
+                donor_props.retain(|(key, _)| !mark_revisions.contains(&key.as_str()));
                 story.remove_range(&mut txn, pilcrow_index, 1);
-                adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+                adopt_pilcrow(
+                    &mut txn,
+                    &survivor.map,
+                    &donor_id,
+                    &donor_props,
+                    &mark_revisions,
+                );
                 if let Some(carry) = carry {
                     carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
                 }
@@ -651,7 +658,7 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props, &[]);
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }
@@ -784,6 +791,36 @@ impl EditingDoc {
                     styles,
                     &mut inherited,
                 );
+            }
+            if matches!(delta.other.get("numPr"), Some(None))
+                && !delta.other.contains_key("pStyle")
+                && let Some(num_pr) = numbering_off(previous.get("numPr"))
+                && let Some(Any::String(style)) = previous.get("pStyle")
+                && let Some(source) = self.source_metadata()
+            {
+                let original = previous.get("_originalFormatting");
+                let styles = source.story_styles(&target.story_id);
+                let before = inherited_indents(&styles, style, Some(&num_pr));
+                let after = inherited_indents(&styles, style, None);
+                let unchanged = |key: &str| {
+                    previous.get(key) == before[key].as_ref()
+                        && !direct_indent(original, key)
+                        && !delta.other.contains_key(key)
+                };
+                let restore_first = delta.indent_first_line == Patch::Keep
+                    && delta.hanging_indent == Patch::Keep
+                    && unchanged("indentFirstLine")
+                    && unchanged("hangingIndent");
+                for (key, restored) in after {
+                    let restore = match key {
+                        INDENT_LEFT => delta.indent_left == Patch::Keep && unchanged(key),
+                        "indentFirstLine" | "hangingIndent" => restore_first,
+                        _ => false,
+                    };
+                    if restore && before[key] != restored {
+                        set_or_remove(&mut txn, &target.map, key, restored);
+                    }
+                }
             }
             apply_para_delta(&mut txn, &target.map, delta);
             let current = paragraph_formatting(&target.map, &txn);
@@ -1044,6 +1081,39 @@ fn formatting_key(key: &str) -> &str {
 
 fn present(value: Option<&Any>) -> Option<&Any> {
     value.filter(|value| !matches!(value, Any::Null | Any::Undefined))
+}
+
+fn numbering_off(num_pr: Option<&Any>) -> Option<serde_json::Value> {
+    let value = serde_json::to_value(num_pr?).ok()?;
+    crate::list_definitions::is_numbering_off(&value).then_some(value)
+}
+
+fn inherited_indents(
+    styles: &crate::seed::StyleResolver,
+    style_id: &str,
+    direct_num_pr: Option<&serde_json::Value>,
+) -> BTreeMap<&'static str, Option<Any>> {
+    let mut defaults = styles.paragraph_defaults(Some(style_id), direct_num_pr);
+    let keys = [
+        INDENT_LEFT,
+        "indentRight",
+        "indentFirstLine",
+        "hangingIndent",
+    ];
+    keys.into_iter()
+        .map(|key| {
+            let value = defaults
+                .remove(key)
+                .and_then(|value| crate::seed::any_from_value(value).ok());
+            (key, value)
+        })
+        .collect()
+}
+
+fn direct_indent(original: Option<&Any>, key: &str) -> bool {
+    matches!(original, Some(Any::Map(original))
+        if present(original.get(key)).is_some()
+            || (key == "hangingIndent" && present(original.get("indentFirstLine")).is_some()))
 }
 
 fn rebase_style_attr(
@@ -1877,6 +1947,13 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
             crate::resolve_list_identity(properties),
             Some(crate::ListIdentity::Created { .. })
         );
+    let retained_num_pr = properties.get("numPr").filter(|_| direct_numbering);
+    let indents = if let Some(num_pr) = numbering_off(retained_num_pr) {
+        let styles = source.story_styles(story_id);
+        inherited_indents(&styles, style_id, Some(&num_pr))
+    } else {
+        BTreeMap::new()
+    };
     let clears_numbering =
         present(properties.get("numPr")).is_some() && !target.contains_key("numPr");
     let mut changes = Vec::new();
@@ -1902,13 +1979,20 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
             }
             continue;
         }
-        if direct_numbering
-            && matches!(properties.get("_originalFormatting"), Some(Any::Map(original))
-                if present(original.get(formatting_key(key))).is_some())
-        {
-            continue;
-        }
-        let wanted = present(target.get(key).copied());
+        let wanted = if let Some(indent) = indents.get(key) {
+            if direct_indent(properties.get("_originalFormatting"), key) {
+                continue;
+            }
+            indent.as_ref()
+        } else {
+            if direct_numbering
+                && matches!(properties.get("_originalFormatting"), Some(Any::Map(original))
+                    if present(original.get(formatting_key(key))).is_some())
+            {
+                continue;
+            }
+            present(target.get(key).copied())
+        };
         if wanted != present(properties.get(key)) {
             changes.push((key.to_owned(), wanted.cloned()));
         }

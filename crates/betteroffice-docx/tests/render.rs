@@ -266,10 +266,17 @@ fn renders_an_embedded_image_from_its_data_url_without_an_image_map() {
 #[test]
 fn renders_text_only_once_its_family_is_registered() {
     let mut document = document();
+    let strict = betteroffice_docx::RenderOptions {
+        fonts: betteroffice_docx::FontPolicy::Strict,
+        ..Default::default()
+    };
     let error = document
-        .render_display_list_png(&text_page(), 0)
+        .render_display_list_png_with_options(&text_page(), 0, &strict)
         .unwrap_err();
     assert_eq!(error.to_string(), "missing font chain for `carlito|0|0`");
+    let fallback = document.render_display_list_png(&text_page(), 0).unwrap();
+    assert_eq!(fallback.substitutions.len(), 1);
+    assert_eq!(fallback.substitutions[0].requested, "Carlito");
 
     let id = document
         .register_font("Carlito", false, false, CARLITO)
@@ -394,6 +401,113 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
         for run in runs {
             let value = serde_json::to_value(run).unwrap();
             assert_eq!(value["syntheticBold"].as_bool().unwrap_or(false), expected);
+        }
+    }
+}
+
+#[test]
+fn docx_italic_with_only_an_upright_face_shears_glyphs_without_moving_advances() {
+    use std::collections::BTreeMap;
+
+    use docx_edit::layout_request::{measurement, region_layout_request};
+    use docx_layout::display_list::{GlyphRunPrimitive, Primitive};
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let face = fonts.register_slice(CARLITO).unwrap().to_u32();
+    let chains = BTreeMap::from([
+        ("carlito|0|0".to_owned(), vec![face]),
+        ("carlito|0|1".to_owned(), vec![face]),
+    ]);
+    let mut render = |italic: &str| {
+        let bytes = docx_with_body(&format!(
+            r#"<w:p w14:paraId="11111111"><w:r><w:rPr>
+                <w:rFonts w:ascii="Carlito" w:hAnsi="Carlito"/>{italic}<w:sz w:val="60"/>
+            </w:rPr><w:t>HHHHHH</w:t></w:r></w:p>
+            <w:sectPr><w:pgSz w:w="4800" w:h="2700"/>
+                <w:pgMar w:top="360" w:right="360" w:bottom="360" w:left="360"
+                    w:header="0" w:footer="0" w:gutter="0"/>
+            </w:sectPr>"#
+        ));
+        let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+            &bytes,
+            docx_parse::S9ParseOptions {
+                detect_variables: false,
+                source_ordinals: true,
+                ..Default::default()
+            },
+            &docx_parse::ParseLimits::default(),
+        )
+        .unwrap();
+        let package = serde_json::to_value(&parsed.document.package).unwrap();
+        let mut request = region_layout_request(&package, 24.0);
+        request["measurement"] = measurement(&package);
+        request["measurement"]["fontChains"] = json!(&chains);
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth).unwrap();
+        let (display, unreadable) = docx_layout::with_measure_font_store(&mut fonts, || {
+            engine
+                .layout_document_with_regions_retained(&request.to_string())
+                .unwrap();
+            engine.retained_page_display_list(&chains, 0).unwrap()
+        });
+        assert!(unreadable.is_empty());
+        assert_eq!(display.pages.len(), 1);
+
+        let mut document = open_test_document(&bytes);
+        assert_eq!(
+            document
+                .register_font("Carlito", false, false, CARLITO)
+                .unwrap(),
+            face
+        );
+        let page = document.render_display_list_png(&display, 0).unwrap();
+        let runs: Vec<_> = display
+            .pages
+            .into_iter()
+            .flat_map(|page| page.primitives)
+            .filter_map(|primitive| match primitive {
+                Primitive::GlyphRun(run) if run.font_id == face => Some(run),
+                _ => None,
+            })
+            .collect();
+        assert!(!runs.is_empty());
+        (runs, decode(&page.bytes))
+    };
+    let (plain, (plain_width, plain_height, plain_pixels)) = render("");
+    let (italic, (italic_width, italic_height, italic_pixels)) = render("<w:i/>");
+
+    assert_eq!((italic_width, italic_height), (plain_width, plain_height));
+    let right_ink_edge = |width: u32, pixels: &[u8]| {
+        let (rgba, _) = pixels.as_chunks::<4>();
+        rgba.iter()
+            .enumerate()
+            .filter(|(_, pixel)| **pixel != [255, 255, 255, 255])
+            .map(|(index, _)| index as u32 % width)
+            .max()
+            .expect("rendered ink")
+    };
+    assert!(italic_pixels != plain_pixels);
+    assert!(
+        right_ink_edge(italic_width, &italic_pixels) > right_ink_edge(plain_width, &plain_pixels),
+        "sheared italic ink extends further right than upright ink"
+    );
+
+    let glyph_geometry = |runs: &[GlyphRunPrimitive]| {
+        runs.iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|glyph| (glyph.id, glyph.x, glyph.y, glyph.advance))
+            .collect::<Vec<_>>()
+    };
+    let plain_glyphs = glyph_geometry(&plain);
+    assert!(!plain_glyphs.is_empty());
+    assert_eq!(glyph_geometry(&italic), plain_glyphs);
+    for (runs, expected) in [(plain, false), (italic, true)] {
+        for run in runs {
+            let value = serde_json::to_value(run).unwrap();
+            assert_eq!(
+                value["syntheticItalic"].as_bool().unwrap_or(false),
+                expected
+            );
         }
     }
 }
@@ -731,7 +845,13 @@ fn page_targets_validate_indexes_and_scale_dimensions() {
         .render_png(target, &betteroffice_docx::RenderOptions::default())
         .unwrap();
     let second = document
-        .render_png(target, &betteroffice_docx::RenderOptions { scale: 2.0 })
+        .render_png(
+            target,
+            &betteroffice_docx::RenderOptions {
+                scale: 2.0,
+                ..Default::default()
+            },
+        )
         .unwrap();
     let (width, height, _) = decode(&first.bytes);
     let (scaled_width, scaled_height, _) = decode(&second.bytes);
@@ -747,7 +867,13 @@ fn page_targets_validate_indexes_and_scale_dimensions() {
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert!(
             document
-                .render_png(target, &betteroffice_docx::RenderOptions { scale })
+                .render_png(
+                    target,
+                    &betteroffice_docx::RenderOptions {
+                        scale,
+                        ..Default::default()
+                    }
+                )
                 .is_err()
         );
     }
@@ -842,4 +968,114 @@ fn a_document_with_a_footnote_renders_to_png() {
         .unwrap();
     let (width, height, _) = decode(&page.bytes);
     assert!(width > 0 && height > 0);
+}
+
+/// The revision color a tracked insertion's rule is drawn in.
+const REVISION_GREEN: [u8; 3] = [0x2e, 0x7d, 0x32];
+
+/// A 4 by 2 inch page whose one paragraph holds `content` that Ada inserted as a tracked change,
+/// in 36 pt Calibri.
+fn inserted_docx(paragraph_properties: &str, content: &str) -> Vec<u8> {
+    docx_with_body(&format!(
+        r#"<w:p w14:paraId="11111111">{paragraph_properties}<w:ins w:id="1" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="72"/></w:rPr>{content}</w:r></w:ins></w:p><w:sectPr><w:pgSz w:w="5760" w:h="2880"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>"#
+    ))
+}
+
+/// The first page of `bytes` through `render_png` at 4x, Carlito standing in for Calibri: the
+/// image's width and its pixels.
+fn rendered_page(bytes: &[u8]) -> (u32, Vec<[u8; 4]>) {
+    let mut document = open_test_document(bytes);
+    document
+        .register_font("Calibri", false, false, CARLITO)
+        .unwrap();
+    let options = betteroffice_docx::RenderOptions {
+        scale: 4.0,
+        ..Default::default()
+    };
+    let page = document
+        .render_png(betteroffice_docx::PngTarget { page: 0 }, &options)
+        .unwrap();
+    let (width, _, pixels) = decode(&page.bytes);
+    (width, pixels.as_chunks::<4>().0.to_vec())
+}
+
+fn in_revision_green(pixel: &[u8; 4]) -> bool {
+    pixel[..3]
+        .iter()
+        .zip(REVISION_GREEN)
+        .all(|(&value, target)| value.abs_diff(target) <= 10)
+}
+
+fn dark(pixel: &[u8; 4]) -> bool {
+    pixel[..3].iter().all(|&value| value < 60)
+}
+
+#[test]
+fn an_inserted_run_renders_in_its_own_color_over_one_dashed_revision_rule() {
+    use std::collections::BTreeSet;
+
+    let (width, pixels) = rendered_page(&inserted_docx("", "<w:t>HEH</w:t>"));
+
+    let green: Vec<(u32, u32)> = (0_u32..)
+        .zip(&pixels)
+        .filter(|(_, pixel)| in_revision_green(pixel))
+        .map(|(index, _)| (index % width, index / width))
+        .collect();
+    let rows: BTreeSet<u32> = green.iter().map(|&(_, y)| y).collect();
+    let rule_bottom = *rows.last().expect("nothing drew in the revision color");
+    let rule_top = (0..=rule_bottom)
+        .rev()
+        .take_while(|y| rows.contains(y))
+        .last()
+        .unwrap();
+    let rule_row = (rule_top + rule_bottom) / 2;
+    let rule: Vec<u32> = green
+        .iter()
+        .filter(|&&(_, y)| y == rule_row)
+        .map(|&(x, _)| x)
+        .collect();
+    let (&first, &last) = (rule.first().unwrap(), rule.last().unwrap());
+    let widest_gap = rule
+        .windows(2)
+        .map(|pair| pair[1] - pair[0] - 1)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        widest_gap >= 3,
+        "the rule from x {first} to {last} is not dashed: widest gap is {widest_gap} px"
+    );
+    assert!(
+        !green.iter().any(|&(_, y)| y < rule_top),
+        "the inserted words drew in the revision color"
+    );
+
+    let words: Vec<u32> = (0_u32..)
+        .zip(&pixels)
+        .filter(|(_, pixel)| dark(pixel))
+        .map(|(index, _)| (index % width, index / width))
+        .filter(|&(_, y)| y < rule_top)
+        .map(|(x, _)| x)
+        .collect();
+    assert!(
+        !words.is_empty(),
+        "the inserted words drew nothing in their own color"
+    );
+    assert!(
+        words
+            .iter()
+            .all(|x| (first..=last + widest_gap).contains(x)),
+        "the rule from x {first} to {last} does not span the words"
+    );
+}
+
+#[test]
+fn an_inserted_tabs_dot_leader_renders_in_the_runs_own_color() {
+    let tabs =
+        r#"<w:pPr><w:tabs><w:tab w:val="left" w:leader="dot" w:pos="2880"/></w:tabs></w:pPr>"#;
+    let (_, pixels) = rendered_page(&inserted_docx(tabs, "<w:tab/>"));
+    assert!(pixels.iter().any(dark), "the leader drew no dark dots");
+    assert!(
+        !pixels.iter().any(in_revision_green),
+        "the leader drew a dot in the revision color"
+    );
 }

@@ -80,6 +80,8 @@ function session() {
     collaborationStateVector: mock<WorkbookSession['call']['collaborationStateVector']>(async () => new Uint8Array()),
     collaborationStateAsUpdate: mock<WorkbookSession['call']['collaborationStateAsUpdate']>(async () => new Uint8Array()),
     listDefinedNames: mock<WorkbookSession['call']['listDefinedNames']>(async () => { throw new Error('Unexpected defined names read'); }),
+    readConditionalFormats: mock<WorkbookSession['call']['readConditionalFormats']>(async () => { throw new Error('Unexpected conditional formats read'); }),
+    readSheetLayout: mock<WorkbookSession['call']['readSheetLayout']>(async () => { throw new Error('Unexpected sheet layout read'); }),
     readCells: mock(async (_request: xlsx.XlsxReadRequest): Promise<xlsx.XlsxReadResult> => ({
       ok: true, version: 'v1', sheets: [], ranges: [],
       calculation: { cycleCells: [], limitedCells: [], truncated: false },
@@ -95,6 +97,7 @@ function session() {
     exportMarkdown: mock<WorkbookSession['call']['exportMarkdown']>(async () => { throw new Error('Unexpected export'); }),
     printDisplayList: mock<WorkbookSession['call']['printDisplayList']>(async () => { throw new Error('Unexpected export'); }),
     sheets: async () => sheets, calculationStatus: async () => ({ limitedCells: [] }),
+    mediaBytes: mock<WorkbookSession['call']['mediaBytes']>(async () => { throw new Error('Unexpected picture read'); }),
     save: async () => new Uint8Array([8, 9]).buffer,
     saveWithWarnings: async () => ({ bytes: new Uint8Array([8, 9]).buffer, warnings: [] }),
   };
@@ -151,6 +154,7 @@ beforeEach(() => {
   globalThis.ResizeObserver = class {
     constructor(callback: ResizeObserverCallback) { resized = callback; }
     observe() {}
+    unobserve() {}
     disconnect() {}
   } as unknown as typeof ResizeObserver;
   restorers.push(() => {
@@ -1050,7 +1054,7 @@ describe('workbook session viewer', () => {
       onSave={saved} onReady={(value) => { api = value; }} />);
     await opened();
     await waitFor(() => expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('=SUM(B1:C1)'));
-    expect(call.cellInputs).toHaveBeenCalledWith(0, 'A1');
+    expect(call.cellInputs).toHaveBeenCalledWith(0, 'A1', { decimal: '.', group: ',' });
     expect(api.commands.getState('bold').enabled).toBe(false);
     expect(api.commands.getState('exportPng').enabled).toBe(false);
     expect(api.commands.getState('proposalsPanel').enabled).toBe(false);

@@ -1571,13 +1571,41 @@ fn story_content_eq(left: &StorySnapshot, right: &StorySnapshot) -> bool {
             .paragraphs
             .iter()
             .zip(&right.paragraphs)
-            .all(|(left, right)| paragraph_content(left) == paragraph_content(right))
+            .all(|(left, right)| paragraph_content_eq(left, right))
 }
 
-fn paragraph_content(paragraph: &ParagraphSnapshot) -> ParagraphSnapshot {
-    let mut content = paragraph.clone();
-    content.id.clear();
-    content
+fn paragraph_content_eq(left: &ParagraphSnapshot, right: &ParagraphSnapshot) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    left.id.clear();
+    right.id.clear();
+    match (&left.preserved_xml, &right.preserved_xml) {
+        (Some(xml), None) if modeled_paragraph_template(xml) => {
+            left.preserved_xml = None;
+        }
+        (None, Some(xml)) if modeled_paragraph_template(xml) => {
+            right.preserved_xml = None;
+        }
+        _ => {}
+    }
+    left == right
+}
+
+fn modeled_paragraph_template(xml: &str) -> bool {
+    const XML_SPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+    if xml == "<a:p/>" {
+        return true;
+    }
+    let Some(properties) = xml
+        .strip_prefix("<a:p>")
+        .and_then(|xml| xml.strip_suffix("</a:p>"))
+    else {
+        return false;
+    };
+    let properties = properties.trim_matches(XML_SPACE);
+    properties.is_empty()
+        || element_range(properties, "a:pPr", 0)
+            .is_ok_and(|range| range == Some((0, properties.len())))
 }
 
 fn source_shape_block<'a>(xml: &'a str, source_id: u32, path: &str) -> Result<&'a str> {
@@ -1897,4 +1925,58 @@ fn canonical_tag(raw: &str) -> Result<Vec<String>> {
         tokens.push(format!("/{name}"));
     }
     Ok(tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paragraph_content_accepts_only_properties_templates_in_place_of_none() {
+        let reopened = ParagraphSnapshot {
+            alignment: Some("ctr".into()),
+            ..ParagraphSnapshot::default()
+        };
+        let mut edited = reopened.clone();
+        let template = r#"<a:p><a:pPr algn="ctr" lvl="0"/></a:p>"#;
+        let expanded = r#"<a:p><a:pPr algn="ctr" lvl="0"></a:pPr></a:p>"#;
+        for xml in [
+            "<a:p/>",
+            "<a:p></a:p>",
+            template,
+            expanded,
+            r#"<a:p> <a:pPr marL="1000"><a:buChar char="•"/></a:pPr> </a:p>"#,
+        ] {
+            edited.preserved_xml = Some(xml.into());
+            assert!(paragraph_content_eq(&edited, &reopened), "{xml}");
+            assert!(paragraph_content_eq(&reopened, &edited), "{xml}");
+        }
+        for xml in [
+            "<a:p><a:pPr></a:pPr><a:r><a:t>Text</a:t></a:r></a:p>",
+            "<a:p><a:pPr/><a:fld/></a:p>",
+            "<a:p><a:pPr/><a:br/></a:p>",
+            "<a:p><a:pPr/><a:endParaRPr/></a:p>",
+            "<a:p><a:pPr></a:pPr><a:pPr></a:pPr></a:p>",
+            "<a:p>Text<a:pPr/></a:p>",
+            "<a:p><a:pPr/>Text</a:p>",
+            "<a:p><b:pPr/></a:p>",
+        ] {
+            edited.preserved_xml = Some(xml.into());
+            assert!(!paragraph_content_eq(&edited, &reopened), "{xml}");
+        }
+        edited.preserved_xml = Some(template.into());
+        let different_alignment = ParagraphSnapshot {
+            alignment: Some("l".into()),
+            ..reopened.clone()
+        };
+        let different_level = ParagraphSnapshot {
+            level: 1,
+            ..reopened.clone()
+        };
+        assert!(!paragraph_content_eq(&edited, &different_alignment));
+        assert!(!paragraph_content_eq(&edited, &different_level));
+        let mut with_expanded_template = reopened;
+        with_expanded_template.preserved_xml = Some(expanded.into());
+        assert!(!paragraph_content_eq(&edited, &with_expanded_template));
+    }
 }

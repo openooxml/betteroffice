@@ -2,30 +2,38 @@
 
 /// The font pack decoder shared by every engine.
 pub use betteroffice_fonts as fonts;
+pub use betteroffice_fonts::{FontNeed, FontPolicy, SubstitutionReason};
 #[cfg(feature = "fonts")]
 pub use fonts::OpenOptions;
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
-#[cfg(feature = "raster")]
-mod check;
 mod document;
 mod error;
-#[cfg(any(feature = "fonts", feature = "raster"))]
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
 mod font;
+#[cfg(feature = "pdf")]
+mod pdf;
 #[cfg(feature = "raster")]
 mod render;
+#[cfg(any(feature = "raster", feature = "pdf"))]
+mod render_layout;
+mod requirements;
 mod types;
 
 pub use document::{Document, render_docx_markdown};
 #[cfg(feature = "raster")]
 pub use docx_raster::{ImageScope, NoteKind, RenderedPage};
 pub use error::Error;
+#[cfg(feature = "pdf")]
+pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
+#[cfg(feature = "raster")]
+#[doc(hidden)]
+pub use render_layout::RenderLayout;
 pub use types::{
-    CheckError, CheckOptions, CheckScope, DocumentModel, DocumentStructure, KeptUnchanged,
-    LayoutResult, Problem, ProblemKind, Rect, SaveOptions, SaveReport, Severity,
+    DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
 };
 
 pub use docx_edit::compare::{
@@ -38,6 +46,10 @@ pub use docx_edit::content_controls::{
     ContentControl, ContentControlQuery, ContentControlSelector, ContentControlsOptions,
     ContentControlsSnapshot,
 };
+pub use docx_edit::page_read::{
+    DocumentPage, DocumentPages, PageChart, PageChartSeries, PageImage, PageParagraph, PageTable,
+    PageTableCell, PageTableRow,
+};
 pub use docx_edit::save::session::{SessionSaveError, Unsupported};
 pub use docx_edit::structured;
 pub use docx_edit::structured::{
@@ -49,10 +61,8 @@ pub use docx_edit::{
     EditFailureCode, EditFailureReason, EditGuard, EditHistory, EditOperation, EditOrigin,
     EditPreview, EditReceipt, EditRefusal, EditRequest, EditSource, EditStep, EditSuggestion,
     EditTarget, EditValidation, EditingDoc, FormatPolicy, Loc, LocRange, OpError, ParagraphInput,
-    ParagraphTarget, Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind,
-    ProposalError, ProposalPreview, ProposalRequest, Receipt, SearchScope, StoryRange, SuggestCtx,
-    TargetEdge, TextPosition, TextRange, TextRun, TextSearchError, TextSearchMatch, TextTarget,
-    TextView,
+    ParagraphTarget, Receipt, SearchScope, StoryRange, SuggestCtx, TargetEdge, TextPosition,
+    TextRange, TextRun, TextSearchError, TextSearchMatch, TextTarget, TextView,
 };
 pub use docx_layout::display_list::{DisplayList, DisplayPage, HfParts, Primitive};
 pub use docx_layout::types::{Input as LayoutInput, Layout, LayoutOptions, MeasuredBlock, Page};
@@ -65,10 +75,10 @@ pub use docx_parse::{
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Compares two DOCX packages and returns the original with the revised body text differences
-/// as tracked changes by `options.author` at `options.date`, byte-identical to the JavaScript
-/// `compareDocx`. Other differences, unusable options and saves the native writer refuses
-/// return [`CompareResult::Refused`]; `Err` is an internal failure.
+/// Tracks body text and supported run formatting changes by `options.author` at `options.date`.
+/// For text-only changes, the native writer refuses unsourced tabs and body stories with
+/// comment ranges that JavaScript `compareDocx` can redline. Refusals return [`CompareResult::Refused`].
+/// `Err` is an internal failure.
 pub fn compare_docx(
     original: &[u8],
     revised: &[u8],

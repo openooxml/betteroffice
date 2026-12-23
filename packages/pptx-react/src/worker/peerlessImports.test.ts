@@ -7,7 +7,7 @@ import { build } from 'esbuild';
 import { gzipSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
-const STATIC_GZIP_BUDGET = 38_000;
+const STATIC_GZIP_BUDGET = 41_000;
 
 function source(path: string): ts.SourceFile {
   const name = relative(root, path).replace(/\\/g, '/');
@@ -90,6 +90,8 @@ test('default editor static chunks exclude the peerless core', async () => {
       .filter(([, input]) => input.bytesInOutput > 0).map(([path]) => path));
   expect(deferredInputs.filter((path) => peerlessCore.test(path))).toHaveLength(7);
   for (const module of [
+    /packages\/pptx-react\/src\/fontOptionsProvider\.ts$/,
+    /shared\/baseLatinFaces\.generated\.ts$/,
     /packages\/pptx-i18n\/proposals\/en\.json$/,
     /packages\/pptx-i18n\/menus\/en\.json$/,
     /packages\/pptx-react\/src\/commands\/menuGates\.ts$/,

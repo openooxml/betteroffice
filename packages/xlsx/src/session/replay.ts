@@ -1,5 +1,6 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
-import type { StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { XlsxEditRequest, XlsxEditStep } from '../edits';
+import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 
@@ -33,7 +34,7 @@ type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteM
 
 export type WorkbookReplayOp = {
   [K in WorkbookReplayMethod]: { method: K; args: WorkbookReplayArgs<K> }
-}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext };
+}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext; formatConventions?: FormatConventions };
 
 export interface WorkbookReplayEnvelope {
   sequence: number;
@@ -57,11 +58,12 @@ export type WorkbookInternalSessionMethods = {
   detachPeer(): void;
   replay(envelope: WorkbookReplayEnvelope): WorkbookReplayReply;
   preview(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): WorkbookWireFrame;
+  readProposals(): { ok: true; version: string; proposals: (Proposal & { stale: boolean })[] };
 };
 
 export const WORKBOOK_INTERNAL_SESSION_METHODS = {
   beginPeerSnapshot: true, pullPeerSnapshot: true, endPeerSnapshot: true,
-  attachPeer: true, detachPeer: true, replay: true, preview: true,
+  attachPeer: true, detachPeer: true, replay: true, preview: true, readProposals: true,
 } as const;
 
 export const WORKBOOK_INTERNAL_SESSION_POLICIES: MethodPolicies<WorkbookInternalSessionMethods> = {
@@ -69,6 +71,7 @@ export const WORKBOOK_INTERNAL_SESSION_POLICIES: MethodPolicies<WorkbookInternal
   pullPeerSnapshot: { lane: 'interactive', reorderable: false },
   endPeerSnapshot: { lane: 'interactive', reorderable: false },
   preview: { lane: 'input', reorderable: false },
+  readProposals: { lane: 'interactive' },
   attachPeer: { lane: 'input', reorderable: false },
   detachPeer: { lane: 'input', reorderable: false },
   replay: { lane: 'input', mutates: true, userInput: true, reorderable: false },
@@ -83,6 +86,7 @@ export const workbookSessionInternals = new WeakMap<WorkbookSession, {
   cellInput?(sheet: number, row: number, col: number): Promise<string>;
   initialCalculation?: WorkbookCalculationContext | null;
   preview?(viewport: Viewport, sheet: number, ops: readonly WorkbookReplayOp[]): Promise<WorkbookFrame>;
+  readProposals?(): Promise<ReturnType<WorkbookInternalSessionMethods['readProposals']>>;
 }>();
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -101,6 +105,11 @@ function finite(value: unknown): value is number {
 
 function point(value: unknown): boolean {
   return record(value) && integer(value.row) && integer(value.col);
+}
+
+function copySource(value: unknown): boolean {
+  return record(value) && typeof value.sheetId === 'string' && typeof value.a1 === 'string' &&
+    Number.isInteger(value.row) && Number.isInteger(value.col);
 }
 
 function target(value: unknown): boolean {
@@ -182,6 +191,32 @@ function guard(value: unknown): boolean {
 
 const EDIT_REQUEST_KEYS: readonly string[] = ['expectVersion', 'steps', 'source', 'history', 'calculation'];
 
+const STRUCTURE_EDIT_OPS = new Set([
+  'insertRows', 'insertColumns', 'deleteRows', 'deleteColumns',
+  'addSheet', 'removeSheet', 'moveSheet', 'renameSheet',
+]);
+
+function isStructureEditOp(op: unknown): boolean {
+  return typeof op === 'string' && STRUCTURE_EDIT_OPS.has(op);
+}
+
+export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined {
+  return Array.isArray(request?.steps)
+    ? Array.prototype.find.call(request.steps, (step: XlsxEditStep) => isStructureEditOp(step?.op))
+    : undefined;
+}
+
+export function hasLayoutEdit(request: XlsxEditRequest): boolean {
+  return Array.isArray(request?.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
+    ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
+      'mergeCells', 'unmergeCells', 'setAutoFilter', 'addTable'].includes(step?.op));
+}
+
+function editGuard(field: unknown): boolean {
+  return record(field) && Array.isArray(field.cells) &&
+    Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard));
+}
+
 function editRequest(value: unknown): boolean {
   if (!record(value) || typeof value.expectVersion !== 'string' || !Array.isArray(value.steps) ||
     !Object.keys(value).every((key) => EDIT_REQUEST_KEYS.includes(key))) {
@@ -194,18 +229,63 @@ function editRequest(value: unknown): boolean {
       Object.keys(field).every((key) => key === 'nowSerial') &&
       optionalFields(field, { nowSerial: finite }),
   }) && Array.from(value.steps).every((step) => {
-    if (!record(step) || !target(step.target) || !optionalFields(step, {
-      expect: (field) => record(field) && Array.isArray(field.cells) &&
-        Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard)),
-    })) return false;
+    if (!record(step)) return false;
+    if (isStructureEditOp(step.op) && !optionalFields(step, { expect: editGuard })) return false;
     switch (step.op) {
-      case 'setCellInputs': return matrix(step.inputs);
+      case 'insertRows':
+      case 'insertColumns': return target(step.target) && typeof step.position === 'string';
+      case 'deleteRows':
+      case 'deleteColumns': return target(step.target);
+      case 'addSheet': return (step.name === undefined || typeof step.name === 'string') &&
+        (step.index === undefined || integer(step.index));
+      case 'removeSheet': return typeof step.sheetId === 'string';
+      case 'moveSheet': return typeof step.sheetId === 'string' && integer(step.index);
+      case 'renameSheet': return typeof step.sheetId === 'string' && typeof step.name === 'string';
+      case 'removeConditionalFormat':
+        return typeof step.sheetId === 'string' && typeof step.ruleId === 'string' &&
+          optionalFields(step, { expect: editGuard });
+      case 'setDefinedName':
+      case 'deleteDefinedName':
+        return typeof step.name === 'string' && optionalFields(step, { expect: editGuard }) &&
+          (step.scope === undefined || step.scope === null || typeof step.scope === 'string') &&
+          (step.op === 'deleteDefinedName' || typeof step.refersTo === 'string' &&
+            (step.hidden === undefined || step.hidden === null || typeof step.hidden === 'boolean'));
+    }
+    if (!target(step.target) || !optionalFields(step, { expect: editGuard })) return false;
+    switch (step.op) {
+      case 'setCellInputs': return matrix(step.inputs) && optionalFields(step, { copyFrom: copySource });
       case 'setCellValues': return Array.isArray(step.values) && Array.from(step.values).every(
         row => Array.isArray(row) && Array.from(row).every(cell => record(cell) && guard({ value: cell }))
       );
-      case 'setFormulas': return matrix(step.formulas);
+      case 'setFormulas': return matrix(step.formulas) && optionalFields(step, { copyFrom: copySource });
       case 'setNumberFormat': return numberFormat(step.format);
       case 'patchStyle': return style(step.patch);
+      case 'applyFormat':
+      case 'fillRange':
+      case 'moveRange': return target(step.source);
+      case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
+      case 'setRowHeight': return step.height === null || typeof step.height === 'number';
+      case 'setColumnsHidden':
+      case 'setRowsHidden': return typeof step.hidden === 'boolean';
+      case 'setFreezePanes': return typeof step.rows === 'number' && typeof step.columns === 'number';
+      case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
+      case 'unmergeCells': return true;
+      case 'setAutoFilter': return typeof step.enabled === 'boolean';
+      case 'addTable': return typeof step.name === 'string' &&
+        (step.headerRow === undefined || typeof step.headerRow === 'boolean') &&
+        (step.totalsRow === undefined || typeof step.totalsRow === 'boolean') &&
+        (step.style === undefined || step.style === null || typeof step.style === 'string');
+      case 'addConditionalFormat': {
+        const { rule } = step;
+        return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
+          optionalFields(rule, { operator: (field) => field === null || typeof field === 'string' }) &&
+          record(rule.format) && optionalFields(rule.format, {
+            fontColor: (field) => field === null || typeof field === 'string',
+            fill: (field) => field === null || typeof field === 'string',
+            bold: (field) => field === null || typeof field === 'boolean',
+            italic: (field) => field === null || typeof field === 'boolean',
+          });
+      }
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {
@@ -265,8 +345,34 @@ function capturedBorder(value: unknown): boolean {
   return record(value) && ['left', 'right', 'top', 'bottom'].every((side) => capturedEdge(value[side]));
 }
 
+const dateFields = new Set(['language', 'shortDate', 'longDate', 'time', 'months', 'monthsGenitive', 'monthsShort', 'weekdays', 'weekdaysShort']);
+
+function dateField(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 80;
+}
+
+function dateNames(value: unknown, size: number): boolean {
+  return value === undefined || Array.isArray(value) && value.length === size &&
+    Object.keys(value).length === size && Array.from(value).every(dateField);
+}
+
+function validDates(value: unknown): boolean {
+  return record(value) && Object.keys(value).every(key => dateFields.has(key)) &&
+    dateField(value.language) && dateField(value.shortDate) && dateField(value.longDate) && dateField(value.time) &&
+    dateNames(value.months, 12) && dateNames(value.monthsGenitive, 12) && dateNames(value.monthsShort, 12) &&
+    dateNames(value.weekdays, 7) && dateNames(value.weekdaysShort, 7);
+}
+
+export function validFormatConventions(value: unknown): value is FormatConventions {
+  return record(value) && typeof value.decimal === 'string' && /^[.,٫]$/u.test(value.decimal) &&
+    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group &&
+    Object.keys(value).every(key => key === 'decimal' || key === 'group' || key === 'dates') &&
+    (value.dates === undefined || validDates(value.dates));
+}
+
 function validOp(value: unknown): boolean {
   if (!record(value) || !Array.isArray(value.args)) return false;
+  if (value.formatConventions !== undefined && (value.method !== 'editCell' || !validFormatConventions(value.formatConventions))) return false;
   const args = Array.from(value.args);
   switch (value.method) {
     case 'editCell':
@@ -345,7 +451,8 @@ export function applyWorkbookReplayOp(
   handle: WorkbookHandle, op: WorkbookReplayOp
 ): WorkbookReplayReply['result'] {
   switch (op.method) {
-    case 'editCell': return handle.editCell(...op.args);
+    case 'editCell': return op.formatConventions
+      ? handle.editCell(...op.args, { formatConventions: op.formatConventions }) : handle.editCell(...op.args);
     case 'editCells': return handle.editCells(...op.args);
     case 'applyEdits': return handle.applyEdits(...op.args);
     case 'applyOps': return handle.applyOps(...op.args);

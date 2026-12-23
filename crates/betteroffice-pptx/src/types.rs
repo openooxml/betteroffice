@@ -1,4 +1,3 @@
-pub use ooxml_edit::{CheckError, CheckOptions, ProblemKind, Rect, Severity};
 pub use pptx_edit::structured::{
     AnchorScope, CellPosition, ExportComment, ExportDiagnostic, ExportDiagnosticCode, ExportError,
     ExportFailure, ExportFailureCode, ExportLink, ExportList, ExportMark, ExportNotes,
@@ -20,16 +19,17 @@ pub use pptx_edit::{
 };
 pub use pptx_edit::{
     CaretAnchor, ColorValue, CommandParagraphSource, CommandReadResponse, CommandStorySource,
-    CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx, EditError, EditOrigin,
-    GradientFill, GradientStop as ModelGradientStop, HeaderFooterSettings, HistoryReceipt,
-    InheritedGeometry, ParagraphSnapshot, PictureDraft, PresetShapeDraft, ShapeAdjustReceipt,
-    ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot,
-    ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt, SlideDateText,
-    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot,
-    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode,
-    TextInsets, TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch,
-    TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
-    UpdateSubscription,
+    CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide, DeckSnapshot, EditCtx,
+    EditError, EditOrigin, GradientFill, GradientStop as ModelGradientStop, HeaderFooterSettings,
+    HistoryReceipt, InheritedGeometry, LineDraft, LineEnd, ParagraphSnapshot, PatternFill,
+    PictureDraft, PresetShapeDraft, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideDateText, SlideHeaderFooter,
+    SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot, StorySnapshot,
+    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode, TextInsets,
+    TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch, TextStyle,
+    TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
+    UpdateOrigin, UpdateSubscription,
 };
 pub use pptx_edit::{
     Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind, ProposalEdit, ProposalError,
@@ -52,6 +52,3 @@ pub use pptx_render::{
     SurfaceDisplayList, TextAlign, TextAnchor, TextLanguage, TextLink, TextLinkTarget,
     TextParagraph as DisplayTextParagraph, TextRun as DisplayTextRun, Transform,
 };
-
-pub type Problem = ooxml_edit::Problem<PptxAnchor>;
-pub type CheckScope = ooxml_edit::CheckScope<PptxAnchor>;

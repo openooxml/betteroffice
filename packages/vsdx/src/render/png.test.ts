@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import type { PageDisplayList, TextBoxPrimitive, VsdxFontFace } from '../types';
 import { PngExportError } from '../../../../shared/office-session/pngExportError';
 import { paintPage } from './canvas';
+import { textFallbacks } from './text';
 import { readFileSync } from 'node:fs';
 import { layoutFace, pageToPng, underlineMetrics } from './png';
 
@@ -83,6 +84,18 @@ describe('pageToPng', () => {
     expect(calls.fonts.length).toBeGreaterThan(0);
     expect(calls.fonts.every((font) => /bo-vsdx-png-\d+-0$/.test(font))).toBe(true);
     expect(held.length).toBe(0);
+  });
+
+  test('passes tabs through to fillText in fallback runs', async () => {
+    const { calls } = stubBrowser();
+    const fallback = { ...run, text: 'A\tB' };
+    const page = list([{
+      ...textBox,
+      paragraphs: [{ runs: [fallback] }],
+      lines: [{ ...textBox.lines[0], end: fallback.text.length }],
+    }]);
+    await pageToPng(page, { fonts: [face] });
+    expect(calls.draws.filter(draw => draw.call === 'fillText').map(draw => draw.args[0])).toEqual(['A\tB']);
   });
 
   test('never paints with a face the editor or another export installed under the same family', async () => {
@@ -211,18 +224,22 @@ describe('pageToPng', () => {
     expect(typeof (new OffscreenCanvas(1, 1).getContext('2d') as unknown as { letterSpacing?: unknown }).letterSpacing).not.toBe('string');
     calls.sizes.length = 0;
     const box = { ...textBox, paragraphs: [{ runs: [{ ...run, family: 'Arial', letterSpacing: 0.25 }] }] };
-    await pageToPng(list([box]), { fonts: [{ family: 'Arial', bytes: new Uint8Array([7]) }] });
+    const page = list([box]);
+    await pageToPng(page, { fonts: [{ family: 'Arial', bytes: new Uint8Array([7]) }] });
     const glyphs = calls.draws.filter((draw) => draw.call === 'fillText');
     expect(glyphs.map((draw) => draw.args[0])).toEqual(['H', 'e', 'l', 'l', 'o']);
     expect(glyphs.map((draw) => draw.args[1])).toEqual([0, 25, 50, 75, 100]);
+    expect(textFallbacks.get(page)).toBe(glyphs.length);
   });
 
   test('uses the canvas letter spacing where the context has it, so shaping is kept', async () => {
     const { calls } = stubBrowser({ letterSpacing: true });
     const box = { ...textBox, paragraphs: [{ runs: [{ ...run, family: 'Arial', letterSpacing: 0.25 }] }] };
-    await pageToPng(list([box]), { fonts: [{ family: 'Arial', bytes: new Uint8Array([7]) }] });
+    const page = list([box]);
+    await pageToPng(page, { fonts: [{ family: 'Arial', bytes: new Uint8Array([7]) }] });
     const glyphs = calls.draws.filter((draw) => draw.call === 'fillText');
     expect(glyphs).toEqual([{ call: 'fillText', args: ['Hello', 0, 0], spacing: '24px' }]);
+    expect(textFallbacks.get(page)).toBe(1);
   });
 
   test('underlines a run across its spaced width at the face underline position', async () => {

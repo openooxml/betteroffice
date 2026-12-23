@@ -1,4 +1,5 @@
 import { validPipePayload, type PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
+import { isValidWorkbookCalculationContext, isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import { DEFAULT_MAX_FRAME_BYTES, validAwarenessCursor } from '../collaboration/validation';
 import type { AwarenessCursor } from '../collaboration/types';
 import type { XlsxRangeTarget } from '../edits';
@@ -6,10 +7,10 @@ import type {
   CommandAck as SharedCommandAck, CommandConnection, CommandEnvelope as SharedCommandEnvelope,
   CommandOutcome, CommandTicket, EchoHooks, FrameEnvelope, SubmitOptions, TicketOutcome,
 } from '../../../../shared/office-session/commands/types';
-import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookHandle } from '../wasm/loader';
+import type { CalculationStatus, CellPoint, MergedRange, SelectionFormatting, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookFrame, WorkbookSheetSummary, WorkbookWireFrame } from './methods';
 import { validWorkbookToolbarArgs } from './commandToolbar';
-import { validateWorkbookReplayEnvelope, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
+import { validFormatConventions, validateWorkbookReplayEnvelope, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
 
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
@@ -84,11 +85,11 @@ type CommandArgs<K extends WorkbookReplayMethod> = K extends 'propose'
   : Extract<WorkbookReplayOp, { method: K }>['args'];
 
 type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, { method: K }> extends infer O
-  ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & { args: CommandArgs<K> } & WorkbookIntent &
+  ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & (K extends 'editCell' ? Pick<O, 'formatConventions'> : {}) & { args: CommandArgs<K> } & WorkbookIntent &
     { target?: XlsxRangeTarget } & (K extends 'setActiveSheet' ? { expectVersion?: string } : {}) : never
   : never;
 
-export type WorkbookCommandKind = WorkbookReplayMethod | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
+export type WorkbookCommandKind = WorkbookReplayMethod | 'recalculate' | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
 
 export type WorkbookToolbarPayload = {
   id: 'bold' | 'italic' | 'strikethrough' | 'paintFormat' | 'clear' | 'fontFamily' | 'fontSize' |
@@ -107,6 +108,7 @@ export type WorkbookCommandPayload<K extends WorkbookCommandKind> = K extends Wo
   (K extends 'applyFormat' ? WorkbookIntent & { target: XlsxRangeTarget; formatToken: string } | WorkbookIntent & {
     target: XlsxRangeTarget; capturedFrom: XlsxRangeTarget;
   } : never)
+  : K extends 'recalculate' ? WorkbookIntent & { args: []; calculation?: WorkbookCalculationContext; target?: never }
   : K extends 'collabPipe' ? PipeCommandPayload<AwarenessCursor>
   : K extends 'select' ? { selection: WorkbookCommandSelection }
   : K extends 'applyUpdate' ? { update: Uint8Array; updates?: Uint8Array[] }
@@ -201,11 +203,21 @@ function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+export function isConditionalFormatOrNameEdit(step: unknown): boolean {
+  return record(step) && (step.op === 'addConditionalFormat' || step.op === 'removeConditionalFormat' ||
+    step.op === 'setDefinedName' || step.op === 'deleteDefinedName');
+}
+
+export function hasConditionalFormatOrNameEdit(steps: unknown): boolean {
+  return Array.isArray(steps) && Array.prototype.some.call(steps, isConditionalFormatOrNameEdit);
+}
+
 function batchValue(value: unknown): boolean {
   let remaining = 1_000_000;
   let textRemaining = 16_777_216;
   const parents = new Set<unknown>();
-  const visit = (field: unknown, depth: number): boolean => {
+  const steps = Array.isArray(value) && record(value[0]) ? value[0].steps : undefined;
+  const visit = (field: unknown, depth: number, layoutStep = false): boolean => {
     if (--remaining < 0 || depth > 64) return false;
     if (typeof field === 'string') {
       textRemaining -= field.length;
@@ -219,12 +231,16 @@ function batchValue(value: unknown): boolean {
     if (Array.isArray(field)) {
       if (field.length > remaining) valid = false;
       else for (let index = 0; index < field.length; index++) {
-        if (!Object.prototype.hasOwnProperty.call(field, index) || !visit(field[index], depth + 1)) { valid = false; break; }
+        if (!Object.prototype.hasOwnProperty.call(field, index) ||
+          !visit(field[index], depth + 1, depth === 2 && field === steps)) { valid = false; break; }
       }
     } else {
       for (const key in field) {
         textRemaining -= key.length;
-        if (textRemaining < 0 || !visit(field[key], depth + 1)) { valid = false; break; }
+        const layoutNumber = layoutStep && typeof field[key] === 'number' && (
+          field.op === 'setColumnWidth' && key === 'width' || field.op === 'setRowHeight' && key === 'height' ||
+          field.op === 'setFreezePanes' && (key === 'rows' || key === 'columns'));
+        if (textRemaining < 0 || !visit(layoutNumber ? 0 : field[key], depth + 1)) { valid = false; break; }
       }
     }
     parents.delete(field);
@@ -253,7 +269,8 @@ export function isWorkbookCommandFrameRequest(value: unknown): value is Workbook
     finite(value.zoom) && value.zoom > 0 && finite(value.dpr) && value.dpr > 0 &&
     record(value.viewport) && finite(value.viewport.x) && finite(value.viewport.y) &&
     finite(value.viewport.width) && value.viewport.width > 0 &&
-    finite(value.viewport.height) && value.viewport.height > 0;
+    finite(value.viewport.height) && value.viewport.height > 0 &&
+    (value.viewport.formatConventions === undefined || validFormatConventions(value.viewport.formatConventions));
 }
 
 export function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand {
@@ -276,7 +293,14 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
     if (command.kind === 'setActiveSheet' && payload.expectVersion !== undefined) {
       valid &&= typeof payload.expectVersion === 'string';
     }
-    if (command.kind === 'select') valid &&= selection(payload.selection);
+    if (isWorkbookCalculationContextCommand(command.kind)) {
+      valid &&= Object.prototype.hasOwnProperty.call(payload, 'context') &&
+        (!Object.prototype.hasOwnProperty.call(payload, 'calculation') ||
+          payload.context === null && isValidWorkbookCalculationContext(payload.calculation));
+    } else if (command.kind === 'recalculate') {
+      valid &&= payload.target === undefined && Array.isArray(payload.args) && payload.args.length === 0 &&
+        (payload.calculation === undefined || isValidWorkbookCalculationContext(payload.calculation));
+    } else if (command.kind === 'select') valid &&= selection(payload.selection);
     else if (command.kind === 'collabPipe') {
       valid &&= validWorkbookPipePayload(payload, pipeFrameBytes);
     } else if (command.kind === 'applyUpdate') {
@@ -304,7 +328,7 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
         if (command.kind === 'applyEdits' && !batchValue(payload.args)) throw new WorkbookCommandRefusal('invalid-command');
         validateWorkbookReplayEnvelope({ sequence: command.seq,
           calculation: payload.calculation ?? { nowSerial: 0, randSeed: 0 },
-          op: { method: command.kind, args: payload.args } });
+          op: { method: command.kind, args: payload.args, formatConventions: payload.formatConventions } });
       } catch (error) {
         if (command.kind !== 'applyEdits' && (!(error instanceof Error) || error.name !== 'WorkbookReplayValidationError')) throw error;
         valid = false;

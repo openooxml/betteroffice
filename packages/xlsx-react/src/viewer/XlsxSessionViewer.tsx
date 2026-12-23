@@ -78,7 +78,7 @@ export function XlsxSessionViewer(props: Omit<XlsxWorkerViewerProps, 'file'> & {
   const { run, loading, error, reportError } = useSessionWorkbook(props, commands.store, focus);
   const paintWithDefaultFonts = useDefaultFonts(run, run?.session.call.decodeFontFace, props.defaultFonts,
     () => { if (run?.current) run.schedule(); },
-    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, props.remoteFonts);
+    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, props.remoteFonts, props.loadFontFace);
   const latest = useRef({ run, props, zoom, selectedChart, loading, t, reportError });
   latest.current = { run, props, zoom, selectedChart, loading, t, reportError };
   const pendingSave = useRef<{ run: ViewerSession; promise: Promise<XlsxCommandResult> } | null>(null);
@@ -312,7 +312,7 @@ export function XlsxSessionViewer(props: Omit<XlsxWorkerViewerProps, 'file'> & {
     let cancelled = false;
     const navigation = run.navigation;
     const a1 = address(selection.focus);
-    void run.session.call.cellInputs(active, a1).then((result) => {
+    void run.session.call.cellInputs(active, a1, { decimal: '.', group: ',' }).then((result) => {
       if (!cancelled && run.current && run.navigation === navigation) setFocusedCell(result.cells[0]?.[0] ?? null);
     }).catch((error) => {
       if (!cancelled && run.current && run.navigation === navigation) reportError(error);

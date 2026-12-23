@@ -2,6 +2,8 @@
 //! through the batch projections and the retained source context, classifies headings and lists,
 //! projects revisions, records diagnostics and admits root blocks one at a time within the budget.
 
+mod boxes;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,6 +16,7 @@ use super::source::{
     RelationshipTarget, SourceComment, SourceMerge, TableLayout, Witness, cell_table, move_key,
     story_root,
 };
+use super::symbols::Symbols;
 use super::*;
 use crate::list_definitions::effective_list_state;
 use crate::list_marker::ListState;
@@ -23,7 +26,7 @@ use crate::read_types::{
     block_control_id, control_metadata, inline_control_id, nested_control_id, payload_json,
     payload_str as any_str,
 };
-use crate::seed::{SourceMetadata, numeric_field_instruction};
+use crate::seed::{SourceMetadata, StyleResolver, numeric_field_instruction};
 use crate::sticky_positions::sticky_offset;
 use crate::target::{EditTextView, StoryView, TextPosition, Views, drawing_from_payload};
 use crate::{
@@ -41,6 +44,9 @@ const MAX_DIAGNOSTICS: usize = 1_000;
 const MAX_DIAGNOSTICS_PER_CODE: usize = 100;
 /// The client id of the private documents field results and comment bodies are read through.
 const SCRATCH_CLIENT_ID: u64 = 1;
+
+/// Stands for the id of text with a symbol whose character is unknown until its block is numbered.
+const UNKNOWN_SYMBOL: &str = "symbol";
 
 /// A lower bound of the serialized size of one inline beyond its text.
 const INLINE_OVERHEAD: usize = 48;
@@ -220,14 +226,16 @@ fn count_blocks(blocks: &[Block]) -> usize {
     blocks.iter().map(count_block).sum()
 }
 
+fn count_row(row: &TableRow) -> usize {
+    row.cells
+        .iter()
+        .map(|cell| count_blocks(&cell.blocks))
+        .sum()
+}
+
 fn count_block(block: &Block) -> usize {
     1 + match &block.content {
-        BlockKind::Table { table } => table
-            .rows
-            .iter()
-            .flat_map(|row| &row.cells)
-            .map(|cell| count_blocks(&cell.blocks))
-            .sum(),
+        BlockKind::Table { table } => table.rows.iter().map(count_row).sum(),
         BlockKind::ContentControl { blocks, .. } => count_blocks(blocks),
         BlockKind::Paragraph { paragraph }
         | BlockKind::Heading { paragraph, .. }
@@ -254,82 +262,174 @@ fn count_inline_blocks(inlines: &[Inline]) -> usize {
         .sum()
 }
 
-/// Gives every node below `blocks` its export-tree id.
-fn number_blocks(blocks: &mut [Block], prefix: &str) {
-    for (index, block) in blocks.iter_mut().enumerate() {
-        number_block(block, format!("{prefix}.b{index}"));
+fn markdown_text_bytes(block: &Block) -> usize {
+    fn inline_bytes(inline: &Inline) -> usize {
+        if inline
+            .marks
+            .as_ref()
+            .is_some_and(|marks| marks.contains(&FormattingMark::Hidden))
+        {
+            return 0;
+        }
+        match &inline.content {
+            InlineKind::Text { text, display_text } => display_text
+                .as_deref()
+                .unwrap_or(text)
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .map(char::len_utf8)
+                .sum(),
+            InlineKind::ContentControl { inlines, .. }
+            | InlineKind::Field {
+                cached_result: CachedResult::Inline { inlines },
+                ..
+            } => inlines.iter().map(inline_bytes).sum(),
+            InlineKind::Field {
+                cached_result: CachedResult::Blocks { blocks },
+                ..
+            } => blocks.iter().map(markdown_text_bytes).sum(),
+            _ => 0,
+        }
+    }
+
+    match &block.content {
+        BlockKind::Paragraph { paragraph }
+        | BlockKind::Heading { paragraph, .. }
+        | BlockKind::ListItem { paragraph, .. } => paragraph.inlines.iter().map(inline_bytes).sum(),
+        BlockKind::ContentControl { blocks, .. } => blocks.iter().map(markdown_text_bytes).sum(),
+        BlockKind::Table { table } => table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.row_span > 0)
+            .flat_map(|cell| &cell.blocks)
+            .map(markdown_text_bytes)
+            .sum(),
+        _ => 0,
     }
 }
 
-fn number_block(block: &mut Block, id: String) {
+/// Gives every node below `blocks` its export-tree id.
+fn number_blocks(
+    blocks: &mut [Block],
+    prefix: &str,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+    wrappers: &[Revision],
+) {
+    for (index, block) in blocks.iter_mut().enumerate() {
+        number_block(
+            block,
+            format!("{prefix}.b{index}"),
+            boxes,
+            revisions,
+            wrappers,
+        );
+    }
+}
+
+fn number_block(
+    block: &mut Block,
+    id: String,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+    wrappers: &[Revision],
+) {
     match &mut block.content {
         BlockKind::Paragraph { paragraph }
         | BlockKind::Heading { paragraph, .. }
-        | BlockKind::ListItem { paragraph, .. } => number_inlines(&mut paragraph.inlines, &id),
+        | BlockKind::ListItem { paragraph, .. } => {
+            number_inlines(&mut paragraph.inlines, &id, &id, boxes, revisions, wrappers)
+        }
         BlockKind::Table { table } => {
             for (row_index, row) in table.rows.iter_mut().enumerate() {
                 for (cell_index, cell) in row.cells.iter_mut().enumerate() {
                     number_blocks(
                         &mut cell.blocks,
                         &format!("{id}.r{row_index}.c{cell_index}"),
+                        boxes,
+                        revisions,
+                        wrappers,
                     );
                 }
             }
         }
-        BlockKind::ContentControl { blocks, .. } => number_blocks(blocks, &id),
+        BlockKind::ContentControl { blocks, .. } => {
+            number_blocks(blocks, &id, boxes, revisions, wrappers)
+        }
         _ => {}
     }
     block.id = id;
 }
 
-fn number_inlines(inlines: &mut [Inline], prefix: &str) {
-    for (index, inline) in inlines.iter_mut().enumerate() {
+fn number_inlines(
+    inlines: &mut Vec<Inline>,
+    prefix: &str,
+    owner: &str,
+    boxes: &mut boxes::Boxes,
+    revisions: &[Revision],
+    wrappers: &[Revision],
+) {
+    let mut index = 0;
+    inlines.retain_mut(|inline| {
         let id = format!("{prefix}.i{index}");
+        let enclosing = || [inline.revisions.as_slice(), wrappers].concat();
         match &mut inline.content {
-            InlineKind::ContentControl { inlines, .. } => number_inlines(inlines, &id),
-            InlineKind::Field { cached_result, .. } => match cached_result {
-                CachedResult::Inline { inlines } => number_inlines(inlines, &id),
-                CachedResult::Blocks { blocks } => number_blocks(blocks, &id),
-                CachedResult::Missing => {}
-            },
-            _ => {}
+            InlineKind::ContentControl { inlines, .. }
+            | InlineKind::Field {
+                cached_result: CachedResult::Inline { inlines },
+                ..
+            } => number_inlines(inlines, &id, owner, boxes, revisions, &enclosing()),
+            InlineKind::Field {
+                cached_result: CachedResult::Blocks { blocks },
+                ..
+            } => number_blocks(blocks, &id, boxes, revisions, &enclosing()),
+            _ => {
+                if inline.id == UNKNOWN_SYMBOL {
+                    boxes.unknown_symbols.insert(id.clone());
+                } else if !inline.id.is_empty() {
+                    let inherited = [inline.revisions.as_slice(), wrappers, revisions].concat();
+                    if boxes.attach(&inline.id, owner, &inherited) {
+                        return false;
+                    }
+                }
+                for revision in revisions {
+                    if !inline.revisions.contains(revision) {
+                        inline.revisions.push(revision.clone());
+                    }
+                }
+            }
         }
+        index += 1;
         inline.id = id;
+        true
+    });
+}
+
+fn adjacent(before: &Anchor, after: &Anchor) -> bool {
+    match (before, after) {
+        (Anchor::Range(before), Anchor::Range(after)) => {
+            before.story == after.story && before.view == after.view && before.end == after.start
+        }
+        _ => before == after,
     }
 }
 
-/// Joins adjacent text of one attribution whose ranges continue each other, so the stream's
-/// chunking never shows.
-fn canonicalize(inlines: Vec<Inline>) -> Vec<Inline> {
-    let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
-    for inline in inlines {
-        if let Some(previous) = output.last_mut()
-            && let (InlineKind::Text { text: left }, InlineKind::Text { text: right }) =
-                (&mut previous.content, &inline.content)
-            && previous.marks == inline.marks
-            && previous.link == inline.link
-            && previous.revisions == inline.revisions
-        {
-            match (&mut previous.anchor, &inline.anchor) {
-                (Anchor::Range(before), Anchor::Range(after))
-                    if before.story == after.story
-                        && before.view == after.view
-                        && before.end == after.start =>
-                {
-                    before.end = after.end.clone();
-                }
-                (before, after) if !matches!(before, Anchor::Range(_)) && before == after => {}
-                _ => {
-                    output.push(inline);
-                    continue;
-                }
-            }
-            left.push_str(right);
-            continue;
-        }
-        output.push(inline);
+/// Adds text to the text it continues and returns the extra display bytes the join creates.
+/// Text on both sides of a drawing replaced by quotes joins `across_box`.
+fn join(previous: Option<&mut Inline>, inline: &Inline, across_box: bool) -> Option<usize> {
+    let previous = previous?;
+    if !across_box && !adjacent(&previous.anchor, &inline.anchor) {
+        return None;
     }
-    output
+    let extra = previous.join_text(inline)?;
+    if inline.id == UNKNOWN_SYMBOL {
+        previous.id.clone_from(&inline.id);
+    }
+    if let (Anchor::Range(before), Anchor::Range(after)) = (&mut previous.anchor, &inline.anchor) {
+        before.end = after.end.clone();
+    }
+    Some(extra)
 }
 
 /// Splits `text` after `units` UTF-16 units, at the nearest character boundary.
@@ -572,6 +672,7 @@ struct Budget {
     max_blocks: usize,
     max_visited: usize,
     bytes: usize,
+    text_bytes: usize,
     blocks: usize,
     visited: usize,
 }
@@ -581,16 +682,21 @@ struct Exporter<'a> {
     source: Option<&'a SourceMetadata>,
     package_depth: usize,
     content: DocxStructuredContent,
+    boxes: boxes::Boxes,
     budget: Budget,
     /// The root subtree under construction: its blocks and a lower bound of its size.
     building: (usize, usize),
     /// Diagnostics raised since the last commit.
     pending: Vec<Diagnostic>,
+    /// End of the pending diagnostics after each complete root table row.
+    row_diagnostics: Vec<usize>,
     /// Diagnostics raised since the last commit, per code, including those not kept.
     pending_counts: BTreeMap<DiagnosticCode, usize>,
     counts: BTreeMap<DiagnosticCode, usize>,
     stopped: bool,
     excluded_revision: bool,
+    styles_disagree_on_hidden: bool,
+    show_hidden: bool,
     sections: Vec<Section>,
     /// The index in `sections` of the section each paragraph ends.
     section_ends: HashMap<String, usize>,
@@ -598,6 +704,8 @@ struct Exporter<'a> {
     comment_ids: BTreeSet<String>,
     /// Private documents for comment bodies and field results, one per walk reading at once.
     scratch: Vec<Rc<EditingDoc>>,
+    /// The document's styles as every private document is seeded with them.
+    scratch_styles: Option<StyleResolver>,
     /// How many private documents a walk is reading now: the first that many, which seeding
     /// never writes to.
     reading: usize,
@@ -612,13 +720,9 @@ struct Exporter<'a> {
 
 /// Exports `doc`. A walk that has to stop is repeated with room kept for the truncation
 /// diagnostic, so content that fits exactly is never truncated.
-pub(super) fn export(
-    doc: &EditingDoc,
-    options: &Resolved,
-    scope: AnchorScope,
-) -> DocxStructuredContent {
+pub(super) fn export(doc: &EditingDoc, options: &Resolved, scope: AnchorScope) -> Exported {
     let content = walk(doc, options, scope, false);
-    if content.truncated {
+    if content.structure.truncated && options.text_limit.is_none() {
         walk(doc, options, scope, true)
     } else {
         content
@@ -632,12 +736,7 @@ pub(super) fn has_stories(doc: &EditingDoc) -> bool {
         .is_some_and(|stories| crate::live_stories(&stories, &txn).next().is_some())
 }
 
-fn walk(
-    doc: &EditingDoc,
-    options: &Resolved,
-    scope: AnchorScope,
-    reserve: bool,
-) -> DocxStructuredContent {
+fn walk(doc: &EditingDoc, options: &Resolved, scope: AnchorScope, reserve: bool) -> Exported {
     let source = doc.source_metadata();
     walk_with(
         doc,
@@ -651,7 +750,7 @@ fn walk(
     )
 }
 
-fn walk_with(doc: &EditingDoc, mut exporter: Exporter<'_>) -> DocxStructuredContent {
+fn walk_with(doc: &EditingDoc, mut exporter: Exporter<'_>) -> Exported {
     let txn = doc.yrs_doc().transact();
     exporter.story_ids = txn
         .get_map(crate::STORIES)
@@ -698,6 +797,8 @@ impl<'a> Exporter<'a> {
         } else {
             0
         };
+        let styles_disagree_on_hidden =
+            options.markdown && source.is_some_and(SourceMetadata::styles_disagree_on_hidden);
         Self {
             options,
             source,
@@ -707,21 +808,27 @@ impl<'a> Exporter<'a> {
                 max_blocks: options.max_blocks,
                 max_visited: MAX_VISITED,
                 bytes: json_len(&content) + reserve,
+                text_bytes: 0,
                 blocks: 0,
                 visited: 0,
             },
             content,
+            boxes: boxes::Boxes::default(),
             building: (0, 0),
             pending: Vec::new(),
+            row_diagnostics: Vec::new(),
             pending_counts: BTreeMap::new(),
             counts: BTreeMap::new(),
             stopped: false,
             excluded_revision: false,
+            styles_disagree_on_hidden,
+            show_hidden: styles_disagree_on_hidden,
             sections: Vec::new(),
             section_ends: HashMap::new(),
             story_ids: BTreeSet::new(),
             comment_ids: BTreeSet::new(),
             scratch: Vec::new(),
+            scratch_styles: None,
             reading: 0,
             scratch_stories: 0,
             projected_result: None,
@@ -732,6 +839,38 @@ impl<'a> Exporter<'a> {
 
     fn view(&self) -> RevisionView {
         self.options.view
+    }
+
+    fn show_form_state(&self) -> bool {
+        self.options.form_state && self.wrappers == self.boxes.outer_wrappers
+    }
+
+    fn hidden_atom(&self, base: &Atom) -> bool {
+        self.options.markdown
+            && matches!(&base.marks, Some(marks) if marks.contains(&FormattingMark::Hidden))
+    }
+
+    fn marks(&mut self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
+        let marks = if self.options.include_formatting {
+            marks_of(attr)
+        } else if self.options.markdown && any_flag(attr("hidden").as_ref()) {
+            vec![FormattingMark::Hidden]
+        } else {
+            return None;
+        };
+        if !self.show_hidden || !marks.contains(&FormattingMark::Hidden) {
+            return Some(marks);
+        }
+        self.without_hidden(marks)
+    }
+
+    fn without_hidden(&mut self, mut marks: Vec<FormattingMark>) -> Option<Vec<FormattingMark>> {
+        let code = DiagnosticCode::MarkdownLossy;
+        if !self.counts.contains_key(&code) && !self.pending_counts.contains_key(&code) {
+            self.note(code, Severity::Info, None, markdown::HIDDEN_VISIBLE);
+        }
+        marks.retain(|mark| *mark != FormattingMark::Hidden);
+        self.options.include_formatting.then_some(marks)
     }
 
     fn read(&self) -> Option<&'a ReadSource> {
@@ -793,11 +932,76 @@ impl<'a> Exporter<'a> {
 
     /// Accounts for one inline of the subtree under construction.
     fn grow_inline(&mut self, inline: &Inline) -> bool {
+        if self.boxes.replaces(&inline.id) {
+            return !self.stopped;
+        }
         let leaf = match &inline.content {
             InlineKind::ContentControl { .. } | InlineKind::Field { .. } => 0,
             _ => json_len(inline),
         };
         self.grow(0, leaf)
+    }
+
+    /// The content of a text, and the id it has until its block is numbered.
+    fn text_inline(
+        &mut self,
+        text: &str,
+        symbols: Option<Symbols>,
+    ) -> Option<(String, InlineKind)> {
+        let (display_text, unknown) =
+            symbols.map_or((None, false), |fonts| fonts.display_text(text));
+        let id = if unknown && self.options.text_limit.is_some() {
+            UNKNOWN_SYMBOL
+        } else {
+            ""
+        };
+        if let Some(shown) = &display_text
+            && !self.grow(0, shown.len())
+        {
+            return None;
+        }
+        let text = text.to_owned();
+        Some((id.to_owned(), InlineKind::Text { text, display_text }))
+    }
+
+    /// Joins adjacent text of one attribution, looking past drawings replaced by quotes.
+    fn canonicalize(&mut self, inlines: Vec<Inline>) -> Vec<Inline> {
+        let mut output: Vec<Inline> = Vec::with_capacity(inlines.len());
+        let mut visible_end = 0;
+        for inline in inlines {
+            if self.boxes.replaces(&inline.id) {
+                output.push(inline);
+                continue;
+            }
+            let across_box = visible_end < output.len();
+            if let Some(extra) = join(output[..visible_end].last_mut(), &inline, across_box) {
+                if extra > 0 && !self.grow(0, extra) {
+                    break;
+                }
+            } else {
+                output.push(inline);
+                visible_end = output.len();
+            }
+        }
+        output
+    }
+
+    /// Adds text to the subtree under construction, joined to the text it continues at `from` or
+    /// later, so a split into runs costs no more than its output. [`Self::text_inline`] has
+    /// already accounted for its display text.
+    fn push_text(&mut self, inlines: &mut Vec<Inline>, from: usize, inline: Inline) -> bool {
+        let InlineKind::Text { text, .. } = &inline.content else {
+            return false;
+        };
+        let bytes = text.len();
+        if let Some(extra) = join(inlines[from..].last_mut(), &inline, false) {
+            return self.grow(0, bytes + extra);
+        }
+        let fits = self.grow(0, bytes + INLINE_OVERHEAD);
+        if fits {
+            inlines.push(inline);
+        }
+        fits
     }
 
     /// `diagnostics` after the per-code and total caps, with the counts that would result.
@@ -877,47 +1081,129 @@ impl<'a> Exporter<'a> {
     }
 
     /// Adds one root block to the last story with its diagnostics, or stops the export.
-    fn commit(&mut self, mut built: Built) -> bool {
-        if self.stopped {
-            return false;
+    fn commit(&mut self, mut built: Built) {
+        let row_diagnostics = std::mem::take(&mut self.row_diagnostics);
+        if self.stopped && row_diagnostics.is_empty() {
+            return;
         }
         let story_index = self.content.stories.len() - 1;
         let block_index = self.content.stories[story_index].blocks.len();
-        number_block(&mut built.block, format!("s{story_index}.b{block_index}"));
-        let blocks = count_block(&built.block);
+        number_block(
+            &mut built.block,
+            format!("s{story_index}.b{block_index}"),
+            &mut self.boxes,
+            &[],
+            &[],
+        );
+        let (box_blocks, box_bytes) = std::mem::take(&mut self.boxes.cost);
         let (admitted, counts) = self.admit(built.diagnostics);
-        let cost = json_len(&built.block)
-            + usize::from(block_index > 0)
-            + self.diagnostics_cost(&admitted);
         self.reset_building();
-        if self.budget.blocks + blocks > self.budget.max_blocks
-            || self.budget.bytes + cost > self.budget.max_bytes
-        {
+        if !self.stopped {
+            let blocks = count_block(&built.block) + box_blocks;
+            let cost = json_len(&built.block)
+                + box_bytes
+                + usize::from(block_index > 0)
+                + self.diagnostics_cost(&admitted);
+            if self.budget.blocks + blocks <= self.budget.max_blocks
+                && self.budget.bytes + cost <= self.budget.max_bytes
+            {
+                self.budget.blocks += blocks;
+                self.budget.bytes += cost;
+                self.counts = counts;
+                self.content.diagnostics.extend(admitted);
+                let note = self.content.stories[story_index].note_id.is_some();
+                // Markdown leaves out a note that only hidden references name.
+                if let Some(limit) = self.options.text_limit
+                    && !(note && self.options.markdown)
+                {
+                    self.budget.text_bytes += markdown_text_bytes(&built.block);
+                    if self.budget.text_bytes > limit {
+                        self.stop();
+                    }
+                }
+                self.content.stories[story_index].blocks.push(built.block);
+                return;
+            }
             self.stop();
-            return false;
         }
-        self.budget.blocks += blocks;
-        self.budget.bytes += cost;
-        self.counts = counts;
-        self.content.diagnostics.extend(admitted);
-        self.content.stories[story_index].blocks.push(built.block);
-        true
+        if !row_diagnostics.is_empty() {
+            self.commit_table_prefix(built.block, admitted, row_diagnostics);
+        }
     }
 
-    fn finish(mut self) -> DocxStructuredContent {
-        if self.content.truncated {
-            self.content.diagnostics.push(diagnostic(
-                DiagnosticCode::Truncated,
-                Severity::Warning,
-                None,
-                if self.oversized {
-                    OVERSIZED_MESSAGE
-                } else {
-                    TRUNCATED_MESSAGE
-                },
-            ));
+    fn commit_table_prefix(
+        &mut self,
+        mut block: Block,
+        mut diagnostics: Vec<Diagnostic>,
+        row_diagnostics: Vec<usize>,
+    ) {
+        let BlockKind::Table { table } = &mut block.content else {
+            return;
+        };
+        let grid_columns = table.grid_columns;
+        let mut rows = std::mem::take(&mut table.rows);
+        let story = self.content.stories.last().unwrap();
+        let mut bytes = json_len(&self.content)
+            + json_len(&self.truncation_note())
+            + usize::from(!self.content.diagnostics.is_empty())
+            + json_len(&block)
+            + usize::from(!story.blocks.is_empty());
+        let mut blocks = self.budget.blocks + 1;
+        let mut kept = 0;
+        let mut notes = 0;
+        let savings = span_savings(&rows, 0);
+        for ((row, end), saved) in rows.iter().zip(row_diagnostics).zip(savings) {
+            let end = end.min(diagnostics.len());
+            blocks += count_row(row);
+            bytes += json_len(row) + usize::from(kept > 0);
+            for note in &diagnostics[notes..end] {
+                bytes += json_len(note) + 1;
+            }
+            if blocks > self.budget.max_blocks || bytes - saved > self.budget.max_bytes {
+                break;
+            }
+            kept += 1;
+            notes = end;
         }
-        self.content
+        if kept == 0 {
+            return;
+        }
+        rows.truncate(kept);
+        for (index, row) in rows.iter_mut().enumerate() {
+            for cell in &mut row.cells {
+                cell.row_span = cell.row_span.min((kept - index) as u32);
+            }
+        }
+        block.content = BlockKind::Table {
+            table: TableData { grid_columns, rows },
+        };
+        diagnostics.truncate(notes);
+        self.content.diagnostics.extend(diagnostics);
+        self.content.stories.last_mut().unwrap().blocks.push(block);
+    }
+
+    fn truncation_note(&self) -> Diagnostic {
+        diagnostic(
+            DiagnosticCode::Truncated,
+            Severity::Warning,
+            None,
+            if self.oversized {
+                OVERSIZED_MESSAGE
+            } else {
+                TRUNCATED_MESSAGE
+            },
+        )
+    }
+
+    fn finish(mut self) -> Exported {
+        if self.content.truncated {
+            self.content.diagnostics.push(self.truncation_note());
+        }
+        Exported {
+            structure: self.content,
+            boxes: self.boxes.by_block,
+            unknown_symbols: self.boxes.unknown_symbols,
+        }
     }
 
     /// Whether content of `size` stream units or source bytes can be read into the export's
@@ -927,7 +1213,10 @@ impl<'a> Exporter<'a> {
     }
 
     fn capacity(&self) -> usize {
-        let remaining = self.budget.max_bytes.saturating_sub(self.budget.bytes);
+        let mut remaining = self.budget.max_bytes.saturating_sub(self.budget.bytes);
+        if let Some(limit) = self.options.text_limit {
+            remaining = remaining.min(limit.saturating_sub(self.budget.text_bytes));
+        }
         remaining.saturating_mul(PROJECTION_RATIO) + PROJECTION_SLACK
     }
 
@@ -940,6 +1229,22 @@ impl<'a> Exporter<'a> {
     fn story_units<T: ReadTxn>(views: &Views<'_, T>, story: &str) -> usize {
         let txn = views.txn();
         story_text(txn, story).map_or(0, |text| yrs::Text::len(&text, txn) as usize)
+    }
+
+    fn empty_control_story<T: ReadTxn>(
+        &self,
+        views: &Views<'_, T>,
+        prov: &Prov,
+        story: &str,
+    ) -> bool {
+        let source = match prov {
+            Prov::Main => self.read().map(|read| &read.provenance),
+            Prov::Scratch(scratch) => Some(&scratch.provenance),
+        };
+        Self::story_units(views, story) == 1
+            && source.is_none_or(|source| {
+                !source.by_story.contains_key(story) && !source.raw_blocks.contains_key(story)
+            })
     }
 
     /// Stops the export before a story whose projection would outgrow the remaining budget.
@@ -963,8 +1268,12 @@ impl<'a> Exporter<'a> {
         }
         let doc = Rc::clone(&self.scratch[self.reading]);
         doc.package_depth.set(self.package_depth);
+        let source = self.source;
+        let styles = self
+            .scratch_styles
+            .get_or_insert_with(|| source.map(SourceMetadata::styles).unwrap_or_default());
         let provenance =
-            crate::seed::seed_blocks(&doc, self.source, &[(story.to_owned(), blocks)])?;
+            crate::seed::seed_styled_blocks(&doc, styles, &[(story.to_owned(), blocks)])?;
         Ok((doc, provenance))
     }
 
@@ -1043,6 +1352,9 @@ impl<'a> Exporter<'a> {
                 {
                     let txn = doc.yrs_doc().transact();
                     let mut views = Views::new(&doc, &txn);
+                    let outer = self.show_hidden;
+                    self.show_hidden |=
+                        self.options.markdown && self.view() != RevisionView::Accepted;
                     self.root_story(
                         &mut views,
                         story,
@@ -1050,6 +1362,7 @@ impl<'a> Exporter<'a> {
                         Some(owner),
                         Some(COMMENTS_PART.to_owned()),
                     );
+                    self.show_hidden = outer;
                 }
                 self.reading -= 1;
             }
@@ -2186,23 +2499,34 @@ impl<'a> Exporter<'a> {
         list: &mut ListState,
         table_index: &mut u32,
     ) -> Option<Block> {
+        let map = match &chunk.kind {
+            ChunkKind::Embed(map) => map.as_ref(),
+            _ => None,
+        };
+        let txn = views.txn();
+        let kind = map
+            .and_then(|map| map_string(map, txn, KIND_KEY))
+            .unwrap_or_default();
+        let (ins, del, _) = revisions_of(|key| chunk.attrs.get(key).cloned(), None);
+        if matches!(
+            kind.as_str(),
+            "table" | "blockSdt" | "pageBreak" | "columnBreak"
+        ) && self.hides(ins, del)
+        {
+            *table_index += u32::from(kind == "table");
+            return None;
+        }
         if !self.grow(1, 0) {
             return None;
         }
-        let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+        let Some(map) = map else {
             return Some(self.unsupported_block(ctx, "embed", chunk));
         };
-        let txn = views.txn();
-        let kind = map_string(map, txn, KIND_KEY).unwrap_or_default();
         let payload = payload_of(map, txn);
-        let (ins, del, _) = revisions_of(|key| chunk.attrs.get(key).cloned(), None);
         match kind.as_str() {
             "table" => {
                 let index = *table_index;
                 *table_index += 1;
-                if self.hides(ins, del) {
-                    return None;
-                }
                 let anchor = ctx.anchor(Anchor::Table {
                     story: ctx.story.clone(),
                     table_index: index,
@@ -2232,9 +2556,6 @@ impl<'a> Exporter<'a> {
                 Some(self.table(views, ctx, &payload, anchor, depth, list))
             }
             "blockSdt" => {
-                if self.hides(ins, del) {
-                    return None;
-                }
                 let child = any_text(payload.get("story"))?;
                 let control_id = block_control_id(&child);
                 let anchor = ctx.anchor(Anchor::Control {
@@ -2249,7 +2570,13 @@ impl<'a> Exporter<'a> {
                     ));
                 }
                 let control = control_metadata(control_id, |key| payload.get(key));
-                if present(payload.get("value")).is_some() {
+                let state = if self.show_form_state() {
+                    forms::control(&payload)
+                        .filter(|_| self.empty_control_story(views, &ctx.prov, &child))
+                } else {
+                    None
+                };
+                if state.is_none() && present(payload.get("value")).is_some() {
                     self.note(
                         DiagnosticCode::LegacyControlValue,
                         Severity::Warning,
@@ -2257,7 +2584,25 @@ impl<'a> Exporter<'a> {
                         "An authored value replaces this control's content when the document is saved; the export shows its current content.",
                     );
                 }
-                let blocks = self.nested(views, ctx, &child, depth, list, &anchor);
+                let mut blocks = self.nested(views, ctx, &child, depth, list, &anchor);
+                if let Some(content) = state
+                    && let [block] = blocks.as_mut_slice()
+                    && let BlockKind::Paragraph { paragraph }
+                    | BlockKind::Heading { paragraph, .. }
+                    | BlockKind::ListItem { paragraph, .. } = &mut block.content
+                {
+                    let inline = Inline {
+                        id: String::new(),
+                        anchor: anchor.clone(),
+                        marks: self.marks(|key| chunk.attrs.get(key).cloned()),
+                        link: link_of(chunk.attrs.get("hyperlink")),
+                        revisions: Vec::new(),
+                        content,
+                    };
+                    if self.grow_inline(&inline) {
+                        paragraph.inlines.push(inline);
+                    }
+                }
                 Some(Block {
                     id: String::new(),
                     anchor,
@@ -2269,9 +2614,6 @@ impl<'a> Exporter<'a> {
                 })
             }
             "pageBreak" | "columnBreak" => {
-                if self.hides(ins, del) {
-                    return None;
-                }
                 let paragraphs = &ctx.accepted.paragraphs;
                 let para_id = paragraphs
                     .get(
@@ -2467,6 +2809,14 @@ impl<'a> Exporter<'a> {
             Some(Any::Array(grid)) => grid.len() as u32,
             _ => 0,
         };
+        let outer = self.show_hidden;
+        self.show_hidden |= self.options.markdown
+            && any_map(payload.get("tblPr")).is_some_and(|props| {
+                present(props.get("tblPrChange")).is_some()
+                    || self.source.is_some_and(|source| {
+                        source.table_style_hides_text(any_str(props.get("styleId")))
+                    })
+            });
         let table = match layout {
             Some(layout) => {
                 let layout: &TableLayout = layout;
@@ -2503,6 +2853,7 @@ impl<'a> Exporter<'a> {
                 )
             }
         };
+        self.show_hidden = outer;
         Block {
             id: String::new(),
             anchor,
@@ -2554,8 +2905,8 @@ impl<'a> Exporter<'a> {
         let mut output: Vec<TableRow> = Vec::new();
         // Open merges by grid column: the origin's row and cell index in the output.
         let mut open: BTreeMap<u32, (usize, usize, u32)> = BTreeMap::new();
-        for ((source, row), hidden) in layout.rows.iter().zip(rows).zip(hidden_rows) {
-            if *hidden || self.stopped {
+        'rows: for ((source, row), hidden) in layout.rows.iter().zip(rows).zip(hidden_rows) {
+            if *hidden {
                 continue;
             }
             let row_index = output.len();
@@ -2622,6 +2973,9 @@ impl<'a> Exporter<'a> {
                     Some(story) => self.nested(views, ctx, story, depth, list, anchor),
                     None => Vec::new(),
                 };
+                if self.stopped {
+                    break 'rows;
+                }
                 let merge = if cell.merge == SourceMerge::Restart {
                     VerticalMerge::Restart
                 } else {
@@ -2653,6 +3007,9 @@ impl<'a> Exporter<'a> {
                 grid_after: source.grid_after,
                 cells,
             });
+            if depth == 0 && ctx.block_owner.is_none() {
+                self.row_diagnostics.push(self.pending.len());
+            }
         }
         TableData {
             grid_columns: layout.grid_columns,
@@ -2684,8 +3041,8 @@ impl<'a> Exporter<'a> {
         // Per grid column: origin row, origin column, span and rows still covered.
         let mut covered: BTreeMap<u32, (u32, u32, u32, u32)> = BTreeMap::new();
         let mut output_rows = Vec::new();
-        for (row, hidden) in rows.iter().zip(hidden_rows) {
-            if *hidden || self.stopped {
+        'rows: for (row, hidden) in rows.iter().zip(hidden_rows) {
+            if *hidden {
                 continue;
             }
             let row_index = output_rows.len() as u32;
@@ -2718,6 +3075,9 @@ impl<'a> Exporter<'a> {
                     Some(story) => self.nested(views, ctx, story, depth, list, anchor),
                     None => Vec::new(),
                 };
+                if self.stopped {
+                    break 'rows;
+                }
                 if rows_spanned > 1 {
                     for slot in column..column.saturating_add(span) {
                         covered.insert(slot, (row_index, column, span, rows_spanned - 1));
@@ -2747,6 +3107,9 @@ impl<'a> Exporter<'a> {
                 grid_after,
                 cells,
             });
+            if depth == 0 && ctx.block_owner.is_none() {
+                self.row_diagnostics.push(self.pending.len());
+            }
         }
         TableData {
             grid_columns,
@@ -2862,14 +3225,13 @@ impl<'a> Exporter<'a> {
                 return self.unreconstructed(anchor, "w:p", reason);
             }
         }
-        if view != RevisionView::Accepted
-            && self.options.include_formatting
+        let check_marks = view != RevisionView::Accepted && self.options.include_formatting;
+        let run_changes = (check_marks || self.options.markdown)
             && (paragraph.run_revisions
                 || self
                     .source
-                    .is_some_and(|source| source.run_revision(&ctx.story, &paragraph.para_id)))
-            && run_marks_changed(properties)
-        {
+                    .is_some_and(|source| source.run_revision(&ctx.story, &paragraph.para_id)));
+        if check_marks && run_changes && run_marks_changed(properties) {
             return self.unreconstructed(
                 anchor,
                 "w:p",
@@ -2908,7 +3270,13 @@ impl<'a> Exporter<'a> {
             );
         });
         ctx.paragraph_style = style_id.clone();
+        let outer = self.show_hidden;
+        self.show_hidden |= self.options.markdown
+            && (run_changes
+                || paragraph.mark.property_change()
+                || paragraph.has_suggested_formatting());
         let inlines = self.inlines(views, ctx, index, chunks, depth);
+        self.show_hidden = outer;
         let paragraph = ParagraphData { style_id, inlines };
         let content = match (list_info, heading) {
             (Some(list), heading) => BlockKind::ListItem {
@@ -2992,6 +3360,7 @@ impl<'a> Exporter<'a> {
                 ))
             });
             let before = inlines.len();
+            let joins_from = if projected_as.is_some() { before } else { 0 };
             while let Some((raw, record)) = records.peek()
                 && !record.in_control()
                 && *raw <= chunk.start
@@ -3044,10 +3413,7 @@ impl<'a> Exporter<'a> {
             } else {
                 Vec::new()
             };
-            let marks = self
-                .options
-                .include_formatting
-                .then(|| marks_of(|key| chunk.attrs.get(key).cloned()));
+            let marks = self.marks(|key| chunk.attrs.get(key).cloned());
             let link = link_of(chunk.attrs.get("hyperlink"));
             let range = |start: u32, end: u32| -> Anchor {
                 match view {
@@ -3068,6 +3434,7 @@ impl<'a> Exporter<'a> {
             };
             match &chunk.kind {
                 ChunkKind::Text(text) => {
+                    let symbols = Symbols::from_attrs(|key| chunk.attrs.get(key));
                     let mut raw = chunk.start;
                     let mut rest = text.as_str();
                     loop {
@@ -3101,20 +3468,21 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            if !self.grow(0, segment.len() + INLINE_OVERHEAD) {
+                            let Some((id, content)) = self.text_inline(segment, symbols) else {
                                 break;
-                            }
+                            };
                             let width = segment.encode_utf16().count() as u32;
-                            inlines.push(Inline {
-                                id: String::new(),
+                            let text = Inline {
+                                id,
                                 anchor: range(raw, raw + width),
                                 marks: marks.clone(),
                                 link: link.clone(),
                                 revisions: revisions.clone(),
-                                content: InlineKind::Text {
-                                    text: segment.to_owned(),
-                                },
-                            });
+                                content,
+                            };
+                            if !self.push_text(&mut inlines, joins_from, text) {
+                                break;
+                            }
                             raw += width;
                         }
                         rest = tail;
@@ -3156,6 +3524,7 @@ impl<'a> Exporter<'a> {
                         &payload,
                         Atom {
                             anchor,
+                            symbols: Symbols::from_attrs(|key| chunk.attrs.get(key)),
                             marks: marks.clone(),
                             link: link.clone(),
                             revisions: revisions.clone(),
@@ -3179,7 +3548,7 @@ impl<'a> Exporter<'a> {
         for (_, record) in records {
             inlines.extend(self.record_inline(&paragraph_anchor, record));
         }
-        canonicalize(inlines)
+        self.canonicalize(inlines)
     }
 
     fn omitted_inline(&mut self, anchor: &Anchor, element: String) -> Inline {
@@ -3218,6 +3587,7 @@ impl<'a> Exporter<'a> {
         depth: usize,
     ) -> Inline {
         let anchor = base.anchor.clone();
+        let mut id = String::new();
         let content = match kind {
             "break" => InlineKind::Break {
                 break_type: BreakType::Line,
@@ -3297,16 +3667,29 @@ impl<'a> Exporter<'a> {
                     };
                     any_map(previews.first())
                 });
-                self.note(
-                    DiagnosticCode::UnsupportedContent,
-                    Severity::Warning,
-                    Some(anchor.clone()),
-                    if preview.is_some() {
-                        format!("An inline {element} stays in the package; only its image preview is represented in the export.")
-                    } else {
-                        format!("An inline {element} is not represented in the export; it stays in the package.")
-                    },
-                );
+                if self.options.form_state
+                    && let Some(shape) = self.read_shape(payload.get("textBoxJson"), &base)
+                {
+                    id = self.box_stories(ctx, payload, &shape, &base, depth, preview.is_some());
+                }
+                if !self.boxes.replaces(&id) {
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Warning,
+                        Some(anchor.clone()),
+                        if preview.is_some() {
+                            format!(
+                                "An inline {element} stays in the package; only its image \
+                                 preview is represented in the export."
+                            )
+                        } else {
+                            format!(
+                                "An inline {element} is not represented in the export; \
+                                 it stays in the package."
+                            )
+                        },
+                    );
+                }
                 match preview {
                     Some(preview) => {
                         self.image(ctx, preview, &anchor, drawing_from_payload(payload, false))
@@ -3322,12 +3705,38 @@ impl<'a> Exporter<'a> {
                 let control_id = control_id.unwrap_or_default();
                 return self.inline_control(ctx, payload, base, control_id, records, depth);
             }
+            "math" => {
+                let display = any_text(payload.get("display")).as_deref() == Some("block");
+                let original = self.view() == RevisionView::Original;
+                let equation = any_str(payload.get("ommlXml"))
+                    .filter(|omml| self.fits(omml.len()))
+                    .and_then(|omml| ooxml_text::math::omml_to_latex(omml, original));
+                let (latex, text) = match equation {
+                    Some(equation) => (equation.latex, equation.text),
+                    None => (None, any_text(payload.get("plainText")).unwrap_or_default()),
+                };
+                if latex.is_none() {
+                    let element = super::equation_element(display);
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Warning,
+                        Some(anchor.clone()),
+                        format!("An inline {element} is not represented in the export."),
+                    );
+                }
+                InlineKind::Equation {
+                    latex,
+                    text,
+                    display,
+                }
+            }
             _ => {
                 let (element, alt_text) = match kind {
                     "shape" => {
-                        let shape = any_str(payload.get("shapeJson"))
-                            .filter(|json| self.fits(json.len()))
-                            .and_then(|json| payload_json(json, self.package_depth));
+                        let shape = self.read_shape(payload.get("shapeJson"), &base);
+                        if let Some(shape) = &shape {
+                            id = self.box_stories(ctx, payload, shape, &base, depth, false);
+                        }
                         let text_box = shape.as_ref().is_some_and(|shape| {
                             shape
                                 .pointer("/textBody/content")
@@ -3343,23 +3752,17 @@ impl<'a> Exporter<'a> {
                         (if text_box { "wps:txbx" } else { "wps:wsp" }, alt)
                     }
                     "chart" => ("c:chart", any_text(payload.get("title"))),
-                    "math" => (
-                        if any_text(payload.get("display")).as_deref() == Some("block") {
-                            "m:oMathPara"
-                        } else {
-                            "m:oMath"
-                        },
-                        any_text(payload.get("plainText")).filter(|text| !text.is_empty()),
-                    ),
                     "horizontalRule" => ("v:rect", None),
                     other => (other, None),
                 };
-                self.note(
-                    DiagnosticCode::UnsupportedContent,
-                    Severity::Warning,
-                    Some(anchor.clone()),
-                    format!("An inline {element} is not represented in the export."),
-                );
+                if !self.boxes.replaces(&id) {
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Warning,
+                        Some(anchor.clone()),
+                        format!("An inline {element} is not represented in the export."),
+                    );
+                }
                 InlineKind::Unsupported {
                     element: element.to_owned(),
                     alt_text,
@@ -3368,7 +3771,7 @@ impl<'a> Exporter<'a> {
             }
         };
         Inline {
-            id: String::new(),
+            id,
             anchor: base.anchor,
             marks: base.marks,
             link: base.link,
@@ -3472,8 +3875,18 @@ impl<'a> Exporter<'a> {
         } || present(payload.get("resultProjection")).is_some();
         let nodes = data.as_ref().map(result_nodes).unwrap_or_default();
         let projected = self.projected_result.take();
+        if self.show_form_state()
+            && projected.is_none()
+            && let Some(data) = &data
+            && let Some(state) = forms::field(&field_type, data, &nodes)
+        {
+            return state;
+        }
         let hides_blocks = numeric_field_instruction(&instruction)
             && matches!(payload.get("fieldResultBlocks"), Some(Any::Array(ids)) if !ids.is_empty());
+        let outer = self.show_hidden;
+        let hidden = self.hidden_atom(base);
+        self.show_hidden |= self.options.markdown && !hidden;
         let cached_result = if hides_blocks {
             let mut blocks = Vec::new();
             if !nodes.is_empty()
@@ -3504,20 +3917,31 @@ impl<'a> Exporter<'a> {
                 ),
             }
         } else if simple_result(&nodes) {
+            let attrs = self.source.zip(nodes.first()).and_then(|(source, run)| {
+                source.result_run_attrs(ctx.paragraph_style.as_deref(), run, display)
+            });
+            let symbols = attrs.as_ref().map_or(base.symbols, |attrs| {
+                Symbols::from_attrs(|key| attrs.get(key))
+            });
             CachedResult::Inline {
-                inlines: if display.is_empty() || !self.grow(0, display.len() + INLINE_OVERHEAD) {
-                    Vec::new()
-                } else {
+                inlines: if !display.is_empty()
+                    && self.grow(0, display.len() + INLINE_OVERHEAD)
+                    && let Some((id, content)) = self.text_inline(display, symbols)
+                {
+                    let mut marks = base.marks.clone();
+                    if hidden && !any_flag(attrs.as_ref().and_then(|attrs| attrs.get("hidden"))) {
+                        marks = self.without_hidden(marks.unwrap_or_default());
+                    }
                     vec![Inline {
-                        id: String::new(),
+                        id,
                         anchor: ctx.anchor(base.anchor.clone()),
-                        marks: base.marks.clone(),
+                        marks,
                         link: base.link.clone(),
                         revisions: Vec::new(),
-                        content: InlineKind::Text {
-                            text: display.to_owned(),
-                        },
+                        content,
                     }]
+                } else {
+                    Vec::new()
                 },
             }
         } else {
@@ -3525,6 +3949,7 @@ impl<'a> Exporter<'a> {
                 inlines: self.result_inlines(ctx, &nodes, &base.anchor, depth),
             }
         };
+        self.show_hidden = outer;
         let named = if field_type.is_empty() {
             "A field"
         } else {
@@ -3591,7 +4016,7 @@ impl<'a> Exporter<'a> {
         if !pending.is_empty() {
             output.extend(self.result_inlines(ctx, &pending, owner, depth));
         }
-        canonicalize(output)
+        self.canonicalize(output)
     }
 
     fn result_inlines(
@@ -3637,45 +4062,24 @@ impl<'a> Exporter<'a> {
             "formatting": { "styleId": ctx.paragraph_style },
             "content": nodes,
         });
-        let (doc, provenance) = match self.seed_scratch(&story, &[paragraph]) {
-            Ok(seeded) => seeded,
-            Err(_) => {
-                self.note(
-                    DiagnosticCode::UnsupportedContent,
-                    Severity::Warning,
-                    Some(owner.clone()),
-                    "The field's cached result could not be read.",
-                );
-                return None;
-            }
-        };
-        let prov = Prov::Scratch(Rc::new(ScratchProv {
-            provenance,
-            raw_anchors: HashMap::new(),
-        }));
         let before = self.building.0;
+        let boxes = self.boxes.read;
         self.wrappers += usize::from(!output);
-        self.reading += 1;
-        let built = {
-            let txn = doc.yrs_doc().transact();
-            let mut list = effective_list_state(self.source, &txn);
-            let mut views = Views::new(&doc, &txn);
-            self.story_blocks(
-                &mut views,
-                &story,
-                prov,
-                Some(ctx.anchor(owner.clone())),
-                ctx.part.clone(),
-                depth + 1,
-                &mut list,
-                false,
-            )
-        };
-        self.reading -= 1;
+        let built = self.scratch_blocks(ctx, &story, &[paragraph], owner, depth);
         if !output {
             self.wrappers -= 1;
-            self.building.0 = before;
+            // Only the boxes inside the wrapper are output.
+            self.building.0 = before + self.boxes.read - boxes;
         }
+        let Ok(built) = built else {
+            self.note(
+                DiagnosticCode::UnsupportedContent,
+                Severity::Warning,
+                Some(owner.clone()),
+                "The field's cached result could not be read.",
+            );
+            return None;
+        };
         let mut blocks = built.into_iter().map(|built| {
             self.pending.extend(built.diagnostics);
             built.block
@@ -3701,6 +4105,17 @@ impl<'a> Exporter<'a> {
         records: Vec<Record>,
         depth: usize,
     ) -> Inline {
+        let items: &[Any] = match payload.get("content") {
+            Some(Any::Array(items)) => items,
+            _ => &[],
+        };
+        if self.show_form_state()
+            && items.is_empty()
+            && records.is_empty()
+            && let Some(content) = forms::control(payload)
+        {
+            return base.inline(content);
+        }
         let control_anchor = ctx.anchor(Anchor::Control {
             story: ctx.story.clone(),
             control_id: control_id.clone(),
@@ -3716,10 +4131,6 @@ impl<'a> Exporter<'a> {
         }
         let mut inlines = Vec::new();
         let mut nested = 0usize;
-        let items: &[Any] = match payload.get("content") {
-            Some(Any::Array(items)) => items,
-            _ => &[],
-        };
         let (positioned, trailing): (Vec<Record>, Vec<Record>) = records
             .into_iter()
             .partition(|record| record.control_offset().is_some());
@@ -3760,7 +4171,8 @@ impl<'a> Exporter<'a> {
             }
             let child = Atom {
                 anchor: control_anchor.clone(),
-                marks: self.options.include_formatting.then(|| marks_of(attr)),
+                symbols: Symbols::from_attrs(|key| attrs.and_then(|attrs| attrs.get(key))),
+                marks: self.marks(attr),
                 link: link_of(attrs.and_then(|attrs| attrs.get("hyperlink"))),
                 revisions: match self.view() {
                     RevisionView::Markup => stamps,
@@ -3780,18 +4192,30 @@ impl<'a> Exporter<'a> {
                             Some(cut) => split_utf16(rest, cut - at),
                             None => (rest, ""),
                         };
-                        if !self.grow(0, piece.len() + INLINE_OVERHEAD) {
-                            break;
-                        }
                         for (position, segment) in piece.split('\t').enumerate() {
                             if position > 0 {
+                                if !self.grow(0, INLINE_OVERHEAD) {
+                                    break;
+                                }
                                 inlines.push(child.inline(InlineKind::Tab));
                             }
-                            if !segment.is_empty() {
-                                inlines.push(child.inline(InlineKind::Text {
-                                    text: segment.to_owned(),
-                                }));
+                            if segment.is_empty() {
+                                continue;
                             }
+                            let Some((id, content)) = self.text_inline(segment, child.symbols)
+                            else {
+                                break;
+                            };
+                            let text = Inline {
+                                id,
+                                ..child.inline(content)
+                            };
+                            if !self.push_text(&mut inlines, 0, text) {
+                                break;
+                            }
+                        }
+                        if self.stopped {
+                            break;
                         }
                         let Some(cut) = cut else {
                             break;
@@ -3838,7 +4262,7 @@ impl<'a> Exporter<'a> {
             revisions: base.revisions,
             content: InlineKind::ContentControl {
                 control,
-                inlines: canonicalize(inlines),
+                inlines: self.canonicalize(inlines),
             },
         }
     }
@@ -3848,6 +4272,7 @@ impl<'a> Exporter<'a> {
 #[derive(Clone)]
 struct Atom {
     anchor: Anchor,
+    symbols: Option<Symbols>,
     marks: Option<Vec<FormattingMark>>,
     link: Option<Link>,
     revisions: Vec<Revision>,
@@ -4519,7 +4944,7 @@ mod tests {
         crate::seed_from_docx(&doc, &package(&body)).unwrap();
         let options = Resolved::new(&ExportOptions::new(RevisionView::Accepted)).unwrap();
         let full = walk(&doc, &options, AnchorScope::Session, false);
-        let full = &full.stories[0].blocks;
+        let full = &full.structure.stories[0].blocks;
         assert_eq!(full.len(), 2);
         let mut counts = Vec::new();
         for limit in 1..40 {
@@ -4527,7 +4952,7 @@ mod tests {
             let mut exporter =
                 Exporter::new(&options, source.as_deref(), 0, AnchorScope::Session, false);
             exporter.budget.max_visited = limit;
-            let content = walk_with(&doc, exporter);
+            let content = walk_with(&doc, exporter).structure;
             let blocks = &content.stories[0].blocks;
             assert_eq!(blocks.as_slice(), &full[..blocks.len()]);
             counts.push(blocks.len());
@@ -4584,7 +5009,7 @@ mod tests {
                 !views.built("body", EditTextView::Accepted),
                 "{stories:?} projected the whole body"
             );
-            let content = exporter.finish();
+            let content = exporter.finish().structure;
             assert_eq!(content.truncated, stories.contains(&StorySelection::Body));
             let comment = content
                 .stories
@@ -4604,13 +5029,34 @@ mod tests {
             }
             if stories.contains(&StorySelection::Body) {
                 let first = &content.stories[0].blocks[0];
+                let BlockKind::Paragraph { paragraph } = &first.content else {
+                    panic!("expected a paragraph");
+                };
                 assert!(matches!(
-                    &first.content,
-                    BlockKind::Paragraph { paragraph }
-                        if matches!(&paragraph.inlines[..], [Inline { content: InlineKind::Text { text }, .. }] if text == "Manual")
+                    &paragraph.inlines[..],
+                    [Inline { content: InlineKind::Text { text, .. }, .. }] if text == "Manual"
                 ));
             }
         }
+    }
+
+    #[test]
+    fn markdown_stops_walking_after_the_text_alone_exceeds_the_limit() {
+        let doc = EditingDoc::new(2);
+        let paragraph = SeedParagraph {
+            text: "é ".repeat(128),
+            p_style: "Normal".to_owned(),
+            alignment: "left".to_owned(),
+        };
+        doc.seed_story("body", &vec![paragraph; 100]).unwrap();
+        let options = ExportOptions {
+            max_bytes: Some(1_024),
+            ..ExportOptions::new(RevisionView::Accepted)
+        };
+        let options = Resolved::for_markdown(&options, &Default::default(), false).unwrap();
+        let content = export(&doc, &options, AnchorScope::Session);
+        assert!(content.structure.truncated);
+        assert_eq!(content.structure.stories[0].blocks.len(), 5);
     }
 
     #[test]
@@ -4626,7 +5072,7 @@ mod tests {
         let options = Resolved::new(&ExportOptions::new(RevisionView::Accepted)).unwrap();
         let mut exporter = Exporter::new(&options, None, 0, AnchorScope::Session, false);
         exporter.budget.max_visited = 5;
-        let content = walk_with(&doc, exporter);
+        let content = walk_with(&doc, exporter).structure;
         assert!(content.truncated);
         let texts: Vec<String> = content.stories[0]
             .blocks
@@ -4636,7 +5082,7 @@ mod tests {
                     .inlines
                     .iter()
                     .map(|inline| match &inline.content {
-                        InlineKind::Text { text } => text.as_str(),
+                        InlineKind::Text { text, .. } => text.as_str(),
                         _ => "",
                     })
                     .collect(),

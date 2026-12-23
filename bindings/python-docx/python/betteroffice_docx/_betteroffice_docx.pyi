@@ -1,5 +1,5 @@
 import os
-from typing import TypedDict, Any, Mapping, final
+from typing import TypedDict, Any, Iterator, Literal, Mapping, final, overload
 
 class PngTarget(TypedDict):
     page: int
@@ -29,7 +29,7 @@ class ExportError(DocxError):
     failure: dict[str, Any]
 
 def render_docx_markdown(
-    content: Mapping[str, Any], *, max_bytes: int = ...
+    content: Mapping[str, Any], *, max_bytes: int = ..., block_markers: bool = ...
 ) -> dict[str, Any]: ...
 
 @final
@@ -214,6 +214,205 @@ class Png:
     def __len__(self) -> int: ...
 
 @final
+class PdfWarning:
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def kind(self) -> Literal[
+        "text_shadow_dropped",
+        "effect_dropped",
+        "picture_rasterized",
+        "image_undecodable",
+        "font_substituted",
+        "font_collection_index_ignored",
+        "font_variation_ignored",
+        "font_embedded_whole",
+        "link_scheme_rejected",
+        "destination_missing",
+        "vertical_text_unsupported",
+        "op_unsupported",
+        "text_unmapped",
+        "other",
+    ]: ...
+    @property
+    def name(self) -> str | None: ...
+
+@final
+class PdfExport:
+    @property
+    def bytes(self) -> bytes: ...
+    @property
+    def warnings(self) -> list[PdfWarning]: ...
+    def write(self, path: str | os.PathLike[str]) -> None: ...
+    def __len__(self) -> int: ...
+
+@final
+class PageChartSeries:
+    @property
+    def name(self) -> str | None: ...
+    @property
+    def categories(self) -> list[str]:
+        """The series' own labels, when they differ from the chart's."""
+    @property
+    def values(self) -> list[float | None]:
+        """The numbers cached in the file; None is a blank.
+
+        Shorter than the categories when the last ones are blank.
+        """
+    @property
+    def x_values(self) -> list[float | None]:
+        """Scatter and bubble charts only."""
+    @property
+    def bubble_sizes(self) -> list[float | None]: ...
+    @property
+    def number_format(self) -> str | None:
+        """The format code of the values, such as ``0%``."""
+
+@final
+class PageChart:
+    @property
+    def chart_type(self) -> str: ...
+    @property
+    def title(self) -> str | None: ...
+    @property
+    def alt_text(self) -> str | None: ...
+    @property
+    def categories(self) -> list[str]:
+        """The labels of the first series that has any."""
+    @property
+    def series(self) -> list[PageChartSeries]: ...
+    @property
+    def omitted_series(self) -> int:
+        """Series left out by the reader's limits of 64 plots and 1,024 series; 0 when
+        the chart is whole."""
+    @property
+    def omitted_points(self) -> int:
+        """Points left out by the reader's limits of 100,000 a series and 200,000 a
+        chart; 0 when the chart is whole."""
+
+@final
+class PageImage:
+    @property
+    def rel_id(self) -> str | None: ...
+    @property
+    def alt_text(self) -> str | None: ...
+    @property
+    def width(self) -> float:
+        """In points."""
+    @property
+    def height(self) -> float:
+        """In points."""
+
+@final
+class PageTableCell:
+    @property
+    def text(self) -> str:
+        """The lines on this page."""
+    @property
+    def grid_span(self) -> int | None:
+        """Columns the cell covers; None is one."""
+    @property
+    def v_merge(self) -> str | None:
+        """``restart`` or ``continue`` in a vertical merge."""
+    @property
+    def tables(self) -> list[PageTable]: ...
+
+@final
+class PageTableRow:
+    @property
+    def index(self) -> int:
+        """Zero-based in the whole table."""
+    @property
+    def cells(self) -> list[PageTableCell]: ...
+    @property
+    def repeated_header(self) -> bool:
+        """True when a header row is shown again on this page."""
+    @property
+    def continued_from_previous(self) -> bool:
+        """True when it begins on an earlier page, or in an earlier column.
+        Always False for a row of a nested table."""
+    @property
+    def continued_on_next(self) -> bool:
+        """True when it goes on over the next page or column. Always
+        False for a row of a nested table."""
+
+@final
+class PageTable:
+    @property
+    def rows(self) -> list[PageTableRow]:
+        """The rows on this page."""
+    @property
+    def continued_from_previous(self) -> bool:
+        """True when it begins on an earlier page, or in an earlier column."""
+    @property
+    def continued_on_next(self) -> bool:
+        """True when it goes on over the next page or column."""
+
+@final
+class PageParagraph:
+    @property
+    def id(self) -> str | None: ...
+    @property
+    def text(self) -> str:
+        """The lines on this page."""
+    @property
+    def outline_level(self) -> int | None:
+        """0 is the top heading level."""
+    @property
+    def marker(self) -> str | None:
+        """The list number or bullet, which `text` leaves out."""
+    @property
+    def in_table(self) -> bool: ...
+    @property
+    def continued_from_previous(self) -> bool:
+        """True when it begins on an earlier page; in a table also in an earlier column."""
+    @property
+    def continued_on_next(self) -> bool:
+        """True when it goes on over the next page; in a table also over the next column."""
+
+@final
+class Page:
+    @property
+    def index(self) -> int:
+        """Zero-based, as ``render_png`` takes it."""
+    @property
+    def text(self) -> str:
+        """The body in reading order: paragraphs and table rows start a new line, tabs
+        stand between cells. An equation reads as its characters in the order they
+        are painted, without its structure."""
+    @property
+    def paragraphs(self) -> list[PageParagraph]:
+        """Table cells included, a repeated header row left out."""
+    @property
+    def tables(self) -> list[PageTable]: ...
+    @property
+    def images(self) -> list[PageImage]: ...
+    @property
+    def charts(self) -> list[PageChart]: ...
+    @property
+    def header(self) -> str: ...
+    @property
+    def footer(self) -> str: ...
+    @property
+    def notes(self) -> str:
+        """The footnotes and endnotes on this page."""
+
+@final
+class Pages:
+    @property
+    def page_count(self) -> int:
+        """Pages of the whole document."""
+    @property
+    def pages(self) -> list[Page]: ...
+    def __len__(self) -> int:
+        """Pages read."""
+    @overload
+    def __getitem__(self, index: int, /) -> Page: ...
+    @overload
+    def __getitem__(self, index: slice, /) -> tuple[Page, ...]: ...
+    def __iter__(self) -> Iterator[Page]: ...
+
+@final
 class KeptParagraph:
     @property
     def part(self) -> str: ...
@@ -318,6 +517,7 @@ class Document:
         include_formatting: bool = ...,
         max_blocks: int = ...,
         max_bytes: int = ...,
+        block_markers: bool = ...,
     ) -> dict[str, Any]: ...
     def list_content_controls(
         self,
@@ -341,7 +541,16 @@ class Document:
     def register_image(
         self, rel_id: str, data: bytes, *, scope: str = ..., part: str | None = ...
     ) -> None: ...
+    def read_pages(self, start: int, limit: int | None) -> Pages: ...
     def render_png(self, target: PngTarget, *, scale: float = ...) -> Png: ...
+    def export_pdf(
+        self,
+        *,
+        pages: list[int] | None = ...,
+        title: str | None = ...,
+        author: str | None = ...,
+        max_bytes: int | None = ...,
+    ) -> PdfExport: ...
     def render_display_list_png(self, display_list: DisplayList, page: int = ...) -> Png: ...
     def save(
         self,

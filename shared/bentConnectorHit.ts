@@ -1,13 +1,25 @@
 type Point = { x: number; y: number };
 
-const presets = new Set(['bentConnector2', 'bentConnector3', 'bentConnector4', 'bentConnector5']);
+const bentPresets = new Set(['bentConnector2', 'bentConnector3', 'bentConnector4', 'bentConnector5']);
+const zeroAxisPresets = new Set([
+  'line', 'straightConnector1', 'curvedConnector2', 'curvedConnector3', 'curvedConnector4', 'curvedConnector5',
+]);
 
-export function bentConnectorHit(shape: {
+type ConnectorShape = {
   geometry: string; x: number; y: number; w: number; h: number;
   stroke?: { width: number; join?: 'round' | 'bevel' | 'miter' } | null;
   path: readonly { type: string; x?: number; y?: number }[];
-}) {
-  if (!presets.has(shape.geometry)) return undefined;
+};
+
+type ConnectorHit = {
+  segments: [Point, Point][];
+  joins: [Point, Point, Point][];
+  tolerance: number;
+  miterRadius: number;
+};
+
+export function connectorHit(shape: ConnectorShape): ConnectorHit | undefined {
+  if (!bentPresets.has(shape.geometry)) return zeroAxisConnectorHit(shape);
   const segments: [Point, Point][] = [];
   const joins: [Point, Point, Point][] = [];
   if (!shape.stroke || !Number.isFinite(shape.stroke.width) || shape.stroke.width <= 0) {
@@ -34,7 +46,19 @@ export function bentConnectorHit(shape: {
   return { segments, joins, tolerance: Math.max(3, radius), miterRadius };
 }
 
-export function containsBentConnector(hit: NonNullable<ReturnType<typeof bentConnectorHit>>, point: Point): boolean {
+function zeroAxisConnectorHit(shape: ConnectorShape): ConnectorHit | undefined {
+  if (!zeroAxisPresets.has(shape.geometry)) return undefined;
+  if (!((shape.w > 0 && shape.h === 0) || (shape.h > 0 && shape.w === 0))) return undefined;
+  if (!shape.stroke || !Number.isFinite(shape.stroke.width) || shape.stroke.width <= 0) return undefined;
+  return {
+    segments: [[{ x: shape.x, y: shape.y }, { x: shape.x + shape.w, y: shape.y + shape.h }]],
+    joins: [],
+    tolerance: Math.max(3, shape.stroke.width / 2),
+    miterRadius: 0,
+  };
+}
+
+export function containsConnector(hit: ConnectorHit, point: Point): boolean {
   return hit.segments.some(([a, b]) => {
     const dx = Math.max(Math.min(a.x, b.x) - point.x, point.x - Math.max(a.x, b.x), 0);
     const dy = Math.max(Math.min(a.y, b.y) - point.y, point.y - Math.max(a.y, b.y), 0);

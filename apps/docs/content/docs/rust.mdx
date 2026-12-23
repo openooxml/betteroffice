@@ -136,6 +136,8 @@ let content = document.export_structured(&ExportOptions {
 let markdown = document.export_markdown(&ExportOptions::new(RevisionView::Markup))?;
 ```
 
+`InlineKind::Text` keeps the stored `text` for offsets. When a symbol font
+changes what a reader sees, Markdown uses the inline's `display_text`.
 The export reads edits made through the model, lists omitted and unsupported
 content in `diagnostics`, and returns `Error::Export` for unusable limits. The
 same content comes from `docx_edit::structured` for a live `EditingDoc` or raw
@@ -160,9 +162,9 @@ let named = document.find_content_controls(&query, &ContentControlsOptions::defa
 ```
 
 Ids and anchors address the returned snapshot. A live `EditingDoc` lists the same
-controls with its version and fills plain- and rich-text ones through
-`setContentControlText` steps of `apply_edits`; the `Document` facade has no
-fill.
+controls with its version, fills plain- and rich-text ones through
+`setContentControlText` steps of `apply_edits` and ticks checkboxes through
+`setCheckbox` steps; the `Document` facade has no fill.
 
 A live `EditingDoc`, or the `EditSessionCore` that wraps it, saves natively with
 `save_docx`: unchanged parts and paragraphs keep their source bytes, edited body
@@ -184,18 +186,12 @@ the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update
 it integrates completely and the native save can write the result. Otherwise it returns the
 error and changes nothing.
 
-`Document::propose` stages a `ProposalRequest` of batch steps for review without changing
-the document, and refuses one that `apply_edits` would refuse. `proposals`,
-`preview_proposal` and, with `raster`, `render_proposal` show it; `accept_proposal` applies
-it, `accept_proposal_tracked` records it as tracked changes by its `agent_id` at a given date,
-and `reject_proposal` drops it. A proposal whose target paragraphs changed since is refused
-as stale unless forced. Proposals belong to one replica and are not synced.
-
-`compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
-DOCX files into tracked changes, with the same output as the JavaScript `compareDocx`.
-It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or
-`CompareResult::Refused` with diagnostics, including a comparison the native save cannot
-write yet. Python does not offer it.
+`compare_docx(original, revised, &CompareOptions::new(author, date))` tracks body text
+and supported run formatting changes between two DOCX files. For text-only changes,
+the native writer refuses comparisons that require writing unsourced tabs or body stories
+with comment ranges. JavaScript `compareDocx` can redline these cases.
+The result is `CompareResult::Compared` with the redlined bytes, text edits and diagnostics,
+or `CompareResult::Refused` with diagnostics. Python does not offer comparison.
 
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
@@ -239,6 +235,9 @@ for slide in &read.content.slides {
 }
 let markdown = betteroffice_pptx::export_pptx_markdown(&pptx_bytes, &options)?;
 ```
+
+When a symbol font changes what a reader sees, Markdown uses the run's
+`display_text`.
 
 ## PowerPoint comments
 
@@ -309,8 +308,12 @@ cargo add betteroffice-docx --no-default-features --features raster,fonts-latin
 cargo add betteroffice-pptx --no-default-features --features raster,fonts-latin
 ```
 
-Without a font feature the PPTX crate has no faces of its own: rendering a slide
-that has text fails until you register a face with `register_font`.
+A PNG render never fails for a missing font. It draws the stand-in face and lists
+each one in `substitutions`, with the family requested, the face used, a
+`reason` and the number of text `runs`. `RenderOptions { fonts: FontPolicy::Strict, .. }`
+fails the render instead, and `fonts_used()` on `Document`, `Presentation` and
+`Workbook` lists the families and scripts a file needs so you can register them first.
+Native builds fall back to a built-in Latin face; WebAssembly builds have none.
 
 `render_slide` returns a display list and hit-test metadata. With the `raster` feature enabled, `render_png`
 produces PNG bytes and reads embedded images from the presentation. SVG pictures
@@ -321,17 +324,6 @@ skipped and counted in `skipped_images`.
 
 PPTX saves preserve untouched parts and patch edited slides to retain unsupported
 XML. The ZIP container is rebuilt, so the complete file may differ byte for byte.
-
-## Layout check
-
-`check(CheckScope::All)` on `Document`, `Presentation` and `Workbook` lists layout
-problems with an anchor, page, bounds and severity: PPTX text overflow, shapes off
-the slide and substituted fonts, XLSX cells that show `####` and formula errors,
-DOCX tables or images wider than the text area, and pictures not drawn.
-`CheckScope::ChangedSince(version)` reports problems in what changed since a
-version that an earlier `check(All)` of the same handle recorded, and refuses
-other versions with `CheckError::UnknownVersion`. `check_with` takes
-`CheckOptions` thresholds.
 
 ## Format APIs
 
@@ -353,10 +345,10 @@ other versions with `CheckError::UnknownVersion`. `check_with` takes
 | `betteroffice-fonts-cjk` | Embedded CJK faces through `betteroffice-fonts-cjk-sc`, `betteroffice-fonts-cjk-tc`, `betteroffice-fonts-cjk-jp`, `betteroffice-fonts-cjk-kr` and `betteroffice-fonts-cjk-serif-sc`, one crate per face. Enabled by the `fonts-cjk` feature. |
 | `betteroffice-ooxml-text` | Shared text shaping, measurement, line breaking, and bidirectional text. |
 | `betteroffice-ooxml-diff` | The bounded token LCS diff behind PPTX proposal previews and DOCX comparison. |
-| `betteroffice-ooxml-edit` | The edit versions, refusals, outcomes and proposal ids the DOCX, XLSX and PPTX editors share. |
 | `betteroffice-drawingml` | The DrawingML colors, themes, shape models, and preset geometry shared by all three formats. |
 | `betteroffice-metafile` | Bounded EMF, EMF+ and WMF replay into vector drawings and SVG. |
 | `betteroffice-ooxml-raster` | The tiny-skia helpers the raster backends share: PNG encoding, colors, paths, and glyph outlines. For native builds. |
+| `betteroffice-ooxml-pdf` | A format-neutral PDF page model and writer: paths, clips, transparency groups and deterministic output. No engine exports through it yet. |
 | `betteroffice-docx-parse` | WordprocessingML parsing, typed relationship models, and the typed document model. |
 | `betteroffice-docx-layout` | DOCX pagination, line flow, tables, floats, notes, and display lists. |
 | `betteroffice-docx-edit` | CRDT editing and history for DOCX. |

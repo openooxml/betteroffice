@@ -12,10 +12,10 @@ pub struct SnapshotGraphBuilder {
     indices_growth: MapGrowth<(Option<SheetId>, String), usize>,
     tables_growth: MapGrowth<String, Table>,
     deps_growth: MapGrowth<NodeKey, NodeEntry>,
-    reverse_growth: MapGrowth<SheetId, Vec<(CellRange, NodeKey)>>,
+    reverse_growth: MapGrowth<SheetId, SheetEdges>,
     volatile_growth: SetGrowth<NodeKey>,
     spills_growth: MapGrowth<NodeKey, CellRange>,
-    spill_sheets_growth: MapGrowth<SheetId, Vec<(NodeKey, CellRange)>>,
+    spill_sheets_growth: MapGrowth<SheetId, SheetSpills>,
     asts_growth: MapGrowth<String, Arc<Expr>>,
     migrated_entries: usize,
     phase: u8,
@@ -384,8 +384,16 @@ impl SnapshotGraphBuilder {
                         continue;
                     };
                     if self.table.is_none() {
+                        let style = table
+                            .created
+                            .as_ref()
+                            .and_then(|created| created.style.as_ref());
                         let bytes = admit(
-                            table.name.len().saturating_add(size_of::<Table>()),
+                            table
+                                .name
+                                .len()
+                                .saturating_add(style.map_or(0, String::len))
+                                .saturating_add(size_of::<Table>()),
                             max_bytes,
                         )?;
                         let mut columns = Vec::new();
@@ -400,6 +408,7 @@ impl SnapshotGraphBuilder {
                             totals_rows: table.totals_rows,
                             columns,
                             style: Vec::new(),
+                            created: table.created.clone(),
                         });
                         self.column = 0;
                         return Ok((false, 1, bytes));
@@ -485,7 +494,13 @@ impl SnapshotGraphBuilder {
                                 .reverse
                                 .pop_first()
                                 .ok_or_else(|| "snapshot reverse edges are missing".to_owned())?;
-                            self.graph.by_sheet.insert(sheet, edges.finish()?);
+                            self.graph.by_sheet.insert(
+                                sheet,
+                                SheetEdges {
+                                    edges: edges.finish()?,
+                                    ..SheetEdges::default()
+                                },
+                            );
                         }
                         return Ok((false, 1, bytes));
                     }
@@ -503,7 +518,8 @@ impl SnapshotGraphBuilder {
                                 .spills
                                 .pop_first()
                                 .ok_or_else(|| "snapshot spill edges are missing".to_owned())?;
-                            self.graph.spills_by_sheet.insert(sheet, edges.finish()?);
+                            let spills = self.graph.spills_by_sheet.entry(sheet).or_default();
+                            *spills.edges_mut() = edges.finish()?;
                         }
                         return Ok((false, 1, bytes));
                     }
@@ -647,6 +663,6 @@ mod tests {
         let graph = builder.finish().unwrap();
         assert_eq!(graph.deps.len(), 50_000);
         assert_eq!(graph.volatile.len(), 50_000);
-        assert_eq!(graph.by_sheet[&SheetId(0)].len(), 50_000);
+        assert_eq!(graph.by_sheet[&SheetId(0)].edges.len(), 50_000);
     }
 }

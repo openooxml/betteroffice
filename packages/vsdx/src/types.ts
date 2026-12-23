@@ -40,7 +40,16 @@ export interface GeometryPathCommand { type: string; [key: string]: number | str
 export interface TextDiagnostic { category: 'integrity' | 'fidelity'; code: string; detail: string; }
 export interface TextRun { text: string; family: string; sizeIn: number; bold: boolean; italic: boolean; underline: boolean; smallCaps: boolean; superscript: boolean; subscript: boolean; letterSpacing: number; color: string; diagnostics?: TextDiagnostic[]; }
 export interface TextParagraph { runs: TextRun[]; }
-export interface PositionedLine { x: number; y: number; width: number; height: number; start: number; end: number; caretStops: Array<{ position: number; x: number; y: number }>; }
+export interface PositionedLine {
+  x: number; y: number; width: number; height: number; start: number; end: number;
+  caretStops: Array<{ position: number; x: number; y: number }>;
+  glyphRuns?: Array<{
+    fontId: number; start: number; end: number; sizeIn: number; color: string;
+    glyphs: Array<{ id: number; x: number; y: number; cluster: number; advance: number }>;
+    syntheticBold: boolean; syntheticItalic: boolean;
+    underline?: { x: number; y: number; width: number; height: number };
+  }>;
+}
 interface PrimitiveBase { id: string; zOrder: number; }
 export interface ShapeShadow { color: string; blurIn: number; offsetXIn: number; offsetYIn: number; }
 export interface ShapePrimitive extends PrimitiveBase { kind: 'shape'; path: GeometryPathCommand[]; fill?: Paint; stroke?: Stroke; shadow?: ShapeShadow; transform?: Affine; diagnostics?: TextDiagnostic[]; }

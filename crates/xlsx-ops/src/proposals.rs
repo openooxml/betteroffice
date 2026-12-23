@@ -1,7 +1,6 @@
 //! HITL agent-proposal store: pending agent edits held out of the workbook
 //! until a human accepts or rejects. display texts are captured upstream.
 
-use ooxml_edit::ProposalIds;
 use serde::{Deserialize, Serialize};
 use xlsx_model::CellValue;
 
@@ -54,7 +53,7 @@ pub struct Proposal {
 /// the session's live set of pending proposals, with a monotonic id counter.
 #[derive(Debug, Clone, Default)]
 pub struct ProposalSet {
-    ids: ProposalIds,
+    next_id: u64,
     proposals: Vec<Proposal>,
 }
 
@@ -66,19 +65,20 @@ impl ProposalSet {
     #[doc(hidden)]
     pub fn with_id_counter(next_id: u64) -> Self {
         Self {
-            ids: ProposalIds::after(next_id),
+            next_id,
             proposals: Vec::new(),
         }
     }
 
     #[doc(hidden)]
     pub fn id_counter(&self) -> u64 {
-        self.ids.last()
+        self.next_id
     }
 
     /// allocate the next proposal id (`p1`, `p2`, ...).
     pub fn next_id(&mut self) -> String {
-        self.ids.allocate()
+        self.next_id += 1;
+        format!("p{}", self.next_id)
     }
 
     pub fn add(&mut self, proposal: Proposal) {

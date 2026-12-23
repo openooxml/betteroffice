@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { isRtl, resolveLocale } from "./locale";
 import en from "./i18n/en.json";
 import ar from "./i18n/ar.json";
+import da from "./i18n/da.json";
 import de from "./i18n/de.json";
 import es from "./i18n/es.json";
 import fr from "./i18n/fr.json";
@@ -63,6 +64,7 @@ describe("resolveLocale", () => {
 
   test("falls back to the primary subtag when shipped", () => {
     expect(resolveLocale(["de-AT"])).toBe("de");
+    expect(resolveLocale(["da-DK"])).toBe("da");
     expect(resolveLocale(["es-419"])).toBe("es");
     expect(resolveLocale(["en-GB"])).toBe("en");
     expect(resolveLocale(["fr-BE"])).toBe("fr");
@@ -109,6 +111,7 @@ describe("desktop locale files", () => {
   const locales: Record<string, Tree> = {
     en,
     ar,
+    da,
     de,
     es,
     fr,

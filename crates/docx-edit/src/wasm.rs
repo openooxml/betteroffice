@@ -818,19 +818,46 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// The faces of each character of `alphabet` typed into the laid-out text run
+    /// at display position `position`: `{"faces":[[display,measured,metrics],…],
+    /// "latin","eastAsia"}`, each face null where that path would not take the
+    /// character as plain text; undefined before a region pass or off any text run.
+    pub fn echo_faces_json(
+        &self,
+        position: f64,
+        alphabet: &str,
+        line_start: f64,
+        line_end: f64,
+    ) -> Option<String> {
+        self.core
+            .echo_faces_json(position, alphabet, line_start, line_end)
+    }
+
     /// Typing echo model of one font at one shaping size from this session's
     /// resident font store: `{"horizontal","glyphIds","advances","kerning",
     /// "unsafePairs"}`, indexed by the characters of `alphabet`. `kern` is the
-    /// run's kerning gate. Errors for an unknown font or a non-positive size.
+    /// run's kerning gate and `language` its BCP-47 shaping language (absent for
+    /// none). With `known`, the pairs are only those with a character from
+    /// `known` on, for a caller that holds the pairs of the first `known`.
+    /// Errors for an unknown font or a non-positive size.
     pub fn echo_glyph_set_json(
         &self,
         font_id: u32,
         size: f32,
         kern: bool,
         alphabet: &str,
+        language: Option<String>,
+        known: Option<u32>,
     ) -> Result<String, JsValue> {
         self.core
-            .echo_glyph_set_json(font_id, size, kern, alphabet)
+            .echo_glyph_set_json(
+                font_id,
+                size,
+                kern,
+                language.as_deref(),
+                alphabet,
+                known.unwrap_or(0) as usize,
+            )
             .map_err(JsValue::from)
     }
 
@@ -2557,9 +2584,15 @@ impl EditSession {
 
     /// [`EditSession::export_structured_json`] rendered as Markdown from the same read:
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
-    pub fn export_markdown_json(&self, options: &str) -> Result<String, JsValue> {
+    /// `markdown_options` is `{"maxBytes"?,"blockMarkers"?}`.
+    pub fn export_markdown_json(
+        &self,
+        options: &str,
+        markdown_options: Option<String>,
+    ) -> Result<String, JsValue> {
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
         self.core
-            .export_markdown_json(options)
+            .export_markdown_json_with_options(options, markdown_options)
             .map_err(JsValue::from)
     }
 
@@ -2658,6 +2691,8 @@ impl EditSession {
     /// then pass the saved bytes to [`EditSession::finish_compared_docx_json`], or the save
     /// failure to [`EditSession::fail_compared_docx_json`]. Malformed options and internal
     /// failures throw.
+    /// A refusal with a `standalone` field carries the finished result for a pair with formatting
+    /// changes.
     pub fn compare_docx_json(
         &self,
         original: &[u8],
@@ -3018,6 +3053,13 @@ impl EditSession {
         self.core.resolve_comment(comment_id).map_err(JsValue::from)
     }
 
+    /// @internal Whether any anchor resolves. Errors only on an unknown comment id.
+    pub fn has_live_comment_anchor(&self, comment_id: &str) -> Result<bool, JsValue> {
+        self.core
+            .has_live_comment_anchor(comment_id)
+            .map_err(JsValue::from)
+    }
+
     /// Where the kept empty inline elements of the source sit now:
     /// `[{"story","offset","ordinal","xml"}, …]` in story-global UTF-16
     /// units, by story, offset and source order.
@@ -3143,10 +3185,17 @@ pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> Result<String
     crate::session::free::export_docx_structured_json(bytes, options).map_err(JsValue::from)
 }
 
-/// [`export_docx_structured_json`] rendered as Markdown.
+/// [`export_docx_structured_json`] rendered as Markdown; `markdown_options` is
+/// `{"maxBytes"?,"blockMarkers"?}`.
 #[wasm_bindgen]
-pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
-    crate::session::free::export_docx_markdown_json(bytes, options).map_err(JsValue::from)
+pub fn export_docx_markdown_json(
+    bytes: &[u8],
+    options: &str,
+    markdown_options: Option<String>,
+) -> Result<String, JsValue> {
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    crate::session::free::export_docx_markdown_json_with_options(bytes, options, markdown_options)
+        .map_err(JsValue::from)
 }
 
 /// The content controls of DOCX bytes as a snapshot; `options` as for
@@ -3168,14 +3217,14 @@ pub fn find_docx_content_controls_json(
 }
 
 /// Renders structured content as Markdown: `content` is a schema-version-1 export and
-/// `options` is `{"maxBytes"?}`.
+/// `options` is `{"maxBytes"?,"blockMarkers"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
     crate::session::free::render_docx_markdown_json(content, options).map_err(JsValue::from)
 }
 
 /// Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
-/// export and `options` is `{"maxBytes"?,"pageMarkers"?}`.
+/// export and `options` is `{"maxBytes"?,"pageMarkers"?,"blockMarkers"?}`.
 #[wasm_bindgen]
 pub fn render_docx_markdown_with_pages_json(
     content: &str,
@@ -4272,7 +4321,10 @@ mod tests {
         );
         let markdown = envelope(
             &session
-                .export_markdown_json(r#"{"revisionView":"markup","includeFormatting":false}"#)
+                .export_markdown_json(
+                    r#"{"revisionView":"markup","includeFormatting":false}"#,
+                    None,
+                )
                 .unwrap(),
         );
         assert_eq!(markdown["ok"], true);
@@ -4625,7 +4677,7 @@ mod tests {
         assert_eq!(exported["content"]["anchorScope"], "snapshot");
         let rendered =
             envelope(&render_docx_markdown_json(&exported["content"].to_string(), "{}").unwrap());
-        let markdown = envelope(&export_docx_markdown_json(&batch_docx(), options).unwrap());
+        let markdown = envelope(&export_docx_markdown_json(&batch_docx(), options, None).unwrap());
         assert_eq!(rendered, markdown);
         let refused = envelope(
             &render_docx_markdown_json(&exported["content"].to_string(), r#"{"maxBytes":1}"#)
@@ -6220,6 +6272,38 @@ mod tests {
         assert_eq!(
             session.core.engine.doc().story_segments("body").unwrap(),
             before
+        );
+    }
+}
+
+#[cfg(test)]
+mod web_font_tests {
+    use betteroffice_fonts::{
+        Codec, DecodeError, FaceError, WOFF2T_MAX_OUTPUT, decode_face, decode_font_face_js,
+    };
+    use sha2::{Digest, Sha256};
+
+    const LIBERATION_SANS: &[u8] = include_bytes!("../tests/fonts/LiberationSans-Regular.woff2");
+    const REFERENCE_SHA256: &str =
+        "feebf004d8309fbe8db59e54b52129b13ba3fa0e0ab6ada17535871fb754c6c5";
+
+    #[test]
+    fn liberation_sans_matches_reference_decoder() {
+        let decoded = decode_face(LIBERATION_SANS, None, Codec::Woff2, WOFF2T_MAX_OUTPUT).unwrap();
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&decoded.font)),
+            REFERENCE_SHA256
+        );
+    }
+
+    #[test]
+    fn decodes_liberation_sans_through_the_worker_entry() {
+        let decoded = decode_font_face_js(LIBERATION_SANS, "woff2", None, None).unwrap();
+        assert!(decoded.font.starts_with(b"\0\x01\0\0"));
+        assert_eq!(decoded.payload, None);
+        assert_eq!(
+            decode_font_face_js(LIBERATION_SANS, "woff2", Some(&[]), None),
+            Err(FaceError::Decode(DecodeError::Woff2Reconstruction))
         );
     }
 }

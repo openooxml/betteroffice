@@ -11,7 +11,8 @@
 import React from 'react';
 import type { CSSProperties } from 'react';
 import { useTranslation } from '../../i18n';
-import { createT, en } from '@betteroffice/docx-i18n';
+import { createT } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
 import type { TFunction } from '@betteroffice/docx-i18n';
 
 // Print data helpers are framework-agnostic and live in core as the single

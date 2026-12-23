@@ -14,10 +14,13 @@
  * 4. Selection changes → compute rects → update overlay
  */
 
+import { docxInputText } from '../../../../../shared/docxText';
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
-import React, { useEffect, useRef, useState, useCallback, useMemo, useId, forwardRef, memo } from 'react';
+import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
+import { docxCommandController } from '../../commands/createDocxCommandStore';
+import { DocxCommandContext } from '../../commands/DocxCommandProvider';
 
 // Internal components
 import {
@@ -128,6 +131,7 @@ import {
 import { useLayoutTriggers } from './hooks/useLayoutTriggers';
 import { useRevisionPreview } from './hooks/useRevisionPreview';
 import { TableInsertButton } from './overlays/TableInsertButton';
+import type { TrackedChangesOptions } from '../sidebar/trackedChanges';
 import { HyperlinkPopup, type HyperlinkPopupData } from '../ui/HyperlinkPopup';
 import {
   applyYrsToolbarFormatting,
@@ -255,6 +259,7 @@ export interface PagedEditorProps {
   zoom?: number;
   /** Reveal hidden text in the layout instead of hiding it. */
   showHiddenText?: boolean;
+  revisionAppearance?: TrackedChangesOptions['appearance'];
   /** Callback when Yrs content changes. */
   onYrsContentChange?: () => void;
   /** Callback when the native Yrs undo/redo availability changes. */
@@ -330,8 +335,7 @@ export interface PagedEditorProps {
   onAnchorPositionsChange?: (positions: Map<string, number>) => void;
   /** Comment ids whose sticky yrs coverage should be projected into sidebar anchors. */
   sidebarCommentIds?: readonly (string | number)[];
-  /** yrs-authoritative tracked-change list, emitted while standard yrs input is active. */
-  onYrsTrackedChangesChange?: (result: TrackedChangesResult) => void;
+  beginTrackedChangesRead?: () => { deliver(result: TrackedChangesResult): void };
   /** Sticky yrs selection inside the open part, in that part's display positions. */
   onYrsPartSelectionChange?: (part: PartEdit, selection: { from: number; to: number }) => void;
   /**
@@ -575,6 +579,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       pageGap = DEFAULT_PAGE_GAP,
       zoom = 1,
       showHiddenText = false,
+      revisionAppearance = 'default',
       onYrsContentChange,
       onYrsHistoryChange,
       onSelectionChange,
@@ -597,7 +602,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       onContextMenu,
       onAnchorPositionsChange,
       sidebarCommentIds = [],
-      onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       onTotalPagesChange,
       onLayoutComputed,
       layoutInWorker,
@@ -660,10 +665,20 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const yrsInputRef = useRef<YrsInputRef>(null);
 
     const proposalPreview = useRevisionPreview(yrsCore.session);
-    const yrsRenderEnv = useMemo<YrsRenderEnv>(() => {
+    const commands = useContext(DocxCommandContext);
+    const subscribeGridlines = useCallback((listener: () => void) => {
+      const release = commands && docxCommandController(commands)?.hold('tableGridlines');
+      const unsubscribe = commands?.subscribe(listener);
+      return () => { unsubscribe?.(); release?.(); };
+    }, [commands]);
+    const readGridlines = useCallback(() => commands?.getState('tableGridlines').active === true, [commands]);
+    const showTableGridlines = useSyncExternalStore(subscribeGridlines, readGridlines, readGridlines);
+    const yrsRenderEnv = useMemo<YrsRenderEnv & { trackedChangeAppearance?: 'word' }>(() => {
       return {
         ...documentRenderEnv(document, _theme?.colorScheme ?? {}),
         showHiddenText,
+        ...(revisionAppearance === 'word' ? { trackedChangeAppearance: revisionAppearance } : {}),
+        showTableGridlines,
         ...(proposalPreview.revisionPreview
           ? { revisionPreview: proposalPreview.revisionPreview }
           : {}),
@@ -674,6 +689,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       _theme?.colorScheme,
       document?.package.settings?.defaultTabStop,
       showHiddenText,
+      revisionAppearance,
+      showTableGridlines,
       proposalPreview,
       reservations,
       reservationSets,
@@ -1310,7 +1327,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
             const displayText = command.displayText || (collapsed ? command.href : undefined);
-            if ((collapsed || existing) && displayText) {
+            if ((collapsed || existing) && displayText && docxInputText(displayText)) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,
@@ -1888,7 +1905,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       overlayTarget: canvasOverlayTarget,
       document,
       onPositions: onAnchorPositionsChange,
-      onTracked: onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       onRanges: onViewerCommentRangesChange,
     });
     const sidebarReadsRef = useRef<SidebarRevisionReads | null>(null);
@@ -1912,10 +1929,11 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
         const target = canvasOverlayTarget ?? host?.parentElement ?? null;
         if (!target) return;
         const projectY = sidebarAnchorProjectY(host, target, displayListQueries, zoom);
+        const deliver = beginTrackedChangesRead?.().deliver;
         const { version, revisions } = sidebarReads.revisions(session);
         if (sidebarCommentIds.length === 0 && revisions.length === 0) {
           sidebarReads.deliver(
-            onYrsTrackedChangesChange,
+            deliver,
             EMPTY_TRACKED_CHANGES_RESULT,
             session,
             version
@@ -1930,7 +1948,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           session,
           storySegmentSource(session, currentStorySegments(session))
         );
-        sidebarReads.deliver(onYrsTrackedChangesChange, tracked, session, version);
+        sidebarReads.deliver(deliver, tracked, session, version);
         const hfRegions = new Map<string, 'header' | 'footer'>();
         for (const rId of document?.package?.headers?.keys() ?? []) {
           hfRegions.set(rId, 'header');
@@ -1988,7 +2006,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       displayListQueries,
       document,
       onAnchorPositionsChange,
-      onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       pagesContainerRef,
       sidebarCommentIds,
       yrsCore.session,

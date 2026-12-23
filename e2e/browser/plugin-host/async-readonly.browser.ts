@@ -300,6 +300,7 @@ test('pptx read-only refuses shape drag, resize, nudge and removal', async ({ pa
   await page.mouse.click(point.x, point.y);
   await expect(page.getByTestId('pptx-shape-selection')).toBeVisible();
   await expect(page.getByTestId('pptx-resize-se')).toBeVisible();
+  const selection = await renderedBox(page.getByTestId('pptx-shape-selection'));
   const baseline = await save(page, 'pptx');
   const original = (await pinnedEvaluate(page, () => window.__pptxPeerlessEditor.content())).slides[0]!.shapes;
   await readOnly(page, 'pptx');
@@ -310,7 +311,6 @@ test('pptx read-only refuses shape drag, resize, nudge and removal', async ({ pa
   await page.mouse.move(shape.x + 40, shape.y + 30, { steps: 4 });
   await page.mouse.up();
   await unchanged(page, 'pptx', baseline);
-  const selection = await renderedBox(page.getByTestId('pptx-shape-selection'));
   await page.mouse.move(selection.x + selection.width, selection.y + selection.height);
   await page.mouse.down();
   await page.mouse.move(selection.x + selection.width + 40, selection.y + selection.height + 30, { steps: 4 });

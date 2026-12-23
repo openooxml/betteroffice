@@ -8,7 +8,7 @@ import { isSessionRevisionInfo } from '../docx/sessionRevisionIds';
 import type {
   BlockContent, Document, ParagraphContent, RunContent, Shape, StructuredFieldContent, StructuredFieldTree,
 } from '../types/document';
-import { preloadEditWasm } from '../wasm/edit';
+import { createEditSession as createRoutedEditSession, preloadEditWasm } from '../wasm/edit';
 import initProjectionWasm, { EditSession } from '../wasm/generated/edit/docx_edit.js';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import type { YrsSession } from './index';
@@ -33,6 +33,28 @@ export async function preloadProjectionWasm(): Promise<void> {
 
 export function createEditSession(clientId: number): EditSession {
   return new EditSession(clientId);
+}
+
+export function expectCellSpacing(
+  session: Pick<YrsSession, 'encodeState'>,
+  expected?: { styleId: string; inherited: boolean }
+): void {
+  const state = Buffer.from(session.encodeState());
+  const key = 'cellEdgeContextualSpacing';
+  if (!expected) {
+    expect(state.includes(key)).toBe(false);
+    return;
+  }
+  const marker = createRoutedEditSession(1);
+  try {
+    marker.seed_opaque_sequences(JSON.stringify({ opaqueSequences: [], [key]: expected }));
+    // Strip the v1 update's single-client count and empty delete set.
+    const entry = Buffer.from(marker.encode_state()).subarray(1, -1);
+    expect(entry.includes(key)).toBe(true);
+    expect(state.includes(entry)).toBe(true);
+  } finally {
+    marker.free();
+  }
 }
 
 const PACKAGE_RELS = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -676,6 +698,17 @@ function wrapperChildren(node: unknown, kind: string): unknown[] {
   return Array.isArray(children) ? children : [];
 }
 
+function defersLinkDeletion(node: unknown, site: Site, deferred: readonly Deferral[]): boolean {
+  if (typeOf(node) !== 'deletion') return false;
+  const children = wrapperChildren(node, 'del');
+  if (children.length === 0 || !children.every((child) => typeOf(child) === 'hyperlink')) return false;
+  const atSite = (family: ProjectionFamily, kind: string) => deferred.some((entry) =>
+    entry.family === family && entry.kind === kind &&
+    entry.storyId === site.storyId && entry.paragraph === site.paragraph
+  );
+  return atSite('fields', 'hyperlink') && atSite('markers', 'del');
+}
+
 function arraySite(site: Site, path: string, paragraph: number, value: unknown): Site {
   if (path === 'blocks') return { ...site, paragraph };
   if (path === 'package.document.sections') return { storyId: 'body', paragraph: null };
@@ -856,6 +889,10 @@ class Comparison {
   private omission(value: unknown, actual: readonly unknown[], site: Site, path: string) {
     if (this.strict) return undefined;
     const candidate = actual[0];
+    if (typeOf(candidate) !== 'deletion' && defersLinkDeletion(value, site, this.deferred)) {
+      const allowance = this.allowance({ family: 'fields', kind: 'hyperlink' }, path, site);
+      if (allowance) return { allowance, children: wrapperChildren(value, 'del') };
+    }
     const feature = deferredNode(value);
     if (feature && typeOf(value) !== typeOf(candidate)) {
       const match = this.allowance(feature, path, site, trackedMoveNativeKind(value));
@@ -1086,14 +1123,20 @@ function rootDefersKeys(storyId: string, deferred: readonly Deferral[]): boolean
     entry.family === 'storiesAux' && (entry.kind === 'headerFooterStory' || entry.kind === 'noteStory'));
 }
 
-function sessionRevisionPlaceholders(document: Document): number[] {
+function sessionRevisionPlaceholders(document: Document, deferred: readonly Deferral[]): number[] {
   const ids = new Set<number>();
-  const visit = (value: unknown): void => {
+  const visit = (value: unknown, site: Site): void => {
     if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return;
     if (isSessionRevisionInfo(value)) ids.add((value as { id: number }).id);
-    for (const child of Array.isArray(value) ? value : Object.values(value)) visit(child);
+    const deferredInfo = defersLinkDeletion(value, site, deferred) ? record(value)?.info : undefined;
+    for (const child of Array.isArray(value) ? value : Object.values(value)) {
+      if (child !== deferredInfo) visit(child, site);
+    }
   };
-  for (const block of document.package.document.content) if (block.type === 'paragraph') visit(block);
+  let paragraph = 0;
+  for (const block of document.package.document.content) {
+    if (block.type === 'paragraph') visit(block, { storyId: 'body', paragraph: paragraph++ });
+  }
   return [...ids].sort((a, b) => a - b);
 }
 
@@ -1124,7 +1167,7 @@ export function check(
   }
   const packageSite = { storyId: '<package>', paragraph: null };
   comparison.compare([], native.paragraphSessionKeys.slice(offset), packageSite, 'paragraphSessionKeys');
-  comparison.compare(sessionRevisionPlaceholders(ts), native.sessionRevisionPlaceholders, packageSite,
+  comparison.compare(sessionRevisionPlaceholders(ts, native.deferred), native.sessionRevisionPlaceholders, packageSite,
     'sessionRevisionPlaceholders');
   comparison.compare([], native.createdListSites, packageSite, 'createdListSites');
   for (const [storyId, story] of actual) {

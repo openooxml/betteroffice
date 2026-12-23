@@ -2,6 +2,10 @@
 #[path = "support/page_fixture.rs"]
 mod fixture;
 
+use docx_layout::{
+    cell_layout::layout_cell_content,
+    types::{BlockExtent, LayoutBlock, TableBlock, TableExtent},
+};
 use serde_json::Value;
 
 const NS: &str = concat!(
@@ -157,6 +161,78 @@ fn laid_out_notes(document: &NoteHeavy, client_id: u64) -> Vec<PageNotes> {
     let placed: usize = pages.iter().map(|page| page.notes.len()).sum();
     assert_eq!(placed, document.notes(), "every note is placed once");
     pages
+}
+
+#[test]
+fn footnote_tables_measure_the_gaps_used_by_note_placement() {
+    let paragraph = |id, text| {
+        fixture::p(
+            id,
+            &format!(
+                r#"<w:pPr><w:pStyle w:val="Normal"/><w:spacing w:before="120" w:after="180" w:line="240" w:lineRule="exact"/><w:contextualSpacing/></w:pPr>{}"#,
+                fixture::r(text)
+            ),
+        )
+    };
+    let table = |content: &str| {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="2400" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>{content}</w:tc></w:tr></w:tbl>"#
+        )
+    };
+    let nested = table(&format!(
+        "{}{}",
+        paragraph("20001003", "Nested first"),
+        paragraph("20001004", "Nested second")
+    ));
+    let note = table(&format!(
+        "{}{}{nested}{}",
+        paragraph("20001001", "Outer first"),
+        paragraph("20001002", "Outer second"),
+        fixture::p("20001005", "")
+    ));
+    let body = format!(
+        r#"{}<w:sectPr>{WIDE_PAGE}</w:sectPr>"#,
+        fixture::p(
+            "10001000",
+            r#"<w:r><w:t>Reference</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>"#
+        )
+    );
+    let bytes = fixture::with_body_and_note(&body, &note);
+    let (engine, request) = fixture::laid_out(&bytes, 38);
+    let output: Value =
+        serde_json::from_str(&engine.layout_document_with_regions_json(&request).unwrap()).unwrap();
+    let item = &output["layout"]["pages"][0]["noteAreas"][0]["notes"][0];
+    let block = serde_json::from_value(item["blocks"][0].clone()).unwrap();
+    let measure = serde_json::from_value(item["measures"][0].clone()).unwrap();
+    let (LayoutBlock::Table(table), BlockExtent::Table(measure)) = (block, measure) else {
+        panic!("expected a note table");
+    };
+    let assert_cell_stack = |table: &TableBlock, measure: &TableExtent| {
+        let cell = &table.rows[0].cells[0];
+        let measured = &measure.rows[0].cells[0];
+        let LayoutBlock::Paragraph(first) = &cell.blocks[0] else {
+            panic!("expected a cell paragraph");
+        };
+        let attrs = first.attrs.as_ref().unwrap();
+        assert_eq!(attrs.contextual_spacing, Some(true));
+        assert_eq!(attrs.spacing.as_ref().unwrap().after, Some(12.0));
+        let placed = layout_cell_content(Some(&cell.blocks), Some(&measured.blocks), 0.0);
+        let padding = cell.padding.as_ref().map_or(0.0, |p| p.top + p.bottom);
+        let expected = placed.content_height + padding;
+        assert!(
+            (measured.height - expected).abs() < 1e-4,
+            "{} != {expected}",
+            measured.height
+        );
+    };
+    assert_cell_stack(&table, &measure);
+    let (LayoutBlock::Table(nested), BlockExtent::Table(nested_measure)) = (
+        &table.rows[0].cells[0].blocks[2],
+        &measure.rows[0].cells[0].blocks[2],
+    ) else {
+        panic!("expected a nested note table");
+    };
+    assert_cell_stack(nested, nested_measure);
 }
 
 #[test]

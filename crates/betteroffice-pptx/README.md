@@ -35,8 +35,9 @@ let png = presentation.render_png(PngTarget { slide: 0 }, &RenderOptions::defaul
 ```
 
 Display lists carry vector geometry, images, shaped text, caret data, and
-hit-test metadata. Register at least one font face before rendering a slide
-that contains text.
+hit-test metadata. With no registered font face, `render_slide` and `render_png`
+fall back to a built-in face and list it (`font_substitutions` for display
+lists, `substitutions` on PNGs) unless the policy is `FontPolicy::Strict`.
 
 `read_content`, `find_text`, `validate_edits` and `apply_edits` run
 version-checked edit batches: every step resolves against the version the host
@@ -51,6 +52,15 @@ the same for bytes and for content read earlier. Slides, shapes, stories,
 paragraphs, tables and placeholders for unrepresented objects carry session or
 snapshot anchors and source provenance, and every omission is a diagnostic.
 Text anchors are `PptxAnchor::Range` batch targets.
+When a symbol font changes what a reader sees in a text or field run, Markdown
+uses `display_text` (`displayText` in JSON) while offsets and edit guards use
+the stored `text`.
+
+Markdown includes numbered block comments by default. Set
+`PptxMarkdownOptions::block_markers` to `Some(false)` in
+`export_markdown_with_options`, `export_pptx_markdown_with_options` or
+`render_pptx_markdown` to omit them and leave `anchors` empty. The smaller
+supplied `max_bytes` applies, defaulting to 8 MiB.
 
 `pptx-edit` keeps the wasm surface for JavaScript clients. This facade exposes
 the same engine operations without its JSON argument and result wrappers.

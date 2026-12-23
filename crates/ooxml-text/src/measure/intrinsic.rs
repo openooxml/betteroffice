@@ -1,5 +1,5 @@
 use crate::font_store::FontStore;
-use crate::line_break::break_opportunities;
+use crate::line_break::word_break_opportunities_for_runs;
 
 use super::input;
 use super::line_filler::span_width;
@@ -54,10 +54,11 @@ impl Widths {
 }
 
 fn text_widths(texts: &[(&str, &PreparedText)], widths: &mut Widths) {
-    let text: String = texts.iter().map(|(text, _)| *text).collect();
+    let runs = texts.iter().map(|(text, _)| *text);
+    let text: String = runs.clone().collect();
     let mut previous = 0;
     let mut offset = 0;
-    let boundaries: Vec<usize> = break_opportunities(&text)
+    let boundaries: Vec<usize> = word_break_opportunities_for_runs(&text, runs)
         .into_iter()
         .map(|boundary| {
             offset += text[previous..boundary.byte_index].encode_utf16().count();
@@ -117,6 +118,11 @@ pub fn measure_intrinsic_widths(
         indent.validate()?;
     }
     let stops = attrs.and_then(|attrs| attrs.tabs.as_deref()).unwrap_or(&[]);
+    let default_tab_twips = if request.authoritative_shaping {
+        tabs::default_interval_twips(attrs.and_then(|attrs| attrs.default_tab_stop_twips))
+    } else {
+        tabs::DEFAULT_TAB_INTERVAL_TWIPS
+    };
     input::validate_tabs(stops)?;
     let left = indent.and_then(|indent| indent.left).unwrap_or(0.0);
     let right = indent.and_then(|indent| indent.right).unwrap_or(0.0);
@@ -171,6 +177,7 @@ pub fn measure_intrinsic_widths(
                     tabs::px_to_twips(left),
                     following_width(&prepared[index + 1..]),
                     f32::MAX,
+                    default_tab_twips,
                 )
                 .width;
                 widths.add(advance, advance > 0.0);
@@ -241,6 +248,7 @@ mod tests {
                         floating_zones: None,
                         paragraph_y_offset: None,
                         authoritative_shaping: input.authoritative_shaping,
+                        in_table_cell: false,
                     };
                     let prepared = prepare_runs(&store, &request).unwrap();
                     let PreparedRun::Text(text) = &prepared[0] else {

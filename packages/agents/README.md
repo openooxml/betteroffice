@@ -16,6 +16,32 @@ Requires Node.js 22.12 or later.
 
 ## Usage
 
+### Programmatic use
+
+```ts
+import { DocumentToolError, openDocument } from '@betteroffice/agents';
+
+try {
+  const document = await openDocument(bytes, { engine: 'auto' });
+  try {
+    const result = await document.exportMarkdown();
+    if (result.ok) console.log(result.content.markdown);
+    else console.error(result.failure.message);
+  } finally {
+    document.close();
+  }
+} catch (error) {
+  if (error instanceof DocumentToolError) console.error(error.code, error.message);
+  else throw error;
+}
+```
+
+`openDocument` detects DOCX, XLSX or PPTX from the input bytes. Pass `format` to
+require a match. `engine` defaults to `'auto'`, which tries native first and falls
+back to WebAssembly. Explicit `'native'` and `'wasm'` selections throw
+`DocumentToolError` with code `ENGINE_UNAVAILABLE` if the selected engine cannot load.
+Check `document.format` to narrow the handle before passing format-specific Markdown options.
+
 ### MCP server
 
 ```bash
@@ -143,14 +169,15 @@ beside a tracked run retains its existing behavior.
 
 | tool | purpose |
 | --- | --- |
-| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs. |
+| `office_files` | List DOCX, XLSX and PPTX files, subdirectories and open document IDs. An unsaved document from `office_create` has `open[].path` set to `null`. |
 | `office_open` | Open a file and return its document ID, format and capabilities. |
+| `office_create` | Open a new blank, unsaved DOCX, XLSX or PPTX document; `office_export` writes it to a new file. |
 | `office_outline` | Page through DOCX paragraphs, PPTX slide paragraphs or XLSX sheets. |
 | `office_grep` | Literal search with context; returns match IDs or cell handles. |
 | `office_read` | Read a paragraph or a cell field; DOCX reads include run formatting. |
 | `docx_read_runs` | DOCX: page through paragraphs with run IDs, revisions and deduplicated formats for `docx_edit` `set_runs`; fixed tokens cannot be edited. Defaults to 50 paragraphs and 32000 characters, up to 200 paragraphs per page. |
 | `office_cells` | XLSX: read an A1 range with values, formulas and cell handles. |
-| `office_propose` | DOCX/PPTX: stage text replacements as `{ match, newText }`, up to `maxEdits` (default 32). |
+| `office_propose` | DOCX/PPTX: stage text replacements as `{ match, newText }`, up to `maxEdits` (default 32). DOCX also types into an empty paragraph, such as a blank form cell, as `{ paragraph, revision, newText }` with the ref and revision from `office_outline`. |
 | `office_propose_cells` | XLSX: stage 1-32 whole-cell inputs or formulas. |
 | `office_review` | List proposals or show one proposal's before/after changes. |
 | `office_accept` | Apply a proposal as one undo step; DOCX can keep it as tracked changes. |

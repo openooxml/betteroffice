@@ -106,6 +106,7 @@ pub fn style_fill(
             fill_type: "solid".to_owned(),
             color: placeholder,
             gradient: None,
+            pattern: None,
         };
     };
     let mut resolved = fill.clone();
@@ -302,6 +303,7 @@ mod tests {
             fill_type: "solid".to_owned(),
             color: Some(color),
             gradient: None,
+            pattern: None,
         }
     }
 
@@ -370,6 +372,7 @@ mod tests {
                             color: color.clone(),
                         }],
                     }),
+                    pattern: None,
                 }),
             ],
             lines: vec![Some(ShapeOutline {
@@ -458,6 +461,7 @@ mod tests {
                             },
                         ],
                     }),
+                    pattern: None,
                 }),
             ],
             lines: vec![Some(ShapeOutline {

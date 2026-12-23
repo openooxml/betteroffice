@@ -15,6 +15,7 @@ interface Case {
   name: string;
   pair: ComparePair;
   options: DocxCompareOptions;
+  nativeRefusal?: string;
 }
 
 function cases(): Case[] {
@@ -33,11 +34,18 @@ function cases(): Case[] {
     { name: 'maxChanges', pair, options: { ...OPTIONS, limits: { maxChanges: 2 } } },
     { name: 'maxOutputBytes', pair, options: { ...OPTIONS, limits: { maxOutputBytes: 64 } } },
     { name: 'formatting', pair: redlines.formatting(), options: OPTIONS },
+    { name: 'shared formatting', pair: redlines.sharedFormatting(), options: { ...OPTIONS, granularity: 'char' } },
     ...(['implicit', 'explicit'] as const).map((defaults) => ({ name: `complex script ${defaults}`, pair: redlines.complexScript(defaults), options: OPTIONS })),
     ...(['Off', 'Toggled'] as const).map((style) => ({ name: `style toggle ${style}`, pair: redlines.styleToggle(style), options: OPTIONS })),
     { name: 'bold styles', pair: redlines.boldStyles(), options: OPTIONS },
     ...(['paragraph', 'character'] as const).map((type) => ({ name: `bold ${type} chain`, pair: redlines.boldChain(type), options: BOLD_CHAIN_OPTIONS })),
-    ...(['word', 'char'] as const).map((granularity) => ({ name: `unicode ${granularity}`, pair: redlines.unicode(), options: { ...OPTIONS, granularity } })),
+    ...(['word', 'char'] as const).map((granularity) => ({
+      name: `unicode ${granularity}`,
+      pair: redlines.unicode(),
+      options: { ...OPTIONS, granularity },
+      nativeRefusal: 'unprojected Fields/unsourcedTab',
+    })),
+    { name: 'properties', pair: redlines.properties(), options: OPTIONS },
     { name: 'blocks', pair: redlines.blocks(), options: OPTIONS },
     { name: 'repeated ids', pair: redlines.repeatedIds(), options: OPTIONS },
     ...refusalCases().flatMap(([original, revised, code]) =>
@@ -83,15 +91,22 @@ beforeAll(async () => {
 }, 30_000);
 
 describe('native compare', () => {
-  it('returns what compareDocx returns, byte for byte, on every compare test input it does not refuse', async () => {
-    const identical: string[] = [];
-    const refused: string[] = [];
+  it('matches compareDocx on supported cases and reports expected native refusals', async () => {
     const failures: string[] = [];
-    for (const { name, pair, options } of cases()) {
+    for (const { name, pair, options, nativeRefusal } of cases()) {
       const typescript = await compareDocx(pair[0], pair[1], options);
       const native = nativeCompare(pair, options);
-      if (typescript.ok && !native.ok && native.diagnostics.every((diagnostic) => diagnostic.code === 'serialization-failed')) {
-        refused.push(`${name}: ${native.diagnostics[0]?.message}`);
+      if (name === 'shared formatting') {
+        expect(typescript.ok).toBe(true);
+        expect(typescript.diagnostics[0]).toMatchObject({ code: 'formatting-change', severity: 'info' });
+      } else if (typescript.ok) {
+        expect(typescript.diagnostics.some(({ code }) => code === 'formatting-change'), name).toBe(false);
+      }
+      if (nativeRefusal) {
+        expect(typescript.ok, name).toBe(true);
+        expect(native.ok, name).toBe(false);
+        expect(native.diagnostics.map(({ code }) => code), name).toEqual(['serialization-failed']);
+        expect(native.diagnostics[0]?.message.endsWith(nativeRefusal), name).toBe(true);
         continue;
       }
       const { docx: typescriptDocx, ...typescriptRest } = typescript as DocxCompareResult & { docx?: Uint8Array };
@@ -104,11 +119,7 @@ describe('native compare', () => {
         found.push(`native:     ${JSON.stringify(nativeRest)}\nTypeScript: ${JSON.stringify(typescriptRest)}`);
       }
       if (found.length) failures.push(`${name}\n${found.join('\n')}`);
-      else identical.push(name);
     }
-    console.log(`native compare: ${identical.length} identical; ${refused.length} refused\n${refused.join('\n')}`);
     expect(failures, failures.join('\n\n')).toEqual([]);
-    expect(refused.map((refusal) => refusal.slice(0, refusal.indexOf(':')))).toEqual(['unicode word', 'unicode char']);
-    expect(refused.every((refusal) => refusal.endsWith('unprojected Fields/unsourcedTab'))).toBe(true);
   }, 120_000);
 });

@@ -75,9 +75,9 @@ function ensureRelease(entry) {
   });
 }
 
-async function publishHeld(entries, workspaces, destination) {
+export async function publishHeld(entries, workspaces, destination, options = {}) {
   const skipped = process.env.NATIVE_NPM_RESULT === 'skipped';
-  const missing = await missingHeldNatives(entries, { wait: !skipped, workspaces });
+  const missing = await missingHeldNatives(entries, { ...options, wait: !skipped, workspaces });
   if (missing.length) {
     const message = `Held packages are waiting for npm: ${missing.map(releaseTag).join(', ')}.`;
     if (!skipped) throw new Error(message);

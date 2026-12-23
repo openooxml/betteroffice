@@ -1,3 +1,4 @@
+import { commentLiveness } from '../../../../shared/office-session/docxReview';
 import type { PngUnavailablePicture } from '../../../../shared/office-session/pngExportError';
 import { DocxSectionError, type SectionInfo } from './sections';
 import { formattingFailure } from './formattingError';
@@ -1588,6 +1589,7 @@ export function wrapSession(
       return context;
     },
     listRevisions: () => JSON.parse(session.list_revisions()) as YrsRevisionInfo[],
+    ...commentLiveness(session),
     resolveComment: (commentId) =>
       JSON.parse(session.resolve_comment(commentId)) as YrsResolvedCommentAnchor[],
     listComments: () => JSON.parse(session.list_comments()) as YrsCommentInfo[],
@@ -1690,9 +1692,9 @@ export function wrapSession(
       JSON.parse(
         session.export_structured_json(JSON.stringify(options))
       ) as DocxExportResult<DocxStructuredContent>,
-    exportMarkdown: (options) =>
+    exportMarkdown: (options, markdownOptions = {}) =>
       JSON.parse(
-        session.export_markdown_json(JSON.stringify(options))
+        session.export_markdown_json(JSON.stringify(options), JSON.stringify(markdownOptions))
       ) as DocxExportResult<DocxMarkdownContent>,
     exportStructuredWithPages: (options) =>
       JSON.parse(
@@ -1824,6 +1826,9 @@ export function wrapSession(
         )
       ) as YrsSelectionText,
 
+    exportPdf: async (displayListJson, optionsJson) =>
+      (session as unknown as { exportPdf(list: string, options: string): { bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other'; name: string | null }> } })
+        .exportPdf(displayListJson, optionsJson),
     renderPngTarget: (displayListJson, targetJson, optionsJson) =>
       (session as unknown as { renderPngTarget(list: string, target: string, options: string): Uint8Array })
         .renderPngTarget(displayListJson, targetJson, optionsJson),

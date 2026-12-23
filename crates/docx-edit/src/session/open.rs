@@ -122,10 +122,12 @@ impl EditSessionCore {
                 source,
                 ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
                 |name| {
-                    matches!(
-                        name,
-                        "word/styles.xml" | "word/theme/theme1.xml" | "word/settings.xml"
-                    )
+                    matches!(name, "word/theme/theme1.xml" | "word/settings.xml")
+                        || name.eq_ignore_ascii_case("word/styles.xml")
+                        || name.eq_ignore_ascii_case("[Content_Types].xml")
+                        || name
+                            .rsplit_once('.')
+                            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rels"))
                 },
             )
             .map_err(EngineError::message)?;
@@ -212,7 +214,6 @@ impl EditSessionCore {
         self.on_stack(|| {
             let host_envelope = thin_docx_envelope(&envelope);
             self.engine.doc().clear_edit_provenance();
-            self.proposals.borrow_mut().clear();
             // Only stories seeded into an empty replica are what a fresh seed of the package holds.
             let fresh_seed = seed_stories && self.engine.doc().holds_nothing();
             let fonts = if seed_stories {
@@ -232,6 +233,7 @@ impl EditSessionCore {
                     digest.clone(),
                     seed_media,
                     depth,
+                    &limits,
                 )
                 .map_err(EngineError::message)?;
                 self.awaiting_comment_baseline.set(false);

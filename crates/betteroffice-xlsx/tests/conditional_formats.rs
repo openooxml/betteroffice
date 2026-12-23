@@ -38,6 +38,95 @@ fn add(kind: &str, operator: Option<&str>, formulas: &[&str]) -> Op {
     }
 }
 
+const FILL_DXF: &str =
+    r#"<dxf><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>"#;
+
+fn add_fill(formula: &str) -> Op {
+    let mut op = add("expression", None, &[formula]);
+    if let Op::AddConditionalFormat { format, .. } = &mut op {
+        *format = xlsx_model::DifferentialFormat {
+            fill: Some("#ffc7ce".into()),
+            ..Default::default()
+        };
+    }
+    op
+}
+
+fn dxf_xml(bytes: &[u8]) -> String {
+    let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+    let (_, styles) = parts
+        .iter()
+        .find(|(path, _)| path == "xl/styles.xml")
+        .unwrap();
+    let xml = std::str::from_utf8(styles).unwrap();
+    let (_, dxfs) = xml.split_once("<dxfs").unwrap();
+    let (_, pool) = dxfs.split_once('>').unwrap();
+    pool.split_once("</dxfs>").unwrap().0.to_owned()
+}
+
+#[test]
+fn new_fill_round_trips_as_background_and_survives_a_second_save() {
+    let mut model = xlsx_model::Workbook::default();
+    model.sheets.push(xlsx_model::Sheet::new("Sheet1"));
+    let mut wb = Workbook::from_model(model).unwrap();
+    wb.apply_ops(vec![add_fill("A1>5")], CalculationOptions::default())
+        .unwrap();
+    let saved = wb.save().unwrap();
+    let dxf = dxf_xml(&saved);
+    assert_eq!(dxf, FILL_DXF);
+    let reopened = Workbook::open(&saved).unwrap();
+    let rules = reopened.conditional_formats(SheetId(0)).unwrap();
+    assert_eq!(rules[0].format.fill.as_deref(), Some("#ffc7ce"));
+    assert_eq!(dxf_xml(&reopened.save().unwrap()), dxf);
+}
+
+#[test]
+fn foreground_fill_survives_adding_and_editing_another_rule() {
+    let old = r#"<dxf><fill><patternFill patternType="solid"><fgColor rgb="FF00AA22"/></patternFill></fill></dxf>"#;
+    let rule =
+        r#"<cfRule type="expression" dxfId="0" priority="1"><formula>A1&gt;0</formula></cfRule>"#;
+    let source = bytes(Some(&format!(r#"<dxfs count="1">{old}</dxfs>"#)));
+    let mut parts = ooxml_opc::unzip_parts(&source).unwrap();
+    let (_, sheet) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
+        .unwrap();
+    *sheet = format!(
+        r#"<worksheet><sheetData/><conditionalFormatting sqref="A1:A5">{rule}</conditionalFormatting></worksheet>"#
+    )
+    .into_bytes();
+    let mut wb = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    wb.apply_ops(vec![add_fill("A1>5")], CalculationOptions::default())
+        .unwrap();
+    let saved = wb.save().unwrap();
+    assert_eq!(dxf_xml(&saved), format!("{old}{FILL_DXF}"));
+    assert!(conditional_format_xml(&saved)[0].contains(rule));
+    let mut reopened = Workbook::open(&saved).unwrap();
+    let rules = reopened.conditional_formats(SheetId(0)).unwrap();
+    assert_eq!(rules[0].format.fill.as_deref(), Some("#00aa22"));
+    assert_eq!(rules[1].format.fill.as_deref(), Some("#ffc7ce"));
+
+    reopened
+        .apply_ops(
+            vec![
+                Op::RemoveConditionalFormat {
+                    sheet: SheetId(0),
+                    id: rules[1].id.clone(),
+                },
+                add_fill("A1>8"),
+            ],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    let edited = reopened.save().unwrap();
+    assert!(dxf_xml(&edited).starts_with(old));
+    assert!(conditional_format_xml(&edited)[0].contains(rule));
+    let reopened = Workbook::open(&edited).unwrap();
+    let rules = reopened.conditional_formats(SheetId(0)).unwrap();
+    assert_eq!(rules[0].format.fill.as_deref(), Some("#00aa22"));
+    assert_eq!(rules[1].formulas, ["A1>8"]);
+}
+
 #[test]
 fn add_list_delete_save_reopen_and_undo_redo() {
     let mut wb = Workbook::open(&bytes(Some(r#"<cellXfs count="1"><xf/></cellXfs>"#))).unwrap();

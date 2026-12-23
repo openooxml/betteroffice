@@ -1,4 +1,5 @@
 import { upgradeExportFaces } from './exportFaces';
+import { fontFaceBytes } from './fontFaceBytes';
 import initWasmModule, {
   decodeFontFace as decodePackedFontFace,
   decodeTiffPng,
@@ -17,7 +18,7 @@ import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
-import { metafileImageBytes } from '../render/browserImage';
+import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import { releasePng, renderPng as renderEnginePng } from './enginePng';
 import { exportPictureBytes } from '../render/png';
@@ -65,6 +66,7 @@ import type {
   HistoryProfile,
   HistoryResult,
   HitTestResult,
+  LineDraft,
   ParagraphAlignment,
   PictureDraft,
   PresetShapeDraft,
@@ -187,8 +189,11 @@ export interface PresentationHandle extends CollaborationReplica {
    * options throw.
    */
   exportStructured(options?: PptxExportOptions): PptxExportResult<PptxStructuredContent>;
-  /** `exportStructured` rendered as Markdown from the same read. */
-  exportMarkdown(options?: PptxExportOptions): PptxExportResult<PptxMarkdownContent>;
+  /** Exports the committed deck as Markdown with versioned anchors. */
+  exportMarkdown(
+    options?: PptxExportOptions,
+    markdownOptions?: PptxMarkdownOptions
+  ): PptxExportResult<PptxMarkdownContent>;
   /** Runs every check of `applyEdits`, staging included, without changing anything. */
   validateEdits(request: PptxEditRequest): PptxValidationResult;
   /**
@@ -261,6 +266,7 @@ export interface PresentationHandle extends CollaborationReplica {
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
   addShape(slideId: string, draft: PresetShapeDraft): ShapeReceipt;
+  addLine(slideId: string, draft: LineDraft): ShapeReceipt;
   addPicture(slideId: string, draft: PictureDraft): ShapeReceipt;
   setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
   setShapeStroke(
@@ -348,7 +354,7 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addPicture',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
@@ -501,6 +507,18 @@ export function presentationDeleteTextJoiningParagraphs(
   })), true);
 }
 
+/** @internal */
+export function presentationReplaceText(
+  handle: PresentationHandle, storyId: string, start: number, end: number, text: string,
+  style?: TextStyle, colorChosen = false
+): TextReceipt {
+  const context = presentationContexts.get(handle);
+  if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
+  return context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
+    storyId, index: start, replaceEnd: end, text, colorChosen, style,
+  })), true);
+}
+
 const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
 
 export function presentationMetadata(handle: PresentationHandle): PresentationMetadata {
@@ -574,6 +592,24 @@ export function inspectPresentation(
     : parsePptxJson(bytes));
 }
 
+/** @internal */
+export function inspectPresentationLayouts(bytes: Uint8Array): ReturnType<PresentationHandle['layouts']> {
+  type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
+  const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
+    ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
+    ...placeholders(shape.children ?? []),
+  ]);
+  const parsed = inspectPresentation(bytes, { includeMedia: false }) as {
+    layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
+    masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
+  };
+  return parsed.layouts.map(layout => ({
+    id: layout.partPath, name: layout.name, type: layout.layoutType,
+    masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null,
+    placeholders: placeholders(layout.shapes),
+  }));
+}
+
 type ExportOutcome<T> = { ok: true; content: T } | { ok: false; failure: PptxExportFailure };
 
 function exported<T>(operation: () => string): T {
@@ -596,14 +632,16 @@ export async function exportPptxStructured(
   return exported(() => exportPptxStructuredJson(bytes, json));
 }
 
-/** `exportPptxStructured` rendered as Markdown with anchor markers. */
+/** Exports PPTX bytes as Markdown with snapshot anchors. */
 export async function exportPptxMarkdown(
   bytes: Uint8Array,
-  options: PptxExportOptions = {}
+  options: PptxExportOptions = {},
+  markdownOptions: PptxMarkdownOptions = {}
 ): Promise<PptxMarkdownContent> {
   await initWasm();
   const json = requestJson(options);
-  return exported(() => exportPptxMarkdownJson(bytes, json));
+  const markdownJson = requestJson(markdownOptions);
+  return exported(() => exportPptxMarkdownJson(bytes, json, markdownJson));
 }
 
 /**
@@ -639,9 +677,14 @@ function openPresentationInternal(
     const message = 'client id must be a positive safe integer below Number.MAX_SAFE_INTEGER - 1';
     throw peer ? new PresentationPeerError('clientId', message) : new Error(message);
   }
+  const copyPeerFace = (font: PngFontFace, fallback: boolean) => {
+    const bytes = new Uint8Array(fontFaceBytes(font));
+    const { family, bold, italic, face } = font;
+    return { family, bold, italic, bytes, face, fallback };
+  };
   const faces = peer ? [
-    ...(options.fonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: false })),
-    ...(options.fallbackFonts ?? []).map((face) => ({ ...face, bytes: new Uint8Array(face.bytes), fallback: true })),
+    ...(options.fonts ?? []).map((face) => copyPeerFace(face, false)),
+    ...(options.fallbackFonts ?? []).map((face) => copyPeerFace(face, true)),
   ] : [];
   const peerUpdate = peer && options.initialUpdate !== undefined
     ? options.initialUpdate : undefined;
@@ -666,15 +709,18 @@ function openPresentationInternal(
     throw peer ? peerError(error) : error;
   }
   const exportFaces = new Map<number, PngFontFace & { id: number; fallback?: boolean }>();
-  const keepFace = (id: number, font: PngFontFace, fallback = false) => {
-    const { family, bold = false, italic = false, bytes, face } = font;
+  const keepFace = (id: number, font: PngFontFace, bytes: Uint8Array, fallback: boolean) => {
+    const { family, bold = false, italic = false, face } = font;
     exportFaces.set(id, { id, family, bold, italic, bytes: bytes.slice(), fallback, ...(face && { face }) });
     return id;
   };
+  const registerAndKeepFace = (font: PngFontFace, bytes: Uint8Array, fallback = false) =>
+    keepFace(registerFont(renderer, font, bytes, fallback), font, bytes, fallback);
+
   if (!peer) {
     try {
-      for (const face of options.fonts ?? []) keepFace(registerFont(renderer, face), face);
-      for (const face of options.fallbackFonts ?? []) keepFace(registerFont(renderer, face, true), face, true);
+      for (const face of options.fonts ?? []) registerAndKeepFace(face, fontFaceBytes(face));
+      for (const face of options.fallbackFonts ?? []) registerAndKeepFace(face, fontFaceBytes(face), true);
     } catch (error) {
       try { renderer.free(); } catch {}
       try { doc.free(); } catch {}
@@ -818,16 +864,7 @@ function openPresentationInternal(
     layouts() {
       assertAlive();
       if (!sourceBytes) throw new Error('Presentation source is unavailable for layouts');
-      type LayoutShape = { id: number; name: string; placeholder?: { placeholderType: string | null; index: number | null } | null; children?: LayoutShape[] };
-      const placeholders = (shapes: LayoutShape[]): ReturnType<PresentationHandle['layouts']>[number]['placeholders'] => shapes.flatMap(shape => [
-        ...(shape.placeholder ? [{ id: String(shape.id), name: shape.name, type: shape.placeholder.placeholderType, idx: shape.placeholder.index }] : []),
-        ...placeholders(shape.children ?? []),
-      ]);
-      const parsed = inspectPresentation(sourceBytes, { includeMedia: false }) as {
-        layouts: Array<{ partPath: string; name: string | null; layoutType: string | null; masterPartPath: string | null; shapes: LayoutShape[] }>;
-        masters: Array<{ partPath: string; layoutPartPaths: string[] }>;
-      };
-      return parsed.layouts.map(layout => ({ id: layout.partPath, name: layout.name, type: layout.layoutType, masterId: layout.masterPartPath ?? parsed.masters.find(master => master.layoutPartPaths.includes(layout.partPath))?.partPath ?? null, placeholders: placeholders(layout.shapes) }));
+      return inspectPresentationLayouts(sourceBytes);
     },
     isProposalsAvailable,
     propose(agentId, note, edits) {
@@ -902,9 +939,10 @@ function openPresentationInternal(
       const json = requestJson(options);
       return jsonWasmCall(() => doc.exportStructuredJson(json));
     },
-    exportMarkdown(options = {}) {
+    exportMarkdown(options = {}, markdownOptions = {}) {
       const json = requestJson(options);
-      return jsonWasmCall(() => doc.exportMarkdownJson(json));
+      const markdownJson = requestJson(markdownOptions);
+      return jsonWasmCall(() => doc.exportMarkdownJson(json, markdownJson));
     },
     validateEdits(request) {
       const json = requestJson(request);
@@ -929,10 +967,10 @@ function openPresentationInternal(
       );
     },
     registerFont(face: PptxFontFace): number {
-      return keepFace(wasmCall(() => registerFont(renderer, face)), face);
+      return wasmCall(() => registerAndKeepFace(face, fontFaceBytes(face)));
     },
     registerFallbackFont(face: PptxFontFace): number {
-      return keepFace(wasmCall(() => registerFont(renderer, face, true)), face, true);
+      return wasmCall(() => registerAndKeepFace(face, fontFaceBytes(face), true));
     },
     replaceExportFace(family: string, bytes: Uint8Array, keep?: (face: { id: number; bold?: boolean; italic?: boolean }) => boolean): void {
       upgradeExportFaces(exportFaces.values(), family, bytes, keep);
@@ -959,22 +997,32 @@ function openPresentationInternal(
       } catch (error) {
         return Promise.reject(error);
       }
+      const context = presentationContexts.get(handle);
+      const pictures = context?.pngPictures;
       return renderEnginePng({
         doc, renderer,
+        ...(context?.fontPolicy ? { fontPolicy: context.fontPolicy } : {}),
+        ...(context?.appFontFaces ? { appFontFaces: true } : {}),
+        ...(context?.loadHostFontFace ? { loadHostFontFace: context.loadHostFontFace } : {}),
         displayList: (index) => jsonWasmCall<SlideDisplayList>(() => renderer.exportSlideJson(doc, index)),
-        media: (assetId) => {
+        media: (assetId, deadline) => {
           assertAlive();
           let source: Uint8Array;
           try {
             source = wasmCall(() => doc.mediaBytes(assetId));
             if (isTiff(source) && source.byteLength <= MAX_TIFF_BYTES) source = decodeTiffImage(source);
           } catch { return undefined; }
+          if (pictures) return isVectorMetafile(source)
+            ? pictures.convertMetafile(assetId, source, deadline).catch(() => undefined) : source;
           return exportPictureBytes(source, () => {
             try { return wasmCall(() => doc.metafileSvg(assetId)); } catch { return undefined; }
           });
         },
+        decodeSvg: pictures?.decodeSvg,
+        pictureProgress: pictures?.progress,
         fonts: () => [...exportFaces.values()],
-      }, { slide, id: slideId }, options).then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
+      }, { slide, id: slideId }, pictures?.signal ? { ...options, signal: pictures.signal } : options)
+        .then((bytes) => { assertAlive(); return bytes; }, (error) => { assertAlive(); throw error; });
     },
     layoutSlide(slideIndex: number): SlideDisplayList {
       return jsonWasmCall(() => renderer.layoutSlideJson(doc, slideIndex));
@@ -995,8 +1043,8 @@ function openPresentationInternal(
       if (!options) return wasmCall(() => renderer.saveBytes(doc));
       const saver = construct(() => new PptxRenderer());
       try {
-        for (const face of options.fonts) wasmCall(() => registerFont(saver, face));
-        for (const face of options.fallbackFonts ?? []) wasmCall(() => registerFont(saver, face, true));
+        for (const face of options.fonts) wasmCall(() => registerFont(saver, face, fontFaceBytes(face)));
+        for (const face of options.fallbackFonts ?? []) wasmCall(() => registerFont(saver, face, fontFaceBytes(face), true));
         return wasmCall(() => saver.saveBytes(doc));
       } finally {
         saver.free();
@@ -1178,6 +1226,12 @@ function openPresentationInternal(
     },
     addShape(slideId, draft): ShapeReceipt {
       return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
+    },
+    addLine(slideId, draft): ShapeReceipt {
+      if (draft.detour != null && !Number.isFinite(draft.detour)) {
+        throw new Error('connector detour must be a finite number');
+      }
+      return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {
       return jsonWasmCall(() => doc.addPictureJson(JSON.stringify({ slideId, ...draft })), true);
@@ -1402,7 +1456,7 @@ function openPresentationInternal(
           }
           manifest = JSON.stringify(entries);
           wasmCall(() => {
-            for (const face of faces) keepFace(registerFont(renderer, face, face.fallback), face, face.fallback);
+            for (const face of faces) registerAndKeepFace(face, face.bytes, face.fallback);
             if (peer.kind === 'peer') doc.registerPeerFontsJson(manifest);
           });
           faces.length = 0;
@@ -1494,10 +1548,10 @@ function requestJson(request: unknown): string {
   });
 }
 
-function registerFont(renderer: PptxRenderer, face: PptxFontFace, fallback = false): number {
+function registerFont(renderer: PptxRenderer, face: PptxFontFace, bytes: Uint8Array, fallback = false): number {
   try {
     const register = fallback ? renderer.registerFallbackFont : renderer.registerFont;
-    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, face.bytes);
+    return register.call(renderer, face.family, face.bold ?? false, face.italic ?? false, bytes);
   } catch (error) {
     throw toError(error);
   }

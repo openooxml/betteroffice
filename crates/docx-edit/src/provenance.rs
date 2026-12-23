@@ -365,7 +365,7 @@ impl Provenance {
     }
 }
 
-fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
+pub(crate) fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
     Sha256::digest(crate::deterministic::encode_state_as_update_v1(
         txn,
         &StateVector::default(),
@@ -636,6 +636,18 @@ pub(crate) struct ProvenEdit {
 }
 
 impl Provenance {
+    pub(crate) fn single_body_insertion(&self, doc: &EditingDoc) -> Option<(&str, Proof)> {
+        if self.entries.len() != 1 {
+            return None;
+        }
+        let (key, _) = self.entries.first_key_value()?;
+        let proof = self.prove(doc, &doc.yrs_doc().transact(), "body", key)?;
+        let [edit] = proof.edits.as_slice() else {
+            return None;
+        };
+        (edit.from == edit.to && edit.live_from < edit.live_to).then_some((key, proof))
+    }
+
     pub(crate) fn prove(
         &self,
         doc: &EditingDoc,

@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 
+import { toBytes } from '../docx/rezip/parts';
+import { isSessionRevisionInfo } from '../docx/sessionRevisionIds';
 import type { Document } from '../types/document';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import type { YrsSession } from './index';
 import { projectionAllowlist } from './projectionParity.allowlist';
 import {
+  buildDocxFromParts,
   buildFixtureDocx,
   canonicalStories,
   check,
@@ -90,6 +93,46 @@ describe('Native DOCX projection parity', () => {
       raw.free();
     }
   }, 30_000);
+
+  it('repro_m10_defers_suggested_deletion_inside_a_hyperlink', () => {
+    const raw = createEditSession(CLIENT);
+    const session = wrapSession(raw, CLIENT);
+    try {
+      const bytes = buildDocxFromParts(new Map([
+        ['word/document.xml', toBytes(
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+          'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">' +
+          '<w:body><w:p w14:paraId="00000031"><w:hyperlink w:anchor="destination">' +
+          '<w:r><w:t>link</w:t></w:r></w:hyperlink></w:p></w:body>' +
+          '</w:document>'
+        )],
+      ]));
+      session.seedFromDocx(bytes);
+      const base = session.materializeDocx()!;
+      const source = canonicalStories(session, base);
+      const paragraph = session.paragraphs('body')[0]!;
+      expect(paragraph.text).toBe('link');
+      session.deleteRange({
+        story: 'body',
+        start: { paraId: paragraph.paraId, offset: 0 },
+        end: { paraId: paragraph.paraId, offset: 4 },
+      }, { name: 'Reviewer', date: '2026-01-01T00:00:00Z' });
+
+      const ts = yrsToDocument(session, base);
+      const projected = ts.package.document.content[0];
+      const deletion = projected?.type === 'paragraph' ? projected.content[0] : undefined;
+      if (deletion?.type !== 'deletion') throw new Error('expected a suggested deletion');
+      expect(deletion.content).toMatchObject([{ type: 'hyperlink' }]);
+      expect(isSessionRevisionInfo(deletion.info)).toBe(true);
+      const native = nativeProjection(raw, base.originalBuffer!);
+      expect(native.deferred).toContainEqual({ family: 'fields', kind: 'hyperlink', storyId: 'body', paragraph: 0 });
+      expect(native.deferred).toContainEqual({ family: 'markers', kind: 'del', storyId: 'body', paragraph: 0 });
+      expect(native.sessionRevisionPlaceholders).toEqual([]);
+      expect(check(session, ts, native, source)).toEqual([]);
+    } finally {
+      session.destroy();
+    }
+  });
 
   for (const name of fixtures) {
     it(`matches the TypeScript projection of ${name} through deterministic edits`, () => {

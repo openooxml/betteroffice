@@ -66,6 +66,7 @@ let root: ReturnType<typeof createRoot>;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const api = window as any;
 let captureProfile: OfficePageBounds | null = null;
+let acceptedMismatch = false;
 const pageExtents: ReturnType<typeof capturePageExtent>[] = [];
 const requestedMaxPages = search.get('maxPages');
 const maxPages = requestedMaxPages === null ? undefined : Number(requestedMaxPages);
@@ -77,6 +78,7 @@ api.oracleInit = async (input: number[], fonts: boolean, profile?: unknown) => {
     maxPages === undefined ? undefined : Math.min(maxPages, MAX_LOCAL_REFERENCE_PAGES)
   );
   pageExtents.length = 0;
+  acceptedMismatch = false;
   fontLoads.length = 0;
   const bytes = new Uint8Array(input).buffer;
   root?.unmount();
@@ -144,13 +146,15 @@ const canvasHasInk = (canvas: HTMLCanvasElement) => {
 };
 api.oraclePage = async (index: number) => {
   editor.current.scrollToPage(index + 1);
+  const matches = (width: number, height: number) =>
+    extentMatches(captureProfile, index, width, height);
   const frame = await settleCanvas({
     read: () => {
       const canvas = document.querySelector<HTMLCanvasElement>(
         `canvas[data-page-index="${index}"]`
       );
       if (!canvas?.width || !canvas?.height) return null;
-      const extent = capturePageExtent(captureProfile, index, canvas.width, canvas.height, true);
+      const extent = capturePageExtent(captureProfile, index, canvas.width, canvas.height);
       const output = document.createElement('canvas');
       output.width = extent.output.width_px;
       output.height = extent.output.height_px;
@@ -165,18 +169,16 @@ api.oraclePage = async (index: number) => {
         !isUnpaintedCanvas(canvas.width, canvas.height, false) || canvasHasInk(canvas);
       return { width: canvas.width, height: canvas.height, value, painted };
     },
-    matches: (width, height) => extentMatches(captureProfile, index, width, height),
+    matches,
     sleep,
     now: () => Date.now(),
+    mismatchGraceMs: acceptedMismatch && maxPages === undefined ? 2_000 : undefined,
   });
-  // local captures keep a page whose size differs from Word's page at that index
-  pageExtents[index] = capturePageExtent(
-    captureProfile,
-    index,
-    frame.width,
-    frame.height,
-    maxPages !== undefined
-  );
+  const mismatched = !matches(frame.width, frame.height);
+  if (maxPages === undefined && frame.painted === false && (mismatched || !captureProfile))
+    throw new Error(`Page ${index + 1}: canvas never painted`);
+  pageExtents[index] = capturePageExtent(captureProfile, index, frame.width, frame.height);
+  acceptedMismatch ||= mismatched;
   return frame.value;
 };
 api.oracleCaptureMetadata = () => ({

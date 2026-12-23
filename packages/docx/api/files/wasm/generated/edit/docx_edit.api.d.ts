@@ -286,6 +286,8 @@ export class EditSession {
      * then pass the saved bytes to [`EditSession::finish_compared_docx_json`], or the save
      * failure to [`EditSession::fail_compared_docx_json`]. Malformed options and internal
      * failures throw.
+     * A refusal with a `standalone` field carries the finished result for a pair with formatting
+     * changes.
      */
     compare_docx_json(original: Uint8Array, revised: Uint8Array, options: string): string;
     content_control_targets_json(): string;
@@ -391,12 +393,22 @@ export class EditSession {
      */
     drain_update_event(): Uint8Array;
     /**
+     * The faces of each character of `alphabet` typed into the laid-out text run
+     * at display position `position`: `{"faces":[[display,measured,metrics],…],
+     * "latin","eastAsia"}`, each face null where that path would not take the
+     * character as plain text; undefined before a region pass or off any text run.
+     */
+    echo_faces_json(position: number, alphabet: string, line_start: number, line_end: number): string | undefined;
+    /**
      * Typing echo model of one font at one shaping size from this session's
      * resident font store: `{"horizontal","glyphIds","advances","kerning",
      * "unsafePairs"}`, indexed by the characters of `alphabet`. `kern` is the
-     * run's kerning gate. Errors for an unknown font or a non-positive size.
+     * run's kerning gate and `language` its BCP-47 shaping language (absent for
+     * none). With `known`, the pairs are only those with a character from
+     * `known` on, for a caller that holds the pairs of the first `known`.
+     * Errors for an unknown font or a non-positive size.
      */
-    echo_glyph_set_json(font_id: number, size: number, kern: boolean, alphabet: string): string;
+    echo_glyph_set_json(font_id: number, size: number, kern: boolean, alphabet: string, language?: string | null, known?: number | null): string;
     /**
      * A plain local text edit that the resident lowering records, so the next
      * [`Self::layout_document_with_regions_after_edit`] re-lowers and
@@ -483,8 +495,9 @@ export class EditSession {
     /**
      * [`EditSession::export_structured_json`] rendered as Markdown from the same read:
      * `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
+     * `markdown_options` is `{"maxBytes"?,"blockMarkers"?}`.
      */
-    export_markdown_json(options: string): string;
+    export_markdown_json(options: string, markdown_options?: string | null): string;
     /**
      * Lays this private session out with its own fonts and exports it with pages as a
      * snapshot. `fonts` holds the font files back to back, `font_lengths` their byte lengths;
@@ -565,6 +578,10 @@ export class EditSession {
      */
     format_text_target_json(target_json: string, delta_json: string): string;
     geometry_position_outline_json(root: string): string;
+    /**
+     * @internal Whether any anchor resolves. Errors only on an unknown comment id.
+     */
+    has_live_comment_anchor(comment_id: string): boolean;
     /**
      * Whether a remote update is waiting on one that has not arrived yet.
      */
@@ -1125,6 +1142,10 @@ export class EditSession {
      * Resolves what runs inherit under `styles_json`, a package's style definitions or `null`.
      */
     run_inheritance(styles_json: string): RunInheritance;
+    /**
+     * @internal
+     */
+    save_docx_native(): Uint8Array;
     search_text(query: string, case_sensitive: boolean, limit?: number | null): string;
     section_margins_json(): string;
     /**
@@ -1591,6 +1612,11 @@ export function clear_measure_fonts(): void;
 export function close_display_list(handle: number): void;
 
 /**
+ * @internal
+ */
+export function compare_docx_native(original: Uint8Array, revised: Uint8Array, options: string): { result: string; docx?: Uint8Array };
+
+/**
  * Decodes one font pack face (codec "zstd" or "woff2t+zstd") with this engine's linked decoder.
  * Returns owned bytes and an optional transformed payload. Non-zstd input passes through.
  * The default output limit is 64 MiB; woff2t decoding is always capped at 64 MiB.
@@ -1603,9 +1629,10 @@ export function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Arr
 export function decodeTiffPng(data: Uint8Array): Uint8Array;
 
 /**
- * [`export_docx_structured_json`] rendered as Markdown.
+ * [`export_docx_structured_json`] rendered as Markdown; `markdown_options` is
+ * `{"maxBytes"?,"blockMarkers"?}`.
  */
-export function export_docx_markdown_json(bytes: Uint8Array, options: string): string;
+export function export_docx_markdown_json(bytes: Uint8Array, options: string, markdown_options?: string | null): string;
 
 /**
  * Structured export of DOCX bytes as a snapshot; `options` as for
@@ -1805,13 +1832,13 @@ export function register_substitute_measure_font(base: number, requested_family:
 
 /**
  * Renders structured content as Markdown: `content` is a schema-version-1 export and
- * `options` is `{"maxBytes"?}`.
+ * `options` is `{"maxBytes"?,"blockMarkers"?}`.
  */
 export function render_docx_markdown_json(content: string, options: string): string;
 
 /**
  * Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
- * export and `options` is `{"maxBytes"?,"pageMarkers"?}`.
+ * export and `options` is `{"maxBytes"?,"pageMarkers"?,"blockMarkers"?}`.
  */
 export function render_docx_markdown_with_pages_json(content: string, options: string): string;
 
@@ -1926,6 +1953,7 @@ export interface InitOutput {
     readonly build_display_list_json: (a: number, b: number) => [number, number, number, number];
     readonly clear_measure_fonts: () => [number, number];
     readonly close_display_list: (a: number) => void;
+    readonly compare_docx_native: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly decodeTiffPng: (a: number, b: number) => [number, number, number, number];
     readonly editsession_accept_change: (a: number, b: number, c: number) => [number, number, number, number];
@@ -1986,7 +2014,8 @@ export interface InitOutput {
     readonly editsession_display_vertical_move_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_document_properties_json: (a: number) => [number, number];
     readonly editsession_drain_update_event: (a: number) => [number, number];
-    readonly editsession_echo_glyph_set_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly editsession_echo_faces_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly editsession_echo_glyph_set_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_edit_text_resident: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number, number];
     readonly editsession_edit_text_resident_marked: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly editsession_encode_diff: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2000,7 +2029,7 @@ export interface InitOutput {
     readonly editsession_end_shared_reads: (a: number) => void;
     readonly editsession_ensure_list_definition: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_ensure_list_definition_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
-    readonly editsession_export_markdown_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_export_markdown_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_export_snapshot_with_private_fonts_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_export_structured_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_export_structured_with_pages_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -2011,6 +2040,7 @@ export interface InitOutput {
     readonly editsession_format_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_format_text_target_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_geometry_position_outline_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_has_live_comment_anchor: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_has_pending_update: (a: number) => number;
     readonly editsession_has_story: (a: number, b: number, c: number) => number;
     readonly editsession_header_footer_aliases_json: (a: number) => [number, number];
@@ -2109,6 +2139,7 @@ export interface InitOutput {
     readonly editsession_revision_ids_at: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_revision_stamps_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_run_inheritance: (a: number, b: number, c: number) => [number, number, number];
+    readonly editsession_save_docx_native: (a: number) => [number, number, number, number];
     readonly editsession_search_text: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_section_margins_json: (a: number) => [number, number];
     readonly editsession_section_save_plan_json: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2180,7 +2211,7 @@ export interface InitOutput {
     readonly editsession_work_counts: (a: number) => [number, number];
     readonly editsession_written_paragraph_ids: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_yrs_blocks_for_story: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly export_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly export_docx_markdown_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly export_docx_structured_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly field_run_digest: (a: number, b: number) => [number, number];
     readonly find_docx_content_controls_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

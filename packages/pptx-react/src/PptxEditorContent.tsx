@@ -1,3 +1,4 @@
+import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
@@ -11,7 +12,8 @@ import type {
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { presentationMetadata, presentationReplaceText, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { guardedSaves } from './guardedSaves';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
 import { PlaceholderGuides } from './components/PlaceholderGuides';
@@ -334,12 +336,6 @@ function loadImageSize(dataUrl: string): Promise<{ width: number; height: number
   });
 }
 
-const MAX_INSERT_IMAGE_BYTES = 8 * 1024 * 1024;
-const INSERT_IMAGE_TYPES: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-  bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp', svg: 'image/svg+xml',
-};
-
 /** Windows/Office caret phase. */
 const CARET_BLINK_MS = 530;
 
@@ -358,6 +354,7 @@ const initialStyle: EffectiveTextStyle = {
 export function PptxEditorContent({
   file,
   fonts,
+  fontFamilies,
   clientId,
   collaboration,
   collaborationIdentity,
@@ -375,8 +372,11 @@ export function PptxEditorContent({
   onSave,
   onSaveRequest,
   readOnly = false,
+  readOnlySelection = true,
   toolbar,
   showToolbar = true,
+  showSlidePanel = true,
+  showNotes = true,
   hiddenToolbarCommands,
   shortcuts,
   onShortcutIssue,
@@ -523,6 +523,7 @@ export function PptxEditorContent({
   const [dragPreview, setDragPreview] = useState<ShapeDragPreview | null>(null);
   const [textBoxPreview, setTextBoxPreview] = useState<TextBoxPreview | null>(null);
   const [textStyle, setTextStyle, textStyleRef] = useSyncedState(initialStyle);
+  const colorCaret = useRef<PptxTextSelection | null>(null);
   const [zoom, setZoom, zoomRef] = useSyncedState<PptxZoom>(initialPptxZoom(initialZoom));
   const [activeTool, setActiveTool, activeToolRef] = useSyncedState<PptxEditorTool>('select');
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
@@ -587,6 +588,25 @@ export function PptxEditorContent({
     setDragPreview(null);
     setTextBoxPreview(null);
   }, [canvasReview.reviewing]);
+
+  const selectable = !readOnly || readOnlySelection;
+  const selectableRef = useRef(selectable);
+  selectableRef.current = selectable;
+  useLayoutEffect(() => {
+    if (selectable) return;
+    const gesture = pointerGestureRef.current;
+    pointerGestureRef.current = null;
+    const canvas = canvasRef.current;
+    if (gesture && canvas?.hasPointerCapture(gesture.pointerId)) {
+      canvas.releasePointerCapture(gesture.pointerId);
+    }
+    typingRef.current = null;
+    recentClickRef.current = null;
+    setDragPreview(null);
+    setSelection(null);
+    setShapeSelection(null);
+    setHoverTarget(null);
+  }, [selectable]);
 
   useEffect(() => {
     if (!readOnly) return;
@@ -808,6 +828,7 @@ export function PptxEditorContent({
 
   const selectText = useCallback(
     (target: PptxTextSelectionTarget): boolean => {
+      if (!selectableRef.current) return false;
       const handle = handleRef.current;
       const current = modelRef.current;
       if (
@@ -898,6 +919,7 @@ export function PptxEditorContent({
       return showSlide(located.index, focus) ? null : 'layout-unavailable';
     },
     selectShape(handle, target, focus) {
+      if (!selectable) return 'unsupported';
       const located = locateSlide(handle, target?.slideId);
       if (!located || !findShape(located.slide.shapes, target.shapeId)) return 'missing-target';
       if (reviewingRef.current) return 'unsupported';
@@ -907,6 +929,7 @@ export function PptxEditorContent({
       return null;
     },
     selectText(handle, target, focus) {
+      if (!selectable) return 'unsupported';
       const located = locateSlide(handle, target?.slideId);
       const shape = located ? findShape(located.slide.shapes, target.shapeId) : null;
       if (!located || !shape?.textStories.some((story) => story.id === target.storyId)) {
@@ -1087,6 +1110,14 @@ export function PptxEditorContent({
           if (!worker) setCollaborationReplica(handle);
           if (worker) setOpenedHandle(handle);
           const opened = handle;
+          const save: PresentationHandle['save'] = (options) => {
+            if (handleRef.current !== opened) throw new Error('Presentation is no longer open');
+            if (coordinator.busy() || pointerGestureRef.current || resizeRef.current) {
+              throw new Error('Await flushPendingInput before saving pending input');
+            }
+            return opened.save(options);
+          };
+          guardedSaves.set(opened, save);
           const api: PptxEditorApi = {
             clearSelection,
             commands: commandStore,
@@ -1096,13 +1127,7 @@ export function PptxEditorContent({
             refreshProposals,
             flushPendingInput: () => flushPendingInput(opened),
             getPositionAtPoint: (x, y) => handleRef.current === opened ? hostPointRef.current(x, y) : null,
-            save: () => {
-              if (handleRef.current !== opened) throw new Error('Presentation is no longer open');
-              if (coordinator.busy() || pointerGestureRef.current || resizeRef.current) {
-                throw new Error('Await flushPendingInput before saving pending input');
-              }
-              return opened.save();
-            },
+            save: () => save(),
             selectText,
             focus: () => stageRef.current?.focus(),
             version: () => afterInput(opened, () => opened.version()),
@@ -1433,6 +1458,7 @@ export function PptxEditorContent({
 
   useEffect(() => {
     const handle = handleRef.current;
+    colorCaret.current = null;
     if (!handle || !selection) return;
     try {
       const current = modelRef.current;
@@ -1599,14 +1625,14 @@ export function PptxEditorContent({
       generationRef.current === origin.generation &&
       liveGate('insertImage').enabled;
     try {
-      if (file.size > MAX_INSERT_IMAGE_BYTES) {
+      if (file.size > MAX_PICTURE_BYTES) {
         throw new Error(
-          `image is ${file.size} bytes, exceeds the ${MAX_INSERT_IMAGE_BYTES}-byte limit`
+          `image is ${file.size} bytes, exceeds the ${MAX_PICTURE_BYTES}-byte limit`
         );
       }
-      const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
-      const contentType = file.type === 'image/jpg' ? 'image/jpeg' : file.type || INSERT_IMAGE_TYPES[extension];
-      if (!Object.values(INSERT_IMAGE_TYPES).includes(contentType)) {
+      const contentType = pictureFileType(file);
+      if (!contentType) {
+        const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
         throw new Error(`unsupported image type ${file.type || extension}`);
       }
       const dataUrl = await readFileAsDataUrl(file);
@@ -2155,6 +2181,7 @@ export function PptxEditorContent({
       event.preventDefault();
       return;
     }
+    if (!selectable) return;
     if (
       (event.key === 'Backspace' || event.key === 'Delete') &&
       !readOnlyRef.current &&
@@ -2245,10 +2272,12 @@ export function PptxEditorContent({
   ): { handled: boolean; selection: PptxTextSelection | null } => {
     const handle = handleRef.current;
     const unhandled = { handled: false, selection };
-    if (!handle || reviewingRef.current) return unhandled;
+    if (!handle || !selectableRef.current || reviewingRef.current) return unhandled;
     const start = Math.min(selection.anchor, selection.focus);
     const end = Math.max(selection.anchor, selection.focus);
     const edited = (next: PptxTextSelection | null) => ({ handled: true, selection: commit(next) });
+    const owner = workerRef.current?.owner;
+    const version = owner?.state.version;
     try {
       const moved = caretDestination(input, selection);
       if (moved !== null) {
@@ -2288,22 +2317,29 @@ export function PptxEditorContent({
         }
         return { handled: true, selection };
       }
-      if (input.key === 'Enter') {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertParagraphBreak(selection.storyId, start);
-        return edited({ ...selection, anchor: start + 1, focus: start + 1 });
-      }
-      if (isCharacter(input)) {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertText(selection.storyId, start, input.key, insertionStyle(textStyleRef.current));
-        const next = start + input.key.length;
+      if (input.key === 'Enter' || isCharacter(input)) {
+        const text = input.key === 'Enter' ? '\n' : input.key;
+        const style = insertionStyle(textStyleRef.current);
+        const chosen = colorCaret.current;
+        const colorChosen = chosen !== null && chosen === selectionRef.current &&
+          chosen.storyId === selection.storyId && chosen.focus === start && start === end;
+        if (!backend && (start !== end || (colorChosen && text !== '\n'))) {
+          presentationReplaceText(handle, selection.storyId, start, end, text, style, colorChosen);
+        } else {
+          if (start !== end) handle.deleteText(selection.storyId, start, end);
+          if (text === '\n') handle.insertParagraphBreak(selection.storyId, start);
+          else handle.insertText(selection.storyId, start, text, style);
+        }
+        const next = start + text.length;
         return edited({ ...selection, anchor: next, focus: next });
       }
       return unhandled;
     } catch (value) {
+      const next = owner && !owner.failure && owner.state.version !== version
+        ? commit({ ...selection, anchor: start, focus: start }) : selection;
       reportError(value);
       if (strict) throw value;
-      return { handled: true, selection };
+      return { handled: true, selection: next };
     } finally {
       if (backend) (coordinator as WorkerInputCoordinator).endTyping();
     }
@@ -2325,7 +2361,10 @@ export function PptxEditorContent({
     setTextStyle((current) => ({ ...current, ...patch,
       ...(patch.strike === 'noStrike' ? { strike: undefined } : {}) }));
     if (selection) {
-      if (selection.anchor === selection.focus) return true;
+      if (selection.anchor === selection.focus) {
+        if (patch.color !== undefined) colorCaret.current = selection;
+        return true;
+      }
       handle.formatText(
         selection.storyId,
         Math.min(selection.anchor, selection.focus),
@@ -2783,6 +2822,7 @@ export function PptxEditorContent({
     baseStyle: initialStyle,
     i18n,
     t,
+    fontFamilies,
     workerMode: backend ? { preparing: !worker?.hydrated, failed: !!worker?.owner.failure || !!backendFailure } : undefined,
     actions: {
       format: applyFormatting,
@@ -2835,6 +2875,7 @@ export function PptxEditorContent({
       t,
       i18n,
       hiddenCommands,
+      fontFamilies?.join('\n'),
     ],
   }, hiddenCommands);
   const presentingRef = useRef(presenting);
@@ -2905,13 +2946,14 @@ export function PptxEditorContent({
       />
     ) : null;
 
+  const showProposalStrip = Boolean(canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff);
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
       <input
         ref={pictureInputRef}
         type="file"
-        accept={Object.values(INSERT_IMAGE_TYPES).join(',')}
+        accept={PICTURE_FILE_ACCEPT}
         disabled={readOnly || canvasReview.reviewing || !!backend && !worker?.hydrated}
         tabIndex={-1}
         aria-hidden="true"
@@ -2936,9 +2978,9 @@ export function PptxEditorContent({
         }}>{t('worker.recovery')}</button>}
       </div>}
       <div ref={dockAreaRef} style={styles.workspace}>
-        <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
-          {canvasReview.reviewing && canvasReview.selected && handleRef.current && canvasReview.diff ? (
-            <ProposalSlideStrip entries={handleRef.current.proposalSlideStrip(canvasReview.selected.id)}
+        {(showSlidePanel || showProposalStrip) && <aside style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
+          {showProposalStrip ? (
+            <ProposalSlideStrip entries={handleRef.current!.proposalSlideStrip(canvasReview.selected!.id)}
               selectedSlideId={canvasReview.previewSlideId ?? currentSlideId}
               load={loadProposalSlide} decodeImage={decodePresentationImage}
               resolveImage={resolveSlideImage} onSelect={canvasReview.selectSlide} />
@@ -2986,7 +3028,7 @@ export function PptxEditorContent({
               </button>
             );
           })}
-        </aside>
+        </aside>}
         {renderDock('left')}
         <div style={styles.center}>
           <div
@@ -3022,12 +3064,12 @@ export function PptxEditorContent({
                           ? 'crosshair'
                           : hoverTarget === 'text'
                             ? 'text'
-                            : hoverTarget === 'shape'
+                            : !readOnly && hoverTarget === 'shape'
                               ? 'move'
                               : 'default',
                     }}
-                    onPointerDown={canvasReview.reviewing ? undefined : pointerDown}
-                    onPointerMove={pointerMove}
+                    onPointerDown={canvasReview.reviewing || !selectable ? undefined : pointerDown}
+                    onPointerMove={selectable ? pointerMove : undefined}
                     onPointerUp={pointerUp}
                     onPointerLeave={pointerLeave}
                     onPointerCancel={cancelPointerGesture}
@@ -3055,7 +3097,9 @@ export function PptxEditorContent({
                   {!canvasReview.reviewing && overlaysVisible && <>
                   <SelectionOverlay
                     frame={model.frame}
-                    selection={selection}
+                    selection={
+                      readOnly && selection && selection.anchor === selection.focus ? null : selection
+                    }
                     scale={scale}
                     focused={stageFocused}
                   />
@@ -3076,7 +3120,7 @@ export function PptxEditorContent({
                       {t('presence.moreSelections', { count: remoteShapePresence.overflow })}
                     </span>
                   ) : null}
-                  {selectionBox ? (
+                  {!readOnly && selectionBox ? (
                     <>
                       <span
                         style={{
@@ -3088,7 +3132,7 @@ export function PptxEditorContent({
                         }}
                         aria-hidden="true"
                       />
-                      {!readOnly && selectedShape && canResizeShape(selectedShape)
+                      {selectedShape && canResizeShape(selectedShape)
                         ? RESIZE_HANDLES.map((handle) => {
                             const anchor = handleAnchor(selectionBox, handle);
                             return (
@@ -3112,7 +3156,7 @@ export function PptxEditorContent({
                         : null}
                     </>
                   ) : null}
-                  {editedShapeBounds ? (
+                  {!readOnly && editedShapeBounds ? (
                     <span
                       style={{
                         ...styles.textEditOutline,
@@ -3195,7 +3239,7 @@ export function PptxEditorContent({
       </div>
       {activeSlide && canvasReview.diff?.proposal.changes.some((change) => change.slideId === activeSlide.id && !change.shapeId && change.oldText !== change.newText) ? (
         <ProposalNotesDiff diff={canvasReview.diff} slideId={activeSlide.id} />
-      ) : activeSlide ? (
+      ) : showNotes && activeSlide && (!readOnly || activeSlide.notes) ? (
         <NotesPanel
           key={activeSlide.id}
           value={activeSlide.notes ?? ''}

@@ -88,6 +88,27 @@ test('d2c_projection_reads_only_the_active_paragraph_and_caret_page', () => {
   expect(reads).toEqual([{ story: 'body', paraIds: ['p'], view: 'accepted' }]);
 });
 
+test('projection reads a paragraph of a body table cell, one an edit minted with its client suffix too', () => {
+  const read = (story: string) => {
+    const source = input();
+    const reads: unknown[] = [];
+    const readParagraphs = source.engine.proposalEngine.readParagraphs;
+    source.engine.proposalEngine.readParagraphs = (request) => {
+      reads.push(request);
+      return readParagraphs(request);
+    };
+    const at = { story, paraId: 'p', offset: 3 };
+    projectCommandEchoContext({ ...source, selection: { anchor: at, focus: at } });
+    return reads;
+  };
+  for (const story of ['body:t0:r0c1', 'body:t0:r0c1~1', 'body:t0:r1c0~12:t0:r0c0~12']) {
+    expect(read(story)).toEqual([{ story, paraIds: ['p'], view: 'accepted' }]);
+  }
+  for (const story of ['body:t0:r0c1~', 'body:t0:r0c1~x', 'body~1', 'header1:t0:r0c0', 'body:t0:r0c0:sdt1']) {
+    expect(read(story)).toEqual([]);
+  }
+});
+
 test('d2c_projection_reads_the_active_paragraph_from_its_segments_when_the_engine_has_them', () => {
   const source = input();
   const reads: unknown[] = [];
@@ -204,8 +225,12 @@ test('projection echoes a cluster-positioned line as one style run within the co
 
 type GlyphLineOptions = { shiftX?: number; caretLine?: number; later?: DisplayPage['primitives'];
   x?: number; advance?: number; kerned?: boolean; kerning?: number; right?: number; lines?: string[];
+  /** Paint before the paragraph's runs, as a cell border or a list marker comes. */
+  under?: DisplayPage['primitives'];
   /** Requests bold on the caret line through a regular face; `mixed` leaves its first run at that weight. */
-  syntheticBold?: boolean; mixed?: boolean };
+  syntheticBold?: boolean;
+  /** Requests italic on the caret line through an upright face; `mixed` leaves its first run unsheared. */
+  syntheticItalic?: boolean; mixed?: boolean };
 
 function glyphLine(options: GlyphLineOptions = {}) {
   const lines = options.lines ?? ['ab ', 'cd'];
@@ -218,20 +243,22 @@ function glyphLine(options: GlyphLineOptions = {}) {
     [...line].forEach((char, index) => {
       const kern = options.kerned && char === 'A' && line[index + 1] === 'V' ? -2 : 0;
       const synthetic = options.syntheticBold === true && lineIndex === caretLine && !(options.mixed && index === 0);
+      const italicSynthetic = options.syntheticItalic === true && lineIndex === caretLine && !(options.mixed && index === 0);
       runs.push({ kind: 'glyphRun', text: char, size: 13.333, fontId: 1, color: '#000000',
         echo: { x: 96, right: options.right ?? 720,
           kern: (options.kerning ?? 0) > 0 && (options.kerning ?? 0) <= 20,
           kerning: (options.kerning ?? 0) / 2, primaryFont: true },
-        fallbackFont: `${options.syntheticBold && lineIndex === caretLine ? 700 : 400} 13.333px Calibri, sans-serif`,
+        fallbackFont: `${options.syntheticItalic && lineIndex === caretLine ? 'italic ' : ''}${options.syntheticBold && lineIndex === caretLine ? 700 : 400} 13.333px Calibri, sans-serif`,
         docStart: doc, docEnd: doc + 1,
         ...(synthetic ? { syntheticBold: true } : {}),
+        ...(italicSynthetic ? { syntheticItalic: true } : {}),
         glyphs: [{ id: char.charCodeAt(0), cluster: 0, y: 120 + lineIndex * 20, advance: 10 + kern,
           x: x + (options.shiftX && lineIndex === 1 && index === 1 ? options.shiftX : 0) }] });
       x += (options.advance ?? 10) + kern;
       doc += 1;
     });
   });
-  const primitives = [...runs, ...(options.later ?? [])];
+  const primitives = [...(options.under ?? []), ...runs, ...(options.later ?? [])];
   const page: DisplayPage = { pageIndex: 0, width: 816, height: 1056, primitives,
     contentBounds: { x: 96, y: 96, width: options.right === undefined ? 624 : options.right - 96, height: 864 } };
   const frame: RetainedFrame = { protocolVersion: 1, docEpoch: 1, layoutEpoch: 1, frameEpoch: 3,
@@ -287,8 +314,8 @@ test('glyph line reproduces the engine placement of a wrapped continuation line'
   const context = projectCommandEchoContext(source);
   expect(source.sets).toEqual([[1, Math.fround(960 / 72), false, false]]);
   expect(context?.glyphs).toEqual({ glyphSet: 'set', fontId: 1, size: 13.333, color: '#000000', x: 96, y: 140,
-    next: '', right: 720, previousSlack: 594, device: { x: 95, y: 129, width: 626, height: 15 }, pixelRatio: 1 });
-  expect(context?.damage[0]?.rect).toEqual({ x: 95, y: 129, width: 626, height: 15 });
+    next: '', right: 720, previousSlack: 594, device: { x: 95, y: 129, width: 625, height: 15 }, pixelRatio: 1 });
+  expect(context?.damage[0]?.rect).toEqual({ x: 95, y: 129, width: 625, height: 15 });
   expect(context?.damage[0]?.omittedPrimitiveIds).toEqual(['4', '5']);
   const first = projectCommandEchoContext(glyphLine({ caretLine: 0 }));
   expect(first?.glyphs).toMatchObject({ next: 'c', nextWord: 20, y: 120 });
@@ -322,6 +349,21 @@ test('glyph line declines a line that mixes synthetic and real weight', () => {
   expect(projectCommandEchoContext(glyphLine({ syntheticBold: true, mixed: true }))).toBeUndefined();
 });
 
+test('routed bold uses widened outlines for faces with known weight', () => {
+  const source = withEcho(glyphLine({ lines: ['cd'], syntheticBold: true }), () => ({ primaryFont: false }));
+  Object.assign(source.engine, {
+    echoFacesJson: (_position: number, alphabet: string, start: number, end: number) => JSON.stringify({
+      faces: [...alphabet].map((char) => char === 'e' ? [2, 2, 1, 0] : [1, 1, 1, 0]),
+      line: Array.from({ length: end - start }, () => [1, 1, 1, 0]),
+      run: [start, end], latin: null, eastAsia: null,
+    }),
+  });
+  const line = projectCommandEchoContext(source)?.glyphs;
+  expect(line).toMatchObject({ syntheticBold: true, faces: [{ fontId: 1, glyphSet: 'synthetic', metrics: 1 }] });
+  expect(line?.typed?.[0]).toContain('d');
+  expect(line?.typed?.[0]).not.toContain('e');
+});
+
 test('echo bounds a synthetic-bold run above its line by the widened ink', () => {
   const above = (syntheticBold?: true): GlyphRunPrimitive => ({ kind: 'glyphRun', text: 'z', size: 13.333, fontId: 1,
     color: '#000000', ...(syntheticBold ? { syntheticBold } : {}), fallbackFont: '400 13.333px Calibri, sans-serif',
@@ -330,6 +372,89 @@ test('echo bounds a synthetic-bold run above its line by the widened ink', () =>
   const source = glyphLine({ later: [above(true)] });
   expect(projectCommandEchoContext(source)).toBeUndefined();
   expect(source.inks).toContainEqual([1, 122, true]);
+});
+
+test('glyph line propagates syntheticItalic and widens dirty-band bounds for sheared overhang', () => {
+  const plain = projectCommandEchoContext(glyphLine())!;
+  expect(plain.glyphs?.syntheticItalic).toBeUndefined();
+  const source = glyphLine({ syntheticItalic: true });
+  const sheared = projectCommandEchoContext(source)!;
+  expect(sheared.glyphs).toMatchObject({ glyphSet: 'set', syntheticItalic: true });
+  // yMin = -200 shifts left by -0.21 * 200 / 1000 * 13.333 = -0.56 px (floor(96 - 0.56) - 1 = 94 < 95)
+  // yMax = 700 shifts right by +0.21 * 700 / 1000 * 13.333 = +1.96 px (floor(719 + 1.96) + 1 = 721 > 720)
+  expect(sheared.damage[0]!.rect.x).toBeLessThan(plain.damage[0]!.rect.x);
+  expect(sheared.damage[0]!.rect.x + sheared.damage[0]!.rect.width)
+    .toBeGreaterThan(plain.damage[0]!.rect.x + plain.damage[0]!.rect.width);
+  // existing glyph right overhang also includes shear
+  const longGlyph = glyphLine({ syntheticItalic: true });
+  const plainLongGlyph = glyphLine();
+  const tallInk = () => ({ upem: 1000, xMin: 0, xMax: 46_000, yMin: -200, yMax: 2_000 });
+  longGlyph.glyphs.glyphInk = (_, id) => id === 'd'.charCodeAt(0) ? tallInk() : { upem: 1000, xMin: 0, xMax: 500, yMin: -200, yMax: 700 };
+  plainLongGlyph.glyphs.glyphInk = longGlyph.glyphs.glyphInk;
+  const shearedLong = projectCommandEchoContext(longGlyph)!.glyphs!.device;
+  const plainLong = projectCommandEchoContext(plainLongGlyph)!.glyphs!.device;
+  expect(shearedLong.x + shearedLong.width).toBeGreaterThan(plainLong.x + plainLong.width);
+});
+
+test('glyph line declines a single-face line that mixes synthetic and real italic', () => {
+  expect(projectCommandEchoContext(glyphLine({ syntheticItalic: true, mixed: true }))).toBeUndefined();
+});
+
+test('routed italic mixes true-italic Latin and synthetic-italic CJK per face and gates unknown faces', () => {
+  const source = withEcho(glyphLine({ lines: ['c中'], caretLine: 0 }), () => ({ autoSpaceOff: 3 }));
+  const runs = source.layout.frame.pages[0]!.page.primitives as GlyphRunPrimitive[];
+  // Latin 'c' in true-italic face 1; CJK '中' in upright fallback face 2 (syntheticItalic: true)
+  Object.assign(runs[0]!, { fontId: 1, fallbackFont: 'italic 400 13.333px Calibri, sans-serif' });
+  Object.assign(runs[1]!, { fontId: 2, fallbackFont: 'italic 400 13.333px Calibri, sans-serif', syntheticItalic: true });
+  // Caret after '中' (offset 2)
+  source.selection = { anchor: { story: 'body', paraId: 'p', offset: 2 }, focus: { story: 'body', paraId: 'p', offset: 2 } };
+  Object.assign(source.engine, {
+    residentCaretSnapshot: () => ({ frameEpoch: 3, caretRect: { pageId: '1', pageIndex: 0, x: 116, y: 108, height: 16 } }),
+    echoFacesJson: (_position: number, alphabet: string, start: number, end: number) => JSON.stringify({
+      // 'e' routes to an unseen face 3 whose italic status is unknown, so typing declines 'e'
+      faces: [...alphabet].map((char) => char === '中' ? [2, 2, 1, 1] : char === 'e' ? [3, 3, 1, 0] : [1, 1, 1, 0]),
+      line: [[1, 1, 1, 0], [2, 2, 1, 1]].slice(0, end - start),
+      run: [start, end], latin: null, eastAsia: null,
+    }),
+  });
+  const shared = source.glyphs.glyphSet.bind(source.glyphs);
+  source.glyphs.glyphSet = (fontId, size, kern, syntheticBold, language, chars = '') => {
+    const base = shared(fontId, size, kern, syntheticBold, language, chars)!;
+    const alphabet = [...new Set(base.glyphs.set.alphabet + chars)].join('');
+    const set = { ...base.glyphs.set, key: `face-${fontId}`, fontId, alphabet,
+      glyphIds: [...alphabet].map((char) => char.charCodeAt(0)),
+      advances: [...alphabet].map(() => 1000) };
+    return { ...base, key: set.key, glyphs: { ...base.glyphs, set,
+      chars: new Map([...alphabet].map((char, index) => [char, index])) } };
+  };
+  const line = projectCommandEchoContext(source)?.glyphs;
+  expect(line?.syntheticItalic).toBeUndefined();
+  expect(line?.faces).toEqual([
+    { fontId: 1, glyphSet: 'face-1', metrics: 1 },
+    { fontId: 2, glyphSet: 'face-2', metrics: 1, syntheticItalic: true },
+  ]);
+  expect(line?.typed?.[0]).toContain('d');
+  expect(line?.typed?.[0]).not.toContain('e');
+  expect(line?.typed?.[1]).toContain('中');
+});
+
+test('echo paintedOver widens horizontal bounds for a later syntheticItalic glyphRun', () => {
+  // Echo band is x: [95, 720], y: [129, 144] (pixelRatio = 1, margin = 1).
+  // A tall glyph below the line (y = 154, outside |y - 140| < 13.333) with yMax = 1200 reaches up to y = 138.
+  // At x = 85: unsheared right = 85 + 500/1000 * 13.333 = 91.67 (+ margin 1 = 92.67 < 95 -> clear of band),
+  // sheared right = 85 + (500 + 0.21 * 1200)/1000 * 13.333 = 95.03 (+ margin 1 = 96.03 > 95 -> overlaps band!).
+  const below = (syntheticItalic?: true): GlyphRunPrimitive => ({ kind: 'glyphRun', text: 'z', size: 13.333, fontId: 1,
+    color: '#000000', ...(syntheticItalic ? { syntheticItalic } : {}), fallbackFont: 'italic 400 13.333px Calibri, sans-serif',
+    docStart: 100, docEnd: 101, glyphs: [{ id: 122, cluster: 0, x: 85, y: 154, advance: 10 }] });
+  const make = (syntheticItalic?: true) => {
+    const source = glyphLine({ later: [below(syntheticItalic)] });
+    source.glyphs.glyphInk = (_, id) => id === 122
+      ? { upem: 1000, xMin: 0, xMax: 500, yMin: -200, yMax: 1200 }
+      : { upem: 1000, xMin: 0, xMax: 500, yMin: -200, yMax: 700 };
+    return source;
+  };
+  expect(projectCommandEchoContext(make())?.glyphs).toBeDefined();
+  expect(projectCommandEchoContext(make(true))).toBeUndefined();
 });
 
 test('glyph line declines lines whose origin or stretch moves with their width', () => {
@@ -531,6 +656,82 @@ test('a justified closing line counts the space the line breaker may squeeze out
   const slack = projectCommandEchoContext(source)?.glyphs?.previousSlack;
   expect(slack).toBeDefined();
   expect(30).toBeLessThanOrEqual(slack! + 1);
+});
+
+test('the echo band ends at the last pixel the line can ink, or past it where a glyph inks further', () => {
+  // typed glyphs advance to the right edge less a pixel, so the band ends with pixel 719
+  expect(projectCommandEchoContext(glyphLine())?.glyphs?.device).toEqual({ x: 95, y: 129, width: 625, height: 15 });
+  const ink = (xMax: number) => ({ upem: 1000, xMin: 0, xMax, yMin: -200, yMax: 700 });
+  const reaching = glyphLine();
+  // 'd' at 106 inks 46.8 em-thousandths of 13.333 px further, to 729.98
+  reaching.glyphs.glyphInk = (_, id) => id === 'd'.charCodeAt(0) ? ink(46_800) : ink(500);
+  expect(projectCommandEchoContext(reaching)?.glyphs?.device).toEqual({ x: 95, y: 129, width: 635, height: 15 });
+  // on a line ending at 116.8, 'd' advances to 116, past the 115.8 typed glyphs reach: a glyph whose
+  // ink is unknown may ink there, and one without ink inks nowhere
+  const short = (inkOfD: ReturnType<typeof ink> | null | undefined) => {
+    const source = glyphLine({ right: 116.8 });
+    source.glyphs.glyphInk = (_, id) => id === 'd'.charCodeAt(0) ? inkOfD : ink(500);
+    return projectCommandEchoContext(source)?.glyphs?.device.width;
+  };
+  expect(short(ink(500))).toBe(21);
+  expect(short(null)).toBe(21);
+  expect(short(undefined)).toBe(22);
+});
+
+test('echo declines a rule or fill under its band whose edge covers only part of a pixel there', () => {
+  // the band is x 95 to 720 and y 129 to 144; its background is rastered apart from the page
+  const rule = (x: number, y: number, w: number, h: number) => ({ kind: 'rect' as const, x, y, w, h, fill: '#000000' });
+  const echoes = (under: DisplayPage['primitives']) => projectCommandEchoContext(glyphLine({ under }))?.glyphs !== undefined;
+  expect(echoes([rule(300, 130, 20, 2)])).toBe(true);
+  expect(echoes([rule(300.5, 130, 20, 2)])).toBe(false);
+  expect(echoes([rule(300, 130, 20.5, 2)])).toBe(false);
+  expect(echoes([rule(300, 130.25, 20, 2)])).toBe(false);
+  expect(echoes([rule(300, 130, 20, 2.5)])).toBe(false);
+  // fractional edges outside the band, or on a rule clear of it, raster alike
+  expect(echoes([rule(80.5, 100.5, 700, 100)])).toBe(true);
+  expect(echoes([rule(300.5, 150, 20, 2)])).toBe(true);
+  expect(echoes([rule(300.5, 120.5, 20, 8.5)])).toBe(true);
+});
+
+test("echo types a list paragraph's first line beside its marker, which stays put", () => {
+  const marker = (x: number, y = 120) => ({ kind: 'glyphRun' as const, text: '•', size: 13.333, fontId: 1,
+    color: '#000000', listMarker: true, fallbackFont: '400 13.333px Calibri, sans-serif',
+    echo: { x: 96, right: 720, kern: false, primaryFont: true },
+    glyphs: [{ id: 8226, cluster: 0, x, y, advance: 10 }] });
+  expect(projectCommandEchoContext(glyphLine({ caretLine: 0, under: [marker(80)] }))?.glyphs).toBeDefined();
+  // a marker reaching where the line starts, or text like it on a later line, is not left alone
+  expect(projectCommandEchoContext(glyphLine({ caretLine: 0, under: [marker(90)] }))).toBeUndefined();
+  expect(projectCommandEchoContext(glyphLine({ under: [marker(80, 140)] }))).toBeUndefined();
+  // a centered line moves its marker with it
+  const centered = (under: DisplayPage['primitives']) =>
+    withEcho(glyphLine({ lines: ['abc'], x: 393, under }), (run) => run.listMarker ? {} : { centerWidth: 624 });
+  expect(projectCommandEchoContext(centered([]))?.glyphs).toBeDefined();
+  expect(projectCommandEchoContext(centered([marker(370)]))).toBeUndefined();
+});
+
+test('a justified line above that mixes faces counts each space at its own face width', () => {
+  // the caret line types through the engine's font routing; the line above spaces in a face 20 px wide
+  const routed = (spaceSize = 13.333) => {
+    const source = withEcho(glyphLine({ lines: ['a a ', 'cd'] }),
+      (_, index) => index < 4 ? { stretch: 30 } : { primaryFont: false });
+    const primitives = source.layout.frame.pages[0]!.page.primitives as GlyphRunPrimitive[];
+    for (const index of [1, 3]) Object.assign(primitives[index]!, { fontId: 2, size: spaceSize });
+    Object.assign(source.engine, {
+      echoFacesJson: (_position: number, alphabet: string, start: number, end: number) => JSON.stringify({
+        faces: [...alphabet].map(() => [1, 1, 1, 0]), line: Array.from({ length: end - start }, () => [1, 1, 1, 0]),
+        run: [5, 7], latin: null, eastAsia: null }),
+    });
+    const shared = source.glyphs.glyphSet.bind(source.glyphs);
+    source.glyphs.glyphSet = (fontId, size, kern, syntheticBold, language, chars) => {
+      const set = shared(fontId, size, kern, syntheticBold, language, chars)!;
+      return fontId === 2 ? { ...set, glyphs: { ...set.glyphs, advance: (units: number) => units * 0.02 } } : set;
+    };
+    return source;
+  };
+  // 594 px unstretched, a quarter of the two 20 px spaces the line breaker may squeeze, and the widest space
+  expect(projectCommandEchoContext(routed())?.glyphs?.previousSlack).toBe(624);
+  // a space size off the half point grid has no glyph set to measure it with
+  expect(projectCommandEchoContext(routed(13.4))).toBeUndefined();
 });
 
 test('echo accepts a line that ends a rounding hair past the content box', () => {

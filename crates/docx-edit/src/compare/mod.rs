@@ -1,10 +1,11 @@
-//! Comparison of two DOCX packages into tracked changes. Only text in body paragraphs of
-//! unchanged structure is compared; every other difference is a blocking diagnostic.
+//! Tracked text and run formatting differences in body paragraphs of unchanged structure.
 
 mod align;
+mod compose;
 mod format;
 mod options;
 mod package;
+mod resolve;
 mod text;
 mod verify;
 mod xml;
@@ -15,10 +16,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use yrs::{ReadTxn, Transact};
 
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+pub use self::options::normalize_date;
+
 use self::align::{Budget, Exhausted, Issue};
 use self::format::{ComplexScript, Formats, RunStyles, View};
 use self::package::InspectionBudget;
-use self::xml::{Namespaces, SourceParagraph};
+use self::xml::SourceParagraph;
 use crate::batch::{
     BatchStep, EditGuard, EditHistory, EditSource, EditSuggestion, RichReplacement,
 };
@@ -27,12 +32,14 @@ use crate::structured::Severity;
 use crate::structured::source::sha256;
 use crate::target::{EditTextView, StoryView, TextAtom};
 use crate::{EditError, EditResult, EditingDoc, UndoSession};
+use docx_parse::serializer::write_docx_s13_parts_with_report;
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 
 pub(crate) use crate::save::session::RevisionNumbers;
 pub use options::{CompareLimits, CompareOptions, Granularity, UnsupportedPolicy};
 pub(crate) use options::{CompareOptionsWire, ResolvedOptions};
 pub(crate) use verify::ComparePostconditions;
+pub(crate) use xml::{Namespaces, is_revision, word_ids};
 
 const BODY: &str = "body";
 /// The client id of the session the original is opened and compared in, as `compareDocx` uses.
@@ -166,6 +173,7 @@ pub(crate) enum CompareOutcome {
     Refused(Diagnostics),
     Unchanged(Diagnostics),
     Applied(Box<CompareApplied>),
+    Composed(Settled, Option<Vec<u8>>),
 }
 
 /// A comparison's final result and its bridge JSON, `noop` marking a successful one that changed
@@ -260,6 +268,7 @@ impl CompareOutcome {
                 "noop": false,
                 "save": applied.manifest,
             })),
+            Self::Composed(result, _) => Ok(result.json.clone()),
         }
     }
 }
@@ -272,6 +281,7 @@ pub(crate) struct Diagnostics {
     max: usize,
     policy: UnsupportedPolicy,
     blocked: bool,
+    pub(crate) needs_composer: bool,
 }
 
 impl Diagnostics {
@@ -281,6 +291,7 @@ impl Diagnostics {
             max: max.max(1),
             policy,
             blocked: false,
+            needs_composer: false,
         }
     }
 
@@ -395,12 +406,8 @@ impl Package {
             CompareInput::Revised => "revised",
             CompareInput::Output => "output",
         };
-        if bytes.len() > limits.max_input_bytes {
-            return Err(diagnostics.exhausted(format!(
-                "the {name} document has {} bytes, more than maxInputBytes ({})",
-                bytes.len(),
-                limits.max_input_bytes
-            )));
+        if let Some(message) = input_size_error(name, bytes.len(), limits.max_input_bytes) {
+            return Err(diagnostics.exhausted(message));
         }
         let parts =
             match ooxml_opc::unzip_parts_with_limits(bytes, limits.max_expanded_bytes as u64) {
@@ -529,6 +536,7 @@ fn read_body(
     package: &Package,
     doc: &EditingDoc,
     styles: &RunStyles,
+    native_save: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<Body, Stop> {
     let unavailable = |diagnostics: &mut Diagnostics, message: &str| {
@@ -625,7 +633,7 @@ fn read_body(
                 session,
                 block,
                 path,
-                source: xml::read_paragraph(element, &mut ns),
+                source: xml::read_paragraph(element, &mut ns, native_save),
                 formats,
                 complex_script,
                 text: paragraph.text.clone(),
@@ -663,13 +671,14 @@ struct Inputs<'a> {
     original_body: &'a Body,
     revised_body: &'a Body,
     options: &'a ResolvedOptions,
+    compose: bool,
 }
 
-/// An aligned paragraph pair whose text differs, with its differing stretches.
 struct PairDiff {
     original: usize,
     revised: usize,
     hunks: Vec<text::Hunk>,
+    formatting: Vec<text::Hunk>,
 }
 
 /// Everything inspection established: the inputs and the supported text differences.
@@ -681,18 +690,50 @@ pub(crate) struct ComparisonInspection {
     pairs: Vec<PairDiff>,
 }
 
-/// Checks an aligned paragraph pair, returning its text differences when they are supported.
 fn inspect_pair(
     inputs: &Inputs<'_>,
-    (o, r): (&BodyParagraph, &BodyParagraph),
+    (left, right): (usize, usize),
     budget: &mut Budget,
     diagnostics: &mut Diagnostics,
-) -> Result<Option<Vec<text::Hunk>>, Stop> {
+) -> Result<Option<PairDiff>, Stop> {
+    let o = &inputs.original_body.paragraphs[left];
+    let r = &inputs.revised_body.paragraphs[right];
+    let mut pair = PairDiff {
+        original: left,
+        revised: right,
+        hunks: Vec::new(),
+        formatting: Vec::new(),
+    };
     let (original, revised) = (inputs.original, inputs.revised);
     let both = || vec![original.at(&o.path), revised.at(&r.path)];
     if o.text == r.text {
         if !o.source.same_content(&r.source) {
             let (code, message) = o.source.difference(&r.source);
+            if code == CompareDiagnosticCode::FormattingChange
+                && o.source.ppr == r.source.ppr
+                && [o, r].iter().all(|p| {
+                    p.source.blocker.is_none() && p.source.text == p.text && p.formats.is_some()
+                })
+                && o.source.units.len() == r.source.units.len()
+                && o.source
+                    .units
+                    .iter()
+                    .zip(&r.source.units)
+                    .all(|(a, b)| a.atom == b.atom)
+            {
+                let all = 0..o.source.units.len() as u32;
+                let span = text::Hunk {
+                    original: all.clone(),
+                    revised: all,
+                };
+                pair.formatting = text::formatting(&o.source, &r.source, &[span]);
+                if !pair.formatting.is_empty() {
+                    if inputs.compose {
+                        return Ok(Some(pair));
+                    }
+                    diagnostics.needs_composer = true;
+                }
+            }
             diagnostics.block(code, message, both())?;
         }
         return Ok(None);
@@ -763,25 +804,25 @@ fn inspect_pair(
             }));
         }
     }
-    for span in &retained {
-        let changed = span
-            .original
-            .clone()
-            .zip(span.revised.clone())
-            .find(|(i, j)| o.source.units[*i as usize].rpr != r.source.units[*j as usize].rpr);
-        if let Some((i, j)) = changed {
-            diagnostics.block(
-                CompareDiagnosticCode::FormattingChange,
-                "formatting changed on text both documents share",
-                vec![
-                    original.span(&o.path, i..i + 1),
-                    revised.span(&r.path, j..j + 1),
-                ],
-            )?;
-            return Ok(None);
-        }
+    pair.hunks = diff.hunks;
+    pair.formatting = text::formatting(&o.source, &r.source, &retained);
+    if !inputs.compose
+        && let Some(span) = pair.formatting.first()
+    {
+        diagnostics.needs_composer = true;
+        let (i, j) = (span.original.start, span.revised.start);
+        diagnostics.block(
+            CompareDiagnosticCode::FormattingChange,
+            "formatting changed on text both documents share",
+            vec![
+                original.span(&o.path, i..i + 1),
+                revised.span(&r.path, j..j + 1),
+            ],
+        )?;
+        return Ok(None);
     }
-    Ok(Some(diff.hunks))
+    pair.formatting.sort_by_key(|span| span.original.start);
+    Ok(Some(pair))
 }
 
 fn check_structure(inputs: &Inputs<'_>, diagnostics: &mut Diagnostics) -> Result<bool, Stop> {
@@ -952,17 +993,9 @@ fn inspect_bodies(
         )?;
         for (i, j) in alignment.pairs {
             let (original, revised) = (segment_a[i], segment_b[j]);
-            if let Some(hunks) = inspect_pair(
-                inputs,
-                (&a.paragraphs[original], &b.paragraphs[revised]),
-                &mut budget,
-                diagnostics,
-            )? {
-                pairs.push(PairDiff {
-                    original,
-                    revised,
-                    hunks,
-                });
+            if let Some(pair) = inspect_pair(inputs, (original, revised), &mut budget, diagnostics)?
+            {
+                pairs.push(pair);
             }
         }
     }
@@ -975,6 +1008,7 @@ fn inspect_comparison(
     (doc, original_bytes): (&EditingDoc, &[u8]),
     (revised_doc, revised_bytes): (&EditingDoc, &[u8]),
     options: &ResolvedOptions,
+    native_save: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<ComparisonInspection, Stop> {
     let limits = &options.limits;
@@ -985,12 +1019,13 @@ fn inspect_comparison(
         max_paragraphs: limits.max_paragraphs,
         text_units: limits.max_text_units,
     };
-    package::scan(&original, &mut budget, diagnostics)?;
-    package::scan(&revised, &mut budget, diagnostics)?;
-    if diagnostics.blocked {
+    let mut shows_properties = package::scan(&original, &mut budget, diagnostics)?;
+    shows_properties |= package::scan(&revised, &mut budget, diagnostics)?;
+    let existing_revisions = diagnostics.blocked;
+    package::compare_parts(&original, &revised, shows_properties, diagnostics)?;
+    if existing_revisions {
         return Err(Stop);
     }
-    package::compare_parts(&original, &revised, diagnostics)?;
     let styles = match RunStyles::read(&original.parts) {
         Ok(styles) => styles,
         Err(message) => {
@@ -1004,8 +1039,8 @@ fn inspect_comparison(
     };
     seed(doc, &original, original_bytes, diagnostics)?;
     seed(revised_doc, &revised, revised_bytes, diagnostics)?;
-    let original_body = read_body(&original, doc, &styles, diagnostics)?;
-    let revised_body = read_body(&revised, revised_doc, &styles, diagnostics)?;
+    let original_body = read_body(&original, doc, &styles, native_save, diagnostics)?;
+    let revised_body = read_body(&revised, revised_doc, &styles, native_save, diagnostics)?;
     let pairs = inspect_bodies(
         &Inputs {
             original: &original,
@@ -1013,6 +1048,7 @@ fn inspect_comparison(
             original_body: &original_body,
             revised_body: &revised_body,
             options,
+            compose: native_save,
         },
         diagnostics,
     )?;
@@ -1104,6 +1140,7 @@ fn plan_comparison(
             revised_formats: r.formats.clone().unwrap_or_default(),
             changes: first..plan.changes.len(),
             hunks: pair.hunks.clone(),
+            format_ids: Vec::new(),
         });
     }
     plan
@@ -1354,6 +1391,27 @@ pub(crate) fn compare_into(
             "a comparison needs a session that holds no document".to_owned(),
         ));
     }
+    let compare =
+        || compare_into_with_save_seed(doc, undo, original_bytes, revised_bytes, options, false);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(diagnostics) = input_size_refusal(original_bytes, revised_bytes, options) {
+            return Ok(CompareOutcome::Refused(diagnostics));
+        }
+        docx_parse::nesting::with_nesting_stack(docx_parse::nesting::MAX_NESTING_CEILING, compare)
+    }
+    #[cfg(target_arch = "wasm32")]
+    compare()
+}
+
+fn compare_into_with_save_seed(
+    doc: &EditingDoc,
+    undo: &UndoSession,
+    original_bytes: &[u8],
+    revised_bytes: &[u8],
+    options: &ResolvedOptions,
+    native_save: bool,
+) -> EditResult<CompareOutcome> {
     let limits = &options.limits;
     let mut diagnostics = Diagnostics::new(limits.max_diagnostics, options.unsupported);
     let revised_doc = EditingDoc::new(REVISED_CLIENT_ID);
@@ -1361,20 +1419,64 @@ pub(crate) fn compare_into(
         (doc, original_bytes),
         (&revised_doc, revised_bytes),
         options,
+        native_save,
         &mut diagnostics,
     );
     let inspection = match inspection {
         Ok(inspection) if !diagnostics.blocked => inspection,
         _ => return Ok(CompareOutcome::Refused(diagnostics)),
     };
+    let formatting: usize = inspection.pairs.iter().map(|p| p.formatting.len()).sum();
+    if formatting > 0 {
+        let count = formatting
+            + inspection
+                .pairs
+                .iter()
+                .map(|p| p.hunks.len())
+                .sum::<usize>();
+        if count > limits.max_changes {
+            let _ = diagnostics.exhausted(format!(
+                "the comparison has {count} changes, more than maxChanges ({})",
+                limits.max_changes
+            ));
+            return Ok(CompareOutcome::Refused(diagnostics));
+        }
+        if doc.encode_state_as_update_v1().len() > limits.max_staged_bytes {
+            let _ = diagnostics.block(
+                CompareDiagnosticCode::BatchRefused,
+                format!(
+                    "the planned changes could not be applied (limit-exceeded): batches stage documents of at most {} bytes",
+                    limits.max_staged_bytes
+                ),
+                Vec::new(),
+            );
+            return Ok(CompareOutcome::Refused(diagnostics));
+        }
+        let plan = plan_comparison(&inspection, &revised_doc, options);
+        return compose::compare(inspection, original_bytes, options, plan, diagnostics);
+    }
     for pair in &inspection.pairs {
-        for (doc, body, index) in [
-            (doc, &inspection.original_body, pair.original),
-            (&revised_doc, &inspection.revised_body, pair.revised),
+        for (doc, body, index, original) in [
+            (doc, &inspection.original_body, pair.original, true),
+            (&revised_doc, &inspection.revised_body, pair.revised, false),
         ] {
             let paragraph = &body.paragraphs[index];
             let view = &body.view.paragraphs[paragraph.session];
-            text::state_complex_script(doc, BODY, view, &paragraph.complex_script);
+            let changes = pair.hunks.iter().map(|hunk| {
+                if original {
+                    hunk.original.clone()
+                } else {
+                    hunk.revised.clone()
+                }
+            });
+            text::state_complex_script(
+                doc,
+                BODY,
+                view,
+                &paragraph.complex_script,
+                native_save,
+                changes,
+            );
         }
     }
     let plan = plan_comparison(&inspection, &revised_doc, options);
@@ -1396,6 +1498,10 @@ pub(crate) fn compare_into(
             return Ok(CompareOutcome::Refused(diagnostics));
         }
         return Ok(CompareOutcome::Unchanged(diagnostics));
+    }
+    if native_save {
+        doc.retain_source_docx(original_bytes);
+        doc.capture_comparison_save_seed();
     }
     match apply_comparison(
         doc,
@@ -1452,11 +1558,12 @@ pub(crate) fn refused_json(diagnostic: CompareDiagnostic) -> Result<String, serd
 
 /// Saves the applied comparison in `doc` with the native session save: only the compared
 /// paragraphs are written, with the comparison's revision ids, seed and clock.
-fn save_applied(doc: &EditingDoc, applied: &CompareApplied) -> Result<Vec<u8>, SessionSaveError> {
+fn save_applied(
+    doc: &EditingDoc,
+    applied: &CompareApplied,
+    limits: &CompareLimits,
+) -> Result<Vec<u8>, SessionSaveError> {
     let manifest = &applied.manifest;
-    if doc.source_index().is_none() {
-        doc.retain_source_docx(applied.postconditions.original.as_slice());
-    }
     let options = SessionSaveOptions {
         now: manifest.now.clone(),
         seed: Some(manifest.seed.clone()),
@@ -1474,7 +1581,32 @@ fn save_applied(doc: &EditingDoc, applied: &CompareApplied) -> Result<Vec<u8>, S
         }),
         ..SessionSaveOptions::default()
     };
-    doc.save_docx_with_options(&options).map(|save| save.bytes)
+    let Some(prepared) = doc.save_docx_request_with_body_check(&options)? else {
+        return Err(SessionSaveError::Write(
+            "the comparison has no save request".to_owned(),
+        ));
+    };
+    let source = &applied.postconditions.original;
+    let parts = ooxml_opc::unzip_parts_with_limits(source, limits.max_expanded_bytes as u64)
+        .map_err(SessionSaveError::Write)?;
+    let (bytes, report) = write_docx_s13_parts_with_report(prepared.request, &parts, Some(source))
+        .map_err(|error| SessionSaveError::Write(error.to_string()))?;
+    if let Some(body) = prepared.spliced_body
+        && let Ok(archive) = verify::checked_output_archive(&bytes, limits)
+    {
+        let before = parts
+            .iter()
+            .find(|(part, _)| part == &body.part)
+            .map(|(_, xml)| xml.as_slice());
+        let saved = archive
+            .parts()
+            .position(|(part, _)| part == body.part.as_str())
+            .map(|position| archive.read(position))
+            .transpose()
+            .map_err(SessionSaveError::Write)?;
+        body.verify(before.zip(saved.as_deref()), &report)?;
+    }
+    Ok(bytes)
 }
 
 /// The result of [`compare_docx`]: a redline, or a refusal as data.
@@ -1483,6 +1615,7 @@ pub enum CompareResult {
     /// The original with the differences as tracked changes; with none, the original bytes.
     Compared {
         docx: Vec<u8>,
+        /// Text edits only. May be empty when `formatting-change` diagnostics report run changes.
         changes: Vec<ComparedChange>,
         diagnostics: Vec<CompareDiagnostic>,
     },
@@ -1490,17 +1623,16 @@ pub enum CompareResult {
     Refused { diagnostics: Vec<CompareDiagnostic> },
 }
 
-/// Compares two DOCX packages and returns the original with the revised body text differences
-/// as tracked changes by `options.author` at `options.date`. Only text in body paragraphs of
-/// unchanged structure is compared; any other difference, unusable options, or a save the
-/// native writer refuses returns diagnostics. `Err` is an internal failure.
+/// Tracks body text and run formatting changes by `options.author` at `options.date`.
+/// Unsupported differences and unusable options return diagnostics. `Err` is an internal failure.
 pub fn compare_docx(
     original: &[u8],
     revised: &[u8],
     options: &CompareOptions,
 ) -> EditResult<CompareResult> {
-    let options =
-        ResolvedOptions::resolve(CompareOptionsWire::from(options)).map_err(invalid_options);
+    let options = CompareOptionsWire::try_from(options)
+        .and_then(ResolvedOptions::resolve)
+        .map_err(invalid_options);
     let (settled, saved) = settle_comparison(original, revised, options)?;
     Ok(settled.into_result(original, saved))
 }
@@ -1523,6 +1655,25 @@ fn internal(error: serde_json::Error) -> EditError {
     EditError::InvalidUpdate(error.to_string())
 }
 
+fn input_size_error(name: &str, len: usize, limit: usize) -> Option<String> {
+    (len > limit)
+        .then(|| format!("the {name} document has {len} bytes, more than maxInputBytes ({limit})"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn input_size_refusal(
+    original: &[u8],
+    revised: &[u8],
+    options: &ResolvedOptions,
+) -> Option<Diagnostics> {
+    let limit = options.limits.max_input_bytes;
+    let message = input_size_error("original", original.len(), limit)
+        .or_else(|| input_size_error("revised", revised.len(), limit))?;
+    let mut diagnostics = Diagnostics::new(options.limits.max_diagnostics, options.unsupported);
+    let _ = diagnostics.exhausted(message);
+    Some(diagnostics)
+}
+
 /// Runs a comparison in a private session and saves any redline with the native session save.
 fn settle_comparison(
     original: &[u8],
@@ -1533,9 +1684,54 @@ fn settle_comparison(
         Ok(options) => options,
         Err(diagnostic) => return Ok((refused(diagnostic).map_err(internal)?, None)),
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(diagnostics) = input_size_refusal(original, revised, &options) {
+            return Ok((
+                Settled::new(
+                    false,
+                    false,
+                    Vec::new(),
+                    diagnostics.items,
+                    options.limits.max_result_bytes,
+                )
+                .map_err(internal)?,
+                None,
+            ));
+        }
+        std::thread::scope(|scope| {
+            let compare = || settle_valid_comparison(original, revised, &options);
+            match std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, compare)
+            {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(_) => docx_parse::nesting::with_nesting_stack(
+                    docx_parse::nesting::MAX_NESTING_CEILING,
+                    compare,
+                ),
+            }
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        settle_valid_comparison(original, revised, &options)
+    }
+}
+
+fn settle_valid_comparison(
+    original: &[u8],
+    revised: &[u8],
+    options: &ResolvedOptions,
+) -> EditResult<(Settled, Option<Vec<u8>>)> {
     let doc = EditingDoc::new(COMPARE_CLIENT_ID);
     let limits = &options.limits;
-    let settled = match compare_into(&doc, &UndoSession::new(), original, revised, &options)? {
+    let outcome =
+        compare_into_with_save_seed(&doc, &UndoSession::new(), original, revised, options, true)?;
+    let settled = match outcome {
+        CompareOutcome::Composed(result, bytes) => return Ok((result, bytes)),
         CompareOutcome::Refused(diagnostics) => Settled::new(
             false,
             false,
@@ -1551,7 +1747,7 @@ fn settle_comparison(
             limits.max_result_bytes,
         ),
         CompareOutcome::Applied(applied) => {
-            return match save_applied(&doc, &applied) {
+            return match save_applied(&doc, &applied, limits) {
                 Ok(bytes) => {
                     let settled = applied.finish(&bytes, limits).map_err(internal)?;
                     let saved = settled.ok.then_some(bytes);

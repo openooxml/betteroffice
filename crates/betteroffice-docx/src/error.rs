@@ -29,9 +29,9 @@ pub enum Error {
     SessionSave(docx_edit::save::session::SessionSaveError),
     /// The model holds changes the editing session cannot replay, such as a `model_mut` borrow.
     SessionConflict,
-    /// A collaboration call on a document not opened with [`crate::Document::open_collaborative`].
+    /// Applying a peer update requires an active collaboration replica.
     NotCollaborative,
-    /// The client id is the seed's or exceeds the largest Yrs client id peers can encode.
+    /// The client ID is out of range, reserved by the seed, or differs from the replica's edit ID.
     InvalidClientId {
         client_id: u64,
         max: u64,
@@ -52,11 +52,8 @@ pub enum Error {
         max_pixels: u64,
     },
     Render(String),
-    /// A layout check could not run.
-    Check(ooxml_edit::CheckError),
     /// A structured export refused its options.
     Export(docx_edit::structured::ExportFailure),
-    Proposal(docx_edit::ProposalError),
 }
 
 impl fmt::Display for Error {
@@ -90,11 +87,11 @@ impl fmt::Display for Error {
                 formatter.write_str("the model holds changes the editing session cannot replay")
             }
             Self::NotCollaborative => {
-                formatter.write_str("the document was not opened for collaboration")
+                formatter.write_str("the document has no active collaboration replica")
             }
             Self::InvalidClientId { client_id, max } => write!(
                 formatter,
-                "client id {client_id} is reserved or out of range; use 2..={max}"
+                "invalid client id {client_id}; open with an id in 2..={max} and edit with the replica's id"
             ),
             Self::MissingUpdateDependencies => {
                 formatter.write_str("the update depends on changes this document has not received")
@@ -115,9 +112,7 @@ impl fmt::Display for Error {
                 "requested render is {width}x{height}px, exceeds the {max_pixels}-pixel allocation cap; lower the page dimensions"
             ),
             Self::Render(error) => formatter.write_str(error),
-            Self::Check(error) => error.fmt(formatter),
             Self::Export(failure) => failure.fmt(formatter),
-            Self::Proposal(error) => error.fmt(formatter),
         }
     }
 }
@@ -133,7 +128,6 @@ impl std::error::Error for Error {
             Self::Layout(error) => Some(error),
             Self::Export(failure) => Some(failure),
             Self::SessionSave(error) => Some(error),
-            Self::Proposal(error) => Some(error),
             Self::NotAWordDocument(_)
             | Self::DisplayList(_)
             | Self::ParagraphNotFound(_)
@@ -151,7 +145,6 @@ impl std::error::Error for Error {
             | Self::RenderTooLarge { .. }
             | Self::RenderAreaTooLarge { .. }
             | Self::Render(_) => None,
-            Self::Check(error) => Some(error),
         }
     }
 }
@@ -172,15 +165,6 @@ impl From<docx_parse::ParseError> for Error {
 impl From<docx_edit::EditError> for Error {
     fn from(error: docx_edit::EditError) -> Self {
         Self::Edit(error)
-    }
-}
-
-impl From<docx_edit::ProposalError> for Error {
-    fn from(error: docx_edit::ProposalError) -> Self {
-        match error {
-            docx_edit::ProposalError::Edit(error) => Self::Edit(error),
-            error => Self::Proposal(error),
-        }
     }
 }
 
@@ -223,11 +207,5 @@ impl From<docx_edit::structured::ExportError> for Error {
 impl From<betteroffice_fonts::FontError> for Error {
     fn from(error: betteroffice_fonts::FontError) -> Self {
         Self::FontSource(error)
-    }
-}
-
-impl From<ooxml_edit::CheckError> for Error {
-    fn from(error: ooxml_edit::CheckError) -> Self {
-        Self::Check(error)
     }
 }

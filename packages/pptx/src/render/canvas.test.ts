@@ -6,6 +6,7 @@ import type {
   ShapePrimitive,
   SlideDisplayList,
   SlidePrimitive,
+  Stroke,
   TablePrimitive,
   TextBoxPrimitive,
 } from '../types';
@@ -679,8 +680,9 @@ describe('PPTX canvas replay', () => {
     run.fontFamily = 'Corbel';
     run.width = text.length * 9;
     const { calls, scales } = await fittedPositionedRun(run);
-    expect(calls).toEqual(Array.from(text, (text, index) => ({ text, x: 40 + index * 9 })));
-    expect(scales).toEqual(Array.from(text, () => 9 / 8));
+    const centered = (character: string) => character === ':';
+    expect(calls).toEqual(Array.from(text, (text, index) => ({ text, x: 40 + index * 9 + (centered(text) ? 0.5 : 0) })));
+    expect(scales).toEqual(Array.from(text, (text) => (centered(text) ? 1 : 9 / 8)));
   });
 
   test('splits named width runs only at pen departures and fits each piece within the stretch limits', async () => {
@@ -723,6 +725,23 @@ describe('PPTX canvas replay', () => {
     ]);
     expect(scales).toHaveLength(3);
     for (const scale of scales) expect(scale).toBeCloseTo(1, 6);
+  });
+
+  test('paints a non-fitted run as before: a last 1 stretches and a squeezed word stays unscaled', async () => {
+    const stretched = syntheticPositionedRun('ab 1', [
+      [0, 40, 8], [1, 48, 8], [2, 56, 8], [3, 70, 8],
+    ]);
+    stretched.width = 40;
+    expect(await fittedPositionedRun(stretched)).toEqual({
+      calls: [{ text: 'ab ', x: 40 }, { text: '1', x: 70 }],
+      scales: [1, 1.25],
+    });
+    const squeezed = syntheticPositionedRun('a\u6f22', [[0, 40, 4.8], [1, 44.8, 8]]);
+    squeezed.width = 12.8;
+    expect(await fittedPositionedRun(squeezed)).toEqual({
+      calls: [{ text: 'a', x: 40 }, { text: '\u6f22', x: 44.8 }],
+      scales: [1, 1],
+    });
   });
 
   test('fits the last chunk to the run end', async () => {
@@ -2925,4 +2944,59 @@ describe('font coverage before text paints', () => {
     const chunks = await readFile(new URL('./textChunks.ts', import.meta.url), 'utf8');
     expect(chunks.includes('.font =')).toBe(false);
   });
+});
+
+test('scales OOXML preset dash patterns by line width', async () => {
+  const dashesFor = async (stroke: Pick<Stroke, 'width' | 'dashed' | 'dashStyle'>) => {
+    const applied: number[][] = [];
+    const ctx = new Proxy(
+      { setLineDash: (pattern: number[]) => applied.push([...pattern]) } as Record<string, unknown>,
+      {
+        get: (target, key) => target[key as string] ?? (() => undefined),
+        set: (target, key, value) => { target[key as string] = value; return true; },
+      }
+    ) as unknown as CanvasRenderingContext2D;
+    const list: SlideDisplayList = {
+      contractVersion: 1,
+      width: 240,
+      height: 80,
+      primitives: [{
+        kind: 'shape',
+        objectId: 1,
+        name: 'Line',
+        x: 20,
+        y: 40,
+        w: 200,
+        h: 0,
+        geometry: 'line',
+        path: [{ type: 'move', x: 0, y: 0 }, { type: 'line', x: 1, y: 0 }],
+        stroke: { color: '#111827', ...stroke },
+      }],
+    };
+    await paintSlide(ctx, list, 1);
+    return applied;
+  };
+
+  const presets = {
+    sysDot: [1, 1],
+    dot: [1, 3],
+    sysDash: [3, 1],
+    dash: [4, 3],
+    lgDash: [8, 3],
+    sysDashDot: [3, 1, 1, 1],
+    dashDot: [4, 3, 1, 3],
+    lgDashDot: [8, 3, 1, 3],
+    sysDashDotDot: [3, 1, 1, 1, 1, 1],
+    lgDashDotDot: [8, 3, 1, 3, 1, 3],
+    dashDotDot: [3, 1, 1, 1, 1, 1],
+  };
+  for (const [width, legacy] of [[1, [3, 2]], [3, [6, 3]]] as const) {
+    expect(await dashesFor({ width })).toEqual([[]]);
+    expect(await dashesFor({ width, dashed: true })).toEqual([[...legacy]]);
+    expect(await dashesFor({ width, dashed: true, dashStyle: 'solid' })).toEqual([[]]);
+    for (const [dashStyle, units] of Object.entries(presets)) {
+      expect(await dashesFor({ width, dashed: true, dashStyle }), `${dashStyle} at width ${width}`)
+        .toEqual([units.map((unit) => unit * width)]);
+    }
+  }
 });

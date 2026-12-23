@@ -64,6 +64,7 @@ export type ParagraphPatchV1 = {
     ordinal: number;
     sessionKey: string;
     seed: SeedV1;
+    controlText?: string;
     textEdits: TextEditV1[];
     runEdits: RunEditV1[];
     paraDeltas: AttrDeltaV1[];

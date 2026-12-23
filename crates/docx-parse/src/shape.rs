@@ -542,6 +542,7 @@ fn parse_legacy_fill(
                 fill_type: "pattern".into(),
                 color: None,
                 gradient: None,
+                pattern: None,
             });
         }
         if properties.child_by_full_name("a:blipFill").is_some() {
@@ -549,6 +550,7 @@ fn parse_legacy_fill(
                 fill_type: "picture".into(),
                 color: None,
                 gradient: None,
+                pattern: None,
             });
         }
     }
@@ -558,12 +560,14 @@ fn parse_legacy_fill(
             fill_type: "none".into(),
             color: None,
             gradient: None,
+            pattern: None,
         });
     }
     parse_color_element(Some(reference)).map(|color| ShapeFill {
         fill_type: "solid".into(),
         color: Some(color),
         gradient: None,
+        pattern: None,
     })
 }
 
@@ -2093,6 +2097,7 @@ fn parse_picture_shape(node: &XmlElement) -> Shape {
         fill_type: "picture".into(),
         color: None,
         gradient: None,
+        pattern: None,
     });
     let fill_paint = match blip_fill {
         Some(picture) => parse_blip_fill_paint(picture),

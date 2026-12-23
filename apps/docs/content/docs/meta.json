@@ -8,7 +8,9 @@
     "rust",
     "python",
     "agents",
+    "cli",
     "collaboration",
+    "collaboration-hosting",
     "wopi",
     "vsdx"
   ]

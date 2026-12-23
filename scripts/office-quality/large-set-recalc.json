@@ -1,0 +1,4155 @@
+{
+ "schema": 1,
+ "commit": "bc445066e8d9830b12de73360ba2fe737c1bbe0a",
+ "measured": "2026-12-07",
+ "source": "separate recalculation measurement, same commit as the large set",
+ "match_rule": "numbers equal to 15 significant digits; text, booleans and errors identical",
+ "rounding": "cells rounded to two significant digits (counts under 100 exact); correct counts scaled to the rounded cells, a fully correct workbook stays fully correct and a partly correct one stays partly correct; headline figures come from totals, which are exact",
+ "totals": {
+  "workbooks": 667,
+  "cells_compared": 896033,
+  "betteroffice_correct": 895660,
+  "libreoffice_correct": 866528,
+  "betteroffice_fully_correct": 645,
+  "libreoffice_fully_correct": 504,
+  "timing_workbooks": 199,
+  "betteroffice_median_ms": 44,
+  "libreoffice_median_ms": 612
+ },
+ "workbooks": [
+  {
+   "cells": 90000,
+   "betteroffice_correct": 90000,
+   "libreoffice_correct": 90000
+  },
+  {
+   "cells": 58000,
+   "betteroffice_correct": 58000,
+   "libreoffice_correct": 58000
+  },
+  {
+   "cells": 56000,
+   "betteroffice_correct": 56000,
+   "libreoffice_correct": 55744
+  },
+  {
+   "cells": 40000,
+   "betteroffice_correct": 39999,
+   "libreoffice_correct": 39392
+  },
+  {
+   "cells": 39000,
+   "betteroffice_correct": 39000,
+   "libreoffice_correct": 38978
+  },
+  {
+   "cells": 36000,
+   "betteroffice_correct": 36000,
+   "libreoffice_correct": 35984
+  },
+  {
+   "cells": 33000,
+   "betteroffice_correct": 33000,
+   "libreoffice_correct": 32985
+  },
+  {
+   "cells": 29000,
+   "betteroffice_correct": 29000,
+   "libreoffice_correct": 29000
+  },
+  {
+   "cells": 22000,
+   "betteroffice_correct": 22000,
+   "libreoffice_correct": 21919
+  },
+  {
+   "cells": 21000,
+   "betteroffice_correct": 21000,
+   "libreoffice_correct": 20999
+  },
+  {
+   "cells": 16000,
+   "betteroffice_correct": 16000,
+   "libreoffice_correct": 0
+  },
+  {
+   "cells": 15000,
+   "betteroffice_correct": 14971,
+   "libreoffice_correct": 14815
+  },
+  {
+   "cells": 15000,
+   "betteroffice_correct": 15000,
+   "libreoffice_correct": 14976
+  },
+  {
+   "cells": 15000,
+   "betteroffice_correct": 15000,
+   "libreoffice_correct": 15000
+  },
+  {
+   "cells": 15000,
+   "betteroffice_correct": 15000,
+   "libreoffice_correct": 15000
+  },
+  {
+   "cells": 14000,
+   "betteroffice_correct": 14000,
+   "libreoffice_correct": 13997
+  },
+  {
+   "cells": 13000,
+   "betteroffice_correct": 12983,
+   "libreoffice_correct": 12943
+  },
+  {
+   "cells": 13000,
+   "betteroffice_correct": 12999,
+   "libreoffice_correct": 12745
+  },
+  {
+   "cells": 12000,
+   "betteroffice_correct": 11987,
+   "libreoffice_correct": 11984
+  },
+  {
+   "cells": 11000,
+   "betteroffice_correct": 11000,
+   "libreoffice_correct": 11000
+  },
+  {
+   "cells": 9100,
+   "betteroffice_correct": 9100,
+   "libreoffice_correct": 9100
+  },
+  {
+   "cells": 8000,
+   "betteroffice_correct": 8000,
+   "libreoffice_correct": 8000
+  },
+  {
+   "cells": 8000,
+   "betteroffice_correct": 8000,
+   "libreoffice_correct": 8000
+  },
+  {
+   "cells": 7500,
+   "betteroffice_correct": 7500,
+   "libreoffice_correct": 7500
+  },
+  {
+   "cells": 7100,
+   "betteroffice_correct": 7100,
+   "libreoffice_correct": 7089
+  },
+  {
+   "cells": 6900,
+   "betteroffice_correct": 6898,
+   "libreoffice_correct": 6774
+  },
+  {
+   "cells": 6300,
+   "betteroffice_correct": 6300,
+   "libreoffice_correct": 6300
+  },
+  {
+   "cells": 6100,
+   "betteroffice_correct": 6100,
+   "libreoffice_correct": 6083
+  },
+  {
+   "cells": 6100,
+   "betteroffice_correct": 6100,
+   "libreoffice_correct": 6085
+  },
+  {
+   "cells": 6100,
+   "betteroffice_correct": 6100,
+   "libreoffice_correct": 6085
+  },
+  {
+   "cells": 6100,
+   "betteroffice_correct": 6100,
+   "libreoffice_correct": 6086
+  },
+  {
+   "cells": 5700,
+   "betteroffice_correct": 5700,
+   "libreoffice_correct": 5592
+  },
+  {
+   "cells": 5600,
+   "betteroffice_correct": 5600,
+   "libreoffice_correct": 5600
+  },
+  {
+   "cells": 5500,
+   "betteroffice_correct": 5500,
+   "libreoffice_correct": 5405
+  },
+  {
+   "cells": 5300,
+   "betteroffice_correct": 5300,
+   "libreoffice_correct": 4829
+  },
+  {
+   "cells": 5200,
+   "betteroffice_correct": 5200,
+   "libreoffice_correct": 5086
+  },
+  {
+   "cells": 5100,
+   "betteroffice_correct": 5100,
+   "libreoffice_correct": 4962
+  },
+  {
+   "cells": 5000,
+   "betteroffice_correct": 5000,
+   "libreoffice_correct": 4939
+  },
+  {
+   "cells": 4900,
+   "betteroffice_correct": 4900,
+   "libreoffice_correct": 4845
+  },
+  {
+   "cells": 4900,
+   "betteroffice_correct": 4900,
+   "libreoffice_correct": 4847
+  },
+  {
+   "cells": 4900,
+   "betteroffice_correct": 4900,
+   "libreoffice_correct": 4900
+  },
+  {
+   "cells": 4700,
+   "betteroffice_correct": 4697,
+   "libreoffice_correct": 4697
+  },
+  {
+   "cells": 4700,
+   "betteroffice_correct": 4700,
+   "libreoffice_correct": 4699
+  },
+  {
+   "cells": 4600,
+   "betteroffice_correct": 4600,
+   "libreoffice_correct": 4600
+  },
+  {
+   "cells": 4600,
+   "betteroffice_correct": 4600,
+   "libreoffice_correct": 4600
+  },
+  {
+   "cells": 4100,
+   "betteroffice_correct": 4100,
+   "libreoffice_correct": 3381
+  },
+  {
+   "cells": 3900,
+   "betteroffice_correct": 3900,
+   "libreoffice_correct": 1599
+  },
+  {
+   "cells": 3900,
+   "betteroffice_correct": 3900,
+   "libreoffice_correct": 3899
+  },
+  {
+   "cells": 3900,
+   "betteroffice_correct": 3900,
+   "libreoffice_correct": 3900
+  },
+  {
+   "cells": 3800,
+   "betteroffice_correct": 3800,
+   "libreoffice_correct": 3534
+  },
+  {
+   "cells": 3600,
+   "betteroffice_correct": 3600,
+   "libreoffice_correct": 3594
+  },
+  {
+   "cells": 3500,
+   "betteroffice_correct": 3500,
+   "libreoffice_correct": 3379
+  },
+  {
+   "cells": 3300,
+   "betteroffice_correct": 3300,
+   "libreoffice_correct": 3268
+  },
+  {
+   "cells": 3300,
+   "betteroffice_correct": 3300,
+   "libreoffice_correct": 3296
+  },
+  {
+   "cells": 3100,
+   "betteroffice_correct": 3100,
+   "libreoffice_correct": 3083
+  },
+  {
+   "cells": 3100,
+   "betteroffice_correct": 3100,
+   "libreoffice_correct": 3100
+  },
+  {
+   "cells": 3100,
+   "betteroffice_correct": 3100,
+   "libreoffice_correct": 3100
+  },
+  {
+   "cells": 3000,
+   "betteroffice_correct": 3000,
+   "libreoffice_correct": 3000
+  },
+  {
+   "cells": 2900,
+   "betteroffice_correct": 2900,
+   "libreoffice_correct": 2900
+  },
+  {
+   "cells": 2800,
+   "betteroffice_correct": 2778,
+   "libreoffice_correct": 2800
+  },
+  {
+   "cells": 2800,
+   "betteroffice_correct": 2778,
+   "libreoffice_correct": 2800
+  },
+  {
+   "cells": 2800,
+   "betteroffice_correct": 2778,
+   "libreoffice_correct": 2800
+  },
+  {
+   "cells": 2800,
+   "betteroffice_correct": 2778,
+   "libreoffice_correct": 2800
+  },
+  {
+   "cells": 2800,
+   "betteroffice_correct": 2778,
+   "libreoffice_correct": 2800
+  },
+  {
+   "cells": 2600,
+   "betteroffice_correct": 2600,
+   "libreoffice_correct": 2596
+  },
+  {
+   "cells": 2500,
+   "betteroffice_correct": 2500,
+   "libreoffice_correct": 2340
+  },
+  {
+   "cells": 2500,
+   "betteroffice_correct": 2500,
+   "libreoffice_correct": 2499
+  },
+  {
+   "cells": 2300,
+   "betteroffice_correct": 2290,
+   "libreoffice_correct": 2298
+  },
+  {
+   "cells": 2300,
+   "betteroffice_correct": 2300,
+   "libreoffice_correct": 2281
+  },
+  {
+   "cells": 2200,
+   "betteroffice_correct": 2200,
+   "libreoffice_correct": 2178
+  },
+  {
+   "cells": 2100,
+   "betteroffice_correct": 2100,
+   "libreoffice_correct": 1211
+  },
+  {
+   "cells": 1900,
+   "betteroffice_correct": 1890,
+   "libreoffice_correct": 1900
+  },
+  {
+   "cells": 1900,
+   "betteroffice_correct": 1900,
+   "libreoffice_correct": 1900
+  },
+  {
+   "cells": 1900,
+   "betteroffice_correct": 1900,
+   "libreoffice_correct": 1900
+  },
+  {
+   "cells": 1900,
+   "betteroffice_correct": 1900,
+   "libreoffice_correct": 1900
+  },
+  {
+   "cells": 1800,
+   "betteroffice_correct": 1681,
+   "libreoffice_correct": 1672
+  },
+  {
+   "cells": 1800,
+   "betteroffice_correct": 1800,
+   "libreoffice_correct": 1753
+  },
+  {
+   "cells": 1800,
+   "betteroffice_correct": 1800,
+   "libreoffice_correct": 1800
+  },
+  {
+   "cells": 1800,
+   "betteroffice_correct": 1800,
+   "libreoffice_correct": 1800
+  },
+  {
+   "cells": 1700,
+   "betteroffice_correct": 1690,
+   "libreoffice_correct": 1399
+  },
+  {
+   "cells": 1600,
+   "betteroffice_correct": 1600,
+   "libreoffice_correct": 1600
+  },
+  {
+   "cells": 1600,
+   "betteroffice_correct": 1600,
+   "libreoffice_correct": 1600
+  },
+  {
+   "cells": 1600,
+   "betteroffice_correct": 1600,
+   "libreoffice_correct": 1600
+  },
+  {
+   "cells": 1500,
+   "betteroffice_correct": 1500,
+   "libreoffice_correct": 1500
+  },
+  {
+   "cells": 1500,
+   "betteroffice_correct": 1500,
+   "libreoffice_correct": 1500
+  },
+  {
+   "cells": 1500,
+   "betteroffice_correct": 1500,
+   "libreoffice_correct": 1500
+  },
+  {
+   "cells": 1500,
+   "betteroffice_correct": 1500,
+   "libreoffice_correct": 1500
+  },
+  {
+   "cells": 1400,
+   "betteroffice_correct": 1400,
+   "libreoffice_correct": 49
+  },
+  {
+   "cells": 1400,
+   "betteroffice_correct": 1400,
+   "libreoffice_correct": 1400
+  },
+  {
+   "cells": 1400,
+   "betteroffice_correct": 1400,
+   "libreoffice_correct": 1400
+  },
+  {
+   "cells": 1400,
+   "betteroffice_correct": 1400,
+   "libreoffice_correct": 1400
+  },
+  {
+   "cells": 1400,
+   "betteroffice_correct": 1400,
+   "libreoffice_correct": 1400
+  },
+  {
+   "cells": 1300,
+   "betteroffice_correct": 1300,
+   "libreoffice_correct": 1300
+  },
+  {
+   "cells": 1300,
+   "betteroffice_correct": 1300,
+   "libreoffice_correct": 1300
+  },
+  {
+   "cells": 1200,
+   "betteroffice_correct": 1200,
+   "libreoffice_correct": 1086
+  },
+  {
+   "cells": 1200,
+   "betteroffice_correct": 1200,
+   "libreoffice_correct": 1145
+  },
+  {
+   "cells": 1200,
+   "betteroffice_correct": 1200,
+   "libreoffice_correct": 1200
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 855
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1033
+  },
+  {
+   "cells": 1100,
+   "betteroffice_correct": 1100,
+   "libreoffice_correct": 1100
+  },
+  {
+   "cells": 1000,
+   "betteroffice_correct": 1000,
+   "libreoffice_correct": 1000
+  },
+  {
+   "cells": 980,
+   "betteroffice_correct": 980,
+   "libreoffice_correct": 512
+  },
+  {
+   "cells": 980,
+   "betteroffice_correct": 980,
+   "libreoffice_correct": 512
+  },
+  {
+   "cells": 980,
+   "betteroffice_correct": 980,
+   "libreoffice_correct": 980
+  },
+  {
+   "cells": 970,
+   "betteroffice_correct": 970,
+   "libreoffice_correct": 970
+  },
+  {
+   "cells": 920,
+   "betteroffice_correct": 920,
+   "libreoffice_correct": 920
+  },
+  {
+   "cells": 920,
+   "betteroffice_correct": 920,
+   "libreoffice_correct": 920
+  },
+  {
+   "cells": 900,
+   "betteroffice_correct": 900,
+   "libreoffice_correct": 897
+  },
+  {
+   "cells": 820,
+   "betteroffice_correct": 820,
+   "libreoffice_correct": 820
+  },
+  {
+   "cells": 810,
+   "betteroffice_correct": 810,
+   "libreoffice_correct": 806
+  },
+  {
+   "cells": 800,
+   "betteroffice_correct": 800,
+   "libreoffice_correct": 800
+  },
+  {
+   "cells": 770,
+   "betteroffice_correct": 770,
+   "libreoffice_correct": 757
+  },
+  {
+   "cells": 760,
+   "betteroffice_correct": 760,
+   "libreoffice_correct": 760
+  },
+  {
+   "cells": 730,
+   "betteroffice_correct": 730,
+   "libreoffice_correct": 729
+  },
+  {
+   "cells": 730,
+   "betteroffice_correct": 730,
+   "libreoffice_correct": 730
+  },
+  {
+   "cells": 730,
+   "betteroffice_correct": 730,
+   "libreoffice_correct": 730
+  },
+  {
+   "cells": 730,
+   "betteroffice_correct": 730,
+   "libreoffice_correct": 730
+  },
+  {
+   "cells": 720,
+   "betteroffice_correct": 720,
+   "libreoffice_correct": 636
+  },
+  {
+   "cells": 720,
+   "betteroffice_correct": 720,
+   "libreoffice_correct": 720
+  },
+  {
+   "cells": 710,
+   "betteroffice_correct": 710,
+   "libreoffice_correct": 698
+  },
+  {
+   "cells": 710,
+   "betteroffice_correct": 710,
+   "libreoffice_correct": 698
+  },
+  {
+   "cells": 700,
+   "betteroffice_correct": 700,
+   "libreoffice_correct": 683
+  },
+  {
+   "cells": 650,
+   "betteroffice_correct": 650,
+   "libreoffice_correct": 649
+  },
+  {
+   "cells": 630,
+   "betteroffice_correct": 630,
+   "libreoffice_correct": 630
+  },
+  {
+   "cells": 580,
+   "betteroffice_correct": 580,
+   "libreoffice_correct": 217
+  },
+  {
+   "cells": 570,
+   "betteroffice_correct": 570,
+   "libreoffice_correct": 569
+  },
+  {
+   "cells": 570,
+   "betteroffice_correct": 570,
+   "libreoffice_correct": 570
+  },
+  {
+   "cells": 540,
+   "betteroffice_correct": 540,
+   "libreoffice_correct": 540
+  },
+  {
+   "cells": 520,
+   "betteroffice_correct": 520,
+   "libreoffice_correct": 516
+  },
+  {
+   "cells": 510,
+   "betteroffice_correct": 510,
+   "libreoffice_correct": 510
+  },
+  {
+   "cells": 500,
+   "betteroffice_correct": 500,
+   "libreoffice_correct": 487
+  },
+  {
+   "cells": 480,
+   "betteroffice_correct": 480,
+   "libreoffice_correct": 472
+  },
+  {
+   "cells": 480,
+   "betteroffice_correct": 480,
+   "libreoffice_correct": 480
+  },
+  {
+   "cells": 460,
+   "betteroffice_correct": 460,
+   "libreoffice_correct": 437
+  },
+  {
+   "cells": 460,
+   "betteroffice_correct": 460,
+   "libreoffice_correct": 460
+  },
+  {
+   "cells": 410,
+   "betteroffice_correct": 410,
+   "libreoffice_correct": 410
+  },
+  {
+   "cells": 400,
+   "betteroffice_correct": 400,
+   "libreoffice_correct": 400
+  },
+  {
+   "cells": 390,
+   "betteroffice_correct": 390,
+   "libreoffice_correct": 350
+  },
+  {
+   "cells": 390,
+   "betteroffice_correct": 390,
+   "libreoffice_correct": 390
+  },
+  {
+   "cells": 390,
+   "betteroffice_correct": 390,
+   "libreoffice_correct": 390
+  },
+  {
+   "cells": 380,
+   "betteroffice_correct": 380,
+   "libreoffice_correct": 368
+  },
+  {
+   "cells": 370,
+   "betteroffice_correct": 370,
+   "libreoffice_correct": 369
+  },
+  {
+   "cells": 370,
+   "betteroffice_correct": 370,
+   "libreoffice_correct": 370
+  },
+  {
+   "cells": 370,
+   "betteroffice_correct": 370,
+   "libreoffice_correct": 370
+  },
+  {
+   "cells": 370,
+   "betteroffice_correct": 370,
+   "libreoffice_correct": 370
+  },
+  {
+   "cells": 360,
+   "betteroffice_correct": 360,
+   "libreoffice_correct": 315
+  },
+  {
+   "cells": 360,
+   "betteroffice_correct": 360,
+   "libreoffice_correct": 360
+  },
+  {
+   "cells": 340,
+   "betteroffice_correct": 340,
+   "libreoffice_correct": 340
+  },
+  {
+   "cells": 340,
+   "betteroffice_correct": 340,
+   "libreoffice_correct": 340
+  },
+  {
+   "cells": 310,
+   "betteroffice_correct": 310,
+   "libreoffice_correct": 304
+  },
+  {
+   "cells": 310,
+   "betteroffice_correct": 310,
+   "libreoffice_correct": 304
+  },
+  {
+   "cells": 310,
+   "betteroffice_correct": 310,
+   "libreoffice_correct": 308
+  },
+  {
+   "cells": 300,
+   "betteroffice_correct": 300,
+   "libreoffice_correct": 294
+  },
+  {
+   "cells": 300,
+   "betteroffice_correct": 300,
+   "libreoffice_correct": 297
+  },
+  {
+   "cells": 300,
+   "betteroffice_correct": 300,
+   "libreoffice_correct": 297
+  },
+  {
+   "cells": 290,
+   "betteroffice_correct": 290,
+   "libreoffice_correct": 290
+  },
+  {
+   "cells": 280,
+   "betteroffice_correct": 280,
+   "libreoffice_correct": 279
+  },
+  {
+   "cells": 280,
+   "betteroffice_correct": 280,
+   "libreoffice_correct": 280
+  },
+  {
+   "cells": 280,
+   "betteroffice_correct": 280,
+   "libreoffice_correct": 280
+  },
+  {
+   "cells": 260,
+   "betteroffice_correct": 256,
+   "libreoffice_correct": 256
+  },
+  {
+   "cells": 260,
+   "betteroffice_correct": 260,
+   "libreoffice_correct": 259
+  },
+  {
+   "cells": 260,
+   "betteroffice_correct": 260,
+   "libreoffice_correct": 260
+  },
+  {
+   "cells": 260,
+   "betteroffice_correct": 260,
+   "libreoffice_correct": 260
+  },
+  {
+   "cells": 260,
+   "betteroffice_correct": 260,
+   "libreoffice_correct": 260
+  },
+  {
+   "cells": 250,
+   "betteroffice_correct": 250,
+   "libreoffice_correct": 238
+  },
+  {
+   "cells": 250,
+   "betteroffice_correct": 250,
+   "libreoffice_correct": 250
+  },
+  {
+   "cells": 240,
+   "betteroffice_correct": 240,
+   "libreoffice_correct": 231
+  },
+  {
+   "cells": 240,
+   "betteroffice_correct": 240,
+   "libreoffice_correct": 240
+  },
+  {
+   "cells": 230,
+   "betteroffice_correct": 209,
+   "libreoffice_correct": 230
+  },
+  {
+   "cells": 230,
+   "betteroffice_correct": 230,
+   "libreoffice_correct": 95
+  },
+  {
+   "cells": 230,
+   "betteroffice_correct": 230,
+   "libreoffice_correct": 228
+  },
+  {
+   "cells": 230,
+   "betteroffice_correct": 230,
+   "libreoffice_correct": 230
+  },
+  {
+   "cells": 230,
+   "betteroffice_correct": 230,
+   "libreoffice_correct": 230
+  },
+  {
+   "cells": 220,
+   "betteroffice_correct": 220,
+   "libreoffice_correct": 219
+  },
+  {
+   "cells": 220,
+   "betteroffice_correct": 220,
+   "libreoffice_correct": 219
+  },
+  {
+   "cells": 220,
+   "betteroffice_correct": 220,
+   "libreoffice_correct": 220
+  },
+  {
+   "cells": 220,
+   "betteroffice_correct": 220,
+   "libreoffice_correct": 220
+  },
+  {
+   "cells": 200,
+   "betteroffice_correct": 200,
+   "libreoffice_correct": 117
+  },
+  {
+   "cells": 200,
+   "betteroffice_correct": 200,
+   "libreoffice_correct": 200
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 96
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 98
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 176
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 180
+  },
+  {
+   "cells": 180,
+   "betteroffice_correct": 180,
+   "libreoffice_correct": 180
+  },
+  {
+   "cells": 170,
+   "betteroffice_correct": 170,
+   "libreoffice_correct": 169
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 157
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 159
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 159
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 160
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 160
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 160
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 160
+  },
+  {
+   "cells": 160,
+   "betteroffice_correct": 160,
+   "libreoffice_correct": 160
+  },
+  {
+   "cells": 150,
+   "betteroffice_correct": 150,
+   "libreoffice_correct": 145
+  },
+  {
+   "cells": 150,
+   "betteroffice_correct": 150,
+   "libreoffice_correct": 148
+  },
+  {
+   "cells": 150,
+   "betteroffice_correct": 150,
+   "libreoffice_correct": 149
+  },
+  {
+   "cells": 150,
+   "betteroffice_correct": 150,
+   "libreoffice_correct": 150
+  },
+  {
+   "cells": 140,
+   "betteroffice_correct": 140,
+   "libreoffice_correct": 140
+  },
+  {
+   "cells": 140,
+   "betteroffice_correct": 140,
+   "libreoffice_correct": 140
+  },
+  {
+   "cells": 130,
+   "betteroffice_correct": 130,
+   "libreoffice_correct": 127
+  },
+  {
+   "cells": 130,
+   "betteroffice_correct": 130,
+   "libreoffice_correct": 130
+  },
+  {
+   "cells": 130,
+   "betteroffice_correct": 130,
+   "libreoffice_correct": 130
+  },
+  {
+   "cells": 120,
+   "betteroffice_correct": 119,
+   "libreoffice_correct": 120
+  },
+  {
+   "cells": 120,
+   "betteroffice_correct": 120,
+   "libreoffice_correct": 117
+  },
+  {
+   "cells": 120,
+   "betteroffice_correct": 120,
+   "libreoffice_correct": 118
+  },
+  {
+   "cells": 110,
+   "betteroffice_correct": 110,
+   "libreoffice_correct": 103
+  },
+  {
+   "cells": 110,
+   "betteroffice_correct": 110,
+   "libreoffice_correct": 110
+  },
+  {
+   "cells": 110,
+   "betteroffice_correct": 110,
+   "libreoffice_correct": 110
+  },
+  {
+   "cells": 110,
+   "betteroffice_correct": 110,
+   "libreoffice_correct": 110
+  },
+  {
+   "cells": 100,
+   "betteroffice_correct": 100,
+   "libreoffice_correct": 99
+  },
+  {
+   "cells": 100,
+   "betteroffice_correct": 100,
+   "libreoffice_correct": 100
+  },
+  {
+   "cells": 100,
+   "betteroffice_correct": 100,
+   "libreoffice_correct": 100
+  },
+  {
+   "cells": 94,
+   "betteroffice_correct": 94,
+   "libreoffice_correct": 89
+  },
+  {
+   "cells": 94,
+   "betteroffice_correct": 94,
+   "libreoffice_correct": 94
+  },
+  {
+   "cells": 93,
+   "betteroffice_correct": 93,
+   "libreoffice_correct": 93
+  },
+  {
+   "cells": 93,
+   "betteroffice_correct": 93,
+   "libreoffice_correct": 93
+  },
+  {
+   "cells": 92,
+   "betteroffice_correct": 92,
+   "libreoffice_correct": 92
+  },
+  {
+   "cells": 91,
+   "betteroffice_correct": 91,
+   "libreoffice_correct": 90
+  },
+  {
+   "cells": 80,
+   "betteroffice_correct": 80,
+   "libreoffice_correct": 80
+  },
+  {
+   "cells": 79,
+   "betteroffice_correct": 79,
+   "libreoffice_correct": 79
+  },
+  {
+   "cells": 76,
+   "betteroffice_correct": 76,
+   "libreoffice_correct": 76
+  },
+  {
+   "cells": 75,
+   "betteroffice_correct": 75,
+   "libreoffice_correct": 75
+  },
+  {
+   "cells": 73,
+   "betteroffice_correct": 73,
+   "libreoffice_correct": 73
+  },
+  {
+   "cells": 72,
+   "betteroffice_correct": 72,
+   "libreoffice_correct": 71
+  },
+  {
+   "cells": 72,
+   "betteroffice_correct": 72,
+   "libreoffice_correct": 72
+  },
+  {
+   "cells": 68,
+   "betteroffice_correct": 68,
+   "libreoffice_correct": 68
+  },
+  {
+   "cells": 68,
+   "betteroffice_correct": 68,
+   "libreoffice_correct": 68
+  },
+  {
+   "cells": 68,
+   "betteroffice_correct": 68,
+   "libreoffice_correct": 68
+  },
+  {
+   "cells": 67,
+   "betteroffice_correct": 67,
+   "libreoffice_correct": 66
+  },
+  {
+   "cells": 66,
+   "betteroffice_correct": 66,
+   "libreoffice_correct": 66
+  },
+  {
+   "cells": 66,
+   "betteroffice_correct": 66,
+   "libreoffice_correct": 66
+  },
+  {
+   "cells": 65,
+   "betteroffice_correct": 65,
+   "libreoffice_correct": 64
+  },
+  {
+   "cells": 64,
+   "betteroffice_correct": 62,
+   "libreoffice_correct": 62
+  },
+  {
+   "cells": 64,
+   "betteroffice_correct": 64,
+   "libreoffice_correct": 64
+  },
+  {
+   "cells": 64,
+   "betteroffice_correct": 64,
+   "libreoffice_correct": 64
+  },
+  {
+   "cells": 63,
+   "betteroffice_correct": 63,
+   "libreoffice_correct": 62
+  },
+  {
+   "cells": 63,
+   "betteroffice_correct": 63,
+   "libreoffice_correct": 63
+  },
+  {
+   "cells": 62,
+   "betteroffice_correct": 62,
+   "libreoffice_correct": 62
+  },
+  {
+   "cells": 61,
+   "betteroffice_correct": 61,
+   "libreoffice_correct": 61
+  },
+  {
+   "cells": 60,
+   "betteroffice_correct": 60,
+   "libreoffice_correct": 60
+  },
+  {
+   "cells": 60,
+   "betteroffice_correct": 60,
+   "libreoffice_correct": 60
+  },
+  {
+   "cells": 59,
+   "betteroffice_correct": 59,
+   "libreoffice_correct": 59
+  },
+  {
+   "cells": 59,
+   "betteroffice_correct": 59,
+   "libreoffice_correct": 59
+  },
+  {
+   "cells": 59,
+   "betteroffice_correct": 59,
+   "libreoffice_correct": 59
+  },
+  {
+   "cells": 59,
+   "betteroffice_correct": 59,
+   "libreoffice_correct": 59
+  },
+  {
+   "cells": 57,
+   "betteroffice_correct": 57,
+   "libreoffice_correct": 57
+  },
+  {
+   "cells": 56,
+   "betteroffice_correct": 56,
+   "libreoffice_correct": 56
+  },
+  {
+   "cells": 56,
+   "betteroffice_correct": 56,
+   "libreoffice_correct": 56
+  },
+  {
+   "cells": 56,
+   "betteroffice_correct": 56,
+   "libreoffice_correct": 56
+  },
+  {
+   "cells": 55,
+   "betteroffice_correct": 55,
+   "libreoffice_correct": 55
+  },
+  {
+   "cells": 54,
+   "betteroffice_correct": 54,
+   "libreoffice_correct": 53
+  },
+  {
+   "cells": 53,
+   "betteroffice_correct": 53,
+   "libreoffice_correct": 53
+  },
+  {
+   "cells": 52,
+   "betteroffice_correct": 52,
+   "libreoffice_correct": 52
+  },
+  {
+   "cells": 51,
+   "betteroffice_correct": 51,
+   "libreoffice_correct": 51
+  },
+  {
+   "cells": 51,
+   "betteroffice_correct": 51,
+   "libreoffice_correct": 51
+  },
+  {
+   "cells": 50,
+   "betteroffice_correct": 50,
+   "libreoffice_correct": 50
+  },
+  {
+   "cells": 48,
+   "betteroffice_correct": 48,
+   "libreoffice_correct": 47
+  },
+  {
+   "cells": 48,
+   "betteroffice_correct": 48,
+   "libreoffice_correct": 48
+  },
+  {
+   "cells": 48,
+   "betteroffice_correct": 48,
+   "libreoffice_correct": 48
+  },
+  {
+   "cells": 47,
+   "betteroffice_correct": 47,
+   "libreoffice_correct": 44
+  },
+  {
+   "cells": 47,
+   "betteroffice_correct": 47,
+   "libreoffice_correct": 47
+  },
+  {
+   "cells": 47,
+   "betteroffice_correct": 47,
+   "libreoffice_correct": 47
+  },
+  {
+   "cells": 46,
+   "betteroffice_correct": 46,
+   "libreoffice_correct": 46
+  },
+  {
+   "cells": 46,
+   "betteroffice_correct": 46,
+   "libreoffice_correct": 46
+  },
+  {
+   "cells": 45,
+   "betteroffice_correct": 45,
+   "libreoffice_correct": 45
+  },
+  {
+   "cells": 45,
+   "betteroffice_correct": 45,
+   "libreoffice_correct": 45
+  },
+  {
+   "cells": 44,
+   "betteroffice_correct": 44,
+   "libreoffice_correct": 43
+  },
+  {
+   "cells": 43,
+   "betteroffice_correct": 43,
+   "libreoffice_correct": 43
+  },
+  {
+   "cells": 42,
+   "betteroffice_correct": 42,
+   "libreoffice_correct": 42
+  },
+  {
+   "cells": 42,
+   "betteroffice_correct": 42,
+   "libreoffice_correct": 42
+  },
+  {
+   "cells": 40,
+   "betteroffice_correct": 40,
+   "libreoffice_correct": 40
+  },
+  {
+   "cells": 40,
+   "betteroffice_correct": 40,
+   "libreoffice_correct": 40
+  },
+  {
+   "cells": 40,
+   "betteroffice_correct": 40,
+   "libreoffice_correct": 40
+  },
+  {
+   "cells": 39,
+   "betteroffice_correct": 39,
+   "libreoffice_correct": 39
+  },
+  {
+   "cells": 39,
+   "betteroffice_correct": 39,
+   "libreoffice_correct": 39
+  },
+  {
+   "cells": 39,
+   "betteroffice_correct": 39,
+   "libreoffice_correct": 39
+  },
+  {
+   "cells": 39,
+   "betteroffice_correct": 39,
+   "libreoffice_correct": 39
+  },
+  {
+   "cells": 39,
+   "betteroffice_correct": 39,
+   "libreoffice_correct": 39
+  },
+  {
+   "cells": 39,
+   "betteroffice_correct": 39,
+   "libreoffice_correct": 39
+  },
+  {
+   "cells": 38,
+   "betteroffice_correct": 38,
+   "libreoffice_correct": 29
+  },
+  {
+   "cells": 38,
+   "betteroffice_correct": 38,
+   "libreoffice_correct": 30
+  },
+  {
+   "cells": 38,
+   "betteroffice_correct": 38,
+   "libreoffice_correct": 37
+  },
+  {
+   "cells": 38,
+   "betteroffice_correct": 38,
+   "libreoffice_correct": 37
+  },
+  {
+   "cells": 38,
+   "betteroffice_correct": 38,
+   "libreoffice_correct": 38
+  },
+  {
+   "cells": 38,
+   "betteroffice_correct": 38,
+   "libreoffice_correct": 38
+  },
+  {
+   "cells": 38,
+   "betteroffice_correct": 38,
+   "libreoffice_correct": 38
+  },
+  {
+   "cells": 36,
+   "betteroffice_correct": 36,
+   "libreoffice_correct": 36
+  },
+  {
+   "cells": 36,
+   "betteroffice_correct": 36,
+   "libreoffice_correct": 36
+  },
+  {
+   "cells": 36,
+   "betteroffice_correct": 36,
+   "libreoffice_correct": 36
+  },
+  {
+   "cells": 35,
+   "betteroffice_correct": 35,
+   "libreoffice_correct": 35
+  },
+  {
+   "cells": 35,
+   "betteroffice_correct": 35,
+   "libreoffice_correct": 35
+  },
+  {
+   "cells": 35,
+   "betteroffice_correct": 35,
+   "libreoffice_correct": 35
+  },
+  {
+   "cells": 34,
+   "betteroffice_correct": 34,
+   "libreoffice_correct": 34
+  },
+  {
+   "cells": 34,
+   "betteroffice_correct": 34,
+   "libreoffice_correct": 34
+  },
+  {
+   "cells": 34,
+   "betteroffice_correct": 34,
+   "libreoffice_correct": 34
+  },
+  {
+   "cells": 34,
+   "betteroffice_correct": 34,
+   "libreoffice_correct": 34
+  },
+  {
+   "cells": 34,
+   "betteroffice_correct": 34,
+   "libreoffice_correct": 34
+  },
+  {
+   "cells": 33,
+   "betteroffice_correct": 33,
+   "libreoffice_correct": 33
+  },
+  {
+   "cells": 32,
+   "betteroffice_correct": 32,
+   "libreoffice_correct": 32
+  },
+  {
+   "cells": 32,
+   "betteroffice_correct": 32,
+   "libreoffice_correct": 32
+  },
+  {
+   "cells": 32,
+   "betteroffice_correct": 32,
+   "libreoffice_correct": 32
+  },
+  {
+   "cells": 29,
+   "betteroffice_correct": 29,
+   "libreoffice_correct": 29
+  },
+  {
+   "cells": 29,
+   "betteroffice_correct": 29,
+   "libreoffice_correct": 29
+  },
+  {
+   "cells": 29,
+   "betteroffice_correct": 29,
+   "libreoffice_correct": 29
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 28,
+   "betteroffice_correct": 28,
+   "libreoffice_correct": 28
+  },
+  {
+   "cells": 27,
+   "betteroffice_correct": 27,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 27,
+   "betteroffice_correct": 27,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 27,
+   "betteroffice_correct": 27,
+   "libreoffice_correct": 27
+  },
+  {
+   "cells": 26,
+   "betteroffice_correct": 26,
+   "libreoffice_correct": 26
+  },
+  {
+   "cells": 26,
+   "betteroffice_correct": 26,
+   "libreoffice_correct": 26
+  },
+  {
+   "cells": 26,
+   "betteroffice_correct": 26,
+   "libreoffice_correct": 26
+  },
+  {
+   "cells": 25,
+   "betteroffice_correct": 25,
+   "libreoffice_correct": 23
+  },
+  {
+   "cells": 25,
+   "betteroffice_correct": 25,
+   "libreoffice_correct": 25
+  },
+  {
+   "cells": 25,
+   "betteroffice_correct": 25,
+   "libreoffice_correct": 25
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 24,
+   "betteroffice_correct": 24,
+   "libreoffice_correct": 24
+  },
+  {
+   "cells": 23,
+   "betteroffice_correct": 23,
+   "libreoffice_correct": 23
+  },
+  {
+   "cells": 23,
+   "betteroffice_correct": 23,
+   "libreoffice_correct": 23
+  },
+  {
+   "cells": 23,
+   "betteroffice_correct": 23,
+   "libreoffice_correct": 23
+  },
+  {
+   "cells": 22,
+   "betteroffice_correct": 22,
+   "libreoffice_correct": 21
+  },
+  {
+   "cells": 22,
+   "betteroffice_correct": 22,
+   "libreoffice_correct": 22
+  },
+  {
+   "cells": 22,
+   "betteroffice_correct": 22,
+   "libreoffice_correct": 22
+  },
+  {
+   "cells": 22,
+   "betteroffice_correct": 22,
+   "libreoffice_correct": 22
+  },
+  {
+   "cells": 22,
+   "betteroffice_correct": 22,
+   "libreoffice_correct": 22
+  },
+  {
+   "cells": 21,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 21,
+   "betteroffice_correct": 21,
+   "libreoffice_correct": 19
+  },
+  {
+   "cells": 21,
+   "betteroffice_correct": 21,
+   "libreoffice_correct": 21
+  },
+  {
+   "cells": 20,
+   "betteroffice_correct": 20,
+   "libreoffice_correct": 17
+  },
+  {
+   "cells": 20,
+   "betteroffice_correct": 20,
+   "libreoffice_correct": 20
+  },
+  {
+   "cells": 20,
+   "betteroffice_correct": 20,
+   "libreoffice_correct": 20
+  },
+  {
+   "cells": 20,
+   "betteroffice_correct": 20,
+   "libreoffice_correct": 20
+  },
+  {
+   "cells": 20,
+   "betteroffice_correct": 20,
+   "libreoffice_correct": 20
+  },
+  {
+   "cells": 20,
+   "betteroffice_correct": 20,
+   "libreoffice_correct": 20
+  },
+  {
+   "cells": 19,
+   "betteroffice_correct": 19,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 19,
+   "betteroffice_correct": 19,
+   "libreoffice_correct": 19
+  },
+  {
+   "cells": 19,
+   "betteroffice_correct": 19,
+   "libreoffice_correct": 19
+  },
+  {
+   "cells": 19,
+   "betteroffice_correct": 19,
+   "libreoffice_correct": 19
+  },
+  {
+   "cells": 19,
+   "betteroffice_correct": 19,
+   "libreoffice_correct": 19
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 18,
+   "betteroffice_correct": 18,
+   "libreoffice_correct": 18
+  },
+  {
+   "cells": 17,
+   "betteroffice_correct": 17,
+   "libreoffice_correct": 17
+  },
+  {
+   "cells": 17,
+   "betteroffice_correct": 17,
+   "libreoffice_correct": 17
+  },
+  {
+   "cells": 17,
+   "betteroffice_correct": 17,
+   "libreoffice_correct": 17
+  },
+  {
+   "cells": 17,
+   "betteroffice_correct": 17,
+   "libreoffice_correct": 17
+  },
+  {
+   "cells": 17,
+   "betteroffice_correct": 17,
+   "libreoffice_correct": 17
+  },
+  {
+   "cells": 17,
+   "betteroffice_correct": 17,
+   "libreoffice_correct": 17
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 16,
+   "betteroffice_correct": 16,
+   "libreoffice_correct": 16
+  },
+  {
+   "cells": 15,
+   "betteroffice_correct": 15,
+   "libreoffice_correct": 15
+  },
+  {
+   "cells": 15,
+   "betteroffice_correct": 15,
+   "libreoffice_correct": 15
+  },
+  {
+   "cells": 15,
+   "betteroffice_correct": 15,
+   "libreoffice_correct": 15
+  },
+  {
+   "cells": 15,
+   "betteroffice_correct": 15,
+   "libreoffice_correct": 15
+  },
+  {
+   "cells": 15,
+   "betteroffice_correct": 15,
+   "libreoffice_correct": 15
+  },
+  {
+   "cells": 15,
+   "betteroffice_correct": 15,
+   "libreoffice_correct": 15
+  },
+  {
+   "cells": 15,
+   "betteroffice_correct": 15,
+   "libreoffice_correct": 15
+  },
+  {
+   "cells": 14,
+   "betteroffice_correct": 14,
+   "libreoffice_correct": 14
+  },
+  {
+   "cells": 14,
+   "betteroffice_correct": 14,
+   "libreoffice_correct": 14
+  },
+  {
+   "cells": 14,
+   "betteroffice_correct": 14,
+   "libreoffice_correct": 14
+  },
+  {
+   "cells": 14,
+   "betteroffice_correct": 14,
+   "libreoffice_correct": 14
+  },
+  {
+   "cells": 14,
+   "betteroffice_correct": 14,
+   "libreoffice_correct": 14
+  },
+  {
+   "cells": 13,
+   "betteroffice_correct": 13,
+   "libreoffice_correct": 13
+  },
+  {
+   "cells": 13,
+   "betteroffice_correct": 13,
+   "libreoffice_correct": 13
+  },
+  {
+   "cells": 13,
+   "betteroffice_correct": 13,
+   "libreoffice_correct": 13
+  },
+  {
+   "cells": 13,
+   "betteroffice_correct": 13,
+   "libreoffice_correct": 13
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 12,
+   "betteroffice_correct": 12,
+   "libreoffice_correct": 12
+  },
+  {
+   "cells": 11,
+   "betteroffice_correct": 11,
+   "libreoffice_correct": 11
+  },
+  {
+   "cells": 11,
+   "betteroffice_correct": 11,
+   "libreoffice_correct": 11
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 10,
+   "betteroffice_correct": 10,
+   "libreoffice_correct": 10
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 7
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 9,
+   "betteroffice_correct": 9,
+   "libreoffice_correct": 9
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 8,
+   "betteroffice_correct": 8,
+   "libreoffice_correct": 8
+  },
+  {
+   "cells": 7,
+   "betteroffice_correct": 7,
+   "libreoffice_correct": 7
+  },
+  {
+   "cells": 7,
+   "betteroffice_correct": 7,
+   "libreoffice_correct": 7
+  },
+  {
+   "cells": 7,
+   "betteroffice_correct": 7,
+   "libreoffice_correct": 7
+  },
+  {
+   "cells": 7,
+   "betteroffice_correct": 7,
+   "libreoffice_correct": 7
+  },
+  {
+   "cells": 7,
+   "betteroffice_correct": 7,
+   "libreoffice_correct": 7
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 0,
+   "libreoffice_correct": 0
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 6,
+   "betteroffice_correct": 6,
+   "libreoffice_correct": 6
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 5,
+   "betteroffice_correct": 5,
+   "libreoffice_correct": 5
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 4,
+   "betteroffice_correct": 4,
+   "libreoffice_correct": 4
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 3,
+   "betteroffice_correct": 3,
+   "libreoffice_correct": 3
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 2,
+   "betteroffice_correct": 2,
+   "libreoffice_correct": 2
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 0
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  },
+  {
+   "cells": 1,
+   "betteroffice_correct": 1,
+   "libreoffice_correct": 1
+  }
+ ],
+ "timing_method": "one machine, 3 rounds, one warm-up and one measured pass per workbook and engine per round, engine order rotated; wall time per process including start, import, recalculation and export; per workbook the median of the three rounds; seeded sample of the cohort, workbooks timed by both engines in every round",
+ "timing": [
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 257
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 290
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 304
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 316
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 319
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 327
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 355
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 362
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 377
+  },
+  {
+   "betteroffice_ms": 4,
+   "libreoffice_ms": 415
+  },
+  {
+   "betteroffice_ms": 5,
+   "libreoffice_ms": 297
+  },
+  {
+   "betteroffice_ms": 5,
+   "libreoffice_ms": 326
+  },
+  {
+   "betteroffice_ms": 5,
+   "libreoffice_ms": 331
+  },
+  {
+   "betteroffice_ms": 5,
+   "libreoffice_ms": 369
+  },
+  {
+   "betteroffice_ms": 5,
+   "libreoffice_ms": 389
+  },
+  {
+   "betteroffice_ms": 6,
+   "libreoffice_ms": 362
+  },
+  {
+   "betteroffice_ms": 6,
+   "libreoffice_ms": 380
+  },
+  {
+   "betteroffice_ms": 6,
+   "libreoffice_ms": 385
+  },
+  {
+   "betteroffice_ms": 6,
+   "libreoffice_ms": 388
+  },
+  {
+   "betteroffice_ms": 6,
+   "libreoffice_ms": 409
+  },
+  {
+   "betteroffice_ms": 6,
+   "libreoffice_ms": 420
+  },
+  {
+   "betteroffice_ms": 6,
+   "libreoffice_ms": 429
+  },
+  {
+   "betteroffice_ms": 7,
+   "libreoffice_ms": 390
+  },
+  {
+   "betteroffice_ms": 7,
+   "libreoffice_ms": 452
+  },
+  {
+   "betteroffice_ms": 8,
+   "libreoffice_ms": 275
+  },
+  {
+   "betteroffice_ms": 8,
+   "libreoffice_ms": 415
+  },
+  {
+   "betteroffice_ms": 8,
+   "libreoffice_ms": 454
+  },
+  {
+   "betteroffice_ms": 8,
+   "libreoffice_ms": 545
+  },
+  {
+   "betteroffice_ms": 9,
+   "libreoffice_ms": 289
+  },
+  {
+   "betteroffice_ms": 9,
+   "libreoffice_ms": 317
+  },
+  {
+   "betteroffice_ms": 9,
+   "libreoffice_ms": 319
+  },
+  {
+   "betteroffice_ms": 9,
+   "libreoffice_ms": 341
+  },
+  {
+   "betteroffice_ms": 9,
+   "libreoffice_ms": 357
+  },
+  {
+   "betteroffice_ms": 9,
+   "libreoffice_ms": 369
+  },
+  {
+   "betteroffice_ms": 9,
+   "libreoffice_ms": 384
+  },
+  {
+   "betteroffice_ms": 10,
+   "libreoffice_ms": 292
+  },
+  {
+   "betteroffice_ms": 10,
+   "libreoffice_ms": 314
+  },
+  {
+   "betteroffice_ms": 10,
+   "libreoffice_ms": 380
+  },
+  {
+   "betteroffice_ms": 10,
+   "libreoffice_ms": 425
+  },
+  {
+   "betteroffice_ms": 10,
+   "libreoffice_ms": 470
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 317
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 328
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 354
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 360
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 372
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 414
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 438
+  },
+  {
+   "betteroffice_ms": 11,
+   "libreoffice_ms": 632
+  },
+  {
+   "betteroffice_ms": 12,
+   "libreoffice_ms": 346
+  },
+  {
+   "betteroffice_ms": 12,
+   "libreoffice_ms": 348
+  },
+  {
+   "betteroffice_ms": 12,
+   "libreoffice_ms": 367
+  },
+  {
+   "betteroffice_ms": 12,
+   "libreoffice_ms": 403
+  },
+  {
+   "betteroffice_ms": 13,
+   "libreoffice_ms": 511
+  },
+  {
+   "betteroffice_ms": 14,
+   "libreoffice_ms": 447
+  },
+  {
+   "betteroffice_ms": 14,
+   "libreoffice_ms": 456
+  },
+  {
+   "betteroffice_ms": 14,
+   "libreoffice_ms": 555
+  },
+  {
+   "betteroffice_ms": 15,
+   "libreoffice_ms": 364
+  },
+  {
+   "betteroffice_ms": 15,
+   "libreoffice_ms": 491
+  },
+  {
+   "betteroffice_ms": 15,
+   "libreoffice_ms": 499
+  },
+  {
+   "betteroffice_ms": 18,
+   "libreoffice_ms": 339
+  },
+  {
+   "betteroffice_ms": 18,
+   "libreoffice_ms": 460
+  },
+  {
+   "betteroffice_ms": 18,
+   "libreoffice_ms": 462
+  },
+  {
+   "betteroffice_ms": 18,
+   "libreoffice_ms": 517
+  },
+  {
+   "betteroffice_ms": 18,
+   "libreoffice_ms": 523
+  },
+  {
+   "betteroffice_ms": 19,
+   "libreoffice_ms": 312
+  },
+  {
+   "betteroffice_ms": 20,
+   "libreoffice_ms": 451
+  },
+  {
+   "betteroffice_ms": 20,
+   "libreoffice_ms": 495
+  },
+  {
+   "betteroffice_ms": 20,
+   "libreoffice_ms": 514
+  },
+  {
+   "betteroffice_ms": 20,
+   "libreoffice_ms": 520
+  },
+  {
+   "betteroffice_ms": 20,
+   "libreoffice_ms": 534
+  },
+  {
+   "betteroffice_ms": 20,
+   "libreoffice_ms": 544
+  },
+  {
+   "betteroffice_ms": 20,
+   "libreoffice_ms": 734
+  },
+  {
+   "betteroffice_ms": 21,
+   "libreoffice_ms": 576
+  },
+  {
+   "betteroffice_ms": 21,
+   "libreoffice_ms": 696
+  },
+  {
+   "betteroffice_ms": 22,
+   "libreoffice_ms": 479
+  },
+  {
+   "betteroffice_ms": 22,
+   "libreoffice_ms": 557
+  },
+  {
+   "betteroffice_ms": 22,
+   "libreoffice_ms": 1182
+  },
+  {
+   "betteroffice_ms": 23,
+   "libreoffice_ms": 413
+  },
+  {
+   "betteroffice_ms": 24,
+   "libreoffice_ms": 518
+  },
+  {
+   "betteroffice_ms": 25,
+   "libreoffice_ms": 481
+  },
+  {
+   "betteroffice_ms": 25,
+   "libreoffice_ms": 501
+  },
+  {
+   "betteroffice_ms": 25,
+   "libreoffice_ms": 541
+  },
+  {
+   "betteroffice_ms": 27,
+   "libreoffice_ms": 494
+  },
+  {
+   "betteroffice_ms": 27,
+   "libreoffice_ms": 508
+  },
+  {
+   "betteroffice_ms": 27,
+   "libreoffice_ms": 1356
+  },
+  {
+   "betteroffice_ms": 28,
+   "libreoffice_ms": 463
+  },
+  {
+   "betteroffice_ms": 28,
+   "libreoffice_ms": 756
+  },
+  {
+   "betteroffice_ms": 31,
+   "libreoffice_ms": 353
+  },
+  {
+   "betteroffice_ms": 35,
+   "libreoffice_ms": 323
+  },
+  {
+   "betteroffice_ms": 35,
+   "libreoffice_ms": 507
+  },
+  {
+   "betteroffice_ms": 35,
+   "libreoffice_ms": 665
+  },
+  {
+   "betteroffice_ms": 35,
+   "libreoffice_ms": 1189
+  },
+  {
+   "betteroffice_ms": 36,
+   "libreoffice_ms": 539
+  },
+  {
+   "betteroffice_ms": 38,
+   "libreoffice_ms": 626
+  },
+  {
+   "betteroffice_ms": 38,
+   "libreoffice_ms": 969
+  },
+  {
+   "betteroffice_ms": 39,
+   "libreoffice_ms": 738
+  },
+  {
+   "betteroffice_ms": 41,
+   "libreoffice_ms": 420
+  },
+  {
+   "betteroffice_ms": 41,
+   "libreoffice_ms": 484
+  },
+  {
+   "betteroffice_ms": 43,
+   "libreoffice_ms": 612
+  },
+  {
+   "betteroffice_ms": 44,
+   "libreoffice_ms": 598
+  },
+  {
+   "betteroffice_ms": 46,
+   "libreoffice_ms": 688
+  },
+  {
+   "betteroffice_ms": 47,
+   "libreoffice_ms": 574
+  },
+  {
+   "betteroffice_ms": 48,
+   "libreoffice_ms": 528
+  },
+  {
+   "betteroffice_ms": 48,
+   "libreoffice_ms": 601
+  },
+  {
+   "betteroffice_ms": 53,
+   "libreoffice_ms": 490
+  },
+  {
+   "betteroffice_ms": 53,
+   "libreoffice_ms": 680
+  },
+  {
+   "betteroffice_ms": 55,
+   "libreoffice_ms": 606
+  },
+  {
+   "betteroffice_ms": 56,
+   "libreoffice_ms": 729
+  },
+  {
+   "betteroffice_ms": 57,
+   "libreoffice_ms": 566
+  },
+  {
+   "betteroffice_ms": 58,
+   "libreoffice_ms": 453
+  },
+  {
+   "betteroffice_ms": 61,
+   "libreoffice_ms": 526
+  },
+  {
+   "betteroffice_ms": 61,
+   "libreoffice_ms": 780
+  },
+  {
+   "betteroffice_ms": 62,
+   "libreoffice_ms": 774
+  },
+  {
+   "betteroffice_ms": 63,
+   "libreoffice_ms": 660
+  },
+  {
+   "betteroffice_ms": 65,
+   "libreoffice_ms": 656
+  },
+  {
+   "betteroffice_ms": 65,
+   "libreoffice_ms": 857
+  },
+  {
+   "betteroffice_ms": 67,
+   "libreoffice_ms": 653
+  },
+  {
+   "betteroffice_ms": 67,
+   "libreoffice_ms": 809
+  },
+  {
+   "betteroffice_ms": 67,
+   "libreoffice_ms": 1027
+  },
+  {
+   "betteroffice_ms": 69,
+   "libreoffice_ms": 1142
+  },
+  {
+   "betteroffice_ms": 70,
+   "libreoffice_ms": 753
+  },
+  {
+   "betteroffice_ms": 74,
+   "libreoffice_ms": 1242
+  },
+  {
+   "betteroffice_ms": 74,
+   "libreoffice_ms": 1462
+  },
+  {
+   "betteroffice_ms": 78,
+   "libreoffice_ms": 764
+  },
+  {
+   "betteroffice_ms": 80,
+   "libreoffice_ms": 1315
+  },
+  {
+   "betteroffice_ms": 81,
+   "libreoffice_ms": 724
+  },
+  {
+   "betteroffice_ms": 83,
+   "libreoffice_ms": 715
+  },
+  {
+   "betteroffice_ms": 86,
+   "libreoffice_ms": 713
+  },
+  {
+   "betteroffice_ms": 89,
+   "libreoffice_ms": 1732
+  },
+  {
+   "betteroffice_ms": 95,
+   "libreoffice_ms": 656
+  },
+  {
+   "betteroffice_ms": 96,
+   "libreoffice_ms": 1025
+  },
+  {
+   "betteroffice_ms": 96,
+   "libreoffice_ms": 1476
+  },
+  {
+   "betteroffice_ms": 98,
+   "libreoffice_ms": 430
+  },
+  {
+   "betteroffice_ms": 100,
+   "libreoffice_ms": 1191
+  },
+  {
+   "betteroffice_ms": 102,
+   "libreoffice_ms": 694
+  },
+  {
+   "betteroffice_ms": 107,
+   "libreoffice_ms": 672
+  },
+  {
+   "betteroffice_ms": 110,
+   "libreoffice_ms": 1273
+  },
+  {
+   "betteroffice_ms": 113,
+   "libreoffice_ms": 873
+  },
+  {
+   "betteroffice_ms": 114,
+   "libreoffice_ms": 753
+  },
+  {
+   "betteroffice_ms": 125,
+   "libreoffice_ms": 804
+  },
+  {
+   "betteroffice_ms": 126,
+   "libreoffice_ms": 577
+  },
+  {
+   "betteroffice_ms": 129,
+   "libreoffice_ms": 868
+  },
+  {
+   "betteroffice_ms": 134,
+   "libreoffice_ms": 1558
+  },
+  {
+   "betteroffice_ms": 136,
+   "libreoffice_ms": 911
+  },
+  {
+   "betteroffice_ms": 139,
+   "libreoffice_ms": 1112
+  },
+  {
+   "betteroffice_ms": 152,
+   "libreoffice_ms": 631
+  },
+  {
+   "betteroffice_ms": 161,
+   "libreoffice_ms": 768
+  },
+  {
+   "betteroffice_ms": 166,
+   "libreoffice_ms": 621
+  },
+  {
+   "betteroffice_ms": 182,
+   "libreoffice_ms": 1055
+  },
+  {
+   "betteroffice_ms": 186,
+   "libreoffice_ms": 1157
+  },
+  {
+   "betteroffice_ms": 186,
+   "libreoffice_ms": 1255
+  },
+  {
+   "betteroffice_ms": 188,
+   "libreoffice_ms": 639
+  },
+  {
+   "betteroffice_ms": 188,
+   "libreoffice_ms": 818
+  },
+  {
+   "betteroffice_ms": 190,
+   "libreoffice_ms": 878
+  },
+  {
+   "betteroffice_ms": 192,
+   "libreoffice_ms": 618
+  },
+  {
+   "betteroffice_ms": 200,
+   "libreoffice_ms": 535
+  },
+  {
+   "betteroffice_ms": 202,
+   "libreoffice_ms": 922
+  },
+  {
+   "betteroffice_ms": 210,
+   "libreoffice_ms": 781
+  },
+  {
+   "betteroffice_ms": 212,
+   "libreoffice_ms": 977
+  },
+  {
+   "betteroffice_ms": 212,
+   "libreoffice_ms": 1335
+  },
+  {
+   "betteroffice_ms": 218,
+   "libreoffice_ms": 1185
+  },
+  {
+   "betteroffice_ms": 223,
+   "libreoffice_ms": 1013
+  },
+  {
+   "betteroffice_ms": 248,
+   "libreoffice_ms": 1424
+  },
+  {
+   "betteroffice_ms": 263,
+   "libreoffice_ms": 695
+  },
+  {
+   "betteroffice_ms": 293,
+   "libreoffice_ms": 1331
+  },
+  {
+   "betteroffice_ms": 316,
+   "libreoffice_ms": 727
+  },
+  {
+   "betteroffice_ms": 320,
+   "libreoffice_ms": 1420
+  },
+  {
+   "betteroffice_ms": 329,
+   "libreoffice_ms": 1470
+  },
+  {
+   "betteroffice_ms": 332,
+   "libreoffice_ms": 1179
+  },
+  {
+   "betteroffice_ms": 333,
+   "libreoffice_ms": 883
+  },
+  {
+   "betteroffice_ms": 336,
+   "libreoffice_ms": 734
+  },
+  {
+   "betteroffice_ms": 348,
+   "libreoffice_ms": 5423
+  },
+  {
+   "betteroffice_ms": 360,
+   "libreoffice_ms": 1481
+  },
+  {
+   "betteroffice_ms": 375,
+   "libreoffice_ms": 884
+  },
+  {
+   "betteroffice_ms": 403,
+   "libreoffice_ms": 809
+  },
+  {
+   "betteroffice_ms": 425,
+   "libreoffice_ms": 1563
+  },
+  {
+   "betteroffice_ms": 431,
+   "libreoffice_ms": 2005
+  },
+  {
+   "betteroffice_ms": 478,
+   "libreoffice_ms": 811
+  },
+  {
+   "betteroffice_ms": 553,
+   "libreoffice_ms": 3100
+  },
+  {
+   "betteroffice_ms": 641,
+   "libreoffice_ms": 2163
+  },
+  {
+   "betteroffice_ms": 642,
+   "libreoffice_ms": 1176
+  },
+  {
+   "betteroffice_ms": 735,
+   "libreoffice_ms": 2696
+  },
+  {
+   "betteroffice_ms": 768,
+   "libreoffice_ms": 1023
+  },
+  {
+   "betteroffice_ms": 997,
+   "libreoffice_ms": 13889
+  },
+  {
+   "betteroffice_ms": 1028,
+   "libreoffice_ms": 2163
+  },
+  {
+   "betteroffice_ms": 1043,
+   "libreoffice_ms": 2537
+  },
+  {
+   "betteroffice_ms": 1095,
+   "libreoffice_ms": 992
+  },
+  {
+   "betteroffice_ms": 1112,
+   "libreoffice_ms": 2126
+  },
+  {
+   "betteroffice_ms": 1149,
+   "libreoffice_ms": 1289
+  },
+  {
+   "betteroffice_ms": 1190,
+   "libreoffice_ms": 16393
+  },
+  {
+   "betteroffice_ms": 1392,
+   "libreoffice_ms": 3322
+  },
+  {
+   "betteroffice_ms": 1467,
+   "libreoffice_ms": 1864
+  },
+  {
+   "betteroffice_ms": 1482,
+   "libreoffice_ms": 3718
+  },
+  {
+   "betteroffice_ms": 1666,
+   "libreoffice_ms": 1571
+  },
+  {
+   "betteroffice_ms": 2009,
+   "libreoffice_ms": 5370
+  },
+  {
+   "betteroffice_ms": 3616,
+   "libreoffice_ms": 913
+  },
+  {
+   "betteroffice_ms": 3632,
+   "libreoffice_ms": 923
+  },
+  {
+   "betteroffice_ms": 4570,
+   "libreoffice_ms": 6787
+  },
+  {
+   "betteroffice_ms": 4816,
+   "libreoffice_ms": 6257
+  }
+ ]
+}

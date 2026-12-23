@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
 export type {
   EditSuccess,
@@ -86,7 +86,7 @@ export interface XlsxCellGuard {
   value?: XlsxCellValue;
   /** Formula source without the leading `=`; `null` asserts there is no formula. */
   formula?: string | null;
-  /** The exact text the engine formats the cell as. */
+  /** The formatted text or the structured export's display text. */
   displayText?: string;
 }
 
@@ -97,6 +97,8 @@ export type XlsxEditOperation =
       op: 'setCellInputs';
       target: XlsxRangeTarget;
       inputs: string[][];
+      /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+      copyFrom?: XlsxCellAddress;
     }
   | {
       op: 'setCellValues';
@@ -108,6 +110,8 @@ export type XlsxEditOperation =
       op: 'setFormulas';
       target: XlsxRangeTarget;
       formulas: string[][];
+      /** Source of the top-left entry. All formulas shift by the same source-to-target offset. */
+      copyFrom?: XlsxCellAddress;
     }
   | {
       /** Relative mutations resolve against each cell's current format. */
@@ -116,6 +120,46 @@ export type XlsxEditOperation =
       format: NumberFormatMutation;
     }
   | { op: 'patchStyle'; target: XlsxRangeTarget; patch: RangeStylePatch }
+  | { op: 'applyFormat'; target: XlsxRangeTarget; source: XlsxRangeTarget }
+  | { op: 'fillRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
+  | { op: 'moveRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
+  | { op: 'setColumnWidth'; target: XlsxRangeTarget; width: number | null }
+  | { op: 'setRowHeight'; target: XlsxRangeTarget; height: number | null }
+  | { op: 'setColumnsHidden'; target: XlsxRangeTarget; hidden: boolean }
+  | { op: 'setRowsHidden'; target: XlsxRangeTarget; hidden: boolean }
+  | {
+      /** Uses the target's sheet; the range does not position the pane. */
+      op: 'setFreezePanes';
+      target: XlsxRangeTarget;
+      rows: number;
+      columns: number;
+    }
+  | { op: 'mergeCells'; target: XlsxRangeTarget; across?: boolean }
+  | { op: 'unmergeCells'; target: XlsxRangeTarget }
+  | { op: 'setAutoFilter'; target: XlsxRangeTarget; enabled: boolean }
+  | {
+      /**
+       * Makes a table of `target`, header and totals rows included. Header cells name the
+       * columns and become unique text. `style` is a built-in style, `null` for none;
+       * default `TableStyleMedium2`.
+       */
+      op: 'addTable';
+      target: XlsxRangeTarget;
+      name: string;
+      /** Default true. */
+      headerRow?: boolean;
+      /** Default false. */
+      totalsRow?: boolean;
+      style?: string | null;
+    }
+  | {
+      op: 'addConditionalFormat';
+      target: XlsxRangeTarget;
+      rule: ConditionalFormatRuleInput & { format: DifferentialFormatInput };
+    }
+  | { op: 'removeConditionalFormat'; sheetId: string; ruleId: string }
+  | { op: 'setDefinedName'; name: string; refersTo: string; scope?: string | null; hidden?: boolean }
+  | { op: 'deleteDefinedName'; name: string; scope?: string | null }
   | {
       /**
        * Literal replacement in each cell's entered text inside `target`, case-insensitive
@@ -138,7 +182,15 @@ export type XlsxEditOperation =
       matchCase?: boolean;
       /** Defaults to `sheet`. `workbook` skips a hidden, very hidden or non-worksheet target. */
       within?: 'sheet' | 'workbook';
-    };
+    }
+  | { op: 'insertRows'; target: XlsxRangeTarget; position: 'above' | 'below' }
+  | { op: 'insertColumns'; target: XlsxRangeTarget; position: 'left' | 'right' }
+  | { op: 'deleteRows'; target: XlsxRangeTarget }
+  | { op: 'deleteColumns'; target: XlsxRangeTarget }
+  | { op: 'addSheet'; name?: string; index?: number }
+  | { op: 'removeSheet'; sheetId: string }
+  | { op: 'moveSheet'; sheetId: string; index: number }
+  | { op: 'renameSheet'; sheetId: string; name: string };
 
 export type XlsxEditStep = XlsxEditOperation & { expect?: { cells: XlsxCellGuard[][] } };
 
@@ -205,6 +257,9 @@ export interface XlsxEditReceipt {
   /** Row-major. */
   changedCells: XlsxCellAddress[];
   replace?: XlsxReplaceStats;
+  sheetId?: string;
+  /** The committed rule ID from `addConditionalFormat`. */
+  ruleId?: string;
 }
 
 /** What one step would do; it cannot be committed later. */
@@ -239,6 +294,7 @@ export type XlsxValidationResult = ValidationSuccess<XlsxEditPreview> | XlsxEdit
 export interface XlsxReadRequest {
   /** Empty reads only the sheet catalog. */
   ranges: readonly XlsxRangeTarget[];
+  include?: 'input'[];
 }
 
 /** Stored text with xstring escapes decoded; printable sections use dialog field tokens and normalized line breaks. */
@@ -269,6 +325,8 @@ export interface XlsxSheetHeaderFooter {
 export interface XlsxSheetEntry {
   /** Null means known absent or empty; omitted means source facts are unknown. */
   headerFooter?: XlsxSheetHeaderFooter | null;
+  frozen?: { rows: number; columns: number };
+  autoFilter?: string | null;
   visibility?: XlsxSheetVisibility;
   /** The source part's sheet type; `worksheet` for sheets without a source. */
   kind?: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'macrosheet' | 'other';
@@ -286,6 +344,7 @@ export interface XlsxCellRead {
   value: XlsxCellValue;
   formula: string | null;
   displayText: string;
+  input?: string;
 }
 
 export interface XlsxRangeRead {
@@ -324,7 +383,7 @@ export type XlsxReadResult =
     }
   | XlsxEditRefusal;
 
-/** A literal substring search over display text, case-insensitive unless `matchCase`. */
+/** A literal substring search over formatted text, case-insensitive unless `matchCase`. */
 export interface XlsxFindRequest {
   text: string;
   /** Defaults to every sheet. */
@@ -332,7 +391,7 @@ export interface XlsxFindRequest {
   /** Restricts the search to one rectangle. Takes precedence over `sheetIds`. */
   range?: XlsxRangeTarget;
   /**
-   * Omit or pass `values` to search the display text of every stored cell; `formulas`
+   * Omit or pass `values` to search the formatted text of every stored cell; `formulas`
    * searches the entered text the formula bar shows, which is what `replaceText` edits.
    */
   lookIn?: 'values' | 'formulas';
@@ -346,7 +405,7 @@ export interface XlsxFindRequest {
 
 export interface XlsxFindMatch {
   cell: XlsxCellAddress;
-  /** The cell's whole display text. */
+  /** The cell's whole formatted text. */
   text: string;
 }
 

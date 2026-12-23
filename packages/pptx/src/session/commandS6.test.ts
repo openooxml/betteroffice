@@ -255,3 +255,336 @@ test('picture aspect locks reach the worker selection and survive resize and sav
     } finally { await session.dispose(); }
   }
 });
+
+test('worker selects, moves, and resizes horizontal and vertical lines from addLine while refusing invalid or non-connector zero-axis rects', async () => {
+  const font = await readFile(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url));
+  await wasm.initWasm(await readFile(new URL('../wasm/generated/pptx_wasm_bg.wasm', import.meta.url)));
+  const seed = wasm.openPresentation(await deck(['alpha']), {
+    clientId: 9501,
+    fonts: [{ family: 'Liberation Sans', bytes: font }],
+  });
+  let bytes: Uint8Array;
+  try {
+    const slideId = seed.snapshot().slides[0]!.id;
+    seed.addLine(slideId, {
+      name: 'Horizontal Line',
+      from: { x: 1_000_000, y: 2_500_000 },
+      to: { x: 4_000_000, y: 2_500_000 },
+      geometry: 'line',
+      stroke: { color: '#2563EB', widthPt: 2 },
+    });
+    seed.addLine(slideId, {
+      name: 'Reversed Horizontal Line',
+      from: { x: 4_000_000, y: 3_500_000 },
+      to: { x: 1_000_000, y: 3_500_000 },
+      geometry: 'straightConnector1',
+      stroke: { color: '#DC2626', widthPt: 2 },
+    });
+    seed.addLine(slideId, {
+      name: 'Vertical Line',
+      from: { x: 6_000_000, y: 1_500_000 },
+      to: { x: 6_000_000, y: 4_500_000 },
+      geometry: 'straightConnector1',
+      stroke: { color: '#059669', widthPt: 2 },
+    });
+    bytes = seed.save();
+  } finally { seed.dispose(); }
+
+  const session = await open(bytes);
+  try {
+    const slideId = session.handle().snapshot().slides[0]!.id;
+    const shapeByName = (name: string) =>
+      session.handle().snapshot().slides[0]!.shapes.find((shape) => shape.name === name)!;
+    const horizontal = shapeByName('Horizontal Line');
+    const reversed = shapeByName('Reversed Horizontal Line');
+    const vertical = shapeByName('Vertical Line');
+    expect([horizontal.width, horizontal.height]).toEqual([3_000_000, 0]);
+    expect([reversed.width, reversed.height, reversed.flipH]).toEqual([3_000_000, 0, true]);
+    expect([vertical.width, vertical.height]).toEqual([0, 3_000_000]);
+
+    let seq = 0;
+    let current: PresentationCommandAck = session.state;
+
+    // 1. Select horizontal line by clicking slightly off-center (within stroke tolerance) and move it
+    const lineY = 2_500_000 / 9525;
+    current = await session.command(current, ++seq, { kind: 'selectObject', payload: {
+      ...input, frame: current.frame, x: 250, y: lineY + 1.5, scale: 1,
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied' });
+    expect(current.selection).toMatchObject({
+      kind: 'object',
+      shapeId: horizontal.id,
+      canMove: true,
+      canResize: true,
+      rect: { x: 1_000_000, y: 2_500_000, width: 3_000_000, height: 0 },
+    });
+    const hObj = current.selection!;
+    if (hObj.kind !== 'object') throw new Error('Expected horizontal object selection');
+
+    current = await session.command(current, ++seq, { kind: 'moveShape', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: hObj.shapeId, token: hObj.token },
+      x: 1_400_000, y: 2_700_000,
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Horizontal Line')).toMatchObject({ x: 1_400_000, y: 2_700_000, width: 3_000_000, height: 0 });
+
+    // 2. Relative resize horizontal line along 'e' preserves height === 0 and clamps to MIN_SHAPE_SIZE_EMU
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, at: { source: 'afterSeq', seq: seq - 1 }, frame: current.frame,
+      shapeId: hObj.shapeId, handle: 'e', delta: { x: 50, y: 0 },
+    } }, seq - 1);
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Horizontal Line')).toMatchObject({
+      x: 1_400_000, y: 2_700_000, width: 3_000_000 + Math.round(50 * hObj.units.x), height: 0,
+    });
+
+    // Dragging 'e' past the west edge clamps width to MIN_SHAPE_SIZE_EMU instead of collapsing both axes
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, at: { source: 'afterSeq', seq: seq - 1 }, frame: current.frame,
+      shapeId: hObj.shapeId, handle: 'e', delta: { x: -10_000, y: 0 },
+    } }, seq - 1);
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Horizontal Line')).toMatchObject({ width: 76_200, height: 0 });
+
+    // Dragging 's' upward on a horizontal line stays horizontal (no-op), while downward opens a diagonal
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, at: { source: 'afterSeq', seq: seq - 1 }, frame: current.frame,
+      shapeId: hObj.shapeId, handle: 's', delta: { x: 0, y: -50 },
+    } }, seq - 1);
+    expect(current.outcomes[0]).toMatchObject({ status: 'noop', committed: false });
+    expect(shapeByName('Horizontal Line')).toMatchObject({ width: 76_200, height: 0 });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, at: { source: 'afterSeq', seq: seq - 1 }, frame: current.frame,
+      shapeId: hObj.shapeId, handle: 's', delta: { x: 0, y: 40 },
+    } }, seq - 1);
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Horizontal Line')).toMatchObject({
+      width: 76_200, height: Math.round(40 * hObj.units.y),
+    });
+
+    // Explicit setShapeRect refuses collapsing both axes to 0 or negative dimensions, and allows flattening back to 0
+    const hTarget = { slideId, shapeId: hObj.shapeId, token: hObj.token };
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, frame: current.frame, target: hTarget,
+      rect: { x: 1_400_000, y: 2_700_000, width: 0, height: 0 },
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, frame: current.frame, target: hTarget,
+      rect: { x: 1_400_000, y: 2_700_000, width: -100_000, height: 200_000 },
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, frame: current.frame, target: hTarget,
+      rect: { x: 1_400_000, y: 2_700_000, width: 1_000, height: 0 },
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, frame: current.frame, target: hTarget,
+      rect: { x: 1_400_000, y: 2_700_000, width: 2_000_000, height: 0 },
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Horizontal Line')).toMatchObject({ width: 2_000_000, height: 0 });
+
+    // 3. Flipped (right-to-left) horizontal line can still be selected and moved
+    current = await session.command(current, ++seq, { kind: 'selectObject', payload: {
+      ...input, frame: current.frame, shapeId: reversed.id,
+    } });
+    expect(current.selection).toMatchObject({
+      kind: 'object', shapeId: reversed.id, canMove: true, canResize: false,
+      rect: { x: 1_000_000, y: 3_500_000, width: 3_000_000, height: 0 },
+    });
+    const revObj = current.selection!;
+    if (revObj.kind !== 'object') throw new Error('Expected reversed object selection');
+    current = await session.command(current, ++seq, { kind: 'moveShape', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: revObj.shapeId, token: revObj.token },
+      x: 1_200_000, y: 3_800_000,
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Reversed Horizontal Line')).toMatchObject({ x: 1_200_000, y: 3_800_000, width: 3_000_000, height: 0 });
+
+    // 4. Vertical line can be selected, moved (relative delta), and resized along 's' (preserving width === 0) and 'e'
+    current = await session.command(current, ++seq, { kind: 'selectObject', payload: {
+      ...input, frame: current.frame, shapeId: vertical.id,
+    } });
+    expect(current.selection).toMatchObject({
+      kind: 'object', shapeId: vertical.id, canMove: true, canResize: true,
+      rect: { x: 6_000_000, y: 1_500_000, width: 0, height: 3_000_000 },
+    });
+    const vObj = current.selection!;
+    if (vObj.kind !== 'object') throw new Error('Expected vertical object selection');
+
+    current = await session.command(current, ++seq, { kind: 'moveShape', payload: {
+      ...input, at: { source: 'afterSeq', seq: seq - 1 }, frame: current.frame,
+      shapeId: vObj.shapeId, delta: { x: -20, y: 30 },
+    } }, seq - 1);
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Vertical Line')).toMatchObject({
+      x: 6_000_000 - Math.round(20 * vObj.units.x),
+      y: 1_500_000 + Math.round(30 * vObj.units.y),
+      width: 0, height: 3_000_000,
+    });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, at: { source: 'afterSeq', seq: seq - 1 }, frame: current.frame,
+      shapeId: vObj.shapeId, handle: 's', delta: { x: 0, y: 25 },
+    } }, seq - 1);
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Vertical Line')).toMatchObject({
+      width: 0, height: 3_000_000 + Math.round(25 * vObj.units.y),
+    });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, at: { source: 'afterSeq', seq: seq - 1 }, frame: current.frame,
+      shapeId: vObj.shapeId, handle: 'e', delta: { x: 40, y: 0 },
+    } }, seq - 1);
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(shapeByName('Vertical Line')).toMatchObject({
+      width: Math.round(40 * vObj.units.x), height: 3_000_000 + Math.round(25 * vObj.units.y),
+    });
+
+    // 5. Non-connector rect still rejects zero-axis setShapeRect
+    current = await session.command(current, ++seq, { kind: 'selectObject', payload: {
+      ...input, frame: current.frame, shapeId: session.story.shapeId,
+    } });
+    const rectObj = current.selection!;
+    if (rectObj.kind !== 'object' || !rectObj.rect) throw new Error('Expected text box selection');
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: rectObj.shapeId, token: rectObj.token },
+      rect: { ...rectObj.rect, height: 0 },
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+  } finally { await session.dispose(); }
+});
+
+test('worker selects, moves, and resizes horizontal and vertical lines created via accepted addLine proposal, while refusing zero-axis non-connector shapes', async () => {
+  const source = await JSZip.loadAsync(await deck(['alpha']));
+  const part = 'ppt/slides/slide1.xml';
+  const slideXml = await source.file(part)!.async('string');
+  source.file(part, slideXml.replace('</p:spTree>', `<p:sp>
+    <p:nvSpPr><p:cNvPr id="9" name="Zero Rect"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+    <p:spPr><a:xfrm><a:off x="500000" y="500000"/><a:ext cx="1000000" cy="0"/></a:xfrm>
+    <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+    <a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></p:spPr>
+  </p:sp></p:spTree>`));
+  const session = await open(await source.generateAsync({ type: 'uint8array' }));
+  try {
+    const slideId = session.handle().snapshot().slides[0]!.id;
+    let seq = 0;
+    let current: PresentationCommandAck = session.state;
+
+    // Zero-axis non-connector rect cannot be moved or resized
+    const zeroRect = session.handle().snapshot().slides[0]!.shapes.find((shape) => shape.name === 'Zero Rect')!;
+    current = await session.command(current, ++seq, { kind: 'selectObject', payload: {
+      ...input, frame: current.frame, shapeId: zeroRect.id,
+    } });
+    expect(current.selection).toMatchObject({
+      kind: 'object', shapeId: zeroRect.id, rect: null, canMove: false, canResize: false,
+    });
+    const zeroRectObj = current.selection!;
+    if (zeroRectObj.kind !== 'object') throw new Error('Expected zero rect selection');
+    current = await session.command(current, ++seq, { kind: 'moveShape', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: zeroRectObj.shapeId, token: zeroRectObj.token },
+      x: 600_000, y: 600_000,
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
+
+    // Propose and accept horizontal + vertical addLine edits through command host
+    current = await session.command(current, ++seq, { kind: 'invoke', payload: {
+      ...input, method: 'propose', args: ['agent', 'Add divider lines', [
+        {
+          type: 'addLine', ref: 'hline', slideId,
+          draft: {
+            name: 'Proposed Horizontal',
+            from: { x: 1_000_000, y: 4_000_000 },
+            to: { x: 5_000_000, y: 4_000_000 },
+            stroke: { color: '#1D4ED8', widthPt: 2 },
+          },
+        },
+        {
+          type: 'addLine', ref: 'vline', slideId,
+          draft: {
+            name: 'Proposed Vertical',
+            from: { x: 7_000_000, y: 1_000_000 },
+            to: { x: 7_000_000, y: 4_500_000 },
+            stroke: { color: '#047857', widthPt: 2 },
+          },
+        },
+      ]],
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied' });
+    const proposalId = (current.mutationResult as { id: string }).id;
+
+    current = await session.command(current, ++seq, { kind: 'invoke', payload: {
+      ...input, method: 'acceptProposal', args: [proposalId],
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+
+    const findByName = (name: string) =>
+      session.handle().snapshot().slides[0]!.shapes.find((shape) => shape.name === name)!;
+    const hLine = findByName('Proposed Horizontal');
+    const vLine = findByName('Proposed Vertical');
+    expect([hLine.width, hLine.height]).toEqual([4_000_000, 0]);
+    expect([vLine.width, vLine.height]).toEqual([0, 3_500_000]);
+
+    // Select, move, and resize proposed horizontal line
+    current = await session.command(current, ++seq, { kind: 'selectObject', payload: {
+      ...input, frame: current.frame, shapeId: hLine.id,
+    } });
+    expect(current.selection).toMatchObject({
+      kind: 'object', shapeId: hLine.id, canMove: true, canResize: true,
+      rect: { x: 1_000_000, y: 4_000_000, width: 4_000_000, height: 0 },
+    });
+    const hObj = current.selection!;
+    if (hObj.kind !== 'object') throw new Error('Expected proposed horizontal selection');
+    current = await session.command(current, ++seq, { kind: 'moveShape', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: hObj.shapeId, token: hObj.token },
+      x: 1_500_000, y: 4_200_000,
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(findByName('Proposed Horizontal')).toMatchObject({ x: 1_500_000, y: 4_200_000, width: 4_000_000, height: 0 });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: hObj.shapeId, token: hObj.token },
+      rect: { x: 1_500_000, y: 4_200_000, width: 5_000_000, height: 0 },
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(findByName('Proposed Horizontal')).toMatchObject({ x: 1_500_000, y: 4_200_000, width: 5_000_000, height: 0 });
+
+    // Select, move, and resize proposed vertical line
+    current = await session.command(current, ++seq, { kind: 'selectObject', payload: {
+      ...input, frame: current.frame, shapeId: vLine.id,
+    } });
+    expect(current.selection).toMatchObject({
+      kind: 'object', shapeId: vLine.id, canMove: true, canResize: true,
+      rect: { x: 7_000_000, y: 1_000_000, width: 0, height: 3_500_000 },
+    });
+    const vObj = current.selection!;
+    if (vObj.kind !== 'object') throw new Error('Expected proposed vertical selection');
+    current = await session.command(current, ++seq, { kind: 'moveShape', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: vObj.shapeId, token: vObj.token },
+      x: 7_250_000, y: 1_250_000,
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(findByName('Proposed Vertical')).toMatchObject({ x: 7_250_000, y: 1_250_000, width: 0, height: 3_500_000 });
+
+    current = await session.command(current, ++seq, { kind: 'setShapeRect', payload: {
+      ...input, frame: current.frame,
+      target: { slideId, shapeId: vObj.shapeId, token: vObj.token },
+      rect: { x: 7_250_000, y: 1_250_000, width: 0, height: 2_500_000 },
+    } });
+    expect(current.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(findByName('Proposed Vertical')).toMatchObject({ x: 7_250_000, y: 1_250_000, width: 0, height: 2_500_000 });
+  } finally { await session.dispose(); }
+});
