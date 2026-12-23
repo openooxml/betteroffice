@@ -8,9 +8,14 @@ use docx_edit::{
     EditCtx, EditingDoc, FormatPolicy, ListKind, ParaAttrDelta, ParaSelector, Position, RawOp,
     SimpleFormat, StoryRange, TabStop, seed_from_docx,
 };
+use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use yrs::types::text::YChange;
 use yrs::{Any, Assoc, Map, Out, ReadTxn, Text, TextRef, Transact};
+
+#[path = "session_save_edges/xml_text.rs"]
+mod xml_text;
 
 const NS: &str = concat!(
     r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
@@ -161,6 +166,49 @@ fn saves_an_edit_without_options() {
     let reopened = open(&saved.bytes);
     assert_eq!(reopened.paragraphs("body").unwrap()[0].text, "Edited Body");
     assert_eq!(parts(&saved.bytes)[CORE], parts(&source)[CORE]);
+}
+
+#[test]
+fn saves_an_edit_in_a_body_paragraph_with_a_positional_tab_run() {
+    let tab = r#"<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>"#;
+    let line = format!("{}{tab}{}", run("LEFT"), run("RIGHT"));
+    let doc = open(&package(&paragraph("10000001", &line), false, &[]));
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "X",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+
+    let saved = doc.save_docx().unwrap();
+    let reopened = open(&saved.bytes);
+    assert_eq!(reopened.paragraphs("body").unwrap()[0].text, "XLEFTRIGHT");
+}
+
+#[test]
+fn saves_an_edit_beside_a_symbol_and_a_missing_comment() {
+    let first = paragraph("10000001", &run("Body"));
+    for id in ["7", "07"] {
+        let untouched = paragraph(
+            "10000002",
+            &format!(
+                r#"<w:commentRangeStart w:id="{id}"/><w:r><w:sym w:char="0009"/></w:r><w:commentRangeEnd w:id="{id}"/><w:r><w:commentReference w:id="{id}"/></w:r>"#
+            ),
+        );
+        let doc = open(&package(&format!("{first}{untouched}"), false, &[]));
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 0),
+            "Edited ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+
+        let xml = document_xml(&doc.save_docx().unwrap().bytes);
+        assert!(xml.contains("Edited"), "{xml}");
+        assert!(xml.contains(&untouched), "{xml}");
+    }
 }
 
 #[test]
@@ -474,12 +522,45 @@ fn refuses_fractional_footnote_id() {
     ));
 }
 
+fn source_comments(id: &str) -> String {
+    format!(
+        r#"<w:comments {NS}><w:comment w:id="{id}" w:author="Reviewer">{}</w:comment></w:comments>"#,
+        paragraph("10000011", &run("Source comment")),
+    )
+}
+
+#[test]
+fn refuses_deleting_the_only_reference_to_an_empty_range_in_an_untouched_cell() {
+    for id in ["1", "1e3", "9007199254740993"] {
+        let first = paragraph(
+            "10000001",
+            &format!(r#"<w:r><w:t>Removed</w:t><w:commentReference w:id="{id}"/></w:r>"#),
+        );
+        let kept = paragraph("10000002", &run("Keep"));
+        let cell = paragraph(
+            "10000003",
+            &format!(r#"<w:commentRangeStart w:id="{id}"/><w:commentRangeEnd w:id="{id}"/>"#),
+        );
+        let body = format!(
+            r#"{first}{kept}<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+        );
+        let doc = open(&package(
+            &body,
+            false,
+            &[("comments.xml", "comments", &source_comments(id))],
+        ));
+        remove_first_body_paragraph(&doc);
+
+        assert_eq!(
+            doc.save_docx().unwrap_err().to_string(),
+            "the native session save does not write a whole write of word/document.xml",
+            "{id}"
+        );
+    }
+}
+
 #[test]
 fn refuses_removing_a_source_comment() {
-    let comments = format!(
-        r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
-        paragraph("10000011", &run("Source comment")),
-    );
     let body = paragraph(
         "10000001",
         r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
@@ -487,7 +568,7 @@ fn refuses_removing_a_source_comment() {
     let doc = open(&package(
         &body,
         false,
-        &[("comments.xml", "comments", &comments)],
+        &[("comments.xml", "comments", &source_comments("1"))],
     ));
     doc.apply_raw_ops(
         "body",
@@ -758,10 +839,7 @@ fn stamps_modified_date_without_body_edits() {
 
 #[test]
 fn stamp_with_source_review_markup() {
-    let comments = format!(
-        r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
-        paragraph("10000011", &run("Source comment")),
-    );
+    let comments = source_comments("1");
     let commented = paragraph(
         "10000001",
         r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Commented text</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
@@ -825,5 +903,410 @@ fn invalid_clock_refused_without_edits() {
             assert_eq!(unedited, edited);
         }
         (unedited, edited) => panic!("expected matching clock errors: {unedited:?}, {edited:?}"),
+    }
+}
+
+const DOCUMENT_RELS: &str = "word/_rels/document.xml.rels";
+const HEADER_RELS: &str = "word/_rels/header1.xml.rels";
+const SAVE_SEED: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelationshipSave {
+    Edit,
+    Hyperlink,
+    RequestedHeader,
+    SpacedClose,
+    Header,
+    Latin1,
+    Latin1Selective,
+    Latin1HeaderComments,
+    Declared(&'static str),
+    BeforeRoot(&'static str),
+    NulInTarget,
+}
+
+fn relationship_source(id: &str, save: RelationshipSave) -> Vec<u8> {
+    use RelationshipSave::*;
+
+    let link = format!(
+        r#"<w:hyperlink xmlns:r="{OFFICE_RELS}" r:id="{id}">{}</w:hyperlink>"#,
+        run("Original")
+    );
+    let mut body = paragraph("10000001", &run("Body")) + &paragraph("10000002", &link);
+    let entry = |quote| {
+        format!(
+            r#"<Relationship Id={quote}{id}{quote} Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/old" TargetMode="External"/>"#
+        )
+    };
+    let mut source = if save == Header {
+        body.push_str(&format!(
+            r#"<w:sectPr><w:headerReference xmlns:r="{OFFICE_RELS}" r:id="rId0" w:type="default"/></w:sectPr>"#
+        ));
+        let header = format!(r#"<w:hdr {NS}>{}</w:hdr>"#, paragraph("10000003", &link));
+        let mut source = parts(&package(
+            &body,
+            false,
+            &[("header1.xml", "header", &header)],
+        ));
+        let rels = format!(
+            r#"<Relationships xmlns="{RELS}">{}</Relationships>"#,
+            entry('"')
+        );
+        source.insert(HEADER_RELS.to_owned(), rels.into_bytes());
+        source
+    } else if save == Latin1HeaderComments {
+        let body = paragraph(
+            "10000001",
+            r#"<w:commentRangeStart w:id="1"/><w:r><w:t>Body</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>"#,
+        );
+        let header = format!(
+            r#"<w:hdr {NS}>{}</w:hdr>"#,
+            paragraph("10000003", &run("Header"))
+        );
+        let comments = format!(
+            r#"<w:comments {NS}><w:comment w:id="1" w:author="Reviewer">{}</w:comment></w:comments>"#,
+            paragraph("10000011", &run("Comment"))
+        );
+        parts(&package(
+            &body,
+            false,
+            &[
+                ("header1.xml", "header", &header),
+                ("comments.xml", "comments", &comments),
+            ],
+        ))
+    } else {
+        parts(&package(&body, false, &[]))
+    };
+    let rels = std::str::from_utf8(&source[DOCUMENT_RELS]).unwrap();
+    let rels = if save == Latin1HeaderComments {
+        rels.replace(r#"Id="rId0""#, &format!("Id='{id}'"))
+    } else {
+        let link = entry(if save == Header { '\'' } else { '"' });
+        rels.replace("</Relationships>", &format!("{link}</Relationships>"))
+    };
+    let bytes = match save {
+        SpacedClose => rels
+            .replace("</Relationships>", "</Relationships >")
+            .into_bytes(),
+        Latin1 | Latin1Selective | Latin1HeaderComments => {
+            let xml = format!(r#"<?xml version="1.0" encoding="ISO-8859-1"?>{rels}"#);
+            xml.chars().map(|ch| u8::try_from(ch).unwrap()).collect()
+        }
+        Declared(attrs) => format!(r#"<?xml version="1.0"{attrs}?>{rels}"#).into_bytes(),
+        BeforeRoot(text) => format!(r#"<?xml version="1.0"?>{text}{rels}"#).into_bytes(),
+        NulInTarget => {
+            let rels = rels.replace("/old", "/o\0ld");
+            format!(r#"<?xml version="1.0"?>{rels}"#).into_bytes()
+        }
+        _ => rels.into_bytes(),
+    };
+    source.insert(DOCUMENT_RELS.to_owned(), bytes);
+    ooxml_opc::rezip_parts(&source.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+fn save_relationship(id: &str, save: RelationshipSave) -> Result<Vec<u8>, docx_parse::ParseError> {
+    use RelationshipSave::*;
+
+    let source = relationship_source(id, save);
+    let doc = open(&source);
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "Edited ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    if matches!(save, Edit | Header) {
+        let saved = doc.save_docx().unwrap().bytes;
+        let fixed = doc
+            .save_docx_with_options(&SessionSaveOptions {
+                seed: Some(SAVE_SEED.to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(parts(&saved), parts(&fixed.bytes));
+        let reopened = open(&saved);
+        assert_eq!(reopened.paragraphs("body").unwrap()[0].text, "Edited Body");
+        return Ok(fixed.bytes);
+    }
+
+    let package = doc
+        .project_document(&Default::default())
+        .unwrap()
+        .document
+        .package;
+    let mut request = hyperlink_request(save == RequestedHeader);
+    let body = package.document;
+    if matches!(save, Hyperlink | RequestedHeader | SpacedClose) {
+        request.document.content.extend(body.content);
+    } else {
+        request.document = docx_parse::DocumentBody {
+            content: body.content,
+            final_section_properties: body.final_section_properties,
+            custom_root_bindings: body.custom_root_bindings,
+            comments: body.comments,
+            ..Default::default()
+        };
+    }
+    request
+        .relationship_entries
+        .extend(package.relationship_entries);
+    if save == Latin1Selective {
+        request.selective = Some(docx_parse::S13SelectiveSave {
+            changed_para_ids: vec!["10000001".to_owned()],
+            source_paragraphs: None,
+        });
+    }
+    docx_parse::write_docx_s13(request, &source)
+}
+
+fn assert_relationship_twin(save: RelationshipSave, id: &str, twin: &str) {
+    let saved = save_relationship(id, save).unwrap();
+    let mut actual = parts(&saved);
+    let expected = parts(&save_relationship(twin, save).unwrap());
+    let reference = format!(r#"r:id="{id}""#);
+    assert!(document_xml(&saved).contains(&reference));
+    let rels = if save == RelationshipSave::Header {
+        let header = std::str::from_utf8(&actual["word/header1.xml"]).unwrap();
+        assert!(header.contains(&reference));
+        HEADER_RELS
+    } else {
+        DOCUMENT_RELS
+    };
+    let xml = std::str::from_utf8(&actual[rels]).unwrap();
+    assert!(xml.contains(&format!(r#"Id="{id}""#)));
+    for bytes in actual.values_mut() {
+        let xml = std::str::from_utf8(bytes).unwrap();
+        *bytes = xml.replace(id, twin).into_bytes();
+    }
+    assert_eq!(actual, expected, "{save:?} {id}");
+}
+
+#[test]
+fn unicode_relationship_saves_match_ascii_twins() {
+    use RelationshipSave::*;
+
+    for save in [Edit, Hyperlink, RequestedHeader, SpacedClose, Header] {
+        for ch in ['é', '中', '😀'] {
+            for digits in ["", "12"] {
+                let id = format!("rId{ch}{digits}");
+                assert_relationship_twin(save, &id, &format!("rIdA{digits}"));
+            }
+        }
+    }
+}
+
+#[test]
+fn latin1_relationship_id_is_refused_only_when_indexed_after_rid() {
+    use RelationshipSave::*;
+
+    for save in [
+        Latin1,
+        Latin1HeaderComments,
+        Declared(r#" encoding="ISO-8859-1""#),
+    ] {
+        assert!(
+            matches!(
+                save_relationship("rIdé", save),
+                Err(docx_parse::ParseError::Canonical(message)) if message.contains("non-UTF-8")
+            ),
+            "{save:?}"
+        );
+    }
+    for attrs in ["", " encoding='utf-8'", r#" encoding = "UtF8""#] {
+        assert_relationship_twin(Declared(attrs), "rIdé", "rIdA");
+    }
+    let saved = save_relationship("rIdé", Latin1Selective).unwrap();
+    assert!(document_xml(&saved).contains("Edited"));
+    let original = parts(&relationship_source("rIdé", Latin1));
+    assert_eq!(parts(&saved)[DOCUMENT_RELS], original[DOCUMENT_RELS]);
+    save_relationship("rIdAé", Latin1).unwrap();
+}
+
+#[test]
+fn known_limit_relationship_id_is_refused_when_the_part_is_not_plainly_utf8() {
+    use RelationshipSave::*;
+
+    for save in [
+        BeforeRoot("\u{a0}"),
+        BeforeRoot("&#32;"),
+        BeforeRoot(r#"<?xml version="1.0"?>"#),
+        NulInTarget,
+    ] {
+        assert!(
+            matches!(
+                save_relationship("rIdé", save),
+                Err(docx_parse::ParseError::Canonical(message)) if message.contains("non-UTF-8")
+            ),
+            "{save:?}"
+        );
+        save_relationship("rIdA", save).unwrap();
+    }
+}
+
+#[test]
+#[should_panic(expected = "is not a char boundary")]
+fn known_limit_selective_save_panics_after_comment_before_root() {
+    let source = package(&paragraph("10000001", &run("Body")), false, &[]);
+    let document = document_xml(&source);
+    let preamble = "<!--one-->\u{a0}";
+    let xml = format!("{preamble}{document}");
+    let options = SessionSaveOptions {
+        source_paragraphs: Some(S13SourceParagraphs {
+            part_sha256: format!("{:x}", Sha256::digest(xml.as_bytes())),
+            paragraphs: vec![S13SourceParagraph {
+                path: vec![0, 0],
+                block: 0,
+            }],
+        }),
+        ..SessionSaveOptions::default()
+    };
+    let doc = open(&replace_part(&source, DOCUMENT, xml));
+    doc.insert_text(
+        &EditCtx::local("", ""),
+        Position::new("body", 0),
+        "Edited ",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    doc.save_docx_with_options(&options).unwrap();
+}
+
+fn hyperlink_request(with_header: bool) -> docx_parse::S13SaveRequest {
+    use serde_json::json;
+
+    let mut request = json!({
+        "determinism": {
+            "seed": SAVE_SEED,
+            "now": "2030-01-02T03:04:05.006Z"
+        },
+        "document": {"content": [{
+            "type": "paragraph",
+            "content": [{
+                "type": "hyperlink",
+                "href": "https://example.com/new",
+                "children": [{"type": "run", "content": [{"type": "text", "text": "New"}]}]
+            }]
+        }]}
+    });
+    if with_header {
+        request["relationshipEntries"] = json!([["rId1", {
+            "id": "rId1", "type": format!("{OFFICE_RELS}/header"), "target": "header1.xml"
+        }]]);
+        request["headerEntries"] = json!([["rId1", {
+            "type": "header", "hdrFtrType": "default", "content": []
+        }]]);
+        request["document"]["finalSectionProperties"] = json!({
+            "headerReferences": [{"type": "default", "rId": "rId1"}]
+        });
+    }
+    serde_json::from_value(request).unwrap()
+}
+
+fn assert_wrapped_hyperlink_save(entries: &str, with_header: bool) {
+    let source = package(&paragraph("10000001", &run("Body")), false, &[]);
+    let rels = format!(r#"<Relationships xmlns="{RELS}">{entries}</Relationships>"#);
+    let source = replace_part(&source, DOCUMENT_RELS, rels);
+    let saved = docx_parse::write_docx_s13(hyperlink_request(with_header), &source).unwrap();
+    let saved_parts = parts(&saved);
+    let hyperlink = format!(
+        r#"<Relationship Id="rId0" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/new" TargetMode="External"/>"#
+    );
+    let header = if with_header {
+        let document = std::str::from_utf8(&saved_parts[DOCUMENT]).unwrap();
+        assert!(document.contains(r#"<w:headerReference w:type="default" r:id="rId1"/>"#));
+        format!(r#"<Relationship Id="rId1" Type="{OFFICE_RELS}/header" Target="header1.xml"/>"#)
+    } else {
+        String::new()
+    };
+    assert_eq!(
+        std::str::from_utf8(&saved_parts[DOCUMENT_RELS]).unwrap(),
+        format!(r#"<Relationships xmlns="{RELS}">{entries}{hyperlink}{header}</Relationships>"#)
+    );
+}
+
+#[test]
+fn known_limit_save_repeats_rid0_after_wraparound() {
+    let entries = format!(
+        r#"<Relationship Id="rId18446744073709551615" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/max" TargetMode="External"/>
+<Relationship Id="rId0" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/zero" TargetMode="External"/>
+<Relationship Id="rId1" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/one" TargetMode="External"/>"#
+    );
+    assert_wrapped_hyperlink_save(&entries, false);
+}
+
+#[test]
+fn save_uses_rid0_after_wraparound_with_a_processing_instruction() {
+    let entries = format!(
+        r#"<?probe <Relationship Id="rId0"/>?>
+<Relationship Id="rId18446744073709551615" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/max" TargetMode="External"/>
+<Relationship Id = "rId1" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/one" TargetMode="External"/>"#
+    );
+    assert_wrapped_hyperlink_save(&entries, false);
+}
+
+#[test]
+fn save_appends_wrapped_hyperlink_before_requested_header() {
+    let entries = format!(
+        r#"<Relationship Id="rId18446744073709551615" Type="{OFFICE_RELS}/hyperlink" Target="https://example.org/rId0" TargetMode="External"/>"#
+    );
+    assert_wrapped_hyperlink_save(&entries, true);
+}
+
+#[test]
+fn save_preserves_relationship_ids_across_quotes_and_spacing() {
+    const RELS_PART: &str = "word/_rels/document.xml.rels";
+    let source = package(&paragraph("10000001", &run("Body")), false, &[]);
+    let limits = docx_parse::ParseLimits::default();
+    for quote in ['"', '\''] {
+        for eq in ["=", " = "] {
+            for ids in [
+                ["rIdAscii", "rId1", "rId12"],
+                ["rIdé12", "rId1é2", "rId12é"],
+                ["rId中12", "rId1中2", "rId12中"],
+                ["rId😀12", "rId1😀2", "rId12😀"],
+                ["rId18446744073709551615", "rId0", "rId1"],
+                ["rId18446744073709551616", "rId&#55;", "rId8"],
+            ] {
+                let mut rels = format!(r#"<Relationships xmlns="{RELS}">"#);
+                for (i, id) in ids.iter().enumerate() {
+                    rels.push_str(&format!(
+                        r#"<Relationship Id{eq}{quote}{id}{quote} Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/{i}" TargetMode="External"/>"#
+                    ));
+                }
+                rels.push_str("</Relationships>");
+                let doc = open(&replace_part(&source, RELS_PART, rels));
+                doc.insert_text(
+                    &EditCtx::local("", ""),
+                    Position::new("body", 0),
+                    "Edited ",
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+                let saved = doc.save_docx().unwrap();
+                assert!(document_xml(&saved.bytes).contains("Edited Body"));
+                let reopened = open(&saved.bytes);
+                assert_eq!(reopened.paragraphs("body").unwrap()[0].text, "Edited Body");
+
+                let saved_parts = parts(&saved.bytes);
+                let rels = docx_parse::parse_xml(
+                    &saved_parts[RELS_PART],
+                    RELS_PART,
+                    &mut docx_parse::ParseBudget::new(&limits),
+                )
+                .unwrap();
+                let mut targets = BTreeMap::new();
+                for rel in rels.root().unwrap().children_by_local_name("Relationship") {
+                    let id = rel.attribute(None, "Id").unwrap();
+                    let target = rel.attribute(None, "Target").unwrap();
+                    assert!(targets.insert(id, target).is_none(), "duplicate id {id}");
+                }
+                for (i, id) in ids.iter().enumerate() {
+                    let id = id.replace("&#55;", "7");
+                    assert_eq!(targets[id.as_str()], format!("https://example.com/{i}"));
+                }
+            }
+        }
     }
 }

@@ -1758,7 +1758,13 @@ export interface YrsSession extends CollaborationReplica {
    * Unusable options are refused; malformed ones throw.
    */
   exportStructured(options: DocxExportOptions): DocxExportResult<DocxStructuredContent>;
-  /** {@link exportStructured} rendered as Markdown from the same read. */
+  /**
+   * {@link exportStructured} rendered as Markdown from the same read.
+   * Text hidden in Word is left out until the document is first changed; after that it is
+   * printed.
+   * Only direct Markdown export includes the text of text boxes and the state
+   * of empty checkbox and drop-down fields and empty checkbox controls.
+   */
   exportMarkdown(options: DocxExportOptions): DocxExportResult<DocxMarkdownContent>;
   /**
    * {@link exportStructured} with the page map of the region layout this session retains. The

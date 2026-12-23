@@ -543,6 +543,10 @@
     "tableDeleted": "हटाई गई तालिका"
   },
   "pasteOptions": {
+    "menu": "पेस्ट करने के विकल्प",
+    "pasteTextOnly": "केवल टेक्स्ट पेस्ट करें",
+    "clipboardUnsupported": "यह ब्राउज़र क्लिपबोर्ड नहीं पढ़ सकता।",
+    "clipboardDenied": "क्लिपबोर्ड पढ़ने की अनुमति नहीं दी गई।",
     "button": "पेस्ट विकल्प (Ctrl)",
     "keepSource": "स्रोत स्वरूपण रखें",
     "merge": "स्वरूपण मर्ज करें",

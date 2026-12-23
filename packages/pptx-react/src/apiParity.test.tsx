@@ -1447,9 +1447,9 @@ test('the peer-less async API exports structured content and markdown like the h
     const structured = await value.api.exportStructured();
     expect(structured.ok).toBe(true);
     expect(structured).toEqual(await access.exportStructured());
-    const markdown = await value.api.exportMarkdown({ includeNotes: false });
-    expect(markdown.ok).toBe(true);
-    expect(markdown).toEqual(await access.exportMarkdown({ includeNotes: false }));
+    const markdown = await value.api.exportMarkdown({ includeNotes: false }, { blockMarkers: false });
+    expect(markdown).toMatchObject({ ok: true, content: { anchors: [] } });
+    expect(markdown).toEqual(await access.exportMarkdown({ includeNotes: false }, { blockMarkers: false }));
   } finally { value.view.unmount(); }
 });
 

@@ -4,12 +4,13 @@
 //! and re-emit unchanged markup, so every byte outside an explicitly changed
 //! paragraph remains authored exactly as it appeared in the source package.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine as _;
 use indexmap::IndexMap;
+use indexmap::map::Entry;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -45,7 +46,9 @@ use super::parts::{
     serialize_footnotes_part, serialize_header_footer_part,
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
+use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
+use super::splice::changes_comment_references;
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -190,10 +193,40 @@ pub fn write_docx_s13_parts_with_report(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_parts_with_report(request, original_parts, source, false)
+}
+
+/// Internal to this workspace's crates, with no stability promise.
+/// Each splice's `changed` must name every paragraph edited in text or comment marks.
+/// The model's paragraphs must carry their source ordinals.
+/// Unlisted paragraphs keep their source comment marks or the save takes the ordinary path.
+#[doc(hidden)]
+pub fn write_docx_s13_parts_with_complete_changes(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_parts_with_report(request, original_parts, source, true)
+}
+
+fn write_parts_with_report(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    complete_changes: bool,
+) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        write_parts(request, original_parts, source, limits, depth, None)
+        write_parts(
+            request,
+            original_parts,
+            source,
+            limits,
+            depth,
+            None,
+            complete_changes,
+        )
     })
 }
 
@@ -229,40 +262,98 @@ pub(crate) fn write_json_with_report(
             limits,
             depth,
             body_source_ordinals.as_ref(),
+            false,
         )
         .map_err(|error| error.to_string())
     })
 }
 
+enum WriteError {
+    Parse(ParseError),
+    RetryWithoutCompleteChanges,
+}
+
+impl From<ParseError> for WriteError {
+    fn from(error: ParseError) -> Self {
+        Self::Parse(error)
+    }
+}
+
 fn write_parts(
-    mut request: S13SaveRequest,
+    request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
     limits: crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
+    complete_changes: bool,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
-    let mut package = Package::new(original_parts, document_path);
-    let mut removed_comments = match (
-        package.original_bytes(COMMENTS_PART),
-        request.document.comments.as_deref(),
+    let package = Package::new(original_parts, document_path);
+    let commented = |ids: &S13ParagraphIds| {
+        ids.spliced_parts.iter().any(|part| {
+            part.part != COMMENTS_PART
+                && package.has_comment_markers(&part.part)
+                && !ids
+                    .patched_parts
+                    .iter()
+                    .any(|patch| patch.part == part.part)
+        })
+    };
+    let retry = (complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
+        .then(|| Box::new(request.clone()));
+    match write_package(
+        request,
+        package,
+        source,
+        &limits,
+        depth,
+        body_source_ordinals,
+        complete_changes,
     ) {
-        (Some(source), Some(comments)) => {
-            super::comment_splice::removed_comment_ids(source, comments)?
+        Ok(saved) => Ok(saved),
+        Err(WriteError::Parse(error)) => Err(error),
+        Err(WriteError::RetryWithoutCompleteChanges) => write_parts(
+            *retry.expect("a commented splice kept the original request"),
+            original_parts,
+            source,
+            limits,
+            depth,
+            body_source_ordinals,
+            false,
+        ),
+    }
+}
+
+fn write_package(
+    mut request: S13SaveRequest,
+    mut package: Package<'_>,
+    source: Option<&[u8]>,
+    limits: &crate::ParseLimits,
+    depth: usize,
+    body_source_ordinals: Option<&BodySourceOrdinals>,
+    complete_changes: bool,
+) -> Result<(Vec<u8>, S13SaveReport), WriteError> {
+    let original_parts = package.original;
+    let comment_ids: HashSet<_> = request
+        .document
+        .comments
+        .iter()
+        .flatten()
+        .map(|comment| super::xml_writer::js_number(comment.id))
+        .collect();
+    let mut removed_comments = match package.original_bytes(COMMENTS_PART) {
+        Some(source) if request.document.comments.is_some() => {
+            super::comment_splice::removed_comment_ids(source, &comment_ids)?
         }
         _ => HashSet::new(),
     };
     if let Some(plan) = &request.paragraph_ids {
         for id in &plan.removed_comment_ids {
-            if request.document.comments.as_ref().is_some_and(|comments| {
-                comments
-                    .iter()
-                    .any(|comment| super::xml_writer::js_number(comment.id) == *id)
-            }) {
-                return Err(save_error("removed comment is still present"));
+            if comment_ids.contains(id) {
+                return Err(save_error("removed comment is still present").into());
             }
             removed_comments.insert(id.clone());
         }
@@ -292,7 +383,8 @@ fn write_parts(
                     Some(legacy.ordinal),
                     legacy.code,
                     &legacy.detail,
-                ));
+                )
+                .into());
             }
             if part.changed.is_empty()
                 && part.inserted.is_empty()
@@ -312,7 +404,8 @@ fn write_parts(
                 return Err(error(
                     PatchErrorCode::SourceDigestMismatch,
                     "source part digest differs",
-                ));
+                )
+                .into());
             }
             if ids
                 .patched_parts
@@ -324,7 +417,8 @@ fn write_parts(
                 return Err(error(
                     PatchErrorCode::InvalidPlan,
                     "paragraph patches conflict with save mode",
-                ));
+                )
+                .into());
             }
         }
     }
@@ -340,7 +434,8 @@ fn write_parts(
         {
             return Err(save_error(
                 "source paragraphs and changed paragraph ids cannot be combined",
-            ));
+            )
+            .into());
         }
         let replaced: HashSet<usize> = sources
             .paragraphs
@@ -360,12 +455,10 @@ fn write_parts(
             .bytes("word/document.xml")
             .ok_or_else(|| save_error("selective save has no word/document.xml"))?;
         let mut context = SerializerContext::new(&request.determinism)?;
-        context.set_chart_drawings(chart_drawings_in_part(
+        set_story_drawings(
+            &mut context,
             &package.text("word/document.xml").unwrap_or_default(),
-        ));
-        context.set_group_drawings(group_drawings_in_part(
-            &package.text("word/document.xml").unwrap_or_default(),
-        ));
+        );
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
@@ -382,7 +475,7 @@ fn write_parts(
             .original_bytes(&package.document_path)
             .ok_or_else(|| save_error("section source part unavailable"))?;
         if format!("{:x}", Sha256::digest(original)) != sections.sha256.to_ascii_lowercase() {
-            return Err(save_error("section source digest mismatch"));
+            return Err(save_error("section source digest mismatch").into());
         }
     }
     if let Some(sections) = &paragraph_ids.section_edits {
@@ -443,17 +536,14 @@ fn write_parts(
         .map(|part| (package.resolve_path(&part.part).to_owned(), part))
         .collect();
     let kept_as_source: HashSet<String> = patched_parts.keys().cloned().collect();
-    let commented = spliced.keys().any(|path| {
-        package
-            .original_bytes(path)
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .is_some_and(|xml| xml.contains("<w:comment"))
-    });
+    let commented =
+        !complete_changes && spliced.keys().any(|path| package.has_comment_markers(path));
     let held_comments = if commented {
         held_comment_markers(&request, &relationships)
     } else {
         super::splice::CommentKeys::new()
     };
+    let rewritten_outside_changes = Cell::new(false);
     let stories = StoryParts {
         spliced: &spliced,
         kept_as_source: &kept_as_source,
@@ -466,9 +556,11 @@ fn write_parts(
             .as_ref()
             .is_none_or(|sections| sections.edits.iter().all(|edit| edit.paragraph.is_none())),
         reports_dropped,
+        comment_ids: &comment_ids,
         comments: super::splice::SavedComments {
             deleted: &removed_comments,
             held: &held_comments,
+            rewritten_outside_changes: complete_changes.then_some(&rewritten_outside_changes),
         },
         processed: RefCell::new(HashSet::new()),
     };
@@ -479,6 +571,13 @@ fn write_parts(
         .as_ref()
         .map(|selective| selective.changed_para_ids.iter().cloned().collect());
     normalize_saved_comment_references(&mut request, |request, story| {
+        let written = |path: &str| {
+            if complete_changes && let Some(part) = spliced.get(package.resolve_path(path)) {
+                Written::Spliced(part.changed.iter().copied().collect())
+            } else {
+                Written::Everything
+            }
+        };
         let part = |entries: &[(String, HeaderFooter)], index: usize, kind: &str| {
             relationships
                 .get(&entries[index].0)
@@ -491,20 +590,20 @@ fn write_parts(
                     resolve_relative_path(&package.document_path, &relationship.target).ok()
                 })
                 .filter(|path| !preserved(path))
-                .map_or(Written::Nothing, |_| Written::Everything)
+                .map_or(Written::Nothing, |path| written(&path))
         };
         let note = |note: &Note, path: &str| {
             if changed.is_some() || preserved(path) || note.verbatim_xml.is_some() {
                 Written::Nothing
             } else {
-                Written::Everything
+                written(path)
             }
         };
         match story {
             SavedStory::Body if preserved("word/document.xml") => Written::Nothing,
             SavedStory::Body => changed
                 .clone()
-                .map_or(Written::Everything, Written::Paragraphs),
+                .map_or_else(|| written(&package.document_path), Written::Paragraphs),
             SavedStory::Header(index) => {
                 part(&request.header_entries, index, relationship_types::HEADER)
             }
@@ -537,12 +636,10 @@ fn write_parts(
             .original_bytes(&package.document_path)
             .and_then(|bytes| std::str::from_utf8(bytes).ok()),
     );
-    context.set_chart_drawings(chart_drawings_in_part(
+    set_story_drawings(
+        &mut context,
         &package.text(&package.document_path).unwrap_or_default(),
-    ));
-    context.set_group_drawings(group_drawings_in_part(
-        &package.text(&package.document_path).unwrap_or_default(),
-    ));
+    );
     let document_xml = if let Some(patched) = patched_parts.remove(&package.document_path) {
         String::from_utf8(patched).map_err(|error| save_error(error.to_string()))?
     } else if let Some(selective) = request.selective.as_ref() {
@@ -604,7 +701,7 @@ fn write_parts(
                     &context.field_spans.paragraphs,
                     reports_dropped,
                     ordinals,
-                    || crate::s9::source_body_blocks(original_parts, source, &limits),
+                    || crate::s9::source_body_blocks(original_parts, source, limits),
                 );
             }
         }
@@ -667,7 +764,7 @@ fn write_parts(
 
     if request.selective.is_none() {
         ensure_header_footer_parts(&relationships, &mut package)?;
-        ensure_numbering_part(request.numbering.as_ref(), &mut package);
+        ensure_numbering_part(request.numbering.as_ref(), &mut package)?;
     }
 
     let patched_comments = patched.get(COMMENTS_PART).and_then(|ids| {
@@ -792,7 +889,8 @@ fn write_parts(
                 None,
                 PatchErrorCode::InvalidPlan,
                 "paragraph patch part was not written",
-            ));
+            )
+            .into());
         }
     }
     if !removed_comments.is_empty() {
@@ -832,7 +930,70 @@ fn write_parts(
     Ok((bytes, context.take_report()))
 }
 
-/// Authored chart placements in one story part, keyed by relationship id.
+fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
+    context.set_chart_drawings(chart_drawings_in_part(xml));
+    context.set_group_drawings(group_drawings_in_part(xml));
+    context.svg_blips = svg_blips_in_part(xml);
+}
+
+/// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.
+fn svg_blips_in_part(xml: &str) -> HashMap<String, String> {
+    use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
+
+    let mut blips = HashMap::new();
+    if !xml.contains("svgBlip") {
+        return blips;
+    }
+    let Some(tags) = tags(xml) else {
+        return blips;
+    };
+    let relationship = |tag: &Tag<'_>, name: &str| {
+        attribute(tag, name)
+            .or_else(|| attribute(tag, crate::xml::local_name(name)))
+            .and_then(|range| unescaped(xml, range))
+    };
+    let mut excluded = HashSet::new();
+    let mut path: Vec<(&str, &Tag<'_>, Vec<String>)> = Vec::new();
+    for tag in &tags {
+        if !tag.end {
+            let name = crate::xml::local_name(tag.name);
+            if name == "imagedata" {
+                excluded.extend(relationship(tag, "r:id"));
+            }
+            if name == "svgBlip"
+                && let [.., ("blip", _, ids), ("extLst", ..), ("ext", ext, _)] = path.as_mut_slice()
+                && attribute(ext, "uri")
+                    .and_then(|range| unescaped(xml, range))
+                    .is_some_and(|uri| uri.eq_ignore_ascii_case(SVG_BLIP_EXTENSION_URI))
+                && let Some(id) = relationship(tag, "r:embed")
+                && !id.is_empty()
+            {
+                ids.push(id);
+            }
+            path.push((name, tag, Vec::new()));
+        }
+        if (tag.end || tag.empty)
+            && let Some(("blip", blip, mut ids)) = path.pop()
+        {
+            ids.dedup();
+            let Some(png) = relationship(blip, "r:embed") else {
+                excluded.extend(relationship(blip, "r:link"));
+                continue;
+            };
+            match ids.as_slice() {
+                [svg] if blips.get(&png).is_none_or(|previous| previous == svg) => {
+                    blips.insert(png, svg.clone());
+                }
+                _ => {
+                    excluded.insert(png);
+                }
+            }
+        }
+    }
+    blips.retain(|id, _| !id.is_empty() && !excluded.contains(id));
+    blips
+}
+
 /// The part's `w:drawing` elements whose graphic is a group or canvas, keyed by `wp:docPr` id.
 fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
     let mut drawings = HashMap::new();
@@ -938,6 +1099,7 @@ fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
     drawings
 }
 
+/// Authored chart placements in one story part, keyed by relationship id.
 fn chart_drawings_in_part(xml: &str) -> HashMap<String, String> {
     let drawing_prefix = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w");
     let chart_prefix = declared_prefix(xml, &CHART_URIS, "c");
@@ -1159,6 +1321,12 @@ impl<'a> Package<'a> {
         self.original.get(index).map(|(_, bytes)| bytes.as_slice())
     }
 
+    fn has_comment_markers(&self, path: &str) -> bool {
+        self.original_bytes(path)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .is_some_and(|xml| xml.contains("<w:comment"))
+    }
+
     fn set(&mut self, path: impl Into<String>, bytes: Vec<u8>) {
         let path = path.into();
         let path = self.resolve_path(&path).to_owned();
@@ -1235,6 +1403,8 @@ enum SavedStory {
 enum Written {
     Nothing,
     Everything,
+    /// Insertions and paragraphs with these changed source ordinals.
+    Spliced(HashSet<u32>),
     /// The paragraphs with these Word paragraph IDs.
     Paragraphs(HashSet<String>),
     /// The top-level paragraphs at these blocks.
@@ -1246,6 +1416,9 @@ impl Written {
         match self {
             Self::Nothing => false,
             Self::Everything => true,
+            Self::Spliced(changed) => location
+                .source_ordinal
+                .is_none_or(|ordinal| changed.contains(&ordinal)),
             Self::Paragraphs(ids) => location.para_id.as_ref().is_some_and(|id| ids.contains(id)),
             Self::Blocks(blocks) => !location.nested && blocks.contains(&location.block),
         }
@@ -1377,6 +1550,7 @@ struct StoryParts<'r> {
     /// No section edit of this save moves a paragraph's section boundary.
     boundaries_stay: bool,
     reports_dropped: bool,
+    comment_ids: &'r HashSet<String>,
     /// The comments this save deletes, whose markers its splices take out, and the comment
     /// markers its model holds.
     comments: super::splice::SavedComments<'r>,
@@ -1605,7 +1779,7 @@ impl StoryParts<'_> {
         path: &str,
         context: &mut SerializerContext,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
-    ) -> Result<String, ParseError> {
+    ) -> Result<String, WriteError> {
         self.write_keeping(package, path, context, |written| written, serialize)
     }
 
@@ -1618,17 +1792,12 @@ impl StoryParts<'_> {
         context: &mut SerializerContext,
         keep: impl Fn(String) -> String,
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
-    ) -> Result<String, ParseError> {
+    ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
-        context.set_chart_drawings(chart_drawings_in_part(
-            &package.text(path).unwrap_or_default(),
-        ));
-        context.set_group_drawings(group_drawings_in_part(
-            &package.text(path).unwrap_or_default(),
-        ));
+        set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {
-                return Err(save_error("section save requires a safe paragraph splice"));
+                return Err(save_error("section save requires a safe paragraph splice").into());
             }
             let xml = keep(serialize(context)?);
             if let Some(whole) = self.whole.get(path)
@@ -1698,7 +1867,10 @@ impl StoryParts<'_> {
                 Ok(written.xml)
             }
             Err(error) if strict => Err(error),
-            Ok(_) if strict => Err(save_error("unsafe section paragraph splice")),
+            Ok(_) if strict => Err(save_error("unsafe section paragraph splice").into()),
+            _ if self.comments.complete_changes() && package.has_comment_markers(path) => {
+                Err(WriteError::RetryWithoutCompleteChanges)
+            }
             _ => {
                 let xml = keep(serialize(context)?);
                 let touched = self.edited(path, part);
@@ -1852,14 +2024,36 @@ impl StoryParts<'_> {
         keeps: bool,
         context: &mut SerializerContext,
         serialize: impl FnOnce(&mut SerializerContext) -> Result<String, ParseError>,
-    ) -> Result<StoryWrite, ParseError> {
+    ) -> Result<StoryWrite, WriteError> {
+        let needs_retry =
+            || source.filter(|xml| self.comments.complete_changes() && xml.contains("<w:comment"));
+        let carried = &context.field_spans.carried;
+        if !carried.is_empty()
+            && needs_retry().is_some()
+            && carried
+                .iter()
+                .any(|ordinal| !part.changed.contains(ordinal))
+        {
+            return Err(WriteError::RetryWithoutCompleteChanges);
+        }
         if let Some(source) = source {
             context.begin_form_data_tokens(source);
         }
         let written =
             self.splice_written(source, part, assignments, strict, keeps, context, serialize);
         let deferred = context.end_form_data_tokens();
+        let extra = self
+            .comments
+            .rewritten_outside_changes
+            .is_some_and(Cell::take);
         let written = written?;
+        if let Some(source) = needs_retry()
+            && (written.whole
+                || extra
+                || changes_comment_references(source, &written.xml, self.comment_ids))
+        {
+            return Err(WriteError::RetryWithoutCompleteChanges);
+        }
         super::paragraph::reject_form_data_tokens(&written.xml, &deferred)?;
         Ok(written)
     }
@@ -1900,6 +2094,18 @@ impl StoryParts<'_> {
             .filter(|source| super::permissions::has_markers(source))
             .map(super::permissions::token_prefix);
         context.begin_splice(part.paragraphs.iter().copied(), token_prefix);
+        if !self.strict
+            && part.part == "word/document.xml"
+            && self.spliced.contains_key("word/document.xml")
+            && source.is_some()
+        {
+            context.record_sections(
+                part.changed
+                    .iter()
+                    .copied()
+                    .filter(|ordinal| model_only || !patched.contains_key(ordinal)),
+            );
+        }
         let serialized = serialize(context);
         let written = context.end_splice();
         let mut serialized = serialized?;
@@ -2187,7 +2393,7 @@ fn serialize_header_footer_parts(
     package: &mut Package,
     context: &mut SerializerContext,
     stories: &StoryParts,
-) -> Result<(), ParseError> {
+) -> Result<(), WriteError> {
     for (entries, relationship_type) in [
         (headers, relationship_types::HEADER),
         (footers, relationship_types::FOOTER),
@@ -2273,7 +2479,7 @@ fn ensure_header_footer_parts(
     }
 
     let path = "word/_rels/document.xml.rels";
-    let mut relationships = RelationshipsIndex::parse(read_rels_or_stub(package, path));
+    let mut relationships = read_rels_or_stub(package, path)?;
     for (relationship_id, relationship_type, target, _) in parts {
         if relationships.xml_contains(&format!("Id=\"{relationship_id}\"")) {
             continue;
@@ -2286,13 +2492,18 @@ fn ensure_header_footer_parts(
     Ok(())
 }
 
-fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut Package) {
-    let Some(numbering) = numbering else { return };
+fn ensure_numbering_part(
+    numbering: Option<&NumberingDefinitions>,
+    package: &mut Package,
+) -> Result<(), ParseError> {
+    let Some(numbering) = numbering else {
+        return Ok(());
+    };
     if numbering.abstract_nums.is_empty() && numbering.nums.is_empty() {
-        return;
+        return Ok(());
     }
     if package.contains("word/numbering.xml") {
-        return;
+        return Ok(());
     }
     package.set_text("word/numbering.xml", serialize_numbering_xml(numbering));
 
@@ -2308,7 +2519,7 @@ fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut
     }
 
     let path = "word/_rels/document.xml.rels";
-    let mut relationships = RelationshipsIndex::parse(read_rels_or_stub(package, path));
+    let mut relationships = read_rels_or_stub(package, path)?;
     if !relationships.xml_contains("Target=\"numbering.xml\"") {
         let relationship_id = relationships.next_id();
         relationships.push_new(
@@ -2321,6 +2532,7 @@ fn ensure_numbering_part(numbering: Option<&NumberingDefinitions>, package: &mut
             package.set_text(path, updated);
         }
     }
+    Ok(())
 }
 
 fn serialize_comment_parts(
@@ -2411,11 +2623,11 @@ fn serialize_comment_parts(
             package.set_text(path, xml);
         }
     }
-    ensure_comment_parts(package);
+    ensure_comment_parts(package)?;
     Ok(())
 }
 
-fn ensure_comment_parts(package: &mut Package) {
+fn ensure_comment_parts(package: &mut Package) -> Result<(), ParseError> {
     let parts = [
         (
             "/word/comments.xml",
@@ -2464,10 +2676,11 @@ fn ensure_comment_parts(package: &mut Package) {
     }
 
     let path = "word/_rels/document.xml.rels";
-    let Some(relationships_xml) = package.text(path) else {
-        return;
+    let Some(bytes) = package.bytes(path) else {
+        return Ok(());
     };
-    let mut relationships = RelationshipsIndex::parse(relationships_xml);
+    let mut relationships =
+        RelationshipsIndex::parse(bytes, false, || package.original_bytes(path))?;
     for (part_name, _, target, relationship_type) in parts {
         if !package.contains(part_name.trim_start_matches('/'))
             || relationships.xml_contains(target)
@@ -2480,14 +2693,40 @@ fn ensure_comment_parts(package: &mut Package) {
     if let Some(updated) = relationships.serialize() {
         package.set_text(path, updated);
     }
+    Ok(())
 }
 
-fn read_rels_or_stub(package: &Package, path: &str) -> String {
-    normalize_relationships_root(
-        &package
-            .text(path)
-            .unwrap_or_else(|| EMPTY_RELS_XML.to_owned()),
-    )
+fn read_rels_or_stub(package: &Package, path: &str) -> Result<RelationshipsIndex, ParseError> {
+    let bytes = package.bytes(path).unwrap_or(EMPTY_RELS_XML.as_bytes());
+    RelationshipsIndex::parse(bytes, true, || package.original_bytes(path))
+}
+
+fn utf8_relationships(bytes: &[u8]) -> bool {
+    use quick_xml::events::Event;
+
+    if !crate::settings::is_valid_utf8_xml_text(bytes) {
+        return false;
+    }
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    reader.config_mut().trim_text(true);
+    let mut declared = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Decl(decl)) if !declared => {
+                declared = true;
+                if let Some(encoding) = decl.encoding()
+                    && !encoding.is_ok_and(|name| {
+                        name.eq_ignore_ascii_case(b"utf-8") || name.eq_ignore_ascii_case(b"utf8")
+                    })
+                {
+                    return false;
+                }
+            }
+            Ok(Event::Comment(_) | Event::PI(_)) => {}
+            Ok(Event::Start(_) | Event::Empty(_)) => return true,
+            _ => return false,
+        }
+    }
 }
 
 fn normalize_relationships_root(xml: &str) -> String {
@@ -2624,8 +2863,9 @@ fn warn_about_dangling_opaque_refs(
     });
 }
 
-fn find_max_relationship_id(xml: &str) -> u64 {
+fn find_max_relationship_id(xml: &str) -> (u64, bool) {
     let mut maximum = 0u64;
+    let mut multibyte = false;
     let mut cursor = 0usize;
     while let Some(relative) = xml[cursor..].find("Id=\"rId") {
         let start = cursor + relative + 7;
@@ -2636,9 +2876,14 @@ fn find_max_relationship_id(xml: &str) -> u64 {
         if let Ok(value) = digits.parse::<u64>() {
             maximum = maximum.max(value);
         }
-        cursor = start + digits.len().max(1);
+        cursor = start + digits.len();
+        if digits.is_empty() {
+            let width = xml[start..].chars().next().map_or(0, char::len_utf8);
+            multibyte |= width > 1;
+            cursor += width;
+        }
     }
-    maximum
+    (maximum, multibyte)
 }
 
 /// Attribute location: source XML span or staged `appended` element span.
@@ -2703,17 +2948,31 @@ struct RelationshipsIndex {
 }
 
 impl RelationshipsIndex {
-    fn parse(xml: String) -> Self {
+    fn parse<'a>(
+        bytes: &[u8],
+        normalize_root: bool,
+        source: impl FnOnce() -> Option<&'a [u8]>,
+    ) -> Result<Self, ParseError> {
+        let xml = String::from_utf8_lossy(bytes);
+        let xml = if normalize_root {
+            normalize_relationships_root(&xml)
+        } else {
+            xml.into_owned()
+        };
+        let (maximum, multibyte) = find_max_relationship_id(&xml);
+        if multibyte && source().is_some_and(|bytes| !utf8_relationships(bytes)) {
+            return Err(save_error("non-ASCII relationship ID in non-UTF-8 part"));
+        }
         let entries: Vec<RelationshipEntry> = relationship_tags(&xml)
             .map(|tag| RelationshipEntry::parse(&xml, tag))
             .collect();
-        Self {
-            next_number: find_max_relationship_id(&xml) + 1,
+        Ok(Self {
+            next_number: maximum.wrapping_add(1),
             existing_count: entries.len(),
             entries,
             xml,
             ..Self::default()
-        }
+        })
     }
 
     fn attr<'a>(&'a self, attr: &Option<Attr>) -> Option<&'a str> {
@@ -2841,7 +3100,7 @@ impl RelationshipsIndex {
                 .parse::<u64>()
                 .ok()
         }) {
-            self.next_number = self.next_number.max(number + 1);
+            self.next_number = self.next_number.max(number.wrapping_add(1));
         }
         let position = self.entries.len();
         let entry = RelationshipEntry::staged(self.appended.len(), &element);
@@ -2960,8 +3219,7 @@ fn process_image_part<'a>(
     image_number: &mut u64,
     extensions: &mut HashSet<String>,
 ) -> Result<(), ParseError> {
-    let mut relationships =
-        RelationshipsIndex::parse(read_rels_or_stub(package, relationships_path));
+    let mut relationships = read_rels_or_stub(package, relationships_path)?;
     for blocks in stories {
         visit_new_images(blocks, &mut |image| {
             let Some(source) = image
@@ -3247,8 +3505,9 @@ fn register_image_extensions(package: &mut Package, extensions: &HashSet<String>
             ordered.push(extension.to_owned());
         }
     }
+    let declared = content_types.to_ascii_lowercase();
     for extension in ordered {
-        if content_types.contains(&format!("Extension=\"{extension}\"")) {
+        if declared.contains(&format!("extension=\"{extension}\"").to_ascii_lowercase()) {
             continue;
         }
         let content_type = image_content_type(&extension);
@@ -3311,11 +3570,10 @@ fn process_new_watermark_images(
         }
         let story_path = resolve_relative_path(&package.document_path, &relationship.target)?;
         let relationships_path = relationship_part_path(&story_path);
-        let rels = rels_parts
-            .entry(relationships_path.clone())
-            .or_insert_with(|| {
-                RelationshipsIndex::parse(read_rels_or_stub(package, &relationships_path))
-            });
+        let rels = match rels_parts.entry(relationships_path.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(read_rels_or_stub(package, &relationships_path)?),
+        };
 
         if watermark_relationship_id
             .as_ref()
@@ -3441,7 +3699,7 @@ fn process_new_hyperlinks(
         package,
         "word/_rels/document.xml.rels",
         std::iter::once(&mut request.document.content),
-    );
+    )?;
     process_hyperlink_part(
         package,
         "word/_rels/footnotes.xml.rels",
@@ -3450,7 +3708,7 @@ fn process_new_hyperlinks(
             .iter_mut()
             .chain(request.footnotes.iter_mut())
             .map(|note| &mut note.content),
-    );
+    )?;
     process_hyperlink_part(
         package,
         "word/_rels/endnotes.xml.rels",
@@ -3459,7 +3717,7 @@ fn process_new_hyperlinks(
             .iter_mut()
             .chain(request.endnotes.iter_mut())
             .map(|note| &mut note.content),
-    );
+    )?;
     for (entries, relationship_type) in [
         (&mut request.header_entries, relationship_types::HEADER),
         (&mut request.footer_entries, relationship_types::FOOTER),
@@ -3477,7 +3735,7 @@ fn process_new_hyperlinks(
                 package,
                 &owner_relationships_path(package, &relationship.target)?,
                 std::iter::once(&mut story.content),
-            );
+            )?;
         }
     }
     Ok(())
@@ -3487,9 +3745,8 @@ fn process_hyperlink_part<'a>(
     package: &mut Package,
     relationships_path: &str,
     stories: impl Iterator<Item = &'a mut Vec<BlockContent>>,
-) {
-    let mut relationships =
-        RelationshipsIndex::parse(read_rels_or_stub(package, relationships_path));
+) -> Result<(), ParseError> {
+    let mut relationships = read_rels_or_stub(package, relationships_path)?;
     for blocks in stories {
         visit_hyperlinks(blocks, &mut |hyperlink| {
             // Bookmark anchors resolve inside the owning story and never need
@@ -3538,6 +3795,7 @@ fn process_hyperlink_part<'a>(
     if let Some(updated) = relationships.serialize() {
         package.set_text(relationships_path, updated);
     }
+    Ok(())
 }
 
 fn block_has_hyperlink(block: &BlockContent) -> bool {
@@ -4496,10 +4754,9 @@ pub fn update_core_properties(
         });
     }
     if let Some(modified_by) = modified_by.filter(|value| !value.is_empty()) {
-        let value = format!(
-            "<cp:lastModifiedBy>{}</cp:lastModifiedBy>",
-            escape_xml(modified_by)
-        );
+        let mut modifier = escape_xml(modified_by);
+        modifier.retain(crate::xml::is_legal_xml_character);
+        let value = format!("<cp:lastModifiedBy>{modifier}</cp:lastModifiedBy>");
         updated =
             replace_text_element(&updated, "cp:lastModifiedBy", &value).unwrap_or_else(|| {
                 insert_before_closing(&updated, "cp:coreProperties", &value)
@@ -4754,6 +5011,180 @@ mod tests {
             .expect("unzip")
             .into_iter()
             .collect()
+    }
+
+    fn picture_blip(png: &str, svg: &str) -> String {
+        format!(
+            r#"<a:blip r:embed="{png}"><a:alphaModFix amt="50000"/><a:extLst><a:ext uri="{SVG_BLIP_EXTENSION_URI}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{svg}"/></a:ext></a:extLst></a:blip>"#
+        )
+    }
+
+    fn picture_package(container: &str, body: &[&str]) -> Vec<u8> {
+        let bindings = format!(
+            r#"xmlns:w="{}" xmlns:wp="{}" xmlns:a="{}" xmlns:pic="{}" xmlns:r="{}""#,
+            namespaces::W,
+            namespaces::WP,
+            namespaces::A,
+            namespaces::PIC,
+            namespaces::R
+        );
+        let picture = |blip: &str| {
+            format!(
+                r#"<w:p><w:r><w:drawing><wp:{container}><wp:extent cx="1000000" cy="500000"/><a:graphic><a:graphicData uri="{}"><pic:pic><pic:blipFill>{blip}</pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:{container}></w:drawing></w:r></w:p>"#,
+                namespaces::PIC
+            )
+        };
+        let body: String = body.iter().map(|blip| picture(blip)).collect();
+        let mut parts = part_map(&base_package(&format!(
+            r#"<w:document {bindings}><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>"#
+        )));
+        let header = picture(&picture_blip("png", "headerSvg"));
+        let note = picture(&picture_blip("png", "noteSvg"));
+        parts.insert(
+            "word/header1.xml".into(),
+            format!("<w:hdr {bindings}>{header}</w:hdr>").into_bytes(),
+        );
+        parts.insert(
+            "word/footnotes.xml".into(),
+            format!(
+                r#"<w:footnotes {bindings}><w:footnote w:id="1">{note}</w:footnote></w:footnotes>"#
+            )
+            .into_bytes(),
+        );
+        for (part, svg) in [
+            ("document", "bodySvg"),
+            ("header1", "headerSvg"),
+            ("footnotes", "noteSvg"),
+        ] {
+            let image = relationship_types::IMAGE;
+            let mut rels = format!(
+                r#"<Relationships xmlns="{}"><Relationship Id="png" Type="{image}" Target="media/{part}.png"/><Relationship Id="{svg}" Type="{image}" Target="media/{part}.svg"/>"#,
+                namespaces::PR
+            );
+            if part == "document" {
+                rels.push_str(&format!(
+                    r#"<Relationship Id="header" Type="{}" Target="header1.xml"/><Relationship Id="notes" Type="{}" Target="footnotes.xml"/><Relationship Id="other" Type="{image}" Target="media/other.svg"/>"#,
+                    relationship_types::HEADER, relationship_types::FOOTNOTES
+                ));
+            }
+            rels.push_str("</Relationships>");
+            parts.insert(format!("word/_rels/{part}.xml.rels"), rels.into_bytes());
+            parts.insert(format!("word/media/{part}.png"), part.as_bytes().to_vec());
+            parts.insert(
+                format!("word/media/{part}.svg"),
+                format!(r#"<svg id="{svg}"/>"#).into_bytes(),
+            );
+        }
+        parts.insert("word/media/other.svg".into(), b"<svg/>".to_vec());
+        ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    fn picture_request(original: &[u8]) -> S13SaveRequest {
+        let package = crate::parse_docx_s9_wire(original, Default::default())
+            .unwrap()
+            .document
+            .package;
+        serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": {
+                "content": package.document.content,
+                "finalSectionProperties": package.document.final_section_properties
+            },
+            "headerEntries": package.header_entries.unwrap_or_default(),
+            "footnotes": package.footnotes.unwrap_or_default(),
+            "relationshipEntries": package.relationship_entries,
+            "options": { "updateModifiedDate": false }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn two_saves_keep_the_svg_beside_a_png_in_the_body_header_and_footnotes() {
+        for container in ["inline", "anchor"] {
+            let original = picture_package(container, &[&picture_blip("png", "bodySvg")]);
+            let source = part_map(&original);
+            let mut current = original;
+            for _ in 0..2 {
+                current = write_docx_s13(picture_request(&current), &current).unwrap();
+                let saved = part_map(&current);
+                for (part, svg) in [
+                    ("document", "bodySvg"),
+                    ("header1", "headerSvg"),
+                    ("footnotes", "noteSvg"),
+                ] {
+                    let xml = String::from_utf8_lossy(&saved[&format!("word/{part}.xml")]);
+                    assert!(xml.contains(&format!("</wp:{container}>")), "{xml}");
+                    let expected = picture_blip("png", svg);
+                    assert!(xml.contains(&expected), "{xml}");
+                    for path in [
+                        format!("word/_rels/{part}.xml.rels"),
+                        format!("word/media/{part}.png"),
+                        format!("word/media/{part}.svg"),
+                    ] {
+                        assert_eq!(saved[&path], source[&path], "{path}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_blips_own_svg_extension_counts() {
+        let uri = SVG_BLIP_EXTENSION_URI.to_ascii_lowercase();
+        let ext = format!(r#"<a:ext uri="{uri}"><asvg:svgBlip r:embed="s&#118;g"/></a:ext>"#);
+        let xml = format!(
+            r#"<root xmlns:a="{}" xmlns:r="{}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main">
+              <a:blip r:embed="p&amp;g"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="noList">{ext}</a:blip>
+              <a:blip r:embed="wrong"><a:extLst><a:ext uri="{uri}"/><a:ext uri="other"><asvg:svgBlip r:embed="bad"/></a:ext></a:extLst></a:blip>
+              <a:blip r:embed="nested"><a:other><a:extLst>{ext}</a:extLst></a:other></a:blip>
+              <a:blip r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="" r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed=""><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="shared"><a:extLst>{ext}</a:extLst></a:blip>
+              <v:imagedata r:id="shared"/>
+            </root>"#,
+            namespaces::A,
+            namespaces::R
+        );
+        assert_eq!(
+            svg_blips_in_part(&xml),
+            HashMap::from([("p&g".to_owned(), "svg".to_owned())])
+        );
+    }
+
+    #[test]
+    fn pictures_sharing_a_png_need_the_same_svg() {
+        let pair = picture_blip("png", "bodySvg");
+        for second in [
+            picture_blip("png", "other"),
+            r#"<a:blip r:embed="png"/>"#.to_owned(),
+        ] {
+            let original = picture_package("inline", &[&pair, &second]);
+            let saved = part_map(&write_docx_s13(picture_request(&original), &original).unwrap());
+            let xml = String::from_utf8_lossy(&saved["word/document.xml"]);
+            assert_eq!(xml.matches(r#"<a:blip r:embed="png""#).count(), 2);
+            assert!(!xml.contains("svgBlip"), "{xml}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_png_does_not_inherit_the_svg() {
+        let pair = picture_blip("png", "bodySvg");
+        let original = picture_package("inline", &[&pair]);
+        let mut request = picture_request(&original);
+        visit_new_images(&mut request.document.content, &mut |image| {
+            image.relationship_id.clear();
+            image.src = Some("data:image/png;base64,AQID".into());
+            Ok(())
+        })
+        .unwrap();
+        let saved = part_map(&write_docx_s13(request, &original).unwrap());
+        let xml = String::from_utf8_lossy(&saved["word/document.xml"]);
+        assert_eq!(saved["word/media/image1.png"], [1, 2, 3]);
+        assert!(xml.contains(r#"<a:blip r:embed="rId1""#), "{xml}");
+        assert!(!xml.contains("svgBlip"), "{xml}");
     }
 
     #[test]
@@ -5340,6 +5771,229 @@ mod tests {
 
     fn held_comment_searches() -> usize {
         HELD_COMMENT_SEARCHES.with(std::cell::Cell::get)
+    }
+
+    fn reference_after_range(changed: u32) -> (S13SaveRequest, Vec<u8>) {
+        let body = spliced_paragraphs(KEPT_COMMENT, ["0000000A", "0000000B"]).replace(
+            "<w:t>old</w:t>",
+            r#"<w:t>old</w:t><w:commentReference w:id="7"/>"#,
+        );
+        let document = format!("<w:document {SPLICED_ROOT}><w:body>{body}</w:body></w:document>");
+        let (first, second) = if changed == 0 {
+            ("edited", "old")
+        } else {
+            ("keep", "edited")
+        };
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "comments": [{"id": 7, "author": "Ada", "content": []}], "content": [
+                {"type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0, "content": [
+                    {"type": "commentRangeStart", "id": 7},
+                    {"type": "run", "content": [{"type": "text", "text": first}]},
+                    {"type": "commentRangeEnd", "id": 7}
+                ]},
+                {"type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 1, "content": [
+                    {"type": "run", "content": [
+                        {"type": "text", "text": second}, {"type": "commentReference", "id": 7}
+                    ]}
+                ]}
+            ] },
+            "options": { "updateModifiedDate": false },
+            "paragraphIds": { "splicedParts": [{
+                "part": "word/document.xml",
+                "sha256": format!("{:x}", Sha256::digest(document.as_bytes())),
+                "paragraphs": [0, 1], "changed": [changed]
+            }] }
+        }))
+        .unwrap();
+        (request, base_package(&document))
+    }
+
+    #[test]
+    fn an_edited_paragraph_keeps_the_only_reference_after_an_untouched_range_end() {
+        let (request, original) = reference_after_range(1);
+        let parts = ooxml_opc::unzip_parts(&original).unwrap();
+        let (saved, _) =
+            write_docx_s13_parts_with_complete_changes(request, &parts, Some(&original)).unwrap();
+        let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
+        assert!(xml.contains(&format!("{KEPT_COMMENT}</w:p>")), "{xml}");
+        assert!(
+            xml.contains(r#"<w:t>edited</w:t><w:commentReference w:id="7""#),
+            "{xml}"
+        );
+        assert_eq!(xml.matches("<w:commentReference").count(), 1);
+    }
+
+    #[test]
+    fn a_public_splice_request_still_moves_the_reference_to_the_range_end() {
+        let (request, original) = reference_after_range(1);
+        let saved = write_docx_s13(request, &original).unwrap();
+        let xml = String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap();
+        let (first, second) = xml.split_once("</w:p>").unwrap();
+        assert!(first.contains(r#"<w:commentReference w:id="7""#), "{xml}");
+        assert!(second.contains("<w:t>edited</w:t>"), "{xml}");
+        assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    fn assert_matches_public_save(request: S13SaveRequest, original: &[u8]) -> String {
+        let parts = ooxml_opc::unzip_parts(original).unwrap();
+        let (expected, report) =
+            write_docx_s13_parts_with_report(request.clone(), &parts, Some(original)).unwrap();
+        let (saved, actual) =
+            write_docx_s13_parts_with_complete_changes(request, &parts, Some(original)).unwrap();
+        assert_eq!(saved, expected);
+        assert_eq!(actual.warnings, report.warnings);
+        assert_eq!(actual.kept_unchanged, report.kept_unchanged);
+        assert_eq!(
+            serde_json::to_value(actual.kept_paragraphs).unwrap(),
+            serde_json::to_value(report.kept_paragraphs).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(actual.structure_dropped).unwrap(),
+            serde_json::to_value(report.structure_dropped).unwrap()
+        );
+        String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap()
+    }
+
+    #[test]
+    fn an_edited_range_does_not_duplicate_a_reference_in_an_untouched_paragraph() {
+        let (request, original) = reference_after_range(0);
+        let xml = assert_matches_public_save(request, &original);
+        let (first, second) = xml.split_once("</w:p>").unwrap();
+        assert!(first.contains("<w:t>edited</w:t>"), "{xml}");
+        assert!(first.contains(r#"<w:commentReference w:id="7""#), "{xml}");
+        assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    #[test]
+    fn a_range_and_its_only_reference_split_between_body_and_header_match_the_public_save() {
+        let range = format!(r#"<w:p w14:paraId="0000000A">{KEPT_COMMENT}</w:p>"#);
+        let reference = r#"<w:p w14:paraId="0000000B"><w:r><w:t>old</w:t><w:commentReference w:id="7"/></w:r></w:p>"#;
+        for (body, header, range_in_body) in [
+            (range.as_str(), reference, true),
+            (reference, range.as_str(), false),
+        ] {
+            let document =
+                format!("<w:document {SPLICED_ROOT}><w:body>{body}</w:body></w:document>");
+            let header = format!("<w:hdr {SPLICED_ROOT}>{header}</w:hdr>");
+            let mut parts = ooxml_opc::unzip_parts(&base_package(&document)).unwrap();
+            parts.push(("word/header1.xml".to_owned(), header.as_bytes().to_vec()));
+            let original = ooxml_opc::rezip_parts(&parts).unwrap();
+            for edit_range in [true, false] {
+                let text = if edit_range { "edited" } else { "keep" };
+                let range = json!({
+                    "type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0,
+                    "content": [
+                        {"type": "commentRangeStart", "id": 7},
+                        {"type": "run", "content": [{"type": "text", "text": text}]},
+                        {"type": "commentRangeEnd", "id": 7}
+                    ]
+                });
+                let content = if edit_range {
+                    json!([{"type": "text", "text": "old"}, {"type": "commentReference", "id": 7}])
+                } else {
+                    json!([{"type": "text", "text": "edited"}])
+                };
+                let reference = json!({
+                    "type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 0,
+                    "content": [{"type": "run", "content": content}]
+                });
+                let (body, hdr) = if range_in_body {
+                    (range, reference)
+                } else {
+                    (reference, range)
+                };
+                let edit_body = edit_range == range_in_body;
+                let splice = |part: &str, xml: &str, edited: bool| {
+                    let changed = if edited { vec![0] } else { vec![] };
+                    json!({
+                        "part": part, "sha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                        "paragraphs": [0], "changed": changed
+                    })
+                };
+                let request = serde_json::from_value(json!({
+                    "determinism": determinism(),
+                    "document": {
+                        "comments": [{"id": 7, "author": "Ada", "content": []}],
+                        "content": [body]
+                    },
+                    "headerEntries": [["rIdHeader", {
+                        "type": "header", "hdrFtrType": "default",
+                        "content": [hdr]
+                    }]],
+                    "relationshipEntries": [["rIdHeader", {
+                        "id": "rIdHeader", "type": relationship_types::HEADER,
+                        "target": "header1.xml"
+                    }]],
+                    "options": { "updateModifiedDate": false },
+                    "paragraphIds": { "splicedParts": [
+                        splice("word/document.xml", &document, edit_body),
+                        splice("word/header1.xml", &header, !edit_body)
+                    ] }
+                }))
+                .unwrap();
+                assert_matches_public_save(request, &original);
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_part_after_a_failed_splice_normalizes_every_comment_reference() {
+        let (mut request, original) = reference_after_range(1);
+        let document = String::from_utf8(part_map(&original)["word/document.xml"].clone())
+            .unwrap()
+            .replace(
+                "<w:r><w:t>old</w:t>",
+                "<w:sdt><w:sdtContent><w:r><w:t>old</w:t></w:r></w:sdtContent></w:sdt><w:r>",
+            );
+        request.paragraph_ids.as_mut().unwrap().spliced_parts[0].sha256 =
+            format!("{:x}", Sha256::digest(document.as_bytes()));
+        let xml = assert_matches_public_save(request, &base_package(&document));
+        let (first, second) = xml.split_once("</w:p>").unwrap();
+        assert!(first.contains("<w:commentReference"), "{xml}");
+        assert!(!second.contains("<w:sdt"), "{xml}");
+        assert!(second.contains("<w:t>edited</w:t>"), "{xml}");
+        assert!(!second.contains("<w:commentReference"), "{xml}");
+    }
+
+    #[test]
+    fn a_paragraph_carrying_a_removed_field_end_normalizes_its_comment_references() {
+        let reference = r#"<w:r><w:commentReference w:id="7"/></w:r>"#;
+        let document = format!(
+            r#"<w:document {SPLICED_ROOT}><w:body>
+            <w:p w14:paraId="0000000A"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>TOC</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>
+            <w:p w14:paraId="0000000B">{KEPT_COMMENT}{reference}{reference}</w:p>
+            <w:p w14:paraId="0000000C"><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+            </w:body></w:document>"#
+        );
+        let request = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [
+                {"type": "paragraph", "paraId": "0000000A", "sourceOrdinal": 0, "content": [{
+                    "type": "complexField", "instruction": "TOC", "fieldType": "TOC",
+                    "fieldCode": [], "fieldResult": [], "structuredResult": {"blockCount": 1}
+                }]},
+                {"type": "paragraph", "paraId": "0000000B", "sourceOrdinal": 1, "content": [
+                    {"type": "commentRangeStart", "id": 7},
+                    {"type": "run", "content": [{"type": "text", "text": "keep"}]},
+                    {"type": "commentRangeEnd", "id": 7},
+                    {"type": "run", "content": [{"type": "commentReference", "id": 7}]},
+                    {"type": "run", "content": [{"type": "commentReference", "id": 7}]}
+                ]}
+            ] },
+            "options": { "updateModifiedDate": false },
+            "paragraphIds": { "splicedParts": [{
+                "part": "word/document.xml",
+                "sha256": format!("{:x}", Sha256::digest(document.as_bytes())),
+                "paragraphs": [0, 1], "removed": [2]
+            }] }
+        }))
+        .unwrap();
+        let xml = assert_matches_public_save(request, &base_package(&document));
+        let (_, second) = xml.split_once("</w:p>").unwrap();
+        assert_eq!(xml.matches("</w:p>").count(), 2, "{xml}");
+        assert!(second.contains(r#"w:fldCharType="end""#), "{xml}");
+        assert_eq!(xml.matches("<w:commentReference").count(), 1, "{xml}");
     }
 
     #[test]
@@ -5999,6 +6653,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_picture_reuses_a_content_type_whose_extension_is_in_capitals() {
+        for declared in ["png", "PNG", "Png"] {
+            let mut parts = part_map(&base_package(
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
+            ));
+            let types = String::from_utf8(parts["[Content_Types].xml"].clone()).unwrap();
+            let types = types.replacen(
+                "<Default ",
+                &format!("<Default Extension=\"{declared}\" ContentType=\"image/png\"/><Default "),
+                1,
+            );
+            parts.insert("[Content_Types].xml".to_owned(), types.clone().into_bytes());
+            let original = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+            let request: S13SaveRequest = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [image_paragraph("data:image/png;base64,AQID")] },
+                "options": { "updateModifiedDate": false }
+            }))
+            .expect("request");
+            let saved = part_map(&write_docx_s13(request, &original).expect("save"));
+
+            assert_eq!(saved["word/media/image1.png"], [1, 2, 3]);
+            assert_eq!(
+                String::from_utf8_lossy(&saved["[Content_Types].xml"]),
+                types,
+                "{declared}"
+            );
+        }
+    }
+
+    #[test]
     fn multiple_new_relationships_in_one_save_get_unique_ids() {
         let original = base_package(
             "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
@@ -6203,5 +6888,152 @@ mod tests {
         assert!(allocates(&written));
         let copied = spanning_field(json!([drawing_run("")]), json!([]));
         assert!(!allocates(&copied));
+    }
+
+    #[test]
+    fn relationship_id_scan_advances_past_digits_or_one_character() {
+        assert_eq!(find_max_relationship_id(r#"Id="rIdId="rId7""#), (0, false));
+        assert_eq!(find_max_relationship_id(r#"Id="rId3Id="rId7""#), (7, false));
+        assert_eq!(find_max_relationship_id(r#"Id="rIdéId="rId7""#), (7, true));
+        assert_eq!(find_max_relationship_id(r#"Id="rId"#), (0, false));
+    }
+
+    fn relationship_index(xml: &str) -> RelationshipsIndex {
+        RelationshipsIndex::parse(xml.as_bytes(), true, || Some(xml.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn relationship_ids_wrap_to_zero_after_existing_maximum() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551615"/></Relationships>"#;
+        let index = relationship_index(xml);
+        assert_eq!(index.next_id(), "rId0");
+    }
+
+    #[test]
+    fn relationship_ids_repeat_the_maximum_after_pushing_it() {
+        let xml = r#"<Relationships><Relationship Id="rId18446744073709551614"/></Relationships>"#;
+        let mut index = relationship_index(xml);
+        let id = index.next_id();
+        assert_eq!(id, "rId18446744073709551615");
+        index.push_new(id, "type", "a.xml".to_owned(), None);
+        assert_eq!(index.next_id(), "rId18446744073709551615");
+    }
+
+    #[test]
+    fn relationship_ids_survive_unicode_and_overflow_suffixes() {
+        const SUFFIXES: [&str; 13] = [
+            "",
+            "é",
+            "😀",
+            "1é",
+            "x",
+            "0",
+            "1",
+            "2",
+            "7",
+            "007",
+            "18446744073709551614",
+            "18446744073709551615",
+            "99999999999999999999999",
+        ];
+        for first in SUFFIXES {
+            for second in SUFFIXES {
+                let elements: Vec<String> = [first, second]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, suffix)| {
+                        format!(
+                            "<Relationship Id=\"rId{suffix}\" Type=\"{}\" Target=\"target{index}.xml\"/>",
+                            relationship_types::HYPERLINK
+                        )
+                    })
+                    .collect();
+                let xml = format!(
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+                    elements.concat()
+                );
+                let mut index = relationship_index(&xml);
+                let existing: HashSet<String> = [first, second]
+                    .iter()
+                    .map(|suffix| format!("rId{suffix}"))
+                    .collect();
+                let mut added = Vec::new();
+                for number in 0..3 {
+                    let id = index.next_id();
+                    index.push_new(
+                        id.clone(),
+                        relationship_types::HYPERLINK,
+                        format!("new{number}.xml"),
+                        None,
+                    );
+                    added.push(id);
+                }
+                let wraps = [first, second]
+                    .iter()
+                    .any(|suffix| suffix.parse::<u64>().is_ok_and(|n| n >= u64::MAX - 1));
+                if !wraps {
+                    for id in &added {
+                        assert!(!existing.contains(id), "rId{first}, rId{second}: {id}");
+                    }
+                    let unique: HashSet<&String> = added.iter().collect();
+                    assert_eq!(unique.len(), added.len(), "rId{first}, rId{second}");
+                }
+                let serialized = index
+                    .serialize()
+                    .unwrap_or_else(|| panic!("rId{first}, rId{second}"));
+                for element in &elements {
+                    assert!(serialized.contains(element), "rId{first}, rId{second}");
+                }
+                for id in &added {
+                    assert!(serialized.contains(&format!("Id=\"{id}\"")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn relationship_ids_survive_quoted_and_character_reference_ids() {
+        let elements = [
+            "<Relationship Id='rIdé' Type=\"type\" Target=\"a.xml\"/>",
+            "<Relationship Id='rId7' Type=\"type\" Target=\"b.xml\"/>",
+            "<Relationship Id=\"rId&#55;\" Type=\"type\" Target=\"c.xml\"/>",
+            "<Relationship Id=\"rId&#233;\" Type=\"type\" Target=\"d.xml\"/>",
+            "<Relationship Id='rId&#x1F600;' Type=\"type\" Target=\"e.xml\"/>",
+            "<Relationship Id=\"rId12\" Type=\"type\" Target=\"f.xml\"/>",
+        ];
+        let xml = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+            elements.concat()
+        );
+        let mut index = relationship_index(&xml);
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added.first().map(String::as_str), Some("rId13"));
+        let unique: HashSet<&String> = added.iter().collect();
+        assert_eq!(unique.len(), added.len());
+        let serialized = index.serialize().expect("serialized relationships");
+        for element in elements {
+            assert!(serialized.contains(element), "{serialized}");
+        }
+        for id in &added {
+            assert!(serialized.contains(&format!("Id=\"{id}\"")), "{serialized}");
+        }
+    }
+
+    #[test]
+    fn relationship_ids_after_ordinary_ids_are_next_numbers() {
+        let xml = "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"type\" Target=\"a.xml\"/><Relationship Id=\"rId3\" Type=\"type\" Target=\"b.xml\"/><Relationship Id=\"rId12\" Type=\"type\" Target=\"c.xml\"/></Relationships>";
+        let mut index = relationship_index(xml);
+        let mut added = Vec::new();
+        for number in 0..3 {
+            let id = index.next_id();
+            index.push_new(id.clone(), "type", format!("new{number}.xml"), None);
+            added.push(id);
+        }
+        assert_eq!(added, ["rId13", "rId14", "rId15"]);
     }
 }

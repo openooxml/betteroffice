@@ -856,3 +856,166 @@ fn concurrent_callers_agree_with_a_single_threaded_render() {
         }
     });
 }
+
+#[test]
+fn number_separators_only_change_numeric_tokens() {
+    let de = NumberSeparators {
+        decimal: ',',
+        group: '.',
+    };
+    for (number, code, us, expected) in [
+        (2135.0, "#,##0.00 [$€-407]", "2,135.00 €", "2.135,00 €"),
+        (2135.0, "#,##0.00 [$€-de-DE]", "2,135.00 €", "2.135,00 €"),
+        (2135.5, "General", "2135.5", "2135,5"),
+        (1.25e12, "General", "1.25E+12", "1,25E+12"),
+        (-2135.0, "#,##0.00;(#,##0.00)", "(2,135.00)", "(2.135,00)"),
+        (-2135.0, "#,##0.00", "-2,135.00", "-2.135,00"),
+        (0.125, "0.00%", "12.50%", "12,50%"),
+        (1230.0, "0.00E+00", "1.23E+03", "1,23E+03"),
+        (1234.5, "#,##0 ?/?", "1,234 1/2", "1.234 1/2"),
+        (2135.0, r#"0,.00" kg.,""#, "2.14 kg.,", "2,14 kg.,"),
+        (1.0, "dd.mm.yyyy", "01.01.1900", "01.01.1900"),
+    ] {
+        let render = |sep| format_value_with_separators(&num(number), code, DateSystem::V1900, sep);
+        assert_eq!(render(de).text, expected, "{code}");
+        assert_eq!(render(NumberSeparators::default()).text, us, "{code}");
+        assert_eq!(fv(number, code), us);
+    }
+    let fr = NumberSeparators {
+        decimal: ',',
+        group: '\u{202f}',
+    };
+    let result = format_value_with_separators(&num(1234.5), "#,##0.00_)", DateSystem::V1900, fr);
+    assert_eq!(result.text, "1\u{202f}234,50 ");
+    assert_eq!(result.layout[0].offset, "1\u{202f}234,50".len());
+}
+
+#[test]
+fn renders_output_agrees_with_format_value_for_every_builtin_code() {
+    let values = [
+        CellValue::Empty,
+        num(0.0),
+        num(1.0),
+        num(-1.0),
+        num(0.5),
+        num(0.001),
+        num(-0.001),
+        num(1234.5678),
+        num(1e20),
+        num(f64::NAN),
+        CellValue::Text {
+            value: String::new(),
+        },
+        CellValue::Text {
+            value: "abc".into(),
+        },
+        CellValue::Bool { value: true },
+        CellValue::Error {
+            value: ErrorValue::Div0,
+        },
+    ];
+    let codes: Vec<String> = (0u16..=49)
+        .filter_map(|id| builtin_format_code(id).map(str::to_string))
+        .chain(
+            [
+                "",
+                "General",
+                ";;;",
+                "#",
+                "0",
+                "#.##",
+                "%",
+                "[Red]%",
+                "%;%;%",
+                "0;%",
+                "%%",
+                "%@",
+                "%0",
+                "# ?/?",
+                "0.00E+00",
+                "\"x\"@",
+                "@",
+                "\"x\";\"y\";\"z\";\"w\"",
+                "[Red]@",
+                "[Red]",
+                "\"-\";\"-\";\"-\"",
+                "#,##0;(#,##0);\"-\"",
+                "0.00;[Red]-0.00",
+                "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)",
+                "m/d/yy",
+                "h:mm:ss",
+                "#.#?",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .collect();
+    for code in &codes {
+        for value in &values {
+            let formatted = format_value(value, code, DateSystem::V1900);
+            let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
+            assert_eq!(
+                renders_output(value, code, DateSystem::V1900),
+                expected,
+                "code {code:?} value {value:?} -> {:?}",
+                formatted.text
+            );
+        }
+    }
+}
+
+#[test]
+fn renders_output_agrees_with_format_value_for_every_token_class() {
+    let tokens = [
+        "0", "#", "?", ".", "#.##", "#,##0", "#,", ",", "%", "\"x\"", "\"\"", "\\x", "_x", "*x",
+        "@", "General", "E+", "E-", "?/?", "?/8", "# ?/?", "#/#", "/", "yy", "mm", "dd", "hh",
+        "h:mm", "ss", "[h]", "AM/PM", "ss.000", "[Red]", "[>0]", "[$-409]", "[$$-409]", "\"x", "[",
+        "\\", "_", "*",
+    ];
+    let values = [
+        num(0.0),
+        num(-0.0),
+        num(0.004),
+        num(-0.004),
+        num(0.5),
+        num(1.0),
+        num(-1.0),
+        num(1234.5),
+        num(3e6),
+        num(1e20),
+        num(f64::NAN),
+        CellValue::Text {
+            value: String::new(),
+        },
+        CellValue::Text {
+            value: "abc".into(),
+        },
+        CellValue::Empty,
+        CellValue::Bool { value: true },
+        CellValue::Error {
+            value: ErrorValue::Div0,
+        },
+    ];
+    let check = |code: &str| {
+        for value in &values {
+            for ds in [DateSystem::V1900, DateSystem::V1904] {
+                let formatted = format_value(value, code, ds);
+                let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
+                assert_eq!(
+                    renders_output(value, code, ds),
+                    expected,
+                    "code {code:?} value {value:?} date system {ds:?} -> {:?}",
+                    formatted.text
+                );
+            }
+        }
+    };
+    for first in tokens {
+        check(first);
+        for second in tokens {
+            for prefix in ["", "0;", "0;0;", "0;0;0;"] {
+                check(&format!("{prefix}{first}{second}"));
+            }
+        }
+    }
+}

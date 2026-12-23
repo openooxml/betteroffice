@@ -2,14 +2,14 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
-use betteroffice_fonts::{FontPolicy, FontSubstitution};
+use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 use docx_layout::display_list::{DisplayList, UnreadableDisplayInput};
 use docx_layout::text_placement::FontChains;
 use serde_json::{Value, json};
 
 use crate::font::BackstopFonts;
 use crate::requirements::{engine_requirements, json_error, layout_package, render_error};
-use crate::{Document, Error, ParseLimits, Result};
+use crate::{Document, DocumentPages, Error, ParseLimits, Result};
 
 type RetainedDisplayList = (DisplayList, Vec<UnreadableDisplayInput>);
 
@@ -23,6 +23,62 @@ impl Document {
         BackstopFonts,
         Vec<FontSubstitution>,
     )> {
+        self.with_model_layout(policy, |engine, chains| {
+            Ok(engine.retained_pages_display_list(chains, build).ok())
+        })
+    }
+
+    /// Reads from zero-based `start`, through the end for `limit = None`.
+    /// Past the end, returns no pages and the full `page_count`. Each call lays
+    /// out the whole document once and draws nothing. Headers, footers and
+    /// notes have their own fields. A missing font is measured with another face,
+    /// which `RenderedPage::substitutions` names.
+    pub fn read_pages(&self, start: usize, limit: Option<usize>) -> Result<DocumentPages> {
+        Ok(self.read_pages_and_missing_fonts(start, limit)?.0)
+    }
+
+    /// [`Document::read_pages`] with the missing text fonts, for the bindings.
+    #[doc(hidden)]
+    pub fn read_pages_and_missing_fonts(
+        &self,
+        start: usize,
+        limit: Option<usize>,
+    ) -> Result<(DocumentPages, Vec<String>)> {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+            let read = |engine: &docx_edit::EngineSession, _: &BTreeMap<String, Vec<u32>>| {
+                engine.read_pages(start, limit).map_err(render_error)
+            };
+            let policy = FontPolicy::default();
+            let (pages, _, fonts) = if self.renders_from_model() {
+                self.with_model_layout(policy, read)?
+            } else {
+                self.with_saved_engine(|engine, package, _| {
+                    self.with_retained_layout(engine, package, policy, read)
+                })?
+            };
+            let mut missing: Vec<_> = fonts
+                .into_iter()
+                .filter(|font| font.reason == SubstitutionReason::Fallback)
+                .map(|font| font.requested)
+                .filter(|family| {
+                    let name = family.to_ascii_lowercase();
+                    ooxml_text::symbol_font::SymbolFont::named(family).is_none()
+                        && !name
+                            .split_whitespace()
+                            .any(|word| word.ends_with("symbol") || word.ends_with("symbols"))
+                        && !name.ends_with(" math")
+                })
+                .collect();
+            missing.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+            Ok((pages, missing))
+        })
+    }
+
+    fn with_model_layout<T>(
+        &self,
+        policy: FontPolicy,
+        consume: impl FnOnce(&docx_edit::EngineSession, &BTreeMap<String, Vec<u32>>) -> Result<T>,
+    ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
         let package = layout_package(self.model())?;
         let engine = docx_edit::EngineSession::new(1);
         docx_edit::seed_from_parsed_docx(
@@ -33,18 +89,27 @@ impl Document {
             self.source_depth,
         )
         .map_err(render_error)?;
-        self.seeded_display_list(&engine, &package, policy, |request, chains| {
+        self.with_retained_layout(&engine, &package, policy, consume)
+    }
+
+    fn with_retained_layout<T>(
+        &self,
+        engine: &docx_edit::EngineSession,
+        package: &Value,
+        policy: FontPolicy,
+        consume: impl FnOnce(&docx_edit::EngineSession, &BTreeMap<String, Vec<u32>>) -> Result<T>,
+    ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
+        self.with_layout_request(engine, package, policy, |request, chains| {
             engine
                 .layout_document_with_regions_retained(request)
                 .map_err(render_error)?;
-            Ok(engine.retained_pages_display_list(chains, build).ok())
+            consume(engine, chains)
         })
     }
 
-    pub(crate) fn with_saved_display_list<T>(
+    fn with_saved_engine<T>(
         &self,
-        policy: FontPolicy,
-        consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
+        consume: impl FnOnce(&docx_edit::EngineSession, &Value, usize) -> Result<T>,
     ) -> Result<T> {
         let bytes = self.save()?;
         let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
@@ -61,8 +126,18 @@ impl Document {
             let engine = docx_edit::EngineSession::new(1);
             docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                 .map_err(render_error)?;
+            consume(&engine, &package, depth)
+        })
+    }
+
+    pub(crate) fn with_saved_display_list<T>(
+        &self,
+        policy: FontPolicy,
+        consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
+    ) -> Result<T> {
+        self.with_saved_engine(|engine, package, depth| {
             let (display_list, aliases, report) =
-                self.seeded_display_list(&engine, &package, policy, |request, chains| {
+                self.with_layout_request(engine, package, policy, |request, chains| {
                     let output = engine
                         .layout_document_with_regions_json(request)
                         .map_err(render_error)?;
@@ -78,7 +153,7 @@ impl Document {
         })
     }
 
-    fn seeded_display_list<T>(
+    fn with_layout_request<T>(
         &self,
         engine: &docx_edit::EngineSession,
         package: &Value,

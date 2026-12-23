@@ -883,6 +883,7 @@ fn validate_fragment_segment(
                     "{detail} text must be non-empty without line breaks"
                 )));
             }
+            let text = super::text::xml_text(text);
             let mut merged = attrs;
             if let Some(format) = object.get("format") {
                 let map = format
@@ -903,8 +904,8 @@ fn validate_fragment_segment(
                         lowered
                             .get("complexScript")
                             .or_else(|| merged.get("complexScript")),
-                        text,
-                        (0, utf16_len(text)),
+                        &text,
+                        (0, utf16_len(&text)),
                     );
                     lowered.insert(Arc::from("fontFamily"), fonts);
                 }
@@ -916,8 +917,11 @@ fn validate_fragment_segment(
                     }
                 }
             }
+            if text.is_empty() {
+                return Ok(None);
+            }
             Ok(Some(FragmentSegment::Text(FragmentText {
-                text: text.to_owned(),
+                text: text.into_owned(),
                 attrs: merged,
             })))
         }
@@ -1338,7 +1342,7 @@ fn story_ids<T: ReadTxn>(txn: &T) -> HashSet<String> {
     ids
 }
 
-fn bare_story_id(id: &str) -> &str {
+pub(crate) fn bare_story_id(id: &str) -> &str {
     let Some((bare, client)) = id.rsplit_once('~') else {
         return id;
     };
@@ -4466,6 +4470,27 @@ mod tests {
         );
         assert_eq!(project_story(doc, "body").unwrap(), before);
         assert_eq!(doc.story_ids_for_test(), stories);
+    }
+
+    #[test]
+    fn fragment_filters_text_before_inserting_cell_runs() {
+        let doc = fragment_doc();
+        let mut undo = doc.undo_manager();
+        let fragment = fragment_table(vec![
+            fragment_cell("A\u{1}\u{c}😀\u{ffff}"),
+            fragment_cell("\u{8}\u{fffe}"),
+        ]);
+        let receipt = doc
+            .insert_table_fragment(&direct(), Position::new("body", 0), &fragment)
+            .unwrap();
+        let cells = &receipt.created_story_ids;
+        assert_eq!(fragment_texts(&doc, &cells[0]), ["A😀"]);
+        assert_eq!(doc.story_len(&cells[0]).unwrap(), 4);
+        assert!(fragment_texts(&doc, &cells[1]).is_empty());
+        assert_eq!(doc.story_len(&cells[1]).unwrap(), 1);
+        assert!(undo.undo());
+        assert_eq!(doc.story_ids_for_test(), ["body"]);
+        assert_fragment_refused(&doc, &fragment_table(vec![fragment_cell("a\u{b}b")]));
     }
 
     #[test]

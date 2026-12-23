@@ -28,7 +28,7 @@ export class UserSession {
   readonly joinedAt: number;
   readonly postMessageOrigin: string;
   readonly closeUrl: string;
-  readonly closePostMessage: boolean;
+  readonly closePostMessage?: boolean;
   lastSeen: number;
   connected: boolean;
   connectionGeneration = 0;
@@ -45,7 +45,7 @@ export class UserSession {
     this.joinedAt = init.joinedAt;
     this.postMessageOrigin = init.postMessageOrigin ?? "";
     this.closeUrl = init.closeUrl ?? "";
-    this.closePostMessage = init.closePostMessage === true;
+    this.closePostMessage = init.closePostMessage === undefined ? undefined : init.closePostMessage === true;
     this.lastSeen = init.joinedAt;
     this.connected = true;
   }
