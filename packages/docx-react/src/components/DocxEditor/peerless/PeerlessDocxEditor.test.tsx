@@ -3048,8 +3048,7 @@ test('hybrid opt-in remounts the editor when toggled', async () => {
   expect(workers).toHaveLength(1);
 });
 
-async function workerPasteMenu() {
-  const fragment = { paragraphs: [{ text: 'Rich sample' }] };
+async function workerPasteMenu(fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Rich sample' }] }) {
   const read = mock(async () => [{
     types: ['text/html'],
     getType: async () => new Blob([clipboardHtml.clipboardFragmentHtml(fragment)]),
@@ -3068,8 +3067,8 @@ async function workerPasteMenu() {
   const arrow = view.queryByRole('button', { name: 'Paste options' });
   expect(arrow).not.toBeNull();
   fireEvent.click(arrow!);
-  const [paste, plain] = within(view.getByRole('menu', { name: 'Paste options' })).getAllByRole('menuitem');
-  return { view, paste, plain, read, readText };
+  const [paste, merge, plain] = within(view.getByRole('menu', { name: 'Paste options' })).getAllByRole('menuitem');
+  return { view, paste, merge, plain, read, readText };
 }
 
 test('worker Paste reads a rich fragment once', async () => {
@@ -3094,6 +3093,25 @@ test('the shared worker Paste command currently reads twice when the clipboard h
   expect(read).toHaveBeenCalledTimes(1);
   expect(readText).toHaveBeenCalledTimes(1);
   expect(read.mock.calls.length + readText.mock.calls.length).toBe(2);
+});
+
+test('worker Merge Formatting reads once and pastes with the formatting at the caret', async () => {
+  const source: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Rich sample', runs: [
+    { text: 'Rich', format: { other: { bold: true, fontSize: { size: 40 }, textColor: { rgb: 'FF0000' } } } },
+    { text: ' sample', format: { other: { fontSize: { size: 40 } } } },
+  ] }] };
+  const { merge, read, readText } = await workerPasteMenu(source);
+  const recorded = mock((..._paste: unknown[]) => {});
+  (surface.mock.calls.at(-1)![0] as { pasteRecorder: { current: unknown } }).pasteRecorder.current = recorded;
+  expect(merge!.textContent).toBe('Merge Formatting');
+  fireEvent.click(merge!);
+  await waitFor(() => expect(workers[0]!.text).toBe('Rich sample'));
+  const pasted = requests.flatMap(request => request.type === 'edit' && request.command.kind === 'pasteFragment' ? [request.command.payload] : []);
+  expect(pasted).toEqual([expect.objectContaining({ merge: true, fragment: { paragraphs: [{ text: 'Rich sample', runs: [
+    { text: 'Rich', format: { other: { bold: true } } }, { text: ' sample', format: { other: {} } },
+  ] }] } })]);
+  expect(recorded.mock.calls).toEqual([[source, expect.objectContaining({ status: 'submitted' }), 'merge']]);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
 });
 
 test('worker Paste text only reads plain text once', async () => {

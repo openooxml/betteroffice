@@ -1663,8 +1663,8 @@ function mountPasteOptions() {
   };
   const recorder: { current: PeerlessPasteRecorder | null } = { current: null };
   const admitted: { current: PeerlessInputAdmission | null } = { current: null };
-  const record = (fragment: DocxClipboardFragment) => {
-    recorder.current?.(fragment, submitPasteFragment(admitted.current!, fragment, { source: 'paste', fence: true }, () => {}));
+  const record = (fragment: DocxClipboardFragment, pastedAs?: 'merge') => {
+    recorder.current?.(fragment, submitPasteFragment(admitted.current!, fragment, { source: 'paste', fence: true }, () => {}), pastedAs);
   };
   const input = mount(false, {
     caretHostRef: { current: host }, pasteRecorder: recorder,
@@ -1709,6 +1709,23 @@ test('pasting formatted external HTML submits its runs and shows Paste Options',
     await paste.settle(0, 'applied', { anchor: end, focus: end });
     paste.present(1);
     await waitFor(() => expect(paste.control()).not.toBeNull());
+  } finally {
+    paste.dispose();
+  }
+});
+
+test('Paste Options after a merged paste show Merge Formatting as the current choice', async () => {
+  const paste = mountPasteOptions();
+  const end = { story: 'body', paraId: 'a', offset: 4 };
+  try {
+    act(() => paste.record(boldFragment(), 'merge'));
+    await paste.settle(0, 'applied', { anchor: end, focus: end });
+    paste.present(1);
+    await waitFor(() => expect(paste.control()).not.toBeNull());
+    act(() => { paste.control()!.querySelector('button')!.click(); });
+    await waitFor(() => expect(paste.control()!.querySelector('[role="menuitemradio"]')).not.toBeNull());
+    const checked = Array.from(paste.control()!.querySelectorAll('[role="menuitemradio"][aria-checked="true"]'));
+    expect(checked.map((item) => item.textContent)).toEqual([expect.stringContaining('Merge Formatting')]);
   } finally {
     paste.dispose();
   }

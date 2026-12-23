@@ -10,6 +10,7 @@ import { normalizeInputEvent } from './inputEvents';
 import { admitInputIntents, submitPasteFragment, type PeerlessAdmissionOptions, type PeerlessAdmissionResult } from './inputAdmission';
 import { isPasteFragmentAllowed } from './clipboard';
 import { readClipboardFragment } from '../internals/clipboardHtml';
+import { mergeFormattingFragment } from '../pasteOptions/clipboardFragmentTransforms';
 import { WorkerObjectDialog } from './WorkerObjectDialog';
 import type { PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
@@ -178,6 +179,7 @@ export function useWorkerContextMenu(options: {
     opened: PeerlessViewSnapshot,
     refuseMenuPaste: ((error: unknown) => void) | undefined,
     clipboardText?: Promise<string>,
+    merge = false,
   ) => {
     const canPaste = () => {
       if (current !== options.binding()) throw new Error('Document was replaced');
@@ -206,11 +208,11 @@ export function useWorkerContextMenu(options: {
       if (fragment) {
         if (!canPaste()) return;
         if (isPasteFragmentAllowed(options.commands, fragment)) {
-          const submission = submitPasteFragment(current.admission, fragment, submissionOptions, () => {
+          const submission = submitPasteFragment(current.admission, merge ? mergeFormattingFragment(fragment) : fragment, submissionOptions, () => {
             if (!refuseMenuPaste) options.onPasteRefused?.();
-          });
+          }, merge);
           if (refuseMenuPaste) watchMenuPaste(submission, refuseMenuPaste);
-          notifyPaste(() => options.recordPaste?.(fragment, submission));
+          notifyPaste(() => options.recordPaste?.(fragment, submission, merge ? 'merge' : undefined));
           return;
         }
       }
@@ -230,13 +232,13 @@ export function useWorkerContextMenu(options: {
     current.commands.submit({ kind: 'navigate', payload: { unit: 'document-boundary', direction: 'forward', extend: true } }, { source: 'selection', fence: true });
   };
   /** Runs a clipboard or select-all command from a remapped shortcut. */
-  const input = async (id: 'cut' | 'copy' | 'paste' | 'pasteAsPlainText' | 'selectAll', clipboardText?: Promise<string>): Promise<DocxCommandResult> => {
+  const input = async (id: 'cut' | 'copy' | 'paste' | 'pasteAsPlainText' | 'selectAll', clipboardText?: Promise<string>, merge = false): Promise<DocxCommandResult> => {
     const current = options.binding();
     if (!current) return { ok: false, failure: { code: 'editor-unavailable', message: options.environment().translate('commands.reasons.commandFailed') } };
     try {
       if (id === 'copy' || id === 'cut') await options.clipboard(id === 'cut');
       else if (id === 'selectAll') selectAll(current);
-      else await pasteClipboard(current, id, structuredClone(current.viewStore.getSnapshot()), undefined, clipboardText);
+      else await pasteClipboard(current, id, structuredClone(current.viewStore.getSnapshot()), undefined, clipboardText, merge);
       return { ok: true, status: 'executed' };
     } catch {
       return { ok: false, failure: { code: 'command-failed', message: options.environment().translate('commands.reasons.commandFailed') } };

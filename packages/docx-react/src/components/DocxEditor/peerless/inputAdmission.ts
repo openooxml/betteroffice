@@ -810,7 +810,8 @@ export function submitPasteFragment(
   admission: PeerlessInputAdmission,
   fragment: DocxClipboardFragment,
   options: PeerlessAdmissionOptions,
-  onRefused: () => void
+  onRefused: () => void,
+  merge = false
 ): PeerlessAdmissionResult {
   const watch = (result: PeerlessAdmissionResult): void => {
     if (result.status === 'submitted') {
@@ -819,7 +820,7 @@ export function submitPasteFragment(
       void result.released.then(watch, () => {});
     }
   };
-  const submission = admitIntent(admission, { kind: 'pasteFragment', payload: { fragment } }, options);
+  const submission = admitIntent(admission, { kind: 'pasteFragment', payload: { fragment, ...(merge ? { merge: true as const } : {}) } }, options);
   watch(submission);
   return submission;
 }

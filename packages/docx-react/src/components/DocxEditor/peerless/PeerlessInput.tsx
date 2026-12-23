@@ -19,12 +19,13 @@ import { usePasteOptions } from '../pasteOptions/usePasteOptions';
 const LazyPasteOptionsControl = lazy(() => import('../pasteOptions/PasteOptionsControl'));
 
 /** @internal Records a submitted fragment paste so Paste Options can offer it once the worker applied that paste. */
-export type PeerlessPasteRecorder = (fragment: DocxClipboardFragment, submission: PeerlessAdmissionResult) => void;
+export type PeerlessPasteRecorder = (fragment: DocxClipboardFragment, submission: PeerlessAdmissionResult, pastedAs?: PasteFormattingOption) => void;
 
 type PastePoint = DocxCommandSelection['focus'];
 
 type PasteRecord = {
   fragment: DocxClipboardFragment;
+  pastedAs?: PasteFormattingOption;
   offered: readonly PasteFormattingOption[];
   ticket: CommandTicket | null;
   end: PastePoint | null;
@@ -207,7 +208,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
   });
   const pasteOptionsRef = useRef(pasteOptions);
   pasteOptionsRef.current = pasteOptions;
-  const recordPaste = useCallback<PeerlessPasteRecorder>((fragment, submission) => {
+  const recordPaste = useCallback<PeerlessPasteRecorder>((fragment, submission, pastedAs) => {
     pasteOptionsRef.current.dismiss();
     if (callbacks.current.pasteOptions === false) return;
     if (viewStore.getRecovering?.() === true) return;
@@ -215,7 +216,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
     const offered = pasteOptionsOffered(fragment);
     if (offered.length === 0) return;
     awaitPaste({
-      fragment: structuredClone(fragment), offered, ticket: null, end: null,
+      fragment: structuredClone(fragment), pastedAs, offered, ticket: null, end: null,
       version: view.version, incarnation: view.identity.incarnation, reveal: 'show',
       landed: null, queued: null, waiting: null, composition: null,
     }, submission);
@@ -303,7 +304,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       const caret = caretPoint(state.workerSelection);
       if (shown?.end && caret && samePoint(caret, shown.end) && state.version === shown.version) {
         const anchorPos = { left: (bounds?.left ?? 0) + focus.x * zoom + 6, top: top + height + 4 };
-        if (shown.reveal === 'show') pasteOptionsRef.current.show(anchorPos, shown.offered);
+        if (shown.reveal === 'show') pasteOptionsRef.current.show(anchorPos, shown.offered, shown.pastedAs);
         else if (shown.reveal === 'anchor' || pasteOptionsRef.current.visible) pasteOptionsRef.current.setAnchor(anchorPos);
         shown.reveal = null;
       }

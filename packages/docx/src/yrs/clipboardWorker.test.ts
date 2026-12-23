@@ -657,6 +657,46 @@ for (const option of ['keep source', 'merge formatting', 'keep text only'] as co
   }, TIMEOUT);
 }
 
+for (const suggesting of [undefined, { name: 'Ada', date: '2026-01-01T00:00:00Z' }]) {
+  test(`a merged ${suggesting ? 'suggested ' : ''}paste takes the text before it, keeps its own emphasis and undoes in one step`, async () => {
+    const { client, engine } = await openTableWorker();
+    try {
+      let version = 0;
+      let seq = 0;
+      const last = engine.paragraphs('body').at(-1)!;
+      const span = engine.geometryReader.locateParagraph('body', last.paraId);
+      const at = { story: 'body', paraId: last.paraId, offset: span.end - span.start };
+      engine.formatRange({ story: 'body', start: { ...at, offset: 0 }, end: at }, { other: { fontSize: { size: 36 }, textColor: { rgb: '0000FF' } } });
+      const texts = () => engine.storySegments('body').flatMap((segment) => segment.kind === 'text' ? [segment] : []);
+      const before = texts();
+      const pasted = await client.edit(intent(++seq, version, 'pasteFragment', {
+        selection: { anchor: at, focus: at },
+        ...(suggesting ? { suggesting } : {}),
+        fragment: { paragraphs: [{ text: 'one two', runs: [
+          { text: 'one ', format: { other: {} } }, { text: 'two', format: { other: { bold: true } } },
+        ] }] },
+        merge: true,
+      }));
+      expect(pasted.outcomes[0]?.status).toBe('applied');
+      version = pasted.version;
+      expect(texts().map((segment) => segment.text).join('')).toBe(`${last.text}one two`);
+      expect(texts().every((segment) => JSON.stringify(segment.attributes.fontSize) === JSON.stringify(before.at(-1)!.attributes.fontSize) &&
+        JSON.stringify(segment.attributes.textColor) === JSON.stringify(before.at(-1)!.attributes.textColor))).toBe(true);
+      expect(texts().filter((segment) => segment.attributes.bold === true).map((segment) => segment.text)).toEqual(['two']);
+      expect(texts().filter((segment) => segment.attributes.ins).map((segment) => segment.text).join('')).toBe(suggesting ? 'one two' : '');
+      const undone = await client.edit(intent(++seq, version, 'undo', {}));
+      expect(undone.outcomes[0]?.status).toBe('applied');
+      expect(texts()).toEqual(before);
+      const refused = await client.edit(intent(++seq, undone.version, 'pasteFragment', {
+        selection: { anchor: at, focus: at }, fragment: { paragraphs: [{ text: 'x' }] }, merge: 'yes' as never,
+      }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    } finally {
+      client.destroy();
+    }
+  }, TIMEOUT);
+}
+
 for (const selected of [true, false]) {
   test(`suggesting keep text only ${selected ? 'over a selection leaves the struck original as it was' : 'at a caret formats only the inserted text'}`, async () => {
     const { client, engine } = await openTableWorker();
