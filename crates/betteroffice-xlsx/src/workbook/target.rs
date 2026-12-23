@@ -589,9 +589,9 @@ impl Workbook {
             EditOperation::SetRowHeight { .. } | EditOperation::SetRowsHidden { .. } => {
                 self.layout_protection_refusal(target.sheet, "formatRows")
             }
-            EditOperation::MergeCells { .. } | EditOperation::UnmergeCells { .. } => {
-                self.sheet_write_refusal(target.sheet)
-            }
+            EditOperation::MergeCells { .. }
+            | EditOperation::UnmergeCells { .. }
+            | EditOperation::AddTable { .. } => self.sheet_write_refusal(target.sheet),
             EditOperation::SetAutoFilter { .. } => {
                 self.layout_protection_refusal(target.sheet, "autoFilter")
             }
@@ -721,6 +721,7 @@ impl Workbook {
             Op::DeleteRows { sheet, .. } => (sheet, "deleteRows", "deleting rows"),
             Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),
             Op::DeleteCols { sheet, .. } => (sheet, "deleteColumns", "deleting columns"),
+            Op::AddTable { sheet, .. } => (sheet, "", "adding tables"),
             _ => return Ok(()),
         };
         let (Some(origin), Some(slot)) = (

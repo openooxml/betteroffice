@@ -1,6 +1,7 @@
 //! invertible op log: undo/redo, provenance-tagged proposals, and address
 //! remapping. applying an op returns its inverse, so history is replay.
 
+mod add_table;
 mod apply;
 mod conditional_formats;
 mod formatting;

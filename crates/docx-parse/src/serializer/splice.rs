@@ -1,6 +1,7 @@
 //! Story parts written as their source XML with only the paragraphs a save changed re-serialized.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -385,14 +386,23 @@ fn written_neighbours(order: &[Option<u32>]) -> BTreeSet<u32> {
 /// and the source's without the comment markers `unloaded` holds.
 fn paragraph_marks<'x>(
     paragraphs: impl IntoIterator<Item = (u32, &'x str, &'x str)>,
-    neighbours: &BTreeSet<u32>,
+    order: &[Option<u32>],
     breaks: bool,
     unloaded: &CommentKeys,
+    complete_changes: bool,
 ) -> Option<BTreeMap<u32, (Marks, Marks)>> {
     let mut all = BTreeMap::new();
     for (ordinal, source, written) in paragraphs {
         all.insert(ordinal, (marks(source)?.without(unloaded), marks(written)?));
     }
+    if complete_changes {
+        for (source, written) in all.values_mut() {
+            source.comments.clear();
+            written.comments.clear();
+        }
+        return Some(all);
+    }
+    let neighbours = written_neighbours(order);
     let same = |a: &(String, String, usize), b: &(String, String, usize)| a.0 == b.0 && a.1 == b.1;
     let mut moves = BTreeMap::new();
     for (&ordinal, (source, written)) in &all {
@@ -2127,13 +2137,21 @@ pub(crate) struct SavedComments<'a> {
     pub deleted: &'a HashSet<String>,
     /// The comment markers the saved model holds anywhere in the document.
     pub held: &'a CommentKeys,
+    /// Set when a splice relying on a complete change list rewrites another paragraph.
+    pub rewritten_outside_changes: Option<&'a Cell<bool>>,
+}
+
+impl SavedComments<'_> {
+    pub(super) fn complete_changes(self) -> bool {
+        self.rewritten_outside_changes.is_some()
+    }
 }
 
 /// The comment markers of `xml` that carry an ID, by element name and canonical ID.
 fn comment_keys(xml: &str) -> CommentKeys {
     tags(xml)
         .unwrap_or_default()
-        .iter()
+        .into_iter()
         .filter(|tag| {
             !tag.end
                 && matches!(
@@ -2142,10 +2160,38 @@ fn comment_keys(xml: &str) -> CommentKeys {
                 )
         })
         .filter_map(|tag| {
-            let id = unescaped(xml, attribute(tag, "w:id")?)?;
+            let id = unescaped(xml, attribute(&tag, "w:id")?)?;
             Some((tag.name.to_owned(), canonical_id(id)))
         })
         .collect()
+}
+
+pub(super) fn changes_comment_references(
+    source: &str,
+    written: &str,
+    comment_ids: &HashSet<String>,
+) -> bool {
+    if comment_ids.is_empty() {
+        return false;
+    }
+    let counts = |xml: &str| {
+        let mut counts = HashMap::<String, usize>::new();
+        for tag in tags(xml).unwrap_or_default() {
+            if tag.end || tag.name != "w:commentReference" {
+                continue;
+            }
+            if let Some(id) = attribute(&tag, "w:id")
+                .and_then(|range| unescaped(xml, range))
+                .and_then(|id| parse_javascript_integer_prefix(&id))
+                .map(js_number)
+                && comment_ids.contains(&id)
+            {
+                *counts.entry(id).or_default() += 1;
+            }
+        }
+        counts
+    };
+    counts(source) != counts(written)
 }
 
 /// The comment markers of `source`, a story part's source XML, whose comment is not one
@@ -2157,7 +2203,7 @@ fn unloaded_comment_markers<'w>(
     written: impl IntoIterator<Item = &'w str>,
     comments: SavedComments<'_>,
 ) -> CommentKeys {
-    if !source.contains("<w:comment") {
+    if comments.complete_changes() || !source.contains("<w:comment") {
         return CommentKeys::new();
     }
     let written: CommentKeys = written.into_iter().flat_map(comment_keys).collect();
@@ -2879,30 +2925,26 @@ fn splice_story_part_inner(
     }
     let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
     let source: &str = &source;
-    let planned: BTreeSet<u32> = part.changed.iter().copied().collect();
-    let mut patched_recording;
-    let recorded = if patched.is_empty() {
-        recorded
-    } else {
-        patched_recording = recorded.clone();
-        for (&ordinal, xml) in patched {
-            if !planned.contains(&ordinal) {
-                return None;
-            }
-            let projected = recorded.written.get(&ordinal)?;
-            let id = assignments
-                .get(&ordinal)
-                .cloned()
-                .or_else(|| paragraph_occurrences(projected)?.first()?.para_id.clone());
-            let xml = if let Some(id) = id {
-                patch_paragraph_ids(xml, &BTreeMap::from([(0, id)]), false)?
-            } else {
-                xml.clone()
-            };
-            patched_recording.written.insert(ordinal, xml);
+    let inserted = placed(recorded, &part.inserted)?;
+    let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+    let mut recording = Cow::Borrowed(recorded);
+    for (&ordinal, xml) in patched {
+        if !changed.contains(&ordinal) {
+            return None;
         }
-        &patched_recording
-    };
+        let projected = recorded.written.get(&ordinal)?;
+        let id = assignments
+            .get(&ordinal)
+            .cloned()
+            .or_else(|| paragraph_occurrences(projected)?.first()?.para_id.clone());
+        let xml = if let Some(id) = id {
+            patch_paragraph_ids(xml, &BTreeMap::from([(0, id)]), false)?
+        } else {
+            xml.clone()
+        };
+        recording.to_mut().written.insert(ordinal, xml);
+    }
+    let recorded = recording.as_ref();
     let written = &recorded.written;
     let removed: BTreeSet<u32> = part.removed.iter().copied().collect();
     if written.len() != part.paragraphs.len()
@@ -2915,8 +2957,6 @@ fn splice_story_part_inner(
     {
         return None;
     }
-    let inserted = placed(recorded, &part.inserted)?;
-    let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
     let occurrences = paragraph_occurrences(source)?;
     let rows = row_edits(
         source,
@@ -2954,6 +2994,7 @@ fn splice_story_part_inner(
         return None;
     }
     let mut replaced = BTreeSet::new();
+    let mut expanded = false;
     let mut ranged = BTreeSet::new();
     let unloaded = unloaded_comment_markers(
         source,
@@ -2965,9 +3006,10 @@ fn splice_story_part_inner(
             .iter()
             .filter(|(ordinal, _)| !changed.contains(*ordinal))
             .map(|(&ordinal, xml)| (ordinal, &source[spans[&ordinal].clone()], xml.as_str())),
-        &written_neighbours(&recorded.order),
+        &recorded.order,
         breaks,
         &unloaded,
+        options.comments.complete_changes(),
     )?;
     for (&ordinal, xml) in written {
         ooxml_opc::progress::tick();
@@ -2980,12 +3022,14 @@ fn splice_story_part_inner(
         if retained.admit(wanted, breaks) {
             continue;
         }
-        let rangeable = changed_comment_ranges(paragraph, xml, &unloaded).is_some_and(|patched| {
-            marks(&patched).is_some_and(|marks| marks.without(&unloaded).admit(wanted, breaks))
-        });
+        let rangeable = !options.comments.complete_changes()
+            && changed_comment_ranges(paragraph, xml, &unloaded).is_some_and(|patched| {
+                marks(&patched).is_some_and(|marks| marks.without(&unloaded).admit(wanted, breaks))
+            });
         if rangeable {
             ranged.insert(ordinal);
         } else {
+            expanded = true;
             replaced.insert(ordinal);
         }
     }
@@ -3015,14 +3059,10 @@ fn splice_story_part_inner(
             }
         }
     });
-    let mut restored_recording;
-    let recorded = if restorations.is_empty() {
-        recorded
-    } else {
-        restored_recording = recorded.clone();
-        restored_recording.written.extend(restorations);
-        &restored_recording
-    };
+    if !restorations.is_empty() {
+        recording.to_mut().written.extend(restorations);
+    }
+    let recorded = recording.as_ref();
     let written = &recorded.written;
     let anchors: BTreeSet<u32> = inserted
         .iter()
@@ -3250,6 +3290,7 @@ fn splice_story_part_inner(
         edits.push((offset..offset, rank, (*xml).to_owned()));
     }
     admit_fragment_namespaces(&source, serialized, &edits)?;
+    keep_paragraph_sections(&source, serialized, recorded, &mut edits);
     let edits = edits
         .iter()
         .map(|(range, rank, xml)| (range.clone(), *rank, xml.as_str()))
@@ -3263,7 +3304,114 @@ fn splice_story_part_inner(
         return None;
     }
     options.replace_reasons.extend(tables.reasons);
+    if expanded
+        && let Some(extra) = options.comments.rewritten_outside_changes
+        && !replaced.is_subset(&changed)
+    {
+        extra.set(true);
+    }
     Some(output)
+}
+
+fn section_parent(open: &[&Tag<'_>], inherited: &BTreeMap<String, String>) -> bool {
+    let [root, body, controls @ ..] = open else {
+        return false;
+    };
+    root.name == "w:document"
+        && body.name == "w:body"
+        && controls.chunks(2).all(|pair| {
+            matches!(pair, [sdt, content] if sdt.name == "w:sdt" && content.name == "w:sdtContent")
+        })
+        && !open[1..].iter().any(|tag| {
+            declares_namespace(tag)
+                || tag.attributes.iter().any(|(name, _)| {
+                    name.starts_with("mc:")
+                        || name.split_once(':').is_some_and(|(prefix, _)| {
+                            inherited.get(prefix).map(String::as_str)
+                                == Some(crate::paragraph_identity::MC_NAMESPACE)
+                        })
+                })
+        })
+}
+
+fn keep_paragraph_sections(
+    source: &str,
+    serialized: &str,
+    recorded: &RecordedParagraphs,
+    edits: &mut [(Range<usize>, u8, String)],
+) {
+    if recorded.sections.is_empty() {
+        return;
+    }
+    let Some(tags) = tags(source) else {
+        return;
+    };
+    let Some(root) = tags.first() else {
+        return;
+    };
+    let mut inherited = BTreeMap::new();
+    for (name, range) in &root.attributes {
+        if let Some(prefix) = name
+            .strip_prefix("xmlns:")
+            .or_else(|| (*name == "xmlns").then_some(""))
+        {
+            let Some(uri) = unescaped(source, range.clone()) else {
+                return;
+            };
+            let expected = match prefix {
+                "a" => Some(crate::xml::namespaces::A),
+                "pic" => Some(crate::xml::namespaces::PIC),
+                _ => crate::xml::canonical_namespace(prefix),
+            };
+            if let Some(expected) = expected
+                && uri != expected
+                && crate::xml::strict_namespace(expected) != Some(uri.as_str())
+            {
+                return;
+            }
+            inherited.insert(prefix.to_owned(), uri);
+        }
+    }
+    if inherited.get("w").map(String::as_str) != Some(W_NAMESPACE) {
+        return;
+    }
+    let mut replacements: HashMap<_, _> = edits
+        .iter_mut()
+        .filter(|(range, rank, _)| *rank == 2 && !range.is_empty())
+        .map(|edit| (edit.0.start, edit))
+        .collect();
+    let mut open: Vec<&Tag<'_>> = Vec::new();
+    let mut next = 0u32;
+    for tag in &tags {
+        if tag.end {
+            open.pop();
+            continue;
+        }
+        if tag.name == "w:p" {
+            let ordinal = next;
+            next += 1;
+            if let Some(properties) = recorded.sections.get(&ordinal)
+                && section_parent(&open, &inherited)
+                && let Some(edit) = replacements.remove(&tag.range.start)
+                && let Some(kept) = super::section_patch::keep_paragraph_section(
+                    &source[edit.0.clone()],
+                    &edit.2,
+                    properties,
+                    &inherited,
+                )
+            {
+                let candidate = (edit.0.clone(), edit.1, kept);
+                if admit_fragment_namespaces(source, serialized, std::slice::from_ref(&candidate))
+                    .is_some()
+                {
+                    *edit = candidate;
+                }
+            }
+        }
+        if !tag.empty {
+            open.push(tag);
+        }
+    }
 }
 
 fn admit_fragment_namespaces(
@@ -3533,10 +3681,12 @@ pub(crate) fn replace_story_part(
     );
     let kept_marks = paragraph_marks(
         unchanged,
-        &written_neighbours(&recorded.order),
+        &recorded.order,
         breaks,
         &unloaded,
+        comments.complete_changes(),
     )?;
+    let mut rewritten_outside_changes = false;
     for (&ordinal, xml) in &recorded.written {
         if rows.removed.contains(&ordinal) {
             continue;
@@ -3546,7 +3696,8 @@ pub(crate) fn replace_story_part(
         let kept = kept_marks
             .get(&ordinal)
             .is_some_and(|(retained, wanted)| retained.admit(wanted, breaks));
-        if changed.contains(&ordinal) || !kept {
+        let edited_content = changed.contains(&ordinal);
+        if edited_content || !kept {
             let mut xml = if let Some(patched) = patched.get(&ordinal) {
                 let id = assignments
                     .get(&ordinal)
@@ -3566,7 +3717,7 @@ pub(crate) fn replace_story_part(
                 replacement_xml(&scopes, range.start, serialized, xml)?
             };
             let edited = format_only.contains(&ordinal);
-            if edited || (formatting_alone && !changed.contains(&ordinal)) {
+            if edited || (formatting_alone && !edited_content) {
                 let restored = match format_edit(paragraph, &xml) {
                     Ok(Cow::Borrowed(_)) => None,
                     Ok(Cow::Owned(restored)) if edited => Some(restored),
@@ -3587,6 +3738,7 @@ pub(crate) fn replace_story_part(
             {
                 xml = carried;
             }
+            rewritten_outside_changes |= !edited_content;
             edits.push((range, 2, xml));
         }
     }
@@ -3625,11 +3777,17 @@ pub(crate) fn replace_story_part(
         reasons.push("field: replacement changes the field characters around it".to_owned());
         return None;
     }
+    keep_paragraph_sections(&source, serialized, recorded, &mut edits);
     let edits = edits
         .iter()
         .map(|(range, rank, xml)| (range.clone(), *rank, xml.as_str()))
         .collect();
     let fragments = splice_fragments(&source, edits)?;
+    if let Some(extra) = comments.rewritten_outside_changes
+        && rewritten_outside_changes
+    {
+        extra.set(true);
+    }
     Some(fragments.concat())
 }
 
@@ -3989,6 +4147,7 @@ mod tests {
         SavedComments {
             deleted: &DELETED,
             held: &HELD,
+            rewritten_outside_changes: None,
         }
     }
 
@@ -4075,6 +4234,7 @@ mod tests {
         let comments = SavedComments {
             deleted: &deleted,
             held: &held,
+            rewritten_outside_changes: None,
         };
         let unloaded = unloaded_comment_markers(source, [written], comments);
         assert_eq!(
@@ -4119,6 +4279,20 @@ mod tests {
         deleted: &[&str],
         held: &CommentKeys,
     ) -> [Option<String>; 2] {
+        let deleted = deleted.iter().map(|id| (*id).to_owned()).collect();
+        let comments = SavedComments {
+            deleted: &deleted,
+            held,
+            rewritten_outside_changes: None,
+        };
+        splice_neighbours(first, written, comments).map(|(saved, _)| saved)
+    }
+
+    fn splice_neighbours(
+        first: &str,
+        written: &str,
+        comments: SavedComments<'_>,
+    ) -> [(Option<String>, bool); 2] {
         let source = body(&format!("{first}{NEIGHBOUR}"));
         let mut recorded = RecordedParagraphs::default();
         for (ordinal, xml) in [written, NEIGHBOUR_EDITED].into_iter().enumerate() {
@@ -4139,14 +4313,9 @@ mod tests {
             legacy_paragraphs: Vec::new(),
             table_patches: Vec::new(),
         };
-        let deleted: HashSet<String> = deleted.iter().map(|id| (*id).to_owned()).collect();
-        let comments = SavedComments {
-            deleted: &deleted,
-            held,
-        };
         let none = BTreeMap::new();
-        [
-            splice_story_part(
+        [splice_story_part, replace_story_part].map(|splice| {
+            let saved = splice(
                 &source,
                 &serialized,
                 &recorded,
@@ -4155,18 +4324,42 @@ mod tests {
                 &none,
                 &mut Vec::new(),
                 comments,
-            ),
-            replace_story_part(
-                &source,
-                &serialized,
-                &recorded,
-                &part,
-                &none,
-                &none,
-                &mut Vec::new(),
-                comments,
-            ),
-        ]
+            );
+            let extra = comments.rewritten_outside_changes.is_some_and(Cell::take);
+            (saved, extra)
+        })
+    }
+
+    #[test]
+    fn both_splices_keep_repeated_references_outside_a_complete_change_list() {
+        let first = sourced(&format!("{NOTED}{REFERENCE}{REFERENCE}"));
+        let written = rewritten(&format!("{NOTED}{REFERENCE}"));
+        let extra = Cell::new(false);
+        let comments = SavedComments {
+            rewritten_outside_changes: Some(&extra),
+            ..no_comments()
+        };
+        for (saved, extra) in splice_neighbours(&first, &written, comments) {
+            assert_eq!(saved, Some(body(&format!("{first}{NEIGHBOUR_EDITED}"))));
+            assert!(!extra);
+        }
+    }
+
+    #[test]
+    fn a_new_note_reference_forces_a_rewrite_outside_the_change_list() {
+        let first = sourced(NOTED_SECOND);
+        let written = rewritten(&format!(
+            r#"{NOTED_SECOND}<w:r><w:footnoteReference w:id="3"/></w:r>"#
+        ));
+        let extra = Cell::new(false);
+        let comments = SavedComments {
+            rewritten_outside_changes: Some(&extra),
+            ..no_comments()
+        };
+        for (saved, extra) in splice_neighbours(&first, &written, comments) {
+            assert!(saved.unwrap().contains("w:footnoteReference"));
+            assert!(extra);
+        }
     }
 
     #[test]

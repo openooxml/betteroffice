@@ -2864,6 +2864,25 @@ describe('async XLSX structure commands', () => {
     await editor.active('Sheet5');
   });
 
+  it('names a picture when deleting the row containing it is refused on a sheet without charts', async () => {
+    const bytes = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='),
+      (char) => char.charCodeAt(0),
+    );
+    const { file } = await mediaTestWorkbook([{ name: 'image1.png', extension: 'png', mime: 'image/png', bytes }]);
+    const editor = await mountStructure(file);
+    const before = await editor.snapshot();
+    const nameBox = editor.view.getByTestId('xlsx-name-box') as HTMLInputElement;
+    fireEvent.change(nameBox, { target: { value: 'A2' } });
+    fireEvent.keyDown(nameBox, { key: 'Enter' });
+    await waitFor(() => expect(nameBox.value).toBe('A2'), MOUNTED);
+
+    expect(await editor.execute('deleteRows', null))
+      .toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+    expect(editor.view.getByTestId('xlsx-input-refusal').textContent).toContain('picture');
+    expect(await editor.snapshot()).toEqual(before);
+  });
+
   it('recovers from a structural refusal that names a sheet with a line break', async () => {
     const file = await hostProposalWorkbook([{ name: 'Review' }, { name: 'Other_x000A_Sheet' }]);
     const zip = await JSZip.loadAsync(file);
@@ -3036,7 +3055,7 @@ describe('async XLSX structure commands', () => {
         fireEvent.change(input, { target: { value: 'Refused' } });
         fireEvent.keyDown(input, { key: 'Enter' });
         await waitFor(() => expect(editor.view.getByTestId('xlsx-input-refusal').textContent)
-          .toBe("This edit can't be applied: a chart uses cells it would move. The workbook is unchanged."), MOUNTED);
+          .toBe("This edit can't be applied: a chart, picture or shape uses cells it would move. The workbook is unchanged."), MOUNTED);
         expect(await editor.snapshot()).toEqual(initial);
       }
     } finally { opening.mockRestore(); }
@@ -5370,13 +5389,14 @@ describe('async editor host props', () => {
   }
 });
 
-async function mediaTestWorkbook() {
-  const zip = await JSZip.loadAsync(await hostProposalWorkbook([{ name: 'Pictures' }]));
-  const pictures = [
+async function mediaTestWorkbook(
+  pictures = [
     { name: '\uFFFD.png', extension: 'png', mime: 'image/png', bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) },
     { name: 'image2.jpg', extension: 'jpg', mime: 'image/jpeg', bytes: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9) },
     { name: 'image3.wmf', extension: 'wmf', mime: 'image/x-wmf', bytes: Uint8Array.of(0xd7, 0xcd, 0xc6, 0x9a) },
-  ];
+  ],
+) {
+  const zip = await JSZip.loadAsync(await hostProposalWorkbook([{ name: 'Pictures' }]));
   const officeRels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const relationships = (links: string) =>
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${links}</Relationships>`;
