@@ -146,6 +146,11 @@ fn export_options(options: &str) -> PyResult<PptxExportOptions> {
         .map_err(|error| PyValueError::new_err(format!("invalid export options: {error}")))
 }
 
+fn parse_markdown_options(options: &str) -> PyResult<PptxMarkdownOptions> {
+    serde_json::from_str(options)
+        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))
+}
+
 /// Keeps a headless export's refusal as data; unreadable bytes raise `ParseError`.
 fn refusal_as_data<T>(outcome: Result<T, CoreError>) -> PyResult<Result<T, CoreExportError>> {
     match outcome {
@@ -176,17 +181,22 @@ fn export_pptx_structured_json(
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
-/// `export_pptx_structured_json` rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 #[pyfunction]
+#[pyo3(signature = (data, options, markdown_options = "{}"))]
 fn export_pptx_markdown_json(
     py: Python<'_>,
     data: &Bound<'_, PyBytes>,
     options: &str,
+    markdown_options: &str,
 ) -> PyResult<String> {
     let options = export_options(options)?;
+    let markdown = parse_markdown_options(markdown_options)?;
     let data = borrow_bytes(data);
     let data: &[u8] = &data;
-    let outcome = py.detach(move || betteroffice_pptx::export_pptx_markdown(data, &options));
+    let outcome = py.detach(move || {
+        betteroffice_pptx::export_pptx_markdown_with_options(data, &options, &markdown)
+    });
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
@@ -196,8 +206,7 @@ fn export_pptx_markdown_json(
 fn render_pptx_markdown_json(py: Python<'_>, content: &str, options: &str) -> PyResult<String> {
     let content: PptxStructuredContent = serde_json::from_str(content)
         .map_err(|error| PyValueError::new_err(format!("invalid structured content: {error}")))?;
-    let options: PptxMarkdownOptions = serde_json::from_str(options)
-        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))?;
+    let options = parse_markdown_options(options)?;
     let outcome = py.detach(move || betteroffice_pptx::render_pptx_markdown(&content, &options));
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
@@ -3078,12 +3087,14 @@ impl PyPresentation {
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }
 
-    /// `export_structured_json` rendered as Markdown from the same read.
-    fn export_markdown_json(&self, options: &str) -> PyResult<String> {
+    /// Exports the committed deck as Markdown with versioned anchors.
+    #[pyo3(signature = (options, markdown_options = "{}"))]
+    fn export_markdown_json(&self, options: &str, markdown_options: &str) -> PyResult<String> {
         let options = export_options(options)?;
+        let markdown = parse_markdown_options(markdown_options)?;
         let outcome = self
             .presentation
-            .export_markdown(&options)
+            .export_markdown_with_options(&options, &markdown)
             .map_err(map_error)?;
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }

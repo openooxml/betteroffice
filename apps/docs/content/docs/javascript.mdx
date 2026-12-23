@@ -1156,12 +1156,12 @@ most 64 MiB, searches marking the cut with `truncated`.
 
 ### PPTX structured export
 
-`exportStructured()` returns the committed deck as JSON with the version it was
-read at, and `exportMarkdown()` renders that same read as Markdown; neither
-flushes input or changes anything. The `PptxEditor` editor API has both too, run after pending input.
-`exportPptxStructured(bytes)`,
-`exportPptxMarkdown(bytes)` and `renderPptxMarkdown(content)` do the same
-headless, anchored to the returned snapshot.
+`exportStructured()` and `exportMarkdown(options?, markdownOptions?)` return the
+committed deck as JSON or Markdown with the version read. Neither flushes input
+or changes anything. The `PptxEditor` API flushes pending input before calling
+either method. `exportPptxStructured(bytes)`,
+`exportPptxMarkdown(bytes, options?, markdownOptions?)` and
+`renderPptxMarkdown(content)` do the same headless, anchored to the returned snapshot.
 
 ```ts
 import { exportPptxMarkdown } from "@betteroffice/pptx";
@@ -1182,9 +1182,16 @@ carries an anchor (`range` anchors are batch text targets in `readContent()`
 offsets) and, when read from the file, its source part, SHA-256 and element
 path. Hidden slides and shapes, notes and comments are explicit options, layout
 and master content is not exported, and every omission is a diagnostic.
-`maxBlocks` and `maxBytes` stop the export at a whole record and set
-`truncated`. Markdown marks each
-block with `<!-- pptx-export:N -->`, mapped back to its source in `anchors`.
+`maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
+Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
+export short, `truncated` is true. In Markdown, a table that does not fit ends
+after its last complete row. If fewer than two rows fit, the table is left out.
+Each `<!-- pptx-export:N -->` marker maps a block back to its source in `anchors`.
+Markers are on by default. Pass `{ blockMarkers: false }` as the optional last
+argument to `exportMarkdown`, `exportPptxMarkdown` or
+`renderPptxMarkdown(content, markdownOptions)` to omit numbered comments and
+return empty `anchors`. The smaller supplied `maxBytes` applies, defaulting to
+8 MiB.
 
 ## Edit XLSX in version-checked batches
 
