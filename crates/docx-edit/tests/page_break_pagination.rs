@@ -846,6 +846,7 @@ fn assert_hidden_section_number(engine: &EngineSession, request: &Value, mark: &
     assert!(primitives.all(|item| item["listMarker"] != true && item["text"] != "1."));
 }
 
+const CONTINUOUS: &str = r#"<w:type w:val="continuous"/>"#;
 const TWO_COLUMNS: &str = r#"<w:type w:val="continuous"/><w:cols w:num="2" w:space="360"/>"#;
 
 fn short_paragraphs(count: usize) -> String {
@@ -860,6 +861,17 @@ fn short_paragraphs(count: usize) -> String {
             )
         })
         .collect()
+}
+
+/// A two-column section of `count` short paragraphs, closed by the continuous break that balances it.
+fn balanced_short_paragraphs(count: usize) -> String {
+    let body = short_paragraphs(count);
+    let (before, after) = body.rsplit_once("</w:pPr>").unwrap();
+    format!(
+        "{before}{}</w:pPr>{after}<w:p/>{}",
+        section(TWO_COLUMNS),
+        section(CONTINUOUS)
+    )
 }
 
 fn short_paragraph_columns(output: &Value) -> Vec<f64> {
@@ -883,7 +895,7 @@ fn a_page_break_on_a_two_column_section_end_preserves_the_split() {
             short_paragraphs(10),
             section(TWO_COLUMNS),
             fixture::r("B"),
-            section(""),
+            section(CONTINUOUS),
         ));
         short_paragraph_columns(&output)
     };
@@ -896,11 +908,10 @@ fn a_page_break_on_a_two_column_section_end_preserves_the_split() {
 #[test]
 fn two_columns_opened_after_a_section_end_page_break_stay_unbalanced() {
     let output = render_body(&format!(
-        "<w:p>{}</w:p><w:p><w:pPr>{}</w:pPr>{PAGE_BREAK}</w:p>{}{}",
+        "<w:p>{}</w:p><w:p><w:pPr>{}</w:pPr>{PAGE_BREAK}</w:p>{}",
         fixture::r("A"),
         section(""),
-        short_paragraphs(6),
-        section(TWO_COLUMNS),
+        balanced_short_paragraphs(6),
     ));
     assert_eq!(text_page(&output, "Short"), 2);
     assert_eq!(short_paragraph_columns(&output), vec![48.0; 6]);
@@ -909,11 +920,10 @@ fn two_columns_opened_after_a_section_end_page_break_stay_unbalanced() {
 #[test]
 fn two_columns_after_a_hidden_section_mark_still_balance() {
     let output = render_body(&format!(
-        "<w:p>{}</w:p><w:p>{PAGE_BREAK}</w:p><w:p><w:pPr><w:rPr><w:vanish/></w:rPr>{}</w:pPr></w:p>{}{}",
+        "<w:p>{}</w:p><w:p>{PAGE_BREAK}</w:p><w:p><w:pPr><w:rPr><w:vanish/></w:rPr>{}</w:pPr></w:p>{}",
         fixture::r("A"),
         section(""),
-        short_paragraphs(6),
-        section(TWO_COLUMNS),
+        balanced_short_paragraphs(6),
     ));
     assert_eq!(output["measured"][2]["block"]["kind"], "pageBreak");
     assert_eq!(output["measured"][3]["block"]["kind"], "sectionBreak");
