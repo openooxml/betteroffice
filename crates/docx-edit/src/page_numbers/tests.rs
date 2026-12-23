@@ -593,7 +593,8 @@ fn undo_and_redo_keep_a_number_with_its_entry_through_a_split() {
     for peer in [&a, &b] {
         assert_eq!(text(&peer.doc), "Intro\t9");
         let marked = super::ranges(&peer.doc.doc.transact(), BODY);
-        assert_eq!(marked[&entry], [6..7]);
+        assert_eq!(marked[&entry].len(), 1);
+        assert_eq!(marked[&entry][0], 6..7);
     }
 }
 
