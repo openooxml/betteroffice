@@ -186,20 +186,23 @@ fn source_has_text<'a>(
     symbols: Option<&BTreeMap<(usize, usize), SymbolFont>>,
 ) -> bool {
     cascade.primary = Some(body);
-    body.paragraphs.iter().enumerate().any(|(index, paragraph)| {
-        let properties = cascade.properties(index, paragraph.properties.level, None);
-        paragraph.runs.iter().enumerate().any(|(i, run)| {
-            let symbol = symbols.and_then(|fonts| fonts.get(&(index, i))).copied();
-            !run.text.trim().is_empty()
-                && display_text(
-                    &run.text,
-                    run.properties.font_family.as_deref(),
-                    properties.default_run.as_ref(),
-                    |_| symbol,
-                )
-                .is_none_or(|shown| !shown.trim().is_empty())
+    body.paragraphs
+        .iter()
+        .enumerate()
+        .any(|(index, paragraph)| {
+            let properties = cascade.properties(index, paragraph.properties.level, None);
+            paragraph.runs.iter().enumerate().any(|(i, run)| {
+                let symbol = symbols.and_then(|fonts| fonts.get(&(index, i))).copied();
+                !run.text.trim().is_empty()
+                    && display_text(
+                        &run.text,
+                        run.properties.font_family.as_deref(),
+                        properties.default_run.as_ref(),
+                        |_| symbol,
+                    )
+                    .is_none_or(|shown| !shown.trim().is_empty())
+            })
         })
-    })
 }
 
 fn fallback_body(node: &ShapeNode, cell: Option<(usize, usize)>) -> Option<&TextBody> {
@@ -2095,11 +2098,12 @@ impl<T: ReadTxn> Walker<'_, T> {
                 if open_field == Some(field_index)
                     && let Some(ExportRun {
                         anchor: PptxAnchor::Range(range),
-                        content: ExportRunKind::Field {
-                            text: cached,
-                            display_text: shown,
-                            ..
-                        },
+                        content:
+                            ExportRunKind::Field {
+                                text: cached,
+                                display_text: shown,
+                                ..
+                            },
                         ..
                     }) = runs.last_mut()
                 {
@@ -2136,10 +2140,11 @@ impl<T: ReadTxn> Walker<'_, T> {
                 anchor: PptxAnchor::Range(range),
                 marks: last_marks,
                 link: last_link,
-                content: ExportRunKind::Text {
-                    text: last_text,
-                    display_text: shown,
-                },
+                content:
+                    ExportRunKind::Text {
+                        text: last_text,
+                        display_text: shown,
+                    },
             }) = runs.last_mut()
                 && range.end == start
                 && *last_marks == marks

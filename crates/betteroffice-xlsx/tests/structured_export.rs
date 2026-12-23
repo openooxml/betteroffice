@@ -487,10 +487,7 @@ fn symbol_fonts_change_only_the_exported_display_text() {
             "✓", "✓", "α", "✓ü✓", "α", "42", "item ü", "ü", "ü", "\u{f0ff}", "\u{f0e6}"
         ]
     );
-    assert_eq!(
-        cells[0].value,
-        XlsxExportValue::Text { value: "ü".into() }
-    );
+    assert_eq!(cells[0].value, XlsxExportValue::Text { value: "ü".into() });
     assert_eq!(cells[4].formula.as_deref(), Some(r#""a""#));
     assert_eq!(cells[6].number_format, r#"0;0;0;"item "@"#);
 
@@ -541,7 +538,10 @@ fn restored_symbol_text_uses_the_original_runs() {
             .unwrap();
     };
     let check = |book: &Workbook, expected: &str| {
-        let live = book.export_structured(&Default::default()).unwrap().unwrap();
+        let live = book
+            .export_structured(&Default::default())
+            .unwrap()
+            .unwrap();
         let saved = export(&book.save().unwrap(), json!({}));
         assert_eq!(cell(&live.content, 0, "A1").display_text, expected);
         assert_eq!(cell(&saved, 0, "A1").display_text, expected);
@@ -566,7 +566,9 @@ fn restored_symbol_text_uses_the_original_runs() {
             sheet: SheetId(0),
             at,
             cell: CellState {
-                value: CellValue::Text { value: "üü".into() },
+                value: CellValue::Text {
+                    value: "üü".into()
+                },
                 formula: None,
                 style: Some(1),
             },

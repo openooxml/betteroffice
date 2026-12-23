@@ -1924,7 +1924,11 @@ fn symbol_fonts_follow_the_text_cascade_even_without_marks() {
             md,
             render_pptx_markdown(&restored, &Default::default()).unwrap()
         );
-        let title = if formatting { "### **Q αα**" } else { "### Q αα" };
+        let title = if formatting {
+            "### **Q αα**"
+        } else {
+            "### Q αα"
+        };
         assert!(md.markdown.contains(title));
         assert!(md.markdown.contains("- ✓"));
         assert!(md.markdown.contains("page α♋"));
