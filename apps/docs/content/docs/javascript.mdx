@@ -1458,10 +1458,18 @@ runs (the text is exported), sheet features such as conditional formatting, data
 validation and pivot tables, and unreadable charts, which stay placeholders, are
 diagnosed rather than exported. Anchors are sheet index, sheet
 name and A1 in that version or snapshot, not identities that survive structural
-edits. `maxCells` and `maxBytes` stop at a complete record with `truncated`.
+edits. Structured exports stop at a complete record and set `truncated` when
+they reach `maxCells` or `maxBytes`.
+The export's `maxCells` limit on stored cells can also stop Markdown before later sheets.
 Markdown renders one labelled grid per sheet (200 rows, 50 columns and 10,000
 positions by default), escaped HTML tables for merges, and
-`<!-- xlsx-export:N -->` markers whose anchors are returned beside it.
+`<!-- xlsx-export:N -->` markers by default, each mapped to its source in
+`anchors`. Set `blockMarkers: false` in the Markdown options to omit these
+comments and leave `anchors` empty.
+Sheets share the grid positions and the UTF-8 bytes of the returned Markdown,
+keeping whole rows. The smaller `maxBytes` supplied in either options object
+applies, with an 8 MiB default when neither is set.
+A formula with no stored or calculated result appears as inline code in the grid.
 
 ## Fill DOCX content controls
 
