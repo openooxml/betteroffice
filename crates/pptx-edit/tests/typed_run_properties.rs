@@ -194,7 +194,10 @@ fn accepting_a_proposal_that_changes_only_the_east_asian_face_applies_it() {
         runs(&saved)[0].to_owned()
     };
     let original = chinese();
-    assert!(original.contains(r#"<a:ea typeface="SimSun"/>"#), "{original}");
+    assert!(
+        original.contains(r#"<a:ea typeface="SimSun"/>"#),
+        "{original}"
+    );
 
     assert!(session.accept_proposal(&propose(), false).unwrap().applied);
     assert_eq!(session.snapshot().unwrap(), before);

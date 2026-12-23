@@ -1690,9 +1690,11 @@ mod tests {
             },
         };
         let proposal = session.propose(request(format)).unwrap();
-        let accepted = session.accept_proposal_compact(&proposal.id, false).unwrap();
+        let accepted = session
+            .accept_proposal_compact(&proposal.id, false)
+            .unwrap();
         assert!(accepted.applied);
-        assert_eq!(accepted.changed_targets, [shape.id.clone()]);
+        assert_eq!(accepted.changed_targets, [shape.id.as_str()]);
     }
 
     #[test]
