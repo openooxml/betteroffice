@@ -836,6 +836,7 @@ fn splitting_a_text_box_on_a_duplicated_source_slide_succeeds() {
             },
             text: "Note".into(),
             style: TextStyle::default(),
+            text_anchor: None,
             autofit: None,
             text_insets: None,
         },
@@ -1687,6 +1688,7 @@ fn added_text_boxes_save_their_identity_without_changing_existing_shapes() {
                     rect,
                     text: text.to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: None,
                     text_insets: None,
                 },
@@ -1701,6 +1703,9 @@ fn added_text_boxes_save_their_identity_without_changing_existing_shapes() {
                     geometry: "rect".to_owned(),
                     rect,
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
             .unwrap();
@@ -1749,6 +1754,7 @@ fn text_box_insets_validate_coordinate32_bounds() {
         },
         text: "Boundary".to_owned(),
         style: TextStyle::default(),
+        text_anchor: None,
         autofit: None,
         text_insets: Some(TextInsets {
             left: Some(max),
@@ -1814,6 +1820,7 @@ fn added_text_box_autofit_and_insets_survive_reopen() {
                     },
                     text: "Saved text".to_owned(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: Some(autofit),
                     text_insets: Some(insets),
                 },
@@ -1855,6 +1862,7 @@ fn a_remote_labelled_shape_without_a_text_box_marker_saves_as_a_shape() {
                 },
                 text: "Ellipse label".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -1910,6 +1918,7 @@ fn a_shape_added_to_an_emptied_slide_lands_after_the_group_properties() {
                 },
                 text: "on an empty slide".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -2748,6 +2757,9 @@ fn an_exhausted_shape_id_space_errors_instead_of_panicking() {
                     height: 1_000_000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -2799,6 +2811,9 @@ fn an_exhausted_shape_id_space_still_saves_edits_that_allocate_nothing() {
                     height: 1_000_000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -2913,6 +2928,7 @@ fn a_shape_added_after_a_trailing_connector_lands_on_top() {
                 },
                 text: "above the connector".to_owned(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
