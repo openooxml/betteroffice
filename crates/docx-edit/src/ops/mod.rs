@@ -633,23 +633,41 @@ pub(crate) fn capture_pilcrow<T: ReadTxn>(map: &MapRef, txn: &T) -> (String, Vec
     (para_id, props)
 }
 
-/// Replaces a pilcrow's ID and properties with the donor's.
+const SECTION_KEYS: [&str; 3] = ["sectPr", "_sectionProperties", "sectionBreakType"];
+
+fn has_section_mark(map: &MapRef, txn: &impl ReadTxn) -> bool {
+    SECTION_KEYS
+        .iter()
+        .any(|key| !matches!(map.get(txn, key), None | Some(Out::Any(Any::Null))))
+}
+
+fn section_or_identity(key: &str) -> bool {
+    SECTION_KEYS.contains(&key) || crate::is_identity_key(key)
+}
+
+/// Adopts the donor's formatting while preserving a surviving section's identity.
 pub(crate) fn adopt_pilcrow(
     txn: &mut TransactionMut<'_>,
     survivor: &MapRef,
     donor_para_id: &str,
     donor_props: &[(String, Any)],
 ) {
+    let keep_section = has_section_mark(survivor, txn);
     let existing: Vec<String> = survivor
         .iter(txn)
         .map(|(key, _)| key.to_string())
-        .filter(|key| key != KIND_KEY)
+        .filter(|key| key != KIND_KEY && !(keep_section && section_or_identity(key)))
         .collect();
     for key in existing {
         survivor.remove(txn, &key);
     }
-    survivor.insert(txn, PARA_ID, donor_para_id);
+    if !keep_section {
+        survivor.insert(txn, PARA_ID, donor_para_id);
+    }
     for (key, value) in donor_props {
+        if keep_section && section_or_identity(key) {
+            continue;
+        }
         survivor.insert(txn, key.clone(), value.clone());
     }
 }

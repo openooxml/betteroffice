@@ -500,6 +500,7 @@ fn suggest_delete(
 /// paragraph adopts the FIRST affected paragraph's pPr + paraId. The story's final pilcrow is
 /// never removed (Word keeps the last paragraph mark); content around it still is. A content
 /// control locked against deletion stays, as in Word; the spans around it go, the last first.
+/// A survivor that closes a section keeps its section and paraId.
 pub(crate) fn plain_delete(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,

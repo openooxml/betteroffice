@@ -78,7 +78,15 @@ pub(super) fn project(
                     .get(story.state.paragraph_index)
                     .cloned()
                     .flatten();
-                let source = context.source.paragraphs.get(&properties.para_id).cloned();
+                let key = &properties.para_id;
+                let source = context.source.paragraphs.get(key).cloned();
+                if !raw_blocks.before.is_empty() {
+                    for (at, _) in key.match_indices('~') {
+                        if let Some(anchor) = context.source.paragraphs.get(&key[..at]) {
+                            raw_blocks.before_paragraph(anchor, &mut story);
+                        }
+                    }
+                }
                 if let Some(source) = &source {
                     raw_blocks.before_paragraph(source, &mut story);
                 }

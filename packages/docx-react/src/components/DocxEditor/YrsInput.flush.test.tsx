@@ -161,6 +161,30 @@ async function pendingHydration() {
     oldCalls, retire: () => { retired = true; } };
 }
 
+test('Backspace and Delete leave the caret in the paragraph that still closes the section', async () => {
+  const { session, input, view } = await mount();
+  const textarea = view.getByTestId('yrs-input');
+  const paraId = session.paragraphs('body')[0]!.paraId;
+  session.setParagraphAttr(paraId, 'sectPr', { marginLeft: 720 });
+  const caret = { story: 'body', paraId, offset: 2 };
+  const press = async (key: string) => {
+    fireEvent.keyDown(textarea, { key });
+    await act(async () => { await input.current!.flushPendingInput(); });
+  };
+  for (const key of ['Backspace', 'Delete']) {
+    session.setSelection(caret);
+    act(() => input.current!.applyStoredFormatting({ type: 'set', delta: { bold: true } }));
+    await press('Enter');
+    expect(session.selection()?.head).toEqual({ ...caret, offset: 0 });
+    act(() => input.current!.applyStoredFormatting({ type: 'set', delta: { bold: false } }));
+    if (key === 'Delete') session.setSelection({ ...caret, paraId: session.paragraphs('body')[0]!.paraId });
+    await press(key);
+    expect(session.selection()?.head).toEqual(caret);
+    expect(input.current!.storedFormatting()?.delta.bold).toBe(true);
+    expect(text(session)).toBe('Seed');
+  }
+});
+
 test('opening input holds both text paths, select-all, deletes and splits until replay', async () => {
   const preview = await seededSession();
   const full = await seededSession();

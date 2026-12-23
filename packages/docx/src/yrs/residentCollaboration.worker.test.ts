@@ -907,7 +907,7 @@ test('a merged section insert lays out and saves like the local edit with a head
   } finally { toA.off(); a.session.dispose(); b.session.dispose(); }
 }, TIMEOUT);
 
-test('a merged section delete lays out and saves like the local edit after joining', async () => {
+test('a merged delete up to a section end lays out and saves like the local edit after joining', async () => {
   const bytes = documentBytes('HeaderSeed');
   const a = await open(9201, undefined, undefined, bytes);
   let b: Replica | undefined;
@@ -921,7 +921,8 @@ test('a merged section delete lays out and saves like the local edit after joini
     expect((await a.session.submit('deleteBackward', { selection }).ack).status).toBe('applied');
     expect((await b.session.submit('applyRemoteUpdate', { update: remoteUpdate(b, a.engine) }, merge).ack).status).toBe('applied');
     const deleted = await sectionView(a);
-    expect(deleted.sections).toHaveLength(before.sections.length - 1);
+    expect(deleted.sections).toEqual(before.sections);
+    expect(deleted.body).not.toEqual(before.body);
     expect(await sectionView(b)).toEqual(deleted);
     expect(projectedSections(b)).toEqual(projectedSections(a));
   } finally { a.session.dispose(); b?.session.dispose(); }

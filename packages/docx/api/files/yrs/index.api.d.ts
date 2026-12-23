@@ -447,8 +447,9 @@ export interface YrsReplaceReceipt extends YrsRevisionReceipt {
 }
 /**
  * Receipt of {@link YrsSession.splitParagraph}. The first half keeps the
- * original paraId and the second half is re-minted; suggesting
- * mode stamps a `pPrIns` revision on the first half.
+ * original paraId and the second half is re-minted, the other way round when
+ * the paragraph closes a section; suggesting mode stamps a `pPrIns` revision
+ * on the first half.
  */
 export interface YrsSplitReceipt {
     firstParaId: string;
@@ -1195,7 +1196,8 @@ export interface YrsSession extends CollaborationReplica {
     replaceRange(range: YrsStoryRange, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
     /**
      * Splits a paragraph by inserting one pilcrow. The FIRST half keeps the
-     * original paraId; the SECOND half is re-minted (`secondParaId`).
+     * original paraId; the SECOND half is re-minted (`secondParaId`). A paragraph
+     * that closes a section keeps both on the second half instead.
      */
     splitParagraph(at: YrsLoc, suggesting?: YrsAuthor): YrsSplitReceipt;
     /** Merges `paraId` with the FOLLOWING paragraph. Errors on the final paragraph. */

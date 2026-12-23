@@ -6,7 +6,8 @@
 //! `sourceParaId` seeding recorded from the source package. Identity moves
 //! with the paragraph: a split's first half keeps it and the second half is
 //! allocated a fresh one, a plain merge keeps the earlier paragraph's and a
-//! tracked join the later one's. Editor-only paragraphs carry
+//! tracked join the later one's. A paragraph that closes a section keeps its
+//! own through all of them. Editor-only paragraphs carry
 //! `paraOrigin: synthetic` until authoring promotes them.
 //!
 //! Allocated IDs are recorded as claims `{id}/{owner}` in the replicated

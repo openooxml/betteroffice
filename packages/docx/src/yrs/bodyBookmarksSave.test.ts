@@ -42,6 +42,31 @@ beforeAll(async () => {
 }, 30_000);
 
 for (const seeder of ['native', 'projected']) {
+  for (const offsets of [[3], [7], [5, 2]]) {
+    it(`${seeder} keeps the bookmark and foreign block before Section after Enter at ${offsets.join(' then ')}`, async () => {
+      const closing = section.replace('<w:p>', '<w:p w14:paraId="00000008">');
+      const bytes = fixture(`${sectionStart}<x:before xmlns:x="urn:bookmark"/>${closing}${sectionEnd}`);
+      const base = await parseDocx(bytes.buffer, { preloadFonts: false });
+      const session = await createYrsSession();
+      try {
+        if (seeder === 'native') session.seedFromDocx(bytes);
+        else documentToYrs(session, base);
+        for (const offset of offsets) {
+          session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset });
+        }
+        const saves: Uint8Array[] = [new Uint8Array(await repackDocx(yrsToDocument(session, base)))];
+        if (seeder === 'native') saves.push((await saveYrsDocx(session)).bytes);
+        for (const saved of saves) {
+          const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
+          expect(xml.match(/<w:bookmarkStart\b|<x:before\b|<w:p\b|<w:sectPr\b|<w:bookmarkEnd\b/g)).toEqual([
+            '<w:bookmarkStart', '<x:before', ...offsets.map(() => '<w:p'), '<w:p', '<w:sectPr', '<w:bookmarkEnd', '<w:sectPr',
+          ]);
+          expect(xml.split('</w:p>')[0]).toContain(`>${'Section'.slice(0, offsets.at(-1))}<`);
+        }
+      } finally { session.destroy(); }
+    });
+  }
+
   it(`${seeder} keeps body bookmarks in place after repeated text edits and saves`, async () => {
     const bytes = fixture();
     const base = await parseDocx(bytes.buffer, { preloadFonts: false });
@@ -168,6 +193,18 @@ const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => 
     name: 'collapses at the body start when no source block survives', body: `${tableStart}${table}${tableEnd}`,
     edit(session) { session.deleteTable({ story: 'body', tableIndex: 0 }); },
     order: [tableStart, tableEnd, '<w:sectPr'],
+  },
+  {
+    name: 'deletes the section end after splitting the bookmarked paragraph',
+    body: `${p('Before')}${tableStart}${section}${tableEnd}`,
+    edit(session) {
+      const { paraId } = session.paragraphs('body')[1]!;
+      session.splitParagraph({ story: 'body', paraId, offset: 3 });
+      const span = session.locateParagraph('body', paraId);
+      session.applyRawOps('body', [{ op: 'delete', index: span.start, len: span.end - span.start + 1 }]);
+      expect(session.paragraphs('body').map(para => para.text)).toEqual(['Before', 'Sec']);
+    },
+    order: ['>Before<', '>Sec<'],
   },
   {
     name: 'deletes an anchored section paragraph', body: `${p('Before')}${tableStart}${section}${tableEnd}${p('After')}`,

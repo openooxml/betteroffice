@@ -2013,7 +2013,7 @@ impl EditingDoc {
                 revision_id.clone(),
             )?;
             at.index += 1;
-            Some(split.second_para_id)
+            Some(split.into_new_id())
         } else {
             None
         };
@@ -2125,7 +2125,7 @@ impl EditingDoc {
                 revision_id.clone(),
             )?;
             at.index += 1;
-            Some(split.second_para_id)
+            Some(split.into_new_id())
         } else {
             None
         };

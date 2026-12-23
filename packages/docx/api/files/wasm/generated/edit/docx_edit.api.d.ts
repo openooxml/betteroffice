@@ -817,7 +817,8 @@ export class EditSession {
      * Merges `para_id` with the FOLLOWING paragraph by deleting (plain) or
      * `del`- and `pPrDel`-marking (suggesting) its pilcrow. On a plain merge
      * the survivor adopts the deleted mark's properties and paraId, so the
-     * earlier paragraph's identity wins. Receipt:
+     * earlier paragraph's identity wins, unless the survivor closes a section:
+     * that one keeps its section and paraId. Receipt:
      * `{"revisionId": string|null}`. Errors on the story's final paragraph,
      * which has no following paragraph to merge with.
      */
@@ -1409,7 +1410,9 @@ export class EditSession {
      * pilcrow. The FIRST half keeps the original paraId and the second is
      * re-minted. A split at the paragraph end leaves the empty second half
      * with only the inherited property subset; a mid-paragraph split keeps
-     * its properties. Paragraph borders are cleared either way. Suggesting
+     * its properties. Paragraph borders are cleared either way. When the
+     * paragraph closes a section, the SECOND half keeps the section and the
+     * paraId, and the first is minted. Suggesting
      * mode stamps the new pilcrow `ins` and `pPrIns`. Receipt:
      * `{"firstParaId","secondParaId","revisionId": string|null}`.
      */
