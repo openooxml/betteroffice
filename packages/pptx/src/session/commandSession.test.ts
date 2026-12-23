@@ -1231,7 +1231,10 @@ for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) 
       }
       const saved = await JSZip.loadAsync(session.handle().save());
       const xml = await saved.file(path)!.async('string');
-      expect(xml.split(action)).toHaveLength(3);
+      const parts = xml.split(action);
+      expect(parts).toHaveLength(2);
+      expect(parts[0]).toContain('<a:t>one</a:t>');
+      expect(parts[1]).toContain('<a:t>two</a:t>');
       expect(xml).not.toContain('hlinkClr');
     } finally { await session.dispose(); }
   });

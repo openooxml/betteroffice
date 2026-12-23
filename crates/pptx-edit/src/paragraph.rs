@@ -477,11 +477,6 @@ impl<'a> SlideParents<'a> {
 
 const MAX_LINK_WORK: usize = 65_536;
 
-/// Conservatively detects text that can depend on deck order.
-pub fn has_internal_slide_links(package: &PptxPackage, slide: &SlideSnapshot) -> bool {
-    slide_link_dependencies(package, slide, &crate::links::SlideLinks::default())
-}
-
 #[doc(hidden)]
 pub fn slide_link_dependencies(
     package: &PptxPackage,
@@ -1419,7 +1414,6 @@ mod tests {
                         text: "Jump".to_owned(),
                         properties: RunProperties {
                             hyperlink_action: Some("ppaction://hlinksldjump".to_owned()),
-                            hyperlink_text_color: Some(false),
                             ..RunProperties::default()
                         },
                         field_id: None,

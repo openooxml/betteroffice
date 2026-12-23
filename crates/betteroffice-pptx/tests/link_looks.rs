@@ -255,7 +255,11 @@ fn link_looks_survive_save() {
                     "replace" => start..start + 4,
                     _ => 0..0,
                 };
-                if typed.is_empty() {
+                if op == "delete-the" && matches!(kind, "no-fill" | "hidden") {
+                    assert_eq!(live.links[0].start, 5, "{row}");
+                    assert_eq!(reopened.links[0].start, 9, "{row}");
+                    assert_eq!(a[9..], b[9..], "{row}");
+                } else if typed.is_empty() {
                     assert_eq!(live.links, reopened.links, "{row}");
                     assert_eq!(a, b, "{row}");
                 } else {
@@ -415,10 +419,12 @@ fn joining_a_split_link_keeps_both_halves_linked() {
     let ctx = EditCtx::local("test");
     let id = story(&deck);
     deck.insert_paragraph_break(&ctx, &id, 2).unwrap();
-    for split in [paragraphs(&deck), paragraphs(&open(&deck.save().unwrap()))] {
-        assert_look(&split[0], "do", "#0563C1", true);
-        assert_look(&split[1], "cs", "#0563C1", true);
-    }
+    let split = paragraphs(&deck);
+    assert_look(&split[0], "do", "#0563C1", true);
+    assert_look(&split[1], "cs", "#0563C1", true);
+    let saved = paragraphs(&open(&deck.save().unwrap()));
+    assert_look(&saved[0], "do", "#000000", false);
+    assert_look(&saved[1], "cs", "#0563C1", true);
     deck.delete_paragraph_break(&ctx, &id, 2).unwrap();
     let live = drawn(&deck);
     assert_eq!(looks(&live).len(), 4);

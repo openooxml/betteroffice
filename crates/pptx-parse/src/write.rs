@@ -114,6 +114,8 @@ pub struct ShapePatch {
     pub adjust_values: Option<BTreeMap<String, f64>>,
     pub table_structure: Option<TableStructure>,
     pub texts: Vec<TextWrite>,
+    #[doc(hidden)]
+    pub link_text_colors: Vec<(TextTarget, Vec<Vec<LinkTextColor>>)>,
     /// Non-empty only when a group's child list must be rebuilt.
     pub children: Vec<ShapeWrite>,
 }
@@ -160,6 +162,38 @@ pub struct TextWrite {
 pub enum TextTarget {
     Body,
     TableCell { row: usize, cell: usize },
+}
+
+#[derive(Clone)]
+pub struct LinkTextColor {
+    /// UTF-8 byte range within the paragraph.
+    pub range: Range<usize>,
+    pub relationship_id: Option<String>,
+    pub action: Option<String>,
+}
+
+impl LinkTextColor {
+    pub fn ranges<'a>(
+        colors: &'a [Self],
+        start: usize,
+        text: &'a str,
+        run: &'a RunProperties,
+    ) -> impl Iterator<Item = Range<usize>> + 'a {
+        let first = colors.partition_point(|c| c.range.end <= start);
+        colors[first..]
+            .iter()
+            .take_while(move |c| c.range.start < start + text.len())
+            .filter(move |c| {
+                run.hyperlink_text_color == Some(false)
+                    && run.hyperlink_relationship_id == c.relationship_id
+                    && run.hyperlink_action == c.action
+            })
+            .filter_map(move |c| {
+                let from = c.range.start.saturating_sub(start);
+                let to = c.range.end.saturating_sub(start).min(text.len());
+                (from < to && text.get(from..to).is_some()).then_some(from..to)
+            })
+    }
 }
 
 pub struct ParagraphWrite {
@@ -218,15 +252,6 @@ pub fn write_pptx_with_edits(
     package: &PptxPackage,
     deck: &DeckWrite,
 ) -> Result<Vec<u8>, PptxError> {
-    write_pptx_with_links(package, deck, false)
-}
-
-#[doc(hidden)]
-pub fn write_pptx_with_links(
-    package: &PptxPackage,
-    deck: &DeckWrite,
-    live_links: bool,
-) -> Result<Vec<u8>, PptxError> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
 
@@ -282,7 +307,6 @@ pub fn write_pptx_with_links(
                     crate::slide_theme(package, Some(part_path), layout_part_path.as_deref());
                 patch_slide(
                     &mut root,
-                    live_links,
                     shapes,
                     background.as_ref(),
                     Some(&theme),
@@ -410,7 +434,6 @@ pub fn write_pptx_with_links(
                             );
                             patch_slide(
                                 &mut root,
-                                live_links,
                                 shapes,
                                 background.as_ref(),
                                 Some(&theme),
@@ -1362,6 +1385,7 @@ fn only_placeholder_edits(shapes: &[ShapeWrite]) -> bool {
                 && patch.adjust_values.is_none()
                 && patch.table_structure.is_none()
                 && patch.texts.is_empty()
+                && patch.link_text_colors.is_empty()
                 && only_placeholder_edits(&patch.children)
         }
         ShapeWrite::Add(_) => false,
@@ -1694,7 +1718,6 @@ fn qualified(prefix: &str, local: &str) -> String {
 }
 
 struct Prefixes {
-    live_links: bool,
     drawing: String,
     presentation: String,
     relationship: String,
@@ -1703,7 +1726,6 @@ struct Prefixes {
 impl Prefixes {
     fn from_root(root: &mut XmlElement) -> Self {
         Self {
-            live_links: false,
             drawing: resolve_prefix(root, DRAWINGML_NS, "a"),
             presentation: resolve_prefix(root, PRESENTATIONML_NS, "p"),
             relationship: resolve_prefix(root, OFFICE_RELATIONSHIPS_NS, "r"),
@@ -1729,7 +1751,6 @@ impl Prefixes {
 #[allow(clippy::too_many_arguments)]
 fn patch_slide(
     root: &mut XmlElement,
-    live_links: bool,
     shapes: &[ShapeWrite],
     background: Option<&BackgroundWrite>,
     theme: Option<&Theme>,
@@ -1738,8 +1759,7 @@ fn patch_slide(
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
 ) -> Result<(), PptxError> {
-    let mut prefixes = Prefixes::from_root(root);
-    prefixes.live_links = live_links;
+    let prefixes = Prefixes::from_root(root);
     if let Some(background) = background {
         let common = root
             .child_mut("cSld")
@@ -2187,6 +2207,18 @@ fn patch_shape(
                     .ok_or_else(|| write_error(part, "table cell paragraph is missing"))?;
                 let at = paragraph.children.iter().position(|node| matches!(node, XmlNode::Element(element) if element.local_name() == "endParaRPr")).unwrap_or(paragraph.children.len());
                 paragraph.children.insert(at, XmlNode::Element(run));
+            }
+        }
+    }
+    for (target, colors) in &patch.link_text_colors {
+        let body = text_body_mut(element, target, part)?;
+        let paragraphs = body.children.iter_mut().filter_map(|node| match node {
+            XmlNode::Element(p) if p.local_name() == "p" => Some(p),
+            _ => None,
+        });
+        for (paragraph, ranges) in paragraphs.zip(colors) {
+            if !ranges.is_empty() {
+                apply_link_text_colors(paragraph, ranges, prefixes);
             }
         }
     }
@@ -3025,6 +3057,20 @@ fn replace_children(parent: &mut XmlElement, local: &str, replacements: Vec<XmlN
     parent.children.splice(at..at, replacements);
 }
 
+fn text_body_mut<'a>(
+    element: &'a mut XmlElement,
+    target: &TextTarget,
+    part: &str,
+) -> Result<&'a mut XmlElement, PptxError> {
+    match *target {
+        TextTarget::Body => element.child_mut("txBody"),
+        TextTarget::TableCell { row, cell } => {
+            table_cell_mut(element, row, cell).and_then(|cell| cell.child_mut("txBody"))
+        }
+    }
+    .ok_or_else(|| write_error(part, "text target has no body"))
+}
+
 fn patch_text(
     element: &mut XmlElement,
     text: &TextWrite,
@@ -3032,17 +3078,7 @@ fn patch_text(
     prefixes: &Prefixes,
     part: &str,
 ) -> Result<(), PptxError> {
-    let body = match &text.target {
-        TextTarget::Body => element.child_mut("txBody"),
-        TextTarget::TableCell { row, cell } => element
-            .child_mut("graphic")
-            .and_then(|graphic| graphic.child_mut("graphicData"))
-            .and_then(|data| data.child_mut("tbl"))
-            .and_then(|table| nth_child_mut(table, "tr", *row))
-            .and_then(|table_row| nth_child_mut(table_row, "tc", *cell))
-            .and_then(|table_cell| table_cell.child_mut("txBody")),
-    };
-    let body = body.ok_or_else(|| write_error(part, "text target has no body"))?;
+    let body = text_body_mut(element, &text.target, part)?;
     if let Some(TextAutofit::Normal {
         font_scale,
         line_space_reduction,
@@ -3164,6 +3200,86 @@ fn is_run_element(local: &str) -> bool {
     matches!(local, "r" | "br" | "fld")
 }
 
+fn apply_link_text_colors(
+    paragraph: &mut XmlElement,
+    colors: &[LinkTextColor],
+    prefixes: &Prefixes,
+) {
+    let mut offset = 0;
+    for node in std::mem::take(&mut paragraph.children) {
+        let XmlNode::Element(mut run) = node else {
+            paragraph.children.push(node);
+            continue;
+        };
+        if !is_run_element(run.local_name()) {
+            paragraph.children.push(XmlNode::Element(run));
+            continue;
+        }
+        let text = run_text(&run);
+        let properties = parse_run_properties(run.child("rPr"));
+        let ranges = LinkTextColor::ranges(colors, offset, &text, &properties);
+        offset += text.len();
+        let mut cursor = 0;
+        for range in ranges {
+            if range.start == 0 && range.end == text.len() {
+                keep_link_text_color(&mut run, prefixes);
+                break;
+            }
+            if cursor == 0 {
+                run.child_mut("t").unwrap().children.clear();
+            }
+            let piece = |value: &str| {
+                let mut piece = run.clone();
+                let t = piece.child_mut("t").unwrap();
+                t.children.push(XmlNode::Text(value.to_owned()));
+                piece
+            };
+            if cursor < range.start {
+                let plain = piece(&text[cursor..range.start]);
+                paragraph.children.push(XmlNode::Element(plain));
+            }
+            cursor = range.end;
+            let mut flagged = piece(&text[range]);
+            keep_link_text_color(&mut flagged, prefixes);
+            paragraph.children.push(XmlNode::Element(flagged));
+        }
+        if cursor == 0 || cursor < text.len() {
+            if cursor > 0 {
+                let t = run.child_mut("t").unwrap();
+                t.children.push(XmlNode::Text(text[cursor..].to_owned()));
+            }
+            paragraph.children.push(XmlNode::Element(run));
+        }
+    }
+}
+
+fn keep_link_text_color(run: &mut XmlElement, prefixes: &Prefixes) {
+    const NAMESPACE: &str = "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor";
+    let Some(link) = run.child_mut("rPr").and_then(|p| p.child_mut("hlinkClick")) else {
+        return;
+    };
+    if link.child("extLst").is_none() {
+        let list = XmlElement::new(prefixes.drawing("extLst"));
+        link.children.push(XmlNode::Element(list));
+    }
+    let list = link.child_mut("extLst").unwrap();
+    for child in &mut list.children {
+        if let XmlNode::Element(extension) = child
+            && let Some(color) = extension.child_mut("hlinkClr")
+        {
+            color.set_attribute("val", "tx");
+            return;
+        }
+    }
+    let color = XmlElement::new("ahyp:hlinkClr")
+        .with_attribute("xmlns:ahyp", NAMESPACE)
+        .with_attribute("val", "tx");
+    let extension = XmlElement::new(prefixes.drawing("ext"))
+        .with_attribute("uri", "{A12FA001-AC4F-418D-AE19-62706E023703}")
+        .with_child(color);
+    list.children.push(XmlNode::Element(extension));
+}
+
 /// One piece of the paragraph's target text: a line break or a styled span.
 struct RunSegment<'a> {
     line_break: bool,
@@ -3195,16 +3311,7 @@ fn run_segments(runs: &[RunWrite]) -> Vec<RunSegment<'_>> {
 }
 
 /// Matches text and modeled styling against a source run.
-fn segment_matches(
-    element: &XmlElement,
-    segment: &RunSegment<'_>,
-    theme: Option<&Theme>,
-    live_links: bool,
-) -> bool {
-    let source = parse_run_properties(element.child("rPr"));
-    if live_links && overrides_link(&source, segment.properties) {
-        return false;
-    }
+fn segment_matches(element: &XmlElement, segment: &RunSegment<'_>, theme: Option<&Theme>) -> bool {
     if element.local_name() == "br" {
         return segment.line_break;
     }
@@ -3218,6 +3325,7 @@ fn segment_matches(
     if text != segment.text {
         return false;
     }
+    let source = parse_run_properties(element.child("rPr"));
     let target = segment.properties;
     source.baseline_pct == target.baseline_pct
         && source.bold == target.bold
@@ -3265,86 +3373,36 @@ fn build_paragraph(
     if write.properties_changed || fresh {
         apply_paragraph_properties(&mut paragraph, write, prefixes);
     }
-    let runs = &write.runs;
-    let source_runs = if prefixes.live_links
-        && runs.len() > 1
-        && runs.iter().any(|r| has_link(&r.properties))
-        && runs
-            .iter()
-            .any(|r| !r.text.is_empty() && !has_link(&r.properties))
-        && source_runs
-            .iter()
-            .any(|r| r.child("rPr").and_then(|p| p.child("hlinkClick")).is_some())
-    {
-        paired_runs(&unmarked_runs(runs), source_runs, theme, prefixes)
-    } else {
-        source_runs
-    };
-    let runs = paired_runs(runs, source_runs, theme, prefixes);
-    let position = paragraph
-        .children
-        .iter()
-        .position(|child| {
-            matches!(child, XmlNode::Element(element) if element.local_name() == "endParaRPr")
-        })
-        .unwrap_or(paragraph.children.len());
-    paragraph
-        .children
-        .splice(position..position, runs.into_iter().map(XmlNode::Element));
-    paragraph
-}
-
-fn unmarked_runs(runs: &[RunWrite]) -> Vec<RunWrite> {
-    let mut plain: Vec<RunWrite> = Vec::new();
-    for run in runs {
-        let mut properties = run.properties.clone();
-        properties.hyperlink_relationship_id = None;
-        properties.hyperlink_action = None;
-        properties.hyperlink_text_color = None;
-        properties.underline_no_fill = false;
-        match plain.last_mut() {
-            Some(last) if last.properties == properties => last.text.push_str(&run.text),
-            _ => plain.push(RunWrite {
-                text: run.text.clone(),
-                properties,
-            }),
-        }
-    }
-    plain
-}
-
-fn paired_runs(
-    runs: &[RunWrite],
-    mut source_runs: Vec<XmlElement>,
-    theme: Option<&Theme>,
-    prefixes: &Prefixes,
-) -> Vec<XmlElement> {
-    let segments = run_segments(runs);
+    let segments = run_segments(&write.runs);
     let mut front = 0;
     let mut back = 0;
-    let shrinking = source_span_len(&source_runs, 0..source_runs.len())
-        > target_span_len(&segments, 0..segments.len());
-    let matches = |src: usize, seg: usize| {
-        segment_matches(
-            &source_runs[src],
-            &segments[seg],
-            theme,
-            prefixes.live_links,
-        )
-    };
-    while front < source_runs.len() && front < segments.len() && matches(front, front) {
-        if shrinking && front + 1 < source_runs.len() - back && matches(front + 1, front) {
+    while front < source_runs.len()
+        && front < segments.len()
+        && segment_matches(&source_runs[front], &segments[front], theme)
+    {
+        let steals = front + 1 < source_runs.len() - back
+            && segment_matches(&source_runs[front + 1], &segments[front], theme)
+            && source_span_len(&source_runs, front + 1..source_runs.len() - back)
+                > target_span_len(&segments, front + 1..segments.len() - back);
+        if steals {
             break;
         }
         front += 1;
     }
     while back < source_runs.len() - front
         && back < segments.len() - front
-        && matches(source_runs.len() - 1 - back, segments.len() - 1 - back)
+        && segment_matches(
+            &source_runs[source_runs.len() - 1 - back],
+            &segments[segments.len() - 1 - back],
+            theme,
+        )
     {
         let src = source_runs.len() - 1 - back;
         let seg = segments.len() - 1 - back;
-        if shrinking && src > front && matches(src - 1, seg) {
+        let steals = src > front
+            && segment_matches(&source_runs[src - 1], &segments[seg], theme)
+            && source_span_len(&source_runs, front..src) > target_span_len(&segments, front..seg);
+        if steals {
             break;
         }
         back += 1;
@@ -3357,8 +3415,24 @@ fn paired_runs(
         theme,
         prefixes,
     );
-    source_runs.splice(front..tail_start, rebuilt);
-    source_runs
+    let mut runs: Vec<XmlNode> = Vec::with_capacity(segments.len());
+    let mut source_runs = source_runs.into_iter();
+    for element in source_runs.by_ref().take(front) {
+        runs.push(XmlNode::Element(element));
+    }
+    runs.extend(rebuilt);
+    for element in source_runs.skip(tail_start - front) {
+        runs.push(XmlNode::Element(element));
+    }
+    let position = paragraph
+        .children
+        .iter()
+        .position(|child| {
+            matches!(child, XmlNode::Element(element) if element.local_name() == "endParaRPr")
+        })
+        .unwrap_or(paragraph.children.len());
+    paragraph.children.splice(position..position, runs);
+    paragraph
 }
 
 /// Target slice rebuilt onto one source run.
@@ -3378,11 +3452,11 @@ fn span_elements(
     span: Range<usize>,
     theme: Option<&Theme>,
     prefixes: &Prefixes,
-) -> Vec<XmlElement> {
+) -> Vec<XmlNode> {
     if source_runs.is_empty() {
         return segments
             .iter()
-            .map(|segment| segment_element(segment, None, theme, prefixes))
+            .map(|segment| XmlNode::Element(segment_element(segment, None, theme, prefixes)))
             .collect();
     }
     let ranges = align_span(segments, source_runs, span);
@@ -3410,7 +3484,9 @@ fn span_elements(
                 } else {
                     None
                 };
-                output.push(segment_element(segment, template, theme, prefixes));
+                output.push(XmlNode::Element(segment_element(
+                    segment, template, theme, prefixes,
+                )));
                 last_source = None;
                 offset += 1;
                 break;
@@ -3425,16 +3501,21 @@ fn span_elements(
             } else {
                 segment_element(&piece, source.child("rPr"), theme, prefixes)
             };
-            if let Some(previous) = output.last_mut()
-                && last_source == Some(range.source)
-                && previous.local_name() == "r"
-                && element.local_name() == "r"
-                && previous.child("rPr") == element.child("rPr")
-                && let Some(previous) = previous.child_mut("t")
-            {
+            let previous = output.last_mut().and_then(|node| match node {
+                XmlNode::Element(previous)
+                    if last_source == Some(range.source)
+                        && previous.local_name() == "r"
+                        && element.local_name() == "r"
+                        && previous.child("rPr") == element.child("rPr") =>
+                {
+                    previous.child_mut("t")
+                }
+                _ => None,
+            });
+            if let Some(previous) = previous {
                 previous.children.push(XmlNode::Text(piece.text.to_owned()));
             } else {
-                output.push(element);
+                output.push(XmlNode::Element(element));
             }
             last_source = Some(range.source);
             offset += length;
@@ -3503,12 +3584,12 @@ fn align_span(
         source_ends.push(source_text.len());
     }
     let target_text: String = segments.iter().map(segment_text).collect();
-    let mut cursor = 0;
-    let mut run_at = |offset: usize| {
-        while cursor + 1 < source_ends.len() && source_ends[cursor] <= offset {
-            cursor += 1;
-        }
-        span.start + cursor
+    let run_at = |offset: usize| {
+        span.start
+            + source_ends
+                .iter()
+                .position(|&end| end > offset)
+                .unwrap_or(source_ends.len().saturating_sub(1))
     };
     let prefix: usize = source_text
         .chars()
@@ -3583,7 +3664,6 @@ fn align_span(
             kept[range.source - span.start] = true;
         }
     }
-    let mut donors = vec![None; runs.len()];
     for field_idx in 0..runs.len() {
         if runs[field_idx].local_name() != "fld" || kept[field_idx] {
             continue;
@@ -3609,17 +3689,18 @@ fn align_span(
             }
         }
         if let Some(donor) = donor {
-            donors[donor] = Some(span.start + field_idx);
+            for range in &mut ranges {
+                if range.verbatim && range.source == span.start + donor {
+                    range.source = span.start + field_idx;
+                }
+            }
             kept[donor] = false;
             kept[field_idx] = true;
         }
     }
 
     let mut verbatim_ranges = vec![0usize; runs.len()];
-    for range in ranges.iter_mut().filter(|range| range.verbatim) {
-        if let Some(field) = donors[range.source - span.start] {
-            range.source = field;
-        }
+    for range in ranges.iter().filter(|range| range.verbatim) {
         verbatim_ranges[range.source - span.start] += 1;
     }
     let mut merged: Vec<TargetRange> = Vec::with_capacity(ranges.len());
@@ -3869,20 +3950,7 @@ fn apply_run_properties(
             base.attributes.remove("strike");
         }
     }
-    let source = parse_run_properties(Some(base));
-    if prefixes.live_links && overrides_link(&source, properties) {
-        if properties.hyperlink_text_color == Some(true)
-            && source.hyperlink_relationship_id == properties.hyperlink_relationship_id
-            && source.hyperlink_action == properties.hyperlink_action
-            && source.underline_no_fill == properties.underline_no_fill
-            && let Some(link) = base.child_mut("hlinkClick")
-        {
-            keep_link_text_color(link, prefixes);
-        } else {
-            apply_link(base, properties, prefixes);
-        }
-    }
-    let authored = source.color;
+    let authored = parse_run_properties(Some(base)).color;
     let keeps_fill = authored == properties.color
         || is_flattened_colour_snapshot(authored.as_ref(), properties.color.as_ref(), theme);
     // A colour write replaces the whole fill choice; clearing the colour only
@@ -4104,107 +4172,7 @@ fn run_properties_element(properties: &RunProperties, prefixes: &Prefixes) -> Op
         );
         present = true;
     }
-    if has_link(properties) {
-        apply_link(&mut element, properties, prefixes);
-        present = true;
-    }
     present.then_some(element)
-}
-
-fn has_link(run: &RunProperties) -> bool {
-    run.hyperlink_relationship_id
-        .as_deref()
-        .is_some_and(|id| !id.is_empty())
-        || run
-            .hyperlink_action
-            .as_deref()
-            .is_some_and(|action| !action.is_empty())
-}
-
-fn overrides_link(source: &RunProperties, mark: &RunProperties) -> bool {
-    has_link(mark)
-        && (source.hyperlink_relationship_id != mark.hyperlink_relationship_id
-            || source.hyperlink_action != mark.hyperlink_action
-            || source.hyperlink_text_color != mark.hyperlink_text_color
-            || source.underline_no_fill != mark.underline_no_fill)
-}
-
-fn keep_link_text_color(link: &mut XmlElement, prefixes: &Prefixes) {
-    const NAMESPACE: &str = "http://schemas.microsoft.com/office/drawing/2018/hyperlinkcolor";
-    if link.child("extLst").is_none() {
-        let list = XmlElement::new(prefixes.drawing("extLst"));
-        link.children.push(XmlNode::Element(list));
-    }
-    let Some(list) = link.child_mut("extLst") else {
-        return;
-    };
-    for child in &mut list.children {
-        if let XmlNode::Element(extension) = child
-            && let Some(color) = extension.child_mut("hlinkClr")
-        {
-            color.set_attribute("val", "tx");
-            return;
-        }
-    }
-    let color = XmlElement::new("ahyp:hlinkClr")
-        .with_attribute("xmlns:ahyp", NAMESPACE)
-        .with_attribute("val", "tx");
-    let extension = XmlElement::new(prefixes.drawing("ext"))
-        .with_attribute("uri", "{A12FA001-AC4F-418D-AE19-62706E023703}")
-        .with_child(color);
-    list.children.push(XmlNode::Element(extension));
-}
-
-fn apply_link(base: &mut XmlElement, run: &RunProperties, prefixes: &Prefixes) {
-    base.children.retain(|node| {
-        !matches!(node, XmlNode::Element(element) if element.local_name() == "hlinkClick")
-    });
-    let mut link = XmlElement::new(prefixes.drawing("hlinkClick"));
-    if let Some(id) = &run.hyperlink_relationship_id {
-        link.set_attribute(prefixes.relationship("id"), id.clone());
-    }
-    if let Some(action) = &run.hyperlink_action {
-        link.set_attribute("action", action.clone());
-    }
-    if run.hyperlink_text_color == Some(true) {
-        keep_link_text_color(&mut link, prefixes);
-    }
-    if run.underline_no_fill
-        || base
-            .child("uFill")
-            .is_some_and(|fill| fill.child("noFill").is_some())
-    {
-        base.children.retain(|node| {
-            !matches!(node, XmlNode::Element(e) if matches!(e.local_name(), "uFill" | "uFillTx"))
-        });
-        if run.underline_no_fill {
-            let fill = XmlElement::new(prefixes.drawing("uFill"))
-                .with_child(XmlElement::new(prefixes.drawing("noFill")));
-            insert_before(
-                base,
-                fill,
-                &[
-                    "latin",
-                    "ea",
-                    "cs",
-                    "sym",
-                    "hlinkMouseOver",
-                    "rtl",
-                    "extLst",
-                ],
-            );
-        }
-    }
-    insert_before(base, link, &["hlinkMouseOver", "rtl", "extLst"]);
-}
-
-fn insert_before(base: &mut XmlElement, child: XmlElement, following: &[&str]) {
-    let at = base
-        .children
-        .iter()
-        .position(|node| matches!(node, XmlNode::Element(e) if following.contains(&e.local_name())))
-        .unwrap_or(base.children.len());
-    base.children.insert(at, XmlNode::Element(child));
 }
 
 // --- new shapes and slides --------------------------------------------------
@@ -4625,7 +4593,6 @@ fn slide_xml(
         .with_attribute("xmlns:r", OFFICE_RELATIONSHIPS_NS)
         .with_attribute("xmlns:p", PRESENTATIONML_NS);
     let prefixes = Prefixes {
-        live_links: true,
         drawing: "a".to_owned(),
         presentation: "p".to_owned(),
         relationship: "r".to_owned(),
@@ -4960,7 +4927,6 @@ mod tests {
         };
         patch_slide(
             &mut root,
-            false,
             &[
                 ShapeWrite::Keep { source_index: 0 },
                 ShapeWrite::Patch {
@@ -5005,7 +4971,6 @@ mod tests {
         };
         patch_slide(
             &mut root,
-            false,
             &[ShapeWrite::Keep { source_index: 0 }],
             background,
             None,
@@ -5066,7 +5031,6 @@ mod tests {
         };
         patch_slide(
             &mut root,
-            false,
             &[ShapeWrite::Patch {
                 source_index: 0,
                 patch: Box::new(ShapePatch {
@@ -5112,7 +5076,6 @@ mod tests {
         };
         patch_slide(
             &mut root,
-            false,
             &[ShapeWrite::Patch {
                 source_index: 0,
                 patch: Box::new(ShapePatch {
@@ -5192,7 +5155,6 @@ mod tests {
         };
         patch_slide(
             &mut root,
-            false,
             &[],
             None,
             None,
@@ -5752,7 +5714,6 @@ mod tests {
         };
         let error = patch_slide(
             &mut root,
-            false,
             &[ShapeWrite::Patch {
                 source_index: 0,
                 patch: Box::new(ShapePatch {
@@ -5777,7 +5738,6 @@ mod tests {
     #[test]
     fn connector_shape_element_writes_cxn_sp_flips_dash_and_line_ends() {
         let prefixes = Prefixes {
-            live_links: true,
             presentation: "p".to_owned(),
             drawing: "a".to_owned(),
             relationship: "r".to_owned(),

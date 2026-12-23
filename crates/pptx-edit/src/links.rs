@@ -106,19 +106,12 @@ impl Link {
     pub fn appearance(&self) -> (bool, bool) {
         (!self.keeps_color(), !self.3)
     }
-
-    pub(crate) fn apply(&self, run: &mut RunProperties) {
-        run.hyperlink_relationship_id.clone_from(&self.0);
-        run.hyperlink_action.clone_from(&self.1);
-        run.hyperlink_text_color = Some(self.2);
-        run.underline_no_fill = self.3;
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParagraphLinks {
     pub(crate) spans: Vec<(usize, Option<Link>)>,
-    pub(crate) fields: Vec<Option<Link>>,
+    fields: Vec<Option<Link>>,
 }
 
 impl ParagraphLinks {
@@ -148,32 +141,6 @@ impl ParagraphLinks {
             self.fields.clear();
         }
         self
-    }
-
-    pub(crate) fn overrides(&self, source: &pptx_parse::TextParagraph) -> bool {
-        let mut spans = self.spans.iter();
-        let mut remaining = 0;
-        let mut mark = None;
-        for run in &source.runs {
-            let mut bytes = run.text.len();
-            let link = Link::from_run(&run.properties);
-            while bytes > 0 {
-                if remaining == 0 {
-                    let Some((len, next)) = spans.next() else {
-                        return false;
-                    };
-                    remaining = *len;
-                    mark = next.as_ref();
-                }
-                if mark.is_some() && mark != link.as_ref() {
-                    return true;
-                }
-                let used = bytes.min(remaining);
-                bytes -= used;
-                remaining -= used;
-            }
-        }
-        (remaining > 0 && mark.is_some()) || spans.any(|(_, mark)| mark.is_some())
     }
 
     pub(crate) fn characters(&self, text: &str) -> Vec<Option<Any>> {

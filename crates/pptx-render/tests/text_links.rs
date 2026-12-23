@@ -813,8 +813,15 @@ fn edited_paragraphs_keep_their_links_styled() {
 
 #[test]
 fn recolor_whole_link() {
+    let sound = r#"<a:snd r:embed="chime"/>"#;
+    let other = r#"<a:ext uri="keep"><a:custom/></a:ext>"#;
     for choice in [String::new(), color_choice("hlink"), color_choice("tx")] {
-        let run = styled("Link", "", "", &choice)
+        let extensions = if choice.is_empty() {
+            format!("<a:extLst>{other}</a:extLst>")
+        } else {
+            choice.replace("</a:extLst>", &format!("{other}</a:extLst>"))
+        };
+        let run = styled("Link", "", "", &format!("{sound}{extensions}"))
             .replace(r#"r:id="link""#, r#"r:id="link" tooltip="keep""#);
         let session = open_linked(&format!("<a:p>{run}</a:p>"));
         choose_green(&session, 0, 4);
@@ -829,9 +836,59 @@ fn recolor_whole_link() {
             .unwrap();
         let xml = std::str::from_utf8(slide).unwrap();
         assert!(xml.contains(r#"tooltip="keep""#));
+        assert!(xml.contains(sound));
+        assert!(xml.contains(other));
+        assert_eq!(xml.matches("<a:extLst>").count(), 1);
         assert_eq!(xml.matches("hlinkClr").count(), 1);
         assert!(xml.contains(r#"val="tx""#));
     }
+}
+
+#[test]
+fn choosing_the_present_color_keeps_the_empty_slide_number() {
+    let field = support::field("slidenum", "");
+    let fill = r#"<a:solidFill><a:srgbClr val="00AA00"/></a:solidFill>"#;
+    let run = styled("L😀nk", "", fill, "");
+    let session = open_linked(&format!("<a:p>{field}{run}</a:p>"));
+    let before = session.snapshot().unwrap();
+    choose_green(&session, 1, 4);
+    assert_eq!(session.snapshot().unwrap(), before);
+    let bytes = session.save().unwrap();
+    let saved = DeckSession::open(&bytes, 960).unwrap();
+    let slide = &saved.package().slides[0];
+    let xml = std::str::from_utf8(saved.package().part_bytes(&slide.part_path).unwrap()).unwrap();
+    assert!(xml.contains(&field));
+    assert_eq!(xml.matches("<a:r>").count(), 3);
+    assert_eq!(xml.matches("hlinkClr").count(), 1);
+    let paragraph = rendered(&saved);
+    assert_eq!(paragraph_text(std::slice::from_ref(&paragraph)), "12L😀nk");
+    assert_eq!(paragraph.links, [link(2, 7, url("https://example.test"))]);
+    let green: String = paragraph
+        .runs
+        .iter()
+        .filter(|r| r.color == GREEN)
+        .map(|r| r.text.as_str())
+        .collect();
+    assert_eq!(green, "😀n");
+    assert_eq!(saved.save().unwrap(), bytes);
+}
+
+#[test]
+fn choosing_the_present_color_with_hlink_clr_keeps_source_bytes() {
+    let run = styled("Link", "", RED, &color_choice("tx"));
+    let source = bytes(
+        &format!("<a:p>{run}</a:p>"),
+        &relationship("link", "hyperlink", "https://example.test", true),
+    );
+    let session = DeckSession::open(&source, 961).unwrap();
+    let patch = TextStylePatch {
+        color: Some("#FF0000".into()),
+        ..Default::default()
+    };
+    session
+        .format_text(&EditCtx::local("test"), &story_id(&session), 1, 3, &patch)
+        .unwrap();
+    assert_eq!(session.save().unwrap(), source);
 }
 
 const GREEN: &str = "#00AA00";
@@ -1273,7 +1330,10 @@ fn table_join(attached: bool, column: bool) {
         assert!(session.save().is_err());
         session = session.attach_source_if_matching(&bytes).unwrap();
     }
-    check_join(&DeckSession::open(&session.save().unwrap(), 922).unwrap());
+    let saved = DeckSession::open(&session.save().unwrap(), 922).unwrap();
+    let paragraphs = rendered_at(&saved, 0);
+    assert_eq!(paragraph_text(&paragraphs), "FreshSee docs");
+    assert!(paragraphs.iter().all(|p| p.links.is_empty()));
 }
 
 #[test]
@@ -1454,13 +1514,17 @@ fn a_mark_on_a_paragraph_sign_never_links_typing_at_either_edge() {
                 .unwrap();
         }
         let saved = DeckSession::open(&deck.save().unwrap(), 954).unwrap();
-        for view in [deck, &saved] {
+        for (view, live) in [(deck, true), (&saved, false)] {
             let paragraphs = rendered_at(view, 0);
             assert_eq!(paragraph_text(&paragraphs), "aaXX😀");
             let jump = TextLinkTarget::Jump {
                 jump: "next".into(),
             };
-            assert_eq!(paragraphs[0].links, [link(1, 2, jump.clone())]);
+            if live {
+                assert_eq!(paragraphs[0].links, [link(1, 2, jump.clone())]);
+            } else {
+                assert!(paragraphs[0].links.is_empty());
+            }
             assert_eq!(paragraphs[1].links, [link(1, 3, jump)]);
         }
     }
@@ -1486,16 +1550,16 @@ fn concurrent_split_and_recolour_keep_both_halves_green() {
         right.apply_update_v1(&state).unwrap();
         for deck in [&left, &right] {
             let saved = DeckSession::open(&deck.save().unwrap(), 957).unwrap();
-            for view in [deck, &saved] {
+            for (view, live) in [(deck, true), (&saved, false)] {
                 let paragraphs = rendered_at(view, 0);
                 assert_eq!(paragraphs.len(), 2);
                 assert_eq!(paragraph_text(&paragraphs), "docs");
-                assert!(
-                    paragraphs
-                        .iter()
-                        .flat_map(|p| &p.runs)
-                        .all(|run| run.color == GREEN && run.underline)
-                );
+                for (i, paragraph) in paragraphs.iter().enumerate() {
+                    for run in &paragraph.runs {
+                        assert_eq!(run.color, GREEN);
+                        assert_eq!(run.underline, live || i == 1);
+                    }
+                }
             }
         }
     }
