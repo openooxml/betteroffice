@@ -1,4 +1,5 @@
 import type { DocxCommandPayloads } from '@betteroffice/docx/yrs';
+import { docxInputText } from '../../../../../../shared/docxText';
 import type { PeerlessSelectionIntent } from './selection';
 
 /** @internal Relative mutation payloads omit main-side selection positions. */
@@ -132,16 +133,16 @@ export function normalizeInputEvent(
     if (key === 'Enter' && !ctrl && !meta && !alt) return result([{ kind: extend ? 'lineBreak' : 'paragraphBreak', payload: {} }], true);
     return result([]);
   }
-  const text = event.source === 'beforeinput' ? event.data : event.value;
+  const value = event.source === 'beforeinput' ? event.data ?? '' : event.value;
   switch (event.inputType) {
     case 'historyUndo': return result([{ kind: 'undo', payload: {} }], true);
     case 'historyRedo': return result([{ kind: 'redo', payload: {} }], true);
     case 'insertText': case 'insertFromComposition':
-      return text ? result([{ kind: 'insertText', payload: { text } }]) : result([]);
+      return value ? result([{ kind: 'insertText', payload: { text: docxInputText(value) } }]) : result([]);
     case 'insertFromPaste': case 'insertFromDrop':
-      return result(pasteTextIntents(text ?? ''), true);
+      return result(pasteTextIntents(value), true);
     case 'insertReplacementText':
-      return text ? result([{ kind: 'replaceSelection', payload: { text } }], true) : result([]);
+      return value ? result([{ kind: 'replaceSelection', payload: { text: docxInputText(value) || value } }], true) : result([]);
     case 'insertLineBreak':
       return result([{ kind: 'lineBreak', payload: {} }], true);
     case 'insertParagraph':
@@ -160,17 +161,18 @@ export function normalizeInputEvent(
       ], true);
     }
     default:
-      return event.source === 'input' && text && !event.inputType
-        ? result([{ kind: 'insertText', payload: { text } }]) : result([]);
+      return event.source === 'input' && value && !event.inputType
+        ? result([{ kind: 'insertText', payload: { text: docxInputText(value) } }]) : result([]);
   }
 }
 
 /** @internal Splits plain clipboard text into replaceSelection, paragraphBreak, and insertText intents. */
 export function pasteTextIntents(text: string): PeerlessTextIntent[] {
   if (!text) return [];
-  const lines = text.split(/\r\n|[\r\n\u000B\u2028\u2029]/u);
-  const intents: PeerlessTextIntent[] = [{ kind: 'replaceSelection', payload: { text: lines[0]! } }];
-  for (const line of lines.slice(1)) {
+  const [first = '', ...lines] = text.split(/\r\n|[\r\n\u000B\u2028\u2029]/u);
+  const intents: PeerlessTextIntent[] = [{ kind: 'replaceSelection', payload: { text: docxInputText(first) || first } }];
+  for (const raw of lines) {
+    const line = docxInputText(raw);
     intents.push({ kind: 'paragraphBreak', payload: {} });
     if (line) intents.push({ kind: 'insertText', payload: { text: line } });
   }

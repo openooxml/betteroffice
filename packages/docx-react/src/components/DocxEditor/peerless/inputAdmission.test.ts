@@ -1010,6 +1010,23 @@ test('history_intents_share_the_composition_and_typing_admission_tail', () => {
   admission.dispose();
 });
 
+test('typing and paste filter text but preserve a forbidden-only first line for undo', () => {
+  const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
+  const event = { eventId: 1, inputTime: 0 };
+  expect(normalizeInputEvent({
+    ...event, source: 'beforeinput', inputType: 'insertText', data: 'A\u0001😀\uFFFF', isComposing: false,
+  }, state).intents).toEqual([{ kind: 'insertText', payload: { text: 'A😀' } }]);
+  expect(normalizeInputEvent({
+    ...event, source: 'paste', text: '\u0008\f\r\nA\u001FB\u000BC\uFFFE',
+  }, state).intents).toEqual([
+    { kind: 'replaceSelection', payload: { text: '\u0008\f' } },
+    { kind: 'paragraphBreak', payload: {} },
+    { kind: 'insertText', payload: { text: 'AB' } },
+    { kind: 'paragraphBreak', payload: {} },
+    { kind: 'insertText', payload: { text: 'C' } },
+  ]);
+});
+
 test('line breaks and paragraph breaks normalize into distinct fenced commands', () => {
   const state = { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null };
   for (const [inputType, kind] of [['insertLineBreak', 'lineBreak'], ['insertParagraph', 'paragraphBreak']] as const) {
@@ -1189,6 +1206,28 @@ test('a_commit_that_differs_from_the_last_step_types_one_more_step_over_it', () 
   expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '각', replaceBefore: '가' },
     options: { after: submitted[0]!.ticket, inputTime: 100, lastInputTime: 140 } });
   admission.dispose();
+});
+
+test('a forbidden-only IME commit cancels with or without a preedit', () => {
+  for (const preedit of ['', 'a']) {
+    const { admission, submitted, snapshot, session } = lane();
+    const anchor = { story: 'body', paraId: 'p', offset: 1 };
+    const selection = { anchor, focus: { ...anchor, offset: 3 } };
+    snapshot.workerSelection = session.state.selection = selection;
+    const initial = beginComposition(admission, 1, 100);
+    const current = updateComposition(initial, preedit + '\u0001', admission, 110);
+    const result = endComposition(admission, current, '\u0001', 710);
+    expect(result).toMatchObject({ status: 'cancelled', state: { phase: 'cancelled', text: '' } });
+    expect(result.state.recoverableText).toBeUndefined();
+    expect(submitted).toHaveLength(preedit ? 2 : 0);
+    if (preedit) {
+      expect(submitted[0]).toMatchObject({ kind: 'replaceSelection', payload: { text: preedit, selection } });
+      expect(submitted[1]).toMatchObject({ kind: 'insertText', payload: { text: '', replaceBefore: preedit },
+        options: { after: submitted[0]!.ticket, inputTime: 100, lastInputTime: 710 } });
+      expect(result).toMatchObject({ removal: submitted[1]!.ticket });
+    }
+    admission.dispose();
+  }
 });
 
 test('a_cancelled_composition_removes_what_its_steps_typed_and_a_bare_one_sends_nothing', () => {

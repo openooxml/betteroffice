@@ -71,6 +71,7 @@ COPY --from=build --chown=root:root /app/packages/pptx/tsconfig.json ./packages/
 COPY --from=build --chown=root:root /app/packages/fonts/assets ./packages/fonts/assets
 COPY --from=build --chown=root:root /app/packages/fonts/dist/remote.js ./packages/fonts/dist/remote.js
 COPY --from=build --chown=root:root /app/packages/fonts-cjk/assets ./packages/fonts-cjk/assets
+COPY --from=build --chown=root:root /app/shared/clipboard-picture/imageHeader.ts ./shared/clipboard-picture/imageHeader.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-limits.ts ./shared/collaboration-limits.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-pipe ./shared/collaboration-pipe
 COPY --from=build --chown=root:root /app/shared/fontCdnDiagnostics.ts ./shared/fontCdnDiagnostics.ts

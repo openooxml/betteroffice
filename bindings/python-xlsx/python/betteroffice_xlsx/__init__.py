@@ -342,6 +342,11 @@ class Workbook:
         return result
 
     @classmethod
+    def new(cls) -> "Workbook":
+        """Create a workbook with one empty sheet, ``Sheet1``."""
+        return cls(_Workbook.new())
+
+    @classmethod
     def open(cls, data: "bytes | bytearray | memoryview") -> "Workbook":
         """Open from bytes. Formulas keep the values cached in the file."""
         return cls(_Workbook.open(_as_bytes(data)))

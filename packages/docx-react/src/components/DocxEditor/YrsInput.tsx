@@ -1,6 +1,7 @@
 /** Text and IME input surface backed by sticky session positions. */
 
 import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../shared/keyboard/nativeGesture';
+import { docxInputText } from '../../../../../shared/docxText';
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, {
   forwardRef,
@@ -856,7 +857,8 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       verticalCaretGoalRef.current.reset();
       if (!session || readOnly || text.length === 0) return;
       if (holdOperation({ kind: composition ? 'composition' : 'text', text, inputTime })) return;
-      dispatchCaretInput();
+      const empty = !docxInputText(text);
+      if (!empty) dispatchCaretInput();
       const applyText = async (inputText: string) => {
         const current = ensureSelection();
         const map = current ? inputPositionMap(current.anchor.story) : null;
@@ -865,6 +867,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const hasSelection =
           selectedRange.start.paraId !== selectedRange.end.paraId ||
           selectedRange.start.offset !== selectedRange.end.offset;
+        if (empty) {
+          if (!hasSelection) return;
+          dispatchCaretInput();
+        }
         const stored = storedFormattingByParagraphRef.current.get(
           `${current.head.story}\u0000${current.head.paraId}`
         );
@@ -901,7 +907,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
               }
               const insertedStored =
                 carried ?? storedFormattingByParagraphRef.current.get(storedKey(insertedAt));
-              if (insertedStored && piece) {
+              if (insertedStored && docxInputText(piece)) {
                 const insertedRange: YrsStoryRange = {
                   story: insertedAt.story,
                   start: { paraId: insertedAt.paraId, offset: insertedAt.offset },
@@ -947,6 +953,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       if (inQueue) return applyText(text);
       if (composition && replicaReadyRef) {
         enqueueInputOperation(async () => {
+          if (empty) {
+            const current = ensureSelection();
+            if (!current || (current.anchor.paraId === current.head.paraId && current.anchor.offset === current.head.offset)) return;
+          }
           session.addUndoBoundary();
           try {
             await applyText(text);

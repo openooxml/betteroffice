@@ -12,7 +12,7 @@ import {
   type YrsSession,
 } from '@betteroffice/docx/yrs';
 import { YrsInput } from './YrsInput';
-import { clipboardFragmentHtml } from './internals/clipboardHtml';
+import { clipboardFragmentHtml, parseClipboardHtml } from './internals/clipboardHtml';
 import { yrsCellStory } from './yrsCommands';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -38,7 +38,7 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function mount(readOnly: boolean, suggesting = false, applyResidentInput?: () => Promise<null>) {
+async function mount(readOnly: boolean, suggesting = false, onCaretInputDispatched?: () => void, applyResidentInput?: () => Promise<null>) {
   const session = await createYrsSession();
   sessions.push(session);
   const { paraId } = session.createStory('body', 'Seed text');
@@ -60,6 +60,7 @@ async function mount(readOnly: boolean, suggesting = false, applyResidentInput?:
       locToDisplayPosition={(loc) => yrsLocToDisplayPosition(map(loc.story), loc)}
       onStateChange={() => {}}
       onDirectInput={() => {}}
+      onCaretInputDispatched={onCaretInputDispatched}
     />
   );
   const textarea = view.getByTestId('yrs-input') as HTMLTextAreaElement;
@@ -144,6 +145,58 @@ function pasteWith(textarea: HTMLTextAreaElement, html: string, text: string) {
   });
 }
 
+test('plain paste and typing advance the caret by the retained UTF-16 units', async () => {
+  const { session, paraId, textarea } = await mount(false);
+  pasteWith(textarea, '', 'A\f😀\uFFFF');
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(session.paragraphs('body')[0]!.text).toBe('A😀 text');
+  expect(session.selection()?.head).toEqual({ story: 'body', paraId, offset: 3 });
+  fireEvent.input(textarea, { target: { value: '\u0001B\uFFFE' } });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(session.paragraphs('body')[0]!.text).toBe('A😀B text');
+  expect(session.selection()?.head.offset).toBe(4);
+});
+
+test('invalid bold clipboard text falls back to filtered plain text and places the caret', async () => {
+  const { session, paraId, textarea } = await mount(false);
+  const boldHtml = (text: string) => clipboardFragmentHtml({
+    paragraphs: [{ text, runs: [{ text, format: { other: { bold: true } } }] }],
+  });
+  const html = boldHtml('Ri\u0001ch');
+  expect(new DOMParser().parseFromString(html, 'text/html').body.textContent).toContain('Ri\u0001ch');
+  expect(parseClipboardHtml(boldHtml('Rich'))).not.toBeNull();
+  expect(parseClipboardHtml(html)).toBeNull();
+  pasteWith(textarea, html, 'A\f😀');
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(session.paragraphs('body')[0]!.text).toBe('A😀 text');
+  expect(session.selection()?.head).toEqual({ story: 'body', paraId, offset: 3 });
+  expect(session.selectionContext({
+    story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 3 },
+  }).bold).not.toBe(true);
+});
+
+test('forbidden-only input at a collapsed caret leaves the painted caret alone', async () => {
+  let dispatched = 0;
+  const { session, paraId, textarea } = await mount(false, false, () => { dispatched++; });
+  const at = { story: 'body', paraId, offset: 1 };
+  session.setSelection(at);
+  pasteWith(textarea, '', '\u0001\f');
+  fireEvent.compositionStart(textarea);
+  fireEvent.compositionEnd(textarea, { data: '\u0001' });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(dispatched).toBe(0);
+  expect(session.paragraphs('body')[0]!.text).toBe('Seed text');
+  expect(session.selection()?.head).toEqual(at);
+});
+
+test('plain paste of only forbidden characters deletes the selection', async () => {
+  const { session, textarea } = await mount(false);
+  pasteWith(textarea, '', '\u0001\f');
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(session.paragraphs('body')[0]!.text).toBe(' text');
+  expect(session.selection()?.head.offset).toBe(0);
+});
+
 test('copy of a multi-cell selection sets text html containing a table', async () => {
   const { session, paraId, textarea } = await mount(false);
   const { table } = session.insertTable({ story: 'body', paraId, offset: 9 }, 1, 2);
@@ -199,7 +252,7 @@ test('suggesting mode pastes plain text', async () => {
 test('image-only HTML pastes once in-thread and ignores a moved selection', async () => {
   let release!: () => void;
   const pending = new Promise<null>(resolve => { release = () => resolve(null); });
-  const { session, textarea, paraId } = await mount(false, false, () => pending);
+  const { session, textarea, paraId } = await mount(false, false, undefined, () => pending);
   const original = globalThis.Image;
   globalThis.Image = class {
     naturalWidth = 1;
