@@ -4,6 +4,8 @@
 #[cfg(feature = "raster")]
 mod canvas;
 #[cfg(feature = "raster")]
+mod check;
+#[cfg(feature = "raster")]
 mod crop;
 pub mod docx;
 mod error;
@@ -19,6 +21,8 @@ mod render;
 mod render_change;
 pub mod xlsx;
 
+#[cfg(feature = "raster")]
+pub use check::*;
 pub use docx::{DocxAgentDocument, attach_docx, open_docx};
 pub use error::{DocumentToolError, Result};
 pub use geometry::{PageRect, Rect};

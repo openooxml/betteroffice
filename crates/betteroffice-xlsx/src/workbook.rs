@@ -4647,8 +4647,25 @@ impl Workbook {
         let width = ((viewport.width * scale).ceil() as u32).max(1);
         let height = ((viewport.height * scale).ceil() as u32).max(1);
         validate_render_size(width, height)?;
+        let display_list = self.committed_display_list(sheet_ref, sheet, viewport, geometry)?;
+        let display_list = if scale == 1.0 {
+            display_list
+        } else {
+            scaled(display_list, scale)
+        };
+        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+    }
+
+    #[cfg(feature = "raster")]
+    fn committed_display_list(
+        &self,
+        sheet_ref: &Sheet,
+        sheet: SheetId,
+        viewport: &Viewport,
+        geometry: &GridGeometry,
+    ) -> Result<DisplayList> {
         validate_display_region(sheet_ref, geometry, viewport)?;
-        let display_list = build_display_list_with_geometry_and_formats(
+        Ok(build_display_list_with_geometry_and_formats(
             &self.model,
             sheet,
             viewport,
@@ -4662,13 +4679,53 @@ impl Workbook {
                 self.conditional_effects(sheet, rows, cols, Budget::Complete)
                     .0
             },
-        )?;
-        let display_list = if scale == 1.0 {
-            display_list
-        } else {
-            scaled(display_list, scale)
+        )?)
+    }
+
+    /// Lends the display list of the viewport that `plan` picks from the sheet's geometry, without
+    /// pending proposals, with the width the painter draws a text at and the stand-in faces.
+    /// `None` from `plan` reads nothing.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn with_committed_display<T>(
+        &self,
+        sheet: SheetId,
+        plan: impl FnOnce(&GridGeometry) -> Option<Viewport>,
+        read: impl FnOnce(
+            &DisplayList,
+            &dyn Fn(&str, bool, bool, &str, f32) -> f32,
+            Vec<betteroffice_fonts::FontSubstitution>,
+        ) -> T,
+    ) -> Result<Option<T>> {
+        let geometry = self.sheet_geometry(sheet)?;
+        let Some(viewport) = plan(&geometry) else {
+            return Ok(None);
         };
-        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+        validate_viewport(&viewport)?;
+        let list = self.committed_display_list(self.sheet(sheet)?, sheet, &viewport, &geometry)?;
+        #[cfg(feature = "fonts")]
+        let read = {
+            let fonts = self.raster_fonts_with(&list, Default::default())?;
+            let measure = |family: &str, bold: bool, italic: bool, text: &str, size: f32| {
+                fonts.fonts().measure(family, bold, italic, text, size)
+            };
+            read(&list, &measure, fonts.substitutions())
+        };
+        #[cfg(not(feature = "fonts"))]
+        let read = {
+            let report = crate::embedded_report::embedded_report(
+                &list,
+                Default::default(),
+                |_, _, _, _| false,
+            )?;
+            let measure = |_: &str, _: bool, _: bool, text: &str, size: f32| {
+                xlsx_raster::measure_text(text, size)
+            };
+            read(&list, &measure, report)
+        };
+        Ok(Some(read))
     }
 
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
@@ -8563,7 +8620,10 @@ impl Workbook {
     }
 
     /// The pictures `sheet` draws, anchored where a save places them.
-    fn sheet_pictures(&self, sheet: SheetId) -> Vec<SheetPicture> {
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn sheet_pictures(&self, sheet: SheetId) -> Vec<SheetPicture> {
         let index = sheet.0 as usize;
         let (Some(origin), Some(package)) = (
             self.preserved.origins.get(index).copied().flatten(),

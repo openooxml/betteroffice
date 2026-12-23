@@ -4,6 +4,8 @@ use crate::Result;
 
 mod anchor;
 #[cfg(feature = "raster")]
+mod check;
+#[cfg(feature = "raster")]
 mod labels;
 #[cfg(feature = "raster")]
 mod names;
