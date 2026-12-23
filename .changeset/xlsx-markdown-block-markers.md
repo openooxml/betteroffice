@@ -5,4 +5,4 @@
 "@betteroffice/python-xlsx": minor
 ---
 
-Add `blockMarkers` (`block_markers` in Rust and Python's `render_xlsx_markdown`) to Excel Markdown exports. It is on by default; `false` omits the marker comments and leaves `anchors` empty. Rust struct literals of `XlsxMarkdownOptions` must set `block_markers`.
+Add `blockMarkers`, on by default, to the Markdown options of Excel exports (`block_markers` in Rust and in Python's `render_xlsx_markdown`); `false` omits the numbered comments and leaves `anchors` empty. Rust literals listing every field of `XlsxMarkdownOptions` must add `block_markers`.
