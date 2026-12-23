@@ -161,25 +161,45 @@ export function selectedCellRects(
 ): DisplayListSelectedCellRect[] {
   const keyOf = createTableKeyResolver(projection);
   const { tableKey } = specs[0];
-  const rects = deriveDisplayListSelectedCellRects(list, specs, keyOf, region);
+  const boxes = (skipped: number) =>
+    deriveDisplayListSelectedCellRects(
+      list,
+      specs.map((spec) => ({ ...spec, col: spec.col - skipped })),
+      keyOf,
+      region
+    ).map((rect) => ({ ...rect, col: rect.col + skipped }));
+  const rects = boxes(0);
   const table = projection.tableAtStart(Number(tableKey));
   if (!table?.cells.some((cell) => cell.gridColumn !== cell.column)) return rects;
   const tableId = list.pages
     .flatMap((page) => page.primitives)
     .find((p) => p.table?.tableId && keyOf(p.docStart) === tableKey)?.table?.tableId;
+  const shifted = new Map<number, DisplayListSelectedCellRect[]>();
   return list.pages.flatMap(({ pageIndex, primitives }) => {
+    const here = rects.filter((rect) => rect.pageIndex === pageIndex);
     const own = primitives.filter((p) => tableId && p.table?.tableId === tableId);
+    const cells = own
+      .flatMap(({ cell, clipGroup }) => (cell && clipGroup?.clip ? [{ ...cell, x: 0, w: 0, ...clipGroup.clip }] : []))
+      .sort((a, b) => a.col - b.col);
     const lines = own.flatMap((p) =>
       p.kind === 'line' && p.role?.startsWith('table-') && Math.abs(p.x1 - p.x2) < 0.5 ? [Math.min(p.x1, p.x2)] : []
     );
     const xs = lines.sort((a, b) => a - b).filter((x, i) => i === 0 || x - lines[i - 1] > 0.5);
-    const first = own.filter((p) => p.cell && p.clipGroup?.clip).sort((a, b) => a.cell!.col - b.cell!.col)[0];
-    const line = xs.findIndex((x) => Math.abs(x - (first?.clipGroup?.clip?.x ?? NaN)) < 1);
-    const skipped = line < 0 ? 0 : first.cell!.col - line;
-    const onPage = (rect: DisplayListSelectedCellRect) => rect.pageIndex === pageIndex;
-    if (skipped <= 0) return rects.filter(onPage);
-    const shifted = specs.map((spec) => (spec.col - skipped + 1 < xs.length ? { ...spec, col: spec.col - skipped } : spec));
-    return deriveDisplayListSelectedCellRects(list, shifted, keyOf, region).filter(onPage);
+    const first = xs.findIndex((x) => cells.length > 0 && Math.abs(x - cells[0].x) < 1);
+    const skipped = first < 0 ? 0 : cells[0].col - first;
+    if (skipped <= 0) return here;
+    if (!shifted.has(skipped)) shifted.set(skipped, boxes(skipped));
+    const same = (a: { row: number; col: number }) => (b: { row: number; col: number }) => a.row === b.row && a.col === b.col;
+    const more = shifted.get(skipped)!.filter((rect) => rect.pageIndex === pageIndex && !here.some(same(rect)));
+    return [...here, ...more].flatMap((rect) => {
+      const cell = cells.find(same(rect));
+      const left = xs[rect.col - skipped];
+      const right = xs[rect.col - skipped + 1];
+      if (left !== undefined && right !== undefined && (!cell || right < cell.x + cell.w + 1)) {
+        return { ...rect, x: left, w: right - left };
+      }
+      return rect.col >= skipped && here.includes(rect) ? rect : [];
+    });
   });
 }
 
