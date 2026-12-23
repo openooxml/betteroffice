@@ -42,6 +42,8 @@ import { inputs, proposalHost } from './workerProposalHost.testing';
 import { peerlessPreviewPaint } from './WorkerDocumentPreview';
 import * as clipboard from './clipboard';
 import * as clipboardHtml from '../internals/clipboardHtml';
+import { pictureCases, pictureSource, smallPicture } from '../internals/pictureSize.testing';
+import { PeerlessInput } from './PeerlessInput';
 import * as pasteText from '../pasteOptions/pasteText';
 import * as reviewLayer from '../../sidebar/TrackedChangesReview';
 import * as sidebarView from '../../UnifiedSidebar';
@@ -50,6 +52,7 @@ import type { ReactSidebarItem } from '../../../plugin-api/types';
 import { toast } from 'sonner';
 import { buildReportIssueUrl } from '../../reportIssue';
 import { ToolbarCommand, ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
+import { isMacPlatform } from '../../../commands/descriptors';
 import * as toolbarView from '../DocxEditorToolbar';
 import { useEditorChrome } from '../../EditorToolbarContext';
 import { systemAutosaveTimers } from '../../../../../../shared/autosave/autosave';
@@ -470,6 +473,19 @@ test('paint-only frame bursts keep the shell toolbar stable and point reads use 
   restorers.push(() => query.mockRestore());
   await act(async () => { onPartPoint({ page: initialPage, x: 10, y: 100, clickCount: 1, intent: { ...intent, clickCount: 1 } }); });
   expect(query.mock.calls.at(-1)![0].pages[0]!.sectionIndex).toBe(40);
+  view.unmount(); h.controller.dispose();
+});
+
+test('a press in a note goes the way of every press, in order with what follows it', async () => {
+  const { h, view, present } = await shellRenderFixture();
+  await present(geometry => {
+    const { page: { pageId, pageIndex } } = geometry.pages[0]!;
+    geometry.parts = [{ kind: 'footnote', story: 'fn:2', pageId, pageIndex, x: 0, y: 90, width: 100, height: 20 }];
+  });
+  const page = h.binding.viewStore.getSnapshot().geometry!.pages[0]!;
+  const intent = { page: page.page, x: 10, y: 100, clickCount: 1, frameEpoch: 1, layoutRevision: 1,
+    modifiers: { shift: false, alt: false, ctrl: false, meta: false } };
+  expect(surface.mock.calls.at(-1)![0].onPartPoint!({ page, x: 10, y: 100, clickCount: 1, intent })).toBe(false);
   view.unmount(); h.controller.dispose();
 });
 
@@ -3048,8 +3064,7 @@ test('hybrid opt-in remounts the editor when toggled', async () => {
   expect(workers).toHaveLength(1);
 });
 
-async function workerPasteMenu() {
-  const fragment = { paragraphs: [{ text: 'Rich sample' }] };
+async function workerPasteMenu(fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Rich sample' }] }, shared = false) {
   const read = mock(async () => [{
     types: ['text/html'],
     getType: async () => new Blob([clipboardHtml.clipboardFragmentHtml(fragment)]),
@@ -3063,13 +3078,13 @@ async function workerPasteMenu() {
   });
   const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
   restorers.push(() => allowed.mockRestore());
-  const view = render(<DocxEditor {...peerlessProps} toolbar={<ToolbarCommand id="paste" />} />);
+  const view = render(<DocxEditor {...peerlessProps} collaboration={shared ? {} : undefined} toolbar={<ToolbarCommand id="paste" />} />);
   await waitFor(() => expect(view.getByRole('button', { name: 'Paste' }).getAttribute('aria-disabled')).toBeNull());
   const arrow = view.queryByRole('button', { name: 'Paste options' });
   expect(arrow).not.toBeNull();
   fireEvent.click(arrow!);
-  const [paste, plain] = within(view.getByRole('menu', { name: 'Paste options' })).getAllByRole('menuitem');
-  return { view, paste, plain, read, readText };
+  const [paste, merge, plain] = within(view.getByRole('menu', { name: 'Paste options' })).getAllByRole('menuitem');
+  return { view, paste, merge, plain, read, readText };
 }
 
 test('worker Paste reads a rich fragment once', async () => {
@@ -3096,6 +3111,48 @@ test('the shared worker Paste command currently reads twice when the clipboard h
   expect(read.mock.calls.length + readText.mock.calls.length).toBe(2);
 });
 
+test('worker Merge Formatting reads once and pastes with the formatting at the caret', async () => {
+  const source: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Rich sample', runs: [
+    { text: 'Rich', format: { other: { bold: true, fontSize: { size: 40 }, textColor: { rgb: 'FF0000' } } } },
+    { text: ' sample', format: { other: { fontSize: { size: 40 } } } },
+  ] }] };
+  const { merge, read, readText } = await workerPasteMenu(source);
+  const recorded = mock((..._paste: unknown[]) => {});
+  (surface.mock.calls.at(-1)![0] as { pasteRecorder: { current: unknown } }).pasteRecorder.current = recorded;
+  expect(merge!.textContent).toBe('Merge Formatting');
+  fireEvent.click(merge!);
+  await waitFor(() => expect(workers[0]!.text).toBe('Rich sample'));
+  const pasted = requests.flatMap(request => request.type === 'edit' && request.command.kind === 'pasteFragment' ? [request.command.payload] : []);
+  expect(pasted).toEqual([expect.objectContaining({ merge: true, fragment: { paragraphs: [{ text: 'Rich sample', runs: [
+    { text: 'Rich', format: { other: { bold: true } } }, { text: ' sample', format: { other: {} } },
+  ] }] } })]);
+  expect(recorded.mock.calls).toEqual([[source, expect.objectContaining({ status: 'submitted' }), 'merge']]);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+});
+
+for (const { shared, fits } of pictureCases) {
+  test(`worker Merge Formatting checks picture size (shared=${shared}, fits=${fits})`, async () => {
+    const fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'X', inlines: [{ text: 'X' }, { image: { src: pictureSource(fits) } }] }] };
+    const content = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(fragment);
+    restorers.push(() => content.mockRestore());
+    const { merge, readText } = await workerPasteMenu(undefined, shared);
+    const before = toast.getHistory().length;
+    const start = requests.length;
+    await act(async () => {
+      fireEvent.click(merge!);
+      await binding!.session.flush();
+    });
+    const refused = shared && !fits;
+    const edits = () => requests.slice(start).flatMap(request => request.type === 'edit' ? [request.command] : []);
+    if (refused) await waitFor(() => expect(toast.getHistory().length).toBe(before + 1));
+    else await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits().map(({ kind, payload }) => [kind, (payload as { merge?: boolean }).merge])).toEqual(refused ? [] : [['pasteFragment', true]]);
+    expect(toast.getHistory().slice(before)).toEqual(refused
+      ? [expect.objectContaining({ title: 'The paste could not be completed. Nothing was changed.' })] : []);
+    expect(readText).not.toHaveBeenCalled();
+  });
+}
+
 test('worker Paste text only reads plain text once', async () => {
   const { plain, read, readText } = await workerPasteMenu();
   fireEvent.click(plain!);
@@ -3114,6 +3171,76 @@ test('worker Paste shows the existing message for a refused fragment submission'
   await waitFor(() => expect(view.getByText('The paste could not be completed. Nothing was changed.')).toBeTruthy());
   expect(workers[0]!.text).toBe('');
 });
+
+const picture: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 24, height: 12 } }] }] };
+const pasteFailed = 'The paste could not be completed. Nothing was changed.';
+const suggestingUnsupported = "This change can't be recorded as a suggestion.";
+
+for (const { name, fragment = picture, html = '', text = '', notice, select = true, worker = false, readOnly = false, viewing = false } of [
+  { name: 'usable picture in suggesting mode', notice: suggestingUnsupported },
+  { name: 'internally copied picture in suggesting mode', html: clipboardHtml.clipboardFragmentHtml(picture), notice: suggestingUnsupported },
+  { name: 'broken picture in suggesting mode', fragment: null, notice: pasteFailed },
+  { name: 'missing selection in suggesting mode', select: false, notice: pasteFailed },
+  { name: 'text fallback in suggesting mode', text: 'fallback' },
+  { name: 'worker refusal', worker: true, notice: pasteFailed },
+  { name: 'read-only document', readOnly: true },
+  { name: 'viewing mode', viewing: true },
+]) {
+  test(`keyboard picture paste with ${name}`, async () => {
+    captureRealBinding();
+    const view = render(<DocxEditor {...peerlessProps} showToolbar={false} readOnly={readOnly}
+      mode={viewing ? 'viewing' : worker ? 'editing' : 'suggesting'} author="Writer" />);
+    const input = await view.findByLabelText('Document input');
+    if (select) selectWorkerText();
+    const content = spyOn(clipboardHtml, 'clipboardContent');
+    if (!html) content.mockReturnValueOnce(Promise.resolve(fragment));
+    restorers.push(() => content.mockRestore());
+    workers[0]!.refuseNextEdit = worker;
+    const before = toast.getHistory().length;
+    const start = requests.length;
+    await act(async () => {
+      fireEvent.paste(input, { clipboardData: { files: [], getData: (type: string) => type === 'text/html' ? html : text } });
+      await binding!.admission.getSnapshot().tail?.ack;
+    });
+    expect(content).toHaveBeenCalledTimes(1);
+    expect(toast.getHistory().slice(before)).toEqual(notice ? [expect.objectContaining({ title: notice })] : []);
+    const edits = requests.slice(start).filter(request => request.type === 'edit');
+    if (text) expect(edits).toMatchObject([{ command: { kind: 'replaceSelection', payload: { text } } }]);
+    else if (worker) expect(edits).toMatchObject([{ command: { kind: 'pasteFragment' } }]);
+    else expect(edits).toEqual([]);
+  });
+}
+
+for (const via of ['menu', 'shortcut'] as const) {
+  for (const text of ['', 'fallback']) {
+    test(`suggesting picture paste via ${via} ${text ? 'uses text silently' : 'reports one reason'}`, async () => {
+      const onError = mock(() => {});
+      const read = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(picture);
+      const readText = spyOn(navigator.clipboard, 'readText').mockResolvedValue(text);
+      restorers.push(() => read.mockRestore(), () => readText.mockRestore());
+      const view = render(<DocxEditor {...peerlessProps} showToolbar={false} mode="suggesting" author="Writer"
+        shortcuts={{ paste: 'Mod+Alt+V' }} onError={onError} />);
+      await waitFor(() => expect(binding).toBeDefined());
+      selectWorkerText();
+      const editor = view.getByTestId('docx-worker-paged-editor');
+      const before = toast.getHistory().length;
+      if (via === 'menu') {
+        fireEvent.contextMenu(editor);
+        fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
+      } else {
+        fireEvent.keyDown(editor, { key: 'v', code: 'KeyV', ctrlKey: !isMacPlatform(), metaKey: isMacPlatform(), altKey: true });
+      }
+      await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+      expect(read).toHaveBeenCalledTimes(1);
+      const edits = requests.filter(request => request.type === 'edit');
+      if (text) expect(edits).toMatchObject([{ command: { kind: 'replaceSelection', payload: { text } } }]);
+      else expect(edits).toEqual([]);
+      expect(toast.getHistory().slice(before)).toEqual(text ? [] : [expect.objectContaining({ title: suggestingUnsupported })]);
+      expect(onError).toHaveBeenCalledTimes(!text && via === 'menu' ? 1 : 0);
+      if (!text && via === 'menu') expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Clipboard is empty' }), { recoverable: true });
+    });
+  }
+}
 
 test('context paste keeps the text when the clipboard also offers a PNG', async () => {
   const text = 'Q1\t10';
@@ -3177,6 +3304,121 @@ test('context paste follows a peer edit but refuses a document replacement while
   expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true');
 });
 
+for (const { shared, fits } of pictureCases) {
+  test(`worker keyboard, replacement, menu and command Paste check picture size (shared=${shared}, fits=${fits})`, async () => {
+    const fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'X', inlines: [
+      { text: 'X' }, { image: { src: smallPicture } }, { image: { src: pictureSource(fits) } },
+    ] }] };
+    const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+    const read = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(fragment);
+    const plain = spyOn(navigator.clipboard, 'readText').mockResolvedValue('fallback');
+    restorers.push(() => allowed.mockRestore(), () => read.mockRestore(), () => plain.mockRestore());
+    const onPaste = mock(() => {});
+    const onError = mock(() => {});
+    const ref = createRef<DocxEditorRef>();
+    const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false}
+      collaboration={shared ? {} : undefined} onPaste={onPaste} onError={onError} />);
+    await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+    const props = surface.mock.calls.at(-1)![0];
+    const at = { story: 'body', paraId: 'a', offset: 1 };
+    const refused = shared && !fits;
+    const original = binding!.session.state;
+    let start = toast.getHistory().length;
+    const checkMessage = () => {
+      expect(toast.getHistory().slice(start)).toEqual(refused
+        ? [expect.objectContaining({ title: 'The paste could not be completed. Nothing was changed.' })] : []);
+      start = toast.getHistory().length;
+    };
+    await act(async () => {
+      expect(props.onPasteFragment!(fragment, 0)).toBe(true);
+      await binding!.session.flush();
+    });
+    checkMessage();
+    await act(async () => {
+      expect(props.onReplacePasteFragment!(fragment, { anchor: at, focus: at }) === false).toBe(refused);
+      await binding!.session.flush();
+    });
+    checkMessage();
+    fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ })); });
+    checkMessage();
+    expect(onError).toHaveBeenCalledTimes(refused ? 1 : 0);
+    await act(async () => {
+      expect(await ref.current!.commands.execute('paste', null)).toEqual({ ok: true, status: 'executed' });
+      await binding!.session.flush();
+    });
+    checkMessage();
+    expect(plain).not.toHaveBeenCalled();
+    expect(onPaste).toHaveBeenCalledTimes(refused ? 0 : 3);
+    expect(requests.flatMap(r => r.type === 'edit' ? [r.command.kind] : [])).toEqual(refused
+      ? [] : ['pasteFragment', 'replacePasteFragment', 'pasteFragment', 'pasteFragment']);
+    if (refused) {
+      const { selection, version, editState } = original;
+      expect(binding!.session.state).toMatchObject({ selection, version, editState });
+    }
+  });
+}
+
+test.each(['viewing', 'suggesting'] as const)('a disallowed oversized picture keeps the usual paste behavior in %s mode', async mode => {
+  const fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: pictureSource(false) } }] }] };
+  const content = spyOn(clipboardHtml, 'clipboardContent').mockReturnValue(fragment);
+  const read = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(fragment);
+  const plain = spyOn(navigator.clipboard, 'readText').mockResolvedValue('menu');
+  restorers.push(() => content.mockRestore(), () => read.mockRestore(), () => plain.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} collaboration={{}} mode={mode} author="Writer" />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const props = surface.mock.calls.at(-1)![0];
+  const input = render(<PeerlessInput admission={binding!.admission} viewStore={binding!.viewStore}
+    onPasteFragment={props.onPasteFragment} />).container.querySelector('textarea')!;
+  const start = toast.getHistory().length;
+  const at = { story: 'body', paraId: 'a', offset: 0 };
+  expect(props.onReplacePasteFragment!(fragment, { anchor: at, focus: at })).toBe(false);
+  await act(async () => {
+    fireEvent.paste(input, { clipboardData: { getData: () => 'keyboard' } });
+    await binding!.session.flush();
+  });
+  expect(content).toHaveBeenCalledTimes(1);
+  if (mode === 'suggesting') {
+    fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ })); });
+    await act(async () => { await binding!.session.flush(); });
+    expect(plain).toHaveBeenCalledTimes(1);
+  }
+  const edits = requests.flatMap(r => r.type === 'edit' ? [r.command] : []);
+  if (mode === 'viewing') expect(edits).toHaveLength(0);
+  else expect(edits).toMatchObject([
+    { kind: 'replaceSelection', payload: { text: 'keyboard' } },
+    { kind: 'replaceSelection', payload: { text: 'menu' } },
+  ]);
+  expect(toast.getHistory()).toHaveLength(start);
+});
+
+test('a refused queued picture paste skips fallback text and releases letters typed during decoding', async () => {
+  const pending = Promise.withResolvers<yrs.DocxClipboardFragment>();
+  const content = spyOn(clipboardHtml, 'clipboardContent').mockReturnValue(pending.promise);
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  restorers.push(() => content.mockRestore(), () => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} collaboration={{}} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const input = render(<PeerlessInput admission={binding!.admission} viewStore={binding!.viewStore}
+    onPasteFragment={surface.mock.calls.at(-1)![0].onPasteFragment} />).container.querySelector('textarea')!;
+  const start = toast.getHistory().length;
+  fireEvent.paste(input, { clipboardData: { getData: () => 'fallback' } });
+  for (const data of 'abc') {
+    fireEvent(input, new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data }));
+  }
+  expect(requests.filter(r => r.type === 'edit')).toHaveLength(0);
+  await act(async () => {
+    pending.resolve({ paragraphs: [{ text: '', inlines: [{ image: { src: pictureSource(false) } }] }] });
+    await binding!.admission.getSnapshot().tail!.ack;
+  });
+  expect(workers[0]!.text).toBe('abc');
+  expect(requests.flatMap(r => r.type === 'edit' ? [r.command.kind] : [])).toEqual(['insertText', 'insertText', 'insertText']);
+  expect(toast.getHistory().slice(start)).toEqual([
+    expect.objectContaining({ title: 'The paste could not be completed. Nothing was changed.' }),
+  ]);
+});
+
 test('a keyboard paste hands its submission to the paste recorder', async () => {
   const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockImplementation(() => true);
   restorers.push(() => allowed.mockRestore());
@@ -3206,7 +3448,6 @@ test('a queued keyboard paste submits through the reserved paste slot and respec
   const props = surface.mock.calls.at(-1)![0] as {
     onPasteFragment?: (fragment: yrs.DocxClipboardFragment, inputTime: number, queuedPaste?: { isCurrent(): boolean; pasteFragment(fragment: yrs.DocxClipboardFragment, onRefused: () => void): unknown }) => boolean;
   };
-  const picture: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 24, height: 12 } }] }] };
   const queuedCalls: yrs.DocxClipboardFragment[] = [];
   const queuedPaste = {
     isCurrent: () => true,

@@ -1520,6 +1520,57 @@ test('worker note parts edit and remove their references in the same history ste
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+async function openNotePresses(bodyXml?: string) {
+  const { client, initial } = await openWorker({ notes: true, ...(bodyXml ? { bodyXml } : {}) });
+  let frame = initial.frame, seq = 0, version = 0, open: unknown = null;
+  const send = async (kind: string, payload: Record<string, unknown>) => {
+    const ack = await client.edit({ ...intent(++seq, version, kind, payload), ...(seq > 1 ? { afterSeq: seq - 1 } : {}) });
+    expect(ack.outcomes[0]?.status).not.toBe('refused');
+    version = ack.version;
+    if (ack.frame) frame = ack.frame;
+    if (ack.editState) open = ack.editState.activePart ?? null;
+    return open;
+  };
+  const press = (pageIndex: number, pageId: string, x: number, y: number, shift: boolean) => send('selectPoint', {
+    page: { pageId, pageIndex }, x, y, layoutRevision: frame.payload.layoutRevision, frameEpoch: frame.revision,
+    clickCount: 1, modifiers: { shift, alt: false, ctrl: false, meta: false },
+  });
+  return {
+    client, opened: { kind: 'footnote', noteId: 1, section: 'final', page: 0, story: 'fn:1' },
+    note(shift = false) {
+      const part = frame.payload.parts!.find(({ story }) => story === 'fn:1')!;
+      return press(part.pageIndex, part.pageId, part.x + 5, part.y + part.height - 5, shift);
+    },
+    body: (pageIndex: number, shift = false) => press(pageIndex, String(pageIndex + 1), 110, 105, shift),
+    header: () => send('ensurePart', { kind: 'header', section: 'final', page: 0, expectVersion: frame.payload.documentVersion! }),
+  };
+}
+
+test('a_press_in_a_note_opens_it_in_the_same_command', async () => {
+  const { client, note, opened } = await openNotePresses();
+  try { expect(await note()).toEqual(opened); } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a_shift_press_on_another_page_leaves_the_open_note_alone_and_a_plain_one_closes_it', async () => {
+  const { client, note, body, opened } = await openNotePresses('<w:p><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>' +
+    '<w:p><w:r><w:br w:type="page"/><w:t>Next</w:t></w:r></w:p>');
+  try {
+    expect(await note()).toEqual(opened);
+    expect(await body(1, true)).toEqual(opened);
+    expect(await note()).toEqual(opened);
+    expect(await body(1)).toBeNull();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a_press_in_a_note_takes_over_from_an_open_header_and_a_shift_press_does_not', async () => {
+  const { client, note, header, opened } = await openNotePresses();
+  try {
+    expect(await header()).toMatchObject({ kind: 'header', page: 0 });
+    expect(await note(true)).toMatchObject({ kind: 'header', page: 0 });
+    expect(await note()).toEqual(opened);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker handles order control values and repeating item lifecycle with save and undo', async () => {
   const { client, initial } = await openWorker({ controls: true });
   try {
