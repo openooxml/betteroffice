@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
+use crate::save::collect_east_asian_fonts;
 use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
@@ -528,7 +529,10 @@ impl DeckSession {
             resolved,
             ..
         } = self.preview_edits(&proposal.edits, force)?;
-        let applied = before != snapshot;
+        // Snapshots leave out the East Asian face.
+        let fonts_before = collect_east_asian_fonts(&self.doc, &before)?;
+        let fonts_after = collect_east_asian_fonts(&preview.doc, &snapshot)?;
+        let applied = before != snapshot || fonts_before != fonts_after;
         if applied {
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {
@@ -569,6 +573,11 @@ impl DeckSession {
                 change.kind.is_some()
                     || change.before != change.after
                     || change.old_text != change.new_text
+                    || change
+                        .after
+                        .iter()
+                        .flat_map(|shape| &shape.text_stories)
+                        .any(|story| fonts_before.get(&story.id) != fonts_after.get(&story.id))
             })
             .map(ProposalChange::key)
             .collect::<BTreeSet<_>>()
@@ -1630,7 +1639,10 @@ fn stale_targets(
 
 #[cfg(test)]
 mod tests {
-    use crate::{DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest};
+    use crate::{
+        DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest, TextStyle,
+        TextStylePatch,
+    };
 
     const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 
@@ -1647,6 +1659,40 @@ mod tests {
             slide_id: slide_id.into(),
             text: text.into(),
         })
+    }
+
+    #[test]
+    fn a_changed_east_asian_face_names_its_shape() {
+        let session = DeckSession::open(DECK, 98).unwrap();
+        let slide = session.snapshot().unwrap().slides[0].clone();
+        let shape = slide
+            .shapes
+            .iter()
+            .find(|shape| !shape.text_stories.is_empty())
+            .unwrap();
+        let story_id = shape.text_stories[0].id.clone();
+        let style = TextStyle {
+            font_family: Some("Arial".into()),
+            ..Default::default()
+        };
+        for (index, text) in [(0, "A"), (1, "中文")] {
+            session
+                .insert_text(&EditCtx::local("human"), &story_id, index, text, &style)
+                .unwrap();
+        }
+        let format = ProposalEdit::FormatText {
+            story_id,
+            start: 1,
+            end: 3,
+            patch: TextStylePatch {
+                font_family: style.font_family,
+                ..Default::default()
+            },
+        };
+        let proposal = session.propose(request(format)).unwrap();
+        let accepted = session.accept_proposal_compact(&proposal.id, false).unwrap();
+        assert!(accepted.applied);
+        assert_eq!(accepted.changed_targets, [shape.id.clone()]);
     }
 
     #[test]

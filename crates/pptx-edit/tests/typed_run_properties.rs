@@ -171,6 +171,42 @@ fn changing_a_latin_segments_font_keeps_its_east_asian_face_while_bolding_chines
 }
 
 #[test]
+fn accepting_a_proposal_that_changes_only_the_east_asian_face_applies_it() {
+    let session = DeckSession::open(&deck(&slide(CHINESE_AND_HELLO)), 7125).unwrap();
+    let before = session.snapshot().unwrap();
+    let story = &before.slides[0].shapes[0].text_stories[0].id;
+    let propose = || {
+        let request = serde_json::from_value(serde_json::json!({
+            "agentId": "agent",
+            "edits": [{
+                "type": "formatText",
+                "storyId": story,
+                "start": 0,
+                "end": 2,
+                "patch": { "fontFamily": "Arial" }
+            }]
+        }))
+        .unwrap();
+        session.propose(request).unwrap().id
+    };
+    let chinese = || {
+        let saved = slide_xml(&session.save().unwrap());
+        runs(&saved)[0].to_owned()
+    };
+    let original = chinese();
+    assert!(original.contains(r#"<a:ea typeface="SimSun"/>"#), "{original}");
+
+    assert!(session.accept_proposal(&propose(), false).unwrap().applied);
+    assert_eq!(session.snapshot().unwrap(), before);
+    let changed = chinese();
+    assert!(changed.contains(r#"<a:ea typeface="Arial"/>"#), "{changed}");
+
+    assert!(!session.accept_proposal(&propose(), false).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(chinese(), original);
+}
+
+#[test]
 fn deleting_a_leading_duplicate_character_writes_no_new_east_asian_face() {
     let paragraphs = concat!(
         r#"<a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:ea typeface="SimSun"/></a:rPr><a:t>中</a:t></a:r>"#,
