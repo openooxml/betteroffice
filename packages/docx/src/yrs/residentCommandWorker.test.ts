@@ -231,6 +231,29 @@ test('worker frames include highlights for keyboard and point range selections',
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('selected_header_cells_are_highlighted_on_every_page_and_keep_the_focus_on_the_opened_one', async () => {
+  const cell = (text: string, span = 1) => `<w:tc><w:tcPr><w:gridSpan w:val="${span}"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const { client, engine } = await openWorker({
+    headersFooters: true,
+    bodyXml: '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/><w:t>Next</w:t></w:r></w:p>',
+    headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell('A') + cell('B')}</w:tr><w:tr>${cell('C', 2)}</w:tr></w:tbl><w:p/></w:hdr>`,
+  });
+  try {
+    const story = engine.geometryReader.storyIds().find((id) => id.startsWith('hf:') && engine.paragraphs(id)[0]?.text === 'B')!;
+    const point = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+    await editWithFrame(client, intent(1, 0, 'select', { selection: { anchor: point, focus: point } }));
+    const selected = await editWithFrame(client, intent(2, 0, 'selectTableCells', { target: 'table' }));
+    expect([...new Set(selected.frame!.payload.selectionRects?.map(({ pageIndex }) => pageIndex))]).toEqual([0, 1]);
+    expect(selected.frame!.payload.selectionFocus).toMatchObject({ pageIndex: 0 });
+    const expectVersion = selected.frame!.payload.documentVersion!;
+    const footer = await editWithFrame(client, intent(3, 0, 'openPart', { kind: 'footer', section: 'final', page: 0, expectVersion }));
+    expect(footer.frame!.payload.selectionRects).toEqual([]);
+    const second = await editWithFrame(client, intent(4, 0, 'openPart', { kind: 'header', section: 'final', page: 1, expectVersion }));
+    expect(second.frame!.payload.selectionRects).toEqual([]);
+    expect(second.frame!.payload.selectionFocus).toMatchObject({ pageIndex: 1 });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 function deepValues(value: unknown, key: string, found: unknown[] = []): unknown[] {
   if (!value || typeof value !== 'object' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return found;
   for (const [name, entry] of Object.entries(value)) {
@@ -1517,6 +1540,57 @@ test('worker note parts edit and remove their references in the same history ste
     expect((await client.edit(intent(4, 2, 'undo', {}))).outcomes[0]?.status).toBe('applied');
     expect(engine.geometryReader.hasStory('fn:1')).toBe(true);
     expect(engine.storySegments('body').some(part => part.kind === 'embed' && part.embedKind === 'noteRef')).toBe(true);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+async function openNotePresses(bodyXml?: string) {
+  const { client, initial } = await openWorker({ notes: true, ...(bodyXml ? { bodyXml } : {}) });
+  let frame = initial.frame, seq = 0, version = 0, open: unknown = null;
+  const send = async (kind: string, payload: Record<string, unknown>) => {
+    const ack = await client.edit({ ...intent(++seq, version, kind, payload), ...(seq > 1 ? { afterSeq: seq - 1 } : {}) });
+    expect(ack.outcomes[0]?.status).not.toBe('refused');
+    version = ack.version;
+    if (ack.frame) frame = ack.frame;
+    if (ack.editState) open = ack.editState.activePart ?? null;
+    return open;
+  };
+  const press = (pageIndex: number, pageId: string, x: number, y: number, shift: boolean) => send('selectPoint', {
+    page: { pageId, pageIndex }, x, y, layoutRevision: frame.payload.layoutRevision, frameEpoch: frame.revision,
+    clickCount: 1, modifiers: { shift, alt: false, ctrl: false, meta: false },
+  });
+  return {
+    client, opened: { kind: 'footnote', noteId: 1, section: 'final', page: 0, story: 'fn:1' },
+    note(shift = false) {
+      const part = frame.payload.parts!.find(({ story }) => story === 'fn:1')!;
+      return press(part.pageIndex, part.pageId, part.x + 5, part.y + part.height - 5, shift);
+    },
+    body: (pageIndex: number, shift = false) => press(pageIndex, String(pageIndex + 1), 110, 105, shift),
+    header: () => send('ensurePart', { kind: 'header', section: 'final', page: 0, expectVersion: frame.payload.documentVersion! }),
+  };
+}
+
+test('a_press_in_a_note_opens_it_in_the_same_command', async () => {
+  const { client, note, opened } = await openNotePresses();
+  try { expect(await note()).toEqual(opened); } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a_shift_press_on_another_page_leaves_the_open_note_alone_and_a_plain_one_closes_it', async () => {
+  const { client, note, body, opened } = await openNotePresses('<w:p><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>' +
+    '<w:p><w:r><w:br w:type="page"/><w:t>Next</w:t></w:r></w:p>');
+  try {
+    expect(await note()).toEqual(opened);
+    expect(await body(1, true)).toEqual(opened);
+    expect(await note()).toEqual(opened);
+    expect(await body(1)).toBeNull();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a_press_in_a_note_takes_over_from_an_open_header_and_a_shift_press_does_not', async () => {
+  const { client, note, header, opened } = await openNotePresses();
+  try {
+    expect(await header()).toMatchObject({ kind: 'header', page: 0 });
+    expect(await note(true)).toMatchObject({ kind: 'header', page: 0 });
+    expect(await note()).toEqual(opened);
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -3035,6 +3109,24 @@ const THREE_COLUMNS = '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:
   '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>' +
   '<w:tr>' + ['A', 'B', 'C'].map(text => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`).join('') + '</w:tr></w:tbl>';
 
+const LATE_ROW = THREE_COLUMNS.replace('</w:tbl>',
+  '<w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>' +
+  '<w:tc><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>E</w:t></w:r></w:p></w:tc></w:tr></w:tbl>');
+
+test('worker accepts typing after undo in the first cell of a row with gridBefore', async () => {
+  const { client, engine } = await openWorker({ bodyXml: LATE_ROW });
+  try {
+    const { story, selection } = cellPoint(engine, 'D');
+    expect((await client.edit(intent(1, 0, 'select', { selection }))).outcomes[0]?.status).toBe('noop');
+    expect((await client.edit(intent(2, 0, 'insertText', { text: 'x' }))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs(story)[0]?.text).toBe('xD');
+    expect((await client.edit(intent(3, 1, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs(story)[0]?.text).toBe('D');
+    expect((await client.edit(intent(4, 2, 'insertText', { text: 'y' }))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs(story)[0]?.text).toBe('yD');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker column edge drags move one border in one undo step and clamp at the minimum width', async () => {
   const { client, engine, initial } = await openWorker({ bodyXml: THREE_COLUMNS });
   try {
@@ -3672,6 +3764,25 @@ test('a section read limited to paragraphs matches the full read through typing 
     expect((await expectLimitedMatchesFull()).sections).toHaveLength(4);
     expect((await client.edit(intent(4, 3, 'undo', {}))).outcomes[0]?.status).toBe('applied');
     expect((await expectLimitedMatchesFull()).sections).toHaveLength(3);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a section read limited to paragraphs puts header and footnote stories after the body', async () => {
+  const { client, engine } = await openWorker({ headersFooters: true, notes: true,
+    sectPr: '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/><w:footerReference w:type="default" r:id="rIdFooter"/></w:sectPr>',
+    bodyXml: '<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
+  try {
+    const [closing, tail] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    const header = engine.paragraphs('hf:rIdHeader')[0]!.paraId;
+    const note = engine.paragraphs('fn:1')[0]!.paraId;
+    const limited = (await client.documentRead({ kind: 'sectionProperties', paragraphs: [
+      { story: 'fn:1', paraId: note }, { story: 'hf:rIdHeader', paraId: header },
+      { story: 'body', paraId: tail! }, { story: 'body', paraId: closing! },
+    ] })).value;
+    expect(limited.sections).toHaveLength(2);
+    expect(limited.paragraphs.map(({ story, paraId }) => `${story}:${paraId}`)).toEqual([
+      `body:${closing}`, `body:${tail}`, `fn:1:${note}`, `hf:rIdHeader:${header}`,
+    ]);
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -4499,6 +4610,24 @@ test('round two resident geometry matches the reference walk on built pages', as
     } };
     expect(normalize(await readResidentFrameGeometry(engine, unresolved, range, 1)))
       .toEqual(normalize(await reference(engine, unresolved, range, 1)));
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('gridBefore shifts the caret and the insert target but keeps the published cell column', async () => {
+  const { createYrsPositionProjection } = await import('./yrsPositionProjection');
+  const { client, engine, initial } = await openWorker({ bodyXml: LATE_ROW });
+  try {
+    const { story, selection } = cellPoint(engine, 'E');
+    const object = cellObjects(initial).find(cell => cell.story === story)!;
+    expect(object.cell).toMatchObject({ row: 1, column: 1 });
+    const projection = createYrsPositionProjection(engine.geometryReader, 'body')!;
+    const table = projection.allTables()[0]!;
+    const cell = table.cells.find(cell => cell.story === story)!;
+    expect(cell).toMatchObject({ column: 1, gridColumn: 2 });
+    expect(projection.cellPosition(table.start, 1, 2)).toBe(cell.start);
+    expect(projection.targetAt(cell.contentStart + 1).cell).toMatchObject({ row: 1, column: 2 });
+    expect((await client.edit(intent(1, 0, 'select', { selection }))).outcomes[0]?.status).toBe('noop');
+    expect(engine.cellSelection()?.head).toMatchObject({ row: 1, column: 2 });
   } finally { client.destroy(); }
 }, TIMEOUT);
 

@@ -95,7 +95,9 @@ jobs:
           WOPI_HOSTS: '[{"id":"smoke","wopiSrcOrigins":["http://127.0.0.1:3000"],"frameOrigins":["http://127.0.0.1:3000"]}]'
         run: |
           data_volume=betteroffice-wopi-smoke-data
+          layers=$(mktemp -d)
           cleanup() {
+            rm -rf "$layers"
             docker rm -f betteroffice-wopi-smoke >/dev/null 2>&1 || true
             docker volume rm -f "$data_volume" >/dev/null 2>&1 || true
           }
@@ -126,6 +128,12 @@ jobs:
           grep -Eq 'value="[^"]+"' /tmp/wopi-discovery.xml
           grep -Eq 'modulus="[^"]+"' /tmp/wopi-discovery.xml
           grep -Eq 'exponent="[^"]+"' /tmp/wopi-discovery.xml
+          curl -fsS -o /dev/null http://127.0.0.1:3000/fonts/Carlito-Regular.ttf.zst
+          changeable=$(docker exec betteroffice-wopi-smoke find /app '(' ! -type l -perm /222 ')' -o ! -user root -o ! -group root)
+          test -z "$changeable" || { echo "::error::not read only or not owned by root: $(head -5 <<< "$changeable")"; exit 1; }
+          docker save betteroffice-wopi:ci | tar -xf - -C "$layers"
+          twice=$(jq -r '.[0].Layers[]' "$layers/manifest.json" | while read -r layer; do tar -tf "$layers/$layer" || exit 1; done | grep '^app/.*[^/]$' | sort | uniq -d)
+          test -z "$twice" || { echo "::error::stored in more than one layer: $(head -5 <<< "$twice")"; exit 1; }
 
   publish:
     name: Publish WOPI image

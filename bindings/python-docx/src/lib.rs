@@ -249,12 +249,14 @@ fn to_dict<'py>(py: Python<'py>, json: serde_json::Result<String>) -> PyResult<B
 }
 
 /// Render structured content (an `export_structured` dict) as Markdown.
+/// `block_markers=False` omits numbered comments and leaves `anchors` empty.
 #[pyfunction]
-#[pyo3(signature = (content, *, max_bytes = 8_388_608))]
+#[pyo3(signature = (content, *, max_bytes = 8_388_608, block_markers = true))]
 fn render_docx_markdown<'py>(
     py: Python<'py>,
     content: &Bound<'py, PyAny>,
     max_bytes: u32,
+    block_markers: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let text = py
         .import("json")?
@@ -264,6 +266,7 @@ fn render_docx_markdown<'py>(
         .map_err(|error| PyValueError::new_err(format!("invalid structured content: {error}")))?;
     let options = MarkdownOptions {
         max_bytes: Some(max_bytes),
+        block_markers: Some(block_markers),
     };
     let rendered = py
         .detach(|| betteroffice_docx::render_docx_markdown(&content, &options))
@@ -1600,14 +1603,17 @@ impl PyDocument {
 
     /// `export_structured` rendered as Markdown: `{"markdown", "anchors",
     /// "diagnostics", "truncated"}`. Markdown keeps no Word layout.
+    /// `block_markers=False` omits numbered comments and leaves `anchors` empty.
     #[pyo3(signature = (
         *,
         revision_view,
         stories = None,
         include_formatting = true,
         max_blocks = 10_000,
-        max_bytes = 8_388_608
+        max_bytes = 8_388_608,
+        block_markers = true
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn export_markdown<'py>(
         &self,
         py: Python<'py>,
@@ -1616,6 +1622,7 @@ impl PyDocument {
         include_formatting: bool,
         max_blocks: u32,
         max_bytes: u32,
+        block_markers: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = export_options(
             revision_view,
@@ -1624,8 +1631,12 @@ impl PyDocument {
             max_blocks,
             max_bytes,
         )?;
+        let markdown = MarkdownOptions {
+            max_bytes: None,
+            block_markers: Some(block_markers),
+        };
         let content = py
-            .detach(|| self.inner.export_markdown(&options))
+            .detach(|| self.inner.export_markdown_with_options(&options, &markdown))
             .map_err(|error| map_export_error(py, error))?;
         to_dict(py, serde_json::to_string(&content))
     }

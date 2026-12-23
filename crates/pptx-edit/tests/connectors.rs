@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use ooxml_drawingml::{GeometryPathCommand, connector_geometry_for_rendering};
 use pptx_edit::{
-    DeckSession, EditCtx, LineDraft, LineEnd, ProposalChangeKind, ProposalEdit, ProposalRequest,
-    ShapePoint, ShapeRect, ShapeSnapshot, ShapeStroke,
+    ConnectorSide, DeckSession, EditCtx, EditError, LineDraft, LineEnd, ProposalChangeKind,
+    ProposalEdit, ProposalRequest, ShapePoint, ShapeRect, ShapeSnapshot, ShapeStroke,
 };
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -270,6 +271,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                             length: Some("lg".to_owned()),
                         }),
                     }),
+                    ..LineDraft::default()
                 },
             )
             .unwrap();
@@ -312,6 +314,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                 },
                 geometry: Some("bentConnector3".to_owned()),
                 stroke: None,
+                ..LineDraft::default()
             },
         )
         .unwrap();
@@ -360,6 +363,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                     to: ShapePoint { x: 100, y: 100 },
                     geometry: None,
                     stroke: None,
+                    ..LineDraft::default()
                 },
             )
             .is_err()
@@ -375,6 +379,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                     to: ShapePoint { x: 100, y: 100 },
                     geometry: Some("rect".to_owned()),
                     stroke: None,
+                    ..LineDraft::default()
                 },
             )
             .is_err()
@@ -625,6 +630,7 @@ fn add_line_proposal_previews_accepts_and_undoes_with_refs() {
                             width_pt: Some(2.0),
                             ..ShapeStroke::default()
                         }),
+                        ..LineDraft::default()
                     },
                 },
                 ProposalEdit::SetShapeStroke {
@@ -697,6 +703,23 @@ fn line_draft_and_shape_point_reject_unknown_fields() {
         .unwrap_err()
         .to_string()
         .contains("unknown field `unknown`")
+    );
+    assert!(
+        serde_json::from_str::<LineDraft>(
+            r#"{"from":{"x":0,"y":0},"to":{"x":10,"y":10},"fromSide":"center"}"#
+        )
+        .is_err()
+    );
+    let parsed: LineDraft = serde_json::from_str(
+        r#"{"from":{"x":0,"y":0},"to":{"x":100,"y":200},"geometry":"bentConnector3","fromSide":"bottom","toSide":"top","detour":342900,"adjustValues":{"adj1":0.75}}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.from_side, Some(ConnectorSide::Bottom));
+    assert_eq!(parsed.to_side, Some(ConnectorSide::Top));
+    assert_eq!(parsed.detour, Some(342_900));
+    assert_eq!(
+        parsed.adjust_values,
+        Some(BTreeMap::from([("adj1".to_owned(), 0.75)]))
     );
 }
 
@@ -814,4 +837,258 @@ fn clearing_existing_arrowheads_preserves_explicit_none_and_omitting_keeps_them(
     assert_eq!(after_dash.style.as_deref(), Some("dot"));
     assert_eq!(after_dash.head_end, Some(explicit_none()));
     assert_eq!(after_dash.tail_end, Some(explicit_none()));
+}
+
+const SIDES: [ConnectorSide; 4] = [
+    ConnectorSide::Top,
+    ConnectorSide::Right,
+    ConnectorSide::Bottom,
+    ConnectorSide::Left,
+];
+
+fn outward(side: ConnectorSide) -> [f64; 2] {
+    match side {
+        ConnectorSide::Top => [0.0, -1.0],
+        ConnectorSide::Right => [1.0, 0.0],
+        ConnectorSide::Bottom => [0.0, 1.0],
+        ConnectorSide::Left => [-1.0, 0.0],
+    }
+}
+
+fn slide_points(shape: &ShapeSnapshot) -> Vec<[f64; 2]> {
+    let adjustments = shape.adjust_values.clone().into_iter().collect();
+    let (sin, cos) = shape.rotation_deg.to_radians().sin_cos();
+    let [width, height] = [shape.width as f64, shape.height as f64];
+    connector_geometry_for_rendering(&shape.geometry, &adjustments)
+        .unwrap()
+        .into_iter()
+        .map(|command| {
+            let (GeometryPathCommand::Move { x, y } | GeometryPathCommand::Line { x, y }) = command
+            else {
+                panic!("{command:?}");
+            };
+            let dx = (x - 0.5) * width * if shape.flip_h { -1.0 } else { 1.0 };
+            let dy = (y - 0.5) * height * if shape.flip_v { -1.0 } else { 1.0 };
+            [
+                shape.x as f64 + width / 2.0 + dx * cos - dy * sin,
+                shape.y as f64 + height / 2.0 + dx * sin + dy * cos,
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn routed_connectors_leave_and_arrive_at_right_angles_to_their_sides() {
+    let session = DeckSession::open(SOURCE, 41).unwrap();
+    let slide_id = session.slide_ids().unwrap()[0].clone();
+    let from = ShapePoint {
+        x: 3_000_000,
+        y: 2_000_000,
+    };
+    let spans = [-900_001, -10, 0, 10, 900_001];
+    let mut routes = Vec::new();
+    for dx in spans {
+        for dy in spans.into_iter().filter(|dy| (dx, *dy) != (0, 0)) {
+            let to = ShapePoint {
+                x: from.x + dx,
+                y: from.y + dy,
+            };
+            for from_side in SIDES {
+                for to_side in SIDES {
+                    for detour in [None, Some(2_500)] {
+                        let name = format!("{dx} {dy} {from_side:?} {to_side:?} {detour:?}");
+                        session
+                            .add_line(
+                                &context(),
+                                &slide_id,
+                                &LineDraft {
+                                    name: name.clone(),
+                                    from,
+                                    to,
+                                    from_side: Some(from_side),
+                                    to_side: Some(to_side),
+                                    detour,
+                                    ..LineDraft::default()
+                                },
+                            )
+                            .unwrap();
+                        routes.push((name, to, from_side, to_side));
+                    }
+                }
+            }
+        }
+    }
+    let reopened = DeckSession::open(&session.save().unwrap(), 42).unwrap();
+    for deck in [&session, &reopened] {
+        let snapshot = deck.snapshot().unwrap();
+        for (name, to, from_side, to_side) in &routes {
+            let shape = snapshot.slides[0]
+                .shapes
+                .iter()
+                .find(|shape| shape.name == *name)
+                .unwrap();
+            let mut points = slide_points(shape);
+            for (point, end) in [(points[0], &from), (points[points.len() - 1], to)] {
+                assert!(
+                    (point[0] - end.x as f64).abs() <= 1_251.0
+                        && (point[1] - end.y as f64).abs() <= 1_251.0,
+                    "{name}: {points:?}"
+                );
+            }
+            points.dedup_by(|a, b| (a[0] - b[0]).abs() < 1.0 && (a[1] - b[1]).abs() < 1.0);
+            let directions: Vec<_> = points
+                .windows(2)
+                .map(|pair| [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]])
+                .collect();
+            for [dx, dy] in &directions {
+                assert!(dx.abs() < 1.0 || dy.abs() < 1.0, "{name}: {points:?}");
+            }
+            let along = |[dx, dy]: [f64; 2], side: ConnectorSide| {
+                let [x, y] = outward(side);
+                dx * x + dy * y
+            };
+            assert!(along(directions[0], *from_side) > 1.0, "{name}: {points:?}");
+            assert!(
+                along(directions[directions.len() - 1], *to_side) < -1.0,
+                "{name}: {points:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn routes_use_the_preset_with_the_bends_they_need() {
+    use ConnectorSide::{Bottom, Left, Right, Top};
+    let session = DeckSession::open(SOURCE, 43).unwrap();
+    let slide_id = session.slide_ids().unwrap()[0].clone();
+    let cases = [
+        ((200, 300), Bottom, Top, "3 90 300x200 [0.5]"),
+        ((200, 300), Right, Right, "3 0 200x300 [2.0]"),
+        ((-400, 400), Right, Left, "5 0 400x400 [-0.5, 0.5, 1.5]"),
+        ((400, 300), Right, Top, "2 0 400x300 []"),
+        ((400, 300), Bottom, Left, "2 90 300x400 []"),
+        ((400, 400), Left, Bottom, "4 0 400x400 [-0.5, 1.5]"),
+    ];
+    for ((dx, dy), from_side, to_side, expected) in cases {
+        let name = format!("{from_side:?} {to_side:?} {dx}");
+        session
+            .add_line(
+                &context(),
+                &slide_id,
+                &LineDraft {
+                    name: name.clone(),
+                    from: ShapePoint {
+                        x: 800_000,
+                        y: 200_000,
+                    },
+                    to: ShapePoint {
+                        x: 800_000 + dx * 1_000,
+                        y: 200_000 + dy * 1_000,
+                    },
+                    geometry: Some("bentConnector3".to_owned()),
+                    from_side: Some(from_side),
+                    to_side: Some(to_side),
+                    detour: Some(200_000),
+                    ..LineDraft::default()
+                },
+            )
+            .unwrap();
+        let (_, shape) = shape_named(&session, &name);
+        let route = format!(
+            "{} {} {}x{} {:?}",
+            shape.geometry.trim_start_matches("bentConnector"),
+            shape.rotation_deg,
+            shape.width / 1_000,
+            shape.height / 1_000,
+            shape.adjust_values.values().collect::<Vec<_>>()
+        );
+        assert_eq!(route, expected, "{name}");
+    }
+}
+
+#[test]
+fn explicit_bends_replace_the_defaults_and_round_trip() {
+    let session = DeckSession::open(SOURCE, 44).unwrap();
+    let slide_id = session.slide_ids().unwrap()[0].clone();
+    let line = LineDraft {
+        name: "Bends".to_owned(),
+        from: ShapePoint {
+            x: 200_000,
+            y: 200_000,
+        },
+        to: ShapePoint {
+            x: 600_000,
+            y: 500_000,
+        },
+        geometry: Some("bentConnector4".to_owned()),
+        adjust_values: Some(BTreeMap::from([("adj1".to_owned(), 1.75)])),
+        ..LineDraft::default()
+    };
+    session.add_line(&context(), &slide_id, &line).unwrap();
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Routed".to_owned(),
+                from_side: Some(ConnectorSide::Bottom),
+                to_side: Some(ConnectorSide::Top),
+                ..line.clone()
+            },
+        )
+        .unwrap();
+    let reopened = DeckSession::open(&session.save().unwrap(), 45).unwrap();
+    for deck in [&session, &reopened] {
+        let (_, bends) = shape_named(deck, "Bends");
+        assert_eq!(bends.rotation_deg, 0.0);
+        assert_eq!(bends.adjust_values["adj1"], 1.75);
+        let (_, routed) = shape_named(deck, "Routed");
+        assert_eq!(routed.geometry, "bentConnector3");
+        assert_eq!(routed.rotation_deg, 90.0);
+        assert_eq!(routed.adjust_values["adj1"], 1.75);
+    }
+
+    let before = session.snapshot().unwrap();
+    let sides = (Some(ConnectorSide::Right), Some(ConnectorSide::Left));
+    let refused = |change: &dyn Fn(&mut LineDraft)| {
+        let mut draft = line.clone();
+        change(&mut draft);
+        session.add_line(&context(), &slide_id, &draft).unwrap_err()
+    };
+    for change in [
+        &(|draft: &mut LineDraft| draft.from_side = sides.0) as &dyn Fn(&mut LineDraft),
+        &|draft| draft.to_side = sides.1,
+        &|draft| draft.detour = Some(200_000),
+        &|draft| {
+            (draft.from_side, draft.to_side) = sides;
+            draft.geometry = Some("curvedConnector2".to_owned());
+        },
+        &|draft| {
+            (draft.from_side, draft.to_side) = sides;
+            draft.detour = Some(2_499);
+        },
+        &|draft| {
+            (draft.from_side, draft.to_side) = sides;
+            draft.detour = Some(50_000_001);
+        },
+    ] {
+        assert!(matches!(refused(change), EditError::InvalidGeometry(_)));
+    }
+    for (geometry, guide, value) in [
+        ("bentConnector2", "adj1", 0.5),
+        ("bentConnector3", "adj2", 0.5),
+        ("curvedConnector3", "adj1", 0.5),
+        ("bentConnector3", "adj1", 21_475.0),
+        ("bentConnector3", "adj1", f64::NAN),
+    ] {
+        let error = refused(&|draft| {
+            draft.geometry = Some(geometry.to_owned());
+            draft.adjust_values = Some(BTreeMap::from([(guide.to_owned(), value)]));
+        });
+        assert!(
+            matches!(error, EditError::InvalidAdjustment(_)),
+            "{geometry} {guide} {value}"
+        );
+    }
+    assert_eq!(session.snapshot().unwrap(), before);
 }

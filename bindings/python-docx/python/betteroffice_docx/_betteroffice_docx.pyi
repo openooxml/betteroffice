@@ -29,7 +29,7 @@ class ExportError(DocxError):
     failure: dict[str, Any]
 
 def render_docx_markdown(
-    content: Mapping[str, Any], *, max_bytes: int = ...
+    content: Mapping[str, Any], *, max_bytes: int = ..., block_markers: bool = ...
 ) -> dict[str, Any]: ...
 
 @final
@@ -517,6 +517,7 @@ class Document:
         include_formatting: bool = ...,
         max_blocks: int = ...,
         max_bytes: int = ...,
+        block_markers: bool = ...,
     ) -> dict[str, Any]: ...
     def list_content_controls(
         self,

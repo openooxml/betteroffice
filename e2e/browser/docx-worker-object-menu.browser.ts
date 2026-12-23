@@ -2,6 +2,8 @@ import { expect, test, type Page, type TestInfo } from 'playwright/test';
 import JSZip from 'jszip';
 import { readFile } from 'node:fs/promises';
 
+import { renderedBox } from './rendered-box';
+
 async function open(page: Page, content: 'images' | 'table' | 'text' = 'images') {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
@@ -31,6 +33,16 @@ async function objectMenu(page: Page, x: number, y: number, action: string) {
   const surface = page.locator('.paged-editor__page').first();
   const box = (await surface.boundingBox())!;
   await surface.click({ button: 'right', position: { x: x * box.width / 816, y: y * box.height / 1056 }, force: true });
+  return menuDialog(page, action);
+}
+
+async function cellMenu(page: Page, text: string, action: string) {
+  const box = await renderedBox(page.locator('.canvas-page-mirror .layout-run-text').filter({ hasText: text }));
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+  return menuDialog(page, action);
+}
+
+async function menuDialog(page: Page, action: string) {
   await page.getByRole('menuitem', { name: action, exact: true }).click();
   return page.getByRole('dialog', { name: action, exact: true });
 }
@@ -67,7 +79,7 @@ test('worker image context move uses the clicked physical image', async ({ page 
 
 test('worker cell context width targets the clicked column and saves it', async ({ page }, info) => {
   await open(page, 'table');
-  const dialog = await objectMenu(page, 384, 125, 'Column width');
+  const dialog = await cellMenu(page, 'Second cell', 'Column width');
   await dialog.screenshot({ path: info.outputPath('column-width-dialog.png') });
   const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
   const apply = dialog.getByRole('button', { name: 'Apply', exact: true });
