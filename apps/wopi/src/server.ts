@@ -475,6 +475,9 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
   });
 }
 
+/** Bun closes a connection on which nothing was sent for ten seconds. */
+const EVENT_HEARTBEAT_MS = 5000;
+
 function eventsResponse(session: import("./session/fileSession").FileSession, userId: string, baselineGeneration: number | null): Response {
   const encoder = new TextEncoder();
   const unsubscribes: Array<() => void> = [];
@@ -525,7 +528,7 @@ function eventsResponse(session: import("./session/fileSession").FileSession, us
         try {
           ctrl.enqueue(encoder.encode(": heartbeat\n\n"));
         } catch {}
-      }, 15000);
+      }, EVENT_HEARTBEAT_MS);
       (heartbeat as unknown as { unref?: () => void }).unref?.();
       unsubscribes.push(
         session.on("saved", (p) => send("saved", { itemVersion: p.itemVersion, by: p.by === userId ? p.by : null })),
