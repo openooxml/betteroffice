@@ -4755,8 +4755,11 @@ impl EditingDoc {
             };
             let load_xml = || load_source().map(ParagraphPatchSource::as_str);
             let mut patched_equal = Vec::new();
+            let isolated = (!equal_output.contains_key(&index)
+                && !plan.assignments.iter().any(|a| a.0 == part.path()))
+            .then_some(self);
             if let Some((mut spliced, stale)) =
-                spliced_part(&source, index, seeded, &live, &by_key, load_xml)
+                spliced_part(&source, index, seeded, &live, &by_key, load_xml, isolated)
             {
                 let same_stories = part_stories(seeded, part)
                     .keys()
@@ -5392,6 +5395,7 @@ fn spliced_part<'a>(
     live: &HashMap<String, Arc<StoryState>>,
     by_key: &HashMap<&str, &Pilcrow>,
     load_xml: impl Fn() -> Option<&'a str>,
+    isolated: Option<&EditingDoc>,
 ) -> Option<(SplicedPart, HashSet<String>)> {
     let part = &source.parts[index];
     if part.kind == SourceStoryKind::Comment || part.backed.values().any(|views| views.len() != 1) {
@@ -5414,13 +5418,9 @@ fn spliced_part<'a>(
             || view(p)? != ((index, removed), 0)
             || !p.single_leading_block
             || p.block_content != is.block_content
-            || was.content_digest != is.content_digest
-            || !was.markers.is_empty()
-            || !is.markers.is_empty()
             || !shaped_table_payload(payload, &before)
             || live.iter().enumerate().any(|(i, u)| {
                 u.key != old[i + usize::from(i >= at)].key
-                    || u.key == p.key
                     || i != at && (u.key == is.key || u.block_content.contains(table))
             })
         {
@@ -5446,6 +5446,7 @@ fn spliced_part<'a>(
             };
             for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
                 if is.single_leading_block && was.block_content.is_empty() && *story == "body" {
+                    (seed.root == now.root && seed.comments == now.comments).then_some(())?;
                     rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
                     continue;
                 }
@@ -5658,6 +5659,15 @@ fn spliced_part<'a>(
     }
     if paragraphs.len() + removed.len() != part.backed.len() {
         return None;
+    }
+    if let Some(deleted) = rows.transfer {
+        (removed == [deleted] && changed.is_empty() && inserted.is_empty()).then_some(())?;
+        let d = isolated.filter(|d| rows.stale.is_empty() && d.section_margins_json() == "{}")?;
+        (d.final_section_properties() == d.source_metadata()?.read().final_section).then_some(())?;
+        for (ordinal, key) in &paragraphs {
+            let saved = by_key.get(key.as_str())?.saved_id(Some(source));
+            (saved.map(|(id, _)| id) == part.occurrence(*ordinal)?.para_id).then_some(())?;
+        }
     }
     paragraphs.extend(
         separator_paragraphs(part, load_xml)?

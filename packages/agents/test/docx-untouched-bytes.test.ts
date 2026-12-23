@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import JSZip from 'jszip';
-import { openDocx } from '../src';
+import { type DocxAgentDocument, openDocx } from '../src';
 import { ALTERNATE_TEXTBOX_RUN, bodyMarkerBody, fieldLabelBody, offsetTableBody, orphanTableMarkersBody, paragraphsOf, plainTableBody, textNodes, tocSdtBody, V, WORD_2007_ROOTS, word2007Body, WPS } from '../../docx/src/yrs/__fixtures__/untouchedBytes';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -142,36 +142,56 @@ function tableWithFloatingTextBox() {
   return { caption, table, notes, end };
 }
 
-test.each([false, true])('deleting a paragraph after a table keeps the text box, fallback and all surrounding bytes (prior text edit=%s)', async (editFirst) => {
+async function deleteNotes(doc: DocxAgentDocument, editFirst: boolean) {
+  if (editFirst) {
+    const { match } = doc.grep({ query: 'Draft' }).matches[0]!;
+    const proposal = await doc.propose({ author: 'Test', edits: [{ match, newText: 'Final' }] });
+    await doc.accept(proposal.id, { tracked: false });
+  }
+  const { items, version } = doc.list();
+  const paragraph = items.find(item => item.story === 'body' && item.text.endsWith('Notes.'))!.ref;
+  await doc.edit({ version, edits: [{ op: 'delete_paragraph', paragraph }] });
+}
+
+async function exportWholeBody(doc: DocxAgentDocument) {
+  const plan = doc.session.paragraphSavePlanWithLocalProvenance();
+  const parts = [...(plan.splicedParts ?? []), ...(plan.sectionSplicedParts ?? [])];
+  expect(parts.map(part => part.part)).not.toContain('word/document.xml');
+  const reopened = await openDocx(await doc.export());
+  try {
+    const { items, sections } = reopened.list();
+    const text = items.map(item => item.text).join('\n');
+    expect(text).not.toContain('Notes.');
+    expect(text).toContain('End of form.');
+    return { text, sections: sections.items };
+  } finally { reopened.close(); }
+}
+
+test.each([false, true])('deleting a paragraph after a table exports the remaining paragraphs (prior text edit=%s)', async (editFirst) => {
   const { caption, table, notes, end } = tableWithFloatingTextBox();
   const status = editFirst ? '\n<w:p w14:paraId="40000004"><w:r><w:t>Draft copy.</w:t></w:r></w:p>' : '';
   const source = await docx(`${caption}\n${table}\n${notes}\n${end}${status}`);
   const doc = await openDocx(source.bytes);
   try {
-    let expected = source.xml.replace(notes, '');
+    await deleteNotes(doc, editFirst);
     if (editFirst) {
-      const match = doc.grep({ query: 'Draft' }).matches[0]!;
-      const proposal = await doc.propose({ author: 'Test', edits: [{ match: match.match, newText: 'Final' }] });
-      await doc.accept(proposal.id, { tracked: false });
-      expected = expected.replace('Draft', 'Final');
+      expect((await exportWholeBody(doc)).text).toContain('Final copy.');
+      return;
     }
-    const { items, version } = doc.list();
-    const paragraph = items.find(item => item.story === 'body' && item.text.endsWith('Notes.'))!.ref;
-    await doc.edit({ version, edits: [{ op: 'delete_paragraph', paragraph }] });
     const part = doc.session.paragraphSavePlanWithLocalProvenance().splicedParts!.find(part => part.part === 'word/document.xml')!;
     expect(part.removed).toEqual([4]);
-    expect(part.changed).toEqual(editFirst ? [6] : []);
+    expect(part.changed).toEqual([]);
     expect(part.paragraphPatches?.map(patch => patch.ordinal) ?? []).toEqual(part.changed);
     expect(part.legacyParagraphs ?? []).toEqual([]);
-    expect(await exportedXml(await doc.export())).toBe(expected);
+    expect(await exportedXml(await doc.export())).toBe(source.xml.replace(notes, ''));
   } finally { doc.close(); }
 });
 
 test.each([
-  { name: 'the section ending before the table', section: 2, originalWidth: 11000 },
-  { name: 'the section ending after the table', section: 3, originalWidth: 11906 },
-  { name: 'the final section', section: 4, originalWidth: 12240 },
-])('deleting a paragraph after a table and resizing $name preserve all other bytes', async ({ section, originalWidth }) => {
+  { name: 'the section ending before the table', section: 2 },
+  { name: 'the section ending after the table', section: 3 },
+  { name: 'the final section', section: 4 },
+])('a whole save exports the deletion after a table and resizes $name', async ({ section }) => {
   const { caption, table, notes, end } = tableWithFloatingTextBox();
   const closing = (id: string, text: string, width: number) =>
     `<w:p w14:paraId="${id}"><w:pPr><w:sectPr w:rsidSect="00752A6D"><w:pgSz w:h="15840" w:w="${width}"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
@@ -188,10 +208,23 @@ test.each([
       { op: 'set_section', section, pageWidth: 12000 },
       { op: 'delete_paragraph', paragraph },
     ] });
-    const expected = source.xml.replace(notes, '').replace(`w:w="${originalWidth}"`, 'w:w="12000"');
-    expect(await exportedXml(await doc.export())).toBe(expected);
-    const part = doc.session.paragraphSavePlanWithLocalProvenance().splicedParts?.find(part => part.part === 'word/document.xml');
-    expect(part?.removed).toEqual([6]);
+    const saved = await exportWholeBody(doc);
+    expect(saved.sections[section - 1]?.pageWidth).toBe(12000);
+  } finally { doc.close(); }
+});
+
+test('editing beside an inline control, deleting after a table and resizing a section all survive export', async () => {
+  const { caption, table, notes, end } = tableWithFloatingTextBox();
+  const closing = '<w:p w14:paraId="40000004"><w:pPr><w:sectPr><w:pgSz w:w="11000" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Cover</w:t></w:r></w:p>';
+  const status = '<w:p w14:paraId="40000005"><w:r><w:t>Draft copy.</w:t></w:r><w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:r><w:t>Value</w:t></w:r></w:sdtContent></w:sdt></w:p>';
+  const source = await docx([caption, closing, table, notes, end, status].join('\n'));
+  const doc = await openDocx(source.bytes);
+  try {
+    await deleteNotes(doc, true);
+    await doc.edit({ version: doc.list().version, edits: [{ op: 'set_section', section: 1, pageWidth: 12000 }] });
+    const saved = await exportWholeBody(doc);
+    expect(saved.text).toContain('Final copy.');
+    expect(saved.sections[0]?.pageWidth).toBe(12000);
   } finally { doc.close(); }
 });
 

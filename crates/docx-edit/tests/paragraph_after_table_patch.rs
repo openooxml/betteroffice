@@ -2,7 +2,7 @@ use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::{
     ChangeTarget, EditCtx, EditFailureCode, EditHistory, EditOperation, EditRequest, EditSource,
     EditStep, EditSuggestion, EditingDoc, ParagraphTarget, StoryRange, TargetEdge, TextTarget,
-    UndoSession, seed_from_docx,
+    UndoCaptureMode, UndoSession, seed_from_docx,
 };
 
 const PART: &str = "word/document.xml";
@@ -164,6 +164,7 @@ fn saved_xml(doc: &EditingDoc) -> String {
 
 fn assert_patch(doc: &EditingDoc, blocks: &str, removed: u32) {
     let plan = doc.paragraph_save_plan();
+    assert_eq!(doc.paragraph_save_plan_from_records(), plan);
     let splice = plan.spliced_parts.iter().find(|p| p.part == PART).unwrap();
     assert_eq!(splice.removed, [removed]);
     assert!(splice.changed.is_empty());
@@ -208,12 +209,9 @@ fn typing_in_the_removed_paragraph_does_not_change_the_table() {
 }
 
 #[test]
-fn typing_elsewhere_before_or_after_deletion_patches_only_the_two_paragraphs() {
+fn typing_elsewhere_before_or_after_deletion_keeps_the_whole_write() {
     let blocks = format!("{TEXTBOX}\n{TABLE}\n{NOTES}\r\n{END}\n{SPACER}");
     let bytes = package(&blocks);
-    let expected = format!("{HEAD}{blocks}{TAIL}")
-        .replace(NOTES, "")
-        .replace("Spacer.", "Spacer. changed");
     for edit_first in [true, false] {
         let doc = open(&bytes);
         if edit_first {
@@ -223,15 +221,92 @@ fn typing_elsewhere_before_or_after_deletion_patches_only_the_two_paragraphs() {
         if !edit_first {
             insert(&doc, "body", "10000003");
         }
-        let plan = doc.paragraph_save_plan();
-        let splice = plan.spliced_parts.iter().find(|p| p.part == PART).unwrap();
-        assert_eq!(splice.removed, [4]);
-        assert_eq!(splice.changed, [6]);
-        assert_eq!(splice.paragraph_patches.len(), 1);
-        assert!(splice.legacy_paragraphs.is_empty());
-        assert!(splice.inserted.is_empty());
-        assert!(splice.table_patches.is_empty());
-        assert_eq!(saved_xml(&doc), expected, "edit_first={edit_first}");
+        assert_whole_plan(&doc);
+    }
+}
+
+#[test]
+fn only_a_single_deletion_in_the_body_can_transfer_the_table() {
+    #[derive(Debug)]
+    enum Change {
+        Text,
+        TypedBack,
+        Insert,
+        Delete,
+        Section(&'static str),
+        PersistKeptIds,
+        PersistSourceIds,
+    }
+    use Change::*;
+
+    let middle = r#"<w:p w14:paraId="10000004"><w:pPr><w:sectPr><w:pgSz w:w="11000" w:h="15840"/></w:sectPr></w:pPr></w:p>"#;
+    let other = r#"<w:p w14:paraId="10000007"><w:r><w:t>More.</w:t></w:r></w:p>"#;
+    let blocks = format!("{SPACER}{middle}{TABLE}{NOTES}{END}{TABLE}{other}<w:p/>");
+    let identified_table = TABLE.replace("<w:p>", r#"<w:p w14:paraId="10000002">"#);
+    let boxed = format!("{TEXTBOX}{identified_table}{NOTES}{END}");
+    for change in [
+        Text,
+        TypedBack,
+        Insert,
+        Delete,
+        Section("10000004"),
+        Section("final"),
+        PersistKeptIds,
+        PersistSourceIds,
+    ] {
+        let (body, removed) = match change {
+            PersistSourceIds => (&boxed, 4),
+            _ => (&blocks, 3),
+        };
+        let doc = delete_notes(&package(body), false).unwrap();
+        assert_patch(&doc, body, removed);
+        let undo = UndoSession::new();
+        undo.set_capture_mode(UndoCaptureMode::Manual);
+        undo.track(&doc);
+        let ctx = EditCtx::local("", "");
+        match change {
+            Text | TypedBack => {
+                doc.delete_range(&ctx, StoryRange::new("body", 1, 2))
+                    .unwrap();
+                if matches!(change, TypedBack) {
+                    doc.replace_range(&ctx, StoryRange::new("body", 1, 2), "pa")
+                        .unwrap();
+                    assert_eq!(doc.paragraphs("body").unwrap()[0].text, "Spacer.");
+                }
+            }
+            Insert => {
+                let end = doc.paragraph_mark_position("10000003").unwrap();
+                doc.split_paragraph(&ctx, end, None).unwrap();
+            }
+            Delete => apply(&doc, delete("body", "10000007"), &undo).unwrap(),
+            Section(section) => {
+                let step = EditStep::new(EditOperation::SetSectionProperties {
+                    section: section.into(),
+                    properties: serde_json::json!({"pageWidth": 12000}),
+                });
+                apply(&doc, step, &undo).unwrap();
+            }
+            PersistKeptIds | PersistSourceIds => {
+                assert!(!doc.persist_paragraph_ids().unwrap().assignments.is_empty());
+            }
+        }
+        let plan = doc.paragraph_save_plan_from_records();
+        assert!(
+            plan.spliced_parts
+                .iter()
+                .chain(&plan.section_spliced_parts)
+                .all(|p| p.part != PART),
+            "{change:?}"
+        );
+        if matches!(change, PersistKeptIds | PersistSourceIds) {
+            assert_eq!(
+                plan.assignments.is_empty(),
+                matches!(change, PersistKeptIds)
+            );
+        } else {
+            assert!(undo.undo(), "{change:?}");
+            assert_patch(&doc, body, removed);
+        }
     }
 }
 
