@@ -2121,7 +2121,11 @@ fn vml_and_drawingml_boxes_follow_the_same_heading_in_order() {
         run("Title")
     );
     let result = box_markdown(&xml);
-    assert!(result.markdown.ends_with("# Title\n\n> Legacy\n\n> Modern\n"));
+    assert!(
+        result
+            .markdown
+            .ends_with("# Title\n\n> Legacy\n\n> Modern\n")
+    );
     assert_eq!(result.anchors.len(), 1);
 }
 
@@ -2504,7 +2508,13 @@ fn a_reference_inside_a_box_keeps_a_note_with_a_hidden_body_reference() {
         run("Note text")
     );
     let bytes = Package::new(&format!("<w:p>{hidden}{boxed}</w:p>"))
-        .part("footnotes.xml", "rIdNotes", "footnotes", "footnotes", &notes)
+        .part(
+            "footnotes.xml",
+            "rIdNotes",
+            "footnotes",
+            "footnotes",
+            &notes,
+        )
         .bytes();
     let options = with_stories(
         RevisionView::Accepted,
