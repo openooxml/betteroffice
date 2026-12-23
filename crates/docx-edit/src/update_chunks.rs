@@ -1511,18 +1511,31 @@ mod tests {
     fn only_seed_content_may_end_before_the_seed() {
         let (seed, marker, peer) = (crate::SEED_CLIENT_START, 77, 8);
         let clients = BTreeMap::from([(seed, 5), (marker, 1)]);
-        let check = |client, end| {
+        let refused = |update: &[u8]| match validate_peer_update(update, &clients, 9, 0) {
+            Err(EditError::InvalidUpdate(text)) if text == SEED_MISMATCH => true,
+            result => result.map(|()| false).unwrap(),
+        };
+        for (client, end, expected) in [
+            (marker, 4, false),
+            (peer, 5, false),
+            (peer, 4, true),
+            (peer, 6, true),
+            (marker, 6, true),
+        ] {
             let mut update = vec![2, 1];
             write_var(&mut update, seed);
             update.extend([0, BLOCK_GC_REF_NUMBER, end, 1]);
             write_var(&mut update, client);
             update.extend([0, BLOCK_GC_REF_NUMBER, 1, 0]);
-            validate_peer_update(&update, &clients, 9, 0)
-        };
-        check(marker, 4).unwrap();
-        check(peer, 5).unwrap();
-        for (client, end) in [(peer, 4), (peer, 6), (marker, 6)] {
-            check(client, end).unwrap_err();
+            assert_eq!(refused(&update), expected, "{client} {end}");
+        }
+        for (end, expected) in [(4, true), (5, false)] {
+            let mut deletion = vec![1, 1];
+            write_var(&mut deletion, seed);
+            deletion.extend([0, BLOCK_GC_REF_NUMBER, end, 1]);
+            write_var(&mut deletion, seed);
+            deletion.extend([1, 0, 1]);
+            assert_eq!(refused(&deletion), expected, "deletion {end}");
         }
     }
 

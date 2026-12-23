@@ -752,7 +752,8 @@ impl Document {
     /// Applies a peer's Yrs update and returns whether it changed the document. The update is
     /// adopted only when it integrates completely and the session save can write the result;
     /// otherwise the error is returned and the document is unchanged.
-    /// An update is refused when it shows that another library version seeded the file differently.
+    /// An update is refused when it shows that another library version seeded the file differently,
+    /// or that its sender holds only part of the seed.
     /// An update that only names shared positions does not show it: pass the peer's state vector to
     /// [`Self::encode_diff_v1`] first. A relay's merge of both versions cannot be recognised.
     pub fn apply_update_v1(&mut self, update: &[u8]) -> Result<bool> {
