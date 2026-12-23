@@ -21,6 +21,11 @@ import {
 export interface RelaySocket {
   send(data: Uint8Array): unknown;
   close(code?: number, reason?: string): unknown;
+  /** Ends the connection at once and gives up what is still queued. */
+  terminate?(): unknown;
+  ping?(data?: Uint8Array): unknown;
+  /** Bytes accepted by send() that have not left the process yet. */
+  getBufferedAmount?(): number;
   readonly readyState?: number;
   data?: RelaySocketData;
 }
@@ -40,6 +45,11 @@ const AWARENESS_RATE_CAPACITY = 30;
 const AWARENESS_REFILL_PER_SECOND = 30;
 /** Client ids one socket may keep in awareness; a page announces only its own. */
 export const MAX_AWARENESS_CLIENTS_PER_SOCKET = 8;
+/** How long a closing socket may stand still: before anything left its queue, and after that. */
+const CLOSING_STALL_MS = 16_000;
+const CLOSING_PAUSE_MS = 104_000;
+/** Payload of the ping behind the last byte: its pong says that the client has read everything. */
+const DELIVERED = new TextEncoder().encode("delivered");
 
 interface SocketState {
   ws: RelaySocket;
@@ -53,6 +63,22 @@ interface SocketState {
   connectionId: string | null;
   appliedSeq: number;
   sequenceFailed: boolean;
+}
+
+/** A socket out of its room that closes once the client has read its queue. */
+interface ClosingSocket {
+  userId: string;
+  fileKey: string;
+  code: number;
+  reason: string;
+  timer: ReturnType<typeof setTimeout>;
+  /** The least that was queued since the close; only less than that is progress. */
+  queued: number;
+  pinged: boolean;
+}
+
+function queuedBytes(ws: RelaySocket): number {
+  return ws.getBufferedAmount?.() ?? 0;
 }
 
 function safeReason(reason: string): string {
@@ -88,6 +114,7 @@ export class CollabRelay {
   #byUser = new Map<string, SocketState>();
   #bySocket = new Map<RelaySocket, SocketState>();
   #rooms = new Map<string, Set<SocketState>>();
+  #closing = new Map<RelaySocket, ClosingSocket>();
   #subscribed = new Set<FileSession>();
 
   constructor(registry: SessionRegistry) {
@@ -109,19 +136,21 @@ export class CollabRelay {
       try { ws.close(4409, "rejoin from source"); } catch {}
       return null;
     }
+    const others = new Set([...(this.#rooms.get(resolved.session.fileKey) ?? [])].map((state) => state.user.id));
+    for (const [socket, entry] of this.#closing) {
+      if (entry.userId === resolved.user.id) this.#terminate(socket);
+      else if (entry.fileKey === resolved.session.fileKey) others.add(entry.userId);
+    }
+    others.delete(resolved.user.id);
     const previous = this.#byUser.get(resolved.user.id);
-    const sockets = this.#rooms.get(resolved.session.fileKey);
-    const others = sockets ? sockets.size - (previous && sockets.has(previous) ? 1 : 0) : 0;
-    if (others >= resolved.session.maxEditorsPerFile) {
+    if (others.size >= resolved.session.maxEditorsPerFile) {
       try { ws.close(1013, "too many editors"); } catch {}
       return null;
     }
     const generation = resolved.session.connect(resolved.user.id);
     if (previous && previous.ws !== ws) {
       this.#remove(previous, true);
-      try {
-        previous.ws.close(1000, "replaced");
-      } catch {}
+      this.#close(previous, 1000, "replaced");
     }
     if (!this.#subscribed.has(resolved.session)) {
       this.#subscribed.add(resolved.session);
@@ -245,9 +274,70 @@ export class CollabRelay {
 
   #close(state: SocketState, code: number, reason: string): void {
     state.sequenceFailed = true;
+    const { ws } = state;
+    if (this.#closing.has(ws)) return;
+    if (queuedBytes(ws) > 0) {
+      this.#closing.set(ws, {
+        userId: state.user.id,
+        fileKey: state.session.fileKey,
+        code,
+        reason: safeReason(reason),
+        timer: setTimeout(() => this.#terminate(ws), CLOSING_STALL_MS).unref(),
+        queued: queuedBytes(ws),
+        pinged: false,
+      });
+      this.detach(ws);
+      return;
+    }
     try {
-      state.ws.close(code, safeReason(reason));
+      ws.close(code, safeReason(reason));
     } catch {}
+  }
+
+  #forgetClosing(ws: RelaySocket): ClosingSocket | undefined {
+    const closing = this.#closing.get(ws);
+    if (closing) clearTimeout(closing.timer);
+    this.#closing.delete(ws);
+    return closing;
+  }
+
+  #terminate(ws: RelaySocket): void {
+    this.#forgetClosing(ws);
+    try {
+      ws.terminate?.();
+    } catch {}
+  }
+
+  /** Asks the client of a closing socket, once its queue is empty, whether everything has arrived. */
+  drained(ws: RelaySocket): void {
+    const closing = this.#closing.get(ws);
+    if (!closing || closing.pinged) return;
+    const queued = queuedBytes(ws);
+    if (queued >= closing.queued) return;
+    closing.queued = queued;
+    clearTimeout(closing.timer);
+    if (queued > 0) {
+      closing.timer = setTimeout(() => this.#terminate(ws), CLOSING_PAUSE_MS).unref();
+      return;
+    }
+    closing.pinged = true;
+    closing.timer = setTimeout(() => this.#finish(ws), CLOSING_PAUSE_MS).unref();
+    try {
+      ws.ping?.(DELIVERED);
+    } catch {}
+  }
+
+  #finish(ws: RelaySocket): void {
+    const closing = this.#forgetClosing(ws);
+    if (!closing) return;
+    try {
+      ws.close(closing.code, closing.reason);
+    } catch {}
+  }
+
+  #pong(ws: RelaySocket, data?: Uint8Array): void {
+    if (data && this.#closing.get(ws)?.pinged && Buffer.from(DELIVERED).equals(data)) this.#finish(ws);
+    else this.ping(ws);
   }
 
   #send(state: SocketState, frame: Uint8Array): boolean {
@@ -472,14 +562,18 @@ export class CollabRelay {
       message: (ws: RelaySocket, message: Uint8Array | ArrayBuffer | string) => {
         this.handleMessage(ws, message);
       },
+      drain: (ws: RelaySocket) => {
+        this.drained(ws);
+      },
       close: (ws: RelaySocket) => {
+        this.#forgetClosing(ws);
         this.detach(ws);
       },
       ping: (ws: RelaySocket) => {
         this.ping(ws);
       },
-      pong: (ws: RelaySocket) => {
-        this.ping(ws);
+      pong: (ws: RelaySocket, data?: Uint8Array) => {
+        this.#pong(ws, data);
       },
     };
   }
