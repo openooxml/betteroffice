@@ -104,15 +104,25 @@ const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visib
     if (!canvas) return;
     canvas.dataset.pageIndex = String(geometry.page.pageIndex);
     canvas.dataset.pageId = geometry.page.pageId;
-    // page boxes are multiples of 1 / rasterScale, so these land on whole device pixels; rounding
+    // page boxes are multiples of 1 / rasterScale, so the corner lands on whole device pixels; rounding
     // drops the float error a product like (715 / 0.9) * 0.9 leaves
     const ratio = window.devicePixelRatio || 1;
     const px = (length: number) => `${Math.round(length * plane.zoom * ratio) / ratio}px`;
-    Object.assign(canvas.style, {
-      display: 'block', position: 'absolute', left: px(x), top: px(y), width: px(width), height: px(height), background: 'white',
-    });
+    Object.assign(canvas.style, { display: 'block', position: 'absolute', left: px(x), top: px(y), background: 'white' });
+    // sized from the bitmap itself, so it shows 1:1 even when a page length times an uneven zoom lands a
+    // hair off it; a new bitmap resizes the canvas without a render, hence the observer
+    const size = () => {
+      canvas.style.width = `${canvas.width / ratio}px`;
+      canvas.style.height = `${canvas.height / ratio}px`;
+    };
+    size();
+    const resized = typeof MutationObserver === 'function' ? new MutationObserver(size) : null;
+    resized?.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
     layer.appendChild(canvas);
-    return () => { canvas.remove(); };
+    return () => {
+      resized?.disconnect();
+      canvas.remove();
+    };
   }, [canvasForPage, geometry.page.pageId, geometry.page.pageIndex, visible, plane, x, y, width, height]);
   return <div
     data-page-id={geometry.page.pageId}
@@ -320,16 +330,20 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     let applied = { x: 0, y: 0 };
     let frame: number | null = null;
     const images = pageImages.current;
+    // the image layer starts where the pages host does, before the host's scale, with the host's
+    // whole-pixel correction in its layout position: a sub-pixel translate on the layer is placed
+    // differently by browsers and resamples the bitmaps. Written only on change: a style write can
+    // trigger the observers that schedule this pass
+    const placeImages = () => {
+      if (!images) return;
+      const left = `${host.offsetLeft + applied.x}px`;
+      const top = `${host.offsetTop + applied.y}px`;
+      if (images.style.left !== left) images.style.left = left;
+      if (images.style.top !== top) images.style.top = top;
+    };
     const align = () => {
       frame = null;
-      // the image layer starts where the pages host does, before the host's scale
-      // written only on change: a style write can trigger the observers that schedule this pass
-      if (images) {
-        const left = `${host.offsetLeft}px`;
-        const top = `${host.offsetTop}px`;
-        if (images.style.left !== left) images.style.left = left;
-        if (images.style.top !== top) images.style.top = top;
-      }
+      placeImages();
       const ratio = view.devicePixelRatio || 1;
       const rect = host.getBoundingClientRect();
       const x = (rect.left - applied.x) * ratio;
@@ -339,7 +353,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
       applied = next;
       const scale = layoutZoom ?? 1;
       host.style.translate = next.x || next.y ? `${next.x / scale}px ${next.y / scale}px` : '';
-      if (images) images.style.translate = next.x || next.y ? `${next.x}px ${next.y}px` : '';
+      placeImages();
     };
     const schedule = () => { if (frame === null) frame = view.requestAnimationFrame(align); };
     align();
@@ -353,7 +367,6 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
       view.removeEventListener('resize', schedule);
       view.removeEventListener('scroll', schedule, { capture: true });
       host.style.translate = '';
-      if (images) images.style.translate = '';
     };
   }, [zoom, layoutZoom, width, height]);
   useLayoutEffect(() => {
