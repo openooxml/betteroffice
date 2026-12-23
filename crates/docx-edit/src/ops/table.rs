@@ -2962,7 +2962,11 @@ impl EditingDoc {
             .splice(target.column..target_column_end, replacement);
         if delta_columns > 0 {
             for (i, end) in ends.into_iter().enumerate() {
-                let i = if i < target_row_end { i } else { i + delta_rows };
+                let i = if i < target_row_end {
+                    i
+                } else {
+                    i + delta_rows
+                };
                 let range = target.column..target_column_end;
                 resize_omissions(&mut data.rows[i], end, range, requested_columns, &data.grid)?;
             }
@@ -3603,7 +3607,12 @@ mod tests {
         let doc = offset_table(1, 1, 2);
         doc.insert_text(&direct(), Position::new("body:t0:r1c1", 0), "Kept")
             .unwrap();
-        let state = || (project_story(&doc, "body").unwrap(), doc.story_ids_for_test());
+        let state = || {
+            (
+                project_story(&doc, "body").unwrap(),
+                doc.story_ids_for_test(),
+            )
+        };
         let before = state();
         let mut undo = doc.undo_manager();
         let range = TableRange::new(cell(0, 1), cell(0, 2));
@@ -3629,7 +3638,12 @@ mod tests {
         );
         let doc = EditingDoc::new(73);
         crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
-        let state = || (project_story(&doc, "body").unwrap(), doc.story_ids_for_test());
+        let state = || {
+            (
+                project_story(&doc, "body").unwrap(),
+                doc.story_ids_for_test(),
+            )
+        };
         let before = state();
         let mut undo = doc.undo_manager();
         let range = TableRange::new(cell(0, 1), cell(0, 1));
