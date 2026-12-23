@@ -367,6 +367,10 @@ impl DocUndoManager {
         let has_refresh = stack.iter().rev().any(|item| item.meta().3.is_refresh());
         let _publication = has_refresh.then(|| self.publications.hold());
         let refresh = page_numbers::Pop::default();
+        if has_refresh {
+            let steps = stack.iter().map(|item| &item.meta().3);
+            refresh.before(&self.doc.transact(), steps);
+        }
         let tables = Arc::new(Mutex::new(Vec::new()));
         let restored_stories = Arc::new(Mutex::new(HashSet::new()));
         let restored = {

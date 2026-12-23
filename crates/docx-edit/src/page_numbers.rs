@@ -36,7 +36,10 @@ pub(crate) struct Number<'a> {
 
 impl Number<'_> {
     pub(crate) fn contains(&self, story: &TextRef, txn: &impl ReadTxn, at: u32) -> bool {
-        let id = unit_id(story, txn, at);
+        self.holds(unit_id(story, txn, at))
+    }
+
+    fn holds(&self, id: yrs::ID) -> bool {
         id.client.get() == self.stamp.1 && self.clocks.contains(&id.clock)
     }
 }
@@ -218,6 +221,7 @@ struct Entry {
     start: yrs::StickyIndex,
     before: String,
     after: String,
+    attrs: BTreeMap<String, Any>,
 }
 
 #[derive(Clone)]
@@ -412,7 +416,7 @@ impl EditingDoc {
                 let Some(start) = start else { continue };
                 let stamp = *stamp.get_or_insert_with(|| self.page_numbers.stamp(&txn));
                 let len = utf16_len(value);
-                insert(&story, &mut txn, at, value, first, &id, stamp);
+                insert(&story, &mut txn, at, value, &first.attrs, &id, stamp);
                 // With plain text before the number, yrs leaves both format items for redo.
                 if had_marks {
                     let clear = Attrs::from([(Arc::from(MARK), Any::Null)]);
@@ -432,6 +436,7 @@ impl EditingDoc {
                     start,
                     before: old,
                     after: value.clone(),
+                    attrs: first.attrs.clone(),
                 });
                 count += 1;
             }
@@ -450,13 +455,10 @@ impl EditingDoc {
 #[derive(Default)]
 struct Restored {
     entries: Entries,
-    stories: BTreeMap<String, StoryChanges>,
-}
-
-#[derive(Default)]
-struct StoryChanges {
-    inserted: Vec<(Range<u32>, bool)>,
-    deleted: BTreeSet<u32>,
+    /// The numbers of each story before the pop.
+    shown: BTreeMap<String, Units>,
+    /// The text that came back, and whether it has a mark.
+    inserted: BTreeMap<String, Vec<(Range<u32>, bool)>>,
 }
 
 /// Given all formatting of the unit it replaces, yrs inserts a number inside its format items and
@@ -466,12 +468,11 @@ fn insert(
     txn: &mut TransactionMut<'_>,
     at: u32,
     value: &str,
-    like: &Chunk,
+    like: &BTreeMap<String, Any>,
     entry: &str,
     stamp: Stamp,
 ) {
     let mut attrs: Attrs = like
-        .attrs
         .iter()
         .map(|(key, value)| (Arc::from(key.as_str()), value.clone()))
         .collect();
@@ -528,19 +529,31 @@ fn restamp(
 pub(crate) struct Pop(Arc<Mutex<Restored>>);
 
 impl Pop {
+    /// Remembers which numbers show before the pop, in the stories these steps updated.
+    pub(crate) fn before<'a>(&self, txn: &impl ReadTxn, steps: impl Iterator<Item = &'a History>) {
+        let shown = &mut self.0.lock().unwrap().shown;
+        for step in steps {
+            for key in step.0.lock().unwrap().keys() {
+                if !shown.contains_key(key)
+                    && let Some(story) = crate::story_text(txn, key)
+                {
+                    shown.insert(key.clone(), units(&story, txn));
+                }
+            }
+        }
+    }
+
     pub(crate) fn observe(&self, path: Option<&PathSegment>, deltas: &[Delta<Out>]) {
         let Some(PathSegment::Key(key)) = path else {
             return;
         };
         let mut restored = self.0.lock().unwrap();
-        let changes = restored.stories.entry(key.to_string()).or_default();
+        let inserted = restored.inserted.entry(key.to_string()).or_default();
         let mut at = 0;
         for delta in deltas {
             match delta {
                 Delta::Retain(len, _) => at += len,
-                Delta::Deleted(_) => {
-                    changes.deleted.insert(at);
-                }
+                Delta::Deleted(_) => {}
                 Delta::Inserted(value, attrs) => {
                     let end = at + crate::out_len(value);
                     if matches!(value, Out::Any(Any::String(_))) {
@@ -548,7 +561,7 @@ impl Pop {
                             attrs.as_ref().and_then(|a| a.get(MARK)),
                             Some(Any::String(_))
                         );
-                        changes.inserted.push((at..end, marked));
+                        inserted.push((at..end, marked));
                     }
                     at = end;
                 }
@@ -571,7 +584,11 @@ impl Pop {
         state: &State,
         undoing: bool,
     ) -> bool {
-        let Restored { entries, stories } = &mut *self.0.lock().unwrap();
+        let Restored {
+            entries,
+            shown,
+            inserted,
+        } = &mut *self.0.lock().unwrap();
         let mut stamp = None;
         let mut kept = undoing || entries.is_empty();
         for (key, step) in entries {
@@ -593,30 +610,42 @@ impl Pop {
             if step.numbers.is_empty() {
                 continue;
             }
-            let none = StoryChanges::default();
-            let changes = stories.get(key).unwrap_or(&none);
-            let starts: Vec<_> = step
+            let inserted = inserted.get(key).map_or(&[][..], Vec::as_slice);
+            // By unit, not by place: the numbers of a deleted line and of the next can touch.
+            let lost: Vec<_> = step
                 .numbers
                 .iter()
-                .map(|entry| crate::sticky_offset(&entry.start, txn))
+                .map(|entry| {
+                    let shown = shown.get(key).and_then(|shown| shown.get(&entry.id));
+                    let lost = shown.is_some_and(|units| {
+                        units.iter().any(|unit| !is_shown(&story, txn, unit.id))
+                    });
+                    (crate::sticky_offset(&entry.start, txn), lost)
+                })
                 .collect();
-            // yrs follows only the first piece of a text that somebody split after it came back.
-            let left = units(&story, txn, step.stamp);
+            let units = units(&story, txn);
             let chunks = snapshot_range(&story, txn, 0, story.len(txn));
             let mut next = u32::MAX;
             let mut renewed = None;
-            for (entry, start) in step.numbers.iter().zip(&starts).rev() {
+            for (entry, (start, lost)) in step.numbers.iter().zip(&lost).rev() {
                 let Some(start) = start.as_ref().map(|at| at.index.min(next)) else {
                     continue;
                 };
                 let own = start..std::mem::replace(&mut next, start);
-                let spans: Vec<_> = changes
-                    .inserted
+                let spans: Vec<_> = inserted
                     .iter()
-                    .filter(|(range, _)| own.contains(&range.start))
+                    .map(|(r, marked)| (r.start.max(own.start)..r.end.min(own.end), *marked))
+                    .filter(|(range, _)| !range.is_empty())
                     .collect();
-                let left: Vec<_> = left.iter().filter(|r| own.contains(&r.start)).collect();
-                let taken = !left.is_empty() || changes.deleted.range(own).next().is_some();
+                // Of a text that somebody split after it came back, yrs takes only the first piece.
+                let mut gone: Vec<_> = units
+                    .get(&entry.id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|unit| unit.stamp == Some(step.stamp))
+                    .map(|unit| unit.at..unit.at + 1)
+                    .collect();
+                let taken = *lost || !gone.is_empty();
                 let value = if undoing { &entry.before } else { &entry.after };
                 let whole = taken && {
                     let shown = spans
@@ -624,7 +653,6 @@ impl Pop {
                         .filter_map(|(range, _)| current(&chunks, range));
                     shown.collect::<String>() == *value
                 };
-                let mut gone: Vec<_> = left.into_iter().cloned().collect();
                 if taken {
                     renewed = Some(*stamp.get_or_insert_with(|| state.stamp(txn)));
                 }
@@ -643,10 +671,11 @@ impl Pop {
                     let len = range.end - range.start;
                     discard(&story, txn, &chunks, range.start, len);
                 }
-                if let Some(stamp) = renewed.filter(|_| taken && !whole)
-                    && let Some(at) = gone.first().map(|range| range.start)
-                {
-                    let like = &chunks[chunks.partition_point(|c| c.end() <= at)];
+                if let Some(stamp) = renewed.filter(|_| taken && !whole) {
+                    let (at, like) = gone.first().map_or((start, &entry.attrs), |range| {
+                        let i = chunks.partition_point(|c| c.end() <= range.start);
+                        (range.start, &chunks[i].attrs)
+                    });
                     insert(&story, txn, at, value, like, &entry.id, stamp);
                 }
             }
@@ -659,26 +688,39 @@ impl Pop {
     }
 }
 
-/// The text units an update with this stamp wrote.
-fn units(story: &TextRef, txn: &impl ReadTxn, stamp: Stamp) -> Vec<Range<u32>> {
-    let mut units: Vec<Range<u32>> = Vec::new();
+/// The units under the marks of each entry.
+type Units = BTreeMap<String, Vec<Unit>>;
+
+struct Unit {
+    at: u32,
+    id: yrs::ID,
+    /// None for text that somebody typed inside the number.
+    stamp: Option<Stamp>,
+}
+
+fn units(story: &TextRef, txn: &impl ReadTxn) -> Units {
+    let mut units = Units::new();
     let mut at = 0;
     for diff in story.diff(txn, YChange::identity) {
         let start = at;
         at += crate::out_len(&diff.insert);
-        let Some(number) = number(&diff).filter(|number| number.stamp == stamp) else {
+        let Some(number) = number(&diff) else {
             continue;
         };
-        for index in start..at {
-            if number.contains(story, txn, index) {
-                match units.last_mut() {
-                    Some(last) if last.end == index => last.end += 1,
-                    _ => units.push(index..index + 1),
-                }
-            }
-        }
+        let units = units.entry(number.entry.to_owned()).or_default();
+        units.extend((start..at).map(|at| {
+            let id = unit_id(story, txn, at);
+            let stamp = number.holds(id).then_some(number.stamp);
+            Unit { at, id, stamp }
+        }));
     }
     units
+}
+
+fn is_shown(story: &TextRef, txn: &impl ReadTxn, id: yrs::ID) -> bool {
+    let position = yrs::StickyIndex::from_id(id, yrs::Assoc::After);
+    crate::sticky_offset(&position, txn)
+        .is_some_and(|at| at.index < story.len(txn) && unit_id(story, txn, at.index) == id)
 }
 
 #[derive(Default)]

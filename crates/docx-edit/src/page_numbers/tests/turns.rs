@@ -7,6 +7,7 @@ use crate::page_references::Contents;
 
 /// Source, first and second value. No two lines share a digit, so each digit tells its line.
 const VALUES: [[&str; 3]; 3] = [["1", "22", "333"], ["4", "55", "666"], ["7", "7", "7"]];
+const TITLES: [&str; 3] = ["Intro", "Ideas", "Items"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot {
@@ -31,6 +32,18 @@ enum Move {
     Join,
     JoinBack,
     CutTab,
+    /// Deletes these whole lines.
+    Drop(usize, usize, Way),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// From the start of the first line to the start of the line behind.
+    ToNext,
+    /// From the end of the line in front to the end of the last line.
+    FromPrevious,
+    /// Empties them and presses Backspace in the line behind.
+    Backspace,
 }
 
 use Move::{Alone, CutTab, Enter, First, Join, JoinBack, Second, Type};
@@ -49,29 +62,27 @@ impl Numbers {
         }
     }
 
-    fn update(&mut self, doc: &EditingDoc, action: Move) {
+    /// Whether the update settled.
+    fn update(&mut self, doc: &EditingDoc, action: Move) -> bool {
         self.epoch += 1;
         self.contents.sync(doc, self.epoch);
-        let next = |label: &String| {
-            let line = VALUES
-                .iter()
-                .position(|values| values.concat().contains(&label[..1]))
-                .unwrap();
-            match action {
-                First => VALUES[line][1].to_owned(),
-                Alone if line > 0 => label.clone(),
-                _ => VALUES[line][2].to_owned(),
-            }
+        let refs = self.contents.references(doc).unwrap();
+        let headings = doc.paragraphs(BODY).unwrap();
+        let first = headings.len() - TITLES.len();
+        let lines: Vec<_> = refs
+            .headings()
+            .map(|id| headings.iter().position(|p| p.para_id == id).unwrap() - first)
+            .collect();
+        let next = |(label, &line): (&String, &usize)| match action {
+            First => VALUES[line][1].to_owned(),
+            Alone if line > 0 => label.clone(),
+            _ => VALUES[line][2].to_owned(),
         };
-        let changes = self
-            .contents
-            .references(doc)
-            .unwrap()
-            .settle(&doc.number_copy().unwrap(), |_, labels| {
-                Some(labels.iter().map(next).collect())
-            })
-            .unwrap();
-        doc.write_page_numbers(&changes).unwrap();
+        let changes = refs.settle(&doc.number_copy().unwrap(), |_, labels| {
+            Some(labels.iter().zip(&lines).map(next).collect())
+        });
+        let Some(changes) = changes else { return false };
+        doc.write_page_numbers(&changes).unwrap() == changes.len()
     }
 }
 
@@ -91,34 +102,57 @@ fn view(doc: &EditingDoc) -> String {
     view
 }
 
-fn act(peer: &mut Peer, action: Move, numbers: &mut Numbers) {
+/// False if an update was refused.
+fn act(peer: &mut Peer, action: Move, numbers: &mut Numbers) -> bool {
     let ctx = EditCtx::local("", "");
     let doc = &peer.doc;
     match action {
         First | Second | Alone => {
-            numbers.update(doc, action);
-            return;
+            return numbers.update(doc, action);
         }
         Move::Undo => {
             peer.undo.undo();
-            return;
+            return true;
         }
         Move::Redo => {
             peer.undo.redo();
-            return;
+            return true;
         }
         _ => {}
     }
     let view = view(doc);
+    if let Move::Drop(from, to, how) = action {
+        let (Some(first), Some(last)) = (view.find(TITLES[from]), view.find(TITLES[to])) else {
+            return true;
+        };
+        let start = view[..first].rfind('\n').unwrap() + 1;
+        let end = last + view[last..].find('\n').unwrap();
+        let cut = match how {
+            Way::ToNext => start..end + 1,
+            Way::FromPrevious => start - 1..end,
+            Way::Backspace => start..end,
+        };
+        let range = StoryRange::new(BODY, cut.start as u32, cut.end as u32);
+        doc.delete_range(&ctx, range).unwrap();
+        if how == Way::Backspace {
+            // Two undo steps, as after a short pause.
+            peer.undo.add_undo_barrier();
+            let line = view[..start].matches('\n').count() + 1;
+            let next = doc.paragraphs(BODY).unwrap()[line].para_id.clone();
+            doc.merge_paragraphs(&ctx, &next, MergeDirection::Backward)
+                .unwrap();
+        }
+        return true;
+    }
     let own = |c: char| VALUES[0].concat().contains(c);
     let (Some(start), Some(end)) = (view.find(own), view.rfind(own)) else {
-        return;
+        return true;
     };
     let tab = view[..start].rfind('\t');
     let at = |spot| {
         Some(match spot {
-            Spot::Line => view.find('I')?,
-            Spot::Title => view.find('I')? + 2,
+            Spot::Line => view.find(TITLES[0])?,
+            Spot::Title => view.find(TITLES[0])? + 2,
             Spot::Tab => tab?,
             Spot::Number => start,
             Spot::Inside if start < end => start + 1,
@@ -159,26 +193,46 @@ fn act(peer: &mut Peer, action: Move, numbers: &mut Numbers) {
         }
         _ => unreachable!(),
     }
+    true
 }
 
+/// Every line that is left shows one number, and one of its own.
 fn fault(view: &str) -> Option<&'static str> {
     let text = view.replace(['\t', '\n', '_', 'x', 'T'], "");
-    let numbers: Vec<_> = text.split("Intro").collect();
-    if numbers.len() != 4 || !numbers[0].is_empty() {
+    let mut entries = text.split('I');
+    if entries.next() != Some("") {
         return Some("title");
     }
-    numbers[1..]
-        .iter()
-        .zip(VALUES)
-        .find_map(|(number, values)| {
-            if number.is_empty() {
-                Some("lost")
-            } else if !values.contains(number) {
-                Some("doubled")
-            } else {
-                None
-            }
-        })
+    entries.find_map(|entry| {
+        let number = entry.trim_start_matches(|c: char| c.is_ascii_lowercase());
+        let title = &entry[..entry.len() - number.len()];
+        let Some(line) = TITLES.iter().position(|own| own[1..] == *title) else {
+            return Some("title");
+        };
+        if number.is_empty() {
+            Some("lost")
+        } else if VALUES[line].contains(&number) {
+            None
+        } else if number.contains(|c| VALUES[line].concat().contains(c)) {
+            Some("doubled")
+        } else {
+            Some("wrong")
+        }
+    })
+}
+
+/// The view without the numbers whose own line somebody deleted.
+fn of_shown_lines(view: &str) -> String {
+    let deleted = |c| {
+        let line = VALUES.iter().position(|own| own.concat().contains(c));
+        line.is_some_and(|line| !view.contains(TITLES[line]))
+    };
+    view.replace(deleted, "")
+}
+
+/// All text that is not a number.
+fn outside(peer: &Peer) -> String {
+    view(&peer.doc).replace(|c: char| c.is_ascii_digit(), "")
 }
 
 fn person(id: u64, state: &[u8], source: &EditingDoc) -> Peer {
@@ -218,29 +272,68 @@ fn history(
     swap: bool,
     numbers: &mut Numbers,
 ) -> Option<(&'static str, usize, String)> {
+    let unread = !reads[1] || !reads[0] && !turns[0].is_empty();
     let ids = if swap { [102, 101] } else { [101, 102] };
     let mut people = ids.map(|id| person(id, state, source));
     for (i, turn) in turns.iter().enumerate() {
         let who = i % 2;
+        // Only the second person edits the text between the numbers.
+        let text = outside(&people[1]);
         if i > 0 && reads[i - 1] {
             people[who].read(&people[1 - who]);
+            if outside(&people[who]) != text {
+                return Some(("text", i, view(&people[who].doc)));
+            }
         }
         for &action in *turn {
-            act(&mut people[who], action, numbers);
+            let text = outside(&people[who]);
+            if !act(&mut people[who], action, numbers) {
+                return Some(("refused", i, view(&people[who].doc)));
+            }
+            let of_numbers = who == 0 || matches!(action, First | Second | Alone);
+            if of_numbers && outside(&people[who]) != text {
+                return Some(("text", i, view(&people[who].doc)));
+            }
         }
         let now = view(&people[who].doc);
         if let Some(kind) = fault(&now) {
+            let kind = healed(kind, &now, unread, &mut people, numbers);
             return Some((kind, i, now));
         }
     }
-    let typed = view(&people[1].doc);
+    let text = outside(&people[1]);
     agree(&people);
+    if outside(&people[0]) != text {
+        return Some(("text", 4, view(&people[0].doc)));
+    }
     let now = view(&people[0].doc);
-    let kept = |c: char| now.matches(c).count() == typed.matches(c).count();
-    let kind = fault(&now).or_else(|| {
-        (!['\t', '\n', 'x'].into_iter().all(kept)).then_some("typed text or structure")
-    })?;
+    let kind = healed(fault(&now)?, &now, unread, &mut people, numbers);
     Some((kind, 4, now))
+}
+
+/// What is left of a fault after one more update.
+fn healed(
+    kind: &'static str,
+    now: &str,
+    unread: bool,
+    people: &mut [Peer; 2],
+    numbers: &mut Numbers,
+) -> &'static str {
+    // A number written while somebody else deletes its line stays without a line.
+    if unread && fault(&of_shown_lines(now)).is_none() {
+        return "alone";
+    }
+    agree(people);
+    numbers.update(&people[0].doc, Second);
+    agree(people);
+    let still = fault(&of_shown_lines(&view(&people[0].doc)));
+    match (kind, still) {
+        ("title", None) => "title, heals",
+        ("lost", None) => "lost, heals",
+        ("doubled", None) => "doubled, heals",
+        ("wrong", None) => "wrong, heals",
+        _ => kind,
+    }
 }
 
 fn structure() -> Vec<Move> {
@@ -251,11 +344,27 @@ fn structure() -> Vec<Move> {
         .concat()
         .into_iter()
         .chain([Join, JoinBack, CutTab])
+        .chain(
+            [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2)]
+                .into_iter()
+                .flat_map(|(from, to)| {
+                    [Way::ToNext, Way::FromPrevious, Way::Backspace]
+                        .map(|way| Move::Drop(from, to, way))
+                }),
+        )
         .collect()
 }
 
+fn lines() -> String {
+    let body = contents(&["1", "4", "7"], "", 3);
+    let body = TITLES.iter().fold(body, |body, title| {
+        body.replacen("<w:t>Intro</w:t>", &format!("<w:t>{title} </w:t>"), 1)
+    });
+    body.replace(" </w:t>", "</w:t>")
+}
+
 fn run(all: bool) {
-    let bold = contents(&["1", "4", "7"], "", 3);
+    let bold = lines();
     let plain = bold.replace("<w:rPr><w:b/></w:rPr>", "");
     let files = [bold, plain].map(|body| {
         let bytes = Package::new(&body).bytes();
@@ -283,7 +392,12 @@ fn run(all: bool) {
             ] {
                 second.push((path, true));
             }
-            second.extend(structure().into_iter().map(|two| (vec![one, two], false)));
+            // Pairs with the first two lines deleted one at a time.
+            let near = |action: &Move| !matches!(action, Move::Drop(from, to, _) if from != to || *from == 2);
+            if near(&one) {
+                let pairs = structure().into_iter().filter(near);
+                second.extend(pairs.map(|two| (vec![one, two], false)));
+            }
         }
     }
     for path in [vec![First], vec![Second], vec![Alone], vec![Second, undo]] {
@@ -364,11 +478,22 @@ fn run(all: bool) {
         for part in parts {
             let (runs, found) = part.join().unwrap();
             count += runs;
-            faults.extend(found);
+            for (key, (n, length, example)) in found {
+                let seen = faults.entry(key).or_insert((0, length, example));
+                seen.0 += n;
+            }
         }
     });
-    let failed: usize = faults.values().map(|(n, ..)| n).sum();
-    println!("{count} turn histories, {failed} with a wrong text");
+    let (alone, failed) = faults
+        .iter()
+        .fold((0, 0), |(alone, failed), ((kind, _), (n, ..))| {
+            if *kind == "alone" {
+                (alone + n, failed)
+            } else {
+                (alone, failed + n)
+            }
+        });
+    println!("{count} turn histories, {failed} with a wrong text, {alone} numbers without a line");
     let mut shown: Vec<_> = faults.iter().collect();
     shown.sort_by_key(|(key, (n, length, _))| (key.0, *length, std::cmp::Reverse(*n)));
     for ((kind, moves), (n, _, example)) in shown {
@@ -383,7 +508,7 @@ fn states(bytes: &[u8]) -> [Vec<u8>; 2] {
     let state = source.encode_state_as_update_v1();
     let updated = person(104, &state, &source);
     Numbers::new(&source).update(&updated.doc, Second);
-    assert!(view(&updated.doc).contains("Intro\t333\nIntro\t666\nIntro\t7\n"));
+    assert!(view(&updated.doc).contains("Intro\t333\nIdeas\t666\nItems\t7\n"));
     [state, updated.state()]
 }
 
@@ -396,4 +521,58 @@ fn turns_with_one_edit_of_the_line() {
 #[ignore = "exhaustive turns with two edits of the line"]
 fn all_turns() {
     run(true);
+}
+
+/// One person does everything: deletes, joins and types, updates, undoes and redoes.
+fn one_person(length: u32) {
+    let bytes = Package::new(&lines()).bytes();
+    let tail = [Move::Undo, Move::Redo, Second, Alone];
+    let source = seed(&bytes);
+    let mut numbers = Numbers::new(&source);
+    let (mut count, mut failed) = (0, 0);
+    for state in states(&bytes) {
+        for begin in [
+            &[][..],
+            &[First],
+            &[First, Move::Undo],
+            &[First, Second, Move::Undo],
+        ] {
+            for one in structure() {
+                for word in 0..tail.len().pow(length) {
+                    count += 1;
+                    let mut person = person(101, &state, &source);
+                    let word = (0..length).map(|i| tail[word / tail.len().pow(i) % tail.len()]);
+                    let moves: Vec<_> = begin.iter().copied().chain([one]).chain(word).collect();
+                    for (i, &action) in moves.iter().enumerate() {
+                        let text = outside(&person);
+                        let settled = act(&mut person, action, &mut numbers);
+                        let now = view(&person.doc);
+                        let same =
+                            !matches!(action, First | Second | Alone) || outside(&person) == text;
+                        if let Some(kind) = fault(&now)
+                            .or((!same).then_some("text"))
+                            .or((!settled).then_some("refused"))
+                        {
+                            failed += 1;
+                            println!("FAULT {kind} one person {:?} at {i}: {now:?}", moves);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    println!("{count} histories of one person, {failed} with a wrong text");
+    assert_eq!(failed, 0);
+}
+
+#[test]
+fn one_person_edits_updates_and_undoes() {
+    one_person(3);
+}
+
+#[test]
+#[ignore = "longer histories of one person"]
+fn one_person_long() {
+    one_person(5);
 }
