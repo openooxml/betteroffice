@@ -1040,38 +1040,45 @@ fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
 }
 
 fn chart_drawings_in_part(xml: &str) -> HashMap<String, String> {
-    let drawing_prefix = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w");
-    let chart_prefix = declared_prefix(xml, &CHART_URIS, "c");
-    let open = format!("<{drawing_prefix}:drawing");
-    let close = format!("</{drawing_prefix}:drawing>");
-    let chart_open = format!("<{chart_prefix}:chart");
     let mut drawings = HashMap::new();
-    let mut cursor = 0;
-    while let Some(relative) = xml[cursor..].find(&open) {
-        let start = cursor + relative;
-        let boundary = xml.as_bytes().get(start + open.len()).copied();
-        if !matches!(boundary, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
-            cursor = start + open.len();
+    let drawing_name = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w") + ":drawing";
+    let chart_name = declared_prefix(xml, &CHART_URIS, "c") + ":chart";
+    if !xml.contains(&chart_name) {
+        return drawings;
+    }
+    let Some(tags) = crate::paragraph_identity::tags(xml) else {
+        return drawings;
+    };
+    let mut open = None;
+    for (index, tag) in tags.iter().enumerate() {
+        if tag.name != drawing_name || tag.empty {
             continue;
         }
-        let Some(tag_end) = find_tag_end(xml.as_bytes(), start) else {
-            break;
-        };
-        cursor = tag_end + 1;
-        if xml.as_bytes()[start..tag_end].ends_with(b"/") {
+        if !tag.end {
+            open = Some(index);
             continue;
         }
-        let Some(relative_close) = xml[cursor..].find(&close) else {
+        // a chart belongs to the innermost drawing around it
+        let Some(first) = open.take() else {
             continue;
         };
-        let span = &xml[start..cursor + relative_close + close.len()];
-        let Some(chart) = prefixed_tag(span, &chart_open) else {
-            continue;
-        };
-        if let Some(id) = xml_attribute(chart, "r:id").or_else(|| xml_attribute(chart, "id")) {
+        let id = tags[first..index]
+            .iter()
+            .find(|tag| !tag.end && tag.name == chart_name)
+            .and_then(|chart| {
+                let named = |wanted: fn(&str) -> bool| {
+                    chart.attributes.iter().find(|(name, _)| wanted(name))
+                };
+                named(|name| name == "r:id").or_else(|| {
+                    named(|name| {
+                        name == "id" || (name.ends_with(":id") && !name.starts_with("xmlns:"))
+                    })
+                })
+            });
+        if let Some((_, id)) = id {
             drawings
-                .entry(id.to_owned())
-                .or_insert_with(|| span.to_owned());
+                .entry(xml[id.clone()].to_owned())
+                .or_insert_with(|| xml[tags[first].range.start..tag.range.end].to_owned());
         }
     }
     drawings
@@ -1155,22 +1162,6 @@ fn root_tag_end(xml: &str) -> Option<usize> {
             None => return None,
         }
     }
-}
-
-/// First opening tag starting with `open`, requiring a tag-name boundary.
-fn prefixed_tag<'a>(xml: &'a str, open: &str) -> Option<&'a str> {
-    let mut cursor = 0;
-    while let Some(relative) = xml[cursor..].find(open) {
-        let start = cursor + relative;
-        let boundary = xml.as_bytes().get(start + open.len()).copied();
-        if !matches!(boundary, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
-            cursor = start + open.len();
-            continue;
-        }
-        let end = find_tag_end(xml.as_bytes(), start)?;
-        return Some(&xml[start..=end]);
-    }
-    None
 }
 
 fn update_core_part(options: &S13SaveOptions, package: &mut Package, now: &str) {
@@ -6265,6 +6256,46 @@ mod tests {
                 .get("rId5")
                 .map(String::as_str),
             Some("<w:drawing><c:chart r:id=\"rId5\"/></w:drawing>")
+        );
+    }
+
+    #[test]
+    fn a_chart_inside_another_drawing_resolves_to_its_own_placement() {
+        let inner = "<w:drawing><c:chart r:id=\"rId5\"/></w:drawing>";
+        let xml = format!(
+            "<w:document><w:body><w:p><w:r><w:drawing><wps:txbx>{inner}</wps:txbx></w:drawing></w:r></w:p></w:body></w:document>"
+        );
+        assert_eq!(
+            chart_drawings_in_part(&xml).get("rId5").map(String::as_str),
+            Some(inner)
+        );
+    }
+
+    #[test]
+    fn unclosed_drawings_do_not_multiply_the_text_kept_for_charts() {
+        let open: String = (0..2_000)
+            .map(|id| format!("<w:drawing><c:chart r:id=\"rId{id}\"/>"))
+            .collect();
+        let drawings = chart_drawings_in_part(&format!("<w:document>{open}</w:drawing>"));
+        assert_eq!(
+            drawings,
+            HashMap::from([(
+                "rId1999".to_owned(),
+                "<w:drawing><c:chart r:id=\"rId1999\"/></w:drawing>".to_owned()
+            )])
+        );
+    }
+
+    #[test]
+    fn a_comment_neither_ends_nor_holds_a_chart_placement() {
+        let drawing =
+            "<w:drawing><c:chart r:id='rId5'/><!-- <w:drawing/> </w:drawing> --></w:drawing >";
+        let xml = format!(
+            "<w:document><!-- <w:drawing><c:chart r:id=\"rId6\"/></w:drawing> -->{drawing}</w:document>"
+        );
+        assert_eq!(
+            chart_drawings_in_part(&xml),
+            HashMap::from([("rId5".to_owned(), drawing.to_owned())])
         );
     }
 
