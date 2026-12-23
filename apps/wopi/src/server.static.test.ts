@@ -95,17 +95,20 @@ describe("static /app/ and /fonts/ serving", () => {
     const h = makeHarness();
     const handler = createHandler({ config: h.config, currentKey: generateKeyPair(), registry: h.registry });
     const packages = join(import.meta.dir, "../../../packages");
-    const missing: string[] = [];
+    const seen = new Set<string>();
+    const failed: string[] = [];
     for (const name of readdirSync(packages).filter((dir) => dir.startsWith("fonts"))) {
       const files = publishedFonts(join(packages, name));
       expect(files.length).toBeGreaterThan(0);
       for (const file of files) {
         const response = await handler(new Request(`http://local/fonts/${file}`, { method: "HEAD" }));
         const size = String(Bun.file(join(packages, name, "assets", file)).size);
-        if (response.status !== 200 || response.headers.get("content-length") !== size) missing.push(`${name}/${file}`);
+        const served = response.status === 200 && response.headers.get("content-length") === size;
+        if (!served || seen.has(file)) failed.push(`${name}/${file}`);
+        seen.add(file);
       }
     }
-    expect(missing).toEqual([]);
+    expect(failed).toEqual([]);
   });
 
   test("path traversal cannot escape the served roots", async () => {

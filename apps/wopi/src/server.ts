@@ -50,7 +50,7 @@ const STATIC_CONTENT_TYPES: Record<string, string> = {
 
 const IMMUTABLE_CACHE = "public, max-age=31536000, immutable";
 
-const FONT_PACKAGES = ["fonts", "fonts-latin", "fonts-intl", "fonts-cjk"];
+const FONT_PACKAGES = ["fonts", "fonts-cjk", "fonts-intl", "fonts-latin"];
 
 /** Resolves a request path inside a root, or null when it escapes. */
 export function resolveStaticPath(root: string, requestPath: string): string | null {
