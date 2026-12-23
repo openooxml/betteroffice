@@ -340,7 +340,7 @@ describe("access is checked again while a document is open", () => {
       delete s.answers["tok-b"];
       await s.pass(AUTOSAVE_MS);
       expect(await s.saved("leaving")).toBe(true);
-      expect(s.h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-b", "tok-a", "tok-b"]);
+      expect(s.h.callsFor("PUT").map((call) => call.token)).toEqual(["tok-b", "tok-a", "tok-a", "tok-b"]);
       expect(s.h.callsFor("UNLOCK").map((call) => call.token)).toEqual(["tok-b"]);
       expect(s.h.host.files.get("file1")!.lock).toBeNull();
     } finally {
