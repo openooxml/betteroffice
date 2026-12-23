@@ -30,6 +30,7 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [dpr, setDpr] = useState(devicePixelRatio);
   const hiddenCommands = useHiddenToolbarCommands(props.hiddenToolbarCommands);
+  const showSlidePanel = props.showSlidePanel !== false;
   const focus = useCallback(() => stageRef.current?.focus(), []);
   const { run, loading, error, notes, reportError } = useSessionPresentation(props, commands.store, focus);
   const frame = run?.current ? run.frame(run.active) : undefined;
@@ -148,8 +149,11 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
       for (const entry of entries) run.visibility(Number((entry.target as HTMLElement).dataset.slideIndex), entry.isIntersecting);
     }, { root: rail });
     for (const row of rail.querySelectorAll('[data-slide-index]')) observer.observe(row);
-    return () => observer.disconnect();
-  }, [run]);
+    return () => {
+      observer.disconnect();
+      for (const index of [...run.visible]) run.visibility(index, false);
+    };
+  }, [run, showSlidePanel]);
 
   const navigate = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
@@ -173,7 +177,7 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
           </div>
         ) : null}
         <div style={styles.workspace}>
-          <aside ref={railRef} style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
+          {showSlidePanel && <aside ref={railRef} style={styles.slideStrip} aria-label={t('slides.panelLabel')}>
             {run?.session.state.slides.map((slide, index) => {
               const cached = run.frame(index);
               const visible = run.visible.has(index);
@@ -192,7 +196,7 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
                 </button>
               );
             })}
-          </aside>
+          </aside>}
           <div ref={stageRef} tabIndex={0} style={styles.stage} onKeyDown={navigate}>
             <div ref={hostRef} style={styles.canvasHost}>
               {frame ? <canvas ref={canvasRef} style={styles.canvas} /> : (
@@ -202,7 +206,7 @@ export function PptxSessionViewer(props: ResolvedFontProps<PptxWorkerViewerProps
             {error ? <div style={styles.error}>{error}</div> : null}
           </div>
         </div>
-        {notes ? (
+        {props.showNotes !== false && notes ? (
           <div style={styles.notesPanel}>
             <span style={styles.notesLabel}>{t('notes.panelLabel')}</span>
             <textarea data-testid="pptx-notes-textarea" style={styles.notesTextarea} value={notes}

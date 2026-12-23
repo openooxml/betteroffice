@@ -1,7 +1,7 @@
 //! excel criteria strings shared by the *IF / *IFS family: optional comparison
 //! operator prefix, numeric or case-insensitive text compare, `*`/`?`/`~` wildcards.
 
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use xlsx_model::{CellValue, ErrorValue};
 
