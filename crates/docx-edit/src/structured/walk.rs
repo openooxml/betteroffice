@@ -591,6 +591,7 @@ struct Exporter<'a> {
     counts: BTreeMap<DiagnosticCode, usize>,
     stopped: bool,
     excluded_revision: bool,
+    show_hidden: bool,
     sections: Vec<Section>,
     /// The index in `sections` of the section each paragraph ends.
     section_ends: HashMap<String, usize>,
@@ -717,6 +718,8 @@ impl<'a> Exporter<'a> {
             counts: BTreeMap::new(),
             stopped: false,
             excluded_revision: false,
+            show_hidden: options.markdown
+                && source.is_some_and(SourceMetadata::styles_disagree_on_hidden),
             sections: Vec::new(),
             section_ends: HashMap::new(),
             story_ids: BTreeSet::new(),
@@ -732,6 +735,29 @@ impl<'a> Exporter<'a> {
 
     fn view(&self) -> RevisionView {
         self.options.view
+    }
+
+    fn marks(&mut self, attr: impl Fn(&str) -> Option<Any>) -> Option<Vec<FormattingMark>> {
+        let marks = if self.options.include_formatting {
+            marks_of(attr)
+        } else if self.options.markdown && any_flag(attr("hidden").as_ref()) {
+            vec![FormattingMark::Hidden]
+        } else {
+            return None;
+        };
+        if !self.show_hidden || !marks.contains(&FormattingMark::Hidden) {
+            return Some(marks);
+        }
+        self.without_hidden(marks)
+    }
+
+    fn without_hidden(&mut self, mut marks: Vec<FormattingMark>) -> Option<Vec<FormattingMark>> {
+        let code = DiagnosticCode::MarkdownLossy;
+        if !self.counts.contains_key(&code) && !self.pending_counts.contains_key(&code) {
+            self.note(code, Severity::Info, None, markdown::HIDDEN_VISIBLE);
+        }
+        marks.retain(|mark| *mark != FormattingMark::Hidden);
+        self.options.include_formatting.then_some(marks)
     }
 
     fn read(&self) -> Option<&'a ReadSource> {
@@ -1043,6 +1069,9 @@ impl<'a> Exporter<'a> {
                 {
                     let txn = doc.yrs_doc().transact();
                     let mut views = Views::new(&doc, &txn);
+                    let outer = self.show_hidden;
+                    self.show_hidden |=
+                        self.options.markdown && self.view() != RevisionView::Accepted;
                     self.root_story(
                         &mut views,
                         story,
@@ -1050,6 +1079,7 @@ impl<'a> Exporter<'a> {
                         Some(owner),
                         Some(COMMENTS_PART.to_owned()),
                     );
+                    self.show_hidden = outer;
                 }
                 self.reading -= 1;
             }
@@ -2467,6 +2497,14 @@ impl<'a> Exporter<'a> {
             Some(Any::Array(grid)) => grid.len() as u32,
             _ => 0,
         };
+        let outer = self.show_hidden;
+        self.show_hidden |= self.options.markdown
+            && any_map(payload.get("tblPr")).is_some_and(|props| {
+                present(props.get("tblPrChange")).is_some()
+                    || self.source.is_some_and(|source| {
+                        source.table_style_hides_text(any_str(props.get("styleId")))
+                    })
+            });
         let table = match layout {
             Some(layout) => {
                 let layout: &TableLayout = layout;
@@ -2503,6 +2541,7 @@ impl<'a> Exporter<'a> {
                 )
             }
         };
+        self.show_hidden = outer;
         Block {
             id: String::new(),
             anchor,
@@ -2862,14 +2901,13 @@ impl<'a> Exporter<'a> {
                 return self.unreconstructed(anchor, "w:p", reason);
             }
         }
-        if view != RevisionView::Accepted
-            && self.options.include_formatting
+        let check_marks = view != RevisionView::Accepted && self.options.include_formatting;
+        let run_changes = (check_marks || self.options.markdown)
             && (paragraph.run_revisions
                 || self
                     .source
-                    .is_some_and(|source| source.run_revision(&ctx.story, &paragraph.para_id)))
-            && run_marks_changed(properties)
-        {
+                    .is_some_and(|source| source.run_revision(&ctx.story, &paragraph.para_id)));
+        if check_marks && run_changes && run_marks_changed(properties) {
             return self.unreconstructed(
                 anchor,
                 "w:p",
@@ -2908,7 +2946,13 @@ impl<'a> Exporter<'a> {
             );
         });
         ctx.paragraph_style = style_id.clone();
+        let outer = self.show_hidden;
+        self.show_hidden |= self.options.markdown
+            && (run_changes
+                || paragraph.mark.property_change()
+                || paragraph.has_suggested_formatting());
         let inlines = self.inlines(views, ctx, index, chunks, depth);
+        self.show_hidden = outer;
         let paragraph = ParagraphData { style_id, inlines };
         let content = match (list_info, heading) {
             (Some(list), heading) => BlockKind::ListItem {
@@ -3044,10 +3088,7 @@ impl<'a> Exporter<'a> {
             } else {
                 Vec::new()
             };
-            let marks = self
-                .options
-                .include_formatting
-                .then(|| marks_of(|key| chunk.attrs.get(key).cloned()));
+            let marks = self.marks(|key| chunk.attrs.get(key).cloned());
             let link = link_of(chunk.attrs.get("hyperlink"));
             let range = |start: u32, end: u32| -> Anchor {
                 match view {
@@ -3474,6 +3515,10 @@ impl<'a> Exporter<'a> {
         let projected = self.projected_result.take();
         let hides_blocks = numeric_field_instruction(&instruction)
             && matches!(payload.get("fieldResultBlocks"), Some(Any::Array(ids)) if !ids.is_empty());
+        let outer = self.show_hidden;
+        let hidden = self.options.markdown
+            && matches!(&base.marks, Some(marks) if marks.contains(&FormattingMark::Hidden));
+        self.show_hidden |= self.options.markdown && !hidden;
         let cached_result = if hides_blocks {
             let mut blocks = Vec::new();
             if !nodes.is_empty()
@@ -3508,10 +3553,18 @@ impl<'a> Exporter<'a> {
                 inlines: if display.is_empty() || !self.grow(0, display.len() + INLINE_OVERHEAD) {
                     Vec::new()
                 } else {
+                    let mut marks = base.marks.clone();
+                    if hidden
+                        && !self.source.zip(nodes.first()).is_some_and(|(source, run)| {
+                            source.hidden_result_run(ctx.paragraph_style.as_deref(), run, display)
+                        })
+                    {
+                        marks = self.without_hidden(marks.unwrap_or_default());
+                    }
                     vec![Inline {
                         id: String::new(),
                         anchor: ctx.anchor(base.anchor.clone()),
-                        marks: base.marks.clone(),
+                        marks,
                         link: base.link.clone(),
                         revisions: Vec::new(),
                         content: InlineKind::Text {
@@ -3525,6 +3578,7 @@ impl<'a> Exporter<'a> {
                 inlines: self.result_inlines(ctx, &nodes, &base.anchor, depth),
             }
         };
+        self.show_hidden = outer;
         let named = if field_type.is_empty() {
             "A field"
         } else {
@@ -3760,7 +3814,7 @@ impl<'a> Exporter<'a> {
             }
             let child = Atom {
                 anchor: control_anchor.clone(),
-                marks: self.options.include_formatting.then(|| marks_of(attr)),
+                marks: self.marks(attr),
                 link: link_of(attrs.and_then(|attrs| attrs.get("hyperlink"))),
                 revisions: match self.view() {
                     RevisionView::Markup => stamps,
