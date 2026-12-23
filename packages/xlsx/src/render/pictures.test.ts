@@ -105,6 +105,7 @@ test('decodes large pictures one at a time until the bitmap budget is used', asy
     const resolve = await pictures.loadAll(assetIds);
     expect(assetIds.map((assetId) => resolve(assetId) !== null)).toEqual([false, true, true, true, true, false]);
     expect(most).toBe(1);
+    expect(decodes).toBe(5);
   } finally { pictures.dispose(); }
 });
 

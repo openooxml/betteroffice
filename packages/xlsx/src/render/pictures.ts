@@ -104,7 +104,8 @@ export function createSheetPictures(
     }
 
     const size = bitmap.width * bitmap.height * 4;
-    if (disposed || size > MAX_DECODED_PICTURE_BYTES || bitmapBytes + reservedBytes + size > MAX_BITMAP_BYTES) {
+    const unreduced = options !== undefined && size > MAX_DECODED_PICTURE_BYTES;
+    if (disposed || unreduced || bitmapBytes + reservedBytes + size > MAX_BITMAP_BYTES) {
       bitmap.close?.();
       if (!disposed) requests.set(assetId, 'failed');
       return;
