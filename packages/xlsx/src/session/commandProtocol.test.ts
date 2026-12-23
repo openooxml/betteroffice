@@ -16,14 +16,14 @@ test('rejects a range target on recalculate', () => {
 });
 
 test('validates number separators for typed input and viewport frames', () => {
-  const edit = (numberSeparators: { decimal: string; group: string }): WorkbookCommand => ({
-    ...batch([]), kind: 'editCell', payload: { args: [0, 0, 0, '1,234'], numberSeparators },
+  const edit = (formatConventions: { decimal: string; group: string }): WorkbookCommand => ({
+    ...batch([]), kind: 'editCell', payload: { args: [0, 0, 0, '1,234'], formatConventions },
   });
   const command = edit({ decimal: ',', group: '.' });
   expect(() => validateWorkbookCommandPayload(command)).not.toThrow();
-  for (const numberSeparators of [{ decimal: ',', group: ',' }, { decimal: '', group: '.' }, { decimal: '.', group: '12' }]) {
-    expect(() => validateWorkbookCommandPayload(edit(numberSeparators))).toThrow(WorkbookCommandRefusal);
-    const frame = { sheet: 0, generation: 1, zoom: 1, dpr: 1, viewport: { x: 0, y: 0, width: 80, height: 40, numberSeparators } };
+  for (const formatConventions of [{ decimal: ',', group: ',' }, { decimal: '', group: '.' }, { decimal: '.', group: '12' }]) {
+    expect(() => validateWorkbookCommandPayload(edit(formatConventions))).toThrow(WorkbookCommandRefusal);
+    const frame = { sheet: 0, generation: 1, zoom: 1, dpr: 1, viewport: { x: 0, y: 0, width: 80, height: 40, formatConventions } };
     expect(() => validateWorkbookCommandPayload({ ...command, frame })).toThrow(WorkbookCommandRefusal);
   }
 });

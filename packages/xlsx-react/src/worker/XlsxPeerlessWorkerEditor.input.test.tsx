@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock,
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
-import { numberSeparators } from '../formatLocale';
+import { formatConventions } from '../formatLocale';
 import type { Translations } from '@betteroffice/xlsx-i18n';
 import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
@@ -106,13 +106,13 @@ async function enter(view: ReturnType<typeof render>, value: string) {
 }
 
 it('resolves host separators independently of the UI and rejects bad locale tags', () => {
-  expect(numberSeparators()).toBeUndefined();
-  expect(numberSeparators('en-US')).toBeUndefined();
-  expect(numberSeparators('de-DE')).toEqual({ decimal: ',', group: '.' });
-  expect(numberSeparators('de-CH')?.group).toMatch(/['’]/);
-  expect(numberSeparators('fr-FR')?.group).toMatch(/\s/);
-  expect(() => numberSeparators('de_DE')).toThrow(RangeError);
-  expect(() => numberSeparators('zz-ZZ')).toThrow(RangeError);
+  expect(formatConventions()).toBeUndefined();
+  expect(formatConventions('en-US')).toBeUndefined();
+  expect(formatConventions('de-DE')).toEqual({ decimal: ',', group: '.' });
+  expect(formatConventions('de-CH')?.group).toMatch(/['’]/);
+  expect(formatConventions('fr-FR')?.group).toMatch(/\s/);
+  expect(() => formatConventions('de_DE')).toThrow(RangeError);
+  expect(() => formatConventions('zz-ZZ')).toThrow(RangeError);
 });
 
 it('uses formatLocale for typing, the grid and F2 while workbook reads stay invariant', async () => {

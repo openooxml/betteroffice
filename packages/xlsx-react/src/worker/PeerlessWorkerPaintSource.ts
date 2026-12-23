@@ -69,8 +69,8 @@ function snapshot(request: WorkerPaintRequest): WorkerPaintRequest {
 export function sameViewport(left: Viewport, right: Viewport): boolean {
   return left.x === right.x && left.y === right.y &&
     left.width === right.width && left.height === right.height &&
-    left.numberSeparators?.decimal === right.numberSeparators?.decimal &&
-    left.numberSeparators?.group === right.numberSeparators?.group;
+    left.formatConventions?.decimal === right.formatConventions?.decimal &&
+    left.formatConventions?.group === right.formatConventions?.group;
 }
 
 function sameRequest(left: WorkerPaintRequest | null, right: WorkerPaintRequest, navigation = true): boolean {

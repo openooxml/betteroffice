@@ -1,8 +1,8 @@
 import type { Viewport } from '@betteroffice/xlsx';
 
-export type NumberSeparators = NonNullable<Viewport['numberSeparators']>;
+export type FormatConventions = NonNullable<Viewport['formatConventions']>;
 
-export function numberSeparators(locale?: string): NumberSeparators | undefined {
+export function formatConventions(locale?: string): FormatConventions | undefined {
   if (locale === undefined) return undefined;
   if (!Intl.NumberFormat.supportedLocalesOf(locale).length) throw new RangeError('Unsupported formatLocale');
   const parts = new Intl.NumberFormat(locale, { numberingSystem: 'latn', useGrouping: true }).formatToParts(1234567.89);

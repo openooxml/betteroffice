@@ -67,7 +67,7 @@ impl WorkbookCalculationContext {
 
 #[derive(Deserialize)]
 struct EditArgs {
-    #[serde(default, rename = "numberSeparators")]
+    #[serde(default, rename = "formatConventions")]
     separators: NumberSeparators,
     sheet: u32,
     row: u32,
@@ -168,7 +168,7 @@ struct CellPosition {
 
 #[derive(Deserialize)]
 struct RangeArgs {
-    #[serde(default, rename = "numberSeparators")]
+    #[serde(default, rename = "formatConventions")]
     separators: NumberSeparators,
     sheet: u32,
     range: String,
@@ -264,7 +264,7 @@ struct DisplayListProfile {
 struct ScreenViewport {
     #[serde(flatten)]
     viewport: Viewport,
-    #[serde(default, rename = "numberSeparators")]
+    #[serde(default, rename = "formatConventions")]
     separators: NumberSeparators,
 }
 

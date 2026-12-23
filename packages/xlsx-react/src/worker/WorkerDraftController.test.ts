@@ -26,7 +26,7 @@ function setup(defer?: (task: () => void, pendingOnly?: boolean) => boolean,
   const controller = new WorkerDraftController({
     defer,
     generation: () => 1, identity: () => state.identity, valueRevision: () => state.valueRevision, navigation: () => state.navigation,
-    numberSeparators: () => state.separators,
+    formatConventions: () => state.separators,
     selection: () => state.selection, sheet: () => state.sheet,
     target: () => ({ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }),
     resolveSheet: reads.resolveSheet ?? (() => 0), editable: () => true, prefill, select,
@@ -696,7 +696,7 @@ for (const [typed, after, expected] of [
     controller.commit('formula');
     expect(edits).toHaveLength(1);
     expect(edits[0]!.value).toBe('1,234');
-    expect(edits[0]!.numberSeparators).toEqual(expected);
+    expect(edits[0]!.formatConventions).toEqual(expected);
   });
 }
 
@@ -717,7 +717,7 @@ test('a composition finished while its start waits keeps the separators it began
   state.separators = undefined;
   pending = false;
   for (const task of tasks) { task(); await Promise.resolve(); }
-  expect(edits.map(({ value, numberSeparators }) => ({ value, numberSeparators }))).toEqual([
-    { value: '1,234', numberSeparators: { decimal: ',', group: '.' } },
+  expect(edits.map(({ value, formatConventions }) => ({ value, formatConventions }))).toEqual([
+    { value: '1,234', formatConventions: { decimal: ',', group: '.' } },
   ]);
 });

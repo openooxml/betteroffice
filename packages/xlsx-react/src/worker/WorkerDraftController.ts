@@ -40,7 +40,7 @@ interface DraftControllerOptions {
   generation(): number;
   identity(): string;
   valueRevision?(): string;
-  numberSeparators?(): InputDraft['numberSeparators'];
+  formatConventions?(): InputDraft['formatConventions'];
   navigation(): number;
   selection(): Selection | null;
   sheet(): number;
@@ -74,7 +74,7 @@ export class WorkerDraftController {
   private trailing: { source: InputDraft['source']; input: HTMLInputElement; value: string;
     prefill?: boolean; data?: string; replay?: CellInputState } | null = null;
   private conversionEnter = false;
-  private heldSeparators: { value: InputDraft['numberSeparators'] } | null = null;
+  private heldSeparators: { value: InputDraft['formatConventions'] } | null = null;
   private disposed = false;
   private loading: CellPrefill | null = null;
   private cellSelection: { revision: number; anchor: number; focus: number } | null = null;
@@ -113,8 +113,8 @@ export class WorkerDraftController {
     this.coordinator?.setDraft(draft);
   }
 
-  private separators(): InputDraft['numberSeparators'] {
-    return this.heldSeparators ? this.heldSeparators.value : this.options.numberSeparators?.();
+  private separators(): InputDraft['formatConventions'] {
+    return this.heldSeparators ? this.heldSeparators.value : this.options.formatConventions?.();
   }
 
   private defer(task: () => void, pendingOnly?: boolean): boolean {
@@ -127,8 +127,8 @@ export class WorkerDraftController {
   }
 
   private create(source: InputDraft['source'], cell: CellAddr, value: string, modified = true): WorkerNativeDraft {
-    const numberSeparators = this.separators();
-    return { ...numberSeparators && { numberSeparators }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
+    const formatConventions = this.separators();
+    return { ...formatConventions && { formatConventions }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
       revision: ++this.revision, modified, after: this.options.dependency(),
       target: this.options.target(this.options.sheet(), cell.row, cell.col) };
   }
