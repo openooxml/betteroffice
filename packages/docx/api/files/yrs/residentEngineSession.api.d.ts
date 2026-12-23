@@ -133,6 +133,7 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     refreshPageNumbers(): {
         ok: true;
         changed: number;
+        skipped?: string[];
     } | {
         ok: false;
         reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only';

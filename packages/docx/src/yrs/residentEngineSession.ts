@@ -250,7 +250,7 @@ export type ResidentEngineSession = Pick<
    * region pass or where no text run holds `position`.
    */
   echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
-  refreshPageNumbers(): { ok: true; changed: number } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' };
+  refreshPageNumbers(): { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' };
   isInContents(story: string, paragraphId: string): boolean;
   /** @internal */
   proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;

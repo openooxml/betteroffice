@@ -20,6 +20,7 @@ pub(super) fn read(
     let mut targets = HashMap::<String, Option<Target>>::new();
     let mut latest = HashMap::new();
     let mut pending = Vec::new();
+    let mut skipped = Vec::new();
     let txn = doc.doc.transact();
     for (story, ids) in paragraphs {
         let Some(text) = story_text(&txn, story) else {
@@ -92,21 +93,48 @@ pub(super) fn read(
                     record(name, target, at.min(width));
                 }
             }
-            if let Some(entry) = scan.entries.get(ordinal)
-                && let Some(number) = locate(story, &text, id, *base, runs, &txn, entry)
-                && (number.field
-                    || last_bookmark <= number.range.start - *base && !broken(&lines[i + 1..], ids))
-            {
-                pending.push((number, &entry.bookmark));
+            let Some(entry) = scan.entries.get(ordinal).filter(|_| *len > 0) else {
+                continue;
+            };
+            let number = locate(story, &text, id, *base, runs, &txn, entry).filter(|number| {
+                number.field
+                    || last_bookmark <= number.range.start - *base && !broken(&lines[i + 1..], ids)
+            });
+            match number {
+                Some(number) => pending.push((number, &entry.bookmark, shown(runs, &txn))),
+                None => skipped.push(shown(runs, &txn)),
             }
         }
     }
-    let numbers = pending
-        .into_iter()
-        .filter(|(_, name)| !scan.refused.contains(*name))
-        .filter_map(|(number, name)| Some((number, targets.get(name)?.clone()?)))
-        .collect();
-    References(numbers)
+    let mut numbers = Vec::new();
+    for (number, name, line) in pending {
+        let target = targets.get(name).cloned().flatten();
+        match target.filter(|_| !scan.refused.contains(name)) {
+            Some(target) => numbers.push((number, target)),
+            None => skipped.push(line),
+        }
+    }
+    References { numbers, skipped }
+}
+
+fn shown(runs: &[Diff<YChange>], txn: &impl ReadTxn) -> String {
+    let text = |diff: &Diff<YChange>| match &diff.insert {
+        Out::Any(Any::String(text)) => Some(text.to_string()),
+        Out::YMap(map) => map_string(map, txn, "displayText"),
+        _ => None,
+    };
+    runs.iter().filter_map(text).collect()
+}
+
+/// The bookmark that the link of a run names.
+fn target(diff: &Diff<YChange>) -> Option<&str> {
+    let Any::Map(link) = diff.attributes.as_ref()?.get(crate::format::HYPERLINK)? else {
+        return None;
+    };
+    let Any::String(href) = link.get("href")? else {
+        return None;
+    };
+    href.strip_prefix('#')
 }
 
 /// Text in new lines behind an entry may be the rest of its number.
@@ -141,6 +169,8 @@ fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)
     last
 }
 
+/// Deleting a line leaves its paragraph id, and so its entry, to the next one. The line itself has
+/// to name the heading: a field by its own bookmark, text by the only link target of the line.
 fn locate(
     story: &str,
     text: &TextRef,
@@ -157,6 +187,7 @@ fn locate(
     let mut shown = String::new();
     let mut marked = true;
     let mut blocked = false;
+    let mut proven = false;
     for diff in runs {
         let from = at;
         at += out_len(&diff.insert);
@@ -165,6 +196,10 @@ fn locate(
             .as_ref()
             .is_some_and(|a| a.contains_key(crate::INS) || a.contains_key(crate::DEL));
         if let Out::Any(Any::String(value)) = &diff.insert {
+            if let Some(name) = target(diff) {
+                proven = true;
+                blocked |= name != entry.bookmark;
+            }
             let mut parts = value.rsplit('\t');
             let tail = parts.next()?;
             tabs += parts.count();
@@ -207,6 +242,7 @@ fn locate(
         return field;
     }
     if blocked
+        || !proven
         || entry.text_tabs != Some(tabs)
         || shown.is_empty()
         || !(shown == entry.cached || marked || shown.bytes().all(|b| b.is_ascii_digit()))

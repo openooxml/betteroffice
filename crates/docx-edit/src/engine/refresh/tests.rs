@@ -4,7 +4,9 @@ use yrs::Any;
 
 use crate::engine::{BODY_MEASUREMENT_WORK, EngineSession, lowering_pages};
 use crate::seed::fixture::Package;
-use crate::{EditCtx, FormatPolicy, Position, SegmentContent, StoryRange, TableLocator};
+use crate::{
+    EditCtx, FormatPolicy, MergeDirection, Position, SegmentContent, StoryRange, TableLocator,
+};
 
 const BEGIN: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>
     <w:r><w:instrText xml:space="preserve"> TOC \h </w:instrText></w:r>
@@ -211,7 +213,12 @@ fn skips_unrelated_locked_unsupported_and_multiple_references() {
         let xml = format!("{contents}<w:p>{MARK}</w:p>");
         let bytes = Package::new(&xml).bytes();
         let (engine, _) = lowering_pages::laid_out(&bytes, 1);
-        unchanged(&engine, json!({"ok":true,"changed":0}));
+        let expected = if contents.contains("Missing") {
+            json!({"ok":true,"changed":0,"skipped":["Chapter\t99"]})
+        } else {
+            json!({"ok":true,"changed":0})
+        };
+        unchanged(&engine, expected);
         assert_eq!(engine.doc().save_docx().unwrap().bytes, bytes);
     }
 }
@@ -233,7 +240,7 @@ fn a_pasted_copy_makes_the_embedded_reference_ambiguous() {
     )
     .unwrap();
     assert_eq!(shown(&engine, "body"), "9999");
-    unchanged(&engine, json!({"ok":true,"changed":0}));
+    unchanged(&engine, json!({"ok":true,"changed":0,"skipped":["9999"]}));
 }
 
 fn second_page(entry: &str) -> (EngineSession, String) {
@@ -404,8 +411,8 @@ fn a_missing_number_never_takes_the_last_digit_of_the_title() {
                 .unwrap();
         }
         renumber(&engine, &request, 4);
-        unchanged(&engine, json!({"ok":true,"changed":0}));
         let expected = if split { "Chapter 1" } else { "Chapter 1\t" };
+        unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[expected]}));
         assert_eq!(shown(&engine, "body"), expected);
     }
 }
@@ -432,7 +439,7 @@ fn deleting_the_last_tab_keeps_the_title_digits_and_the_number() {
             )
             .unwrap();
         renumber(&engine, &request, 3);
-        unchanged(&engine, json!({"ok":true,"changed":0}));
+        unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[expected]}));
         assert_eq!(shown(&engine, "body"), expected);
     }
 }
@@ -501,7 +508,8 @@ fn a_suggested_replacement_leaves_both_numbers_untouched() {
         .unwrap();
         let before = doc.list_revisions().unwrap();
         assert_eq!(before.len(), 2);
-        unchanged(&engine, json!({"ok":true,"changed":0}));
+        let line = if marked { "Chapter\t27" } else { "Chapter\t17" };
+        unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[line]}));
         assert_eq!(doc.list_revisions().unwrap(), before);
     }
 }
@@ -526,7 +534,10 @@ fn text_after_a_number_and_its_bookmark_end_stay_in_place() {
         u32::try_from(end["offset"].clone()).unwrap()
     };
     let before = end();
-    unchanged(&engine, json!({"ok":true,"changed":0}));
+    unchanged(
+        &engine,
+        json!({"ok":true,"changed":0,"skipped":["Chapter\t99abcdef"]}),
+    );
     assert_eq!(shown(&engine, "body"), "Chapter\t99abcdef");
     assert_eq!(end(), before);
     assert_eq!(doc.save_docx().unwrap().bytes, bytes);
@@ -546,7 +557,7 @@ fn bookmark_offsets_after_numbers_protect_only_their_own_lines() {
     let before = engine.doc().paragraphs("body").unwrap();
     assert_eq!(
         engine.refresh_page_numbers(),
-        json!({"ok":true,"changed":2})
+        json!({"ok":true,"changed":2,"skipped":["Chapter\t9","Chapter\t9"]})
     );
     let after = engine.doc().paragraphs("body").unwrap();
     assert_eq!(after[0].text, "Chapter\t22");
@@ -836,7 +847,7 @@ fn title_edits_and_typing_between_refreshed_digits_undo_in_order() {
     renumber(&engine, &request, 3);
     assert_eq!(
         engine.refresh_page_numbers(),
-        json!({"ok":true,"changed":1})
+        json!({"ok":true,"changed":1,"skipped":["ChXapter\t1ab7"]})
     );
     assert_eq!(shown(&engine, "body"), "ChXapter\t1ab7");
     assert_eq!(
@@ -864,7 +875,7 @@ fn an_ambiguous_plain_result_does_not_prevent_other_updates() {
     insert(&engine, "body", 8, "99 ");
     assert_eq!(
         engine.refresh_page_numbers(),
-        json!({"ok":true,"changed":1})
+        json!({"ok":true,"changed":1,"skipped":["Chapter\t99 99"]})
     );
     assert_eq!(shown(&engine, "body"), "Chapter\t99 99");
     assert_eq!(
@@ -895,7 +906,7 @@ fn a_nested_complex_reference_uses_the_bookmark_in_a_table() {
         .doc()
         .delete_table(&EditCtx::local("", ""), &TableLocator::new("body", 0))
         .unwrap();
-    unchanged(&engine, json!({"ok":true,"changed":0}));
+    unchanged(&engine, json!({"ok":true,"changed":0,"skipped":["99"]}));
     assert_eq!(shown(&engine, "body"), "99");
 }
 
@@ -1008,4 +1019,125 @@ fn alternating_roman_widths_leave_both_replicas_untouched() {
         .unwrap();
     unchanged(&engine, json!({"ok":false,"reason":"unsettled"}));
     assert_eq!(peer.doc().encode_state_as_update_v1(), before);
+}
+
+/// Three chapters, each on a page of its own behind the contents.
+fn three_chapters(linked: bool) -> EngineSession {
+    let names = [("Silver", "One"), ("Gold", "Two"), ("Iron", "Three")];
+    let mut body = String::new();
+    for (i, (name, title)) in names.into_iter().enumerate() {
+        let mut entry = link(&field("9")).replace("Chapter", title);
+        if !linked {
+            entry = entry.replace(r#"<w:hyperlink w:anchor="Silver">"#, "");
+            entry = entry.replace("</w:hyperlink>", "");
+        }
+        let begin = if i == 0 { BEGIN } else { "" };
+        body.push_str(&format!("<w:p>{begin}{entry}</w:p>").replace("Silver", name));
+    }
+    body.push_str(&format!("<w:p>{END}</w:p>"));
+    for (i, (name, _)) in names.into_iter().enumerate() {
+        let mark = MARK
+            .replace("Silver", name)
+            .replace(r#"w:id="0""#, &format!(r#"w:id="{i}""#));
+        body.push_str(&format!(
+            r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p>{mark}</w:p>"#
+        ));
+    }
+    lowering_pages::laid_out(&Package::new(&body).bytes(), 1).0
+}
+
+/// The contents lines, with the text of their fields.
+fn contents(engine: &EngineSession) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for segment in engine.doc().story_segments("body").unwrap() {
+        match segment.content {
+            SegmentContent::Text(value) => lines.last_mut().unwrap().push_str(&value),
+            SegmentContent::OtherEmbed { payload, .. } => {
+                if let Some(Any::String(value)) = payload.get("displayText") {
+                    lines.last_mut().unwrap().push_str(value);
+                }
+            }
+            SegmentContent::Pilcrow(_) => lines.push(String::new()),
+        }
+    }
+    lines.retain(|line| line.contains('\t'));
+    lines
+}
+
+#[test]
+fn a_line_never_takes_the_number_of_a_deleted_one() {
+    let ctx = EditCtx::local("", "");
+    let right = ["One\t2", "Two\t3", "Three\t4"];
+    for linked in [true, false] {
+        let engine = three_chapters(linked);
+        assert_eq!(contents(&engine), ["One\t9", "Two\t9", "Three\t9"]);
+        assert_eq!(
+            engine.refresh_page_numbers(),
+            json!({"ok": true, "changed": 3})
+        );
+        assert_eq!(contents(&engine), right);
+    }
+    for (linked, updated) in [(true, true), (true, false), (false, true), (false, false)] {
+        for (from, to) in [(0, 0), (1, 1), (2, 2), (0, 1), (1, 2)] {
+            for way in [
+                "to the next line",
+                "from the line before",
+                "Backspace",
+                "Delete",
+            ] {
+                if from == 0 && way == "from the line before" {
+                    continue;
+                }
+                let engine = three_chapters(linked);
+                if updated {
+                    engine.refresh_page_numbers();
+                }
+                let doc = engine.doc();
+                let bounds = {
+                    let txn = yrs::Transact::transact(&doc.doc);
+                    let story = crate::story_ref(&txn, "body").unwrap();
+                    crate::op::para_bounds(&story, &txn)
+                };
+                let (start, end) = (bounds[from].start, bounds[to].pilcrow);
+                let cut = match way {
+                    "to the next line" => start..end + 1,
+                    "from the line before" => start - 1..end,
+                    _ => start..end,
+                };
+                doc.delete_range(&ctx, StoryRange::new("body", cut.start, cut.end))
+                    .unwrap();
+                let left = doc.paragraphs("body").unwrap();
+                match way {
+                    "Backspace" => doc
+                        .merge_paragraphs(&ctx, &left[from + 1].para_id, MergeDirection::Backward)
+                        .map(drop),
+                    "Delete" => doc
+                        .merge_paragraphs(&ctx, &left[from].para_id, MergeDirection::Forward)
+                        .map(drop),
+                    _ => Ok(()),
+                }
+                .unwrap();
+                let before = contents(&engine);
+                let result = engine.refresh_page_numbers();
+                let after = contents(&engine);
+                let what = format!(
+                    "linked {linked} updated {updated} {from}..={to} {way}: {before:?} {result} {after:?}"
+                );
+                assert_eq!(before.len(), 3 - (to - from + 1), "{what}");
+                let mut kept = Vec::new();
+                for (old, new) in before.iter().zip(&after) {
+                    if !right.contains(&new.as_str()) {
+                        assert_eq!(old, new, "{what}");
+                        kept.push(new.clone());
+                    }
+                }
+                let named = result.get("skipped").cloned().unwrap_or(json!([]));
+                for line in &kept {
+                    assert!(named.as_array().unwrap().contains(&json!(line)), "{what}");
+                }
+                engine.refresh_page_numbers();
+                assert_eq!(contents(&engine), after, "{what}");
+            }
+        }
+    }
 }

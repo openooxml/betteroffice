@@ -108,7 +108,7 @@ export interface DocxCommentChangeResult {
 export interface DocxEditState {
   documentVersion?: string;
   batch?: { seq: number; result: DocxEditResult };
-  pageNumbers?: { seq: number; result: { ok: true; changed: number } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' } };
+  pageNumbers?: { seq: number; result: { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' } };
   comment?: DocxCommentResult;
   commentChange?: DocxCommentChangeResult;
   activePart?: ResidentPartTarget | null;

@@ -30,12 +30,15 @@ impl EngineSession {
     /// Updates the page numbers in contents fields in one local edit.
     pub(crate) fn refresh_page_numbers(&self) -> Value {
         match self.refresh() {
-            Ok(changed) => json!({"ok": true, "changed": changed}),
+            Ok((changed, skipped)) if skipped.is_empty() => json!({"ok": true, "changed": changed}),
+            Ok((changed, skipped)) => {
+                json!({"ok": true, "changed": changed, "skipped": skipped})
+            }
             Err(reason) => json!({"ok": false, "reason": reason}),
         }
     }
 
-    fn refresh(&self) -> Result<usize, &'static str> {
+    fn refresh(&self) -> Result<(usize, Vec<String>), &'static str> {
         if self.partial_document.get() {
             return Err("read-only");
         }
@@ -71,12 +74,14 @@ impl EngineSession {
         if self.doc_epoch() != epoch {
             return Err("unsettled");
         }
-        if changes.is_empty() {
-            return Ok(0);
-        }
-        self.doc
-            .write_page_numbers(&changes)
-            .map_err(|_| "unsettled")
+        let changed = if changes.is_empty() {
+            0
+        } else {
+            self.doc
+                .write_page_numbers(&changes)
+                .map_err(|_| "unsettled")?
+        };
+        Ok((changed, refs.skipped))
     }
 
     fn contents_request(&self) -> Option<Value> {

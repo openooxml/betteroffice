@@ -780,9 +780,10 @@ export interface DocxEditorRef {
   /** Print the document directly */
   print: () => void;
   /**
-   * Update the page numbers in the table of contents as one undoable edit.
+   * Update the page numbers in the table of contents as one undoable edit. `skipped` holds the
+   * text of the lines that keep their number because it cannot be matched to a heading.
    */
-  refreshPageNumbers: () => Promise<{ ok: true; changed: number } | { ok: false; reason: 'read-only' | 'suggesting' | 'no-source' | 'no-layout' | 'unsettled' | 'unsupported' }>;
+  refreshPageNumbers: () => Promise<{ ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'read-only' | 'suggesting' | 'no-source' | 'no-layout' | 'unsettled' | 'unsupported' }>;
   /** Load a pre-parsed document programmatically */
   loadDocument: (doc: Document) => void;
   /** Load a DOCX buffer programmatically (ArrayBuffer, Uint8Array, Blob, or File) */

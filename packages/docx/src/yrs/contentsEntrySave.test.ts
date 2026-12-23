@@ -54,7 +54,7 @@ test.each([
   const bytes = makeDocx(body('Only'));
   const { engine } = await openCommandEngine([], { bytes });
   const before = engine.encodeState();
-  expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 0 });
+  expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 0, skipped: ['Only\t99'] });
   const refreshed = engine.encodeState();
   expect(refreshed).toEqual(before);
   expect(outline(await savedXml(bytes, refreshed))).toEqual(outline(body('Only')));

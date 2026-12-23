@@ -366,11 +366,21 @@ struct Number {
     shown: String,
 }
 
-pub(crate) struct References(Vec<(Number, Target)>);
+pub(crate) struct References {
+    numbers: Vec<(Number, Target)>,
+    /// Lines with an entry whose number stays as it is.
+    pub(crate) skipped: Vec<String>,
+}
 
 type Labels = Vec<String>;
 
 impl References {
+    #[cfg(test)]
+    pub(crate) fn headings(&self) -> impl Iterator<Item = &str> {
+        let targets = self.numbers.iter().map(|(_, target)| target);
+        targets.map(|target| target.paragraph.as_str())
+    }
+
     pub(crate) fn resolve(
         &self,
         layout: &Layout,
@@ -383,7 +393,7 @@ impl References {
 
         let mut labels = current.to_vec();
         let mut requests = HashMap::<&str, Vec<(usize, u32)>>::new();
-        for (index, (_, target)) in self.0.iter().enumerate() {
+        for (index, (_, target)) in self.numbers.iter().enumerate() {
             requests
                 .entry(&target.paragraph)
                 .or_default()
@@ -439,7 +449,7 @@ impl References {
         let mut changes = Vec::new();
         let mut story = "";
         let mut shift = 0_i64;
-        for (((entry, _), old), new) in self.0.iter().zip(from).zip(to) {
+        for (((entry, _), old), new) in self.numbers.iter().zip(from).zip(to) {
             if story != entry.range.story {
                 story = &entry.range.story;
                 shift = 0;
@@ -465,7 +475,7 @@ impl References {
         mut layout: impl FnMut(&Self, &[String]) -> Option<Labels>,
     ) -> Option<Vec<(StoryRange, String)>> {
         let initial: Labels = self
-            .0
+            .numbers
             .iter()
             .map(|(number, _)| number.shown.clone())
             .collect();
