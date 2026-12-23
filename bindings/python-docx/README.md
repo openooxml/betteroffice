@@ -207,7 +207,7 @@ is the gap this fills.
 | `document.replace_text_at(index, text)` | rewrite one paragraph by index, ID or not |
 | `document.export_structured(...)` / `export_markdown(...)` | read-only structured content or Markdown |
 | `document.list_content_controls(...)` / `find_content_controls(query)` | the document's content controls |
-| `render_docx_markdown(content)` | render exported content as Markdown |
+| `render_docx_markdown(content)` | render exported content as Markdown including hidden text, which `export_markdown` leaves out |
 | `document.author` / `origin` / `timestamp` | how an edit is attributed and stamped |
 | `document.layout(input)` | paginate a measured envelope |
 | `document.register_font` / `register_image` | raster resources |
