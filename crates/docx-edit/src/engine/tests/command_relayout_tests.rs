@@ -1111,6 +1111,7 @@ fn table_reuse_package(first_cell: &str) -> Vec<u8> {
         para("0000F105", &run("After both tables")),
     );
     Package::new(&body)
+        .neutral_styles()
         .rel("rIdImage", "image", "media/image1.png")
         .bytes()
 }
@@ -2060,6 +2061,7 @@ fn deleting_text_moves_a_keep_lines_picture_back_to_the_first_column() {
             picture_section("continuous", 360, 360, TWO_COLUMNS),
         );
         let bytes = Package::new(&body)
+            .neutral_styles()
             .rel("image", "image", "media/image1.png")
             .bytes();
         let engine = seeded_engine(261702, &bytes);
@@ -3091,7 +3093,7 @@ fn long_tables_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
         para("00001700", &run("Between")),
         filler(5, 6),
     );
-    let bytes = Package::new(&body).bytes();
+    let bytes = Package::new(&body).neutral_styles().bytes();
     (seeded_engine(client_id, &bytes), bytes)
 }
 
