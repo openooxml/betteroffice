@@ -32373,6 +32373,14 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert_eq!(stats.pagination_calls, 3);
         assert_eq!(stats.incremental_pagination_calls, 2);
         assert_eq!(stats.display_builds, 3);
+
+        let has_notes = || {
+            let resident = engine.resident_layout_input("body").unwrap();
+            resident.input.options.document_has_notes
+        };
+        assert_eq!(has_notes(), Some(false));
+        engine.doc().create_story("fn:1", "Note", "", "").unwrap();
+        assert_eq!(has_notes(), Some(true));
         docx_layout::clear_measure_fonts();
     }
 
