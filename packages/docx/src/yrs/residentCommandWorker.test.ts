@@ -231,6 +231,29 @@ test('worker frames include highlights for keyboard and point range selections',
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('selected_header_cells_are_highlighted_on_every_page_and_keep_the_focus_on_the_opened_one', async () => {
+  const cell = (text: string, span = 1) => `<w:tc><w:tcPr><w:gridSpan w:val="${span}"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const { client, engine } = await openWorker({
+    headersFooters: true,
+    bodyXml: '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/><w:t>Next</w:t></w:r></w:p>',
+    headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell('A') + cell('B')}</w:tr><w:tr>${cell('C', 2)}</w:tr></w:tbl><w:p/></w:hdr>`,
+  });
+  try {
+    const story = engine.geometryReader.storyIds().find((id) => id.startsWith('hf:') && engine.paragraphs(id)[0]?.text === 'B')!;
+    const point = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+    await editWithFrame(client, intent(1, 0, 'select', { selection: { anchor: point, focus: point } }));
+    const selected = await editWithFrame(client, intent(2, 0, 'selectTableCells', { target: 'table' }));
+    expect([...new Set(selected.frame!.payload.selectionRects?.map(({ pageIndex }) => pageIndex))]).toEqual([0, 1]);
+    expect(selected.frame!.payload.selectionFocus).toMatchObject({ pageIndex: 0 });
+    const expectVersion = selected.frame!.payload.documentVersion!;
+    const footer = await editWithFrame(client, intent(3, 0, 'openPart', { kind: 'footer', section: 'final', page: 0, expectVersion }));
+    expect(footer.frame!.payload.selectionRects).toEqual([]);
+    const second = await editWithFrame(client, intent(4, 0, 'openPart', { kind: 'header', section: 'final', page: 1, expectVersion }));
+    expect(second.frame!.payload.selectionRects).toEqual([]);
+    expect(second.frame!.payload.selectionFocus).toMatchObject({ pageIndex: 1 });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 function deepValues(value: unknown, key: string, found: unknown[] = []): unknown[] {
   if (!value || typeof value !== 'object' || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return found;
   for (const [name, entry] of Object.entries(value)) {
