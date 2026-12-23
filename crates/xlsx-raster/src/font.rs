@@ -52,7 +52,16 @@ impl FaceInfo {
         }
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let hhea = font.hhea().ok()?;
-        let os2 = font.os2().ok();
+        let os2 = font.os2().ok().filter(|os2| {
+            let length = match os2.version() {
+                0 => 78,
+                1 => 86,
+                2..=4 => 96,
+                5 => 100,
+                _ => return false,
+            };
+            os2.offset_data().len() >= length
+        });
         let typographic = os2.as_ref().is_some_and(|os2| {
             os2.version() >= 4
                 && os2
@@ -85,6 +94,7 @@ impl FaceInfo {
                 .map(|decoration| (decoration.offset as i16, decoration.thickness as i16)),
             strikeout: metrics
                 .strikeout
+                .filter(|_| os2.is_some())
                 .map(|decoration| (decoration.offset as i16, decoration.thickness as i16)),
         })
     }
@@ -1206,6 +1216,7 @@ mod tests {
         let flag = (b"OS/2", 62, 1 << 7);
         assert_eq!(with(&[flag, (b"OS/2", 0, 4)]), (1500, -400));
         assert_eq!(with(&[flag, (b"OS/2", 0, 3)]), (1950, -550));
+        assert_eq!(with(&[(b"hhea", 6, 0), (b"OS/2", 0, 6)]), (1950, 0));
     }
 
     /// A glyph's outline is built once and then served from the cache.
