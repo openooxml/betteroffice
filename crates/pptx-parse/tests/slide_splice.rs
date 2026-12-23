@@ -648,6 +648,30 @@ fn deleting_one_of_two_shapes_in_an_alternate_content_choice_keeps_the_other() {
 }
 
 #[test]
+fn a_caption_can_move_behind_a_wrapped_shape_inside_a_group() {
+    let caption = shape(5, "Caption", "Caption text");
+    let slide = slide_xml(&sp_tree(&format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{ALTERNATE}{caption}<p:extLst/></p:grpSp>"#
+    )));
+    let saved = save(
+        &deck(&slide),
+        vec![ShapeWrite::Patch {
+            source_index: 0,
+            patch: Box::new(ShapePatch {
+                children: vec![
+                    ShapeWrite::Keep { source_index: 1 },
+                    ShapeWrite::Keep { source_index: 0 },
+                ],
+                ..ShapePatch::default()
+            }),
+        }],
+        None,
+    );
+    let xml = saved_slide(&saved);
+    assert!(xml.contains(&format!("{caption}{ALTERNATE}<p:extLst/></p:grpSp>")));
+}
+
+#[test]
 fn a_moved_one_object_alternate_content_wrapper_keeps_its_bytes() {
     let wrapped = kept_shape(3, "Wrapped", "Wrapped text");
     let fallback = shape(3, "WrappedFallback", "Wrapped fallback text");
