@@ -614,6 +614,18 @@ describe('nested deletion in another author’s insertion', () => {
     expect(xml).toContain(untouched);
   });
 
+  it('keeps its text when the deletion of the inserted row around it is rejected', async () => {
+    const row = (marks: string, content: string) => `<w:tr>${marks}<w:tc><w:p>${content}</w:p></w:tc></w:tr>`;
+    const marks = '<w:trPr><w:ins w:id="14" w:author="Alice"/><w:del w:id="15" w:author="Bob"/></w:trPr>';
+    const session = await opened(docx(
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>${row('', t('plain'))}${row(marks, nested)}</w:tbl>${paragraph('')}`
+    ));
+    session.rejectChange({ revisionId: '15' });
+    const xml = part(await save(session), 'word/document.xml');
+    expect(xml).toMatch(/<w:trPr><w:ins w:id="14" w:author="Alice"\/><\/w:trPr>/);
+    expect(xml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:delText[^>]*>struck<\/w:delText><\/w:r><\/w:del><\/w:ins>/);
+  });
+
   for (const edit of ['split heading', 'suggest deletion']) {
     it(edit, async () => {
       const session = await opened(source());
