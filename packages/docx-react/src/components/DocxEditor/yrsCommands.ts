@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { gridColumnWidth, readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -64,6 +64,7 @@ export type YrsEditorCommand =
   | { type: 'tableMergeCells' }
   | { type: 'tableSplitCell'; rows?: number; columns?: number }
   | { type: 'tableCellShading'; color: string | null }
+  | { type: 'tableExactColumnWidth'; widthTwips: number }
   | {
       type: 'tableProperties';
       properties: {
@@ -450,6 +451,7 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
       typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,
+    columnWidthTwips: gridColumnWidth(payload, target.focused.column),
   };
 }
 

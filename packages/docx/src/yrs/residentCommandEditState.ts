@@ -2,6 +2,7 @@ import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { tableAnchors, type TablePayload } from './storyPlainText';
+import { gridColumnWidth } from './tableColumnWidth';
 import type {
   DocxCommandTableContext,
   DocxEditState,
@@ -110,6 +111,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const columnWidthTwips = gridColumnWidth(payload, head.column);
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -123,6 +125,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
+    ...(columnWidthTwips ? { columnWidthTwips } : {}),
   };
 }
 

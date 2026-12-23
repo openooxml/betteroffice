@@ -63,6 +63,7 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
   { type: 'toggleHeaderRow' },
   { type: 'distributeColumns' },
   { type: 'autoFitContents' },
+  { type: 'columnWidth', width: 2000 },
 ];
 
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
