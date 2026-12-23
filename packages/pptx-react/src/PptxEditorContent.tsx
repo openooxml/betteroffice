@@ -1,3 +1,4 @@
+import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
@@ -334,12 +335,6 @@ function loadImageSize(dataUrl: string): Promise<{ width: number; height: number
     image.src = dataUrl;
   });
 }
-
-const MAX_INSERT_IMAGE_BYTES = 8 * 1024 * 1024;
-const INSERT_IMAGE_TYPES: Record<string, string> = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-  bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp', svg: 'image/svg+xml',
-};
 
 /** Windows/Office caret phase. */
 const CARET_BLINK_MS = 530;
@@ -1630,14 +1625,14 @@ export function PptxEditorContent({
       generationRef.current === origin.generation &&
       liveGate('insertImage').enabled;
     try {
-      if (file.size > MAX_INSERT_IMAGE_BYTES) {
+      if (file.size > MAX_PICTURE_BYTES) {
         throw new Error(
-          `image is ${file.size} bytes, exceeds the ${MAX_INSERT_IMAGE_BYTES}-byte limit`
+          `image is ${file.size} bytes, exceeds the ${MAX_PICTURE_BYTES}-byte limit`
         );
       }
-      const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
-      const contentType = file.type === 'image/jpg' ? 'image/jpeg' : file.type || INSERT_IMAGE_TYPES[extension];
-      if (!Object.values(INSERT_IMAGE_TYPES).includes(contentType)) {
+      const contentType = pictureFileType(file);
+      if (!contentType) {
+        const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
         throw new Error(`unsupported image type ${file.type || extension}`);
       }
       const dataUrl = await readFileAsDataUrl(file);
@@ -2954,7 +2949,7 @@ export function PptxEditorContent({
       <input
         ref={pictureInputRef}
         type="file"
-        accept={Object.values(INSERT_IMAGE_TYPES).join(',')}
+        accept={PICTURE_FILE_ACCEPT}
         disabled={readOnly || canvasReview.reviewing || !!backend && !worker?.hydrated}
         tabIndex={-1}
         aria-hidden="true"
