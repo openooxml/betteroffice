@@ -543,6 +543,10 @@
     "tableDeleted": "Deleted table"
   },
   "pasteOptions": {
+    "menu": "Paste options",
+    "pasteTextOnly": "Paste text only",
+    "clipboardUnsupported": "This browser cannot read the clipboard.",
+    "clipboardDenied": "Clipboard read permission was denied.",
     "button": "Paste Options (Ctrl)",
     "keepSource": "Keep Source Formatting",
     "merge": "Merge Formatting",

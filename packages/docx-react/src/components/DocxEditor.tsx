@@ -121,6 +121,7 @@ import { useDocumentLoader } from './DocxEditor/hooks/useDocumentLoader';
 import { useCompatibilityWarm, useYrsCoreSession } from './DocxEditor/hooks/useYrsCoreSession';
 import { useHostProposalRevisions, useSidebarProjection } from './DocxEditor/hooks/useHostProposalRevisions';
 import { countsForSidebarAutoOpen } from './DocxEditor/internals/sidebarAutoOpen';
+import { trackedChangeRevisionId } from './DocxEditor/internals/trackedChangeCardId';
 import {
   useDocxEnginePrewarm,
   useDocxEnginePrewarmOnBytes,
@@ -1698,6 +1699,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
   }, showTableGridlines);
   const commandController = commands.controller;
+  useLayoutEffect(() => {
+    commandController.pasteEditor = () => pagedEditorRef.current;
+    return () => { delete commandController.pasteEditor; };
+  }, [commandController]);
   const runBridgeCommand = useCallback(
     (command: Parameters<PagedEditorCommandBridge['command']>[0]) =>
       commandOutcome(commandBridgeRef.current?.command(command) ?? false),
@@ -2233,7 +2238,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       }
     }
     if (expandedSidebarItem.startsWith('tc-')) {
-      const revId = expandedSidebarItem.split('-')[1];
+      const revId = trackedChangeRevisionId(expandedSidebarItem);
       const tc = trackedChanges.find((c) => String(c.revisionId) === revId);
       if (!tc || (tc as { hfRid?: string }).hfRid) return null;
       const isDeletion = /deletion|deleted/i.test(tc.type);

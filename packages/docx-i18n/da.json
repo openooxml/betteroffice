@@ -543,6 +543,10 @@
     "tableDeleted": "Slettet tabel"
   },
   "pasteOptions": {
+    "menu": "Indstillinger for indsætning",
+    "pasteTextOnly": "Indsæt kun tekst",
+    "clipboardUnsupported": "Denne browser kan ikke læse udklipsholderen.",
+    "clipboardDenied": "Adgang til at læse udklipsholderen blev nægtet.",
     "button": "Indsættelsesindstillinger (Ctrl)",
     "keepSource": "Behold kildeformatering",
     "merge": "Flet formatering",
