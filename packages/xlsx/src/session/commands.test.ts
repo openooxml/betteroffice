@@ -1143,6 +1143,32 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('an addTable command makes one undoable table and refuses malformed steps', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const table = { op: 'addTable' as const, target: { ...selected, range: { kind: 'a1' as const, a1: 'X1:Y3' } }, name: 'Made' };
+      const request = (steps: unknown[]) => ({ args: [{ expectVersion: session.confirmedBasis.version, steps }] });
+      expect(await session.submit(command(session, 1, 'applyEdits', request([{ ...table, headerRow: 'yes' }]) as never)))
+        .toMatchObject({ status: 'refused' });
+      expect(await session.submit(command(session, 2, 'applyEdits', request([table]) as never)))
+        .toMatchObject({ status: 'applied', committed: true, result: { ok: true, applied: true } });
+      const header = async () => (await session.call.cellInputs(0, 'X1:Y1')).cells[0].map(({ input }) => input);
+      expect(await header()).toEqual(['Column1', 'Column2']);
+      expect(await session.submit(command(session, 3, 'undo', { args: [] }))).toMatchObject({ status: 'applied' });
+      expect(await header()).toEqual(['', '']);
+      expect(await session.submit(command(session, 4, 'redo', { args: [] }))).toMatchObject({ status: 'applied' });
+      expect(await session.submit(command(session, 5, 'applyOps', {
+        args: [[{ type: 'insertRows', sheet: 0, at: 0, count: 1 }]],
+      } as never))).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false,
+        result: { failure: { code: 'unsupported', cause: 'table' } } });
+      expect(await session.submit(command(session, 6, 'applyOps', {
+        args: [[{ type: 'addTable', sheet: 0, range: { start: { row: 0, col: 24 }, end: { row: 2, col: 25 } },
+          name: 'Other', header_row: true, totals_row: false }]],
+      } as never))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false });
+      expect(await header()).toEqual(['Column1', 'Column2']);
+    } finally { await session.dispose(); }
+  });
+
   test('mixed structure batches respect request size and worker admission', async () => {
     const session = await createTestWorkbookSession(bytes);
     const handle = wasm.openWorkbook(bytes);
@@ -3373,6 +3399,7 @@ describe('workbook commands', () => {
       ['applyOps', 'table header edit is unsupported: table header edits are not supported in a shared session', 'table'],
       ['applyOps', 'cannot move sheet 0 tracks: merged range B4:D5 crosses the moved tracks', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: table Sales covers the moved tracks', 'table'],
+      ['applyOps', 'table "Sales" covers cells this edit would move, and tables cannot be moved yet', 'table'],
       ['applyOps', 'cannot move sheet 1 tracks: the run or its destination is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: the source run is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: moving rows or columns is not supported yet', 'other'],

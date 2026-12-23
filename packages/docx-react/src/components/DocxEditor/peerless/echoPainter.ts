@@ -412,9 +412,13 @@ export function createEchoPainter(options: PeerlessEchoPainterOptions): Peerless
         let to = from + 1;
         while (to < glyphs.glyphIds.length && (placed.charFaces?.[to] ?? 0) === face) to += 1;
         const { cache, set } = placed.sets[face]!;
+        const syntheticItalic = line.faces
+          ? (line.faces[face]?.syntheticItalic ?? line.syntheticItalic) === true
+          : line.syntheticItalic === true;
         const run: GlyphRunPrimitive = { kind: 'glyphRun', fontId: set.fontId,
           size: line.size, color: line.color, text: chars.slice(from, to).join(''),
           ...(set.syntheticBold ? { syntheticBold: true } : {}),
+          ...(syntheticItalic ? { syntheticItalic: true } : {}),
           glyphs: glyphs.glyphIds.slice(from, to).map((id, index) => ({ id, x: glyphs.xs[from + index]!, y: line.y,
             cluster: 0, advance: glyphs.advances[from + index]! })) };
         drawGlyphRunPrimitive(ctx, run, { glyphCache: cache });

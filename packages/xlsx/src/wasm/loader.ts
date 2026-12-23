@@ -65,11 +65,18 @@ function docSaveWarnings(doc: object): SaveWarning[] {
   const fn = (doc as { saveWarningsJson?: () => string }).saveWarningsJson;
   return typeof fn === 'function' ? (JSON.parse(fn.call(doc)) as SaveWarning[]) : [];
 }
+
+export interface NumberSeparators {
+  decimal: string;
+  group: string;
+}
+
 /**
  * A scrolled window into a sheet. `x`/`y` are content-pixel offsets into the
  * non-frozen body. Mirrors the Rust `Viewport`.
  */
 export interface Viewport {
+  numberSeparators?: NumberSeparators;
   x: number;
   y: number;
   width: number;
@@ -629,7 +636,7 @@ export interface WorkbookHandle extends CollaborationReplica {
    * recalc its transitive dependents. one undo step; moved dependents come back
    * in `EditResult.changed`.
    */
-  editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult;
+  editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & { numberSeparators?: NumberSeparators }): EditResult;
   /** `editCell` with the facade's stage timings attached. */
   editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult;
   /** apply a batch of inputs (paste path) as one undo step; dependents recalc. */
@@ -675,7 +682,7 @@ export interface WorkbookHandle extends CollaborationReplica {
   cellRect(sheet: number, row: number, col: number): Rect;
   selectionData(sheet: number, row: number, col: number, direction?: Direction | 'usedRange' | 'rowEnd' | 'merge'): SelectionData;
   /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). */
-  rangeCells(sheet: number, range: string): CellEdit[][];
+  rangeCells(sheet: number, range: string, numberSeparators?: NumberSeparators): CellEdit[][];
   patchRangeStyle(sheet: number, range: string, patch: RangeStylePatch, options?: XlsxWriteOptions): EditResult;
   setNumberFormat(sheet: number, range: string, format: NumberFormatMutation, options?: XlsxWriteOptions): EditResult;
   selectionFormatting(sheet: number, range: string): SelectionFormatting;
@@ -1280,9 +1287,9 @@ function wrapWorkbookDocument(
     setActiveSheet(index: number): void {
       mutatingWasmCall(() => doc.setActiveSheet(index));
     },
-    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult {
+    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & { numberSeparators?: NumberSeparators }): EditResult {
       return parseJson(() => doc.editCellJson(JSON.stringify({
-        sheet, row, col, input, protectedSheets: options?.protectedSheets,
+        sheet, row, col, input, protectedSheets: options?.protectedSheets, numberSeparators: options?.numberSeparators,
       })), true);
     },
     editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult {
@@ -1371,9 +1378,9 @@ function wrapWorkbookDocument(
     cellRect(sheet: number, row: number, col: number): Rect {
       return parseJson(() => doc.cellRectJson(JSON.stringify({ sheet, row, col })));
     },
-    rangeCells(sheet: number, range: string): CellEdit[][] {
+    rangeCells(sheet: number, range: string, numberSeparators?: NumberSeparators): CellEdit[][] {
       const parsed = parseJson<{ cells: CellEdit[][] }>(() =>
-        doc.rangeCellsJson(JSON.stringify({ sheet, range }))
+        doc.rangeCellsJson(JSON.stringify({ sheet, range, numberSeparators }))
       );
       return parsed.cells;
     },

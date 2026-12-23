@@ -1,4 +1,4 @@
-use pptx_edit::{DeckSession, EditCtx};
+use pptx_edit::{DeckSession, EditCtx, EditResult, ShapeSnapshot, ShapeZOrderReceipt, TextStyle};
 
 const FIXTURE: &[u8] = include_bytes!("../../pptx-render/tests/fixtures/alternate-content.pptx");
 
@@ -15,6 +15,163 @@ fn wrapper(xml: &str) -> &str {
     let start = xml.find("<mc:AlternateContent").unwrap();
     let end = xml.find("</mc:AlternateContent>").unwrap() + "</mc:AlternateContent>".len();
     &xml[start..end]
+}
+
+fn names(shapes: &[ShapeSnapshot]) -> Vec<&str> {
+    shapes.iter().map(|shape| shape.name.as_str()).collect()
+}
+
+fn check_saved_order(session: &DeckSession) {
+    let before = session.snapshot().unwrap();
+    let expected = names(&before.slides[0].shapes);
+    let saved = session.save().unwrap();
+    let reopened = DeckSession::open(&saved, 338).unwrap().snapshot().unwrap();
+    assert_eq!(names(&reopened.slides[0].shapes), expected);
+    assert_eq!(wrapper(&slide_xml(&saved)), wrapper(&slide_xml(FIXTURE)));
+}
+
+fn check_order_change(
+    index: usize,
+    reorder: fn(&DeckSession, &EditCtx, &str, &str) -> EditResult<ShapeZOrderReceipt>,
+) {
+    let session = DeckSession::open(FIXTURE, 339).unwrap();
+    let context = EditCtx::local("test");
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let shape = &slide.shapes[index];
+    let change = reorder(&session, &context, &slide.id, &shape.id).unwrap();
+    assert_ne!(change.from_index, change.to_index);
+    check_saved_order(&session);
+}
+
+#[test]
+fn the_caption_stays_at_the_back_after_saving() {
+    check_order_change(3, DeckSession::send_to_back);
+}
+
+#[test]
+fn the_caption_can_move_one_step_behind_the_fallback() {
+    check_order_change(3, DeckSession::send_backward);
+}
+
+#[test]
+fn the_fallback_stays_at_the_front_after_saving() {
+    check_order_change(2, DeckSession::bring_to_front);
+}
+
+#[test]
+fn the_fallback_can_move_one_step_in_front_of_the_caption() {
+    check_order_change(2, DeckSession::bring_forward);
+}
+
+#[test]
+fn several_layer_changes_keep_the_final_order_after_saving() {
+    let session = DeckSession::open(FIXTURE, 340).unwrap();
+    let context = EditCtx::local("test");
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    session
+        .send_backward(&context, &slide.id, &slide.shapes[2].id)
+        .unwrap();
+    session
+        .send_to_back(&context, &slide.id, &slide.shapes[3].id)
+        .unwrap();
+    session
+        .bring_to_front(&context, &slide.id, &slide.shapes[0].id)
+        .unwrap();
+    check_saved_order(&session);
+}
+
+#[test]
+fn the_reordered_caption_keeps_its_new_position_and_the_control_keeps_its_new_text() {
+    let session = DeckSession::open(FIXTURE, 341).unwrap();
+    let context = EditCtx::local("test");
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    let caption = &slide.shapes[3];
+    let control = &slide.shapes[1].text_stories[0];
+    session
+        .send_to_back(&context, &slide.id, &caption.id)
+        .unwrap();
+    session
+        .insert_text(&context, &control.id, 0, "New ", &TextStyle::default())
+        .unwrap();
+    session
+        .move_shape(&context, &slide.id, &caption.id, 900_000, 2_000_000)
+        .unwrap();
+
+    let saved = session.save().unwrap();
+    let reopened = DeckSession::open(&saved, 342).unwrap().snapshot().unwrap();
+    let shapes = &reopened.slides[0].shapes;
+    assert_eq!(names(shapes), ["caption", "title", "control", "fallback"]);
+    assert_eq!((shapes[0].x, shapes[0].y), (900_000, 2_000_000));
+    assert_eq!(shapes[2].text_stories[0].plain_text(), "New Control shape");
+    assert_eq!(shapes[3].text_stories[0].plain_text(), "Fallback shape");
+}
+
+fn with_fallback_content(extra: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let (_, bytes) = parts
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    *bytes = std::str::from_utf8(bytes)
+        .unwrap()
+        .replace("</mc:Fallback>", &format!("{extra}</mc:Fallback>"))
+        .into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn two_shapes_in_one_fallback_stay_together_in_their_original_order() {
+    let deck = with_fallback_content(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="14" name="second"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/></p:sp>"#,
+    );
+    let session = DeckSession::open(&deck, 343).unwrap();
+    let context = EditCtx::local("test");
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    session
+        .send_to_back(&context, &slide.id, &slide.shapes[3].id)
+        .unwrap();
+    session
+        .send_to_back(&context, &slide.id, &slide.shapes[4].id)
+        .unwrap();
+
+    let saved = session.save().unwrap();
+    let reopened = DeckSession::open(&saved, 344).unwrap().snapshot().unwrap();
+    assert_eq!(
+        names(&reopened.slides[0].shapes),
+        ["caption", "fallback", "second", "title", "control"]
+    );
+    assert_eq!(wrapper(&slide_xml(&saved)), wrapper(&slide_xml(&deck)));
+}
+
+#[test]
+fn deleting_the_fallback_keeps_its_other_content_before_the_reordered_caption() {
+    let extra = r#"<p:extLst><p:ext uri="keep"/></p:extLst>"#;
+    let deck = with_fallback_content(extra);
+    let session = DeckSession::open(&deck, 345).unwrap();
+    let context = EditCtx::local("test");
+    let snapshot = session.snapshot().unwrap();
+    let slide = &snapshot.slides[0];
+    session
+        .remove_shape(&context, &slide.id, &slide.shapes[2].id)
+        .unwrap();
+    session
+        .send_to_back(&context, &slide.id, &slide.shapes[3].id)
+        .unwrap();
+
+    let saved = session.save().unwrap();
+    let xml = slide_xml(&saved);
+    assert!(wrapper(&xml).contains(extra));
+    let caption = xml.find(r#"name="caption""#).unwrap();
+    assert!(xml.find("</mc:AlternateContent>").unwrap() < caption);
+    let reopened = DeckSession::open(&saved, 346).unwrap().snapshot().unwrap();
+    assert_eq!(
+        names(&reopened.slides[0].shapes),
+        ["caption", "title", "control"]
+    );
 }
 
 #[test]

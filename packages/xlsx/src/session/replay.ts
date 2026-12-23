@@ -1,6 +1,6 @@
 import type { MethodPolicies } from '@betteroffice/shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { NumberSeparators, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 
@@ -34,7 +34,7 @@ type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteM
 
 export type WorkbookReplayOp = {
   [K in WorkbookReplayMethod]: { method: K; args: WorkbookReplayArgs<K> }
-}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext };
+}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext; numberSeparators?: NumberSeparators };
 
 export interface WorkbookReplayEnvelope {
   sequence: number;
@@ -209,7 +209,7 @@ export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | unde
 export function hasLayoutEdit(request: XlsxEditRequest): boolean {
   return Array.isArray(request?.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
     ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
-      'mergeCells', 'unmergeCells', 'setAutoFilter'].includes(step?.op));
+      'mergeCells', 'unmergeCells', 'setAutoFilter', 'addTable'].includes(step?.op));
 }
 
 function editGuard(field: unknown): boolean {
@@ -271,6 +271,10 @@ function editRequest(value: unknown): boolean {
       case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
       case 'unmergeCells': return true;
       case 'setAutoFilter': return typeof step.enabled === 'boolean';
+      case 'addTable': return typeof step.name === 'string' &&
+        (step.headerRow === undefined || typeof step.headerRow === 'boolean') &&
+        (step.totalsRow === undefined || typeof step.totalsRow === 'boolean') &&
+        (step.style === undefined || step.style === null || typeof step.style === 'string');
       case 'addConditionalFormat': {
         const { rule } = step;
         return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
@@ -341,8 +345,14 @@ function capturedBorder(value: unknown): boolean {
   return record(value) && ['left', 'right', 'top', 'bottom'].every((side) => capturedEdge(value[side]));
 }
 
+export function validNumberSeparators(value: unknown): value is NumberSeparators {
+  return record(value) && typeof value.decimal === 'string' && /^[.,٫]$/u.test(value.decimal) &&
+    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group;
+}
+
 function validOp(value: unknown): boolean {
   if (!record(value) || !Array.isArray(value.args)) return false;
+  if (value.numberSeparators !== undefined && (value.method !== 'editCell' || !validNumberSeparators(value.numberSeparators))) return false;
   const args = Array.from(value.args);
   switch (value.method) {
     case 'editCell':
@@ -421,7 +431,8 @@ export function applyWorkbookReplayOp(
   handle: WorkbookHandle, op: WorkbookReplayOp
 ): WorkbookReplayReply['result'] {
   switch (op.method) {
-    case 'editCell': return handle.editCell(...op.args);
+    case 'editCell': return op.numberSeparators
+      ? handle.editCell(...op.args, { numberSeparators: op.numberSeparators }) : handle.editCell(...op.args);
     case 'editCells': return handle.editCells(...op.args);
     case 'applyEdits': return handle.applyEdits(...op.args);
     case 'applyOps': return handle.applyOps(...op.args);

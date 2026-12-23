@@ -46,14 +46,19 @@ function setup(options: { requestFullFrame?(): void; onPaint?(predicted?: Peerle
   const rects: number[][] = [];
   const texts: string[] = [];
   const transforms: number[][] = [];
+  const shears: { glyph?: number; values: number[] }[] = [];
+  let activeShear: number[] | undefined;
   const bitmap = { width: 100, height: 20, close() {} } as ImageBitmap;
   const background = { width: 100, height: 20, close() {} } as ImageBitmap;
   const ctx = {
-    save() {}, restore() {}, setTransform(...values: number[]) { transforms.push(values); },
-    transform() {}, beginPath() {}, rect(...values: number[]) { rects.push(values); }, clip() {}, translate() {}, scale() {},
+    save() {}, restore() { activeShear = undefined; }, setTransform(...values: number[]) { transforms.push(values); },
+    transform(...values: number[]) { activeShear = values; }, beginPath() {}, rect(...values: number[]) { rects.push(values); }, clip() {}, translate() {}, scale() {},
     getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
     clearRect() {}, fillRect() {}, fillText() { throw new Error('the echo paints glyph outlines only'); },
-    fill(path: { glyph: number }) { texts.push(texts.pop()! + String.fromCodePoint(path.glyph)); },
+    fill(path: { glyph: number }) {
+      texts.push(texts.pop()! + String.fromCodePoint(path.glyph));
+      if (activeShear) shears.push({ glyph: path.glyph, values: activeShear });
+    },
     drawImage(...args: unknown[]) { draws.push(args); if (args.length === 3) texts.push(''); },
   };
   const canvas = { width: 100, height: 20, getContext: () => ctx } as unknown as HTMLCanvasElement;
@@ -68,7 +73,7 @@ function setup(options: { requestFullFrame?(): void; onPaint?(predicted?: Peerle
   } };
   painter.reconcile(frame, [], []);
   const paints = () => draws.filter(([image]) => image === background).length;
-  return { painter, draws, rects, texts, transforms, canvas, background, bitmap, frame, paints,
+  return { painter, draws, rects, texts, transforms, shears, canvas, background, bitmap, frame, paints,
     mountPages(pages: ReadonlySet<string>) { mountedPages = pages; },
   };
 }
@@ -99,6 +104,43 @@ test('echo paints a synthetic-bold line from its widened set, one fill per glyph
   expect(preview).toBeDefined();
   painter.paint([entry(2, preview!)]);
   expect([...texts.join('')]).toEqual(['a', 'b', 'x'].map((char) => String.fromCodePoint(char.codePointAt(0)! + 0x10000)));
+});
+
+test('echo shears a synthetic-italic single-face line and leaves a plain line unsheared', () => {
+  const plain = setup();
+  const plainPreview = plain.painter.preview({ kind: 'insertText', payload: { text: 'x' } });
+  expect(plainPreview).toBeDefined();
+  plain.painter.paint([entry(2, plainPreview!)]);
+  expect(plain.shears).toEqual([]);
+
+  const line = { ...context().glyphs!, syntheticItalic: true };
+  const sheared = setup({}, [glyphSet], { ...context(), glyphs: line });
+  const preview = sheared.painter.preview({ kind: 'insertText', payload: { text: 'x' } });
+  expect(preview).toBeDefined();
+  sheared.painter.paint([entry(2, preview!)]);
+  expect(sheared.texts.at(-1)).toBe('abx');
+  expect(sheared.shears).toEqual([
+    { glyph: 'a'.codePointAt(0)!, values: [1, 0, -0.21, 1, 0, 0] },
+    { glyph: 'b'.codePointAt(0)!, values: [1, 0, -0.21, 1, 0, 0] },
+    { glyph: 'x'.codePointAt(0)!, values: [1, 0, -0.21, 1, 0, 0] },
+  ]);
+});
+
+test('routed echo shears only faces marked syntheticItalic when mixing true-italic Latin and upright CJK', () => {
+  const { painter, texts, shears } = faceSetup('a가', [0, 1], 2, {
+    faces: [
+      { glyphSet: 'test', fontId: 1, metrics: 1 },
+      { glyphSet: 'kr', fontId: 2, metrics: 2, syntheticItalic: true },
+    ],
+  });
+  const preview = painter.preview(insert('나'));
+  expect(preview).toBeDefined();
+  painter.paint([entry(2, preview!)]);
+  expect(texts.at(-1)).toBe('a가나');
+  expect(shears).toEqual([
+    { glyph: '가'.codePointAt(0)!, values: [1, 0, -0.21, 1, 0, 0] },
+    { glyph: '나'.codePointAt(0)!, values: [1, 0, -0.21, 1, 0, 0] },
+  ]);
 });
 
 test('echo paints only lines it can place exactly and asks once for a glyph set it lacks', () => {

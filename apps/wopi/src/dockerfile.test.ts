@@ -50,6 +50,8 @@ const RUNTIME_ALLOWED = new Set([
   "/app/packages/fonts/assets",
   "/app/packages/fonts/dist/remote.js",
   "/app/packages/fonts-cjk/assets",
+  "/app/packages/fonts-intl/assets",
+  "/app/packages/fonts-latin/assets",
   "/app/packages/pptx/src",
   "/app/packages/pptx/tsconfig.json",
   "/app/packages/xlsx/src",
@@ -241,6 +243,16 @@ describe("apps/wopi/Dockerfile", () => {
       const copied = target !== undefined
         && prefixes.some((prefix) => target === prefix || target.startsWith(`${prefix}/`));
       expect({ specifier, target, copied }).toEqual({ specifier, target, copied: true });
+    }
+  });
+
+  test("runtime copies the assets of every font package", () => {
+    const all = stages(readDockerfile());
+    const entries = copies(all[all.length - 1]!);
+    const packages = readdirSync(join(repoRoot, "packages")).filter((dir) => dir.startsWith("fonts"));
+    expect(packages.length).toBeGreaterThan(1);
+    for (const dir of packages) {
+      expect(entries).toContainEqual({ source: `/app/packages/${dir}/assets`, dest: `./packages/${dir}/assets` });
     }
   });
 
