@@ -26,16 +26,20 @@ use crate::{
 pub(crate) struct IndexedStory {
     segments: Arc<crate::segments::SegmentIndex>,
     paragraphs: Arc<crate::segments::ParagraphIndex>,
+    /// The index leaves page number marks out, so with any in the document each text may have one.
+    marked: bool,
 }
 
 impl IndexedStory {
     pub(crate) fn new(
+        doc: &crate::EditingDoc,
         segments: Arc<crate::segments::SegmentIndex>,
         paragraphs: Arc<crate::segments::ParagraphIndex>,
     ) -> Self {
         Self {
             segments,
             paragraphs,
+            marked: doc.page_numbers.has_marks(),
         }
     }
 
@@ -51,10 +55,7 @@ impl IndexedStory {
         let segments = doc.segment_indexes.lock().unwrap().get(story_id, epoch)?;
         segments.formatted_segment_units()?;
         let paragraphs = doc.paragraph_indexes.lock().unwrap().get(story_id, epoch)?;
-        Some(Self {
-            segments,
-            paragraphs,
-        })
+        Some(Self::new(doc, segments, paragraphs))
     }
 
     /// `snapshot_range` from the indexed paragraph units, or `None` when their
@@ -78,7 +79,9 @@ impl IndexedStory {
                 }
                 let len = out_len(insert);
                 if offset + len > lo {
-                    chunks.push(chunk_at(insert, attributes.as_deref(), offset, txn));
+                    let mut chunk = chunk_at(insert, attributes.as_deref(), offset, txn);
+                    chunk.marked = self.marked;
+                    chunks.push(chunk);
                 }
                 offset += len;
             }
@@ -124,6 +127,8 @@ pub(crate) struct Chunk {
     pub len: u32,
     pub kind: ChunkKind,
     pub attrs: BTreeMap<String, Any>,
+    /// It may hold a page number mark, which `attrs` leaves out.
+    pub marked: bool,
 }
 
 pub(crate) enum ChunkKind {
@@ -293,6 +298,7 @@ pub(crate) fn chunk_at<T: ReadTxn>(
         Out::YMap(map) => ChunkKind::Embed(Some(map.clone())),
         _ => ChunkKind::Embed(None),
     };
+    let marked = attrs.is_some_and(|attrs| attrs.contains_key(crate::page_numbers::MARK));
     let attrs = attrs
         .into_iter()
         .flat_map(|attrs| attrs.iter())
@@ -304,19 +310,30 @@ pub(crate) fn chunk_at<T: ReadTxn>(
         len: out_len(insert),
         kind,
         attrs,
+        marked,
     }
 }
 
+/// The whole story, its text joined across page number marks.
 pub(crate) fn snapshot<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<Chunk> {
     let mut offset = 0;
-    crate::page_numbers::visible(story, txn)
-        .into_iter()
-        .map(|diff| {
-            let chunk = chunk_at(&diff.insert, diff.attributes.as_deref(), offset, txn);
-            offset += chunk.len;
-            chunk
-        })
-        .collect()
+    let mut chunks: Vec<Chunk> = Vec::new();
+    for diff in story.diff(txn, YChange::identity) {
+        let chunk = chunk_at(&diff.insert, diff.attributes.as_deref(), offset, txn);
+        offset += chunk.len;
+        if let Some(last) = chunks.last_mut()
+            && (last.marked || chunk.marked)
+            && last.attrs == chunk.attrs
+            && let (ChunkKind::Text(left), ChunkKind::Text(right)) = (&mut last.kind, &chunk.kind)
+        {
+            left.push_str(right);
+            last.len += chunk.len;
+            last.marked = true;
+            continue;
+        }
+        chunks.push(chunk);
+    }
+    chunks
 }
 
 /// `snapshot` over the chunks overlapping `[lo, hi)`.
@@ -514,8 +531,9 @@ pub(crate) fn remove_units(
         After::Inserted(n) => (true, index - n + len),
         _ => {
             let before = index.checked_sub(1).is_some_and(|before| {
-                unit(before)
-                    .is_none_or(|chunk| chunk.attrs.values().any(|value| *value != Any::Null))
+                unit(before).is_none_or(|chunk| {
+                    chunk.marked || chunk.attrs.values().any(|value| *value != Any::Null)
+                })
             });
             (before, index + len)
         }

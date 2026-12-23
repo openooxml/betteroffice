@@ -382,6 +382,43 @@ fn concurrent_plain_numbers_keep_a_suggested_paragraph_mark() {
     }
 }
 
+/// The next line starts bold, which a removal in front of it must not give to the marks between.
+#[test]
+fn removing_text_behind_an_unformatted_number_keeps_the_paragraph_marks() {
+    let ctx = EditCtx::local("Ann", "2026-01-02T00:00:00Z");
+    for indexed in [false, true] {
+        for (suggested, value) in [(false, "12"), (true, "12"), (false, "iv"), (true, "iv")] {
+            let doc = seed(&package(&["9", "9"]));
+            type_at(&doc, 7, "x");
+            for (index, len) in [(7, 1), (9, 5)] {
+                let attrs = Attrs::from([(Arc::from("bold"), Any::Bool(true))]);
+                let op = crate::RawOp::Format { index, len, attrs };
+                doc.apply_raw_ops(BODY, vec![op], &ctx).unwrap();
+            }
+            let number = (StoryRange::new(BODY, 6, 7), value.to_owned());
+            assert_eq!(doc.write_page_numbers(&[number]).unwrap(), 1);
+            let before = lines(&doc);
+            assert!(before.iter().all(|line| line.pilcrow.is_empty()));
+            if indexed {
+                assert!(doc.holds_only_text(BODY, 0, 1));
+            }
+            let x = StoryRange::new(BODY, 8, 9);
+            if suggested {
+                let suggesting = ctx.clone().suggesting();
+                doc.delete_range(&suggesting, x.clone()).unwrap();
+                doc.accept_change(&ctx, &crate::ChangeTarget::Range(x))
+                    .unwrap();
+            } else {
+                doc.delete_range(&ctx, x).unwrap();
+            }
+            let after = lines(&doc);
+            assert_eq!(after[0].text, format!("Intro\t{value}"));
+            assert_eq!(after[0].pilcrow, before[0].pilcrow, "{indexed} {suggested}");
+            assert_eq!(after[1], before[1]);
+        }
+    }
+}
+
 #[test]
 fn pending_digits_block_refresh() {
     let ctx = EditCtx::local("Ann", "2026-01-02T00:00:00Z").suggesting();

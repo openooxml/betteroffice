@@ -1644,7 +1644,7 @@ impl EditingDoc {
         self.formatted_story_indexes_in(story_id, &txn)
             .ok()
             .and_then(|(segments, paragraphs)| {
-                ops::IndexedStory::new(segments, paragraphs)
+                ops::IndexedStory::new(self, segments, paragraphs)
                     .snapshot_window(&txn, start, end, false)
             })
             .unwrap_or_else(|| ops::snapshot_range(&story, &txn, start, end))
