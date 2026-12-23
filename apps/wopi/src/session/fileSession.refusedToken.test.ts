@@ -536,7 +536,7 @@ describe("the token of a user who left", () => {
   });
 
   /** A joined first and left last; the host answers each upload with what `answer` says for that token at that time. */
-  async function allLeft(answer: (token: string, ms: number, clock: Harness["clock"]) => number | false, { life = 0, others = ["tok-b"] } = {}) {
+  async function allLeft(answer: (token: string, ms: number, clock: Harness["clock"]) => number | false, { life = 0, others = ["tok-b"], check = (_token: string, _clock: Harness["clock"]) => {} } = {}) {
     const h = refusingHost({});
     const a = await joinEditor(h, "tok-a", life && h.clock.t + life);
     const left = [];
@@ -545,6 +545,7 @@ describe("the token of a user who left", () => {
     const start = h.clock.t;
     const uploads: Record<string, number[]> = {};
     refuse(h, (request, token) => {
+      if (token && overrideOf(request) === null) check(token, h.clock);
       if (overrideOf(request) !== "PUT" || !token) return false;
       const ms = h.clock.t - start;
       (uploads[token] ??= []).push(ms / 1000);
@@ -600,7 +601,23 @@ describe("the token of a user who left", () => {
     }, { life: 35_000, others: ["tok-b", "tok-c"] });
     try {
       await h.clock.advance(15_000);
-      expect(uploads["tok-a"]).toEqual([0, 30]);
+      expect(uploads).toEqual({ "tok-a": [0, 30], "tok-b": [0] });
+      expect(await saved(h, "kept")).toBe(true);
+    } finally {
+      session.abandon();
+    }
+  });
+
+  test("the first one is asked again in time when the host takes long to say that another may write", async () => {
+    const { h, session, uploads } = await allLeft((token, ms) => token === "tok-b" ? 503 : ms < 25_000 && 403, {
+      life: 35_000,
+      check: (token, clock) => {
+        if (token === "tok-b") clock.t += 25_000;
+      },
+    });
+    try {
+      await h.clock.advance(6_000);
+      expect(uploads).toEqual({ "tok-a": [0, 30] });
       expect(await saved(h, "kept")).toBe(true);
     } finally {
       session.abandon();

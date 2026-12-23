@@ -1085,11 +1085,11 @@ export class FileSession {
       const user = this.#pickToken([], tried);
       if (!user || user.writePaused) return user;
       try {
-        if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return user;
+        if (mayWrite(await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }))) return this.#now() < until ? user : null;
         tried.add(user.accessToken);
         this.#putLast(user);
       } catch (err) {
-        if (!refusesUser(err)) return user;
+        if (!refusesUser(err)) return this.#now() < until ? user : null;
         this.#refuse(user, err, tried, refused);
       }
     }
