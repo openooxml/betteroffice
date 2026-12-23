@@ -1027,7 +1027,7 @@ pub struct EditingDoc {
     publications: page_numbers::Publications,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
-    joined_seed_clients: OnceCell<BTreeSet<u64>>,
+    joined_seed_clients: OnceCell<BTreeMap<u64, u32>>,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
     saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
@@ -2661,8 +2661,8 @@ impl EditingDoc {
     }
 
     fn decode_remote_state_vector_v1(&self, bytes: &[u8]) -> EditResult<StateVector> {
-        if self.joined_seed_clients.get().is_some() {
-            update_chunks::validate_peer_state_vector(bytes)?;
+        if let Some(seed_clients) = self.joined_seed_clients.get() {
+            update_chunks::validate_peer_state_vector(bytes, seed_clients)?;
         }
         StateVector::decode_v1(bytes)
             .map_err(|error| EditError::InvalidStateVector(error.to_string()))
@@ -2695,6 +2695,16 @@ impl EditingDoc {
             .iter()
             .map(|chunk| self.decode_remote_update_v1(chunk.as_ref()))
             .collect::<EditResult<Vec<_>>>()?;
+        if let Some(seed_clients) = self.joined_seed_clients.get().filter(|_| chunks.len() > 1) {
+            let whole = yrs::merge_updates_v1(chunks)
+                .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+            update_chunks::validate_peer_update(
+                &whole,
+                seed_clients,
+                self.client_id,
+                self.own_clock(),
+            )?;
+        }
         let mut marked = false;
         for chunk in chunks {
             marked |= self.page_numbers.observe_v1(chunk.as_ref());
