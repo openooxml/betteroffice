@@ -13025,9 +13025,6 @@ impl EngineSession {
             .as_mut()
             .ok_or_else(|| "resident pagination input is not built".to_owned())?;
         let document_has_notes = Some(self.has_note_stories());
-        if region.is_some() && previous.options.document_has_notes != document_has_notes {
-            return Err("resident document notes changed".to_owned());
-        }
         let previous_fingerprints = &pagination.block_fingerprints;
         let paragraph_merge = blocks.len().checked_add(1) == Some(previous.measured.len());
         // Only the region path measures a paragraph without a retained template.
