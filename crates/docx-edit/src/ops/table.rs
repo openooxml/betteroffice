@@ -3605,8 +3605,13 @@ mod tests {
     #[test]
     fn undo_restores_the_offset_row_a_column_deletion_removed() {
         let doc = offset_table(1, 1, 2);
-        doc.insert_text(&direct(), Position::new("body:t0:r1c1", 0), "Kept")
-            .unwrap();
+        doc.insert_text(
+            &direct(),
+            Position::new("body:t0:r1c1", 0),
+            "Kept",
+            crate::FormatPolicy::Inherit,
+        )
+        .unwrap();
         let state = || {
             (
                 project_story(&doc, "body").unwrap(),
