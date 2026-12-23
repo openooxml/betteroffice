@@ -294,13 +294,16 @@ pub(crate) fn find_entry<'a>(
     name: &str,
 ) -> Option<(&'a str, &'a [u8])> {
     let want = name.trim_start_matches('/');
-    let named = |same: fn(&str, &str) -> bool| {
-        parts
-            .iter()
-            .map(|(own, bytes)| (own.trim_start_matches('/'), bytes.as_slice()))
-            .find(|(own, _)| same(own, want))
-    };
-    named(|own, want| own == want).or_else(|| named(str::eq_ignore_ascii_case))
+    // names of another length are passed over unread: a package can hold thousands
+    let mut candidates = parts
+        .iter()
+        .filter(|(own, _)| own.len() >= want.len())
+        .map(|(own, bytes)| (own.trim_start_matches('/'), bytes.as_slice()))
+        .filter(|(own, _)| own.len() == want.len());
+    candidates
+        .clone()
+        .find(|(own, _)| *own == want)
+        .or_else(|| candidates.find(|(own, _)| own.eq_ignore_ascii_case(want)))
 }
 
 /// `name` as the package spells it, unchanged when no part answers to it.
