@@ -33,6 +33,7 @@ fn render(
         max_bytes,
         truncated: false,
         in_list: false,
+        list_levels: 0,
         cut: false,
         built: 0,
     };
@@ -544,6 +545,8 @@ struct Renderer {
     max_bytes: usize,
     truncated: bool,
     in_list: bool,
+    /// One bit per level of this text box's list that has an item the next one can nest under.
+    list_levels: u16,
     /// Whether the block being built stopped early because it cannot fit.
     cut: bool,
     /// Bytes of block text built, kept or not.
@@ -1206,6 +1209,7 @@ impl Renderer {
             || !paragraphs.clone().flat_map(|p| &p.runs).all(blank_run)
         {
             let title = is_title(shape);
+            self.list_levels = 0;
             for paragraph in paragraphs.filter(|p| has_text(p)) {
                 if !self.block(least_runs(&paragraph.runs), |renderer| {
                     renderer.paragraph(paragraph, title)
@@ -1259,7 +1263,7 @@ impl Renderer {
         let mut output = String::new();
         match &paragraph.list {
             Some(list) if !title => {
-                let indent = "    ".repeat(paragraph.level.min(8) as usize);
+                let indent = self.list_indent(paragraph.level);
                 let marker = self.list_marker(list);
                 let anchor = self.marker(&paragraph.anchor);
                 let _ = write!(
@@ -1287,6 +1291,18 @@ impl Renderer {
             }
         }
         output
+    }
+
+    /// Indents by the open items above `level`, because Markdown shows deeper lines as code.
+    fn list_indent(&mut self, level: u32) -> String {
+        let bit = 1_u16 << level.min(8);
+        let above = if self.in_list {
+            self.list_levels & (bit - 1)
+        } else {
+            0
+        };
+        self.list_levels = above | bit;
+        "    ".repeat(above.count_ones() as usize)
     }
 
     fn list_marker(&mut self, list: &ExportList) -> String {
@@ -1623,11 +1639,7 @@ impl Renderer {
         self.block(least(comment.text.trim()), |renderer| {
             let heading = if first { "**Comments**\n\n" } else { "" };
             let marker = renderer.marker(&comment.anchor);
-            let indent = if comment.parent_id.is_some() {
-                "    "
-            } else {
-                ""
-            };
+            let indent = renderer.list_indent(u32::from(comment.parent_id.is_some()));
             let mut attribution = Vec::new();
             if let Some(author) = &comment.author {
                 attribution.push(format!("**{}**", escape(author)));
@@ -1666,6 +1678,58 @@ mod tests {
 
     fn exported(bytes: &[u8]) -> PptxStructuredContent {
         export_pptx_structured(bytes, &PptxExportOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn list_items_are_indented_by_the_open_items_above_them() {
+        let boxes = |levels: &[&[usize]]| {
+            let shapes: String = (2..)
+                .zip(levels)
+                .map(|(id, levels)| {
+                    let items: String = levels
+                        .iter()
+                        .map(|level| {
+                            format!(
+                                r#"<a:p><a:pPr lvl="{level}"><a:buChar char="•"/></a:pPr><a:r><a:t>L{level}</a:t></a:r></a:p>"#
+                            )
+                        })
+                        .collect();
+                    shape(id, &items)
+                })
+                .collect();
+            render_pptx_markdown(&exported(&deck_with_shapes(&shapes)), &PptxMarkdownOptions::default())
+                .unwrap()
+                .markdown
+        };
+        let cases: [(&[&[usize]], &[usize]); 6] = [
+            (&[&[0, 1, 2, 1, 0]], &[0, 1, 2, 1, 0]),
+            (&[&[1, 1, 2, 1]], &[0, 0, 1, 0]),
+            (&[&[2, 1, 0, 1]], &[0, 0, 0, 1]),
+            (&[&[0, 2, 1, 3]], &[0, 1, 1, 2]),
+            (&[&[0, 1], &[1, 2]], &[0, 1, 0, 1]),
+            (&[&[0, 1, 2, 3, 4, 5, 6, 7, 8]], &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        ];
+        for (levels, depths) in cases {
+            let mut expected = "<!-- pptx-export:0 -->\n## Slide 1\n\n".to_owned();
+            for (index, (level, depth)) in levels.concat().iter().zip(depths).enumerate() {
+                let indent = "    ".repeat(*depth);
+                let marker = index + 1;
+                expected +=
+                    &format!("{indent}<!-- pptx-export:{marker} -->\n{indent}- L{level}\n");
+            }
+            assert_eq!(boxes(levels), expected, "{levels:?}");
+        }
+    }
+
+    #[test]
+    fn a_list_after_a_plain_paragraph_starts_at_the_margin() {
+        let item = r#"<a:p><a:pPr lvl="1"><a:buChar char="•"/></a:pPr><a:r><a:t>Item</a:t></a:r></a:p>"#;
+        let plain = "<a:p><a:r><a:t>Plain</a:t></a:r></a:p>";
+        let deck = deck_with_shapes(&shape(2, &[item, plain, item].concat()));
+        let text = render_pptx_markdown(&exported(&deck), &PptxMarkdownOptions::default())
+            .unwrap()
+            .markdown;
+        assert_eq!(text.matches("\n- Item").count(), 2);
     }
 
     fn text_box(runs: &str, extra: &str) -> String {
