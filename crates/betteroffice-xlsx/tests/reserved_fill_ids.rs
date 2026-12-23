@@ -280,7 +280,7 @@ fn file_with_only_none_gets_a_colour_at_id_two() {
 
 #[test]
 fn clearing_the_only_colour_keeps_the_font_and_skips_named_fill_ids_on_save() {
-    for (b1_id, new_id) in [(0, 2), (2, 3)] {
+    for (b1_id, new_id) in [(0, 2), (2, 3), (256, 2), (u32::MAX, 2)] {
         let mut workbook = workbook_with_b1(GREEN_FG_FILL, b1_id);
         workbook
             .patch_range_style(
@@ -305,7 +305,7 @@ fn clearing_the_only_colour_keeps_the_font_and_skips_named_fill_ids_on_save() {
         let format = model.styles.cell_format(style);
         assert_eq!(format.font.name.as_deref(), Some("Calibri"));
         assert_eq!(format.fill, xlsx_model::Fill::None);
-        if b1_id == 2 {
+        if b1_id != 0 {
             assert_b1_unfilled(&workbook, &saved, b1_id);
         }
     }
