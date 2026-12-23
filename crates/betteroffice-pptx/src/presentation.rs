@@ -104,8 +104,7 @@ impl Presentation {
     ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
         let scope = slide_scope(&preview, slide_index)?;
-        let (rendered, _) =
-            self.render_scoped_slide_with_fonts(preview.package(), &scope, policy)?;
+        let (rendered, _) = self.render_scoped_slide_with_fonts(&preview, &scope, policy)?;
         Ok(rendered)
     }
 
@@ -1159,7 +1158,11 @@ impl Presentation {
         self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
         Ok(self
             .renderer()
-            .layout_scoped_slide(self.session.package(), &scope)?
+            .layout_scoped_slide_with_links(
+                self.session.package(),
+                &scope,
+                &self.session.slide_links(&scope.slide)?,
+            )?
             .hit_test(x, y))
     }
 
@@ -1211,21 +1214,23 @@ impl Presentation {
         policy: FontPolicy,
     ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
         let scope = slide_scope(&self.session, slide_index)?;
-        self.render_scoped_slide_with_fonts(self.package(), &scope, policy)
+        self.render_scoped_slide_with_fonts(&self.session, &scope, policy)
     }
 
     fn render_scoped_slide_with_fonts(
         &self,
-        package: &PptxPackage,
+        session: &DeckSession,
         scope: &SlideScope,
         policy: FontPolicy,
     ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        let package = session.package();
+        let marks = session.slide_links(&scope.slide)?;
         #[cfg(feature = "fonts")]
         self.prepare_fonts(package, std::slice::from_ref(scope))?;
         let rendered = {
             let renderer = self.renderer();
             renderer
-                .layout_scoped_slide(package, scope)
+                .layout_scoped_slide_with_links(package, scope, &marks)
                 .map_err(Error::from)
                 .and_then(|rendered| Self::with_fonts(&renderer, rendered))
         };
@@ -1233,7 +1238,8 @@ impl Presentation {
             Err(error @ Error::Render(RenderError::NoFont)) if policy == FontPolicy::Fallback => {
                 #[cfg(feature = "raster")]
                 if let Some(fallback) = crate::render::backstop_renderer()? {
-                    let rendered = fallback.layout_scoped_slide(package, scope)?;
+                    let rendered =
+                        fallback.layout_scoped_slide_with_links(package, scope, &marks)?;
                     return Ok((rendered, Some(fallback)));
                 }
                 Err(error)

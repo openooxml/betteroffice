@@ -12,7 +12,7 @@ import type {
   PptxEditRefusal, PptxEditRequest, PptxEditResult, PptxPresencePeer, PresentationHandle, Proposal,
   ProposalDiffSlide, SlideDisplayList, StorySnapshot, TextBoxPrimitive, TextStylePatch,
 } from '@betteroffice/pptx';
-import { presentationMetadata, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
+import { presentationMetadata, presentationReplaceText, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { guardedSaves } from './guardedSaves';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
@@ -523,6 +523,7 @@ export function PptxEditorContent({
   const [dragPreview, setDragPreview] = useState<ShapeDragPreview | null>(null);
   const [textBoxPreview, setTextBoxPreview] = useState<TextBoxPreview | null>(null);
   const [textStyle, setTextStyle, textStyleRef] = useSyncedState(initialStyle);
+  const colorCaret = useRef<PptxTextSelection | null>(null);
   const [zoom, setZoom, zoomRef] = useSyncedState<PptxZoom>(initialPptxZoom(initialZoom));
   const [activeTool, setActiveTool, activeToolRef] = useSyncedState<PptxEditorTool>('select');
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
@@ -1457,6 +1458,7 @@ export function PptxEditorContent({
 
   useEffect(() => {
     const handle = handleRef.current;
+    colorCaret.current = null;
     if (!handle || !selection) return;
     try {
       const current = modelRef.current;
@@ -2313,15 +2315,20 @@ export function PptxEditorContent({
         }
         return { handled: true, selection };
       }
-      if (input.key === 'Enter') {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertParagraphBreak(selection.storyId, start);
-        return edited({ ...selection, anchor: start + 1, focus: start + 1 });
-      }
-      if (isCharacter(input)) {
-        if (start !== end) handle.deleteText(selection.storyId, start, end);
-        handle.insertText(selection.storyId, start, input.key, insertionStyle(textStyleRef.current));
-        const next = start + input.key.length;
+      if (input.key === 'Enter' || isCharacter(input)) {
+        const text = input.key === 'Enter' ? '\n' : input.key;
+        const style = insertionStyle(textStyleRef.current);
+        const chosen = colorCaret.current;
+        const colorChosen = chosen !== null && chosen === selectionRef.current &&
+          chosen.storyId === selection.storyId && chosen.focus === start && start === end;
+        if (!backend && (start !== end || (colorChosen && text !== '\n'))) {
+          presentationReplaceText(handle, selection.storyId, start, end, text, style, colorChosen);
+        } else {
+          if (start !== end) handle.deleteText(selection.storyId, start, end);
+          if (text === '\n') handle.insertParagraphBreak(selection.storyId, start);
+          else handle.insertText(selection.storyId, start, text, style);
+        }
+        const next = start + text.length;
         return edited({ ...selection, anchor: next, focus: next });
       }
       return unhandled;
@@ -2350,7 +2357,10 @@ export function PptxEditorContent({
     setTextStyle((current) => ({ ...current, ...patch,
       ...(patch.strike === 'noStrike' ? { strike: undefined } : {}) }));
     if (selection) {
-      if (selection.anchor === selection.focus) return true;
+      if (selection.anchor === selection.focus) {
+        if (patch.color !== undefined) colorCaret.current = selection;
+        return true;
+      }
       handle.formatText(
         selection.storyId,
         Math.min(selection.anchor, selection.focus),
