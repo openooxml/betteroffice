@@ -434,13 +434,7 @@ export class WorkerDraftController {
   };
 
   start(source: InputDraft['source']): void {
-    const atCall = (source === 'cell' ? this.cellInput : this.formulaInput)?.value;
-    if (this.defer(() => {
-      if ((source === 'cell' ? this.cellInput : this.formulaInput)?.value !== atCall) {
-        this.heldSeparators = { value: this.options.numberSeparators?.() };
-      }
-      this.start(source);
-    })) return;
+    if (this.defer(() => this.start(source))) return;
     if (!this.options.editable() || this.composing) return;
     if (source === 'cell') this.captureCellSelection();
     const selected = this.options.selection();

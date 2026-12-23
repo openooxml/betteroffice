@@ -700,7 +700,7 @@ for (const [typed, after, expected] of [
   });
 }
 
-test('deferred start uses current separators when its input was rewritten before it runs', async () => {
+test('a composition finished while its start waits keeps the separators it began with', async () => {
   const tasks: (() => void)[] = [];
   let pending = true;
   const { controller, edits, state } = setup((task) => {
@@ -708,18 +708,16 @@ test('deferred start uses current separators when its input was rewritten before
     tasks.push(task); return true;
   });
   const input = document.createElement('input');
-  input.value = '1,234';
+  input.value = '1';
   controller.formulaInput = input;
   state.separators = { decimal: ',', group: '.' };
   controller.start('formula');
-  input.value = '1.234';
+  input.value = '1,234';
+  controller.end(undefined, input.value);
   state.separators = undefined;
   pending = false;
-  for (const task of tasks) task();
-  controller.change('formula', input.value, input);
-  controller.end(undefined, input.value);
-  await Promise.resolve();
-  expect(controller.isComposing('formula')).toBe(false);
-  expect(edits).toHaveLength(1);
-  expect(edits[0]!.numberSeparators).toBeUndefined();
+  for (const task of tasks) { task(); await Promise.resolve(); }
+  expect(edits.map(({ value, numberSeparators }) => ({ value, numberSeparators }))).toEqual([
+    { value: '1,234', numberSeparators: { decimal: ',', group: '.' } },
+  ]);
 });
