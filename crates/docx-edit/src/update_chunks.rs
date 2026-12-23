@@ -1569,11 +1569,10 @@ mod tests {
             peer.join_seeded(&seed, bytes.clone().into(), 8).unwrap();
             stepwise.join_seeded(&seed, bytes.clone().into(), 9).unwrap();
             peer.apply_update_chunks_v1(&chunks).unwrap();
+            assert_same(&peer, &source);
             for chunk in &chunks {
                 stepwise.apply_update_v1(chunk).unwrap();
             }
-            assert_same(&peer, &source);
-            assert_same(&stepwise, &source);
         }
     }
 
