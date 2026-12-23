@@ -36,6 +36,7 @@ fn render(
         in_list: false,
         new_list: false,
         list_levels: 0,
+        indents: [0; 10],
         bullet: '-',
         open_paragraph: None,
         ordered: [None; 9],
@@ -555,6 +556,8 @@ struct Renderer {
     new_list: bool,
     /// One bit per authored level that has an item the next one can nest under.
     list_levels: u16,
+    /// Column of an item at each depth, right of the marker it nests under.
+    indents: [usize; 10],
     /// Without markers, only another bullet keeps two lists apart that follow each other.
     bullet: char,
     open_paragraph: Option<usize>,
@@ -1231,15 +1234,17 @@ impl Renderer {
         let paragraphs = shape.stories.iter().flat_map(|story| &story.paragraphs);
         if shape.kind != ExportShapeKind::Shape
             || !has_choice
-            || !paragraphs.clone().flat_map(|p| &p.runs).all(blank_run)
+            || !paragraphs.flat_map(|p| &p.runs).all(blank_run)
         {
             let title = is_title(shape);
-            self.new_list = true;
-            for paragraph in paragraphs.filter(|p| has_text(p)) {
-                if !self.block(least_runs(&paragraph.runs), |renderer| {
-                    renderer.paragraph(paragraph, title)
-                }) {
-                    return false;
+            for story in &shape.stories {
+                self.new_list = true;
+                for paragraph in story.paragraphs.iter().filter(|p| has_text(p)) {
+                    if !self.block(least_runs(&paragraph.runs), |renderer| {
+                        renderer.paragraph(paragraph, title)
+                    }) {
+                        return false;
+                    }
                 }
             }
         }
@@ -1290,7 +1295,7 @@ impl Renderer {
         match &paragraph.list {
             Some(list) if !title => {
                 let depth = self.list_depth(paragraph.level);
-                let indent = "    ".repeat(depth);
+                let indent = " ".repeat(self.indents[depth]);
                 let marker = self.list_marker(list, depth);
                 output.push_str(self.start_item(depth, &marker, text));
                 let anchor = self.marker(&paragraph.anchor, Some(&indent));
@@ -1337,6 +1342,8 @@ impl Renderer {
 
     fn start_item(&mut self, depth: usize, marker: &str, text: &str) -> &'static str {
         self.in_list = true;
+        let width = marker.find(' ').unwrap_or(marker.len()) + 1;
+        self.indents[depth + 1] = self.indents[depth] + width.max(4);
         if self.block_markers {
             return "";
         }
@@ -1704,7 +1711,7 @@ impl Renderer {
         self.block(least(comment.text.trim()), |renderer| {
             let heading = if first { "**Comments**\n\n" } else { "" };
             let depth = renderer.list_depth(u32::from(comment.parent_id.is_some()));
-            let indent = "    ".repeat(depth);
+            let indent = " ".repeat(renderer.indents[depth]);
             let marker = renderer.marker(&comment.anchor, Some(&indent));
             let mut attribution = Vec::new();
             if let Some(author) = &comment.author {
@@ -1785,6 +1792,27 @@ mod tests {
             }
             assert_eq!(boxes(levels), expected, "{levels:?}");
         }
+    }
+
+    #[test]
+    fn items_under_a_long_number_stand_right_of_it() {
+        let item = |level: usize, marker: &str, text: &str| {
+            format!(
+                r#"<a:p><a:pPr lvl="{level}">{marker}</a:pPr><a:r><a:t>{text}</a:t></a:r></a:p>"#
+            )
+        };
+        let number = r#"<a:buAutoNum type="arabicPeriod" startAt="100"/>"#;
+        let bullet = r#"<a:buChar char="•"/>"#;
+        let deck = deck_with_shapes(&shape(
+            2,
+            &(item(0, number, "A") + &item(2, bullet, "B") + &item(3, bullet, "C")),
+        ));
+        let markdown = PptxMarkdownOptions {
+            block_markers: Some(false),
+            ..Default::default()
+        };
+        let text = render_pptx_markdown(&exported(&deck), &markdown).unwrap().markdown;
+        assert_eq!(text, "## Slide 1\n\n100. A\n     - B\n         - C\n");
     }
 
     #[test]
@@ -1963,6 +1991,27 @@ mod tests {
             let content = exported(&deck_with_shapes(&shapes));
             let rendered = render_pptx_markdown(&content, &markdown).unwrap().markdown;
             assert_eq!(rendered, format!("## Slide 1\n\n{expected}"));
+        }
+    }
+
+    #[test]
+    fn each_story_of_a_shape_starts_its_own_list() {
+        let item = |level: usize| {
+            format!(
+                r#"<a:p><a:pPr lvl="{level}"><a:buChar char="•"/></a:pPr><a:r><a:t>L{level}</a:t></a:r></a:p>"#
+            )
+        };
+        let shapes = shape(2, &item(0)) + &shape(3, &item(2));
+        let mut content = exported(&deck_with_shapes(&shapes));
+        let second = content.slides[0].shapes.pop().unwrap();
+        content.slides[0].shapes[0].stories.extend(second.stories);
+        for (block_markers, expected) in [(true, "\n- L2\n"), (false, "- L0\n* L2\n")] {
+            let options = PptxMarkdownOptions {
+                block_markers: Some(block_markers),
+                ..Default::default()
+            };
+            let text = render_pptx_markdown(&content, &options).unwrap().markdown;
+            assert!(text.ends_with(expected), "{text}");
         }
     }
 
