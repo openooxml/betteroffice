@@ -599,7 +599,13 @@ fn adjacent_slanted_runs_merge_under_one_balanced_transform() {
         let [Op::FillPath { .. }, Op::PushState, body @ .., Op::PopState] = &page.ops[..] else {
             panic!("expected one primitive");
         };
-        let [Op::PushState, Op::Transform(matrix), Op::GlyphRun(run), Op::PopState] = body else {
+        let [
+            Op::PushState,
+            Op::Transform(matrix),
+            Op::GlyphRun(run),
+            Op::PopState,
+        ] = body
+        else {
             panic!("expected one isolated slant");
         };
         let [a, b, c, d, e, f] = matrix.0;
@@ -630,7 +636,10 @@ fn adjacent_slanted_runs_merge_under_one_balanced_transform() {
 #[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_between_slanted_and_upright_runs() {
-    let page = painted(vec![slanted(glyph_word("ab", 0, 1.0)), glyph_word("cd", 2, 7.0)]);
+    let page = painted(vec![
+        slanted(glyph_word("ab", 0, 1.0)),
+        glyph_word("cd", 2, 7.0),
+    ]);
     assert_eq!(runs(&page.ops).count(), 2);
 }
 

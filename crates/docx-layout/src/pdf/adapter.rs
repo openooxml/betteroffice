@@ -461,9 +461,9 @@ impl<'a, 'r> Painter<'a, 'r> {
             _ => None,
         });
         let shear = SYNTHETIC_ITALIC_SHEAR;
-        let slant = run
-            .synthetic_italic
-            .then_some([1.0, 0.0, -shear, 1.0, shear * emitted.origin.y, 0.0]);
+        let slant =
+            run.synthetic_italic
+                .then_some([1.0, 0.0, -shear, 1.0, shear * emitted.origin.y, 0.0]);
         let blocked = effects
             || linked_or_field
             || emitted.text.is_empty()
