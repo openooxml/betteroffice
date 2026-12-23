@@ -87,7 +87,8 @@ fn parse_accounting_negative(
     separators: NumberSeparators,
 ) -> Option<(f64, Option<u16>)> {
     let body = input.strip_prefix('(')?.strip_suffix(')')?.trim();
-    if body.starts_with(['+', '-']) {
+    let amount = body.strip_prefix('$').unwrap_or(body).trim_start();
+    if amount.starts_with(['+', '-']) {
         return None;
     }
     if let Some(value) = parse_number(body, separators) {
@@ -685,6 +686,11 @@ mod tests {
             "1/15",
             "hello\u{2003}12:00",
             "(-5)",
+            "($-5)",
+            "($+5)",
+            "($ -5)",
+            "(-$5)",
+            "($-1,234.50)",
             "()",
             "(5",
         ] {
