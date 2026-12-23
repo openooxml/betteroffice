@@ -1,6 +1,8 @@
 ---
 '@betteroffice/xlsx-react': patch
 '@betteroffice/xlsx': patch
+'@betteroffice/xlsx-native': patch
+'@betteroffice/python-xlsx': patch
 '@betteroffice/rust-crates': patch
 ---
 
