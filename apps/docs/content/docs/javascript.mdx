@@ -1495,7 +1495,13 @@ and content other than text, tabs and line breaks are refused as data with a
 `ooxmlId` or alias, and `listDocxContentControls(bytes)` and
 `findDocxContentControls` read bytes without a session. Control ids belong to the
 version they were read at and do not survive save and reopen; `ooxmlId` does, and
-tags are the template author's names. Checkbox, dropdown and date controls keep
+tags are the template author's names. A `setCheckbox` step ticks or clears a
+checkbox control (`{ op: "setCheckbox", target, checked: true }`): it sets
+`w14:checked` and swaps the glyph run's text for the control's checked or
+unchecked character and font, and `listContentControls` reports a checkbox's
+value as `{ kind: "checkbox", checked }`. A box inside a content-locked group
+control can be set, as in Word; its own content lock, or any other control's,
+refuses the step. Checkbox, dropdown and date controls keep
 `setContentControlValue`; passing a string to it fills a text control the same
 way. The React editor exposes `listContentControls` and `findContentControls` on
 its ref. Filling needs a session opened from DOCX bytes; rich-text run input is

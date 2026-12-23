@@ -2437,9 +2437,8 @@ impl<'a> LayoutBuilder<'a> {
                 rect,
                 transform,
                 space,
-                if shape.placeholder.is_some() && shape.kind == ShapeKind::Shape {
+                if shape.kind == ShapeKind::Shape {
                     preset_text_inset(geometry, adjust_values.get("adj").copied(), rect.w, rect.h)
-                        .unwrap_or_default()
                 } else {
                     geometry_text_inset(original, rect)
                 },
@@ -3511,7 +3510,7 @@ impl<'a> LayoutBuilder<'a> {
                 plan.rect(&columns, &rows),
                 Transform::default(),
                 space,
-                (0.0, 0.0),
+                [0.0; 4],
                 plan.content.clone(),
                 cell_cascade(plan.text, &plan.inherited),
             )?;
@@ -3634,7 +3633,7 @@ impl<'a> LayoutBuilder<'a> {
         rect: PxRect,
         transform: Transform,
         space: Space,
-        preset_inset: (f32, f32),
+        mut preset_inset: [f32; 4],
         content: TextContent,
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
@@ -3656,12 +3655,16 @@ impl<'a> LayoutBuilder<'a> {
         let top = cascade.inset_top().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let bottom = cascade.inset_bottom().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let [left, top, right, bottom] = flow.layout_insets([left, top, right, bottom]);
-        let (preset_x, preset_y) = preset_inset;
+        if transform.flip_h != transform.flip_v {
+            preset_inset.swap(0, 2);
+        }
+        let [preset_left, preset_top, preset_right, preset_bottom] =
+            flow.layout_insets(preset_inset);
         let content_rect = PxRect {
-            x: text_rect.x + emu_to_px(left) + preset_x,
-            y: text_rect.y + emu_to_px(top) + preset_y,
-            w: (text_rect.w - emu_to_px(left + right) - preset_x * 2.0).max(1.0),
-            h: (text_rect.h - emu_to_px(top + bottom) - preset_y * 2.0).max(1.0),
+            x: text_rect.x + emu_to_px(left) + preset_left,
+            y: text_rect.y + emu_to_px(top) + preset_top,
+            w: (text_rect.w - emu_to_px(left + right) - (preset_left + preset_right)).max(1.0),
+            h: (text_rect.h - emu_to_px(top + bottom) - (preset_top + preset_bottom)).max(1.0),
         };
         let mut scale = if content.refit_autofit {
             let steps = [
@@ -4083,7 +4086,7 @@ impl TextFlow {
         }
     }
 
-    fn layout_insets(self, [left, top, right, bottom]: [i64; 4]) -> [i64; 4] {
+    fn layout_insets<T>(self, [left, top, right, bottom]: [T; 4]) -> [T; 4] {
         match self {
             Self::Horizontal | Self::Stacked => [left, top, right, bottom],
             Self::Vert | Self::VertLeftToRight => [top, right, bottom, left],
@@ -8583,9 +8586,9 @@ fn image_dpi(bytes: &[u8]) -> Option<f32> {
 /// The rectangle a preset holds its text in. Most presets use the whole frame,
 /// but a rounded box and an ellipse inset theirs so the text clears the curve —
 /// the `a:rect` each preset declares, for the two the corpus writes text into.
-fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> (f32, f32) {
+fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> [f32; 4] {
     let Some(ShapeNode::Shape(shape)) = shape else {
-        return (0.0, 0.0);
+        return [0.0; 4];
     };
     preset_text_inset(
         &shape.geometry,
@@ -8593,27 +8596,26 @@ fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> (f32, f32) {
         rect.w,
         rect.h,
     )
-    .unwrap_or((0.0, 0.0))
 }
 
-fn preset_text_inset(
-    geometry: &str,
-    adjust: Option<f64>,
-    width: f32,
-    height: f32,
-) -> Option<(f32, f32)> {
+fn preset_text_inset(geometry: &str, adjust: Option<f64>, width: f32, height: f32) -> [f32; 4] {
     const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
     match geometry {
         "roundRect" | "round1Rect" | "round2SameRect" | "round2DiagRect" => {
-            let adjust = adjust.unwrap_or(16_667.0).clamp(0.0, 50_000.0) as f32 / 100_000.0;
+            let adjust = adjust.unwrap_or(0.16667).clamp(0.0, 0.5) as f32;
             let inset = width.min(height) * adjust * (1.0 - DIAGONAL);
-            Some((inset, inset))
+            if geometry == "round1Rect" {
+                [0.0, 0.0, inset, 0.0]
+            } else {
+                [inset; 4]
+            }
         }
-        "ellipse" => Some((
-            width * (1.0 - DIAGONAL) / 2.0,
-            height * (1.0 - DIAGONAL) / 2.0,
-        )),
-        _ => None,
+        "ellipse" => {
+            let x = width * (1.0 - DIAGONAL) / 2.0;
+            let y = height * (1.0 - DIAGONAL) / 2.0;
+            [x, y, x, y]
+        }
+        _ => [0.0; 4],
     }
 }
 
@@ -10568,11 +10570,15 @@ mod tests {
             w: 400.0,
             h: 200.0,
         };
-        assert_eq!(preset_text_inset("rect", None, frame.w, frame.h), None);
-        let (x, y) = preset_text_inset("roundRect", None, frame.w, frame.h).unwrap();
-        assert!((x - 9.76).abs() < 0.05, "{x}");
-        assert!((x - y).abs() < 1e-3);
-        let (x, y) = preset_text_inset("ellipse", None, frame.w, frame.h).unwrap();
+        let insets = |preset, adjust| preset_text_inset(preset, adjust, frame.w, frame.h);
+        assert_eq!(insets("rect", None), [0.0; 4]);
+        let default = insets("roundRect", None);
+        let curve = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(default, [frame.h * (16_667.0 / 100_000.0) * curve; 4]);
+        assert_eq!(insets("roundRect", Some(0.16667)), default);
+        assert_eq!(insets("roundRect", Some(0.5)), [frame.h * 0.5 * curve; 4]);
+        let [x, y, right, bottom] = insets("ellipse", None);
+        assert_eq!([x, y], [right, bottom]);
         assert!((x - 58.58).abs() < 0.05, "{x}");
         assert!((y - 29.29).abs() < 0.05, "{y}");
     }
@@ -17481,7 +17487,7 @@ mod tests {
                 rect,
                 Transform::default(),
                 Space::root(),
-                (0.0, 0.0),
+                [0.0; 4],
                 content,
                 BodyCascade {
                     fit_to_box: !refit_autofit,
@@ -17627,7 +17633,7 @@ mod tests {
                 },
                 Transform::default(),
                 Space::root(),
-                (0.0, 0.0),
+                [0.0; 4],
                 content_from_body("fit-within", &body, &theme, 1, None),
                 cascade,
             )
@@ -17654,7 +17660,7 @@ mod tests {
                 },
                 Transform::default(),
                 Space::root(),
-                (0.0, 0.0),
+                [0.0; 4],
                 content_from_body("fit-over", &body, &theme, 1, None),
                 cascade,
             )

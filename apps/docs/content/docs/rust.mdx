@@ -162,9 +162,9 @@ let named = document.find_content_controls(&query, &ContentControlsOptions::defa
 ```
 
 Ids and anchors address the returned snapshot. A live `EditingDoc` lists the same
-controls with its version and fills plain- and rich-text ones through
-`setContentControlText` steps of `apply_edits`; the `Document` facade has no
-fill.
+controls with its version, fills plain- and rich-text ones through
+`setContentControlText` steps of `apply_edits` and ticks checkboxes through
+`setCheckbox` steps; the `Document` facade has no fill.
 
 A live `EditingDoc`, or the `EditSessionCore` that wraps it, saves natively with
 `save_docx`: unchanged parts and paragraphs keep their source bytes, edited body
