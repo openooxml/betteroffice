@@ -224,13 +224,13 @@ fn check_split(body: &str, expected: &[String]) -> DocumentPages {
     {
         let (_, painted, ..) = doc.pdf_agreement_data(&Default::default()).unwrap();
         assert_eq!(painted.len(), read.page_count);
-        let mut seen = std::collections::HashSet::new();
         for (page, (paint, _)) in read.pages.iter().zip(&painted) {
-            let shown: Vec<_> = paint
-                .split_whitespace()
-                .filter(|s| seen.insert(*s))
-                .collect();
-            assert_eq!(page.text.split_whitespace().collect::<Vec<_>>(), shown);
+            let own: Vec<_> = page.text.split_whitespace().collect();
+            let paint: Vec<_> = paint.split_whitespace().collect();
+            // Where a row is cut, the PDF also holds the next line, hidden by the clip.
+            let at = paint.iter().position(|word| *word == own[0]).unwrap();
+            assert_eq!(paint[at..at + own.len()], own);
+            assert!(at <= 1 && paint.len() <= at + own.len() + 1, "{paint:?}");
         }
     }
     read
