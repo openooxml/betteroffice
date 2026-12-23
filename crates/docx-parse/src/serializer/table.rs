@@ -53,11 +53,13 @@ pub fn serialize_table(
     Ok(writer.finish())
 }
 
-/// Whether a cell holds nothing but empty paragraphs.
+/// Whether a cell holds nothing but empty paragraphs, and no tracked change of its own.
 fn is_blank_cell(cell: &TableCell) -> bool {
-    cell.content.iter().all(
-        |block| matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.is_empty()),
-    )
+    cell.structural_change.is_none()
+        && cell.property_changes.as_ref().is_none_or(Vec::is_empty)
+        && cell.content.iter().all(|block| {
+            matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.is_empty())
+        })
 }
 
 /// Per row, whether each cell continues a vertical merge restarted above its start column.
@@ -1225,6 +1227,29 @@ mod tests {
                 {"type": "paragraph", "content": [{"type": "run", "content": [content]}]}
             ]))
             .unwrap();
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        }
+    }
+
+    #[test]
+    fn a_blank_full_row_of_covered_merge_continuations_with_a_tracked_change_stays_apart() {
+        let table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        let info = serde_json::json!({"id": 1, "author": "Ann"});
+        let mut inserted = table.clone();
+        inserted.rows[1].cells[0].structural_change = Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "tableCellInsertion", "info": info.clone()}),
+            )
+            .unwrap(),
+        );
+        let mut changed = table;
+        changed.rows[1].cells[0].property_changes = Some(
+            serde_json::from_value(
+                serde_json::json!([{"type": "tableCellPropertyChange", "info": info}]),
+            )
+            .unwrap(),
+        );
+        for table in [inserted, changed] {
             assert_eq!(super::covered_continuations(&table), [[false], [false]]);
         }
     }

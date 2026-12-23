@@ -3,9 +3,10 @@ import type { Table, TableCell } from '../types/document';
 /** @internal */
 export type RowSpanInfo = { rowSpan: number; skip: boolean };
 
-/** Whether a cell holds nothing but empty paragraphs. */
+/** Whether a cell holds nothing but empty paragraphs, and no tracked change of its own. */
 function isBlankCell(cell: TableCell): boolean {
-  return cell.content.every((block) => block.type === 'paragraph' && block.content.length === 0);
+  return !cell.structuralChange && !cell.propertyChanges?.length &&
+    cell.content.every((block) => block.type === 'paragraph' && block.content.length === 0);
 }
 
 /** @internal Vertical-merge spans keyed by `row-column`; continuation cells under an open span are skipped when seeding. */

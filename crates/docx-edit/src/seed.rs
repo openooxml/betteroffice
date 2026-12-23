@@ -6121,12 +6121,14 @@ fn cell_grid_span(cell: &Value) -> usize {
     number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0) as usize
 }
 
-/// Whether a source cell holds nothing but empty paragraphs.
+/// Whether a source cell holds nothing but empty paragraphs, and no tracked change of its own.
 fn is_blank_cell(cell: &Value) -> bool {
-    array(field(Some(cell), "content")).iter().all(|block| {
-        string(field(Some(block), "type")) == Some("paragraph")
-            && array(field(Some(block), "content")).is_empty()
-    })
+    field(Some(cell), "structuralChange").is_none()
+        && array(field(Some(cell), "propertyChanges")).is_empty()
+        && array(field(Some(cell), "content")).iter().all(|block| {
+            string(field(Some(block), "type")) == Some("paragraph")
+                && array(field(Some(block), "content")).is_empty()
+        })
 }
 
 fn calculate_row_spans(table: &Value) -> BTreeMap<(usize, usize), (usize, bool)> {
@@ -10532,6 +10534,41 @@ mod tests {
         assert_eq!(rows[0]["cells"][0]["tcPr"]["colspan"], 2);
         assert!(rows[1]["cells"].as_array().unwrap().is_empty());
         assert!(doc.paragraphs("body:t0:r1c0").is_err());
+    }
+
+    #[test]
+    fn a_blank_full_width_continuation_keeps_its_cell_for_a_tracked_change() {
+        for (key, change) in [
+            ("cellMarker", "<w:cellIns w:id=\"7\" w:author=\"Ann\"/>"),
+            (
+                "tcPrChange",
+                "<w:tcPrChange w:id=\"7\" w:author=\"Ann\"><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr></w:tcPrChange>",
+            ),
+        ] {
+            let bytes = fixture::Package::new(&format!(
+                concat!(
+                    "<w:tbl><w:tblPr/><w:tblGrid>",
+                    "<w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"2000\"/>",
+                    "</w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/>",
+                    "<w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc></w:tr>",
+                    "<w:tr><w:tc><w:tcPr><w:gridSpan w:val=\"2\"/><w:vMerge/>{}",
+                    "</w:tcPr><w:p/></w:tc></w:tr></w:tbl>"
+                ),
+                change
+            ))
+            .bytes();
+            let doc = EditingDoc::new(74106);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let crate::CanonicalItem::Table { rows, .. } =
+                crate::project_story(&doc, "body").unwrap().remove(0)
+            else {
+                panic!("expected a table");
+            };
+            assert!(
+                !rows[1]["cells"][0]["tcPr"][key].is_null(),
+                "{key}: {rows:?}"
+            );
+        }
     }
 
     #[test]
