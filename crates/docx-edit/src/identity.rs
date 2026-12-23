@@ -458,7 +458,6 @@ struct SourcePart {
     kind: SourceStoryKind,
     #[serde(with = "crate::peer_bootstrap::occurrences")]
     occurrences: Vec<ParagraphOccurrence>,
-    #[cfg_attr(not(test), allow(dead_code))]
     #[serde(skip)]
     body_tables: Vec<std::ops::Range<u32>>,
     /// Occurrence ordinal to the session keys seeded from it: one per root
@@ -561,6 +560,20 @@ fn empty_package_bytes() -> PackageBytes {
 }
 
 impl SourceIndex {
+    pub(crate) fn keep_body_tables(&mut self, doc: &EditingDoc) {
+        if let Some(SourcePackage::Ready(local)) = doc.source.lock().unwrap().as_ref()
+            && let Some(own) = local.parts.iter().find(|p| !p.body_tables.is_empty())
+            && local.bytes.as_ref() == self.bytes.as_ref()
+            && let Some(part) = self.parts.iter_mut().find(|p| p.uri == own.uri)
+            && part.kind == own.kind
+            && part.as_written
+            && part.sha256 == own.sha256
+            && part.occurrences == own.occurrences
+        {
+            part.body_tables.clone_from(&own.body_tables);
+        }
+    }
+
     pub(crate) fn attach_peer_source(&mut self, bytes: PackageBytes) -> Result<(), String> {
         for (part_index, part) in self.parts.iter().enumerate() {
             if !part.uri.starts_with('/') || part.uri.len() == 1 {
@@ -1230,6 +1243,7 @@ struct UnitProjection {
     /// Digest of its table and block content control embeds, which open their own blocks.
     blocks: [u8; 32],
     block_content: Vec<serde_json::Value>,
+    single_leading_block: bool,
     content_digest: [u8; 32],
     section_digest: [u8; 32],
     /// Whether the unit holds anything besides those embeds and its pilcrow.
@@ -2111,6 +2125,7 @@ impl<'a> StoryFingerprint<'a> {
                         self.inline_content.update(&marker);
                     }
                     self.start = self.position;
+                    let single_leading_block = self.block_positions == [0];
                     self.block_positions.clear();
                     self.units.push(UnitState::from_projection(
                         UnitProjection {
@@ -2118,6 +2133,7 @@ impl<'a> StoryFingerprint<'a> {
                             digest: std::mem::take(&mut self.unit).finish(),
                             blocks: std::mem::take(&mut self.blocks).finalize().into(),
                             block_content: std::mem::take(&mut self.block_content),
+                            single_leading_block,
                             content_digest: std::mem::take(&mut self.inline_content)
                                 .finalize()
                                 .into(),
@@ -2239,6 +2255,7 @@ impl<'a> StoryFingerprint<'a> {
                     digest: trailing,
                     blocks: self.blocks.finalize().into(),
                     block_content: self.block_content,
+                    single_leading_block: self.block_positions == [0],
                     content_digest: self.inline_content.finalize().into(),
                     section_digest: self.section_content.finalize().into(),
                     inline: self.inline,
@@ -5100,6 +5117,7 @@ fn separator_paragraphs<'a>(
 
 #[derive(Default)]
 struct RowSplices {
+    transfer: Option<u32>,
     inserted: HashMap<String, SpliceAnchor>,
     removed: HashSet<String>,
     tables: Vec<S13TablePatch>,
@@ -5361,11 +5379,7 @@ fn admit_row_splices(
     Some(())
 }
 
-/// `source.parts[index]` as a part a save can splice: one whose stories still hold, in order
-/// and each with the block embeds it was seeded with, the paragraphs seeded from it that they
-/// hold, each the only view of its source paragraph. Removed source paragraphs held no block
-/// embeds, and a paragraph the source lacks holds none and sits next to a source paragraph of
-/// its story with no block embed between them, unless it is an empty editor-only one.
+/// Plans paragraph splices that preserve block order and unique source views.
 fn spliced_part<'a>(
     source: &SourceIndex,
     index: usize,
@@ -5381,6 +5395,44 @@ fn spliced_part<'a>(
     let before = part_stories(seeded, part);
     let after = part_stories(live, part);
     let simple_table = |ordinal| source.simple_table(index, ordinal, &load_xml);
+    let transfer = |old: &[UnitState], live: &[UnitState], was: &UnitState, is: &UnitState| {
+        let table = &is.block_content[0];
+        (old.len() == live.len() + 1 && table[0]["embed"] == "table").then_some(())?;
+        let payload = &table[0]["payload"];
+        let view = |u: &UnitState| source.view_of(u.key.as_deref()?);
+        let ((origin, successor), rank) = view(was)?;
+        let removed = successor.checked_sub(1)?;
+        let mut range = part.body_tables.iter().find(|r| r.end == removed)?.clone();
+        let at = live.iter().position(|u| u.key == is.key)?;
+        let p = &old[at];
+        if (origin, rank) != (index, 0)
+            || view(p)? != ((index, removed), 0)
+            || !p.single_leading_block
+            || p.block_content != is.block_content
+            || was.content_digest != is.content_digest
+            || !was.markers.is_empty()
+            || !is.markers.is_empty()
+            || !shaped_table_payload(payload, &before)
+            || live.iter().enumerate().any(|(i, u)| {
+                u.key != old[i + usize::from(i >= at)].key
+                    || u.key == p.key
+                    || i != at && (u.key == is.key || u.block_content.contains(table))
+            })
+        {
+            return None;
+        }
+        for row in payload["rows"].as_array()? {
+            for cell in row["cells"].as_array()? {
+                let key = cell["story"].as_str()?.to_owned();
+                let state = after.get(&key)?;
+                state.same_projection(before.get(&key)?).then_some(())?;
+                for unit in split_tail(&state.units).0 {
+                    (view(unit)? == ((index, range.next()?), 0)).then_some(())?;
+                }
+            }
+        }
+        range.is_empty().then_some(removed)
+    };
     let admit = |patch_tables| {
         let mut rows = RowSplices::default();
         for (story, seed) in &before {
@@ -5388,6 +5440,10 @@ fn spliced_part<'a>(
                 continue;
             };
             for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
+                if is.single_leading_block && was.block_content.is_empty() && *story == "body" {
+                    rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
+                    continue;
+                }
                 admit_row_splices(
                     was,
                     is,
@@ -5491,7 +5547,9 @@ fn spliced_part<'a>(
                 continue;
             }
             match source.view_of(key) {
-                Some(((part_index, ordinal), 0)) if part_index == index && !was.has_blocks() => {
+                Some(((i, ordinal), 0))
+                    if i == index && (!was.has_blocks() || rows.transfer == Some(ordinal)) =>
+                {
                     removed.push(ordinal);
                 }
                 None if !was.inline && !was.has_blocks() => {}
@@ -6034,19 +6092,19 @@ mod tests {
         crate::seed_from_docx(&doc, &bytes).unwrap();
         assert_eq!(body_tables(&doc), [(0, 1)]);
 
-        let default = docx_parse::ParseLimits::default().max_paragraphs;
-        for max_paragraphs in [default - 1, default, default + 1] {
+        let defaults = docx_parse::ParseLimits::default();
+        let p = defaults.max_paragraphs;
+        let b = defaults.max_xml_bytes;
+        for (max_paragraphs, max_xml_bytes) in [(p - 1, b), (p, b), (p + 1, b), (p, b - 1)] {
             let limits = docx_parse::ParseLimits {
                 max_paragraphs,
+                max_xml_bytes,
                 ..Default::default()
             };
-            let doc = EditingDoc::new(1);
+            let doc = EditingDoc::new(7);
             crate::seed_from_docx_with_generation_and_limits(&doc, &bytes, "local", &limits, true)
                 .unwrap();
-            assert_eq!(
-                body_tables(&doc).len(),
-                usize::from(max_paragraphs == default)
-            );
+            assert_eq!(body_tables(&doc).len(), usize::from(limits == defaults));
         }
 
         let scratch = EditingDoc::new(1);
@@ -6072,23 +6130,131 @@ mod tests {
 
     #[test]
     fn body_tables_stay_local_across_replica_open_and_peer_bootstrap() {
+        use crate::session::{EditSessionCore, Host};
+
         let bytes = save_seed_package(TABLE_BODY);
         let session = bytes_session(&bytes);
         let host = session.engine.doc();
         assert_eq!(body_tables(host), [(0, 1)]);
-        let replica =
-            crate::session::EditSessionCore::new(42, crate::session::Host::deterministic());
-        replica.open_docx(&bytes, false, None, None).unwrap();
-        assert!(body_tables(replica.engine.doc()).is_empty());
-
-        let peer = EditingDoc::new(43);
         let state = host.encode_state_as_update_v1();
         let metadata = host.encode_peer_metadata().unwrap();
-        let prepared = peer
-            .prepare_peer_bootstrap(&state, &metadata, Some(bytes.into()))
-            .unwrap();
-        peer.install_peer_bootstrap(prepared, 17).unwrap();
-        assert!(body_tables(&peer).is_empty());
+        let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+        parts.push(("other.xml".to_owned(), b"<other/>".to_vec()));
+        let other = ooxml_opc::rezip_parts(&parts).unwrap();
+        for local in [Some(&bytes), Some(&other), None] {
+            let peer = EditSessionCore::new(42, Host::deterministic());
+            if let Some(local) = local {
+                let digest = crate::seed::package_digest(&bytes);
+                peer.open_docx(local, false, None, Some(digest)).unwrap();
+                assert_eq!(body_tables(peer.engine.doc()), [(0, 1)]);
+            }
+            peer.bootstrap_peer(&state, &metadata, Some(bytes.clone()))
+                .unwrap();
+            if local == Some(&bytes) {
+                assert_eq!(body_tables(peer.engine.doc()), [(0, 1)]);
+            } else {
+                assert!(body_tables(peer.engine.doc()).is_empty());
+            }
+        }
+
+        let seed = EditingDoc::new(crate::SEED_CLIENT_START);
+        let joined = EditingDoc::new(43);
+        joined.join_seeded(&seed, bytes.into(), 17).unwrap();
+        assert!(body_tables(&joined).is_empty());
+    }
+
+    #[test]
+    fn a_local_table_range_requires_the_same_part_and_occurrences() {
+        let session = bytes_session(&save_seed_package(TABLE_BODY));
+        let doc = session.engine.doc();
+        let own = doc.source_index().unwrap();
+        let wire = serde_json::to_value(own.as_ref()).unwrap();
+        assert!(wire["parts"][0].get("body_tables").is_none());
+        for mismatch in ["uri", "occurrence", "digest"] {
+            let mut index: SourceIndex = serde_json::from_value(wire.clone()).unwrap();
+            let part = &mut index.parts[0];
+            assert!(part.body_tables.is_empty());
+            match mismatch {
+                "uri" => part.uri = "/word/other.xml".into(),
+                "occurrence" => part.occurrences[0].tag.start += 1,
+                _ => part.sha256 = "0".repeat(64),
+            }
+            index.attach_peer_source(own.bytes()).unwrap();
+            index.keep_body_tables(doc);
+            assert!(index.parts[0].body_tables.is_empty());
+        }
+    }
+
+    #[test]
+    fn deletion_before_or_after_a_fork_requires_a_local_table_range() {
+        use crate::save::session::{SessionSaveError, Unsupported};
+        use crate::session::{EditSessionCore, Host};
+
+        let notes = r#"<w:p w14:paraId="10000006"><w:r><w:t>Notes.</w:t></w:r></w:p>"#;
+        let body = TABLE_BODY.replace("</w:tbl><w:p/>", &format!("</w:tbl>{notes}"));
+        let bytes = save_seed_package(&body);
+        let xml = |bytes: &[u8]| {
+            let (_, part) = ooxml_opc::unzip_parts(bytes)
+                .unwrap()
+                .into_iter()
+                .find(|(path, _)| path == "word/document.xml")
+                .unwrap();
+            String::from_utf8(part).unwrap()
+        };
+        let delete = |doc: &EditingDoc| {
+            let request = EditRequest {
+                expect_version: doc.version(),
+                source: EditSource::Agent,
+                history: EditHistory::None,
+                steps: vec![EditStep::new(EditOperation::DeleteParagraphs {
+                    story: "body".into(),
+                    first_para_id: "10000006".into(),
+                    last_para_id: "10000006".into(),
+                })],
+            };
+            doc.apply_edits(&request, &UndoSession::new())
+                .unwrap()
+                .unwrap();
+        };
+        for edit_first in [false, true] {
+            let session = bytes_session(&bytes);
+            if edit_first {
+                delete(session.engine.doc());
+            }
+            let state = session.encode_state();
+            let metadata = session.encode_peer_metadata().unwrap();
+            let sidecar = session.encode_edit_provenance_for_transfer(&state, None);
+            for local in [true, false] {
+                let copy = EditSessionCore::new(42, Host::deterministic());
+                if local {
+                    copy.open_docx(&bytes, false, None, None).unwrap();
+                }
+                let source = Some(bytes.clone());
+                copy.bootstrap_peer_with_provenance(&state, &metadata, source, &sidecar)
+                    .unwrap();
+                let doc = copy.engine.doc();
+                if !edit_first {
+                    delete(doc);
+                }
+                if local {
+                    PART_XML_READS.with(|count| count.set(0));
+                    let plan = copy
+                        .paragraph_save_plan_with_local_provenance(true)
+                        .unwrap();
+                    PART_XML_READS.with(|count| assert_eq!(count.get(), 0));
+                    let plan: serde_json::Value = serde_json::from_str(&plan).unwrap();
+                    assert_eq!(plan["splicedParts"][0]["removed"], serde_json::json!([1]));
+                    let saved = doc.save_docx().unwrap();
+                    assert_eq!(xml(&saved.bytes), xml(&bytes).replace(notes, ""));
+                } else {
+                    assert!(matches!(
+                        doc.save_docx(),
+                        Err(SessionSaveError::Unsupported(Unsupported::WholePart { part }))
+                            if part == "word/document.xml"
+                    ));
+                }
+            }
+        }
     }
 
     fn save_seed_session() -> crate::session::EditSessionCore {

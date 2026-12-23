@@ -129,6 +129,28 @@ test('editing beside AlternateContent keeps the complete text box run and VML fa
   } finally { doc.close(); }
 });
 
+test('deleting a paragraph after a table keeps the text box, fallback and all surrounding bytes', async () => {
+  const box = ALTERNATE_TEXTBOX_RUN
+    .replace('<wp:inline ', '<wp:anchor simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1" ')
+    .replace('<wp:extent ', '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent ')
+    .replace('<wp:docPr ', '<wp:wrapNone/><wp:docPr ')
+    .replace('</wp:inline>', '</wp:anchor>');
+  const caption = `<w:p w14:paraId="40000001"><w:r><w:t>Supplier questionnaire</w:t></w:r>${box}</w:p>`;
+  const table = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+  const notes = '<w:p w14:paraId="40000002"><w:r><w:t>Notes.</w:t></w:r></w:p>';
+  const end = '<w:p w14:paraId="40000003"><w:r><w:t>End of form.</w:t></w:r></w:p>';
+  const source = await docx(`${caption}\n${table}\n${notes}\n${end}`);
+  const doc = await openDocx(source.bytes);
+  try {
+    const { items, version } = doc.list();
+    const paragraph = items.find(item => item.story === 'body' && item.text.endsWith('Notes.'))!.ref;
+    await doc.edit({ version, edits: [{ op: 'delete_paragraph', paragraph }] });
+    const part = doc.session.paragraphSavePlanWithLocalProvenance().splicedParts!.find(part => part.part === 'word/document.xml')!;
+    expect(part.removed).toEqual([4]);
+    expect(await exportedXml(await doc.export())).toBe(source.xml.replace(notes, ''));
+  } finally { doc.close(); }
+});
+
 test('ve root keeps ligature extensions in edited and untouched paragraphs', async () => {
   const rpr = '<w:rPr><w14:ligatures w14:val="standardContextual"/></w:rPr>';
   const untouched = `<w:p w14:paraId="50000001"><w:r>${rpr}<w:t>Untouched ligature paragraph.</w:t></w:r></w:p>`;

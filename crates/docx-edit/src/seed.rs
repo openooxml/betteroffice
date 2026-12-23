@@ -8889,7 +8889,7 @@ pub(crate) fn replica_source(
         roots,
         &relationships,
         std::mem::take(&mut context.paragraphs),
-        false,
+        true,
     );
     Ok((
         SourceMetadata {

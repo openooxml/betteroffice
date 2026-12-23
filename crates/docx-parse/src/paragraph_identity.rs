@@ -425,6 +425,7 @@ pub fn paragraph_occurrences(xml: &str) -> Option<Vec<ParagraphOccurrence>> {
     Some(occurrences)
 }
 
+/// XML must read as written. Ranges cover only the paragraph ordinals of each plain body table followed by two plain paragraphs.
 #[doc(hidden)]
 pub fn paragraph_occurrences_with_body_tables(
     xml: &str,
@@ -433,7 +434,7 @@ pub fn paragraph_occurrences_with_body_tables(
     let mut items: Vec<Option<String>> = Vec::new();
     let (mut occurrences, mut ranges) = (Vec::new(), Vec::new());
     let mut path = [""; 7];
-    let (mut valid, mut body) = (true, false);
+    let (mut valid, mut bodies) = (true, 0);
     let (mut pending, mut last) = (None, 0);
     walk(xml, |tag, scopes| {
         let ordinal = occurrences.len() as u32;
@@ -452,10 +453,8 @@ pub fn paragraph_occurrences_with_body_tables(
             if depth == 1 {
                 valid &= name == "w:document" && scopes.resolve("w") == Some(namespaces::W);
             }
-            if local_name(name) == "body" {
-                valid &= !body && depth == 2 && name == "w:body";
-                body = true;
-            }
+            bodies += usize::from(local_name(name) == "body");
+            valid &= bodies <= 1;
             let level = depth.min(path.len());
             path[level - 1] = name;
             if depth <= 3 {
@@ -807,6 +806,10 @@ mod tests {
             xml.replace("</w:body>", "<w:p xmlns:wp='urn:other'/></w:body>"),
             xml.replace("<w:tbl>", "<w:tbl xmlns:w='urn:other'>"),
             xml.replace(crate::xml::namespaces::W, "urn:other"),
+            xml.replace(
+                crate::xml::namespaces::W,
+                crate::xml::strict_namespace(crate::xml::namespaces::W).unwrap(),
+            ),
         ] {
             check_tables(&invalid, &[]);
         }
@@ -842,6 +845,9 @@ mod tests {
             "mc:Choice",
             "mc:Fallback",
             "w:sdt",
+            "w:sdtContent",
+            "w:txbx",
+            "w:textbox",
             "w:customXml",
             "w:smartTag",
         ] {
@@ -868,7 +874,17 @@ mod tests {
             "<w:r><w:br/></w:r>",
             "<w:r><w:t><w:tab/></w:t></w:r>",
             "<w:r xmlns:y='urn:y'/>",
+            "<w:pPr><a:x/></w:pPr>",
             "<w:pPr><a:x><q:del/></a:x></w:pPr>",
+            "<w:pPr><w:p/></w:pPr>",
+            "<w:pPr><w:fldSimple/></w:pPr>",
+            "<w:pPr><w:fldChar/></w:pPr>",
+            "<w:r><w:rPr><w:drawing/></w:rPr></w:r>",
+            "<w:r><w:rPr><w:br/></w:rPr></w:r>",
+            "<w:pPr><w:rPr><w:moveFrom/></w:rPr></w:pPr>",
+            "<w:pPr><w:rPr><w:moveTo/></w:rPr></w:pPr>",
+            "<w:pPr><w:rPr><w:conflictIns/></w:rPr></w:pPr>",
+            "<w:pPr><w:rPr><w:conflictDel/></w:rPr></w:pPr>",
             "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>",
             "<w:pPr><w:pPrChange/></w:pPr>",
             "<w:pPr><w:numPr><w:numberingChange/></w:numPr></w:pPr>",
