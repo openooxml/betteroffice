@@ -1144,6 +1144,44 @@ test("a failed server autosave shows Save failed", async () => {
   expect(h.view.getByRole("status").textContent).toBe("Save failed");
 });
 
+test("saves that keep failing say so and offer a copy until one works", async () => {
+  const h = await mount();
+  let blob: Blob | undefined;
+  const createUrl = spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:copy"; });
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  serialize = async () => Uint8Array.of(7, 8);
+  try {
+    await act(async () => h.saveFailedEvent("server"));
+    expect(h.view.queryByRole("alert")).toBeNull();
+    await act(async () => h.saveFailedEvent("server"));
+    expect(h.view.getByRole("alert").textContent).toMatch(/cannot be saved at the moment\. Your text is still here\. Keep this page open/);
+    await act(async () => h.view.getByRole("button", { name: "Download a copy" }).click());
+    expect(new Uint8Array(await blob!.arrayBuffer())).toEqual(Uint8Array.of(7, 8));
+    await act(async () => h.savedEvent());
+    expect(h.view.queryByRole("alert")).toBeNull();
+    await act(async () => h.saveFailedEvent("server"));
+    expect(h.view.queryByRole("alert")).toBeNull();
+    await act(async () => h.saveFailedEvent("server"));
+    await act(async () => h.view.getByRole("button", { name: "Save now" }).click());
+    expect(h.calls.filter((path) => path.endsWith("/save"))).toHaveLength(1);
+    expect(h.view.queryByRole("alert")).toBeNull();
+  } finally { createUrl.mockRestore(); click.mockRestore(); }
+});
+
+test.each(["saveFailed", "saveTimeout"])("Close that cannot save (%s) says so in words and keeps the editor open", async (reason) => {
+  const h = await mount();
+  const save = spyOn(h.loaded.api, "save").mockImplementation(async () => { throw new Error(reason); });
+  const warning = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.view.getByRole("alert").textContent).toMatch(/cannot be saved at the moment\. Your text is still here/);
+    expect(h.view.getByTestId("editor")).toBeDefined();
+    expect(h.view.container.querySelector("main")!.inert).toBe(false);
+    await act(async () => h.closedEvent());
+    expect(h.view.getByRole("alert").textContent).toMatch(/^This session has ended/);
+  } finally { save.mockRestore(); warning.mockRestore(); }
+});
+
 test.each(["saved", "conflict", "snapshot"] as const)("a save the host refuses offers a copy until the edits are stored (%s)", async (stored) => {
   const h = await mount();
   let blob: Blob | undefined;
