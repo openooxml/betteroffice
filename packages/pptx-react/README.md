@@ -91,9 +91,9 @@ props stay available through 0.x and are planned for removal in 1.0.0.
 `onReady` receives `PptxAsyncEditorApi`. Await `save()` to serialize the presentation (`saveAsync()` is a
 deprecated alias), and await
 `handleAsync()` for asynchronous document access, including `snapshot()`, `exportStructured()`, and
-`exportMarkdown()`. Reads and exports through that access object return promises; the API also has
-`exportStructured()` and `exportMarkdown()` directly. Work that cannot run against its input or
-target rejects with `PptxCommandAdmissionError`.
+`exportMarkdown(options?, markdownOptions?)`. Reads and exports through that access object return
+promises. Both export methods are also available directly on the API. Work that cannot run against
+its input or target rejects with `PptxCommandAdmissionError`.
 
 `flushPendingInput()` waits for accepted input. `goToSlide(slide)` and `selectText(target)` return
 promises; slide numbers are 1-based and text offsets use UTF-16. `getPositionAtPoint(clientX, clientY)`

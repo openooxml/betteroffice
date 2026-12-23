@@ -709,10 +709,6 @@ export function createWorkbookSessionHost(
       const opened = workbook();
       const result = opened.exportMarkdown(options, markdownOptions);
       if (!commands || !(commands.throughSeq || commands.sheetRevision)) return result;
-      if (result.ok) {
-        const structured = exported(options);
-        if (!structured.ok) return structured;
-      }
       return translateWorkbookSheetIds(result, opened.sheetInfo().sheetIds, commands.sheetIds);
     },
     printDisplayList(_, sheet, range, metrics, gridlines) {

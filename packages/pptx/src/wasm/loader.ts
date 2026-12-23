@@ -189,8 +189,11 @@ export interface PresentationHandle extends CollaborationReplica {
    * options throw.
    */
   exportStructured(options?: PptxExportOptions): PptxExportResult<PptxStructuredContent>;
-  /** `exportStructured` rendered as Markdown from the same read. */
-  exportMarkdown(options?: PptxExportOptions): PptxExportResult<PptxMarkdownContent>;
+  /** Exports the committed deck as Markdown with versioned anchors. */
+  exportMarkdown(
+    options?: PptxExportOptions,
+    markdownOptions?: PptxMarkdownOptions
+  ): PptxExportResult<PptxMarkdownContent>;
   /** Runs every check of `applyEdits`, staging included, without changing anything. */
   validateEdits(request: PptxEditRequest): PptxValidationResult;
   /**
@@ -617,14 +620,16 @@ export async function exportPptxStructured(
   return exported(() => exportPptxStructuredJson(bytes, json));
 }
 
-/** `exportPptxStructured` rendered as Markdown with anchor markers. */
+/** Exports PPTX bytes as Markdown with snapshot anchors. */
 export async function exportPptxMarkdown(
   bytes: Uint8Array,
-  options: PptxExportOptions = {}
+  options: PptxExportOptions = {},
+  markdownOptions: PptxMarkdownOptions = {}
 ): Promise<PptxMarkdownContent> {
   await initWasm();
   const json = requestJson(options);
-  return exported(() => exportPptxMarkdownJson(bytes, json));
+  const markdownJson = requestJson(markdownOptions);
+  return exported(() => exportPptxMarkdownJson(bytes, json, markdownJson));
 }
 
 /**
@@ -922,9 +927,10 @@ function openPresentationInternal(
       const json = requestJson(options);
       return jsonWasmCall(() => doc.exportStructuredJson(json));
     },
-    exportMarkdown(options = {}) {
+    exportMarkdown(options = {}, markdownOptions = {}) {
       const json = requestJson(options);
-      return jsonWasmCall(() => doc.exportMarkdownJson(json));
+      const markdownJson = requestJson(markdownOptions);
+      return jsonWasmCall(() => doc.exportMarkdownJson(json, markdownJson));
     },
     validateEdits(request) {
       const json = requestJson(request);

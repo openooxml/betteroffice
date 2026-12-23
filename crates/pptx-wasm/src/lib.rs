@@ -313,13 +313,18 @@ pub fn export_pptx_structured_json(data: &[u8], options: &str) -> Result<String,
     pptx_engine::export_pptx_structured_json(data, options).map_err(js_error)
 }
 
-/// `exportPptxStructuredJson` rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 #[wasm_bindgen(js_name = exportPptxMarkdownJson)]
-pub fn export_pptx_markdown_json(data: &[u8], options: &str) -> Result<String, JsValue> {
-    pptx_engine::export_pptx_markdown_json(data, options).map_err(js_error)
+pub fn export_pptx_markdown_json(
+    data: &[u8],
+    options: &str,
+    markdown_options: Option<String>,
+) -> Result<String, JsValue> {
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    pptx_engine::export_pptx_markdown_json(data, options, markdown_options).map_err(js_error)
 }
 
-/// Renders schema-version-1 structured content as Markdown; `options` is `{"maxBytes"?}`.
+/// Renders schema-version-1 structured content as Markdown.
 #[wasm_bindgen(js_name = renderPptxMarkdownJson)]
 pub fn render_pptx_markdown_json(content: &str, options: &str) -> Result<String, JsValue> {
     #[cfg(feature = "oneshot")]
