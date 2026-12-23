@@ -1524,7 +1524,7 @@ function restoreProjectedFieldResults(
       const original = index < 0 ? stored.structuredCode?.inline?.[-index - 1] : stored.structuredResult?.inline?.[index];
       if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
         const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
-        rebuilt[0] = marked ? restorePageReference(link, original) : link;
+        rebuilt[0] = restorePageReference(link, original);
       }
       replacements.set(index, rebuilt);
     }
