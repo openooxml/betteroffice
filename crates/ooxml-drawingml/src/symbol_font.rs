@@ -36,14 +36,16 @@ const UNKNOWN_SLOT: char = '\u{2022}';
 
 impl SymbolFont {
     pub fn named(typeface: &str) -> Option<Self> {
-        match typeface.trim().to_ascii_lowercase().as_str() {
-            "symbol" => Some(Self::Symbol),
-            "wingdings" => Some(Self::Wingdings),
-            "wingdings 2" => Some(Self::Wingdings2),
-            "wingdings 3" => Some(Self::Wingdings3),
-            "webdings" => Some(Self::Webdings),
-            _ => None,
-        }
+        let typeface = typeface.trim();
+        [
+            ("symbol", Self::Symbol),
+            ("wingdings", Self::Wingdings),
+            ("wingdings 2", Self::Wingdings2),
+            ("wingdings 3", Self::Wingdings3),
+            ("webdings", Self::Webdings),
+        ]
+        .into_iter()
+        .find_map(|(name, font)| typeface.eq_ignore_ascii_case(name).then_some(font))
     }
 
     fn slots(self) -> &'static [(u8, char)] {

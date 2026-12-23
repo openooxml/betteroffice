@@ -18,6 +18,10 @@ impl Symbols {
         let faces = match family {
             Any::String(name) => [Some(SymbolFont::named(name)?); 4],
             Any::Map(fonts) => {
+                let mut names = fonts.values().filter_map(|name| payload_str(Some(name)));
+                if !names.any(|name| SymbolFont::named(name).is_some()) {
+                    return None;
+                }
                 let slot = |key: &str, theme: &str| match payload_str(fonts.get(theme)) {
                     Some(_) => None,
                     None => payload_str(fonts.get(key)).and_then(SymbolFont::named),
