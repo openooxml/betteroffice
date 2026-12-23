@@ -366,6 +366,7 @@ struct PreservedStateHistory {
 struct ActiveSheetHistory {
     before: SheetId,
     after: SheetId,
+    recorded: Option<(SheetId, SheetId)>,
 }
 
 struct SheetInfoCache {
@@ -3217,7 +3218,7 @@ impl Workbook {
             options,
             moved_answers,
         )?;
-        self.commit_ops(prepared, options, moved_answers, mark)
+        self.commit_ops(prepared, options, moved_answers, false, mark)
     }
 
     fn check_ops_available(&self, ops: &[Op]) -> Result<()> {
@@ -3382,7 +3383,13 @@ impl Workbook {
             CalculationScope::of(&self.model, &ops)
         };
         let reached = reached_sheets(&ops);
-        let active_sheet = self.active_sheet_after_ops(&ops);
+        let active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
+        let surviving_neighbor = if active_sheet.is_none() {
+            self.visible_sheet_candidates(self.active_sheet.0 as usize)
+                .find_map(|candidate| self.active_sheet_after_ops(&ops, SheetId(candidate as u32)))
+        } else {
+            None
+        };
         let rewritten = rewritten_formulas(&staged.inverse);
         let mut prepared =
             self.prepare_commit(ops, staged, SyncOrigin::User, CommitHistory::Separate, None)?;
@@ -3422,8 +3429,8 @@ impl Workbook {
             };
         Ok(PreparedOps {
             commit: prepared,
-            active_sheet,
-            active_sheet_history: None,
+            active_sheet: active_sheet.or(surviving_neighbor),
+            active_sheet_history: active_sheet.is_none().then_some(self.active_sheet),
             scope,
             rewritten,
             staged_calculation,
@@ -3435,6 +3442,7 @@ impl Workbook {
         prepared: PreparedOps,
         options: CalculationOptions,
         moved_answers: &[MovedAnswer],
+        record_pair: bool,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         let PreparedOps {
@@ -3446,12 +3454,16 @@ impl Workbook {
             staged_calculation,
         } = prepared;
         let update = self.commit_prepared(commit)?;
-        if let Some(active) = active_sheet_history
+        self.restore_active_sheet(active_sheet);
+        if let Some(before) = active_sheet_history
             && let Some(history) = self.preserved_undo.last_mut()
         {
-            history.active_sheet = Some(active);
+            history.active_sheet = Some(ActiveSheetHistory {
+                before,
+                after: self.active_sheet,
+                recorded: record_pair.then_some((before, self.active_sheet)),
+            });
         }
-        self.restore_active_sheet(active_sheet);
         mark(EditStage::Applied);
         let result = match staged_calculation {
             Some((graph, recalc, Some(result))) => {
@@ -3562,12 +3574,7 @@ impl Workbook {
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
         )?;
-        let active_sheet = self
-            .preserved_undo
-            .last()
-            .and_then(|history| history.active_sheet)
-            .map(|active| active.before)
-            .or_else(|| self.active_sheet_after_ops(&ops));
+        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3636,6 +3643,11 @@ impl Workbook {
                 history.proposals_before = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.before.clone();
+            if let Some(active) = &mut history.active_sheet {
+                active.after = self.active_sheet;
+                let fallback = active.recorded.map(|pair| pair.0).or(active_sheet);
+                active_sheet = self.history_sheet(active.before, fallback);
+            }
             self.preserved_redo.push(history);
         } else {
             self.adopt_rebased_proposals(rebased);
@@ -3675,12 +3687,7 @@ impl Workbook {
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
         )?;
-        let active_sheet = self
-            .preserved_redo
-            .last()
-            .and_then(|history| history.active_sheet)
-            .map(|active| active.after)
-            .or_else(|| self.active_sheet_after_ops(&ops));
+        let mut active_sheet = self.active_sheet_after_ops(&ops, self.active_sheet);
         let scope = CalculationScope::of(&self.model, &ops);
         let reached = reached_sheets(&ops);
         let before = (scope != CalculationScope::Full)
@@ -3749,6 +3756,12 @@ impl Workbook {
                 history.proposals_after = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.after.clone();
+            if let Some(active) = &mut history.active_sheet {
+                active.before = self.active_sheet;
+                let choice = active_sheet.unwrap_or(active.after);
+                let fallback = active.recorded.map(|pair| pair.1).or(active_sheet);
+                active_sheet = self.history_sheet(choice, fallback);
+            }
             self.preserved_undo.push(history);
         } else {
             self.adopt_rebased_proposals(rebased);
@@ -6081,8 +6094,8 @@ impl Workbook {
         }
     }
 
-    fn active_sheet_after_ops(&self, ops: &[Op]) -> Option<SheetId> {
-        let mut index = self.active_sheet.0 as usize;
+    fn active_sheet_after_ops(&self, ops: &[Op], active: SheetId) -> Option<SheetId> {
+        let mut index = active.0 as usize;
         for op in ops {
             match *op {
                 Op::AddSheet { index: added, .. } if index >= added => index += 1,
@@ -6164,9 +6177,26 @@ impl Workbook {
         self.adopt_rebased_proposals(Some(proposals));
     }
 
+    fn clamped_sheet(sheet: SheetId, model: &WorkbookModel) -> SheetId {
+        let last = model.sheets.len().saturating_sub(1) as u32;
+        SheetId(sheet.0.min(last))
+    }
+
+    fn history_sheet(&self, choice: SheetId, fallback: Option<SheetId>) -> Option<SheetId> {
+        let index = Self::clamped_sheet(choice, &self.model).0 as usize;
+        let keep = self.sheet_is_visible(index) || self.visible_sheet_neighbor(index).is_none();
+        keep.then_some(choice).or(fallback)
+    }
+
     fn restore_active_sheet(&mut self, previous: Option<SheetId>) {
-        let last = self.model.sheets.len().saturating_sub(1) as u32;
-        self.active_sheet = SheetId(previous.unwrap_or(self.active_sheet).0.min(last));
+        self.active_sheet = Self::clamped_sheet(previous.unwrap_or(self.active_sheet), &self.model);
+        let index = self.active_sheet.0 as usize;
+        if previous.is_none()
+            && !self.sheet_is_visible(index)
+            && let Some(neighbor) = self.visible_sheet_neighbor(index)
+        {
+            self.active_sheet = SheetId(neighbor as u32);
+        }
     }
 
     pub fn last_calculation(&self) -> &CalculationResult {
@@ -6656,7 +6686,7 @@ struct StagedOps {
 struct PreparedOps {
     commit: PreparedCommit,
     active_sheet: Option<SheetId>,
-    active_sheet_history: Option<ActiveSheetHistory>,
+    active_sheet_history: Option<SheetId>,
     scope: CalculationScope,
     rewritten: Vec<(SheetId, CellRef)>,
     staged_calculation: Option<(DepGraph, RecalcResult, Option<CalculationResult>)>,
