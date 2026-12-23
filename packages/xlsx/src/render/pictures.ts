@@ -86,7 +86,9 @@ export function createSheetPictures(
     options?: ImageBitmapOptions,
   ): Promise<void> {
     if (disposed) return;
-    if (estimatedBytes > MAX_BITMAP_BYTES - bitmapBytes - reservedBytes) {
+    // Nothing is evicted while the workbook is open, so a large picture leaves room for an ordinary one.
+    const kept = options ? MAX_DECODED_PICTURE_BYTES : 0;
+    if (estimatedBytes + kept > MAX_BITMAP_BYTES - bitmapBytes - reservedBytes) {
       requests.set(assetId, 'failed');
       return;
     }

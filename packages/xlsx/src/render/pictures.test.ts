@@ -103,9 +103,24 @@ test('decodes large pictures one at a time until the bitmap budget is used', asy
   const assetIds = Array.from({ length: 6 }, (_, index) => `photo${index}.png`);
   try {
     const resolve = await pictures.loadAll(assetIds);
-    expect(assetIds.map((assetId) => resolve(assetId) !== null)).toEqual([false, true, true, true, true, false]);
+    expect(assetIds.map((assetId) => resolve(assetId) !== null)).toEqual([false, true, true, true, false, false]);
     expect(most).toBe(1);
-    expect(decodes).toBe(5);
+    expect(decodes).toBe(4);
+  } finally { pictures.dispose(); }
+});
+
+test('large pictures leave room for an ordinary one', async () => {
+  stubDecoder(async (_blob: Blob, options?: ImageBitmapOptions) => {
+    const size = options ? decodedSize(8064, 6048, options) : { width: 4096, height: 4096 };
+    return { ...size, close() {} };
+  });
+  const pictures = createSheetPictures((assetId) => assetId === 'logo.png' ? pngOf(4096, 4096) : pngOf(8064, 6048));
+  try {
+    await pictures.loadAll(['photo0.png', 'photo1.png', 'photo2.png', 'photo3.png']);
+    const resolve = await pictures.loadAll(['logo.png']);
+    expect(resolve('photo2.png')).not.toBeNull();
+    expect(resolve('photo3.png')).toBeNull();
+    expect(resolve('logo.png')).not.toBeNull();
   } finally { pictures.dispose(); }
 });
 
