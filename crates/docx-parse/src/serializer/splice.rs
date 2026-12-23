@@ -890,13 +890,13 @@ pub(crate) fn reported_anywhere(name: &str) -> bool {
     STRUCTURE.contains(&name) || REPORTED_ONLY.contains(&name)
 }
 
-/// The `names` of elements `written` holds fewer of than `source`.
-pub(crate) fn fewer<'n>(names: &[&'n str], source: &str, written: &str) -> Vec<&'n str> {
+/// The [`STRUCTURE`] elements `written` holds fewer of than `source`.
+pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str> {
     let counts = |xml: &str| {
-        let mut counts = vec![0u32; names.len()];
+        let mut counts = [0u32; STRUCTURE.len()];
         for tag in tags(xml).unwrap_or_default() {
             if !tag.end
-                && let Some(index) = names.iter().position(|name| *name == tag.name)
+                && let Some(index) = STRUCTURE.iter().position(|name| *name == tag.name)
             {
                 counts[index] += 1;
             }
@@ -904,17 +904,12 @@ pub(crate) fn fewer<'n>(names: &[&'n str], source: &str, written: &str) -> Vec<&
         counts
     };
     let (before, after) = (counts(source), counts(written));
-    names
+    STRUCTURE
         .iter()
         .enumerate()
         .filter(|(index, _)| after[*index] < before[*index])
         .map(|(_, name)| *name)
         .collect()
-}
-
-/// The [`STRUCTURE`] elements `written` holds fewer of than `source`.
-pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str> {
-    fewer(&STRUCTURE, source, written)
 }
 
 /// The elements a story part written from the model alone holds fewer of than its `source`: those
@@ -935,13 +930,34 @@ pub(crate) fn dropped_from_story(source: &str, written: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `names` of elements a paragraph of such a part holds fewer of than its `source`.
+pub(crate) fn dropped_from_paragraph<'n>(
+    names: &[&'n str],
+    source: &str,
+    written: &str,
+) -> Vec<&'n str> {
+    let (before, after) = (story_counts(source).1, story_counts(written).1);
+    let all = |counts: &BTreeMap<&str, (u32, u32)>, name| counts.get(name).map_or(0, |at| at.0);
+    names
+        .iter()
+        .copied()
+        .filter(|name| all(&after, name) < all(&before, name))
+        .collect()
+}
+
 /// The name of the first element of `xml`, and how many of each element it holds, in all and
-/// outside paragraphs.
+/// outside paragraphs. A record of a tracked property change counts, the old properties in it
+/// do not.
 fn story_counts(xml: &str) -> (Option<&str>, BTreeMap<&str, (u32, u32)>) {
     let tags = tags(xml).unwrap_or_default();
     let mut counts: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
     let mut depth = 0usize;
+    let mut record = None;
     for tag in &tags {
+        if let Some(name) = record {
+            record = (!tag.end || tag.name != name).then_some(name);
+            continue;
+        }
         let paragraph = tag.name == "w:p";
         if tag.end {
             depth = depth.saturating_sub(usize::from(paragraph));
@@ -951,6 +967,7 @@ fn story_counts(xml: &str) -> (Option<&str>, BTreeMap<&str, (u32, u32)>) {
         count.0 += 1;
         count.1 += u32::from(depth == 0 && !paragraph);
         depth += usize::from(paragraph && !tag.empty);
+        record = (!tag.empty && tag.name.ends_with("Change")).then_some(tag.name);
     }
     (tags.first().map(|tag| tag.name), counts)
 }
@@ -4107,6 +4124,20 @@ mod tests {
             ["w14:textFill", "w:altChunk", "w:bookmarkStart"]
         );
         assert!(dropped_from_story(&source, &source).is_empty());
+    }
+
+    #[test]
+    fn a_lost_change_record_is_named_without_the_old_properties_in_it() {
+        let old = "<w:sectPrChange><w:sectPr><w:pgMar/></w:sectPr></w:sectPrChange>";
+        let section = |inner: &str| format!("<w:body><w:sectPr>{inner}</w:sectPr></w:body>");
+        let (source, kept) = (section(&format!("<w:pgMar/>{old}")), section("<w:pgMar/>"));
+        assert_eq!(dropped_from_story(&source, &kept), ["w:sectPrChange"]);
+        assert_eq!(dropped_from_story(&kept, &section(old)), ["w:pgMar"]);
+        let paragraph = "<w:p><w:pPr><w:pPrChange><w:pPr><w:tabs><w:tab/></w:tabs></w:pPr></w:pPrChange></w:pPr></w:p>";
+        assert_eq!(
+            dropped_from_paragraph(&["w:pPrChange", "w:tab"], paragraph, "<w:p/>"),
+            ["w:pPrChange"]
+        );
     }
 
     #[test]

@@ -225,6 +225,30 @@ fn a_whole_write_names_what_it_drops_from_paragraphs_nobody_edited() {
 }
 
 #[test]
+fn a_whole_write_names_a_lost_section_change_and_not_the_margins_it_kept() {
+    let margins = |top: u32| {
+        format!(
+            r#"<w:pgMar w:top="{top}" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>"#
+        )
+    };
+    let change = format!(
+        r#"{}<w:sectPrChange w:id="9" w:author="A" w:date="2026-01-02T03:04:05Z"><w:sectPr>{}</w:sectPr></w:sectPrChange></w:sectPr>"#,
+        margins(1000),
+        margins(2000)
+    );
+    let source = main_part(EMPTY_MARKED).replace("</w:sectPr>", &change);
+    let mut document = Document::open(&docx(&source)).unwrap();
+    document.replace_paragraph_text("0000000E", "X").unwrap();
+    document.model_mut();
+    let report = report_of(&document);
+    assert!(saved_main_part(&report.bytes).contains(r#"w:top="1000""#));
+    let [dropped] = &report.structure_dropped.unwrap()[..] else {
+        panic!("one part");
+    };
+    assert_eq!(dropped.dropped, ["w:sectPrChange"]);
+}
+
+#[test]
 fn a_whole_write_that_drops_nothing_reports_nothing() {
     let body = [
         paragraph("0000000A", &run("Alpha.")),
@@ -233,6 +257,7 @@ fn a_whole_write_that_drops_nothing_reports_nothing() {
     .concat();
     let mut document = Document::open(&docx(&main_part(&body))).unwrap();
     document.replace_paragraph_text("0000000E", "X").unwrap();
+    document.model_mut();
     let report = report_of(&document);
     assert!(report.whole_model_write);
     assert!(

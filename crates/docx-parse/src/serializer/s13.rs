@@ -2018,7 +2018,7 @@ impl StoryParts<'_> {
             let was_xml = &source[was.clone()];
             let now_xml = now.map_or("", |now| &xml[now.clone()]);
             let lost = if self.unplanned {
-                super::splice::fewer(&reported, was_xml, now_xml)
+                super::splice::dropped_from_paragraph(&reported, was_xml, now_xml)
             } else {
                 super::splice::dropped_structure(was_xml, now_xml)
             };
