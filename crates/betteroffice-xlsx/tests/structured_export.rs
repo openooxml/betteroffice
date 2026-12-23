@@ -440,6 +440,201 @@ fn to_json(value: &impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
 }
 
+fn symbol_styles() -> String {
+    format!(
+        r#"<styleSheet xmlns="{MAIN}">
+        <numFmts count="2"><numFmt numFmtId="164" formatCode="0;0;0;&quot;item &quot;@"/><numFmt numFmtId="165" formatCode="@*."/></numFmts>
+        <fonts count="3"><font><name val="Calibri"/></font><font><name val="Wingdings"/></font><font><name val="Symbol"/></font></fonts>
+        <cellXfs count="5"><xf fontId="0"/><xf fontId="1"/><xf fontId="2"/><xf fontId="1" numFmtId="164"/><xf fontId="1" numFmtId="165"/></cellXfs>
+        </styleSheet>"#
+    )
+}
+
+fn symbol_book(rows: &str) -> Vec<u8> {
+    one_sheet_package(
+        &format!("<sheetData>{rows}</sheetData>"),
+        &[],
+        vec![("xl/styles.xml", symbol_styles())],
+    )
+}
+
+#[test]
+fn symbol_fonts_change_only_the_exported_display_text() {
+    let bytes = symbol_book(concat!(
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>ü</t></is></c>"#,
+        r#"<c r="B1" s="1" t="inlineStr"><is><t>&#xF0FC;</t></is></c>"#,
+        r#"<c r="C1" s="2" t="inlineStr"><is><t>a</t></is></c>"#,
+        r#"<c r="D1" s="1" t="inlineStr"><is><r><t>ü</t></r><r><rPr><rFont val="Calibri"/></rPr><t>ü</t></r><r><t>ü</t></r></is></c>"#,
+        r#"<c r="E1" s="2" t="str"><f>"a"</f><v>a</v></c><c r="F1" s="1"><v>42</v></c>"#,
+        r#"<c r="G1" s="3" t="inlineStr"><is><t>ü</t></is></c>"#,
+        r#"<c r="H1" s="4" t="inlineStr"><is><t>ü</t></is></c>"#,
+        r#"<c r="I1" s="1" t="inlineStr"><is><r><rPr><sz val="0"/></rPr><t>ü</t></r></is></c></row>"#,
+        r#"<row r="2"><c r="A2" s="1" t="inlineStr"><is><t>&#xF0FF;</t></is></c></row>"#,
+        r#"<row r="3"><c r="A3" s="2" t="inlineStr"><is><t>&#xF0E6;</t></is></c></row>"#,
+    ));
+    let workbook = Workbook::open(&bytes).unwrap();
+    let live = workbook
+        .export_structured(&Default::default())
+        .unwrap()
+        .unwrap();
+    let content = export(&bytes, json!({}));
+    assert_eq!(live.content.sheets, content.sheets);
+    let cells = &content.sheets[0].cells;
+    let shown: Vec<_> = cells.iter().map(|c| c.display_text.as_str()).collect();
+    assert_eq!(
+        shown,
+        [
+            "✓", "✓", "α", "✓ü✓", "α", "42", "item ü", "ü", "ü", "\u{f0ff}", "\u{f0e6}"
+        ]
+    );
+    assert_eq!(
+        cells[0].value,
+        XlsxExportValue::Text { value: "ü".into() }
+    );
+    assert_eq!(cells[4].formula.as_deref(), Some(r#""a""#));
+    assert_eq!(cells[6].number_format, r#"0;0;0;"item "@"#);
+
+    let rendered = export_xlsx_markdown(&bytes, &Default::default(), &Default::default()).unwrap();
+    assert_eq!(
+        rendered,
+        render_xlsx_markdown(&content, &Default::default()).unwrap()
+    );
+    assert!(
+        rendered
+            .markdown
+            .contains("| 1 | ✓ | ✓ | α | ✓ü✓ | α | 42 | item ü |")
+    );
+    assert!(rendered.markdown.contains('\u{f0ff}'));
+    let notes = |md: &XlsxMarkdownContent| {
+        let message = "Symbol characters without a known Unicode character are written as stored.";
+        md.diagnostics
+            .iter()
+            .filter(|d| d.code == XlsxExportDiagnosticCode::MarkdownLossy && d.message == message)
+            .count()
+    };
+    assert_eq!(notes(&rendered), 1);
+    let first = XlsxMarkdownOptions {
+        max_rows: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(notes(&render_xlsx_markdown(&content, &first).unwrap()), 0);
+}
+
+#[test]
+fn restored_symbol_text_uses_the_original_runs() {
+    let runs = r#"<r><t>ü</t></r><r><rPr><rFont val="Calibri"/></rPr><t>ü</t></r>"#;
+    let inline = symbol_book(&format!(
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is>{runs}</is></c></row>"#
+    ));
+    let strings = format!(r#"<sst xmlns="{MAIN}"><si>{runs}</si></sst>"#);
+    let shared = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c></row></sheetData>"#,
+        &[],
+        vec![
+            ("xl/styles.xml", symbol_styles()),
+            ("xl/sharedStrings.xml", strings),
+        ],
+    );
+    let at = CellRef::new(0, 0);
+    let edit = |book: &mut Workbook, input: &str| {
+        book.edit_cell(SheetId(0), at, input, CalculationOptions::default())
+            .unwrap();
+    };
+    let check = |book: &Workbook, expected: &str| {
+        let live = book.export_structured(&Default::default()).unwrap().unwrap();
+        let saved = export(&book.save().unwrap(), json!({}));
+        assert_eq!(cell(&live.content, 0, "A1").display_text, expected);
+        assert_eq!(cell(&saved, 0, "A1").display_text, expected);
+    };
+    for bytes in [inline, shared] {
+        let mut book = Workbook::open(&bytes).unwrap();
+        check(&book, "✓ü");
+        edit(&mut book, "x");
+        book.undo(CalculationOptions::default()).unwrap();
+        check(&book, "✓ü");
+        edit(&mut book, "x");
+        edit(&mut book, "üü");
+        check(&book, "✓ü");
+        edit(&mut book, "ü");
+        check(&book, "✓");
+        let insert = Op::InsertRows {
+            sheet: SheetId(0),
+            at: 0,
+            count: 1,
+        };
+        let write = Op::SetCell {
+            sheet: SheetId(0),
+            at,
+            cell: CellState {
+                value: CellValue::Text { value: "üü".into() },
+                formula: None,
+                style: Some(1),
+            },
+        };
+        book.apply_ops(vec![insert, write], CalculationOptions::default())
+            .unwrap();
+        check(&book, "✓✓");
+    }
+}
+
+#[test]
+fn a_shared_run_can_supply_the_only_symbol_font() {
+    let strings = format!(
+        r#"<sst xmlns="{MAIN}"><si><r><rPr><rFont val="Calibri"/></rPr><t>été</t></r><r><rPr><rFont val="Symbol"/></rPr><t>a</t></r><r><t>b</t></r></si></sst>"#
+    );
+    let bytes = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#,
+        &[],
+        vec![("xl/sharedStrings.xml", strings)],
+    );
+    let content = export(&bytes, json!({}));
+    let first = cell(&content, 0, "A1");
+    assert_eq!(first.display_text, "étéαb");
+    let workbook = Workbook::open(&bytes).unwrap();
+    let validate = |text: &str| {
+        let request = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [{
+                "op": "setCellInputs", "target": batch_target(&first.anchor), "inputs": [["new"]],
+                "expect": {"cells": [[{"displayText": text}]]}
+            }]
+        }))
+        .unwrap();
+        workbook.validate_edits(&request).unwrap()
+    };
+    validate(first.display_text.as_str()).unwrap();
+    validate("étéab").unwrap();
+    assert_eq!(
+        validate("étéβb").unwrap_err().failure.code,
+        betteroffice_xlsx::EditFailureCode::ContentMismatch
+    );
+}
+
+#[test]
+fn symbol_byte_limits_count_the_characters_written() {
+    for (slot, limit, fits) in [("a", 6_000, false), ("\u{f061}", 12_800, true)] {
+        let stored = slot.repeat(2_200);
+        let bytes = symbol_book(&format!(
+            r#"<row r="1"><c r="A1" s="2" t="inlineStr"><is><t>{stored}</t></is></c></row>"#
+        ));
+        let bounded = export(&bytes, json!({"maxBytes": limit}));
+        assert!(serde_json::to_vec(&bounded).unwrap().len() <= limit);
+        assert_eq!(!bounded.truncated, fits);
+
+        let full = export_xlsx_markdown(&bytes, &Default::default(), &Default::default()).unwrap();
+        assert!(full.markdown.contains(&"α".repeat(2_200)));
+        let size = full.markdown.len();
+        for limit in [size - 1, size] {
+            let options = options(json!({"maxBytes": limit}));
+            let md = export_xlsx_markdown(&bytes, &options, &Default::default()).unwrap();
+            check_markdown(&md, limit, limit < size);
+            if limit == size {
+                assert_eq!(md, full);
+            }
+        }
+    }
+}
+
 #[test]
 fn exports_sparse_cells_with_values_formulas_and_display_text() {
     let content = export(&fixture(), json!({}));

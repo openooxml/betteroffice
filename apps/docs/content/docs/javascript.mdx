@@ -1251,8 +1251,9 @@ with `unsupported`.
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
-batch, and steps may combine content with formatting on the same cells but not
-write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
+batch. A `displayText` guard accepts the formatted text or the structured export's
+display text. Steps may combine content with formatting on the same cells but not
+write one property twice. `findText` searches the formatted text, ignoring case unless `matchCase` is set,
 and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
 and sheet ids belong to one session. Content writes, `patchStyle`
 and `setNumberFormat` refuse merged-cell followers and array-formula cells.
@@ -1468,7 +1469,8 @@ sheet or `null`. `exportXlsxStructured`, `exportXlsxMarkdown` and
 Cells carry a typed value, the formula without `=`, the engine's display text,
 the number format and merge membership; formula results are stored values
 marked `unverified`, `missing` (the file stored none and nothing has calculated
-since), `uncertain`, `cycle` or `limited`. Sheets also list merges,
+since), `uncertain`, `cycle` or `limited`. For text in a symbol font,
+`displayText` gives the characters a reader sees. Sheets also list merges,
 tables, hyperlinks, hidden row and column spans, and drawing objects as
 placeholders; defined names are listed read-only. Comments, rich-text formatting
 runs (the text is exported), sheet features such as conditional formatting, data

@@ -67,7 +67,10 @@ class TaggedValue(_TaggedValue, total=False):
 
 
 class CellGuard(TypedDict, total=False):
-    """Conditions on a cell's pre-batch state; an absent field imposes none."""
+    """Conditions on a cell's pre-batch state. Omitted fields impose no conditions.
+
+    ``displayText`` accepts the formatted text or the structured export's display text.
+    """
 
     value: TaggedValue
     formula: Optional[str]

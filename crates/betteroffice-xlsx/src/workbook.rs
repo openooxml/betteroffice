@@ -37,6 +37,7 @@ use self::hidden_sizes::{
     derive_replica_hidden_sizes, derive_source_hidden_sizes, dimension_changes, with_shared_model,
 };
 use self::proposals::{StagedProposal, proposal_edit_is_stale, proposal_targets};
+pub(crate) use self::rich_text::ExportText;
 use self::staging::PreparedCommit;
 
 use std::borrow::Cow;
@@ -1988,6 +1989,7 @@ impl Workbook {
                 .as_ref()
                 .map(PackageSlot::materialize)
                 .transpose()?,
+            text: self.export_text(),
             origins: &self.preserved.origins,
             shared_string_cells: &self.preserved.shared_string_cells,
             axes: &self.preserved.axes,
