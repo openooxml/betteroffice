@@ -111,6 +111,128 @@ async function reopenedStoryTexts(bytes: Uint8Array): Promise<Record<string, str
 describe('saving merged table cells after an earlier save', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
 
+  const documentXml = (bytes: Uint8Array) =>
+    new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  const numbers = (xml: string, pattern: RegExp) => Array.from(xml.matchAll(pattern), (match) => Number(match[1]));
+  const cellWidths = (xml: string) => numbers(xml, /<w:tcW\b[^>]*w:w="(\d+)"/g);
+  const gridWidths = (xml: string) => numbers(xml, /<w:gridCol\b[^>]*w:w="(\d+)"/g);
+
+  for (const [left, right, expected] of [
+    ['', '', ['']], ['', 'B', ['B']], ['A', '', ['A']], ['A', 'B', ['A', 'B']],
+  ] as const) {
+    it(`merges "${left}" and "${right}" without a blank line for an empty cell`, async () => {
+      const session = await opened(docx(table(paragraph(left), paragraph(right))));
+      try {
+        session.mergeCells(FIRST_ROW);
+        const saved = await saveYrsDocx(session);
+        expect(await reopenedStoryTexts(saved.bytes)).toEqual({ 'body:t0:r0c0': [...expected] });
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  for (const props of [
+    '<w:spacing w:after="0"/>', '<w:pStyle w:val="Normal"/>', '<w:rPr><w:lang w:val="en-GB"/></w:rPr>',
+    '<w:jc w:val="center"/>', '<w:keepNext/>',
+  ]) {
+    it(`merges empty cells formatted with ${props} into one paragraph that keeps it`, async () => {
+      const blank = `<w:p><w:pPr>${props}</w:pPr></w:p>`;
+      const session = await opened(docx(table(blank, blank)));
+      try {
+        session.mergeCells(FIRST_ROW);
+        const xml = documentXml((await saveYrsDocx(session)).bytes);
+        expect(xml.match(/<w:p(?=[\s/>])/g)).toHaveLength(1);
+        expect(xml).toContain(props);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  for (const [label, content, marker] of [
+    ['numbering', '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>', '<w:numId w:val="1"'],
+    ['a bookmark', '<w:bookmarkStart w:id="7" w:name="Here"/><w:bookmarkEnd w:id="7"/>', 'w:name="Here"'],
+  ] as const) {
+    it(`keeps an empty paragraph with ${label} in a merge`, async () => {
+      const session = await opened(docx(table(paragraph('First'), `<w:p>${content}</w:p>`)));
+      try {
+        session.mergeCells(FIRST_ROW);
+        const xml = documentXml((await saveYrsDocx(session)).bytes);
+        expect(xml.match(/<w:p(?=[\s/>])/g)).toHaveLength(2);
+        expect(xml).toContain(marker);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
+  it('keeps an empty paragraph with a comment in a merge', async () => {
+    const session = await opened(docx(table(paragraph('First'), '<w:p/>')));
+    try {
+      const story = 'body:t0:r0c1';
+      const at = { paraId: session.paragraphs(story)[0]!.paraId, offset: 0 };
+      session.addComment([{ story, start: at, end: at }], 'Ada', '2026-01-02', 'Fill in');
+      session.mergeCells(FIRST_ROW);
+      expect(session.paragraphs('body:t0:r0c0')).toHaveLength(2);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  for (const row of [0, 1]) {
+    it(`gives a merged cell in row ${row} the width of its columns and restores unequal ones on split`, async () => {
+      const widths = [1800, 3000, 4200];
+      const cells = widths.map((width) => cell('<w:p/>').replace('4680', String(width))).join('');
+      const body = '<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' +
+        widths.map((width) => `<w:gridCol w:w="${width}"/>`).join('') + '</w:tblGrid>' + `<w:tr>${cells}</w:tr>`.repeat(3) + '</w:tbl>';
+      const session = await opened(docx(body));
+      const anchor = { ...FIRST_ROW.anchor, row };
+      let merged: Uint8Array;
+      try {
+        session.mergeCells({ anchor, head: { ...FIRST_ROW.head, row } });
+        merged = (await saveYrsDocx(session)).bytes;
+      } finally {
+        session.destroy();
+      }
+      expect(cellWidths(documentXml(merged)).slice(row * 3, row * 3 + 2)).toEqual([4800, 4200]);
+      const again = await opened(merged);
+      try {
+        again.splitCell(anchor, 1, 2);
+        const xml = documentXml((await saveYrsDocx(again)).bytes);
+        expect(gridWidths(xml)).toEqual(widths);
+        expect(cellWidths(xml)).toEqual([...widths, ...widths, ...widths]);
+      } finally {
+        again.destroy();
+      }
+    });
+  }
+
+  for (const rows of [2, 3]) {
+    for (const second of ['', 'A2']) {
+      it(`saves a table of ${rows} rows without the row deleted after "${second}" was merged up from it`, async () => {
+        const row = (left: string, right: string) => `<w:tr>${cell(paragraph(left))}${cell(paragraph(right))}</w:tr>`;
+        const body = table(paragraph('A1'), paragraph('B1')).replace(
+          '</w:tbl>', row(second, 'B2') + (rows > 2 ? row('A3', 'B3') : '') + '</w:tbl>');
+        const session = await opened(docx(body));
+        try {
+          session.mergeCells({ anchor: FIRST_ROW.anchor, head: { ...FIRST_ROW.anchor, row: 1 } });
+          const deleted = { ...FIRST_ROW.head, row: 1 };
+          session.deleteRow({ anchor: deleted, head: deleted });
+          const { bytes } = await saveYrsDocx(session);
+          expect(documentXml(bytes).match(/<w:tr[ >]/g)).toHaveLength(rows - 1);
+          expect(await reopenedStoryTexts(bytes)).toEqual({
+            'body:t0:r0c0': second ? ['A1', second] : ['A1'],
+            'body:t0:r0c1': ['B1'],
+            ...(rows > 2 ? { 'body:t0:r1c0': ['A3'], 'body:t0:r1c1': ['B3'] } : {}),
+          });
+        } finally {
+          session.destroy();
+        }
+      });
+    }
+  }
+
   it('keeps the merged-in cell text', async () => {
     const session = await opened(
       docx(paragraph('Before') + table(paragraph('CellA'), paragraph('CellB')) + paragraph('After'))

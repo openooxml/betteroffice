@@ -52,7 +52,7 @@ const pictureHandles = [
   { handle: 'sw', x: 0, y: 1, cursor: 'sw-resize' },
   { handle: 'w', x: 0, y: 0.5, cursor: 'ew-resize' },
 ] as const;
-type TableBorderDrag = { id: string; axis: 'x' | 'y'; min: number; max: number; intent(delta: number): PeerlessPropertyIntent | null };
+type TableBorderDrag = { id: string; border: string; axis: 'x' | 'y'; min: number; max: number; intent(delta: number): PeerlessPropertyIntent | null };
 const pageLayouts = new WeakMap<readonly PageGeometry[], { width: number; height: number }>();
 
 function pageLayout(pages: readonly PageGeometry[]) {
@@ -682,7 +682,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const tableRowHandles = useMemo(() => canResizeTables ? tableRowResizeHandles(geometry, tablePageIndices) : [],
     [canResizeTables, geometry, tablePageIndices]);
   const tableDrag = useRef<(TableBorderDrag & { pointerId: number; start: number; scale: number; moved: boolean }) | null>(null);
-  const [tableDragPreview, setTableDragPreview] = useState<{ id: string; axis: 'x' | 'y'; delta: number } | null>(null);
+  const [tableDragPreview, setTableDragPreview] = useState<{ border: string; axis: 'x' | 'y'; delta: number } | null>(null);
   const [tableHover, setTableHover] = useState<{ id: string; axis: 'x' | 'y' } | null>(null);
   const tableAxis = (tableDragPreview ?? tableHover)?.axis;
   const tableDragOffset = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) =>
@@ -693,9 +693,9 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     tableDrag.current = null;
     setTableDragPreview(null);
   };
-  const columnDrag = (handle: TableResizeHandle): TableBorderDrag => ({ id: handle.id, axis: 'x', min: handle.minDelta, max: handle.maxDelta,
+  const columnDrag = (handle: TableResizeHandle): TableBorderDrag => ({ id: handle.id, border: handle.border, axis: 'x', min: handle.minDelta, max: handle.maxDelta,
     intent: (delta) => tableResizeIntent(binding.viewStore.getSnapshot().geometry, handle, delta) });
-  const rowDrag = (handle: TableRowHandle): TableBorderDrag => ({ id: handle.id, axis: 'y', min: handle.minDelta, max: Infinity,
+  const rowDrag = (handle: TableRowHandle): TableBorderDrag => ({ id: handle.id, border: handle.border, axis: 'y', min: handle.minDelta, max: Infinity,
     intent: (delta) => tableRowResizeIntent(binding.viewStore.getSnapshot().geometry, handle, delta) });
   const tableBorderAt = (event: PointerEvent<HTMLDivElement>): TableBorderDrag | null => {
     if (event.pointerType === 'touch' || (tableHandles.length === 0 && tableRowHandles.length === 0)) return null;
@@ -721,7 +721,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const moveTableDrag = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) => {
     if (!active.moved && Math.abs(tableDragOffset(active, event)) < TABLE_DRAG_SLOP_PX) return;
     active.moved = true;
-    setTableDragPreview({ id: active.id, axis: active.axis, delta: tableDragDelta(active, event) });
+    setTableDragPreview({ border: active.border, axis: active.axis, delta: tableDragDelta(active, event) });
   };
   const finishTableDrag = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) => {
     const intent = active.moved ? active.intent(tableDragDelta(active, event)) : null;
@@ -1005,7 +1005,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {tableHandles.map((handle) => {
           const page = pages.find(({ page }) => page.pageIndex === handle.pageIndex);
           if (!page) return null;
-          const dragging = tableDragPreview?.id === handle.id;
+          const dragging = tableDragPreview?.border === handle.border;
           const thickness = TABLE_HANDLE_PX / zoom;
           return <div key={handle.id} className={`${tableHandleClass[handle.kind]}${dragging ? ' dragging' : tableHover?.id === handle.id ? ' hovered' : ''}`} aria-hidden
             data-handle-type={handle.kind} data-column-edge={handle.columnEdge}
@@ -1016,7 +1016,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {tableRowHandles.map((handle) => {
           const page = pages.find(({ page }) => page.pageIndex === handle.pageIndex);
           if (!page) return null;
-          const dragging = tableDragPreview?.id === handle.id;
+          const dragging = tableDragPreview?.border === handle.border;
           const thickness = TABLE_HANDLE_PX / zoom;
           return <div key={handle.id} className={`layout-table-row-resize-handle${dragging ? ' dragging' : tableHover?.id === handle.id ? ' hovered' : ''}`} aria-hidden
             data-handle-type="row" data-row-index={handle.row}
