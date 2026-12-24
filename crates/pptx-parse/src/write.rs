@@ -14,6 +14,7 @@ use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, c
 use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
+    changed_marker_font,
 };
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
@@ -4212,11 +4213,10 @@ fn apply_paragraph_properties(
         }
     }
     let numbered = properties.child("buAutoNum").is_some();
-    let font = match &write.bullet {
-        Some(Bullet::AutoNumber { .. }) if !numbered => Some("+mj-lt"),
-        Some(Bullet::Character { .. }) if numbered => Some("Arial"),
-        _ => None,
-    };
+    let font = write
+        .bullet
+        .as_ref()
+        .and_then(|bullet| changed_marker_font(numbered, bullet));
     if font.is_some() {
         properties.children.retain(|child| {
             !matches!(

@@ -4651,6 +4651,7 @@ struct ContentParagraph {
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
+    bullet_font: Option<BulletFont>,
     margin_left: Option<i64>,
     indent: Option<i64>,
     runs: Vec<ContentRun>,
@@ -5337,6 +5338,9 @@ fn content_from_story(
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str(json).ok()),
+                        bullet_font: pptx_edit::paragraph::marker_font(
+                            source, &story.id, paragraph,
+                        ),
                         margin_left: paragraph.margin_left,
                         indent: paragraph.indent,
                         runs,
@@ -5509,6 +5513,7 @@ fn content_from_body(
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet: paragraph.properties.bullet.clone(),
+                bullet_font: None,
                 margin_left: None,
                 indent: None,
                 runs: paragraph
@@ -5635,6 +5640,7 @@ fn paragraph_sources<'a>(
         .map(move |(index, paragraph)| {
             let mut properties =
                 cascade.paragraph_properties(index, paragraph.level, paragraph.bullet.as_ref());
+            properties.bullet_font = paragraph.bullet_font.clone().or(properties.bullet_font);
             properties.margin_left = paragraph.margin_left.or(properties.margin_left);
             properties.indent = paragraph.indent.or(properties.indent);
             let end_properties = if paragraph.runs.is_empty() {

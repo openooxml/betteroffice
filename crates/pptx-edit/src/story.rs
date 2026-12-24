@@ -1480,13 +1480,7 @@ impl DeckSession {
         let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
         let text = text_in_range(&story, &txn, start, end);
-        let every = selected_pilcrows(
-            &story,
-            &txn,
-            story_id,
-            0,
-            final_pilcrow_index(&story, &txn)?,
-        );
+        let every = paragraph_projections(&story, &txn, story_id);
         for pilcrow in selected_pilcrows(&story, &txn, story_id, start, end) {
             match &json {
                 Some(json) => {
@@ -1498,7 +1492,7 @@ impl DeckSession {
             }
             let margins = every
                 .iter()
-                .position(|candidate| *candidate == pilcrow)
+                .position(|(_, candidate, _)| *candidate == pilcrow)
                 .and_then(|index| margins.get(index).copied().flatten());
             set_margins(&pilcrow, &mut txn, margins);
         }

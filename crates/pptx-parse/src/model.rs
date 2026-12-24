@@ -1024,6 +1024,15 @@ pub enum Bullet {
     None,
 }
 
+/// The font `bullet` brings to a paragraph that is `numbered` or not; `None` keeps the font.
+pub fn changed_marker_font(numbered: bool, bullet: &Bullet) -> Option<&'static str> {
+    match bullet {
+        Bullet::AutoNumber { .. } if !numbered => Some("+mj-lt"),
+        Bullet::Character { .. } if numbered => Some("Arial"),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextRun {

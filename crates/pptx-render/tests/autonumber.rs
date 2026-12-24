@@ -1,4 +1,4 @@
-use pptx_edit::DeckSession;
+use pptx_edit::{DeckSession, EditCtx};
 use pptx_parse::{Bullet, ShapeNode};
 use pptx_render::{PositionedTextLine, Primitive, SlideRenderer, SurfaceDisplayList};
 
@@ -216,4 +216,69 @@ fn automatic_numbers_are_stable_with_normal_and_shape_autofit() {
         .layout_slide(session.package(), &snapshot, 1)
         .unwrap();
     assert_eq!(first.display_list, second.display_list);
+}
+
+/// Every marker of `id` with its font and place.
+fn drawn_markers(session: &DeckSession, id: u32) -> Vec<(String, String, f32)> {
+    let snapshot = session.snapshot().unwrap();
+    let rendered = renderer()
+        .layout_slide(session.package(), &snapshot, 0)
+        .unwrap();
+    lines(&rendered.display_list, id)
+        .iter()
+        .flat_map(|line| &line.runs)
+        .filter(|run| run.start == run.end)
+        .map(|run| (run.text.clone(), run.font_family.clone(), run.x))
+        .collect()
+}
+
+#[test]
+fn a_changed_marker_is_drawn_as_it_is_saved() {
+    let context = EditCtx::local("test");
+    let number = Bullet::AutoNumber {
+        scheme: "romanUcPeriod".to_owned(),
+        start_at: 1,
+        restart: false,
+    };
+    let character = Bullet::Character {
+        value: "•".to_owned(),
+    };
+    for id in 10..=16 {
+        for enter in [false, true] {
+            for bullet in [None, Some(&Bullet::None), Some(&number), Some(&character)] {
+                let session = DeckSession::open(DECK, 300).unwrap();
+                let snapshot = session.snapshot().unwrap();
+                let shape = snapshot.slides[0].shapes.iter();
+                let shape = shape.clone().find(|shape| shape.source_id == id).unwrap();
+                let story = &shape.text_stories[0];
+                let text: usize = story
+                    .paragraphs
+                    .iter()
+                    .flat_map(|paragraph| &paragraph.runs)
+                    .map(|run| run.text.encode_utf16().count())
+                    .sum();
+                let mut end = (text + story.paragraphs.len() - 1) as u32;
+                if enter {
+                    session
+                        .insert_paragraph_break(&context, &story.id, end)
+                        .unwrap();
+                    end += 1;
+                    session
+                        .insert_text(&context, &story.id, end, "More", &Default::default())
+                        .unwrap();
+                    end += 4;
+                }
+                session
+                    .set_paragraph_bullet(&context, &story.id, 0, end, bullet)
+                    .unwrap();
+                let reopened = DeckSession::open(&session.save().unwrap(), 301).unwrap();
+                let mut drawn = [drawn_markers(&session, id), drawn_markers(&reopened, id)];
+                if enter {
+                    // The indent a new paragraph copies is only drawn once it is reopened.
+                    drawn.iter_mut().flatten().for_each(|marker| marker.2 = 0.0);
+                }
+                assert_eq!(drawn[0], drawn[1], "list {id}, enter {enter}, {bullet:?}");
+            }
+        }
+    }
 }

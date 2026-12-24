@@ -9,9 +9,9 @@ use ooxml_drawingml::{
     resolve_color_value_to_hex_with_theme, resolve_theme_font_ref,
 };
 use pptx_parse::{
-    Bullet, GraphicFrameData, ParagraphProperties, Placeholder, PptxPackage, Presentation,
-    RunProperties, ShapeNode, Slide, SlideLayout, SlideMaster, TextBody, TextParagraph, TextRun,
-    builtin_table_style,
+    Bullet, BulletFont, GraphicFrameData, ParagraphProperties, Placeholder, PptxPackage,
+    Presentation, RunProperties, ShapeNode, Slide, SlideLayout, SlideMaster, TextBody,
+    TextParagraph, TextRun, builtin_table_style,
 };
 use yrs::Transact;
 
@@ -199,11 +199,12 @@ pub(crate) fn inherited_strikes(
         .collect()
 }
 
-fn paragraph_strike(
-    cascade: &ParagraphCascade<'_>,
+/// The properties `paragraph` has in the file, and its place there.
+fn own_properties(
+    body: Option<&TextBody>,
     story_id: &str,
     paragraph: &ParagraphSnapshot,
-) -> Option<String> {
+) -> (Option<ParagraphProperties>, Option<usize>) {
     let source = paragraph.source_paragraphs.first();
     let xml = match source {
         Some(source) => source.xml.as_deref(),
@@ -217,13 +218,33 @@ fn paragraph_strike(
     let own = if let Some(xml) = xml {
         pptx_parse::text_paragraph_properties(xml).ok()
     } else if source.is_none() {
-        cascade
-            .primary
-            .and_then(|body| source_index.and_then(|index| body.paragraphs.get(index)))
+        body.and_then(|body| source_index.and_then(|index| body.paragraphs.get(index)))
             .map(|paragraph| paragraph.properties.clone())
     } else {
         None
     };
+    (own, source_index)
+}
+
+/// The font saving gives a marker that became a number or stopped being one.
+pub fn marker_font(
+    body: Option<&TextBody>,
+    story_id: &str,
+    paragraph: &ParagraphSnapshot,
+) -> Option<BulletFont> {
+    let bullet = serde_json::from_str(paragraph.bullet_json.as_deref()?).ok()?;
+    let own = own_properties(body, story_id, paragraph).0;
+    let numbered = own.is_some_and(|own| matches!(own.bullet, Some(Bullet::AutoNumber { .. })));
+    pptx_parse::changed_marker_font(numbered, &bullet)
+        .map(|font| BulletFont::Typeface(font.to_owned()))
+}
+
+fn paragraph_strike(
+    cascade: &ParagraphCascade<'_>,
+    story_id: &str,
+    paragraph: &ParagraphSnapshot,
+) -> Option<String> {
+    let (own, source_index) = own_properties(cascade.primary, story_id, paragraph);
     let primary = TextBody {
         list_style: cascade
             .primary
@@ -1071,8 +1092,8 @@ pub struct ParagraphCascade<'a> {
 }
 
 impl ParagraphCascade<'_> {
-    /// The effective properties of paragraph `index` at `level`. An `authored` bullet replaces the
-    /// inherited one.
+    /// The effective properties of paragraph `index` at `level`. `authored` is the paragraph's own
+    /// bullet; without one it inherits.
     pub fn properties(
         &self,
         index: usize,
@@ -1099,10 +1120,14 @@ impl ParagraphCascade<'_> {
                 .get_or_insert_with(RunProperties::default)
                 .color = Some(color.clone());
         }
-        for body in [self.master, self.layout, self.primary]
-            .into_iter()
-            .flatten()
-        {
+        for (body, own) in [
+            (self.master, false),
+            (self.layout, false),
+            (self.primary, true),
+        ] {
+            let Some(body) = body else {
+                continue;
+            };
             if let Some(source) = &body.default_list_style {
                 merge_paragraph_properties(&mut properties, source);
             }
@@ -1115,28 +1140,17 @@ impl ParagraphCascade<'_> {
                 .or_else(|| body.paragraphs.get(level as usize))
                 .map(|paragraph| &paragraph.properties)
             {
+                let inherited = own.then(|| properties.bullet.clone());
                 merge_paragraph_properties(&mut properties, source);
+                if let Some(inherited) = inherited {
+                    properties.bullet = inherited;
+                }
             }
         }
         if let Some(Bullet::AutoNumber { restart, .. }) = &mut properties.bullet {
-            *restart = self
-                .primary
-                .and_then(|body| body.paragraphs.get(index))
-                .is_some_and(|paragraph| {
-                    matches!(
-                        paragraph.properties.bullet,
-                        Some(Bullet::AutoNumber { restart: true, .. })
-                            | Some(Bullet::AutoNumber { start_at: 2.., .. })
-                    )
-                });
+            *restart = false;
         }
         if let Some(authored) = authored {
-            if matches!(authored, Bullet::AutoNumber { .. })
-                && !matches!(properties.bullet, Some(Bullet::AutoNumber { .. }))
-            {
-                properties.bullet_font =
-                    Some(pptx_parse::BulletFont::Typeface(NUMBER_FONT.to_owned()));
-            }
             properties.bullet = Some(authored.clone());
             if let Some(Bullet::AutoNumber {
                 restart, start_at, ..
@@ -1337,9 +1351,6 @@ impl ListCounters {
         }
     }
 }
-
-/// The theme font PowerPoint gives a list number.
-const NUMBER_FONT: &str = "+mj-lt";
 
 /// Formats a Latin, Roman or decimal `ST_TextAutonumberScheme` marker; `None` for any other
 /// scheme.

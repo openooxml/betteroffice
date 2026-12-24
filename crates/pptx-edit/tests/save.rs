@@ -1220,3 +1220,17 @@ fn an_invalid_bullet_is_rejected() {
         ));
     }
 }
+
+#[test]
+fn an_empty_last_paragraph_gets_room_for_its_marker() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One\n");
+    session
+        .set_paragraph_bullet(&context(), &story_id, 4, 4, Some(&numbers(1)))
+        .unwrap();
+    let story = session.story(&story_id).unwrap();
+    assert_eq!(story.paragraphs[0].margin_left, None);
+    let room = story.paragraphs[1].margin_left.unwrap();
+    assert!(room > 0);
+    assert_eq!(story.paragraphs[1].indent, Some(-room));
+}
