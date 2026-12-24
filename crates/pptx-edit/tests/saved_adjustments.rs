@@ -2,23 +2,37 @@
 
 use std::collections::BTreeMap;
 
-use ooxml_drawingml::preset_geometry_adjustment_list;
 use pptx_edit::{DeckSession, EditCtx, PresetShapeDraft, ShapeRect};
 
 const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 
-/// Presets with several adjustments, or with `hf` and `vf` beside theirs.
-const PRESETS: &str = "pentagon hexagon heptagon decagon star5 star6 star7 star10 round2SameRect \
-    round2DiagRect snipRoundRect snip2SameRect snip2DiagRect pie blockArc chord arc rightArrow \
-    leftArrow upArrow downArrow stripedRightArrow notchedRightArrow bentUpArrow leftRightArrow \
-    upDownArrow leftUpArrow leftRightUpArrow quadArrow leftArrowCallout rightArrowCallout \
-    upArrowCallout downArrowCallout leftRightArrowCallout upDownArrowCallout quadArrowCallout \
-    bentArrow uturnArrow circularArrow leftCircularArrow leftRightCircularArrow curvedRightArrow \
-    curvedLeftArrow curvedUpArrow curvedDownArrow swooshArrow halfFrame corner leftBrace \
-    rightBrace bentConnector4 bentConnector5 curvedConnector4 curvedConnector5 callout1 callout2 \
-    callout3 accentCallout1 borderCallout2 accentBorderCallout3 wedgeRectCallout \
-    wedgeRoundRectCallout wedgeEllipseCallout cloudCallout ribbon ribbon2 ellipseRibbon \
-    ellipseRibbon2 leftRightRibbon wave doubleWave gear6 gear9 mathDivide mathEqual mathNotEqual";
+/// The adjustments ECMA-376 defines for presets that have more than one.
+const PRESETS: &[(&str, &str)] = &[
+    ("adj vf", "hexagon"),
+    ("adj hf vf", "star5 star7"),
+    ("adj hf", "star6 star10"),
+    (
+        "adj1 adj2",
+        "round2SameRect round2DiagRect snipRoundRect snip2SameRect snip2DiagRect pie chord arc rightArrow leftArrow upArrow downArrow stripedRightArrow notchedRightArrow leftRightArrow upDownArrow swooshArrow halfFrame corner leftBrace rightBrace bentConnector4 curvedConnector4 wedgeRectCallout wedgeEllipseCallout cloudCallout ribbon ribbon2 wave doubleWave gear6 gear9 mathEqual",
+    ),
+    (
+        "adj1 adj2 adj3",
+        "blockArc bentUpArrow leftUpArrow leftRightUpArrow quadArrow curvedRightArrow curvedLeftArrow curvedUpArrow curvedDownArrow bentConnector5 curvedConnector5 wedgeRoundRectCallout ellipseRibbon ellipseRibbon2 leftRightRibbon mathDivide mathNotEqual",
+    ),
+    (
+        "adj1 adj2 adj3 adj4",
+        "leftArrowCallout rightArrowCallout upArrowCallout downArrowCallout leftRightArrowCallout upDownArrowCallout quadArrowCallout bentArrow callout1 accentCallout1",
+    ),
+    (
+        "adj1 adj2 adj3 adj4 adj5",
+        "uturnArrow circularArrow leftCircularArrow leftRightCircularArrow",
+    ),
+    ("adj1 adj2 adj3 adj4 adj5 adj6", "callout2 borderCallout2"),
+    (
+        "adj1 adj2 adj3 adj4 adj5 adj6 adj7 adj8",
+        "callout3 accentBorderCallout3",
+    ),
+];
 
 const SLIDE: &str = "ppt/slides/slide1.xml";
 
@@ -97,13 +111,6 @@ fn saved(bytes: &[u8]) -> BTreeMap<String, Guides> {
         .collect()
 }
 
-fn defaults(geometry: &str) -> Guides {
-    preset_geometry_adjustment_list(geometry)
-        .into_iter()
-        .map(|(name, value)| (name, (value * 100_000.0).round() as i64))
-        .collect()
-}
-
 #[test]
 fn new_stars_and_polygons_save_the_values_of_the_standard() {
     let session = open(DECK);
@@ -137,26 +144,42 @@ fn new_stars_and_polygons_save_the_values_of_the_standard() {
 
 #[test]
 fn a_changed_adjustment_is_saved_with_the_others() {
-    let session = open(DECK);
-    let mut expected = BTreeMap::new();
-    for geometry in PRESETS.split_whitespace() {
-        let shape_id = add(&session, geometry);
-        let mut guides = defaults(geometry);
-        assert!(guides.len() > 1 || geometry == "decagon", "{geometry}");
-        let Some(name) = guides.keys().rfind(|name| name.starts_with("adj")).cloned() else {
-            continue;
-        };
-        let value = adjust(&session, &shape_id, &name, 0.2);
-        guides.insert(name, value);
-        expected.insert(geometry.to_owned(), guides);
+    for change_last in [false, true] {
+        let session = open(DECK);
+        let mut expected = Vec::new();
+        for (names, presets) in PRESETS {
+            for geometry in presets.split(' ') {
+                let names: Vec<_> = names.split(' ').collect();
+                let mut own = names.iter().filter(|name| name.starts_with("adj"));
+                let changed = if change_last {
+                    own.next_back()
+                } else {
+                    own.next()
+                };
+                let changed = *changed.unwrap();
+                let shape_id = add(&session, geometry);
+                let value = adjust(&session, &shape_id, changed, 0.2);
+                expected.push((geometry, names, changed, value));
+            }
+        }
+        let bytes = session.save().unwrap();
+        let saved = saved(&bytes);
+        for (geometry, names, changed, value) in expected {
+            let guides = &saved[geometry];
+            assert!(guides.keys().eq(&names), "{geometry} {guides:?}");
+            assert_eq!(guides[changed], value, "{geometry}");
+        }
+        for geometry in [
+            "leftRightArrow",
+            "upDownArrow",
+            "bentConnector4",
+            "curvedConnector4",
+        ] {
+            let other = if change_last { "adj1" } else { "adj2" };
+            assert_eq!(saved[geometry][other], 50_000, "{geometry}");
+        }
+        assert_eq!(open(&bytes).save().unwrap(), bytes);
     }
-    let bytes = session.save().unwrap();
-    let saved_guides = saved(&bytes);
-    for (geometry, guides) in &expected {
-        assert_eq!(&saved_guides[geometry], guides, "{geometry}");
-    }
-    let reopened = open(&bytes);
-    assert_eq!(reopened.save().unwrap(), bytes);
 }
 
 #[test]
