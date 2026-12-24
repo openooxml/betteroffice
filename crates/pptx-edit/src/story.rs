@@ -11,8 +11,10 @@ use yrs::{
     TextPrelim, TextRef, Transact, TransactionMut, WriteTxn,
 };
 
+use crate::deck::SeedMarks;
 use crate::links::{self, Link};
 use crate::model::validate_xml_text;
+use crate::theme_links::{self, THEME_COLOR, ThemeLinks, set_theme_color};
 use crate::{
     CaretAnchor, DeckSession, EditError, EditResult, KIND, PARA_ID, PILCROW_KIND,
     ParagraphSnapshot, ParagraphSource, STORIES, StorySnapshot, TextCaps, TextReceipt,
@@ -143,14 +145,14 @@ pub(crate) fn seed_story(
     story_id: &str,
     body: &TextBody,
     theme: Option<&Theme>,
-    links: bool,
+    marks: SeedMarks,
 ) -> EditResult<()> {
     let story = stories.insert(txn, story_id, TextPrelim::new(""));
     if body.paragraphs.is_empty() {
         append_pilcrow(&story, txn, &format!("para:{story_id}:0"), None, 0, None);
         return Ok(());
     }
-    if links
+    if marks.links
         && body
             .paragraphs
             .iter()
@@ -161,7 +163,7 @@ pub(crate) fn seed_story(
             txn.get_or_insert_map(crate::META)
                 .insert(txn, links::FILLED, true);
         }
-        return seed_linked_story(&story, txn, story_id, body, theme);
+        return seed_linked_story(&story, txn, story_id, body, theme, marks);
     }
     for (paragraph_index, paragraph) in body.paragraphs.iter().enumerate() {
         for run in &paragraph.runs {
@@ -169,6 +171,9 @@ pub(crate) fn seed_story(
                 let style = style_from_run_properties(&run.properties, theme);
                 let index = story.len(txn);
                 insert_styled_text(&story, txn, index, &run.text, &style, false, None);
+                if marks.theme_colors {
+                    theme_links::seed_color(&story, txn, index, run, &style);
+                }
             }
         }
         let bullet_json = paragraph
@@ -196,6 +201,7 @@ fn seed_linked_story(
     story_id: &str,
     body: &TextBody,
     theme: Option<&Theme>,
+    marks: SeedMarks,
 ) -> EditResult<()> {
     // Prepending keeps yrs from walking all preceding format markers for each run.
     for (index, paragraph) in body.paragraphs.iter().enumerate().rev() {
@@ -228,6 +234,9 @@ fn seed_linked_story(
             let style = style_from_run_properties(&run.properties, theme);
             insert_styled_text(story, txn, 0, &run.text, &style, false, None);
             set_link(story, txn, 0, &run.text, link.as_ref().map(Link::attribute));
+            if marks.theme_colors {
+                theme_links::seed_color(story, txn, 0, run, &style);
+            }
         }
         if fields.iter().any(Option::is_some) {
             fields.reverse();
@@ -379,15 +388,20 @@ fn styled_characters<'a>(
 enum TextInsertion<'a> {
     Typing,
     #[cfg(feature = "engine")]
-    Input(Option<Any>, u32),
+    Input {
+        link: Option<Any>,
+        end: u32,
+        color_chosen: bool,
+    },
     WithEastAsian {
         family: Option<&'a str>,
+        theme: ThemeLinks,
         inherit_strike: bool,
         link: Option<Any>,
     },
 }
 
-fn paragraph_offsets(story: &StorySnapshot) -> Vec<u32> {
+pub(crate) fn paragraph_offsets(story: &StorySnapshot) -> Vec<u32> {
     story
         .paragraphs
         .iter()
@@ -628,13 +642,14 @@ impl DeckSession {
                     self.remove_replacement_paragraph(context, story_id, marker, suffix == 0)?;
                 }
             }
-            let (current, east_asian_fonts, marks) = {
+            let (current, east_asian_fonts, marks, diffs) = {
                 let txn = self.doc.transact();
                 let story = story_ref(&txn, story_id)?;
                 (
                     snapshot_story(&story, &txn, story_id)?,
                     story_east_asian_fonts(&story, &txn),
                     links::story_links(&story, &txn)?,
+                    story.diff(&txn, YChange::identity),
                 )
             };
             if current.paragraphs.len() != new_count {
@@ -732,15 +747,36 @@ impl DeckSession {
                     old_fonts[source]
                         .filter(|_| old[source].1.font_family == draft[target].1.font_family)
                 };
+                let old_colors = character_attrs(&diffs, starts[index]);
+                let replacement_color = |position: usize| {
+                    let target = styled_prefix + position;
+                    let color = draft[target].1.color.as_deref()?;
+                    let source = if target < text_prefix {
+                        Some(target)
+                    } else if target >= draft.len() - text_suffix {
+                        Some(old.len() - (draft.len() - target))
+                    } else {
+                        None
+                    };
+                    source
+                        .filter(|&source| old[source].1.color.as_deref() == Some(color))
+                        .map(|source| old_colors[source].and_then(theme_links::mark))
+                        .unwrap_or_else(|| {
+                            theme_links::mark_for_color(old_colors.iter().copied(), color)
+                        })
+                };
                 let mut cursor = 0;
                 while cursor < middle.len() {
                     let style = middle[cursor].1;
                     let font = replacement_font(cursor);
+                    let color = replacement_color(cursor);
                     let count = middle[cursor..]
                         .iter()
                         .enumerate()
                         .take_while(|(index, (_, candidate))| {
-                            *candidate == style && replacement_font(cursor + *index) == font
+                            *candidate == style
+                                && replacement_font(cursor + *index) == font
+                                && replacement_color(cursor + *index) == color
                         })
                         .count();
                     let text: String = middle[cursor..cursor + count]
@@ -749,6 +785,7 @@ impl DeckSession {
                         .collect();
                     let mode = TextInsertion::WithEastAsian {
                         family: font,
+                        theme: ThemeLinks { color, font: None },
                         inherit_strike: false,
                         link: None,
                     };
@@ -954,7 +991,11 @@ impl DeckSession {
             (link, joins)
         };
         if !joins && !text.contains('\n') {
-            let mode = TextInsertion::Input(link, end);
+            let mode = TextInsertion::Input {
+                link,
+                end,
+                color_chosen,
+            };
             return self.insert_text_with_style(context, story_id, start, text, (style, mode));
         }
         let stage = self.stage()?;
@@ -970,7 +1011,11 @@ impl DeckSession {
                 offset += 1;
             }
             if !line.is_empty() {
-                let mode = TextInsertion::Input(link.clone(), offset);
+                let mode = TextInsertion::Input {
+                    link: link.clone(),
+                    end: offset,
+                    color_chosen,
+                };
                 offset = stage
                     .insert_text_with_style(context, story_id, offset, line, (style, mode))?
                     .end;
@@ -1010,10 +1055,12 @@ impl DeckSession {
         } else {
             (None, None)
         };
+        let theme = self.theme_links(story_id, start..end, style)?;
         self.delete_text(context, story_id, start, end)?;
         if !text.is_empty() {
             let mode = TextInsertion::WithEastAsian {
                 family: family.as_deref(),
+                theme,
                 inherit_strike: true,
                 link,
             };
@@ -1037,6 +1084,18 @@ impl DeckSession {
         } else {
             Vec::new()
         };
+        let theme = match &mode {
+            TextInsertion::Typing => self.theme_links(story_id, index..index, style)?,
+            #[cfg(feature = "engine")]
+            TextInsertion::Input {
+                end, color_chosen, ..
+            } => {
+                let mut theme = self.theme_links(story_id, index..*end, style)?;
+                theme.color.take_if(|_| *color_chosen);
+                theme
+            }
+            TextInsertion::WithEastAsian { .. } => ThemeLinks::default(),
+        };
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
         let final_pilcrow = final_pilcrow_index(&story, &txn)?;
@@ -1047,7 +1106,7 @@ impl DeckSession {
             });
         }
         #[cfg(feature = "engine")]
-        if let TextInsertion::Input(_, end) = &mode
+        if let TextInsertion::Input { end, .. } = &mode
             && *end > index
         {
             story.remove_range(&mut txn, index, *end - index);
@@ -1068,14 +1127,14 @@ impl DeckSession {
             if clear_strike {
                 style.strike = None;
             }
-            let typing_font = || {
-                inserted_east_asian_font(
-                    font_at(&diffs, index.saturating_sub(1)),
-                    style.font_family.as_deref(),
-                    || uses_east_asian_slot(text),
-                )
-            };
-            let (east_asian, inherit_strike, link) = match mode {
+            let typing_font = inserted_east_asian_font(
+                font_at(&diffs, index.saturating_sub(1)),
+                style.font_family.as_deref(),
+                theme.font.as_deref(),
+                || uses_east_asian_slot(text),
+            )
+            .map(str::to_owned);
+            let (east_asian, inherit_strike, link, theme) = match mode {
                 TextInsertion::Typing => {
                     let color = style.color.as_deref();
                     let link = if context.origin == crate::EditOrigin::Local {
@@ -1083,16 +1142,20 @@ impl DeckSession {
                     } else {
                         link_in_range(&diffs, index, index, color)
                     };
-                    (typing_font(), true, link)
+                    (typing_font, true, link, theme)
                 }
                 #[cfg(feature = "engine")]
-                TextInsertion::Input(mark, _) => (typing_font(), true, mark),
+                TextInsertion::Input { link, .. } => (typing_font, true, link, theme),
                 TextInsertion::WithEastAsian {
                     family,
+                    theme,
                     inherit_strike,
                     link,
-                } => (family, inherit_strike, link),
+                } => (family.map(str::to_owned), inherit_strike, link, theme),
             };
+            if theme.font.is_some() {
+                style.font_family = theme.font;
+            }
             insert_styled_text(
                 &story,
                 &mut txn,
@@ -1100,9 +1163,10 @@ impl DeckSession {
                 text,
                 &style,
                 inherit_strike && !clear_strike,
-                east_asian,
+                east_asian.as_deref(),
             );
             set_link(&story, &mut txn, index, text, link.clone());
+            set_theme_color(&story, &mut txn, index, text, theme.color);
             if context.origin == crate::EditOrigin::Local {
                 self.typing_link
                     .replace(link.map(|mark| (story_id.to_owned(), index + length, mark)));
@@ -1296,6 +1360,10 @@ impl DeckSession {
                     let attrs = Attrs::from([(Arc::from(key), value)]);
                     story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
                 }
+            }
+            if patch.color.is_some() {
+                let attrs = Attrs::from([(Arc::from(THEME_COLOR), Any::Null)]);
+                story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
             }
             if let Some(family) = patch.font_family.as_deref() {
                 let segment_text = text_in_range(&story, &txn, segment_start, segment_end);
@@ -1697,6 +1765,7 @@ fn visible_runs<T: ReadTxn>(
             let merge = if matches!(diff.insert, Out::Any(Any::String(_))) {
                 if let Some(attrs) = diff.attributes.as_mut() {
                     attrs.remove("link");
+                    attrs.remove(THEME_COLOR);
                     if attrs.is_empty() {
                         diff.attributes = None;
                     }
@@ -2183,6 +2252,24 @@ fn replacement_link(links: &[Option<Any>], start: usize, end: usize) -> Option<A
         .then(|| first.clone())
 }
 
+/// The attributes of every character of the paragraph starting at `start`.
+fn character_attrs(diffs: &[Diff<YChange>], start: u32) -> Vec<Option<&Attrs>> {
+    let mut offset = 0;
+    let mut characters = Vec::new();
+    for diff in diffs {
+        if let Out::Any(Any::String(text)) = &diff.insert {
+            if offset >= start {
+                let attrs = diff.attributes.as_deref();
+                characters.extend(text.chars().map(|_| attrs));
+            }
+        } else if offset >= start {
+            break;
+        }
+        offset += out_len(&diff.insert);
+    }
+    characters
+}
+
 fn color_at(diffs: &[Diff<YChange>], index: u32) -> Option<&str> {
     let mut offset = 0;
     for diff in diffs {
@@ -2317,11 +2404,14 @@ fn font_at(diffs: &[Diff<YChange>], index: u32) -> Option<(Option<&str>, Option<
 fn inserted_east_asian_font<'a>(
     anchor: Option<(Option<&str>, Option<&'a str>)>,
     family: Option<&'a str>,
+    theme_font: Option<&str>,
     uses_east_asian: impl FnOnce() -> bool,
 ) -> Option<&'a str> {
     let family = family?;
     let (anchor_latin, anchor_east_asian) = anchor?;
-    if anchor_latin == Some(family) {
+    let continues_theme_font =
+        theme_font.is_some_and(|font| anchor_latin.is_none_or(|latin| latin == font));
+    if anchor_latin == Some(family) || continues_theme_font {
         anchor_east_asian
     } else {
         uses_east_asian().then_some(family)

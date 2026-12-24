@@ -510,6 +510,8 @@ impl DeckSession {
                 .map_err(|_| EditError::StoryNotFound(key.clone()))?;
             materialize_paragraph_joins(&story, &mut txn, &source_id)?;
             let prefix = format!("para:{source_key}:");
+            let donor_theme_color = text
+                .and_then(|_| crate::theme_links::first_mark(&story.diff(&txn, YChange::identity)));
             let mut paragraph_index = 0;
             for diff in story.diff(&txn, YChange::identity) {
                 if let Out::YMap(marker) = diff.insert {
@@ -522,6 +524,13 @@ impl DeckSession {
                     if text.is_some()
                         && let Some(run) = snapshot.paragraphs[paragraph_index].runs.first()
                     {
+                        if let Some(mark) = &donor_theme_color {
+                            marker.insert(
+                                &mut txn,
+                                crate::theme_links::EMPTY_THEME_COLOR,
+                                mark.clone(),
+                            );
+                        }
                         marker.insert(
                             &mut txn,
                             "emptyStyleJson",
@@ -574,6 +583,13 @@ impl DeckSession {
                         donor_east_asian.as_deref(),
                     );
                     crate::story::set_link(&story, &mut txn, 0, text, None);
+                    crate::theme_links::set_theme_color(
+                        &story,
+                        &mut txn,
+                        0,
+                        text,
+                        donor_theme_color,
+                    );
                 }
                 let snapshot = snapshot_story(&story, &txn, key)?;
                 new_cell_refs.push(project_paragraph_id(

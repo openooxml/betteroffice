@@ -44,6 +44,7 @@ mod target;
 #[cfg(feature = "test-counters")]
 #[doc(hidden)]
 pub mod test_counters;
+mod theme_links;
 mod undo;
 
 pub use batch::{
@@ -326,6 +327,7 @@ impl DeckSession {
             source_run_properties::import_source(&self, &mut import, property)?;
         }
         source_run_properties::import_links(&self, &mut import)?;
+        theme_links::import_source(&self, import.source)?;
         story::import_source_numbering_restarts(&self.doc, import.source)?;
         outline_gradients::import_source(&self, &mut import)?;
         import.sync_package_json(&self.doc, self.package())?;

@@ -18,6 +18,7 @@ use crate::deck::{baseline_snapshot, is_connector_geometry};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
 use crate::links::{self, ParagraphLinks, SlideLinks};
 use crate::paragraph::find_placeholder;
+use crate::theme_links::{ColorSpans, color_spans};
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditError, EditResult, ParagraphSnapshot,
     ShapeKind, ShapeSnapshot, SlideSnapshot, StorySnapshot, TextRunSnapshot,
@@ -65,6 +66,7 @@ impl DeckSession {
             self.added_parts.replace(Vec::new());
             return Ok(bytes);
         }
+        let theme_colors = collect_theme_colors(self, &current, &baseline, &fonts)?;
         let autofit = resolve(&current, &baseline)?;
         let copy_origins = comment_copy_origins(&self.doc.transact())?;
         let deck = deck_write(
@@ -73,7 +75,11 @@ impl DeckSession {
             self,
             &autofit,
             &copy_origins,
-            &RunData { fonts, colors },
+            &RunData {
+                fonts,
+                colors,
+                theme_colors,
+            },
         )?;
         let mut added = self.added_parts.take();
         let saved = pptx_parse::write_pptx_with_edits_reusing(&self.package, &deck, &mut added);
@@ -89,6 +95,38 @@ type LinkColors = HashMap<String, Vec<Vec<LinkTextColor>>>;
 struct RunData {
     fonts: EastAsianFonts,
     colors: LinkColors,
+    theme_colors: ThemeColors,
+}
+
+type ThemeColors = HashMap<String, ColorSpans>;
+
+/// The theme colours of the text on slides that will not be kept as they are.
+fn collect_theme_colors(
+    session: &DeckSession,
+    current: &DeckSnapshot,
+    baseline: &DeckSnapshot,
+    fonts: &EastAsianFonts,
+) -> EditResult<ThemeColors> {
+    let baseline: HashMap<_, _> = baseline
+        .slides
+        .iter()
+        .map(|slide| (slide.id.as_str(), slide))
+        .collect();
+    let txn = session.doc.transact();
+    let mut colors = HashMap::new();
+    for slide in &current.slides {
+        let changed = baseline.get(slide.id.as_str()) != Some(&slide);
+        links::visit(&slide.shapes, &mut |_, story| {
+            if changed || fonts.contains_key(&story.id) {
+                let spans = color_spans(&crate::story::story_ref(&txn, &story.id)?, &txn);
+                if spans.iter().flatten().any(|(_, color)| color.is_some()) {
+                    colors.insert(story.id.clone(), spans);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(colors)
 }
 
 pub(crate) fn collect_run_data(
@@ -307,7 +345,7 @@ fn deck_write(
                 shapes: slide
                     .shapes
                     .iter()
-                    .map(|shape| shape_add(shape, autofit, &context, &run_data.fonts))
+                    .map(|shape| shape_add(shape, autofit, &context, run_data))
                     .collect::<EditResult<Vec<_>>>()?,
                 background: slide.background.clone().map(Box::new),
             },
@@ -735,12 +773,7 @@ fn shape_writes(
                     )?),
                 }
             }
-            None => ShapeWrite::Add(Box::new(shape_add(
-                shape,
-                autofit,
-                context,
-                &run_data.fonts,
-            )?)),
+            None => ShapeWrite::Add(Box::new(shape_add(shape, autofit, context, run_data)?)),
         };
         writes.push(write);
     }
@@ -891,7 +924,12 @@ fn shape_patch(
         patch.texts.push(TextWrite {
             target,
             autofit,
-            paragraphs: paragraph_writes(story, base_story, story_ea_fonts)?,
+            paragraphs: paragraph_writes(
+                story,
+                base_story,
+                story_ea_fonts,
+                run_data.theme_colors.get(&story.id),
+            )?,
         });
     }
     if shape.children != base.children
@@ -969,6 +1007,7 @@ fn paragraph_writes(
     story: &StorySnapshot,
     baseline: Option<&StorySnapshot>,
     east_asian_fonts: Option<&[Vec<Option<String>>]>,
+    theme_colors: Option<&ColorSpans>,
 ) -> EditResult<Vec<ParagraphWrite>> {
     let baseline_paragraphs: HashMap<&str, &ParagraphSnapshot> = baseline
         .into_iter()
@@ -1029,20 +1068,57 @@ fn paragraph_writes(
             alignment: paragraph.alignment.clone(),
             level: paragraph.level,
             bullet,
-            runs: paragraph
-                .runs
-                .iter()
-                .enumerate()
-                .map(|(run_index, run)| {
-                    let ea = paragraph_ea_fonts
-                        .and_then(|runs| runs.get(run_index))
-                        .and_then(Clone::clone);
-                    run_write(run, ea)
-                })
-                .collect(),
+            runs: run_writes(
+                paragraph,
+                paragraph_ea_fonts,
+                theme_colors.and_then(|paragraphs| paragraphs.get(paragraph_index)),
+            ),
         });
     }
     Ok(writes)
+}
+
+/// A paragraph's runs, split where the theme colour behind the shown colour changes.
+fn run_writes(
+    paragraph: &ParagraphSnapshot,
+    east_asian_fonts: Option<&[Option<String>]>,
+    theme_colors: Option<&Vec<(usize, Option<ColorValue>)>>,
+) -> Vec<RunWrite> {
+    let mut spans = theme_colors.into_iter().flatten().cloned();
+    let mut span = spans.next();
+    let mut writes = Vec::with_capacity(paragraph.runs.len());
+    for (index, run) in paragraph.runs.iter().enumerate() {
+        let east_asian = east_asian_fonts
+            .and_then(|fonts| fonts.get(index))
+            .and_then(Clone::clone);
+        let write = run_write(run, east_asian);
+        let mut text = run.text.as_str();
+        while let Some((left, color)) = &mut span
+            && !text.is_empty()
+        {
+            let length = text.len().min(*left);
+            let mut properties = write.properties.clone();
+            if color.is_some() {
+                properties.color.clone_from(color);
+            }
+            writes.push(RunWrite {
+                text: text[..length].to_owned(),
+                properties,
+            });
+            text = &text[length..];
+            *left -= length;
+            if *left == 0 {
+                span = spans.next();
+            }
+        }
+        if !text.is_empty() || run.text.is_empty() {
+            writes.push(RunWrite {
+                text: text.to_owned(),
+                ..write
+            });
+        }
+    }
+    writes
 }
 
 fn run_write(run: &TextRunSnapshot, east_asian_font_family: Option<String>) -> RunWrite {
@@ -1103,7 +1179,7 @@ fn shape_add(
     shape: &ShapeSnapshot,
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<ShapeAdd> {
     if shape.kind == ShapeKind::Picture {
         return picture_shape_add(shape);
@@ -1121,7 +1197,8 @@ fn shape_add(
             paragraph_writes(
                 story,
                 None,
-                east_asian_fonts.get(&story.id).map(Vec::as_slice),
+                run_data.fonts.get(&story.id).map(Vec::as_slice),
+                run_data.theme_colors.get(&story.id),
             )
         })
         .transpose()?;
@@ -1369,7 +1446,7 @@ mod tests {
         }
         let doc = crate::doc_with_client_id(crate::BOOTSTRAP_CLIENT_ID);
         let fingerprint = format!("{:x}", Sha256::digest(bytes));
-        crate::deck::seed_with_links(&doc, &package, &fingerprint, false).unwrap();
+        crate::deck::seed_with_marks(&doc, &package, &fingerprint, Default::default()).unwrap();
         {
             let mut txn = doc.transact_mut();
             let meta = txn.get_map(crate::META).unwrap();
@@ -1377,6 +1454,30 @@ mod tests {
         }
         doc.transact()
             .encode_state_as_update_v1(&StateVector::default())
+    }
+
+    #[test]
+    fn a_document_stored_without_theme_colours_gets_them_from_its_source() {
+        let color = r#"<a:solidFill><a:schemeClr val="accent2"/></a:solidFill>"#;
+        let xml = format!("<a:p><a:r><a:rPr>{color}</a:rPr><a:t>HelloWorld</a:t></a:r></a:p>");
+        let shape = support::placeholder(2, "body", &xml, false);
+        let bytes = support::deck(&[(&shape, false)], "", "", "", None);
+        let stored = stored_2_4(&bytes);
+        let session = DeckSession::open_from_update_with_source(&stored, &bytes, 71).unwrap();
+        assert_eq!(session.save().unwrap(), bytes);
+        let snapshot = session.snapshot().unwrap();
+        let story = &snapshot.slides[0].shapes[0].text_stories[0];
+        session
+            .insert_paragraph_break(&EditCtx::local("user"), &story.id, 5)
+            .unwrap();
+        let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
+        let slide = parts
+            .iter()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml")
+            .unwrap();
+        let xml = std::str::from_utf8(&slide.1).unwrap();
+        assert_eq!(xml.matches(color).count(), 2, "{xml}");
+        assert!(!xml.contains("srgbClr"), "{xml}");
     }
 
     #[test]
