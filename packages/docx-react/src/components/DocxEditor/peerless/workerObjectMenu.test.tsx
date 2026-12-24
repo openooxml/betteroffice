@@ -643,7 +643,7 @@ describe('worker context paste', () => {
     const result = h.shortcut();
     h.peerInsert('peer');
     h.pending.resolve('X');
-    expect(await result).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(await result).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
     expect(h.submitted).toHaveLength(0);
     expect(h.onPasteRefused).not.toHaveBeenCalled();
     expect(h.onError).not.toHaveBeenCalled();

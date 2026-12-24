@@ -4,6 +4,7 @@ import type { TranslationKey } from '@betteroffice/docx-i18n';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { TextContextMenu, type TextContextAction, type TextContextMenuItem } from '../../TextContextMenu';
 import { evaluateDocxCommand, type DocxCommandEnvironment } from '../../../commands/evaluate';
+import { DocxCommandAdmissionError } from '../../../commands/createDocxCommandStore';
 import type { DocxCommandId, DocxCommandStore } from '../../../commands/types';
 import { storeAriaShortcut, storeShortcutLabel } from '../../../commands/shortcuts';
 import { normalizeInputEvent } from './inputEvents';
@@ -211,9 +212,8 @@ export function useWorkerContextMenu(options: {
     const canPaste = () => {
       if (current !== options.binding()) throw new Error('Document was replaced');
       const latest = current.viewStore.getSnapshot();
-      if (refuseMenuPaste) {
-        if (!sameDocument(opened, latest)) throw new Error('Document was replaced');
-      } else if (!sameContextTarget(action, opened, latest)) throw new Error('Context menu target changed');
+      if (!sameDocument(opened, latest)) throw new Error('Document was replaced');
+      if (!refuseMenuPaste && !sameContextTarget(action, opened, latest)) throw new DocxCommandAdmissionError('target-changed');
       const env = options.environment();
       const editable = !env.readOnly && env.mode !== 'viewing';
       if (refuseMenuPaste && (!editable || current.admission.getSnapshot().readOnly)) throw new Error('Document is not editable');
@@ -274,8 +274,12 @@ export function useWorkerContextMenu(options: {
       else if (id === 'selectAll') selectAll(current);
       else await pasteClipboard(current, id, structuredClone(current.viewStore.getSnapshot()), undefined, clipboardText, merge);
       return { ok: true, status: 'executed' };
-    } catch {
-      return { ok: false, failure: { code: 'command-failed', message: options.environment().translate('commands.reasons.commandFailed') } };
+    } catch (error) {
+      const { translate } = options.environment();
+      if (error instanceof DocxCommandAdmissionError && error.code === 'target-changed') {
+        return { ok: false, failure: { code: error.code, message: translate('commands.reasons.targetChanged') } };
+      }
+      return { ok: false, failure: { code: 'command-failed', message: translate('commands.reasons.commandFailed') } };
     }
   };
   const action = async (action: TextContextAction) => {
