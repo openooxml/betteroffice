@@ -1,7 +1,7 @@
 import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
-import { leadingHeaderRows, tableAnchors, type TablePayload } from './storyPlainText';
+import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
   DocxCommandTableContext,
   DocxEditState,
@@ -120,6 +120,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(multiCell && selected ? { cells: { anchor: { ...selected.anchor }, head: { ...selected.head } } } : {}),
     canSplitCell: true,
     ...(headerRows ? { headerRows } : {}),
+    selectedRows: selectedTableRows(anchors, sameTable && selected ? selected : { anchor: focused, head: focused }),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
     ...(cellBorderColor ? { cellBorderColor } : {}),

@@ -467,6 +467,7 @@ test('set_table_header_rows_repeats_the_leading_rows', async () => {
   const applied = execute(arm, tableCommand(arm, 'setTableHeaderRows', { count: 1 }));
   expect(applied.status).toBe('applied');
   expect(applied.editState?.tableContext?.headerRows).toBe(1);
+  expect(applied.editState?.tableContext?.selectedRows).toEqual({ first: 0, last: 0 });
   expect(headers()).toEqual(on);
   expect(undo(arm).status).toBe('applied');
   expect(headers()).toEqual(off);

@@ -597,7 +597,7 @@ export function createPeerlessShellController(initial: Options) {
             const context = snapshot.view?.editState?.tableContext;
             if (!context) break;
             return submit({ kind: 'setTableHeaderRows',
-              payload: { count: toggledHeaderRows({ isInTable: true, ...context }, context.cells) } });
+              payload: { count: toggledHeaderRows(context) } });
           }
           case 'openTableProperties': {
             if (!options.openTableProperties) break;

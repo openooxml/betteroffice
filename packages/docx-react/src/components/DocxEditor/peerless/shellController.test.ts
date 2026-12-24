@@ -854,15 +854,14 @@ test('table structure actions submit the worker table commands without a selecti
 });
 
 test('the header row toggle covers the selected rows', async () => {
-  const at = (row: number) => ({ story: 'body', tableIndex: 0, row, column: 0 });
   for (const [context, count] of [
     [{}, 1],
     [{ headerRows: 1 }, 0],
-    [{ rowSpan: 2 }, 2],
+    [{ selectedRows: { first: 0, last: 1 } }, 2],
     [{ rowIndex: 1, headerRows: 1 }, 2],
     [{ rowIndex: 1, headerRows: 2 }, 1],
-    [{ rowIndex: 1, headerRows: 1, cells: { anchor: at(1), head: at(0) } }, 2],
-    [{ rowIndex: 1, headerRows: 2, cells: { anchor: at(1), head: at(0) } }, 0],
+    [{ rowIndex: 1, headerRows: 1, selectedRows: { first: 0, last: 1 } }, 2],
+    [{ rowIndex: 1, headerRows: 2, selectedRows: { first: 0, last: 1 } }, 0],
   ] as const) {
     const { controller, submit } = tableFixture(context);
     expect(await controller.commands.store.execute('tableAction', { type: 'toggleHeaderRow' })).toMatchObject({ ok: true });

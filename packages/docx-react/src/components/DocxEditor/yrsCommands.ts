@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { leadingHeaderRows, readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -413,10 +413,9 @@ function cellBorderColor(tcPr: Record<string, unknown> | undefined): TableContex
 }
 
 /** The header row count that turns repeating on or off for the selected rows. */
-export function toggledHeaderRows(context: TableContextInfo, range?: YrsTableRange): number {
+export function toggledHeaderRows(context: Pick<TableContextInfo, 'rowIndex' | 'headerRows' | 'selectedRows'>): number {
   const row = context.rowIndex ?? 0;
-  const first = range ? Math.min(range.anchor.row, range.head.row) : row;
-  const last = range ? Math.max(range.anchor.row, range.head.row) : row + (context.rowSpan ?? 1) - 1;
+  const { first, last } = context.selectedRows ?? { first: row, last: row };
   return last < (context.headerRows ?? 0) ? first : last + 1;
 }
 
@@ -457,6 +456,7 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
       target.range.anchor.column !== target.range.head.column,
     canSplitCell: true,
     headerRows: leadingHeaderRows(payload),
+    selectedRows: selectedTableRows(anchors, target.range),
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
       typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,

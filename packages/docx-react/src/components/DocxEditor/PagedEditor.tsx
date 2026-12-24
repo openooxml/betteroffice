@@ -1424,7 +1424,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             if (!target || !context) return false;
             session.setTableHeaderRows(
               { story: target.focused.story, tableIndex: target.focused.tableIndex },
-              toggledHeaderRows(context, target.range)
+              toggledHeaderRows(context)
             );
           } else if (command.type === 'tableProperties') {
             const target = currentYrsTableTarget(session);

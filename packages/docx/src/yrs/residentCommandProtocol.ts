@@ -81,6 +81,8 @@ export interface DocxCommandTableContext {
   canSplitCell: boolean;
   /** How many leading rows repeat on every page. */
   headerRows?: number;
+  /** The first and last selected row, including all of every merged cell the selection touches. */
+  selectedRows?: { first: number; last: number };
   rowSpan?: number;
   columnSpan?: number;
   justification?: string;
