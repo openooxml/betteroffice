@@ -40,10 +40,12 @@ struct Targets<'a> {
     shapes: &'a HashSet<String>,
 }
 
-/// Effects that start at the same time, and how long they take.
+/// Effects that start at the same time, how long they take, and how long the first of a
+/// group waits.
 struct Step {
     element: XmlElement,
     length: u64,
+    wait: u64,
 }
 
 fn retain_elements(parent: &mut XmlElement, mut keep: impl FnMut(&mut XmlElement) -> bool) {
@@ -164,7 +166,12 @@ fn take_steps(group: &mut XmlElement) -> Vec<Step> {
             let next = starts.get(index + 1).copied().flatten();
             let until_next = next.zip(starts[index]).and_then(|(b, a)| b.checked_sub(a));
             let length = until_next.unwrap_or_else(|| step_length(&element));
-            Step { element, length }
+            let wait = starts[0].filter(|_| index == 0).unwrap_or(0);
+            Step {
+                element,
+                length,
+                wait,
+            }
         })
         .collect()
 }
@@ -177,6 +184,7 @@ fn join_step(steps: &mut Vec<Step>, mut step: Step) {
     {
         list.children.append(&mut joining.children);
         last.length = last.length.max(step.length);
+        last.wait = 0;
         return;
     }
     steps.push(step);
@@ -186,12 +194,22 @@ fn put_steps(group: &mut XmlElement, steps: Vec<Step>) {
     let Some(list) = nodes_mut(group) else {
         return;
     };
-    let mut start: u64 = 0;
+    let mut start = steps.first().map_or(0, |step| step.wait);
     for mut step in steps {
         set_delay(&mut step.element, &start.to_string());
         start = start.saturating_add(step.length);
         list.children.push(XmlNode::Element(step.element));
     }
+}
+
+/// Changes what starts `group`, which then no longer waits.
+fn restart(group: &mut XmlElement, start: &str) {
+    set_delay(group, start);
+    let mut steps = take_steps(group);
+    if let Some(first) = steps.first_mut() {
+        first.wait = 0;
+    }
+    put_steps(group, steps);
 }
 
 /// An empty main sequence, named like `sibling`.
@@ -332,12 +350,11 @@ impl Targets<'_> {
             }
             let id = time_node(sequence).and_then(|node| node.attribute("id"));
             spare = Some(main_sequence(sequence, id.unwrap_or("2")));
-            if let Some(XmlNode::Element(first)) =
-                nodes_mut(sequence).and_then(|groups| groups.children.first_mut())
-            {
-                set_delay(first, "indefinite");
-            }
             if let Some(groups) = nodes_mut(sequence) {
+                retain_elements(groups, |group| {
+                    restart(group, "indefinite");
+                    true
+                });
                 released.append(&mut groups.children);
             }
             false
@@ -417,8 +434,9 @@ impl Targets<'_> {
                 .children
                 .iter_mut()
                 .find(|node| matches!(node, XmlNode::Element(_)))
+            && delay(first) != Some(0)
         {
-            set_delay(first, "0");
+            restart(first, "0");
         }
     }
 
@@ -427,6 +445,12 @@ impl Targets<'_> {
             return Some(step);
         }
         let known = step_length(&step.element) == step.length;
+        if children(&step.element)
+            .next()
+            .is_some_and(|first| self.acts(first))
+        {
+            step.wait = 0;
+        }
         retain_elements(nodes_mut(&mut step.element)?, |effect| !self.acts(effect));
         children(&step.element).next()?;
         if known {

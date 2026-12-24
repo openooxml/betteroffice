@@ -247,6 +247,91 @@ fn effects_of_a_deleted_trigger_move_to_the_main_sequence() {
 }
 
 #[test]
+fn a_formatted_trigger_moves_its_effects_too() {
+    let spaced = |xml: String| xml.replace("<p:par><p:cTn id=\"3", "\n  <p:par><p:cTn id=\"3");
+    let turns = |start: &str| {
+        turn(31, start, &[(32, 0, on_click(5))])
+            + &turn(33, INDEFINITE, &[(34, 0, on_click(6) + &with(7))])
+    };
+    let source = spaced(timing(&triggered(2, 3, &turns(AT_ONCE)), &[5, 6, 7]));
+    let session = open(&deck(&(3..8).map(shape).collect::<String>(), &source));
+    delete(&session, 0, 3);
+    let xml = part(&session.save().unwrap(), SLIDE);
+    let written = timing_of(&xml).replace("\n  ", "");
+    let expected = timing(&main_sequence(&turns(INDEFINITE)), &[5, 6, 7]);
+    assert_eq!(tags(&written), tags(&expected));
+}
+
+/// As PowerPoint does it: a step keeps its wait while the effect that opens it stays and
+/// nothing joins it.
+#[test]
+fn the_first_step_waits_while_its_starting_effect_survives() {
+    let own = |start: u32, effects: String, more: &[(u32, u32, String)]| {
+        let mut steps = vec![(21, start, effects)];
+        steps.extend_from_slice(more);
+        turn(20, INDEFINITE, &steps)
+    };
+    let main = |turns: &str, left: &[u32]| timing(&main_sequence(turns), left);
+    let next = |start: u32| {
+        turn(
+            22,
+            INDEFINITE,
+            &[
+                (23, start, on_click(5) + &with(6)),
+                (24, start + 500, after(7)),
+            ],
+        )
+    };
+    let first = |start: u32| own(start, on_click(3) + &with(4), &[]);
+    let source = main(&(first(1000) + &next(1000)), &[3, 4, 5, 6, 7]);
+    check(
+        &[4],
+        &source,
+        &main(&(own(1000, on_click(3), &[]) + &next(1000)), &[3, 5, 6, 7]),
+    );
+    check(
+        &[7],
+        &source,
+        &main(
+            &(first(1000) + &turn(22, INDEFINITE, &[(23, 1000, on_click(5) + &with(6))])),
+            &[3, 4, 5, 6],
+        ),
+    );
+    let opened = turn(20, WITH_SLIDE, &[(21, 0, with(4))]);
+    check(&[3], &source, &main(&(opened + &next(1000)), &[4, 5, 6, 7]));
+    let joined = on_click(3) + &with(4) + &with(6);
+    check(
+        &[5],
+        &source,
+        &main(&own(0, joined, &[(24, 500, after(7))]), &[3, 4, 6, 7]),
+    );
+    check(
+        &[5, 6],
+        &source,
+        &main(
+            &own(1000, on_click(3) + &with(4), &[(24, 1500, after(7))]),
+            &[3, 4, 7],
+        ),
+    );
+}
+
+#[test]
+fn effects_that_start_another_way_do_not_wait() {
+    let turns = |first: &str, one: u32, two: u32| {
+        turn(
+            31,
+            first,
+            &[(32, one, on_click(4)), (33, one + 500, after(5))],
+        ) + &turn(34, INDEFINITE, &[(35, two, on_click(6))])
+    };
+    let source = timing(&triggered(2, 3, &turns(AT_ONCE, 1000, 1500)), &[4, 5, 6]);
+    let moved = timing(&main_sequence(&turns(INDEFINITE, 0, 0)), &[4, 5, 6]);
+    check(&[3], &source, &moved);
+    let left = turn(34, AT_ONCE, &[(35, 0, on_click(6))]);
+    check(&[4, 5], &source, &timing(&triggered(2, 3, &left), &[6]));
+}
+
+#[test]
 fn a_trigger_keeps_starting_what_is_left() {
     let source = timing(
         &triggered(
