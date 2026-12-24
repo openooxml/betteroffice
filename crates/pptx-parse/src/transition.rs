@@ -1,10 +1,9 @@
 //! Slide transitions, read from and written to `p:transition`.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::slide_splice::collect_used;
 use crate::xml::{XmlElement, XmlNode};
 
 const MC_NS: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -212,6 +211,68 @@ fn effect_element(effect: &TransitionEffect, name: impl Fn(&str) -> String) -> O
     })
 }
 
+/// The sound of the slide's transition, with the namespaces it takes from the elements it leaves.
+fn kept_sound(root: &XmlElement) -> Option<XmlElement> {
+    let holder = root
+        .child_elements()
+        .find(|child| declared(child).is_some())?;
+    let transition = declared(holder)?;
+    let branch = holder.child_elements().find(|branch| {
+        branch
+            .child("transition")
+            .is_some_and(|child| std::ptr::eq(child, transition))
+    });
+    let mut sound = transition.child("sndAc")?.clone();
+    let mut missing = BTreeSet::new();
+    collect_undeclared(&sound, &[], &mut missing);
+    for declaration in missing {
+        let namespace = [Some(transition), branch, Some(holder)]
+            .into_iter()
+            .flatten()
+            .find_map(|scope| scope.attribute(&declaration));
+        if let Some(namespace) = namespace {
+            sound.set_attribute(&declaration, namespace);
+        } else if declaration != "xmlns" && root.attribute(&declaration).is_none() {
+            return None;
+        }
+    }
+    Some(sound)
+}
+
+/// The names of the namespace declarations `element` relies on but neither holds nor finds in `outer`.
+fn collect_undeclared(element: &XmlElement, outer: &[&XmlElement], missing: &mut BTreeSet<String>) {
+    let scopes = [outer, &[element]].concat();
+    let mut need = |prefix: &str| {
+        let declaration = match prefix {
+            "xml" => return,
+            "" => "xmlns".to_owned(),
+            _ => format!("xmlns:{prefix}"),
+        };
+        if scopes
+            .iter()
+            .all(|scope| scope.attribute(&declaration).is_none())
+        {
+            missing.insert(declaration);
+        }
+    };
+    need(
+        element
+            .name
+            .split_once(':')
+            .map_or("", |(prefix, _)| prefix),
+    );
+    for key in element.attributes.keys() {
+        if let Some((prefix, _)) = key.split_once(':')
+            && prefix != "xmlns"
+        {
+            need(prefix);
+        }
+    }
+    for child in element.child_elements() {
+        collect_undeclared(child, &scopes, missing);
+    }
+}
+
 /// Replaces or removes the slide's transition; a sound it plays stays with a replacement.
 pub(crate) fn write_transition(root: &mut XmlElement, transition: Option<&SlideTransition>) {
     let is_transition =
@@ -226,16 +287,7 @@ pub(crate) fn write_transition(root: &mut XmlElement, transition: Option<&SlideT
         Some(prefix) => format!("{prefix}:{local}"),
         None => local.to_owned(),
     };
-    let sound = root
-        .child_elements()
-        .find_map(declared)
-        .and_then(|element| element.child("sndAc"))
-        .filter(|sound| {
-            let mut used = HashSet::new();
-            collect_used(sound, &mut used);
-            used.iter()
-                .all(|prefix| root.attribute(&format!("xmlns:{prefix}")).is_some())
-        });
+    let sound = kept_sound(root);
     let mut element = XmlElement::new(name("transition"));
     if let Some(speed) = transition.speed {
         element.set_attribute(
@@ -255,7 +307,7 @@ pub(crate) fn write_transition(root: &mut XmlElement, transition: Option<&SlideT
     }
     for child in effect_element(&transition.effect, name)
         .into_iter()
-        .chain(sound.cloned())
+        .chain(sound)
     {
         element = element.with_child(child);
     }

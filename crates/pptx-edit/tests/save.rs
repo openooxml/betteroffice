@@ -1250,6 +1250,52 @@ fn a_replaced_transition_keeps_its_sound() {
 }
 
 #[test]
+fn a_replaced_transition_keeps_a_sound_with_its_own_namespaces() {
+    const REL: &str =
+        r#"xmlns:q="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    let sound = |own: &str| {
+        format!(
+            r#"<p:sndAc><p:stSnd><p:snd {own} q:embed="rId9" name="chime.wav"/></p:stSnd></p:sndAc>"#
+        )
+    };
+    let kept = format!("<p:sndAc {REL}>");
+    for (old, expected) in [
+        (
+            format!("<p:transition><p:dissolve/>{}</p:transition>", sound(REL)),
+            "<p:sndAc>",
+        ),
+        (
+            format!(
+                "<p:transition {REL}><p:dissolve/>{}</p:transition>",
+                sound("")
+            ),
+            kept.as_str(),
+        ),
+        (
+            format!(
+                r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" {REL}><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition p14:dur="900"><p:dissolve/>{0}</p:transition></mc:Choice><mc:Fallback><p:transition><p:dissolve/>{0}</p:transition></mc:Fallback></mc:AlternateContent>"#,
+                sound("")
+            ),
+            kept.as_str(),
+        ),
+    ] {
+        let session = DeckSession::open(&with_transition(&old), 7).unwrap();
+        let slide = first_slide(&session);
+        let fade = transition(TransitionEffect::Fade {
+            through_black: false,
+        });
+        session
+            .set_slide_transition(&context(), &[slide.id], Some(&fade))
+            .unwrap();
+        let saved = session.save().unwrap();
+        let xml = slide_xml(&saved);
+        assert!(xml.contains(&format!("<p:fade/>{expected}")), "{xml}");
+        assert_eq!(xml.matches("chime.wav").count(), 1);
+        DeckSession::open(&saved, 8).unwrap();
+    }
+}
+
+#[test]
 fn one_transition_for_all_slides_is_one_undo_step_and_follows_copies() {
     let session = open_fixture();
     let before = session.snapshot().unwrap();
