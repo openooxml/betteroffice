@@ -52,16 +52,18 @@ All editors of one file share one file session in one app process:
 
 ## Known limits
 
-- Presentations with very large pictures cannot be edited. The editor receives
-  the content of a PPTX file as one message, and the page takes at most 16 MiB.
-  One picture of 12 MB is already too much, because pictures grow by about a
-  third on the way. The session then ends at once and the page offers the
-  document as a download. DOCX files with such pictures are not affected.
-- When one person makes several very large changes at once, more than 16 MiB
-  together within about half a second, the pages of the others can lose their
-  connection. Pasting three pictures of 9 MB is an example. The page then says
-  that it has lost its connection and that new text is not saved: copy what you
-  need and reload the page. The changes of the person who pasted are safe.
+- Presentations with more than about 12 MB of pictures cannot be edited. The
+  editor receives the whole content of a PPTX file as one message, the page
+  takes at most 16 MiB, and pictures grow by about a third on the way. The
+  session then ends at once and the page offers the document as a download.
+  DOCX files with such pictures are not affected.
+- When one person makes several very large changes in quick succession, the
+  pages of the others can lose their connection, because a page takes at most
+  16 MiB that it has not worked through yet. Pasting three pictures of 9 MB
+  within half a second is an example. The page then says that it has lost its
+  connection and that new text is not saved: copy what you need and reload the
+  page. Changes the server has accepted stay in the document and are saved as
+  usual.
 
 ## Running it
 
@@ -91,7 +93,9 @@ and check `https://office.example.com/healthz` returns `{"status":"ok"}`.
 The proxy terminates TLS for the app, so configure TLS there and have the
 proxy send an HSTS header (`Strict-Transport-Security`) on its responses;
 the app itself speaks plain HTTP on its port and builds every URL from
-`WOPI_PUBLIC_URL`, so it needs no forwarded-header handling.
+`WOPI_PUBLIC_URL`, so it needs no forwarded-header handling. The proxy must
+pass WebSocket upgrades on `/collab`, including the `Sec-WebSocket-Protocol`
+header, and must not buffer the response of `/api/session/events`.
 
 Notes:
 
@@ -326,8 +330,9 @@ Known limitations versus a Collabora server:
   next time the user opens the file. Until then Nextcloud answers saves made
   with that user's token with a server error. The automatic save may use this
   token for everybody, so the whole document can stay unsaved until that user
-  closes it or another editor saves it. The page says so after about a minute
-  and offers Save now, which uses the access of the person who presses it.
+  closes it or another editor saves it. The page says so after the second
+  failed save, usually about a minute after the last change, and offers Save
+  now, which first tries the access of the person who presses it.
 
 The compose file in `apps/wopi/deploy/nextcloud.compose.yml` wires a
 throwaway Nextcloud plus this app for a smoke test. After first start,
