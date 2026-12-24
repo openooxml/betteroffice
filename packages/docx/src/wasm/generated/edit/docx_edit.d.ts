@@ -284,6 +284,8 @@ export class EditSession {
      * then pass the saved bytes to [`EditSession::finish_compared_docx_json`], or the save
      * failure to [`EditSession::fail_compared_docx_json`]. Malformed options and internal
      * failures throw.
+     * A refusal with a `standalone` field carries the finished result for a pair with formatting
+     * changes.
      */
     compare_docx_json(original: Uint8Array, revised: Uint8Array, options: string): string;
     content_control_targets_json(): string;
@@ -491,8 +493,9 @@ export class EditSession {
     /**
      * [`EditSession::export_structured_json`] rendered as Markdown from the same read:
      * `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
+     * `markdown_options` is `{"maxBytes"?,"blockMarkers"?}`.
      */
-    export_markdown_json(options: string): string;
+    export_markdown_json(options: string, markdown_options?: string | null): string;
     /**
      * Lays this private session out with its own fonts and exports it with pages as a
      * snapshot. `fonts` holds the font files back to back, `font_lengths` their byte lengths;
@@ -1626,9 +1629,10 @@ export function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Arr
 export function decodeTiffPng(data: Uint8Array): Uint8Array;
 
 /**
- * [`export_docx_structured_json`] rendered as Markdown.
+ * [`export_docx_structured_json`] rendered as Markdown; `markdown_options` is
+ * `{"maxBytes"?,"blockMarkers"?}`.
  */
-export function export_docx_markdown_json(bytes: Uint8Array, options: string): string;
+export function export_docx_markdown_json(bytes: Uint8Array, options: string, markdown_options?: string | null): string;
 
 /**
  * Structured export of DOCX bytes as a snapshot; `options` as for
@@ -1828,13 +1832,13 @@ export function register_substitute_measure_font(base: number, requested_family:
 
 /**
  * Renders structured content as Markdown: `content` is a schema-version-1 export and
- * `options` is `{"maxBytes"?}`.
+ * `options` is `{"maxBytes"?,"blockMarkers"?}`.
  */
 export function render_docx_markdown_json(content: string, options: string): string;
 
 /**
  * Renders a paged export as Markdown: `content` is `{"structured","layout"}` from a paged
- * export and `options` is `{"maxBytes"?,"pageMarkers"?}`.
+ * export and `options` is `{"maxBytes"?,"pageMarkers"?,"blockMarkers"?}`.
  */
 export function render_docx_markdown_with_pages_json(content: string, options: string): string;
 
@@ -2025,7 +2029,7 @@ export interface InitOutput {
     readonly editsession_end_shared_reads: (a: number) => void;
     readonly editsession_ensure_list_definition: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_ensure_list_definition_after: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
-    readonly editsession_export_markdown_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_export_markdown_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_export_snapshot_with_private_fonts_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_export_structured_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_export_structured_with_pages_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -2209,7 +2213,7 @@ export interface InitOutput {
     readonly editsession_work_counts: (a: number) => [number, number];
     readonly editsession_written_paragraph_ids: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_yrs_blocks_for_story: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly export_docx_markdown_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly export_docx_markdown_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly export_docx_structured_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly field_run_digest: (a: number, b: number) => [number, number];
     readonly find_docx_content_controls_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];

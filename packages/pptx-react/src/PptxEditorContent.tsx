@@ -2276,6 +2276,8 @@ export function PptxEditorContent({
     const start = Math.min(selection.anchor, selection.focus);
     const end = Math.max(selection.anchor, selection.focus);
     const edited = (next: PptxTextSelection | null) => ({ handled: true, selection: commit(next) });
+    const owner = workerRef.current?.owner;
+    const version = owner?.state.version;
     try {
       const moved = caretDestination(input, selection);
       if (moved !== null) {
@@ -2333,9 +2335,11 @@ export function PptxEditorContent({
       }
       return unhandled;
     } catch (value) {
+      const next = owner && !owner.failure && owner.state.version !== version
+        ? commit({ ...selection, anchor: start, focus: start }) : selection;
       reportError(value);
       if (strict) throw value;
-      return { handled: true, selection };
+      return { handled: true, selection: next };
     } finally {
       if (backend) (coordinator as WorkerInputCoordinator).endTyping();
     }

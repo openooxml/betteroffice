@@ -422,6 +422,197 @@ fn seeded_engine(client_id: u64, bytes: &[u8]) -> EngineSession {
     engine
 }
 
+fn page_end_body(content: &str, tail: &str) -> String {
+    let lead = lowering_pages::p(
+        "71000001",
+        r#"<w:pPr><w:spacing w:lineRule="exact" w:line="4034"/></w:pPr><w:r><w:t>A</w:t></w:r>"#,
+    );
+    let mark = lowering_pages::p(
+        "71000002",
+        &format!(
+            r#"<w:pPr><w:spacing w:lineRule="auto" w:line="276"/><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="24"/></w:rPr></w:pPr>{content}"#
+        ),
+    );
+    format!("{lead}{mark}{tail}")
+}
+
+fn small_page_xml(body: &str) -> String {
+    format!(
+        r#"{body}<w:sectPr><w:pgSz w:w="7200" w:h="5760"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="300" w:footer="300" w:gutter="0"/></w:sectPr>"#
+    )
+}
+
+fn late_reference(last: &str) -> Vec<u8> {
+    let mut tail: String = (0..64)
+        .map(|index| {
+            lowering_pages::p(
+                &format!("{:08X}", 0x7200_0000 + index),
+                "<w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Next</w:t></w:r>",
+            )
+        })
+        .collect();
+    tail.push_str(&lowering_pages::p("73000000", last));
+    lowering_pages::with_body(&small_page_xml(&page_end_body("", &tail)))
+}
+
+#[test]
+fn tab_reference_beyond_preview_keeps_the_first_page_stable() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let bytes = late_reference("<w:r><w:tab/></w:r>");
+    let render = |preview| {
+        let engine = seeded_engine(9902, &bytes);
+        let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+        {
+            let mut cache = engine.render.borrow_mut();
+            let body = cache.stories.get_mut("body").unwrap();
+            let blocks = Rc::make_mut(&mut body.blocks).shared_mut();
+            let LayoutBlock::Paragraph(last) = Rc::make_mut(blocks.last_mut().unwrap()) else {
+                panic!("expected the trailing paragraph");
+            };
+            let Run::Tab(tab) = &mut last.runs[0] else {
+                panic!("expected the trailing tab");
+            };
+            tab.fmt.footnote_ref_id = Some(1.0);
+            assert!(collect_note_refs(&body.blocks.to_vec()).is_empty());
+        }
+        let output = if preview {
+            engine.layout_document_with_regions_prefix_retained_json(&request, 1)
+        } else {
+            engine.layout_document_with_regions_retained_json(&request)
+        }
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(value["provisional"] == true, preview);
+        if !preview {
+            let pagination = engine.pagination.borrow();
+            let last = pagination.input.as_ref().unwrap().measured.last().unwrap();
+            let LayoutBlock::Paragraph(paragraph) = &last.block else {
+                panic!("expected the trailing paragraph");
+            };
+            assert!(matches!(
+                &paragraph.runs[0],
+                Run::Tab(tab) if tab.fmt.footnote_ref_id == Some(1.0)
+            ));
+        }
+        let fragments = &value["layout"]["pages"][0]["fragments"];
+        assert!(!fragments.as_array().unwrap().is_empty());
+        fragments.clone()
+    };
+    assert_eq!(render(true), render(false));
+}
+
+#[test]
+fn a_note_outside_the_seeded_preview_preserves_the_first_page() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let bytes = late_reference(r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+    let full = seeded_engine(9904, &bytes);
+    let mut request = lowering_pages::region_request(&full, &bytes, font);
+    request["notes"]["contents"] = json!([]);
+    let request = request.to_string();
+    let preview = EngineSession::new(9904);
+    assert!(crate::seed::seed_docx_preview(preview.doc(), &bytes, 40).unwrap());
+    assert!(preview.doc().paragraphs("body").unwrap().len() < 67);
+    let prefix = preview
+        .layout_document_with_regions_prefix_retained_json(&request, 1)
+        .unwrap();
+    let complete = full
+        .layout_document_with_regions_retained_json(&request)
+        .unwrap();
+    let prefix: serde_json::Value = serde_json::from_str(&prefix).unwrap();
+    let complete: serde_json::Value = serde_json::from_str(&complete).unwrap();
+    assert_eq!(prefix["provisional"], true);
+    let first = &prefix["layout"]["pages"][0];
+    assert_eq!(first["fragments"].as_array().unwrap().len(), 1);
+    assert_eq!(first, &complete["layout"]["pages"][0]);
+}
+
+#[test]
+fn a_hidden_footnote_reference_keeps_the_full_empty_line() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let tail = lowering_pages::p(
+        "71000003",
+        r#"<w:r><w:t>Next</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="1"/></w:r>"#,
+    );
+    let bytes = lowering_pages::with_body(&small_page_xml(&page_end_body("", &tail)));
+    let engine = seeded_engine(9905, &bytes);
+    let mut request = lowering_pages::region_request(&engine, &bytes, font);
+    request["notes"]["contents"] = json!([]);
+    request["options"]["documentHasNotes"] = json!(false);
+    request["renderEnv"]["showHiddenText"] = json!(false);
+    engine
+        .layout_document_with_regions_retained(&request.to_string())
+        .unwrap();
+    let pagination = engine.pagination.borrow();
+    let pages = &pagination.layout.as_ref().unwrap().pages;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].fragments.len(), 1);
+    assert_eq!(pages[1].fragments.len(), 2);
+}
+
+#[test]
+fn a_note_after_the_prefix_probe_keeps_the_probe_boundary() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let mut body: String = (0..30)
+        .map(|index| {
+            lowering_pages::p(
+                &format!("{:08X}", 0x7400_0000 + index),
+                r#"<w:pPr><w:spacing w:line="135" w:lineRule="exact"/></w:pPr><w:r><w:t>x</w:t></w:r>"#,
+            )
+        })
+        .collect();
+    let note = lowering_pages::p("75000000", r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+    body.push_str(&page_end_body("", &note));
+    let bytes = lowering_pages::with_body(&small_page_xml(&body));
+    let engine = seeded_engine(9910, &bytes);
+    let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+    let output = engine
+        .layout_document_with_regions_prefix_retained_json(&request, 1)
+        .unwrap();
+    let preview: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(preview["provisional"], true);
+    let pagination = engine.pagination.borrow();
+    let input = pagination.input.as_ref().unwrap();
+    assert_eq!(input.measured.len(), 32);
+}
+
+#[test]
+fn inserting_removing_and_restoring_the_first_note_matches_fresh_layout() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let bytes = lowering_pages::without_notes(&small_page_xml(&page_end_body("", "")));
+    let engine = seeded_engine(9912, &bytes);
+    let mut request = lowering_pages::region_request(&engine, &bytes, font);
+    request["options"]["documentHasNotes"] = json!(true);
+    let host = CommandHost::open_with(&engine, request.to_string());
+    assert_eq!(engine.stats().retained_pages, 1);
+    let check = |pages| {
+        let epoch = engine.display.borrow().binary_frame_epoch;
+        engine.apply_and_layout("body", epoch).unwrap();
+        let cold = cold_session(&engine, 9913, Some((9912, &bytes)));
+        cold.layout_document_with_regions_retained(&host.request)
+            .unwrap();
+        assert_eq!(engine.stats().retained_pages, pages);
+        assert_eq!(retained_pages(&engine), retained_pages(&cold));
+    };
+    let mut undo = engine.doc().undo_manager();
+    engine.doc().create_story("fn:1", "Note", "", "").unwrap();
+    check(2);
+    undo.add_undo_barrier();
+    engine.doc().delete_story("fn:1").unwrap();
+    check(1);
+    assert!(undo.undo());
+    check(2);
+}
+
 /// The package of [`objects_engine`].
 fn objects_package(objects: &[&str]) -> Vec<u8> {
     use super::lowering_fixture::{Package, image, para, run};
@@ -1111,6 +1302,7 @@ fn table_reuse_package(first_cell: &str) -> Vec<u8> {
         para("0000F105", &run("After both tables")),
     );
     Package::new(&body)
+        .neutral_styles()
         .rel("rIdImage", "image", "media/image1.png")
         .bytes()
 }
@@ -1711,6 +1903,62 @@ fn enter_before_a_body_section_break_lays_out_as_a_full_recompute_does() {
 }
 
 #[test]
+fn unequal_columns_settle_in_two_passes() {
+    let fonts = docx_layout::MeasureFonts::default();
+    let _scope = fonts.enter();
+    let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+    let tail = concat!(
+        r#"<w:p w14:paraId="71000003"><w:pPr><w:spacing w:lineRule="exact" w:line="4065"/>"#,
+        r#"</w:pPr><w:r><w:t>B</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="71000004"><w:pPr><w:keepLines/>"#,
+        r#"<w:spacing w:lineRule="exact" w:line="240"/></w:pPr><w:r><w:rPr>"#,
+        r#"<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="20"/></w:rPr>"#,
+        r#"<w:t>MMMMMMMM MMMMMMMM</w:t></w:r></w:p>"#,
+        r#"<w:sectPr><w:pgSz w:w="7200" w:h="5760"/><w:pgMar w:top="720" w:right="720" "#,
+        r#"w:bottom="720" w:left="720" w:header="300" w:footer="300" w:gutter="0"/>"#,
+        r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="3600" w:space="360"/>"#,
+        r#"<w:col w:w="1800"/></w:cols></w:sectPr>"#
+    );
+    let bytes = lowering_pages::without_notes(&page_end_body("", tail));
+    let engine = seeded_engine(9909, &bytes);
+    let request: RegionLayoutInput =
+        serde_json::from_value(lowering_pages::region_request(&engine, &bytes, font)).unwrap();
+    let (mut input, regions, _, measurement, env, _) = request.split();
+    input.options.document_has_notes = Some(false);
+    let mut blocks = engine
+        .with_lowered_story("body", &serde_json::from_value(env).unwrap(), |blocks| {
+            blocks.to_vec()
+        })
+        .unwrap();
+    apply_section_geometry_to_blocks(&mut blocks, &mut input.options, &regions);
+    let (widths, _) = region_measurement_frames(&blocks, &input, &regions);
+    assert_eq!(widths, [240.0; 4]);
+    let measures =
+        docx_layout::measure_blocks::measure_blocks(&mut blocks, widths[0], &measurement).unwrap();
+    input.measured = blocks
+        .into_iter()
+        .zip(measures)
+        .map(|(block, measure)| MeasuredBlock { block, measure })
+        .collect();
+    docx_layout::work_counters::take();
+    let changed = stabilize_flow_wrapping(
+        &mut input,
+        &regions,
+        &measurement,
+        &mut PictureFrames::new(),
+        |input, _| docx_layout::place::layout_document(input),
+    )
+    .unwrap();
+    assert!(changed);
+    assert_eq!(docx_layout::work_counters::take().resolved_lines, 2 * 4);
+    let (_, recorded) = docx_layout::place::layout_document_with_column_widths(&mut input).unwrap();
+    assert_eq!(
+        recorded.iter().map(|(_, width)| *width).collect::<Vec<_>>(),
+        [240.0, 120.0, 240.0, 240.0]
+    );
+}
+
+#[test]
 fn edits_beside_unequal_columns_lay_out_as_a_full_recompute_does() {
     use super::lowering_fixture::Package;
     let fonts = docx_layout::MeasureFonts::default();
@@ -2060,6 +2308,7 @@ fn deleting_text_moves_a_keep_lines_picture_back_to_the_first_column() {
             picture_section("continuous", 360, 360, TWO_COLUMNS),
         );
         let bytes = Package::new(&body)
+            .neutral_styles()
             .rel("image", "image", "media/image1.png")
             .bytes();
         let engine = seeded_engine(261702, &bytes);
@@ -3091,7 +3340,7 @@ fn long_tables_engine(client_id: u64) -> (EngineSession, Vec<u8>) {
         para("00001700", &run("Between")),
         filler(5, 6),
     );
-    let bytes = Package::new(&body).bytes();
+    let bytes = Package::new(&body).neutral_styles().bytes();
     (seeded_engine(client_id, &bytes), bytes)
 }
 

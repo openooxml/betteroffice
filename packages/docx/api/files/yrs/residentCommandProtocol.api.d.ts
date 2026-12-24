@@ -447,6 +447,7 @@ export interface DocxCommandPayloads {
     };
     pasteFragment: DocxSelectionIntent & {
         fragment: DocxClipboardFragment;
+        merge?: true;
     };
     replacePasteFragment: DocxSelectionIntent & {
         fragment: DocxClipboardFragment;

@@ -1,4 +1,4 @@
-import { numberSeparators } from '../formatLocale';
+import { formatConventions } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
@@ -259,12 +259,12 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
-  const separators = useMemo(() => numberSeparators(props.formatLocale), [props.formatLocale]);
-  const separatorsRef = useRef(separators);
-  separatorsRef.current = separators;
-  const heldSeparators = useRef<{ value: typeof separators } | null>(null);
+  const conventions = useMemo(() => formatConventions(props.formatLocale), [props.formatLocale]);
+  const conventionsRef = useRef(conventions);
+  conventionsRef.current = conventions;
+  const heldSeparators = useRef<{ value: typeof conventions } | null>(null);
   const holdSeparators = (task: () => void) => {
-    const held = { value: separatorsRef.current };
+    const held = { value: conventionsRef.current };
     return () => {
       heldSeparators.current = held;
       try { task(); } finally { heldSeparators.current = null; }
@@ -343,7 +343,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const scroll = scrollRef.current;
       if (!scroll?.clientWidth || !scroll.clientHeight) return undefined;
       return { width: scroll.clientWidth, height: scroll.clientHeight, zoom: zoomRef.current,
-        dpr: window.devicePixelRatio || 1, requestGeneration: 0, ...separators && { numberSeparators: separators } };
+        dpr: window.devicePixelRatio || 1, requestGeneration: 0, ...conventions && { formatConventions: conventions } };
     },
   });
   const ownerRef = useRef(run);
@@ -683,8 +683,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     target: (sheet, row, col) => rangeTarget(sheet, selectionAt({ row, col })),
     resolveSheet: (sheetId) => (run?.session.editState.sheets ?? run?.session.state.sheets)?.find((sheet) => sheet.id === sheetId)?.index,
     editable,
-    numberSeparators: () => heldSeparators.current ? heldSeparators.current.value : separatorsRef.current,
-    prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell), cell.numberSeparators),
+    formatConventions: () => heldSeparators.current ? heldSeparators.current.value : conventionsRef.current,
+    prefill: (sheet, cell) => readWorkerCellInput(run!.session, sheet, address(cell), cell.formatConventions),
     select: (sheet, cell, move) => {
       const base = selectionAt(cell);
       if (sheet !== activeRef.current || !sameSelection(selectionRef.current, base)) predict(sheet, base);
@@ -718,7 +718,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       width: scroll.clientWidth, height: scroll.clientHeight, zoom: scale, dpr: window.devicePixelRatio || 1,
       viewport: { x: scroll.scrollLeft / scale, y: scroll.scrollTop / scale,
         width: scroll.clientWidth / scale, height: scroll.clientHeight / scale,
-        ...separatorsRef.current && { numberSeparators: separatorsRef.current } } };
+        ...conventionsRef.current && { formatConventions: conventionsRef.current } } };
   }, []);
   const coordinator = useMemo(() => createPeerlessWorkerInputCoordinator({
     generation: () => run?.generation ?? 0, session: () => run?.session ?? null,
@@ -1475,13 +1475,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   useEffect(() => {
     neighborFrames.clear();
     neighborRevision.current += 1;
-  }, [proposals, neighborFrames, separators]);
-  const paintedSeparators = useRef(separators);
+  }, [proposals, neighborFrames, conventions]);
+  const paintedConventions = useRef(conventions);
   useLayoutEffect(() => {
-    if (paintedSeparators.current === separators) return;
-    paintedSeparators.current = separators;
+    if (paintedConventions.current === conventions) return;
+    paintedConventions.current = conventions;
     sourceRef.current?.schedule();
-  }, [separators]);
+  }, [conventions]);
   useEffect(() => {
     const source = sourceRef.current;
     if (!run || !source) return;
@@ -2408,7 +2408,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const painted = sourceRef.current?.painted;
   return <XlsxCommandContext.Provider value={commands.store}><EditorChromeContext.Provider value={true}>
     <PeerlessChromeContext.Provider value={true}>
-    <PeerlessWorkerInputs separators={separators} onNavigate={navigateFromNameBox} controller={draftController} presentation={presentation} run={run} active={active}
+    <PeerlessWorkerInputs conventions={conventions} onNavigate={navigateFromNameBox} controller={draftController} presentation={presentation} run={run} active={active}
       selectedChart={selectedChart !== null} error={Boolean(error)} readOnly={Boolean(props.readOnly)} navigation={navigation}
       cellEditable={typingAllowed} gateRevision={pluginHost.activations}>
       <div dir="ltr" ref={rootRef} className={props.className} role="application" aria-label={t('editor.appLabel')}

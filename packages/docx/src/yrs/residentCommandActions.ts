@@ -328,7 +328,7 @@ const DOCX_COMMAND_POLICIES = {
   setTabStops: { keys: ['tabs', 'expectVersion'] }, removeTabStop: { keys: ['positionTwips', 'expectVersion'] },
   formatSelection: { keys: ['delta'] }, toggleStrike: { keys: [] }, toggleList: { keys: ['kind'] },
   changeIndent: { keys: ['direction', 'preserveNumbering'] },
-  insertImage: { keys: ['image'] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment'] },
+  insertImage: { keys: ['image'] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
   replacePasteFragment: { keys: ['fragment', 'plain', 'merge'] },
   insertPageBreak: { keys: [] }, insertSectionBreak: { keys: ['type'] },
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
@@ -506,7 +506,7 @@ function validCommandIntent(
       if (![payload.rows, payload.columns].every(entry => typeof entry === 'number' && Number.isSafeInteger(entry) && entry > 0 && entry <= 1000) || Number(payload.rows) * Number(payload.columns) > 10_000) return refuse('invalid-table-size');
       break;
     case 'pasteFragment':
-      if (!validClipboardFragment(payload.fragment)) return refuse('invalid-payload');
+      if (!validClipboardFragment(payload.fragment) || (payload.merge !== undefined && payload.merge !== true)) return refuse('invalid-payload');
       break;
     case 'replacePasteFragment':
       if (!validClipboardFragment(payload.fragment) || (payload.plain !== undefined && payload.plain !== true) ||
@@ -598,6 +598,7 @@ const typedCharacters = new WeakMap<DocxTypedText, {
   replacedSelection: DocxCommandSelection | undefined;
 }>();
 const trailingTypedRanges = new WeakMap<PreparedDocxCommand, readonly YrsStoryRange[]>();
+const pressedNotes = new WeakMap<PreparedDocxCommand, { story: string; pageIndex: number }>();
 const extensionTimes = new WeakMap<DocxWorkerCommandState, number>();
 
 function typedTextOf(
@@ -862,10 +863,12 @@ export function preflightDocxCommand(
       const resolved = resolveDocxSelectionIntent({
         engine, state, command, context, readLayout: environment?.readSelectionLayout,
       });
-      return { status: 'ready', prepared: {
+      const prepared: PreparedDocxCommand = {
         command: structuredClone(command), selection: resolved.selection, range: resolved.range,
         cells: resolved.cells ?? cellsForCaret(engine, resolved.selection.focus.story),
-      } };
+      };
+      if (command.kind === 'selectPoint' && resolved.note) pressedNotes.set(prepared, resolved.note);
+      return { status: 'ready', prepared };
     }
     case 'selectTableCells': {
       const resolved = resolveCommandSelection(engine, state, command, context);
@@ -1186,7 +1189,7 @@ export function repairCommandSelection(engine: DocxWorkerCommandEngine, state: D
   for (const table of tables) {
     const cell = table.cells.find(cell => cell.story === selected!.focus.story);
     if (!cell) continue;
-    const at = { story: table.story, tableIndex: table.tableIndex, row: cell.row, column: cell.column };
+    const at = { story: table.story, tableIndex: table.tableIndex, row: cell.row, column: cell.gridColumn };
     const head = cells?.head;
     const keep = head?.story === at.story && head.tableIndex === at.tableIndex && head.row === at.row && head.column === at.column;
     engine.setCellSelection(keep ? cells! : { anchor: at, head: at });
@@ -1555,6 +1558,11 @@ function applyPreparedDocxCommand(
     if (command.kind === 'navigate' && command.payload.extend && command.inputTime !== undefined) extensionTimes.set(state, command.inputTime);
     else extensionTimes.delete(state);
     publish(selection, true);
+    const note = pressedNotes.get(prepared);
+    if (note) {
+      const [kind, id] = note.story.split(':');
+      state.activePart = { kind: kind === 'fn' ? 'footnote' : 'endnote', noteId: Number(id), section: 'final', page: note.pageIndex, story: note.story };
+    }
     return result('noop');
   }
   if (prepared.cellRanges?.length === 0) {
@@ -1755,7 +1763,7 @@ function applyPreparedDocxCommand(
       pastedMarks = state.storedMarks ? structuredClone(state.storedMarks) : null;
       state.storedMarks = null;
       pastedOver = structuredClone(range);
-      caret(applyClipboardFragment(engine, range, command.payload.fragment, command.payload.suggesting));
+      caret(applyClipboardFragment(engine, range, command.payload.fragment, command.payload.suggesting, command.payload.merge === true));
       break;
     }
     case 'replacePasteFragment': {

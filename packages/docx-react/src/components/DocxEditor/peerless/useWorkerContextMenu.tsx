@@ -10,6 +10,8 @@ import { normalizeInputEvent } from './inputEvents';
 import { admitInputIntents, submitPasteFragment, type PeerlessAdmissionOptions, type PeerlessAdmissionResult } from './inputAdmission';
 import { isPasteFragmentAllowed } from './clipboard';
 import { readClipboardFragment } from '../internals/clipboardHtml';
+import { mergeFormattingFragment } from '../pasteOptions/clipboardFragmentTransforms';
+import { hasOversizedPicture } from '../internals/pictureSize';
 import { WorkerObjectDialog } from './WorkerObjectDialog';
 import type { PeerlessPasteRecorder } from './PeerlessInput';
 import type { PeerlessPropertyIntent } from './inputEvents';
@@ -78,6 +80,7 @@ function watchMenuPaste(result: PeerlessAdmissionResult, refuse: (error: unknown
 }
 
 export function useWorkerContextMenu(options: {
+  shared?: boolean;
   binding(): PeerlessEditSessionBinding | null;
   environment(): DocxCommandEnvironment;
   commands: DocxCommandStore;
@@ -85,7 +88,7 @@ export function useWorkerContextMenu(options: {
   submit?(intent: PeerlessPropertyIntent): Promise<DocxCommandResult>;
   onWrapImage?: (handle: string, wrap: ImageLayoutTarget) => void | Promise<boolean>;
   onPaste?: () => void;
-  onPasteRefused?: () => void;
+  onPasteRefused?: (message?: string) => void;
   recordPaste?: PeerlessPasteRecorder;
   onError?: (error: Error) => void;
   beginAddComment?(): Promise<void>;
@@ -201,8 +204,9 @@ export function useWorkerContextMenu(options: {
     current: PeerlessEditSessionBinding,
     action: 'paste' | 'pasteAsPlainText',
     opened: PeerlessViewSnapshot,
-    refuseMenuPaste: ((error: unknown) => void) | undefined,
+    refuseMenuPaste: ((error: unknown, message?: string) => void) | undefined,
     clipboardText?: Promise<string>,
+    merge = false,
   ) => {
     const canPaste = () => {
       if (current !== options.binding()) throw new Error('Document was replaced');
@@ -226,23 +230,30 @@ export function useWorkerContextMenu(options: {
     };
     if (refuseMenuPaste) canPaste();
     const submissionOptions: PeerlessAdmissionOptions = { source: 'paste', fence: true };
+    let reason: string | undefined;
     if (action === 'paste') {
       const fragment = await readClipboardFragment({ formatted: true });
       if (fragment) {
         if (!canPaste()) return;
-        if (isPasteFragmentAllowed(options.commands, fragment)) {
-          const submission = submitPasteFragment(current.admission, fragment, submissionOptions, () => {
+        if (isPasteFragmentAllowed(options.commands, fragment, message => { reason = message; })) {
+          if (options.shared && hasOversizedPicture(fragment)) {
+            if (refuseMenuPaste) refuseMenuPaste(new Error('Paste was refused'));
+            else options.onPasteRefused?.();
+            return;
+          }
+          const submission = submitPasteFragment(current.admission, merge ? mergeFormattingFragment(fragment) : fragment, submissionOptions, () => {
             if (!refuseMenuPaste) options.onPasteRefused?.();
-          });
+          }, merge);
           if (refuseMenuPaste) watchMenuPaste(submission, refuseMenuPaste);
-          notifyPaste(() => options.recordPaste?.(fragment, submission));
+          notifyPaste(() => options.recordPaste?.(fragment, submission, merge ? 'merge' : undefined));
           return;
         }
       }
     }
     const text = await (clipboardText ?? navigator.clipboard.readText());
     if (!canPaste()) return;
-    if (refuseMenuPaste && !text) throw new Error('Clipboard is empty');
+    if (!text && refuseMenuPaste) return refuseMenuPaste(new Error('Clipboard is empty'), reason);
+    if (!text && reason) return options.onPasteRefused?.(reason);
     const intents = normalizeInputEvent({ source: 'paste', text, eventId: 1, inputTime: performance.now() },
       { composing: false, compositionId: null, lastHandledEventId: null, trailingCompositionText: null }).intents;
     if (refuseMenuPaste && intents.length === 0) throw new Error('Clipboard is empty');
@@ -255,13 +266,13 @@ export function useWorkerContextMenu(options: {
     current.commands.submit({ kind: 'navigate', payload: { unit: 'document-boundary', direction: 'forward', extend: true } }, { source: 'selection', fence: true });
   };
   /** Runs a clipboard or select-all command from a remapped shortcut. */
-  const input = async (id: 'cut' | 'copy' | 'paste' | 'pasteAsPlainText' | 'selectAll', clipboardText?: Promise<string>): Promise<DocxCommandResult> => {
+  const input = async (id: 'cut' | 'copy' | 'paste' | 'pasteAsPlainText' | 'selectAll', clipboardText?: Promise<string>, merge = false): Promise<DocxCommandResult> => {
     const current = options.binding();
     if (!current) return { ok: false, failure: { code: 'editor-unavailable', message: options.environment().translate('commands.reasons.commandFailed') } };
     try {
       if (id === 'copy' || id === 'cut') await options.clipboard(id === 'cut');
       else if (id === 'selectAll') selectAll(current);
-      else await pasteClipboard(current, id, structuredClone(current.viewStore.getSnapshot()), undefined, clipboardText);
+      else await pasteClipboard(current, id, structuredClone(current.viewStore.getSnapshot()), undefined, clipboardText, merge);
       return { ok: true, status: 'executed' };
     } catch {
       return { ok: false, failure: { code: 'command-failed', message: options.environment().translate('commands.reasons.commandFailed') } };
@@ -291,10 +302,10 @@ export function useWorkerContextMenu(options: {
     close();
     if (action === 'paste' || action === 'pasteAsPlainText') {
       let reported = false;
-      const refuse = (error: unknown) => {
+      const refuse = (error: unknown, message?: string) => {
         if (reported) return;
         reported = true;
-        options.onPasteRefused?.();
+        options.onPasteRefused?.(message);
         options.onError?.(error instanceof Error ? error : new Error(String(error)));
       };
       await pasteClipboard(menu.binding, action, menu.snapshot, refuse).catch(refuse);

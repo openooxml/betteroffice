@@ -1,11 +1,10 @@
 use betteroffice_xlsx::{
     CalculationOptions, CapturedFormat, CellAddress, CellInput as WorkbookCellInput, CellRange,
-    CellRef, DisplayList, EditProfile, Error, HydratedWorkbook, MutationResult,
-    NumberFormatMutation, NumberSeparators, Op, PeerHydration as WorkbookPeerHydration,
-    PrintMetrics, Proposal, ProposalEditInput as WorkbookProposalEditInput, ProposalRequest,
-    ProtectedSheets, RenderOptions, SelectionDirection, SheetId, SheetInfoWire as SheetInfo,
-    SnapshotBudget, StylePatch, UpdateEvent, UpdateSubscription, Viewport, Workbook,
-    WorkbookSnapshotEncoder,
+    CellRef, DisplayList, EditProfile, Error, FormatConventions, HydratedWorkbook, MutationResult,
+    NumberFormatMutation, Op, PeerHydration as WorkbookPeerHydration, PrintMetrics, Proposal,
+    ProposalEditInput as WorkbookProposalEditInput, ProposalRequest, ProtectedSheets,
+    RenderOptions, SelectionDirection, SheetId, SheetInfoWire as SheetInfo, SnapshotBudget,
+    StylePatch, UpdateEvent, UpdateSubscription, Viewport, Workbook, WorkbookSnapshotEncoder,
 };
 use serde::{Deserialize, Serialize};
 
@@ -67,8 +66,8 @@ impl WorkbookCalculationContext {
 
 #[derive(Deserialize)]
 struct EditArgs {
-    #[serde(default, rename = "numberSeparators")]
-    separators: NumberSeparators,
+    #[serde(default, rename = "formatConventions")]
+    conventions: FormatConventions,
     sheet: u32,
     row: u32,
     col: u32,
@@ -168,8 +167,8 @@ struct CellPosition {
 
 #[derive(Deserialize)]
 struct RangeArgs {
-    #[serde(default, rename = "numberSeparators")]
-    separators: NumberSeparators,
+    #[serde(rename = "formatConventions")]
+    conventions: Option<FormatConventions>,
     sheet: u32,
     range: String,
 }
@@ -264,8 +263,8 @@ struct DisplayListProfile {
 struct ScreenViewport {
     #[serde(flatten)]
     viewport: Viewport,
-    #[serde(default, rename = "numberSeparators")]
-    separators: NumberSeparators,
+    #[serde(default, rename = "formatConventions")]
+    conventions: FormatConventions,
 }
 
 /// A screen frame's display list with the visible cells whose conditional
@@ -647,16 +646,17 @@ impl Session {
     ) -> Result<String, String> {
         let ScreenViewport {
             viewport,
-            separators,
+            conventions,
         } = serde_json::from_str(viewport_json)
             .map_err(|error| format!("bad viewport: {error}"))?;
         let (display_list, pending) = self
             .workbook
-            .display_list_frame_with_separators(sheet, &viewport, clock, separators)
+            .display_list_frame_with_separators(sheet, &viewport, clock, &conventions)
             .map_err(display_error)?;
+        let decimal = conventions.separators.decimal;
         serde_json::to_string(&ScreenFrame {
             display_list: &display_list,
-            decimal: (separators.decimal != '.').then_some(separators.decimal),
+            decimal: (decimal != '.').then_some(decimal),
             pending,
         })
         .map_err(|error| error.to_string())
@@ -672,7 +672,7 @@ impl Session {
     ) -> Result<String, String> {
         let ScreenViewport {
             viewport,
-            separators,
+            conventions,
         } = serde_json::from_str(viewport_json)
             .map_err(|error| format!("bad viewport: {error}"))?;
         let now = std::cell::RefCell::new(now);
@@ -684,13 +684,14 @@ impl Session {
                 self.workbook.active_sheet(),
                 &viewport,
                 Some(&clock),
-                separators,
+                &conventions,
             )
             .map_err(display_error)?;
         let built = clock();
+        let decimal = conventions.separators.decimal;
         let json = serde_json::to_string(&ScreenFrame {
             display_list: &display_list,
-            decimal: (separators.decimal != '.').then_some(separators.decimal),
+            decimal: (decimal != '.').then_some(decimal),
             pending,
         })
         .map_err(|error| error.to_string())?;
@@ -1005,7 +1006,7 @@ impl Session {
                 &args.input,
                 self.calculation_options(now_serial),
                 protected_sheets(args.protected_sheets.as_ref())?,
-                args.separators,
+                &args.conventions,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1243,7 +1244,7 @@ impl Session {
         let range = parse_range(&args.range)?;
         let cells = self
             .workbook
-            .range_cells_json_with_separators(SheetId(args.sheet), range, args.separators)
+            .range_cells_json_with_separators(SheetId(args.sheet), range, args.conventions.as_ref())
             .map_err(|error| error.to_string())?;
         Ok(format!(r#"{{"cells":{cells}}}"#))
     }

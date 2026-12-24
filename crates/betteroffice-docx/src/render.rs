@@ -55,6 +55,13 @@ pub(crate) struct ImageRegistry {
 }
 
 impl ImageRegistry {
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            ..Self::default()
+        }
+    }
+
     fn register(&mut self, scope: ImageScope<'_>, rel_id: &str, bytes: &[u8]) -> Result<()> {
         if bytes.len() > MAX_IMAGE_BYTES {
             return Err(Error::ResourceLimit(format!(
