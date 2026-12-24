@@ -4,6 +4,7 @@
 mod add_table;
 mod apply;
 mod conditional_formats;
+mod data_validations;
 mod formatting;
 mod input;
 mod op;
@@ -23,6 +24,11 @@ pub use apply::{
 };
 pub use conditional_formats::{
     ensure_conditional_formats_allow_edit, ensure_conditional_formats_allow_move,
+};
+pub use data_validations::MAX_DATA_VALIDATION_EDITS;
+#[doc(hidden)]
+pub use data_validations::{
+    authored_data_validation, check_data_validation, data_validation_range,
 };
 pub use formatting::{
     BorderLineStyle, BorderPatch, BorderPreset, CapturedFormat, HorizontalAlignment, KeptFacets,

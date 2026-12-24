@@ -98,6 +98,9 @@ impl Workbook {
                 | Op::AddConditionalFormat { .. }
                 | Op::RemoveConditionalFormat { .. }
                 | Op::SetConditionalFormats { .. }
+                | Op::AddDataValidation { .. }
+                | Op::RemoveDataValidation { .. }
+                | Op::SetDataValidations { .. }
                 | Op::SetAutoFilter { .. }
                 | Op::RestoreAutoFilter { .. }
                 | Op::SetCharts { .. }

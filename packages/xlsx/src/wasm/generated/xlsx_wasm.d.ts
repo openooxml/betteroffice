@@ -46,6 +46,7 @@ export class XlsxDocument {
      */
     clearUpdateObservation(): void;
     conditionalFormatsJson(sheet: number): string;
+    dataValidationsJson(sheet: number, range?: string | null): string;
     /**
      * @experimental
      */
@@ -278,6 +279,7 @@ export interface InitOutput {
     readonly xlsxdocument_clearUpdateObservation: (a: number) => void;
     readonly xlsxdocument_clientId: (a: number) => number;
     readonly xlsxdocument_conditionalFormatsJson: (a: number, b: number) => [number, number, number, number];
+    readonly xlsxdocument_dataValidationsJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_displayListForJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_displayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_displayListProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];

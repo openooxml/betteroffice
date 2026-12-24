@@ -1,5 +1,5 @@
 import type {
-  CalculationStatus, ConditionalFormatInfo, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle,
+  CalculationStatus, ConditionalFormatInfo, DataValidationInfo, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle,
   XlsxDefinedNamesRequest, XlsxDefinedNamesResult, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult,
   XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
@@ -52,6 +52,8 @@ export interface XlsxAsyncEditorApi {
   mediaBytes(path: string): Promise<Uint8Array | undefined>;
   readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
   readConditionalFormats(request: { sheetId: string }): Promise<{ ok: boolean; version: string; rules: ConditionalFormatInfo[] }>;
+  /** The sheet's data validation rules, or only those on an A1 `range`, after pending input commits. */
+  readDataValidations(request: { sheetId: string; range?: string }): Promise<{ ok: boolean; version: string; rules: DataValidationInfo[] }>;
   /**
    * Column widths and row heights after pending input commits: one entry per index of the
    * inclusive A1 spans (`"B:D"`, `"C"`, `"2:5"`, `"7"`), in setColumnWidth and setRowHeight
@@ -268,6 +270,9 @@ export function createAsyncEditorApi(
     readProposals: () => hostRead(() => session.readProposals()),
     readConditionalFormats({ sheetId }) {
       return hostRead(() => session.session.call.readConditionalFormats({ sheetId }));
+    },
+    readDataValidations({ sheetId, range }) {
+      return hostRead(() => session.session.call.readDataValidations({ sheetId, range }));
     },
     readSheetLayout({ sheetId, columns, rows }) {
       return hostRead(() => session.session.call.readSheetLayout({ sheetId, columns, rows }));

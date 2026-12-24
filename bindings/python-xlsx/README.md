@@ -175,7 +175,9 @@ A `displayText` guard accepts the formatted text or the structured export's disp
 Steps set inputs (parsed like `set`), formulas (source without `=`), number
 formats and styles. `{"op": "addTable", "target": ..., "name": "Sales"}` makes a
 table of a range, with optional `headerRow`, `totalsRow` and `style`; cell edits
-in the same batch are applied first. `validate_edits` stages a batch without changing anything,
+in the same batch are applied first. `{"op": "addDataValidation", "target": ..., "rule":
+{"type": "list", "values": ["Yes", "No"]}}` puts a data validation rule on a range and
+`removeDataValidation` takes one off. `validate_edits` stages a batch without changing anything,
 `find_text` searches formatted text exactly, and `history: "none"` keeps a batch
 out of undo (`addTable` refuses it). A malformed request raises `ValueError`.
 
@@ -185,7 +187,8 @@ out of undo (`addTable` refuses it). A malformed request raises `ValueError`.
 `range_cells(sheet, range)` returns a row-major matrix of those cells.
 `sheet_info()` and `sheet_info_for(sheet)` include sheet metadata and filters;
 `calculation_status()` reports calculation limits. `list_defined_names(request=None)`,
-`conditional_formats(sheet)`, and `charts(sheet)` return workbook metadata.
+`conditional_formats(sheet)`, `data_validations(sheet, range=None)`, and `charts(sheet)` return
+workbook metadata.
 `search_text(query, case_sensitive=False, limit=None)` searches formatted text;
 its options are keyword-only. `selection_formatting(sheet, range)` reads uniform
 formatting. `merged_range_list(sheet, range)` and
@@ -246,7 +249,7 @@ wb.set_style("Sheet1", "A1:D1", bold=True, fill_color="#eeeeee",
 
 `apply_ops` applies the raw op objects TypeScript's `applyOps` takes (insert
 or delete rows and columns, merges, sheets, defined names, hyperlinks,
-conditional formats, filters, freeze panes, sizes, visibility, styles and
+conditional formats, data validations, filters, freeze panes, sizes, visibility, styles and
 chart anchors) as one undo step:
 
 ```python
@@ -261,13 +264,13 @@ wb.apply_ops([
 Ops keep the wire field names, sheets are zero-based indices and ranges are
 inclusive; `betteroffice_xlsx.ops` types each public op (`XlsxOp`). The
 whole-table replacements `setCharts`, `setConditionalFormats`,
-`setDefinedNames` and `setTables` are internal and refused, as in TypeScript. `move_range`,
+`setDataValidations`, `setDefinedNames` and `setTables` are internal and refused, as in TypeScript. `move_range`,
 `set_hyperlink`, `remove_hyperlink`, `edit_charts`, `move_chart`,
 `capture_format` and `apply_format` mirror the TypeScript handle's methods of
 the same names, with the same arguments. Formulas that depend on moved cells
 are rewritten and recalculated. A collaborative workbook accepts freeze panes,
 merges, single-range hyperlinks, single defined names, added and removed
-conditional formats, filters and sheets added at the end, and refuses the other
+conditional formats and data validations, filters and sheets added at the end, and refuses the other
 structural ops (row and column inserts and deletes, other sheet changes and
 charts) with
 `CollaborativeStructureError`. `undo` raises it too when undoing an added sheet

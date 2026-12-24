@@ -499,6 +499,16 @@ impl Document {
             .map_err(message)
     }
 
+    pub fn data_validations_json(
+        &self,
+        sheet: u32,
+        range: Option<&str>,
+    ) -> Result<String, EngineError> {
+        self.session
+            .data_validations_json(sheet, range)
+            .map_err(message)
+    }
+
     pub fn apply_ops_profiled_json(
         &mut self,
         transaction_json: &str,

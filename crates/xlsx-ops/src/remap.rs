@@ -2522,6 +2522,15 @@ pub(crate) fn ensure_sheet_edit_references_rewritable(
                 return Err(unrewritable_rule(rule, &sheet.name));
             }
         }
+        if sheet
+            .data_validation_edits
+            .iter()
+            .filter_map(|edit| edit.rule.as_ref())
+            .flat_map(|rule| rule.formulas())
+            .any(|formula| blocked(formula))
+        {
+            return Err(crate::data_validations::unrewritable(&sheet.name));
+        }
     }
     for defined in &wb.defined_names {
         if !removal.is_some_and(|(index, _)| defined.local_sheet == Some(SheetId(index as u32)))

@@ -65,6 +65,9 @@ version. An unknown sheet returns `ok: false` and an empty `rules` array. `readD
 returns a page of defined names. Omit `scope` for all names, pass `null` for workbook names, or pass a
 zero-based sheet index for local names.
 
+`readDataValidations({ sheetId, range? })` returns a sheet's data validation rules, or only those on an A1
+`range`, each with the `ranges` it covers and the `rule` that `addDataValidation` takes.
+
 `readSheetLayout({ sheetId, columns?, rows? })` reads column widths and row heights after pending input
 commits, with the workbook version. `columns` and `rows` are inclusive A1 spans such as `"B:D"`, `"C"`,
 `"2:5"` or `"7"`; an omitted span returns an empty array. Each index gets `{ index, width, hidden }` or
@@ -1316,10 +1319,12 @@ support appending sheets.
 
 Sheet names must be nonblank, at most 31 UTF-16 code units, and unique regardless of case. They cannot contain `:\\/?*[]`, start or end with an apostrophe, or be `History` in any casing.
 
-### XLSX conditional format and defined name edits
+### XLSX conditional format, data validation and defined name edits
 
 - `addConditionalFormat` adds a rule to `target`. Pass `rule` with `type`, `formulas`, `format` and an `operator` for `cellIs` rules. The committed receipt includes `ruleId`.
 - `removeConditionalFormat` removes an editable rule by `sheetId` and `ruleId`.
+- `addDataValidation` puts `rule` on `target`; a rule already on some of those cells keeps the others. `rule.type` is `list`, `whole`, `decimal`, `date`, `time`, `textLength`, `custom` or `any`. A list takes `values` (at most 255 characters together) or a range in `formula1`; the comparing types take an `operator` and `formula1`, plus `formula2` for `between` and `notBetween`. Set `promptTitle` and `prompt`, or `errorStyle`, `errorTitle` and `error`, for the messages.
+- `removeDataValidation` leaves the cells of `target` without a rule.
 - `setDefinedName` creates or updates `name` with `refersTo` and optional `hidden`. Pass a sheet ID as `scope`, or omit it or pass `null` for workbook scope.
 - `deleteDefinedName` removes `name` at the given `scope`. An absent name succeeds with `changed: false`.
 
@@ -1327,7 +1332,7 @@ A request can include one conditional-format step per sheet alongside cell and
 layout steps. Two conditional-format steps on the same sheet return
 `overlapping-steps`. A structure or defined-name edit must be the sole step in
 its request. Combining either with any other step returns `invalid-step`.
-Structure, table, conditional-format and defined-name edits refuse `history: 'none'`.
+Structure, table, conditional-format, data-validation and defined-name edits refuse `history: 'none'`.
 
 ## Export DOCX as structured content
 

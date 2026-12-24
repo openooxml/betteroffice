@@ -6,7 +6,7 @@ import { isWorkbookCalculationContextCommand } from '../../../../shared/office-s
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  isRuleOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
@@ -42,7 +42,7 @@ export function hasEngineBatchEdit(steps: unknown): boolean {
     if (!step || typeof step !== 'object') return false;
     const prototype = Object.getPrototypeOf(step);
     return (prototype === null || prototype === Object.prototype) &&
-      (hasRangeSource(step) || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
+      (hasRangeSource(step) || step.copyFrom !== undefined || isRuleOrNameEdit(step));
   });
 }
 
@@ -532,6 +532,8 @@ const INVALID_TABLE = new RegExp(`^(?:${[
   'header cell [A-Z]+[1-9]\\d* ',
 ].join('|')})`);
 
+const DATA_VALIDATION_SHIFT = /^a data validation on sheet .+ cannot be rewritten for this sheet edit$/;
+
 function isTableHeaderRefusal(message: string): boolean {
   return message.startsWith('table header edit is unsupported: ');
 }
@@ -603,9 +605,11 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     /^chart .+ cannot be resized: a one-cell extent is not written back$/.test(error.message) ||
     /^chart .+ cannot change its anchor kind$/.test(error.message) ||
     /^cannot move sheet \d+ tracks: .+$/.test(error.message) ||
-    CREATED_TABLE_SHIFT.test(error.message)
+    CREATED_TABLE_SHIFT.test(error.message) || DATA_VALIDATION_SHIFT.test(error.message)
   )) return structuralRefusal(error.message);
-  if (method === 'applyOps' && INVALID_TABLE.test(error.message)) return new WorkbookCommandRefusal('invalid-step');
+  if (method === 'applyOps' && (
+    INVALID_TABLE.test(error.message) || error.message.startsWith('invalid data validation: ')
+  )) return new WorkbookCommandRefusal('invalid-step');
   if (method === 'resizeChart' &&
     /^(?:chart .+ is pinned to the sheet and cannot be resized|chart .+ cannot be resized: a one-cell extent is not written back|chart .+ cannot be resized to that size)$/.test(error.message)) {
     return structuralRefusal(error.message);
@@ -1007,7 +1011,7 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
       const { steps } = op.args[0];
       if (layoutBatch && batch.ok) {
         const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0 &&
-          !isConditionalFormatOrNameEdit(steps[receipt.stepIndex]));
+          !isRuleOrNameEdit(steps[receipt.stepIndex]));
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
       if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>

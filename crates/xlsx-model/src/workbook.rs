@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::addr::{CellRange, CellRef, ColId, RowId, SheetId};
 use crate::chart::SheetChart;
+use crate::data_validation::DataValidationEdit;
 use crate::date::DateSystem;
 use crate::styles::Stylesheet;
 use crate::value::CellValue;
@@ -303,6 +304,9 @@ pub struct Sheet {
     pub freeze_pane: Option<FreezePane>,
     pub hyperlinks: Vec<Hyperlink>,
     pub conditional_formats: Vec<ConditionalFormatting>,
+    /// Edits over the validations the file holds, which stay in its worksheet
+    /// part; oldest first.
+    pub data_validation_edits: Vec<DataValidationEdit>,
     pub auto_filter: Option<AutoFilter>,
     pub merges: Vec<CellRange>,
     pub col_widths: BTreeMap<ColId, f64>,

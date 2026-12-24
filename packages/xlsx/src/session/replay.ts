@@ -286,6 +286,8 @@ function editRequest(value: unknown): boolean {
             italic: (field) => field === null || typeof field === 'boolean',
           });
       }
+      case 'addDataValidation': return record(step.rule) && typeof step.rule.type === 'string';
+      case 'removeDataValidation': return true;
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {

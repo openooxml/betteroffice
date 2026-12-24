@@ -28,7 +28,7 @@ import type {
   XlsxValidationResult,
 } from '../edits';
 import type {
-  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange,
+  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, DataValidationInfo, MergedRange,
   FormatConventions, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport,
 } from '../wasm/loader';
 
@@ -181,6 +181,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   collaborationStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
   listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
   readConditionalFormats(request: { sheetId: string }): { ok: boolean; version: string; rules: ConditionalFormatInfo[] };
+  readDataValidations(request: { sheetId: string; range?: string }): { ok: boolean; version: string; rules: DataValidationInfo[] };
   /** @internal */
   readSheetLayout(request: { sheetId: string; columns?: string; rows?: string }): {
     ok: boolean; version: string;
@@ -234,6 +235,7 @@ export const WORKBOOK_SESSION_METHODS = {
   collaborationStateAsUpdate: true,
   listDefinedNames: true,
   readConditionalFormats: true,
+  readDataValidations: true,
   readSheetLayout: true,
   readCells: true,
   findText: true,
@@ -272,6 +274,7 @@ export const WORKBOOK_SESSION_POLICIES: MethodPolicies<WorkbookSessionMethods> =
   collaborationStateAsUpdate: { lane: 'collab', reorderable: false },
   listDefinedNames: { lane: 'interactive' },
   readConditionalFormats: { lane: 'interactive' },
+  readDataValidations: { lane: 'interactive' },
   readSheetLayout: { lane: 'interactive' },
   readCells: { lane: 'interactive' },
   findText: { lane: 'interactive' },

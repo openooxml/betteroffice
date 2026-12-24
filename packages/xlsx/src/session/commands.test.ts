@@ -1143,6 +1143,33 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('data validation commands add, read, remove and refuse rules', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const target = { ...selected, range: { kind: 'a1' as const, a1: 'X1:X4' } };
+      const add = { op: 'addDataValidation' as const, target, rule: { type: 'list' as const, values: ['Yes', 'No'] } };
+      const request = (steps: unknown[]) => ({ args: [{ expectVersion: session.confirmedBasis.version, steps }] });
+      const rules = async (range?: string) =>
+        (await session.call.readDataValidations({ sheetId: selected.sheetId, range })).rules;
+      const before = await rules();
+      expect(await session.submit(command(session, 1, 'applyEdits', request([{ ...add, rule: 'list' }]) as never)))
+        .toMatchObject({ status: 'refused' });
+      expect(await session.submit(command(session, 2, 'applyEdits', request([add]) as never)))
+        .toMatchObject({ status: 'applied', committed: true, result: { ok: true, applied: true } });
+      expect(await rules('X2')).toMatchObject([{ ranges: ['X1:X4'], rule: add.rule }]);
+      expect(await session.submit(command(session, 3, 'applyEdits', request([{ op: 'removeDataValidation', target }]) as never)))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(await rules()).toEqual(before);
+      expect(await session.submit(command(session, 4, 'undo', { args: [] }))).toMatchObject({ status: 'applied' });
+      expect(await rules('X2')).toHaveLength(1);
+      expect(await session.submit(command(session, 5, 'applyOps', {
+        args: [[{ type: 'addDataValidation', sheet: 0, range: { start: { row: 0, col: 23 }, end: { row: 0, col: 23 } },
+          rule: { type: 'list' } }]],
+      } as never))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false });
+      expect(await session.call.readDataValidations({ sheetId: 'missing' })).toMatchObject({ ok: false, rules: [] });
+    } finally { await session.dispose(); }
+  });
+
   test('an addTable command makes one undoable table and refuses malformed steps', async () => {
     const session = await createTestWorkbookSession(bytes);
     try {

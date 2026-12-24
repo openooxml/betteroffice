@@ -376,6 +376,43 @@ export type ConditionalFormatOp =
   | { type: 'addConditionalFormat'; sheet: number; range: MergedRange; kind: 'cellIs' | 'expression'; operator?: string; formulas: string[]; format: DifferentialFormatInput }
   | { type: 'removeConditionalFormat'; sheet: number; id: string };
 
+export interface DataValidationRule {
+  type: 'any' | 'whole' | 'decimal' | 'list' | 'date' | 'time' | 'textLength' | 'custom';
+  /** For every type but `any`, `list` and `custom`. */
+  operator?: 'between' | 'notBetween' | 'equal' | 'notEqual' |
+    'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
+  /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
+  values?: string[];
+  /** A bound, a list's range or a custom formula; relative references are read from the first cell. */
+  formula1?: string;
+  /** The second bound of `between` and `notBetween`. */
+  formula2?: string;
+  /** Default true, as are the other booleans. */
+  allowBlank?: boolean;
+  inCellDropdown?: boolean;
+  showInputMessage?: boolean;
+  showErrorMessage?: boolean;
+  /** Default `stop`. */
+  errorStyle?: 'stop' | 'warning' | 'information';
+  /** Titles take 32 characters, messages 255. */
+  errorTitle?: string;
+  error?: string;
+  promptTitle?: string;
+  prompt?: string;
+}
+
+export interface DataValidationInfo {
+  /** The covered ranges in A1 notation. */
+  ranges: string[];
+  rule: DataValidationRule;
+  /** Whether the file keeps the rule in its extension list, as Excel may for one that refers to another sheet. */
+  extension: boolean;
+}
+
+export type DataValidationOp =
+  | { type: 'addDataValidation'; sheet: number; range: MergedRange; rule: DataValidationRule }
+  | { type: 'removeDataValidation'; sheet: number; range: MergedRange };
+
 export interface HistoryState {
   canUndo: boolean;
   canRedo: boolean;
@@ -671,6 +708,8 @@ export interface WorkbookHandle extends CollaborationReplica {
   charts(sheet: number): ChartInfo[];
   editCharts(edits: ChartMutation[]): EditResult;
   conditionalFormats(sheet: number): ConditionalFormatInfo[];
+  /** The sheet's data validation rules, or only those on an A1 `range`. */
+  dataValidations(sheet: number, range?: string): DataValidationInfo[];
   /**
    * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
    * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
@@ -1346,6 +1385,9 @@ function wrapWorkbookDocument(
     },
     conditionalFormats(sheet: number): ConditionalFormatInfo[] {
       return parseJson(() => doc.conditionalFormatsJson(sheet));
+    },
+    dataValidations(sheet: number, range?: string): DataValidationInfo[] {
+      return parseJson(() => doc.dataValidationsJson(sheet, range));
     },
     sheetLayout(sheet, { columns, rows }) {
       return parseJson(() => doc.readSheetLayoutJson(sheet, JSON.stringify({ columns, rows })));

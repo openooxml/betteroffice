@@ -10,6 +10,7 @@ pub use open_options::OpenOptions;
 
 mod authority;
 mod conditional;
+mod data_validation;
 #[cfg(feature = "raster")]
 mod embedded_report;
 mod error;
@@ -76,8 +77,8 @@ pub use workbook::batch::{
 #[doc(hidden)]
 pub use workbook::reads::SheetInfoWire;
 pub use workbook::reads::{
-    CalculationStatus, ConditionalFormatInfo, DefinedNameInfo, DefinedNamesRequest,
-    DefinedNamesResult, UnevaluatedStatus,
+    CalculationStatus, ConditionalFormatInfo, DataValidationInfo, DefinedNameInfo,
+    DefinedNamesRequest, DefinedNamesResult, UnevaluatedStatus,
 };
 pub use workbook::selection::{SelectionData, SelectionDirection, SelectionRegion};
 pub use workbook::target::{
@@ -104,7 +105,8 @@ pub use xlsx_model::numfmt::{DateConventions, FormatConventions, NumberSeparator
 pub use xlsx_model::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Cell, CellRange, CellRef,
     CellValue, ChartAnchor, ChartRef, ChartRefKind, ColId, ColStyle, Color, ConditionalFormatRule,
-    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
+    ConditionalFormatting, DataValidationErrorStyle, DataValidationOperator, DataValidationRule,
+    DataValidationType, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
     Hyperlink, MAX_COLS, MAX_ROWS, RichRun, RowId, RunBaseline, RunStyle, RunUnderline, Sheet,
     SheetChart, SheetFormat, SheetId, Stylesheet, Workbook as WorkbookModel,
 };

@@ -71,6 +71,7 @@ pub enum OpError {
     NumFmtTableFull,
     InvalidStyle(String),
     InvalidConditionalFormat(String),
+    InvalidDataValidation(String),
     InvalidAutoFilter(String),
     InvalidTable(String),
     ConditionalFormatNotFound(String),
@@ -132,6 +133,7 @@ impl fmt::Display for OpError {
             }
             OpError::InvalidAutoFilter(message)
             | OpError::InvalidTable(message)
+            | OpError::InvalidDataValidation(message)
             | OpError::InvalidConditionalFormat(message) => f.write_str(message),
             OpError::ConditionalFormatNotFound(id) => {
                 write!(f, "conditional format {id} not found")
@@ -605,6 +607,20 @@ fn apply_in_place_with_cell_restoration(
                 formats: old,
             }]))
         }
+        Op::AddDataValidation { sheet, range, rule } => Ok(InvertedOp(
+            crate::data_validations::edit_data_validations(wb, *sheet, *range, Some(rule))?,
+        )),
+        Op::RemoveDataValidation { sheet, range } => Ok(InvertedOp(
+            crate::data_validations::edit_data_validations(wb, *sheet, *range, None)?,
+        )),
+        Op::SetDataValidations { sheet, from, edits } => Ok(InvertedOp(vec![
+            crate::data_validations::replace_data_validations(
+                wb,
+                *sheet,
+                *from as usize,
+                edits.clone(),
+            )?,
+        ])),
         Op::RestoreColStyles { sheet, styles } => {
             let s = sheet_mut(wb, *sheet)?;
             let old = std::mem::replace(&mut s.col_styles, styles.clone());
@@ -801,6 +817,11 @@ fn apply_in_place_with_cell_restoration(
             let renamed_names = rename_defined_names(wb, &old, name)?;
             let renamed_hyperlinks = renamed_hyperlink_locations(wb, &old, name)?;
             let renamed_formats = crate::remap::renamed_conditional_formats(wb, &old, name)?;
+            let renamed_validations = if old == *name {
+                Vec::new()
+            } else {
+                crate::data_validations::renamed_data_validations(wb, *sheet, name)?
+            };
             let formulas = rename_sheet_references(wb, &old, name)?;
             let hyperlinks = set_hyperlink_locations(wb, renamed_hyperlinks);
             let defined_names = renamed_names.map(|names| replace_defined_names(wb, names));
@@ -816,6 +837,12 @@ fn apply_in_place_with_cell_restoration(
                     formats: previous,
                 });
             }
+            let mut validations = Vec::with_capacity(renamed_validations.len());
+            for (owner, edits) in renamed_validations {
+                validations.push(crate::data_validations::replace_data_validations(
+                    wb, owner, 0, edits,
+                )?);
+            }
             sheet_mut(wb, *sheet)?.name = name.clone();
             let mut inverse = vec![Op::RestoreSheet {
                 sheet: *sheet,
@@ -826,6 +853,7 @@ fn apply_in_place_with_cell_restoration(
             inverse.extend(defined_names);
             inverse.extend(charts);
             inverse.extend(conditional_formats);
+            inverse.extend(validations);
             Ok(InvertedOp(inverse))
         }
         Op::RestoreSheet {
@@ -1821,6 +1849,7 @@ fn insert_rows(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let dropped = shift_cells(s, op);
@@ -1896,6 +1925,7 @@ fn insert_rows(
     inv.extend(defined_name_restore);
     inv.extend(chart_restores);
     inv.extend(hyperlink_restores);
+    inv.extend(validation_restores);
     Ok(InvertedOp(inv))
 }
 
@@ -1911,6 +1941,7 @@ fn delete_rows(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let deleted = shift_cells(s, op);
@@ -1970,6 +2001,7 @@ fn delete_rows(
     inv.extend(defined_name_restore);
     inv.extend(chart_restores);
     inv.extend(hyperlink_restores);
+    inv.extend(validation_restores);
     Ok(InvertedOp(inv))
 }
 
@@ -1985,6 +2017,7 @@ fn insert_cols(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
@@ -2044,6 +2077,7 @@ fn insert_cols(
     inv.extend(defined_name_restore);
     inv.extend(chart_restores);
     inv.extend(hyperlink_restores);
+    inv.extend(validation_restores);
     Ok(InvertedOp(inv))
 }
 
@@ -2059,6 +2093,7 @@ fn delete_cols(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
@@ -2106,6 +2141,7 @@ fn delete_cols(
     inv.extend(defined_name_restore);
     inv.extend(chart_restores);
     inv.extend(hyperlink_restores);
+    inv.extend(validation_restores);
     Ok(InvertedOp(inv))
 }
 
@@ -2476,6 +2512,7 @@ fn move_cols(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
@@ -2540,6 +2577,7 @@ fn move_cols(
     inv.extend(defined_name_restore);
     inv.extend(chart_restores);
     inv.extend(hyperlink_restores);
+    inv.extend(validation_restores);
     Ok(InvertedOp(inv))
 }
 
@@ -2558,6 +2596,7 @@ fn move_rows(
     let defined_name_restore = remap_defined_names(wb, op)?;
     let chart_restores = remap_charts(wb, op)?;
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
+    let validation_restores = crate::data_validations::remap_data_validations(wb, op)?;
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_row_styles = s.row_styles.clone();
@@ -2624,6 +2663,7 @@ fn move_rows(
     inv.extend(defined_name_restore);
     inv.extend(chart_restores);
     inv.extend(hyperlink_restores);
+    inv.extend(validation_restores);
     Ok(InvertedOp(inv))
 }
 
@@ -2848,6 +2888,10 @@ fn remove_sheet(wb: &mut Workbook, index: usize) -> Result<InvertedOp, OpError> 
         },
         &|text| lost(text).unwrap_or_else(|| text.to_owned()),
     )?;
+    let validations =
+        crate::data_validations::rewritten_data_validations(wb, Some(index), &|formula| {
+            Some(lost(formula).unwrap_or_else(|| formula.to_owned()))
+        })?;
     let previous_names = wb.defined_names.clone();
     let mut names = previous_names.clone();
     names.retain(|defined| defined.local_sheet.map(|sheet| sheet.0 as usize) != Some(index));
@@ -2897,6 +2941,17 @@ fn remove_sheet(wb: &mut Workbook, index: usize) -> Result<InvertedOp, OpError> 
         reference_restores.push(Op::SetConditionalFormats {
             sheet: SheetId(before),
             formats: previous,
+        });
+    }
+    for (SheetId(before), edits) in validations {
+        let sheet = wb
+            .sheet_mut(after(before as usize))
+            .expect("a remaining sheet");
+        let previous = std::mem::replace(&mut sheet.data_validation_edits, edits);
+        reference_restores.push(Op::SetDataValidations {
+            sheet: SheetId(before),
+            from: 0,
+            edits: previous,
         });
     }
     let chart_restores = strand_chart_refs(wb, &removed.name, &order_before)
@@ -2977,6 +3032,13 @@ fn remove_sheet(wb: &mut Workbook, index: usize) -> Result<InvertedOp, OpError> 
         inv.push(Op::SetConditionalFormats {
             sheet,
             formats: removed.conditional_formats,
+        });
+    }
+    if !removed.data_validation_edits.is_empty() {
+        inv.push(Op::SetDataValidations {
+            sheet,
+            from: 0,
+            edits: removed.data_validation_edits,
         });
     }
     if let Some(defined_names) = previous_defined_names {

@@ -964,6 +964,12 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
+    pub fn data_validations_json(&self, sheet: u32, range: Option<&str>) -> Result<String, String> {
+        self.workbook
+            .data_validations_json(SheetId(sheet), range)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn read_sheet_layout_json(&self, sheet: u32, request: &str) -> Result<String, String> {
         self.workbook
             .read_sheet_layout_json(SheetId(sheet), request)

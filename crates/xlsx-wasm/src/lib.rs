@@ -607,6 +607,17 @@ impl XlsxDocument {
             .map_err(map_engine_error)
     }
 
+    #[wasm_bindgen(js_name = dataValidationsJson)]
+    pub fn data_validations_json(
+        &self,
+        sheet: u32,
+        range: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .data_validations_json(sheet, range.as_deref())
+            .map_err(map_engine_error)
+    }
+
     #[wasm_bindgen(js_name = applyOpsProfiledJson)]
     pub fn apply_ops_profiled_json(&mut self, transaction_json: &str) -> Result<String, JsValue> {
         self.inner
