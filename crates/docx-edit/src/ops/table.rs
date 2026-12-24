@@ -1775,21 +1775,28 @@ fn anchored_stories<T: ReadTxn>(txn: &T) -> HashSet<String> {
     stories
 }
 
-/// Whether a cell story is only the empty paragraph every cell needs.
-fn is_blank_cell<T: ReadTxn>(story: &TextRef, txn: &T) -> bool {
-    story.len(txn) == 1
-        && story.diff(txn, YChange::identity).iter().any(|diff| {
-            diff.attributes
-                .as_ref()
-                .is_none_or(|attrs| attrs.is_empty())
-                && matches!(&diff.insert, Out::YMap(map) if is_pilcrow(map, txn)
-                && map.iter(txn).all(|(key, value)| {
-                    is_identity_key(key)
-                        || presentation_only(key)
-                        || (key == "_originalFormatting" && plain_paragraph_format(&value))
-                        || (key == "_originalRunBoundaries" && only_empty_runs(&value))
-                }))
-        })
+/// The ID of the paragraph of a cell story that is only the empty one every cell needs.
+fn blank_cell_paragraph<T: ReadTxn>(story: &TextRef, txn: &T) -> Option<String> {
+    if story.len(txn) != 1 {
+        return None;
+    }
+    let diffs = story.diff(txn, YChange::identity);
+    let diff = diffs.first()?;
+    let Out::YMap(map) = &diff.insert else {
+        return None;
+    };
+    let plain = diff
+        .attributes
+        .as_ref()
+        .is_none_or(|attrs| attrs.is_empty())
+        && is_pilcrow(map, txn)
+        && map.iter(txn).all(|(key, value)| {
+            is_identity_key(key)
+                || presentation_only(key)
+                || (key == "_originalFormatting" && plain_paragraph_format(&value))
+                || (key == "_originalRunBoundaries" && only_empty_runs(&value))
+        });
+    plain.then(|| map_string(map, txn, PARA_ID).unwrap_or_default())
 }
 
 fn only_empty_runs(value: &Out) -> bool {
@@ -2951,9 +2958,21 @@ impl EditingDoc {
             .map(|anchor| anchor.cell.story.clone())
             .collect();
         let anchored = anchored_stories(&txn);
-        let blank =
-            |story: &TextRef, id: &str| !anchored.contains(id) && is_blank_cell(story, &txn);
-        let blank_target = blank(&destination, &target.cell.story);
+        let mut blank = HashMap::new();
+        for id in selected.iter().map(|anchor| &anchor.cell.story) {
+            let story = story_ref(&txn, id).map_err(OpError::from)?;
+            if !anchored.contains(id)
+                && let Some(paragraph) = blank_cell_paragraph(&story, &txn)
+            {
+                blank.insert(id.clone(), paragraph);
+            }
+        }
+        if !blank.is_empty()
+            && let Some(source) = self.source_index()
+        {
+            source.retain_modelled(&mut blank);
+        }
+        let blank_target = blank.contains_key(&target.cell.story);
         let mut sources = Vec::new();
         let mut offsets = HashMap::new();
         let mut offset = if blank_target {
@@ -2963,7 +2982,7 @@ impl EditingDoc {
         };
         for source in selected.iter().skip(1) {
             let source_story = story_ref(&txn, &source.cell.story).map_err(OpError::from)?;
-            if blank(&source_story, &source.cell.story) {
+            if blank.contains_key(&source.cell.story) {
                 continue;
             }
             sources.push(snapshot_story(&source_story, &txn)?);

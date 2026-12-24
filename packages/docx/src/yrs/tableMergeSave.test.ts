@@ -153,6 +153,8 @@ describe('saving merged table cells after an earlier save', () => {
   for (const [label, content, marker] of [
     ['numbering', '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>', '<w:numId w:val="1"'],
     ['a bookmark', '<w:bookmarkStart w:id="7" w:name="Here"/><w:bookmarkEnd w:id="7"/>', 'w:name="Here"'],
+    ['a permission range', '<w:permStart w:id="7" w:edGrp="everyone"/><w:permEnd w:id="7"/>', '<w:permStart w:id="7" w:edGrp="everyone"/><w:permEnd w:id="7"/></w:p></w:tc>'],
+    ['a tracked change of its mark', '<w:pPr><w:rPr><w:b/><w:rPrChange w:id="8" w:author="Ada"><w:rPr/></w:rPrChange></w:rPr></w:pPr>', '<w:rPrChange w:id="8" w:author="Ada">'],
   ] as const) {
     it(`keeps an empty paragraph with ${label} in a merge`, async () => {
       const session = await opened(docx(table(paragraph('First'), `<w:p>${content}</w:p>`)));

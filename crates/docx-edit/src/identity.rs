@@ -975,6 +975,30 @@ impl SourceIndex {
         Some(((part, ordinal), rank))
     }
 
+    /// Drops the paragraphs whose source holds markup the session does not: a permission
+    /// marker, or a tracked format change of the paragraph mark.
+    pub(crate) fn retain_modelled(&self, paragraphs: &mut HashMap<String, String>) {
+        let mut parts: HashMap<usize, Option<String>> = HashMap::new();
+        paragraphs.retain(|_, key| {
+            let Some(((index, ordinal), _)) = self.view_of(key) else {
+                return true;
+            };
+            let part = &self.parts[index];
+            let xml = parts.entry(index).or_insert_with(|| self.part_xml(part));
+            let paragraph = xml.as_deref().and_then(|xml| {
+                let mut occurrences = part.occurrences.iter();
+                let occurrence = occurrences.find(|occurrence| occurrence.ordinal == ordinal)?;
+                let rest = xml.get(occurrence.tag.start..)?;
+                rest.get(docx_parse::serializer::element_span(rest, &[])?)
+            });
+            paragraph.is_some_and(|paragraph| {
+                !["permStart", "permEnd", "rPrChange"]
+                    .iter()
+                    .any(|name| paragraph.contains(name))
+            })
+        });
+    }
+
     /// Keeps, of the paragraphs that view one occurrence, the first-ranked.
     fn first_views<'a>(&self, pilcrows: impl Iterator<Item = &'a Pilcrow>) -> Vec<&'a Pilcrow> {
         let mut kept: Vec<&Pilcrow> = Vec::new();
