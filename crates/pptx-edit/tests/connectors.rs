@@ -161,6 +161,7 @@ fn deleting_a_group_detaches_the_surviving_connector_from_its_children() {
     let saved = slide_xml(&session.save().unwrap());
     let source = slide_xml(NESTED);
     let outside = connector(source.rsplit_once("</p:grpSp>").unwrap().1);
+    assert!(outside.contains(START) && outside.contains(END));
     assert_eq!(saved.matches("<p:cxnSp>").count(), 1);
     assert_eq!(
         connector(&saved),
@@ -195,6 +196,7 @@ fn removing_one_group_child_in_the_writer_detaches_connectors_at_every_depth() {
     let package = pptx_parse::parse_pptx(NESTED).unwrap();
     let saved = slide_xml(&write_pptx_with_edits(&package, &deck).unwrap());
     let source = slide_xml(NESTED);
+    assert_eq!(source.matches(START).count(), 3);
     assert_eq!(
         saved,
         source.replace(shape(&source, 2), "").replace(START, "")
