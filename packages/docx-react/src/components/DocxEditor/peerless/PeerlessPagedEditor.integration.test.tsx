@@ -1706,6 +1706,29 @@ test('presses after a double-click on a header are held until it opens, then the
   expect(editor.commands[1]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 2 } });
 });
 
+test('a table border dragged without a reported move resizes the table, a press that hardly moves does not', async () => {
+  const resize = mock(() => {});
+  const cell = (column: number) => ({ handle: `cell-${column}`, kind: 'cell' as const, story: `body:t0:r0c${column}`,
+    rects: [{ pageId: '1', pageIndex: 0, x: column * 100, y: 5, width: 100, height: 30 }],
+    cell: { table: 'body#0', row: 0, column, rowspan: 1, colspan: 1, columns: 2, exact: true } });
+  const editor = await mount(false, false, false, candidate => ({
+    identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
+    layoutRevision: candidate.payload.layoutRevision, documentVersion: `v${candidate.revision}`,
+    pages: [{ page, bounds: { x: 0, y: 0, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] }],
+    caret: null, selectionRects: [],
+    objects: { version: `v${candidate.revision}`, frameEpoch: candidate.revision, layoutRevision: candidate.payload.layoutRevision,
+      selection: [], unbuiltPages: [], objects: [cell(0), cell(1)] },
+  }), undefined, { tables: { canResize: () => true, resize } });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 100, clientY: 20 };
+  for (const clientX of [102, 130]) {
+    fireEvent.pointerDown(host, { ...point, buttons: 1 });
+    fireEvent.pointerUp(host, { ...point, clientX });
+  }
+  expect(resize.mock.calls).toEqual([[expect.objectContaining({ kind: 'resizeObject',
+    payload: expect.objectContaining({ columnEdge: 1, deltaTwips: 450 }) })]]);
+});
+
 test('a band press the part handler maps to the body selects that body point and focuses the input', async () => {
   const points: number[] = [];
   const editor = await mount(false, false, false, undefined, undefined, {
