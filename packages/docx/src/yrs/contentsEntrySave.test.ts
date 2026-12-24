@@ -95,6 +95,38 @@ test('a contents line in a tracked insertion keeps its page number without its l
   }
 }, TIMEOUT);
 
+test('formatting a moved first line leaves its page reference behind the start of its contents', async () => {
+  const who = 'w:author="A" w:date="2026-01-01T00:00:00Z"';
+  const entries = ['First', 'Middle', 'Last'].map((name, index) => {
+    const id = 1000 * index;
+    return `<w:p>${index === 0 ? open('TOC \\h') : ''}<w:moveFromRangeStart w:id="${id + 1}" ${who} w:name="move${index}"/><w:moveFrom w:id="${id + 2}" ${who}>` +
+      `<w:hyperlink w:anchor="${name}">${run(name)}<w:r><w:tab/></w:r>${complex(name, '99')}</w:hyperlink></w:moveFrom><w:moveFromRangeEnd w:id="${id + 1}"/></w:p>`;
+  }).join('') + `<w:p>${character('end')}</w:p>`;
+  const xml = await savedXml(makeDocx(entries), session => {
+    const { paraId } = session.paragraphs('body')[0]!;
+    session.applyEdits({
+      expectVersion: session.version(),
+      steps: [{ op: 'formatText', target: { kind: 'paragraph', story: 'body', paraId }, set: { bold: true, color: '00AA00' } }],
+    });
+  });
+  expect(xml).toContain(' TOC ');
+  expect(xml.indexOf(' TOC ')).toBeLessThan(xml.indexOf('PAGEREF First'));
+}, TIMEOUT);
+
+test.each([[0, 'First'], [1, 'Middle']] as const)('line %i of a contents keeps its page number, reference and new look when Enter split it and its link is gone', async (index, name) => {
+  const line = (entry: string) => `<w:hyperlink w:anchor="${entry}">${run(entry)}<w:r><w:tab/></w:r>${complex(entry, '99').replace('<w:rPr><w:b/></w:rPr>', '')}</w:hyperlink>`;
+  const bytes = makeDocx(`<w:p>${open('TOC \\h')}${line('First')}</w:p><w:p>${line('Middle')}</w:p><w:p>${character('end')}</w:p>`);
+  const xml = await savedXml(bytes, session => {
+    const { paraId } = session.paragraphs('body')[index]!;
+    const { secondParaId } = session.splitParagraph({ story: 'body', paraId, offset: 2 });
+    const rest = { story: 'body', start: { paraId: secondParaId, offset: 0 }, end: { paraId: secondParaId, offset: name.length } };
+    session.setHyperlink(rest, null);
+    session.formatRange(rest, { bold: true });
+  });
+  const saved = outline(xml)!.join('');
+  expect(saved).toContain(`<w:b/>${name.slice(2)}<w:b/><w:tab/>fldCharType="begin" PAGEREF ${name} fldCharType="separate"<w:b/>99fldCharType="end"`);
+}, TIMEOUT);
+
 test('a contents line written again keeps the look of its tab', async () => {
   const tab = '<w:r><w:rPr><w:b/></w:rPr><w:tab/></w:r>';
   const bytes = makeDocx(`<w:p><w:hyperlink w:anchor="Only">${run('Only', true)}${tab}${complex('Only', '99')}</w:hyperlink></w:p>`);

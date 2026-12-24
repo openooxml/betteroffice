@@ -922,36 +922,48 @@ pub(crate) fn reported_anywhere(name: &str) -> bool {
     STRUCTURE.contains(&name) || REPORTED_ONLY.contains(&name)
 }
 
-/// The [`STRUCTURE`] elements `written` holds fewer of than `source`, with a simple field that
-/// left the field opened in front of it.
+/// The [`STRUCTURE`] elements `written` holds fewer of than `source`.
 pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str> {
     let counts = |xml: &str| {
         let mut counts = [0u32; STRUCTURE.len()];
-        let (mut simple, mut ahead) = (0u32, None);
         for tag in tags(xml).unwrap_or_default() {
-            if tag.end {
-                continue;
-            }
-            match tag.name {
-                "w:fldSimple" => simple += 1,
-                "w:fldChar" => _ = ahead.get_or_insert(simple),
-                _ => {}
-            }
-            if let Some(index) = STRUCTURE.iter().position(|name| *name == tag.name) {
+            if !tag.end
+                && let Some(index) = STRUCTURE.iter().position(|name| *name == tag.name)
+            {
                 counts[index] += 1;
             }
         }
-        (counts, ahead.unwrap_or_default())
+        counts
     };
-    let ((before, ahead), (after, ahead_after)) = (counts(source), counts(written));
+    let (before, after) = (counts(source), counts(written));
     STRUCTURE
         .iter()
         .enumerate()
-        .filter(|(index, name)| {
-            after[*index] < before[*index] || (**name == "w:fldSimple" && ahead < ahead_after)
-        })
+        .filter(|(index, _)| after[*index] < before[*index])
         .map(|(_, name)| *name)
         .collect()
+}
+
+/// The [`dropped_structure`] of a save that changes only run formatting, or the field character
+/// that fields written in front of it have passed.
+pub(crate) fn dropped_by_formatting(source: &str, written: &str) -> Vec<&'static str> {
+    let fields_ahead = |xml: &str| {
+        let (mut fields, mut link) = (0u32, false);
+        for tag in tags(xml).unwrap_or_default() {
+            match tag.name {
+                "w:hyperlink" if !tag.empty => link = !tag.end,
+                "w:fldChar" if !link => return fields,
+                "w:fldChar" | "w:fldSimple" if !tag.end => fields += 1,
+                _ => {}
+            }
+        }
+        0
+    };
+    let mut dropped = dropped_structure(source, written);
+    if dropped.is_empty() && fields_ahead(source) < fields_ahead(written) {
+        dropped.push("w:fldChar");
+    }
+    dropped
 }
 
 /// The elements a story part written from the model alone holds fewer of than its `source`: those
@@ -1077,7 +1089,7 @@ fn reference_revisions<'a>(xml: &'a str, tags: &[Tag<'a>]) -> Vec<ReferenceRevis
 /// `w:ins` or `w:del` of `source` whose runs hold note references and nothing else, or without
 /// such a revision, the [`base_dropped_revisions`].
 fn dropped_by_format_edit(source: &str, written: &str) -> Vec<&'static str> {
-    let mut dropped = dropped_structure(source, written);
+    let mut dropped = dropped_by_formatting(source, written);
     let source_tags = tags(source).unwrap_or_default();
     let revisions = reference_revisions(source, &source_tags);
     let names = if revisions.is_empty() {
@@ -1446,7 +1458,7 @@ pub(crate) fn format_edit<'a>(
     let source_tags = tags(source).unwrap_or_default();
     let revisions = reference_revisions(source, &source_tags);
     if revisions.is_empty() {
-        let dropped = dropped_structure(source, written);
+        let dropped = dropped_by_formatting(source, written);
         return if !dropped.is_empty() {
             Err(dropped)
         } else if !tracks_note_reference(&source_tags)
@@ -1465,7 +1477,7 @@ pub(crate) fn format_edit<'a>(
     for (range, bytes) in replacements.into_iter().rev() {
         restored.replace_range(range, &source[bytes]);
     }
-    let dropped = dropped_structure(source, &restored);
+    let dropped = dropped_by_formatting(source, &restored);
     if !dropped.is_empty() {
         return Err(dropped);
     }
@@ -5773,15 +5785,24 @@ mod tests {
     }
 
     #[test]
-    fn format_edit_keeps_the_source_when_a_simple_field_leaves_the_field_opened_before_it() {
+    fn format_edit_keeps_the_source_when_a_page_reference_passes_the_field_opened_before_it() {
         let open = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
-        let line = "<w:ins w:id=\"1\" w:author=\"A\"><w:fldSimple w:instr=\"PAGE\"/></w:ins>";
-        let source = format!("<w:p>{open}{line}</w:p>");
-        let written = format!("<w:p>{line}{open}</w:p>");
-        assert_eq!(format_edit(&source, &written).unwrap_err(), ["w:fldSimple"]);
-        let source = format!("<w:p>{HEAD}{line}{open}</w:p>");
-        let written = format!("<w:p>{BOLD_HEAD}{line}{open}</w:p>");
-        assert_eq!(format_edit(&source, &written).unwrap(), written);
+        let link = |field: &str| {
+            format!(
+                "<w:ins w:id=\"1\" w:author=\"A\"><w:hyperlink w:anchor=\"a\">{field}</w:hyperlink></w:ins>"
+            )
+        };
+        for line in [link("<w:fldSimple w:instr=\"PAGEREF a\"/>"), link(open)] {
+            let source = format!("<w:p>{open}{line}</w:p>");
+            let written = format!("<w:p>{line}{open}</w:p>");
+            assert_eq!(format_edit(&source, &written).unwrap_err(), ["w:fldChar"]);
+            assert!(dropped_structure(&source, &written).is_empty());
+            for (head, tail) in [(open, ""), ("", open)] {
+                let source = format!("<w:p>{head}{HEAD}{line}{tail}</w:p>");
+                let written = format!("<w:p>{head}{BOLD_HEAD}{line}{tail}</w:p>");
+                assert_eq!(format_edit(&source, &written).unwrap(), written);
+            }
+        }
     }
 
     #[test]

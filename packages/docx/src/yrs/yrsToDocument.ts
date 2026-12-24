@@ -798,7 +798,7 @@ const linkedPageReferenceRuns = new WeakMap<ComplexField, Run[]>();
  */
 function savedPageReferenceRuns({ payload, attributes }: EmbedItem, format: RunFormatter): Run[] | undefined {
   const source = asString(payload.linkRuns);
-  if (!source || !(attributes.hyperlink || attributes.ins || attributes.del)) return undefined;
+  if (!source) return undefined;
   let runs: Run[];
   try {
     runs = JSON.parse(source) as Run[];
@@ -808,7 +808,7 @@ function savedPageReferenceRuns({ payload, attributes }: EmbedItem, format: RunF
   }
   const shown = createTextRun(asString(payload.displayText) || '', attributes, format);
   const deleted = !attributes.ins && attributes.del && asObject(attributes.del)?.isMovePair !== true;
-  if (deleted || !attributes.hyperlink) return [shown];
+  if (deleted || (!attributes.hyperlink && (attributes.ins || attributes.del))) return [shown];
   const holdsText = (item: RunContent) => item.type === 'text';
   const first = runs.findIndex(run => run.content.some(holdsText));
   return runs.flatMap((run, index): Run[] => {

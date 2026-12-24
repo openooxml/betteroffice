@@ -48,7 +48,7 @@ use super::parts::{
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
-use super::splice::changes_comment_references;
+use super::splice::{changes_comment_references, dropped_by_formatting, dropped_structure};
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -1829,7 +1829,7 @@ impl StoryParts<'_> {
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
                 && format!("{:x}", Sha256::digest(source.as_bytes()))
                     == whole.sha256.to_ascii_lowercase()
-                && let dropped = dropped_names(source, &xml)
+                && let dropped = dropped_names(dropped_by_formatting(source, &xml), source, &xml)
                 && !dropped.is_empty()
             {
                 let kept = KeptSource::new(source);
@@ -1935,7 +1935,7 @@ impl StoryParts<'_> {
         let from_story = if self.unplanned {
             super::splice::dropped_from_story(source, xml)
         } else {
-            dropped_names(source, xml)
+            dropped_names(dropped_structure(source, xml), source, xml)
         };
         if from_story.is_empty() {
             return;
@@ -2308,7 +2308,11 @@ impl StoryParts<'_> {
                 whole: false,
             });
         }
-        let dropped = dropped_names(source, &serialized);
+        let dropped = dropped_names(
+            dropped_by_formatting(source, &serialized),
+            source,
+            &serialized,
+        );
         if formatting_alone && !dropped.is_empty() {
             for &ordinal in &part.changed {
                 record_kept(
@@ -2372,12 +2376,10 @@ fn without_spans(xml: &str, mut spans: Vec<std::ops::Range<usize>>) -> String {
     kept
 }
 
-/// The names of the elements a whole write of a part changing only formatting would lose.
-fn dropped_names(source: &str, written: &str) -> Vec<String> {
-    let mut dropped: Vec<String> = super::splice::dropped_structure(source, written)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+/// The names in `dropped` and those of the elements a whole write of a part would lose outside
+/// its paragraphs.
+fn dropped_names(dropped: Vec<&str>, source: &str, written: &str) -> Vec<String> {
+    let mut dropped: Vec<String> = dropped.into_iter().map(str::to_owned).collect();
     for name in super::splice::dropped_outside_paragraphs(source, written) {
         if !dropped.contains(&name) {
             dropped.push(name);

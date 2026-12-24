@@ -5673,11 +5673,18 @@ fn content_breaks(
         }
         "hyperlink" => {
             let mut offset = 0;
-            for child in array(field(Some(content), "children")) {
+            let mut children = array(field(Some(content), "children"));
+            while let Some((child, rest)) = children.split_first() {
+                if let Some((_, _, runs)) = linked_page_reference(children) {
+                    offset += 1;
+                    children = &children[runs..];
+                    continue;
+                }
                 if string(field(Some(child), "type")) == Some("run") {
                     offset +=
                         run_breaks(child, start + offset, BreakPlace::Paragraph, None, output);
                 }
+                children = rest;
             }
         }
         "simpleField" => runs("content", output),
@@ -10917,6 +10924,35 @@ mod tests {
             (Vec::new(), vec!["pageBreak"])
         );
         assert!(!paragraph_starts_with_page_break(&paragraph));
+    }
+
+    #[test]
+    fn page_break_behind_a_linked_page_number_of_two_runs_keeps_its_place() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let bytes = fixture::Package::new(&fixture::para(
+            "00000001",
+            &format!(
+                r#"<w:hyperlink w:anchor="One">{}{}<w:r><w:instrText> PAGEREF One </w:instrText></w:r>{}{}{}{}<w:r><w:br w:type="page"/></w:r>{}</w:hyperlink>"#,
+                fixture::run("Intro"),
+                mark("begin"),
+                mark("separate"),
+                fixture::run("4"),
+                fixture::run("2"),
+                mark("end"),
+                fixture::run("Next"),
+            ),
+        ))
+        .bytes();
+        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap();
+        let breaks: Vec<_> = lowered
+            .read
+            .provenance
+            .inline
+            .iter()
+            .filter(|record| matches!(record.content, InlineSource::Break { .. }))
+            .map(|record| record.pin.unit)
+            .collect();
+        assert_eq!(breaks, [6]);
     }
 
     #[test]
