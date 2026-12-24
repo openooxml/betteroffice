@@ -7,7 +7,7 @@ const prefix = 'We collect feedback for ';
 const followup = 'Measure it in week one.';
 const input = (page: Page) => page.locator('.paged-editor__input');
 const mirror = (page: Page) => page.locator('.canvas-page-mirror').first();
-const canvas = (page: Page) => page.locator('.paged-editor__page canvas').first();
+const canvas = (page: Page) => page.locator('canvas[data-page-index]').first();
 const cards = (page: Page) => page.locator('.docx-tracked-change-card.docx-review-card');
 const dots = (page: Page) => page.locator('button.docx-review-dot');
 const balloon = (page: Page) => page.locator('.docx-review-balloon');
@@ -427,7 +427,7 @@ test.describe('dots review', () => {
   test('opens the replacement balloon when the caret selects its inserted text', async ({ page }) => {
     const count = await begin(page, 'dots');
     await mode(page, 'Editing');
-    await canvas(page).click({ position: { x: 150, y: 150 } });
+    await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
     await page.mouse.move(1, 1);
     await select(page, prefix.length + 'six weeks'.length + 2, 2);
     await expect(balloon(page)).toBeVisible();
