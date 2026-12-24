@@ -122,7 +122,7 @@ export declare class EditSession {
   encode_sticky_position(story: string, paraId: string, offset: number): Uint8Array
   encoded_selection(): string
   end_shared_reads(): void
-  export_markdown_json(options: string): string
+  export_markdown_json(options: string, markdownOptions?: string | undefined | null): string
   export_snapshot_with_private_fonts_json(fonts: Uint8Array, fontLengths: Uint32Array, request: string, options: string): string
   export_structured_json(options: string): string
   export_structured_with_pages_json(options: string, currentRequest?: string | undefined | null): string
@@ -317,7 +317,7 @@ export declare function decodeFontFace(bytes: Uint8Array, codec: string, dict?: 
 
 export declare function decodeTiffPng(data: Uint8Array): Uint8Array
 
-export declare function export_docx_markdown_json(bytes: Uint8Array, options: string): string
+export declare function export_docx_markdown_json(bytes: Uint8Array, options: string, markdownOptions?: string | undefined | null): string
 
 export declare function export_docx_structured_json(bytes: Uint8Array, options: string): string
 

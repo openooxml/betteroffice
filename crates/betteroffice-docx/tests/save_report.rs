@@ -95,10 +95,9 @@ fn assert_whole_model_write(report: &SaveReport) {
         "{:?}",
         report.kept_unchanged
     );
-    assert!(
-        report.structure_dropped.is_none(),
-        "{:?}",
-        report.structure_dropped
+    assert_eq!(
+        dropped_by_paragraph(report),
+        [("0000000B", vec!["w:smartTag"])]
     );
 }
 
@@ -173,9 +172,102 @@ fn a_model_edit_that_drops_a_smart_tag_does_not_report_nothing_dropped() {
     let saved = saved_main_part(&report.bytes);
     assert!(saved.contains("Delta edited."), "{saved}");
     assert!(!saved.contains("<w:smartTag"), "{saved}");
+    assert_eq!(
+        dropped_by_paragraph(&report),
+        [("0000000B", vec!["w:smartTag"])]
+    );
+}
+
+/// The paragraphs of the main part, the only one with losses, and what each lost.
+fn dropped_by_paragraph(report: &SaveReport) -> Vec<(&str, Vec<&str>)> {
+    let Some([structure]) = report.structure_dropped.as_deref() else {
+        panic!("one part: {:?}", report.structure_dropped);
+    };
+    assert_eq!(structure.part, MAIN);
+    structure
+        .paragraphs
+        .iter()
+        .map(|paragraph| {
+            let dropped = paragraph.dropped.iter().map(String::as_str).collect();
+            (paragraph.para_id.as_str(), dropped)
+        })
+        .collect()
+}
+
+/// [`source`] with a text effect in 0000000A.
+fn open_with_text_fill() -> Document {
+    let fill = r#"<w:r><w:rPr><w14:textFill><w14:solidFill><w14:srgbClr w14:val="FF0000"/></w14:solidFill></w14:textFill></w:rPr><w:t>Filled</w:t></w:r>"#;
+    let source = source().replace(&run("Alpha."), fill);
+    assert!(source.contains(fill));
+    Document::open(&docx(&source)).unwrap()
+}
+
+#[test]
+fn a_whole_write_names_what_it_drops_from_paragraphs_nobody_edited() {
+    let expected = [
+        ("0000000A", vec!["w14:textFill"]),
+        ("0000000B", vec!["w:smartTag"]),
+    ];
+    let mut document = open_with_text_fill();
+    document.replace_paragraph_text("0000000E", "X").unwrap();
+    let report = report_of(&document);
+    let saved = saved_main_part(&report.bytes);
+    assert!(!saved.contains("textFill") && !saved.contains("smartTag"));
+    assert!(report.whole_model_write);
+    assert_eq!(dropped_by_paragraph(&report), expected);
+
+    let mut document = open_with_text_fill();
+    document.replace_paragraph_text("0000000D", "X").unwrap();
+    document.model_mut();
+    let report = report_of(&document);
+    assert!(report.whole_model_write);
+    assert_eq!(dropped_by_paragraph(&report), expected);
+}
+
+#[test]
+fn a_whole_write_names_a_lost_section_change_and_not_the_margins_it_kept() {
+    let margins = |top: u32| {
+        format!(
+            r#"<w:pgMar w:top="{top}" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>"#
+        )
+    };
+    let change = format!(
+        r#"{}<w:sectPrChange w:id="9" w:author="A" w:date="2026-01-02T03:04:05Z" w16du:dateUtc="2026-01-02T03:04:05Z"><w:sectPr>{}</w:sectPr></w:sectPrChange></w:sectPr>"#,
+        margins(1000),
+        margins(2000)
+    );
+    let source = main_part(EMPTY_MARKED)
+        .replace("</w:sectPr>", &change)
+        .replace(
+            r#"mc:Ignorable="w14""#,
+            r#"xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" mc:Ignorable="w14 w16du""#,
+        );
+    let mut document = Document::open(&docx(&source)).unwrap();
+    document.replace_paragraph_text("0000000E", "X").unwrap();
+    document.model_mut();
+    let report = report_of(&document);
+    assert!(saved_main_part(&report.bytes).contains(r#"w:top="1000""#));
+    let [dropped] = &report.structure_dropped.unwrap()[..] else {
+        panic!("one part");
+    };
+    assert_eq!(dropped.dropped, ["w:sectPrChange"]);
+}
+
+#[test]
+fn a_whole_write_that_drops_nothing_reports_nothing() {
+    let body = [
+        paragraph("0000000A", &run("Alpha.")),
+        EMPTY_MARKED.to_owned(),
+    ]
+    .concat();
+    let mut document = Document::open(&docx(&main_part(&body))).unwrap();
+    document.replace_paragraph_text("0000000E", "X").unwrap();
+    document.model_mut();
+    let report = report_of(&document);
+    assert!(report.whole_model_write);
     assert!(
-        report.whole_model_write || report.structure_dropped.is_some(),
-        "the save dropped w:smartTag and reported nothing dropped: {:?}",
+        report.structure_dropped.is_none(),
+        "{:?}",
         report.structure_dropped
     );
 }

@@ -542,6 +542,10 @@ class Presentation:
         dash: "str | None" = None,
         head_end: "Mapping[str, object] | None" = None,
         tail_end: "Mapping[str, object] | None" = None,
+        from_side: "Literal['top', 'right', 'bottom', 'left'] | None" = None,
+        to_side: "Literal['top', 'right', 'bottom', 'left'] | None" = None,
+        detour: "int | None" = None,
+        adjust_values: "Mapping[str, float] | None" = None,
     ) -> ShapeEdit:
         """Add a straight, bent, or curved connector line between two EMU points."""
         return self._inner.add_line(
@@ -557,6 +561,10 @@ class Presentation:
             dash=dash,
             head_end=None if head_end is None else dict(head_end),
             tail_end=None if tail_end is None else dict(tail_end),
+            from_side=from_side,
+            to_side=to_side,
+            detour=detour,
+            adjust_values=None if adjust_values is None else dict(adjust_values),
         )
 
     def set_shape_fill(

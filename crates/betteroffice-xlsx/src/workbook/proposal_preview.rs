@@ -127,15 +127,51 @@ impl Workbook {
         if let Some(range) = options.range {
             validate_range(range)?;
         }
+        self.render_planned_proposal(id, sheet, calculation, |_| Ok(options.clone()))
+    }
+
+    /// [`Self::render_proposal`] with the options that `plan` picks from the geometry the sheet
+    /// then has.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn render_planned_proposal<E: From<Error>>(
+        &self,
+        id: &str,
+        sheet: SheetId,
+        calculation: CalculationOptions,
+        plan: impl FnOnce(&GridGeometry) -> std::result::Result<RenderOptions, E>,
+    ) -> std::result::Result<RenderedPng, E> {
+        let outcome = self.proposal_outcome(id, calculation)?;
+        let sheet_ref = outcome.model.sheet(sheet);
+        let sheet_ref = sheet_ref.ok_or(Error::SheetOutOfRange(sheet))?;
+        let geometry = GridGeometry::new(sheet_ref, &outcome.model.styles);
+        let options = plan(&geometry)?;
+        if let Some(range) = options.range {
+            validate_range(range)?;
+        }
+        self.paint_outcome(outcome, sheet, &geometry, &options, calculation)
+            .map_err(E::from)
+    }
+
+    #[cfg(feature = "raster")]
+    fn paint_outcome(
+        &self,
+        outcome: Outcome,
+        sheet: SheetId,
+        geometry: &GridGeometry,
+        options: &RenderOptions,
+        calculation: CalculationOptions,
+    ) -> Result<RenderedPng> {
         let Outcome {
             model: after,
             written,
             recalc,
             ..
-        } = self.proposal_outcome(id, calculation)?;
+        } = outcome;
         let sheet_ref = after.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
-        let geometry = GridGeometry::new(sheet_ref, &after.styles);
-        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
+        let (viewport, width, height) = png_viewport(sheet_ref, geometry, options)?;
         let runs = |at: CellRef| {
             if written.contains(&(sheet, at)) {
                 None
@@ -165,7 +201,7 @@ impl Workbook {
             sheet,
             &viewport,
             &[],
-            &geometry,
+            geometry,
             None,
             &self.sheet_pictures(sheet),
             self.text_runs_lookup(&runs),

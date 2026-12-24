@@ -7,15 +7,16 @@ use base64::Engine as _;
 use ooxml_drawingml::{ColorValue, ShapeFill};
 use pptx_parse::{
     BackgroundWrite, Bullet, CommentAuthorWrite, CommentFlavor, CommentSlide, CommentWrite,
-    CommentsWrite, DeckWrite, InheritedTransform, NotesWrite, ParagraphWrite, PictureAdd,
-    PptxPackage, RunProperties, RunWrite, ShapeAdd, ShapeNode, ShapePatch, ShapeWrite, SlideWrite,
-    TextAutofit, TextTarget, TextWrite,
+    CommentsWrite, DeckWrite, InheritedTransform, LinkTextColor, NotesWrite, ParagraphWrite,
+    PictureAdd, PptxPackage, RunProperties, RunWrite, ShapeAdd, ShapeNode, ShapePatch, ShapeWrite,
+    SlideWrite, TextAutofit, TextTarget, TextWrite,
 };
 use yrs::Transact;
 
 use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
 use crate::deck::{baseline_snapshot, is_connector_geometry};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
+use crate::links::{self, ParagraphLinks, SlideLinks};
 use crate::paragraph::find_placeholder;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditError, EditResult, ParagraphSnapshot,
@@ -56,10 +57,13 @@ impl DeckSession {
             )));
         }
         let baseline = baseline_snapshot(&self.package)?;
-        let east_asian_fonts = collect_east_asian_fonts(&self.doc, &current)?;
-        if current == baseline && east_asian_fonts.is_empty() {
-            return pptx_parse::write_pptx(&self.package)
-                .map_err(|error| EditError::Write(error.to_string()));
+        let (fonts, marks) = collect_run_data(self, &current)?;
+        let colors = link_text_colors(self.package(), &current, &marks)?;
+        if current == baseline && fonts.is_empty() && colors.is_empty() {
+            let bytes = pptx_parse::write_pptx(&self.package)
+                .map_err(|error| EditError::Write(error.to_string()))?;
+            self.added_parts.replace(Vec::new());
+            return Ok(bytes);
         }
         let autofit = resolve(&current, &baseline)?;
         let copy_origins = comment_copy_origins(&self.doc.transact())?;
@@ -69,63 +73,154 @@ impl DeckSession {
             self,
             &autofit,
             &copy_origins,
-            &east_asian_fonts,
+            &RunData { fonts, colors },
         )?;
-        pptx_parse::write_pptx_with_edits(&self.package, &deck)
-            .map_err(|error| EditError::Write(error.to_string()))
+        let mut added = self.added_parts.take();
+        let saved = pptx_parse::write_pptx_with_edits_reusing(&self.package, &deck, &mut added);
+        self.added_parts.replace(added);
+        saved.map_err(|error| EditError::Write(error.to_string()))
     }
 }
 
 pub(crate) type EastAsianFonts = HashMap<String, Vec<Vec<Option<String>>>>;
+type LinkColors = HashMap<String, Vec<Vec<LinkTextColor>>>;
 
-pub(crate) fn collect_east_asian_fonts(
-    doc: &yrs::Doc,
+#[derive(Default)]
+struct RunData {
+    fonts: EastAsianFonts,
+    colors: LinkColors,
+}
+
+pub(crate) fn collect_run_data(
+    session: &DeckSession,
     snapshot: &DeckSnapshot,
-) -> EditResult<EastAsianFonts> {
-    let txn = doc.transact();
+) -> EditResult<(EastAsianFonts, Vec<SlideLinks>)> {
+    let txn = session.doc.transact();
     let mut fonts = HashMap::new();
+    let mut marks = Vec::new();
     for slide in &snapshot.slides {
-        collect_shape_east_asian_fonts(&txn, &slide.shapes, &mut fonts)?;
-    }
-    Ok(fonts)
-}
-
-fn collect_shape_east_asian_fonts(
-    txn: &yrs::Transaction<'_>,
-    shapes: &[ShapeSnapshot],
-    fonts: &mut EastAsianFonts,
-) -> EditResult<()> {
-    for shape in shapes {
-        for story in &shape.text_stories {
-            let story_fonts = crate::story::story_east_asian_fonts_by_id(txn, &story.id)?;
-            if story_fonts
-                .iter()
-                .any(|paragraph| paragraph.iter().any(Option::is_some))
-            {
-                fonts.insert(story.id.clone(), story_fonts);
+        marks.push(SlideLinks::collect(&txn, slide)?);
+        links::visit(&slide.shapes, &mut |_, story| {
+            let runs = crate::story::story_east_asian_fonts_by_id(&txn, &story.id)?;
+            if runs.iter().flatten().any(Option::is_some) {
+                fonts.insert(story.id.clone(), runs);
             }
-        }
-        collect_shape_east_asian_fonts(txn, &shape.children, fonts)?;
+            Ok(())
+        })?;
     }
-    Ok(())
+    Ok((fonts, marks))
 }
 
-fn shape_has_east_asian_fonts(shape: &ShapeSnapshot, fonts: &EastAsianFonts) -> bool {
+fn link_text_colors(
+    package: &PptxPackage,
+    snapshot: &DeckSnapshot,
+    marks: &[SlideLinks],
+) -> EditResult<LinkColors> {
+    let mut result = HashMap::new();
+    let parts: HashMap<_, _> = package
+        .slides
+        .iter()
+        .map(|slide| (slide.part_path.as_str(), slide))
+        .collect();
+    for (slide, marks) in snapshot.slides.iter().zip(marks) {
+        if !marks.known() {
+            continue;
+        }
+        let Some(part) = slide.source_part_path.as_deref().and_then(|p| parts.get(p)) else {
+            continue;
+        };
+        links::visit(&slide.shapes, &mut |shape, story| {
+            let id = &story.id;
+            let source = crate::target::slide_body(part, slide, shape, id);
+            let mut paragraphs = Vec::new();
+            for (index, paragraph) in story.paragraphs.iter().enumerate() {
+                let Some(links) = marks.paragraph(id, index) else {
+                    continue;
+                };
+                let colors = color_ranges(links);
+                if colors.is_empty() {
+                    continue;
+                }
+                if paragraph.preserved_xml.is_none()
+                    && paragraph.source_paragraphs.is_empty()
+                    && let Some(source) = source.and_then(|body| {
+                        crate::paragraph::source_paragraph(body, id, &paragraph.id)
+                    })
+                    && source
+                        .runs
+                        .iter()
+                        .flat_map(|r| r.text.bytes())
+                        .eq(paragraph.runs.iter().flat_map(|r| r.text.bytes()))
+                    && !needs_link_color(source, &colors)
+                {
+                    continue;
+                }
+                paragraphs.resize_with(index, Vec::new);
+                paragraphs.push(colors);
+            }
+            if !paragraphs.is_empty() {
+                result.insert(id.clone(), paragraphs);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(result)
+}
+
+fn color_ranges(links: &ParagraphLinks) -> Vec<LinkTextColor> {
+    let mut colors: Vec<LinkTextColor> = Vec::new();
+    let mut offset = 0;
+    for (length, link) in links.spans() {
+        let start = offset;
+        offset += length;
+        let Some(link) = link.as_ref().filter(|link| link.keeps_color()) else {
+            continue;
+        };
+        let (id, action) = link.target();
+        if let Some(last) = colors.last_mut()
+            && last.range.end == start
+            && last.relationship_id.as_deref() == id
+            && last.action.as_deref() == action
+        {
+            last.range.end = offset;
+        } else {
+            colors.push(LinkTextColor {
+                range: start..offset,
+                relationship_id: id.map(str::to_owned),
+                action: action.map(str::to_owned),
+            });
+        }
+    }
+    colors
+}
+
+fn needs_link_color(source: &pptx_parse::TextParagraph, colors: &[LinkTextColor]) -> bool {
+    let mut offset = 0;
+    source.runs.iter().any(|run| {
+        let start = offset;
+        offset += run.text.len();
+        LinkTextColor::ranges(colors, start, &run.text, &run.properties)
+            .next()
+            .is_some()
+    })
+}
+
+fn shape_has_run_changes(shape: &ShapeSnapshot, data: &RunData) -> bool {
     shape
         .text_stories
         .iter()
-        .any(|story| fonts.contains_key(&story.id))
+        .any(|story| data.fonts.contains_key(&story.id) || data.colors.contains_key(&story.id))
         || shape
             .children
             .iter()
-            .any(|child| shape_has_east_asian_fonts(child, fonts))
+            .any(|child| shape_has_run_changes(child, data))
 }
 
-fn slide_has_east_asian_fonts(slide: &SlideSnapshot, fonts: &EastAsianFonts) -> bool {
+fn slide_has_run_changes(slide: &SlideSnapshot, data: &RunData) -> bool {
     slide
         .shapes
         .iter()
-        .any(|shape| shape_has_east_asian_fonts(shape, fonts))
+        .any(|shape| shape_has_run_changes(shape, data))
 }
 
 fn deck_write(
@@ -134,7 +229,7 @@ fn deck_write(
     session: &DeckSession,
     autofit: &HashMap<String, TextAutofit>,
     copy_origins: &HashMap<String, String>,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<DeckWrite> {
     let package = session.package();
     let baseline_slides: HashMap<&str, &SlideSnapshot> = baseline
@@ -150,9 +245,7 @@ fn deck_write(
             slide.layout_part_path.as_deref(),
         );
         let write = match baseline_slides.get(slide.id.as_str()) {
-            Some(base)
-                if *base == slide && !slide_has_east_asian_fonts(slide, east_asian_fonts) =>
-            {
+            Some(base) if *base == slide && !slide_has_run_changes(slide, run_data) => {
                 SlideWrite::Keep {
                     part_path: source_part_path(slide)?,
                 }
@@ -160,7 +253,7 @@ fn deck_write(
             Some(base) => {
                 let mut base = (*base).clone();
                 keep_older_table_widths(&mut base.shapes, &slide.shapes, context.source_shapes);
-                if base == *slide && !slide_has_east_asian_fonts(slide, east_asian_fonts) {
+                if base == *slide && !slide_has_run_changes(slide, run_data) {
                     SlideWrite::Keep {
                         part_path: source_part_path(slide)?,
                     }
@@ -174,7 +267,7 @@ fn deck_write(
                             autofit,
                             &context,
                             session,
-                            east_asian_fonts,
+                            run_data,
                         )?,
                         background: background_write(slide, &base),
                         layout_part_path: changed_layout(slide, &base),
@@ -202,7 +295,7 @@ fn deck_write(
                         autofit,
                         &context,
                         session,
-                        east_asian_fonts,
+                        run_data,
                     )?,
                     background: background_write(slide, &base),
                     layout_part_path: changed_layout(slide, &base),
@@ -214,7 +307,7 @@ fn deck_write(
                 shapes: slide
                     .shapes
                     .iter()
-                    .map(|shape| shape_add(shape, autofit, &context, east_asian_fonts))
+                    .map(|shape| shape_add(shape, autofit, &context, &run_data.fonts))
                     .collect::<EditResult<Vec<_>>>()?,
                 background: slide.background.clone().map(Box::new),
             },
@@ -612,7 +705,7 @@ fn shape_writes(
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
     session: &DeckSession,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<Vec<ShapeWrite>> {
     let baseline_shapes: HashMap<&str, &ShapeSnapshot> = baseline
         .iter()
@@ -621,9 +714,7 @@ fn shape_writes(
     let mut writes = Vec::with_capacity(current.len());
     for shape in current {
         let write = match baseline_shapes.get(shape.id.as_str()) {
-            Some(base)
-                if *base == shape && !shape_has_east_asian_fonts(shape, east_asian_fonts) =>
-            {
+            Some(base) if *base == shape && !shape_has_run_changes(shape, run_data) => {
                 ShapeWrite::Keep {
                     source_index: addressed_source_index(shape, source)?,
                 }
@@ -640,7 +731,7 @@ fn shape_writes(
                         autofit,
                         context,
                         session,
-                        east_asian_fonts,
+                        run_data,
                     )?),
                 }
             }
@@ -648,7 +739,7 @@ fn shape_writes(
                 shape,
                 autofit,
                 context,
-                east_asian_fonts,
+                &run_data.fonts,
             )?)),
         };
         writes.push(write);
@@ -694,7 +785,7 @@ fn shape_patch(
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
     session: &DeckSession,
-    east_asian_fonts: &EastAsianFonts,
+    run_data: &RunData,
 ) -> EditResult<ShapePatch> {
     let mut patch = ShapePatch::default();
     if shape.placeholder != base.placeholder {
@@ -779,7 +870,12 @@ fn shape_patch(
         let base_story = mapped_base
             .as_ref()
             .or_else(|| baseline_stories.get(story.id.as_str()).copied());
-        let story_ea_fonts = east_asian_fonts.get(&story.id).map(Vec::as_slice);
+        if let Some(colors) = run_data.colors.get(&story.id) {
+            patch
+                .link_text_colors
+                .push((text_target(&story.id, &shape.id)?, colors.clone()));
+        }
+        let story_ea_fonts = run_data.fonts.get(&story.id).map(Vec::as_slice);
         if base_story == Some(story) && story_ea_fonts.is_none() {
             continue;
         }
@@ -804,7 +900,7 @@ fn shape_patch(
         || shape
             .children
             .iter()
-            .any(|child| shape_has_east_asian_fonts(child, east_asian_fonts))
+            .any(|child| shape_has_run_changes(child, run_data))
     {
         patch.children = shape_writes(
             &shape.children,
@@ -813,7 +909,7 @@ fn shape_patch(
             autofit,
             context,
             session,
-            east_asian_fonts,
+            run_data,
         )?;
     }
     Ok(patch)
@@ -967,10 +1063,7 @@ fn run_write(run: &TextRunSnapshot, east_asian_font_family: Option<String>) -> R
             font_family: run.style.font_family.clone(),
             east_asian_font_family,
             color: run.style.color.as_deref().map(color_from_hex),
-            language: None,
-            hyperlink_relationship_id: None,
-            hyperlink_action: None,
-            effects: None,
+            ..RunProperties::default()
         },
     }
 }
@@ -1126,4 +1219,250 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
             content_type: pending.content_type.clone(),
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EditCtx, ProposalEdit, ProposalRequest, TextParagraphDraft, TextRunDraft, TextStyle,
+        TextStylePatch,
+    };
+    use sha2::{Digest, Sha256};
+    use yrs::{Map, ReadTxn, StateVector};
+
+    #[allow(dead_code)]
+    mod support {
+        include!("../../pptx-parse/tests/support/header_footer.rs");
+    }
+
+    fn exchange(a: &DeckSession, b: &DeckSession) {
+        let state = a.encode_state_as_update_v1();
+        a.apply_update_v1(&b.encode_state_as_update_v1()).unwrap();
+        b.apply_update_v1(&state).unwrap();
+    }
+
+    fn unmarked_save(session: &DeckSession, baseline: &DeckSnapshot) -> Vec<u8> {
+        let deck = deck_write(
+            &session.snapshot().unwrap(),
+            baseline,
+            session,
+            &HashMap::new(),
+            &HashMap::new(),
+            &RunData::default(),
+        )
+        .unwrap();
+        pptx_parse::write_pptx_with_edits(session.package(), &deck).unwrap()
+    }
+
+    fn edit(session: &DeckSession, story: &StorySnapshot, op: &str, i: usize, j: usize) {
+        let ctx = EditCtx::local("user");
+        let id = &story.id;
+        let (start, end) = (i as u32, j as u32);
+        let style = TextStyle::default();
+        match op {
+            "type" => {
+                session.delete_text(&ctx, id, start, end).unwrap();
+                session
+                    .insert_text(&ctx, id, start, "help", &style)
+                    .unwrap();
+            }
+            "letters" => {
+                session
+                    .replace_text(&ctx, id, start, end, "h", &style)
+                    .unwrap();
+                for (offset, ch) in [(1, "e"), (2, "l"), (3, "p")] {
+                    session
+                        .insert_text(&ctx, id, start + offset, ch, &style)
+                        .unwrap();
+                }
+            }
+            "concurrent" => {
+                let other =
+                    DeckSession::open_from_update(&session.encode_state_as_update_v1(), 966)
+                        .unwrap();
+                session.delete_text(&ctx, id, start, end).unwrap();
+                let patch = TextStylePatch {
+                    bold: Some(true),
+                    ..Default::default()
+                };
+                other
+                    .format_text(&ctx, id, 0, story.length - 1, &patch)
+                    .unwrap();
+                exchange(session, &other);
+                assert!(session.undo());
+                exchange(session, &other);
+            }
+            "undo" => {
+                session.delete_text(&ctx, id, start, end).unwrap();
+                assert!(session.undo());
+                let slide = &session.slide_ids().unwrap()[0];
+                session.duplicate_slide(&ctx, slide, 1).unwrap();
+            }
+            "set" | "proposal" => {
+                let mut text = story.plain_text();
+                text.replace_range(j - 1..j, "Y");
+                text.replace_range(i..i + 1, "X");
+                let paragraphs = vec![TextParagraphDraft {
+                    alignment: None,
+                    bullet: None,
+                    runs: vec![TextRunDraft { text, style }],
+                }];
+                if op == "set" {
+                    session.set_story_paragraphs(&ctx, id, &paragraphs).unwrap();
+                } else {
+                    let proposal = session
+                        .propose(ProposalRequest {
+                            agent_id: "agent".into(),
+                            note: None,
+                            edits: vec![ProposalEdit::SetStoryParagraphs {
+                                story_id: id.clone(),
+                                paragraphs,
+                            }],
+                        })
+                        .unwrap();
+                    session.accept_proposal(&proposal.id, false).unwrap();
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn generated_edits_save_the_same_bytes_without_marks() {
+        let jump = r#"action="ppaction://hlinkshowjump?jump=nextslide" r:id="""#;
+        let click = r#"<a:rPr><a:hlinkClick r:id="docs" tooltip="Help"><a:snd r:embed="chime"/></a:hlinkClick></a:rPr>"#;
+        let run = |text| format!("<a:r>{click}<a:t>{text}</a:t></a:r>");
+        for middle in [
+            run("docs"),
+            format!("{}<a:br>{click}</a:br>{}", run("do"), run("cs")),
+            support::field("slidenum", "7").replace("<a:t>", &format!("{click}<a:t>"))
+                + &run("docs"),
+            run("do") + &run("cs").replace(r#"r:id="docs""#, jump),
+        ] {
+            let xml = format!("<a:p><a:r><a:t>A</a:t></a:r>{middle}<a:r><a:t>Z</a:t></a:r></a:p>");
+            let shape = support::placeholder(2, "body", &xml, false);
+            let bytes = support::deck(&[(&shape, false)], "", "", "", None);
+            let package = pptx_parse::parse_pptx(&bytes).unwrap();
+            let baseline = baseline_snapshot(&package).unwrap();
+            let story = &baseline.slides[0].shapes[0].text_stories[0];
+            let len = story.plain_text().len();
+            for (i, j) in (0..len).flat_map(|i| (i + 1..=len).map(move |j| (i, j))) {
+                for op in ["type", "letters", "set", "proposal", "undo", "concurrent"] {
+                    let session = DeckSession::open(&bytes, 965).unwrap();
+                    edit(&session, story, op, i, j);
+                    assert_eq!(
+                        session.save().unwrap(),
+                        unmarked_save(&session, &baseline),
+                        "{middle} {op} {i}..{j}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn stored_2_4(bytes: &[u8]) -> Vec<u8> {
+        let mut package = pptx_parse::parse_pptx(bytes).unwrap();
+        let ShapeNode::Shape(shape) = &mut package.slides[0].shapes[0] else {
+            panic!()
+        };
+        for run in &mut shape.text.as_mut().unwrap().paragraphs[0].runs {
+            run.properties.hyperlink_text_color = None;
+        }
+        let doc = crate::doc_with_client_id(crate::BOOTSTRAP_CLIENT_ID);
+        let fingerprint = format!("{:x}", Sha256::digest(bytes));
+        crate::deck::seed_with_links(&doc, &package, &fingerprint, false).unwrap();
+        {
+            let mut txn = doc.transact_mut();
+            let meta = txn.get_map(crate::META).unwrap();
+            meta.insert(&mut txn, "schemaVersion", 2.4);
+        }
+        doc.transact()
+            .encode_state_as_update_v1(&StateVector::default())
+    }
+
+    #[test]
+    fn undo_across_links_after_source_attachment_keeps_the_paired_targets() {
+        let docs = r#"<a:r><a:rPr><a:hlinkClick r:id="docs"/></a:rPr><a:t>docs</a:t></a:r>"#;
+        let ctx = EditCtx::local("user");
+        for target in [
+            r#"r:id="next""#,
+            r#"r:id="docs" action="ppaction://hlinkshowjump?jump=nextslide""#,
+            r#"r:id="" action="ppaction://hlinkshowjump?jump=nextslide""#,
+        ] {
+            for gap in ["", "<a:r><a:t> or </a:t></a:r>"] {
+                let next =
+                    format!("<a:r><a:rPr><a:hlinkClick {target}/></a:rPr><a:t>next</a:t></a:r>");
+                let xml = format!("<a:p>{docs}{gap}{next}</a:p>");
+                let shape = support::placeholder(2, "body", &xml, false);
+                let bytes = support::deck(&[(&shape, false)], "", "", "", None);
+                let stored = stored_2_4(&bytes);
+                let baseline = baseline_snapshot(&pptx_parse::parse_pptx(&bytes).unwrap()).unwrap();
+                let story = &baseline.slides[0].shapes[0].text_stories[0];
+                let id = &story.id;
+                let len = story.length - 1;
+                for (a, b) in [(920, 921), (921, 920)] {
+                    for (start, end) in [(1, len), (2, len - 2), (0, len - 1)] {
+                        let worker = DeckSession::open_from_update(&stored, a).unwrap();
+                        worker.delete_text(&ctx, id, start, end).unwrap();
+                        let holder =
+                            DeckSession::open_from_update_with_source(&stored, &bytes, b).unwrap();
+                        exchange(&worker, &holder);
+                        assert!(worker.undo());
+                        exchange(&worker, &holder);
+                        assert_eq!(holder.story(id).unwrap().plain_text(), story.plain_text());
+                        assert_eq!(holder.save().unwrap(), unmarked_save(&holder, &baseline));
+                        check_restored_colors(&holder, &baseline, id, start..end);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_restored_colors(
+        session: &DeckSession,
+        baseline: &DeckSnapshot,
+        id: &str,
+        range: std::ops::Range<u32>,
+    ) {
+        let snapshot = session.snapshot().unwrap();
+        let marks = session.slide_links(&snapshot.slides[0]).unwrap();
+        let marks = marks
+            .paragraph(id, 0)
+            .into_iter()
+            .flat_map(ParagraphLinks::spans)
+            .flat_map(|(len, link)| std::iter::repeat_n(link.as_ref(), *len))
+            .chain(std::iter::repeat(None));
+        let patch = TextStylePatch {
+            color: Some("#008833".into()),
+            ..Default::default()
+        };
+        session
+            .format_text(&EditCtx::local("user"), id, range.start, range.end, &patch)
+            .unwrap();
+        let paired = pptx_parse::parse_pptx(&unmarked_save(session, baseline)).unwrap();
+        let saved = pptx_parse::parse_pptx(&session.save().unwrap()).unwrap();
+        fn characters(package: &PptxPackage) -> impl Iterator<Item = (char, &RunProperties)> {
+            let ShapeNode::Shape(shape) = &package.slides[0].shapes[0] else {
+                panic!()
+            };
+            shape.text.as_ref().unwrap().paragraphs[0]
+                .runs
+                .iter()
+                .flat_map(|run| run.text.chars().map(move |ch| (ch, &run.properties)))
+        }
+        let mut actual = characters(&saved);
+        for (i, ((ch, run), mark)) in characters(&paired).zip(marks).enumerate() {
+            let mut expected = run.clone();
+            let target = (
+                run.hyperlink_relationship_id.as_deref(),
+                run.hyperlink_action.as_deref(),
+            );
+            if range.contains(&(i as u32)) && mark.is_some_and(|m| m.target() == target) {
+                expected.hyperlink_text_color = Some(true);
+            }
+            assert_eq!(actual.next(), Some((ch, &expected)), "{range:?} at {i}");
+        }
+        assert!(actual.next().is_none());
+    }
 }

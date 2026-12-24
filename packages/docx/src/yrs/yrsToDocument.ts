@@ -734,8 +734,12 @@ function propertyChanges(changes: unknown[]): unknown[] {
     const value = asObject(change);
     const info = asObject(value?.info);
     const id = info?.revisionId ?? info?.id;
-    if (!value || typeof id !== 'string' || Number.isFinite(Number(id))) return change;
-    return { ...value, info: trackedInfo(info) };
+    if (!value || typeof id !== 'string') return change;
+    // A change that joined one from the file holds that id's exact text; any other text is a session's own id.
+    const number = Number(id);
+    const fromFile = Number.isSafeInteger(number) && String(number) === id;
+    const written = trackedInfo(info, false, fromFile ? number : fnv53(id))!;
+    return { ...value, info: markRevisionInfo(written, !fromFile) };
   });
 }
 

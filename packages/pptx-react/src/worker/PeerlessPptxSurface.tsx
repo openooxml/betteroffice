@@ -21,7 +21,7 @@ import { useToolbarButtonRef } from '../components/useToolbarButtonRef';
 import { useTranslation } from '../i18n';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
-import { isKeyReleasedFromInput } from '../../../../shared/keyboard/nativeGesture';
+import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
 import { PluginDock, useDockArea } from '../plugins/PluginPanels';
 import { PluginOverlays } from '../plugins/PluginOverlays';
@@ -32,6 +32,7 @@ import { PeerlessNotes } from './PeerlessNotes';
 import { PeerlessRecovery } from './PeerlessRecovery';
 import { PresentationFailure } from '../components/PresentationFailure';
 import { peerlessClipboard } from './peerlessClipboard';
+import { capturePeerlessPicturePaste, pastePeerlessPictures } from './peerlessPicturePaste';
 import { PeerlessReview, type PeerlessReviewState } from './PeerlessReview';
 import { peerlessExportPng } from './peerlessFrameSource';
 import { PeerlessPresence } from './PeerlessPresence';
@@ -130,7 +131,7 @@ function PeerlessPlaceholderGuides({ displayList, scale, preview, selectedShapeI
     hiddenShapeId={activePreview ? selectedShapeId : null} />;
 }
 
-function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor, onError, onLinkClick }: { run: PeerlessPresentation; commands: PptxCommandStore; inputRef: RefObject<HTMLTextAreaElement | null>; canvas: RefObject<HTMLCanvasElement | null>; preview: PeerlessShapePreviewStore; insertion: ShapeRect | null; editor: RefObject<HTMLDivElement | null>; onError(error: Error): void; onLinkClick?: LinkClickHandler }) {
+function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor, onError, onPicturePaste, onLinkClick }: { run: PeerlessPresentation; commands: PptxCommandStore; inputRef: RefObject<HTMLTextAreaElement | null>; canvas: RefObject<HTMLCanvasElement | null>; preview: PeerlessShapePreviewStore; insertion: ShapeRect | null; editor: RefObject<HTMLDivElement | null>; onError(error: Error): void; onPicturePaste(event: ClipboardEvent): boolean; onLinkClick?: LinkClickHandler }) {
   const { t } = useTranslation();
   const snapshot = useSyncExternalStore(run.subscribeVisual, run.getVisualSnapshot, run.getVisualSnapshot);
   const isComposing = () => Boolean(run.store.getSnapshot().composition);
@@ -193,7 +194,7 @@ function Overlays({ run, commands, inputRef, canvas, preview, insertion, editor,
       left: edited.x * fit.scale, top: edited.y * fit.scale,
       width: Math.max(1, edited.width * fit.scale), height: Math.max(1, edited.height * fit.scale),
     }} />}
-    <PeerlessTextInput inputRef={inputRef} store={run.store} commands={commands} visual={run.visual} viewport={{ left: 0, top: 0, scale: fit.scale }}
+    <PeerlessTextInput inputRef={inputRef} store={run.store} commands={commands} onPicturePaste={onPicturePaste} visual={run.visual} viewport={{ left: 0, top: 0, scale: fit.scale }}
       onShortcut={(shortcut) => {
         if (shortcut === 'copy' || shortcut === 'cut') void peerlessClipboard(run, shortcut === 'cut').catch((error: unknown) => { if (!run.failure) onError(error instanceof Error ? error : new Error(String(error))); });
         if (shortcut === 'save' || shortcut === 'undo' || shortcut === 'redo') void commands.execute(shortcut, null);
@@ -286,6 +287,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const selection = usePeerlessTextSelection(selectable ? presentation?.store ?? null : null, { canvas, presentation, focus });
   const insertion = usePeerlessInsertion(presentation, canvas, focus);
   const [review, setReview] = useState<PeerlessReviewState>({ open: false, selectedId: null, diff: false, presenting: false });
+  const reviewRef = useRef(review);
+  reviewRef.current = review;
   const previewSlide = useCallback((slideId: string) => {
     if (chrome) setReview((state) => ({ ...state, slideId, slideVersion: chrome.client.state.version }));
   }, [chrome]);
@@ -318,6 +321,14 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     pictureOrigin.current = peerlessInsertionOrigin(presentation);
     if (pictureOrigin.current) picker.current?.click();
   }, [presentation]);
+  const picturePasteOptions = useMemo(() => ({
+    blocked: () => reviewRef.current.diff || reviewRef.current.presenting,
+    onError: (error: Error) => callbacks.current.onError?.(error),
+  }), []);
+  const capturePicturePaste = useCallback(() => presentation && capturePeerlessPicturePaste(presentation, picturePasteOptions),
+    [presentation, picturePasteOptions]);
+  const picturePaste = useCallback((event: ClipboardEvent) => presentation
+    ? pastePeerlessPictures(presentation, event, picturePasteOptions) : false, [presentation, picturePasteOptions]);
   const shapes = usePeerlessShapeGestures(selectable ? presentation?.store ?? null : null, { canvas, presentation });
   const linkPress = useRef<{ x: number; y: number; slideId: string; target: TextLinkTarget; released: boolean } | null>(null);
   const clearLinkCursor = useCallback((dragCursor?: string) => {
@@ -419,7 +430,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     }
   }, [presentation]);
   const commands = usePeerlessCommandBinding(presentation, { tool: insertion.tool, setTool: insertion.setTool,
-    openPicture, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng,
+    openPicture, capturePicturePaste, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng,
     fontFamilies: props.fontFamilies }, hiddenToolbarCommands);
   useLayoutEffect(() => {
     if (selectable || !presentation?.current) return;
@@ -487,7 +498,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     <div ref={workspace} data-pptx-compact={compact ? '' : undefined}
       style={compact ? styles.compactLayout : styles.workspace}>
       <PeerlessImagePicker input={picker} origin={pictureOrigin} onError={(error) => callbacks.current.onError?.(error)} />
-      {(props.showSlidePanel !== false || review.diff && review.selectedId) && chrome && slides && (slides.length > 0 || review.diff && review.selectedId) && <PeerlessSlideStrip run={chrome} commands={commands} previewFit={previewFit} current={current}
+      {(props.showSlidePanel !== false || review.diff && review.selectedId) && chrome && slides && (slides.length > 0 || review.diff && review.selectedId) && <PeerlessSlideStrip run={chrome} commands={commands} onPicturePaste={picturePaste} previewFit={previewFit} current={current}
         onNavigate={navigate} proposalId={review.diff ? review.selectedId : null} previewSlideId={review.slideVersion && review.slideVersion !== chrome.client.state.version ? null : review.slideId}
         onPreviewSlide={previewSlide} orientation={compact ? 'horizontal' : 'vertical'} />}
       <div style={compact ? styles.workspaceRow : styles.contents}>
@@ -515,6 +526,15 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
           }
           if (!isKeyReleasedFromInput(event.nativeEvent)) peerlessHistoryKey(event, presentation.store);
           if (!event.defaultPrevented) navigatePeerlessSlide(event, presentation);
+        }}
+        onPaste={(event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          const focused = (event.currentTarget.getRootNode() as Document | ShadowRoot).activeElement;
+          if (event.defaultPrevented || !target || !event.currentTarget.contains(target) ||
+            !focused || !event.currentTarget.contains(focused) || pluginEventStore(event.nativeEvent) ||
+            [target, focused].some((element) => inPluginChrome(element) || element.closest('textarea, input, select, [contenteditable]')) ||
+            takeClipboardGesture(focused) !== null) return;
+          picturePaste(event.nativeEvent);
         }}
         onPointerDown={(event) => {
           linkPress.current = null;
@@ -633,7 +653,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         {plugins.managed && <PluginOverlays host={plugins.host} activations={plugins.activations} layerRef={plugins.layerRef} claimPointerEvents />}
         {presentation && !failure && props.collaboration?.presence && <PeerlessPresence run={presentation} presence={props.collaboration.presence} />}
         {presentation && !review.diff && <Overlays run={presentation} commands={commands} inputRef={inputRef} canvas={canvas} preview={shapes.preview}
-          insertion={insertion.echo?.rect ?? null} editor={editor} onError={(error) => callbacks.current.onError?.(error)} onLinkClick={linkClick} />}
+          insertion={insertion.echo?.rect ?? null} editor={editor} onError={(error) => callbacks.current.onError?.(error)} onPicturePaste={picturePaste} onLinkClick={linkClick} />}
         </div>
       </div>
       {plugins.managed && <PluginDock host={plugins.host} placement="right" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'right')} available={available} />}

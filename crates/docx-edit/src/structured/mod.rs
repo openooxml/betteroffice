@@ -16,7 +16,7 @@ mod walk;
 
 pub(crate) use walk::header_footer_index;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::de::Error as _;
@@ -372,6 +372,13 @@ pub enum InlineKind {
         control: ControlMetadata,
         inlines: Vec<Inline>,
     },
+    /// An equation as LaTeX, `None` when it cannot be read, and its letters without structure.
+    Equation {
+        latex: Option<String>,
+        text: String,
+        /// On a line of its own.
+        display: bool,
+    },
     Unsupported {
         element: String,
         alt_text: Option<String>,
@@ -513,6 +520,19 @@ impl ExportOptions {
 pub struct MarkdownOptions {
     #[serde(default)]
     pub max_bytes: Option<u32>,
+    /// Defaults to true. False omits numbered markers and leaves `anchors` empty; neighbouring
+    /// lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
+}
+
+impl MarkdownOptions {
+    fn for_export(&self, options: &ExportOptions) -> Self {
+        Self {
+            max_bytes: options.max_bytes.into_iter().chain(self.max_bytes).min(),
+            block_markers: self.block_markers,
+        }
+    }
 }
 
 /// Markdown rendered from structured content. Each `<!-- docx-export:N -->` marker precedes the
@@ -665,6 +685,11 @@ pub(crate) fn limit_exceeded(message: impl Into<String>) -> ExportFailure {
     }
 }
 
+/// The OOXML element of an equation.
+fn equation_element(display: bool) -> &'static str {
+    if display { "m:oMathPara" } else { "m:oMath" }
+}
+
 /// Validates a byte limit shared by exports and renderings.
 pub(crate) fn byte_limit(requested: Option<u32>) -> Result<usize, ExportFailure> {
     let limit = requested.unwrap_or(DEFAULT_MAX_BYTES);
@@ -730,11 +755,16 @@ impl Resolved {
         })
     }
 
-    fn for_markdown(options: &ExportOptions, omit_hidden: bool) -> Result<Self, ExportFailure> {
+    fn for_markdown(
+        options: &ExportOptions,
+        markdown: &MarkdownOptions,
+        omit_hidden: bool,
+    ) -> Result<Self, ExportFailure> {
         let mut resolved = Self::new(options)?;
+        byte_limit(markdown.max_bytes)?;
         resolved.markdown = omit_hidden;
         resolved.form_state = true;
-        resolved.text_limit = Some(resolved.max_bytes);
+        resolved.text_limit = Some(byte_limit(markdown.for_export(options).max_bytes)?);
         resolved.max_bytes = MAX_BYTES_LIMIT as usize;
         Ok(resolved)
     }
@@ -745,20 +775,23 @@ type TextBoxes = HashMap<String, Vec<Vec<Block>>>;
 pub(crate) struct Exported {
     pub(crate) structure: DocxStructuredContent,
     boxes: TextBoxes,
+    /// Inlines with a symbol whose character is unknown, read for Markdown only.
+    unknown_symbols: HashSet<String>,
 }
 
 impl Exported {
     fn markdown(
         &self,
         options: &ExportOptions,
+        markdown: &MarkdownOptions,
         omit_hidden: bool,
     ) -> Result<MarkdownContent, ExportFailure> {
         let mut rendered = markdown::render(
             &self.structure,
-            options.max_bytes,
+            &markdown.for_export(options),
             Default::default(),
             omit_hidden,
-            (!self.boxes.is_empty()).then_some(&self.boxes),
+            Some(self),
         )?;
         let own = self.structure.diagnostics.len();
         let cut = |note: &Diagnostic| note.code == DiagnosticCode::Truncated;
@@ -824,14 +857,23 @@ impl EditingDoc {
         &self,
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
+        self.export_markdown_with_options(options, &MarkdownOptions::default())
+    }
+
+    /// [`EditingDoc::export_markdown`] with Markdown options. The smaller `max_bytes` applies.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &ExportOptions,
+        markdown: &MarkdownOptions,
+    ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
         let omit_hidden = self.unchanged_since_seeded();
         let read = self.export_resolved(
-            Resolved::for_markdown(options, omit_hidden),
+            Resolved::for_markdown(options, markdown, omit_hidden),
             AnchorScope::Session,
         )?;
         let rendered = read
             .content
-            .markdown(options, omit_hidden)
+            .markdown(options, markdown, omit_hidden)
             .map_err(|failure| ExportRefusal {
                 version: read.version.clone(),
                 failure,
@@ -860,8 +902,18 @@ pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    with_exported_docx(bytes, Resolved::for_markdown(options, true), |content| {
-        Ok(content?.markdown(options, true)?)
+    export_docx_markdown_with_options(bytes, options, &MarkdownOptions::default())
+}
+
+/// [`export_docx_markdown`] with Markdown options. The smaller `max_bytes` applies.
+pub fn export_docx_markdown_with_options(
+    bytes: &[u8],
+    options: &ExportOptions,
+    markdown: &MarkdownOptions,
+) -> Result<MarkdownContent, ExportError> {
+    let resolved = Resolved::for_markdown(options, markdown, true);
+    with_exported_docx(bytes, resolved, |content| {
+        Ok(content?.markdown(options, markdown, true)?)
     })
 }
 
@@ -900,9 +952,11 @@ pub fn export_package_markdown(
     envelope: docx_parse::S9WireEnvelope,
     parts: &[(String, Vec<u8>)],
     options: &ExportOptions,
+    markdown: &MarkdownOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    let content = package_snapshot(envelope, parts, Resolved::for_markdown(options, true)?)?;
-    Ok(content.markdown(options, true)?)
+    let resolved = Resolved::for_markdown(options, markdown, true)?;
+    let content = package_snapshot(envelope, parts, resolved)?;
+    Ok(content.markdown(options, markdown, true)?)
 }
 
 fn package_snapshot(

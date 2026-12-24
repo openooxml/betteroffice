@@ -577,6 +577,15 @@ impl PptxDocument {
             .map_err(|error| map_error(env, error))
     }
 
+    #[doc(hidden)]
+    #[napi(catch_unwind)]
+    pub fn change_snapshot_json(&self, env: Env, publish: bool) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .change_snapshot_json(publish)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind)]
     pub fn session_metadata_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);

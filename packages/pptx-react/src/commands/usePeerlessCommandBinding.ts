@@ -11,7 +11,7 @@ import type { PeerlessPresentation } from '../worker/usePeerlessPresentation';
 import { formatPeerlessText, peerlessTextContext } from '../worker/peerlessTextCommands';
 import { commitComposition, hitConfirmedGeometry } from '../worker/peerlessViewStore';
 import { peerlessHistory } from '../worker/peerlessHistory';
-import { peerlessClipboard, peerlessPaste } from '../worker/peerlessClipboard';
+import { peerlessClipboard, peerlessPaste, type CapturePicturePaste } from '../worker/peerlessClipboard';
 import { peerlessObjectCommand } from '../worker/peerlessObjectCommands';
 import { peerlessDeleteSlide, peerlessInsertSlide } from '../worker/peerlessSlideCommands';
 import { slideLayoutChoices } from '../slideLayouts';
@@ -46,8 +46,8 @@ function receipt(ack: PresentationCommandAck | null, env: PptxCommandEnvironment
 }
 
 export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
-  tool, setTool, openPicture, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng, fontFamilies,
-}: { tool: PptxEditorTool; setTool(tool: PptxEditorTool): void; openPicture(): void; save(): Promise<void>;
+  tool, setTool, openPicture, capturePicturePaste, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng, fontFamilies,
+}: { tool: PptxEditorTool; setTool(tool: PptxEditorTool): void; openPicture(): void; capturePicturePaste: CapturePicturePaste; save(): Promise<void>;
   focus(): void; i18n?: Translations; zoom: number | 'fit'; setZoom(value: number | 'fit'): void; review: PeerlessReviewState; proposals: Proposal[]; setReview: Dispatch<SetStateAction<PeerlessReviewState>>; exportPng(): Promise<void>;
   fontFamilies?: readonly string[] },
   hiddenCommands?: ReadonlySet<PptxCommandId>) {
@@ -113,8 +113,10 @@ export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
           case 'cut': case 'copy': case 'paste': case 'pasteAsPlainText': {
             try {
               if (id === 'paste' || id === 'pasteAsPlainText') {
-                const ack = await peerlessPaste(run);
+                const ack = await peerlessPaste(run, id === 'paste' ? capturePicturePaste : undefined);
+                if (typeof ack === 'string' && ack !== 'executed') return { ok: false, failure: commandReason(ack, env) };
                 run.require();
+                if (ack === 'executed') return { ok: true, status: ack };
                 const result: PptxCommandResult = ack ? receipt(ack, env) : { ok: true, status: 'noop' };
                 if (result.ok) focus();
                 return result;
@@ -202,7 +204,7 @@ export function usePeerlessCommandBinding(run: PeerlessPresentation | null, {
       chrome: () => ({ i18n, hiddenToolbarCommands: latestHiddenCommands.current }), focusEditor: focus,
     };
     return value;
-  }, [run, tool, setTool, openPicture, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng, t]);
+  }, [run, tool, setTool, openPicture, capturePicturePaste, save, focus, i18n, zoom, setZoom, review, proposals, setReview, exportPng, t]);
   useLayoutEffect(() => {
     controller.attach(binding);
     return () => controller.detach(binding);

@@ -3266,7 +3266,11 @@ export type PptxExportMark = {
     kind: 'underline';
     style: string;
 };
-/** Line breaks are one `\n` unit, fields cover their cached result; unsupported runs are zero-width. */
+/**
+ * Line breaks are one `\n` unit, fields cover their cached result, and equations and unsupported
+ * runs are zero-width. When a symbol font changes what a reader sees, Markdown uses `displayText`
+ * while offsets and edit guards use the stored `text`.
+ */
 export type PptxExportRun = {
     anchor: PptxAnchor;
     /** `null` when the export excludes formatting. */
@@ -3279,6 +3283,7 @@ export type PptxExportRun = {
 } & ({
     kind: 'text';
     text: string;
+    displayText?: string;
 } | {
     kind: 'lineBreak';
 }
@@ -3287,6 +3292,15 @@ export type PptxExportRun = {
     kind: 'field';
     fieldType: string | null;
     text: string;
+    displayText?: string;
+} | {
+    kind: 'equation';
+    /** The equation as LaTeX without dollar signs, null when LaTeX cannot say it. */
+    latex: string | null;
+    /** Its letters in reading order, without their structure. */
+    text: string;
+    /** On a line of its own. */
+    display: boolean;
 } | {
     kind: 'unsupported';
     element: string;
@@ -3782,12 +3796,21 @@ export interface StrokeLineEnd {
     length?: LineEndSize | null;
 }
 export type ConnectorGeometry = 'line' | 'straightConnector1' | 'bentConnector2' | 'bentConnector3' | 'bentConnector4' | 'bentConnector5' | 'curvedConnector2' | 'curvedConnector3' | 'curvedConnector4' | 'curvedConnector5';
+/** The side of a box a routed connector leaves or arrives at. */
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
 export interface LineDraft {
     name?: string;
     from: ShapePoint;
     to: ShapePoint;
     geometry?: ConnectorGeometry;
     stroke?: ShapeStroke;
+    /** With `toSide`, routes a bent connector; the route picks the `bentConnector` preset. */
+    fromSide?: ConnectorSide;
+    toSide?: ConnectorSide;
+    /** How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500. */
+    detour?: number;
+    /** Bend positions (`adj1` to `adj3`) of a bent connector as fractions of its frame, replacing the computed ones. */
+    adjustValues?: Record<string, number>;
 }
 export interface PresetShapeDraft {
     name: string;
@@ -4502,6 +4525,7 @@ export interface InitOutput {
     readonly pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_canRedo: (a: number) => number;
     readonly pptxdocument_canUndo: (a: number) => number;
+    readonly pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
     readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;
@@ -4956,6 +4980,8 @@ type PptxStoryFormattingTarget = {
 };
 export declare function presentationStoryFormatting(handle: PresentationHandle, target: PptxStoryFormattingTarget): StorySnapshot;
 export declare function presentationDeleteTextJoiningParagraphs(handle: PresentationHandle, storyId: string, start: number, end: number): TextReceipt;
+/** @internal */
+export declare function presentationReplaceText(handle: PresentationHandle, storyId: string, start: number, end: number, text: string, style?: TextStyle, colorChosen?: boolean): TextReceipt;
 export declare function presentationMetadata(handle: PresentationHandle): PresentationMetadata;
 /** @experimental */
 export declare function presentationDisplayListJson(handle: PresentationHandle, slideIndex: number): string;
@@ -5012,7 +5038,7 @@ export { DEFAULT_EDITOR_TEXT_STYLE, effectiveStyleFromSelection, selectionFormat
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting, presentationReplaceText } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 /** @internal */

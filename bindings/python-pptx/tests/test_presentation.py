@@ -339,6 +339,49 @@ def test_add_line_round_trips_direction_dash_and_ends(deck):
         deck.add_line(0, from_x=100, from_y=100, to_x=100, to_y=100)
 
 
+def test_add_line_supports_connector_side_routing_and_adjust_values(deck):
+    uturn = deck.add_line(
+        0,
+        from_x=400_000,
+        from_y=200_000,
+        to_x=600_000,
+        to_y=500_000,
+        from_side="right",
+        to_side="right",
+        detour=200_000,
+        name="Right UTurn",
+    )
+    uturn_shape = deck[0].shapes[uturn.index]
+    assert uturn_shape.geometry == "bentConnector3"
+    assert uturn_shape.rotation == pytest.approx(0.0)
+    assert uturn_shape.adjustments["adj1"] == pytest.approx(2.0)
+
+    override = deck.add_line(
+        0,
+        from_x=200_000,
+        from_y=200_000,
+        to_x=600_000,
+        to_y=500_000,
+        geometry="bentConnector3",
+        from_side="bottom",
+        to_side="top",
+        adjust_values={"adj1": 1.75},
+        name="Vertical Override",
+    )
+    override_shape = deck[0].shapes[override.index]
+    assert override_shape.rotation == pytest.approx(90.0)
+    assert override_shape.adjustments["adj1"] == pytest.approx(1.75)
+
+    reopened = bo.Presentation.open(deck.save())
+    assert reopened[0].shapes[uturn.index].adjustments["adj1"] == pytest.approx(2.0)
+    assert reopened[0].shapes[override.index].rotation == pytest.approx(90.0)
+
+    with pytest.raises(ValueError, match="from_side"):
+        deck.add_line(0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, from_side="center")
+    with pytest.raises(ValueError, match="both fromSide and toSide"):
+        deck.add_line(0, from_x=0, from_y=0, to_x=500_000, to_y=500_000, from_side="right")
+
+
 def test_adjustments_are_clamped_not_rejected(deck):
     edit = deck.add_shape(0, "roundRect", x=0, y=0, width=1000, height=1000)
     adjust = deck.set_shape_adjust(0, edit.shape_id, {"adj": 0.9})
