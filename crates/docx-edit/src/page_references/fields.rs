@@ -246,10 +246,10 @@ fn text(children: &[Value]) -> String {
 
 /// Where the data of a field keeps the runs of its result.
 const RESULTS: [&str; 4] = [
-    "/content",
-    "/fieldResult",
-    "/structuredResult/inline",
-    "/fieldTree/result/inline",
+    "content",
+    "fieldResult",
+    "structuredResult/inline",
+    "fieldTree/result/inline",
 ];
 
 /// Whether the result of a page reference is `number` in runs that are all hidden or all shown,
@@ -257,7 +257,7 @@ const RESULTS: [&str; 4] = [
 fn shows(field: &Value, number: &str) -> bool {
     let results: Vec<_> = RESULTS
         .iter()
-        .filter_map(|path| field.pointer(path)?.as_array())
+        .filter_map(|path| field.pointer(&format!("/{path}"))?.as_array())
         .collect();
     let look = |run: &Value| ["hidden", "styleId"].map(|key| run["formatting"][key].clone());
     !results.is_empty()
@@ -330,7 +330,7 @@ fn replace_runs(runs: &mut Value, value: &str) {
 
 fn set_result(field: &mut Value, value: &str) {
     for path in RESULTS {
-        if let Some(runs) = field.pointer_mut(path) {
+        if let Some(runs) = field.pointer_mut(&format!("/{path}")) {
             replace_runs(runs, value);
         }
     }
