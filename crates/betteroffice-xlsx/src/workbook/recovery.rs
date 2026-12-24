@@ -830,6 +830,13 @@ impl Workbook {
     pub fn restore_recovery_checkpoint(
         bytes: &[u8],
     ) -> Result<(Self, u64, Option<CalculationOptions>, bool)> {
+        Self::restore_recovery(bytes, None)
+    }
+
+    pub(super) fn restore_recovery(
+        bytes: &[u8],
+        calculation: Option<&CalculationResult>,
+    ) -> Result<(Self, u64, Option<CalculationOptions>, bool)> {
         if bytes.len() < 41 || &bytes[..8] != MAGIC || bytes[8] != CODEC_VERSION {
             return Err(invalid("Unsupported workbook recovery codec"));
         }
@@ -962,14 +969,21 @@ impl Workbook {
         workbook.rand_seed = header.rand_seed;
         workbook.version_nonce = header.version_nonce;
         workbook.committed_changes = header.committed_changes;
-        workbook.last_calculation = CalculationResult {
-            changed: Vec::new(),
-            cycle_cells: header.last_calculation.cycle_cells,
-            limited_cells: header.last_calculation.limited_cells,
-            budget_exhausted: header.last_calculation.budget_exhausted,
-            unevaluated_cells: Vec::new(),
-        };
-        workbook.derive_unevaluated(header.calculation_context);
+        if let Some(calculation) = calculation {
+            workbook.last_calculation = calculation.clone();
+            if let Some(graph) = &workbook.graph {
+                assume_unevaluated(graph, calculation);
+            }
+        } else {
+            workbook.last_calculation = CalculationResult {
+                changed: Vec::new(),
+                cycle_cells: header.last_calculation.cycle_cells,
+                limited_cells: header.last_calculation.limited_cells,
+                budget_exhausted: header.last_calculation.budget_exhausted,
+                unevaluated_cells: Vec::new(),
+            };
+            workbook.derive_unevaluated(header.calculation_context);
+        }
         workbook.proposals = ProposalSet::with_id_counter(checkpoint.proposal_id_counter);
         for proposal in checkpoint.proposals {
             workbook.proposals.add(proposal);

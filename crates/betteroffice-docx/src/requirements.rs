@@ -105,7 +105,7 @@ impl Document {
                 docx_edit::seed_from_parsed_docx(
                     engine.doc(),
                     self.envelope(),
-                    self.original_parts.clone(),
+                    self.original_parts.to_vec(),
                     self.source_bytes(),
                     self.source_depth,
                 )
