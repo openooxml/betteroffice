@@ -154,6 +154,14 @@ impl Chunk {
         }
     }
 
+    /// The page number that a page reference in a link shows in its one story unit.
+    pub fn linked_number<T: ReadTxn>(&self, txn: &T) -> Option<String> {
+        match &self.kind {
+            ChunkKind::Embed(Some(map)) => crate::seed::linked_number(map, txn),
+            _ => None,
+        }
+    }
+
     pub fn is_block_embed<T: ReadTxn>(&self, txn: &T) -> bool {
         matches!(&self.kind, ChunkKind::Embed(Some(map)) if map_string(map, txn, KIND_KEY)
             .is_some_and(|kind| crate::segments::is_block_embed(&kind)))

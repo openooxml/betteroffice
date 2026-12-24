@@ -1,4 +1,4 @@
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsStorySegment } from './index';
 
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
@@ -48,6 +48,12 @@ function objectValue(value: unknown): Record<string, unknown> | null {
   return value != null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+/** The page number a page reference in a link shows: one story unit that reads as text. @internal */
+export function linkedPageNumber(segment: YrsStorySegment): string {
+  return segment.kind === 'embed' && segment.payload.linkRuns !== undefined &&
+    typeof segment.payload.displayText === 'string' ? segment.payload.displayText : '';
 }
 
 /** Plain text of one non-table embed; tables use {@link tablePlainText}. @internal */

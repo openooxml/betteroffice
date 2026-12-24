@@ -4371,6 +4371,14 @@ fn has_tracked_control(value: &Value, control: bool, revision: bool) -> bool {
 /// The source runs of a page reference in a hyperlink, on its field embed.
 pub(crate) const LINK_RUNS: &str = "linkRuns";
 
+/// The page number that the page reference in a link `map` shows.
+pub(crate) fn linked_number<T: ReadTxn>(map: &yrs::MapRef, txn: &T) -> Option<String> {
+    map.contains_key(txn, LINK_RUNS)
+        .then(|| crate::map_string(map, txn, "displayText"))
+        .flatten()
+        .filter(|number| !number.is_empty())
+}
+
 /// The page reference whose runs start `children` of a hyperlink: as a field, the index of the run
 /// its result shows, and how many runs it takes. One whose result is more than text of one look
 /// stays text.

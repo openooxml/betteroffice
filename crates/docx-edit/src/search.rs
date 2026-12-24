@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 use serde::Serialize;
 use yrs::{Any, ReadTxn, Transact};
@@ -128,8 +129,41 @@ impl Matches<'_> {
 }
 
 enum SearchPart {
-    Text { offset: u32, text: String },
+    Text { offset: u32, text: Searched },
     Story(String),
+}
+
+/// Text between two embeds, with the page numbers in it that are one story unit each.
+#[derive(Default)]
+struct Searched {
+    text: String,
+    numbers: Vec<Range<usize>>,
+}
+
+impl Searched {
+    fn push_number(&mut self, number: &str) {
+        let start = self.text.len();
+        self.text.push_str(number);
+        self.numbers.push(start..self.text.len());
+    }
+
+    /// Whether the byte `at` is inside a page number.
+    fn splits_number(&self, at: usize) -> bool {
+        self.numbers
+            .iter()
+            .any(|number| number.start < at && at < number.end)
+    }
+
+    /// Story units of the bytes `range`, which splits no page number.
+    fn units(&self, range: Range<usize>) -> u32 {
+        let hidden: usize = self
+            .numbers
+            .iter()
+            .filter(|number| range.start <= number.start && number.end <= range.end)
+            .map(|number| self.text[number.clone()].encode_utf16().count() - 1)
+            .sum();
+        (self.text[range].encode_utf16().count() - hidden) as u32
+    }
 }
 
 enum SearchTask {
@@ -138,8 +172,20 @@ enum SearchTask {
         story: String,
         para_id: String,
         offset: u32,
-        text: String,
+        text: Searched,
     },
+}
+
+/// The page number that a page reference in a link shows.
+pub(crate) fn linked_number(payload: &BTreeMap<String, Any>) -> Option<&str> {
+    match payload.get("displayText") {
+        Some(Any::String(number))
+            if payload.contains_key(crate::seed::LINK_RUNS) && !number.is_empty() =>
+        {
+            Some(number)
+        }
+        _ => None,
+    }
 }
 
 fn cell_stories(payload: &BTreeMap<String, Any>) -> Vec<String> {
@@ -197,17 +243,26 @@ impl EditingDoc {
                     let mut ordered = Vec::new();
                     let mut parts = Vec::new();
                     let mut offset = 0;
-                    let mut text = String::new();
+                    let mut text = Searched::default();
                     for segment in self
                         .story_segments(&story)
                         .map_err(|error| TextSearchError(error.to_string()))?
                     {
-                        if let SegmentContent::Text(value) = segment.content {
-                            text.push_str(&value);
-                            continue;
+                        match &segment.content {
+                            SegmentContent::Text(value) => {
+                                text.text.push_str(value);
+                                continue;
+                            }
+                            SegmentContent::OtherEmbed { payload, .. } => {
+                                if let Some(number) = linked_number(payload) {
+                                    text.push_number(number);
+                                    continue;
+                                }
+                            }
+                            SegmentContent::Pilcrow(_) => {}
                         }
-                        if !text.is_empty() {
-                            let length = text.encode_utf16().count() as u32;
+                        if !text.text.is_empty() {
+                            let length = text.units(0..text.text.len());
                             parts.push(SearchPart::Text {
                                 offset,
                                 text: std::mem::take(&mut text),
@@ -250,10 +305,13 @@ impl EditingDoc {
                 } => {
                     let mut byte_offset = 0;
                     let mut position = offset;
-                    for (from, to) in needle.find_all(&text) {
-                        position += text[byte_offset..from].encode_utf16().count() as u32;
-                        let found = &text[from..to];
-                        let end = position + found.encode_utf16().count() as u32;
+                    for (from, to) in needle.find_all(&text.text) {
+                        if text.splits_number(from) || text.splits_number(to) {
+                            continue;
+                        }
+                        position += text.units(byte_offset..from);
+                        let found = &text.text[from..to];
+                        let end = position + text.units(from..to);
                         matches.push(TextSearchMatch {
                             story: story.clone(),
                             para_id: para_id.clone(),

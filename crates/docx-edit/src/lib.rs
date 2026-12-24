@@ -459,6 +459,8 @@ pub struct ParagraphSnapshot {
     pub para_id: ParagraphId,
     pub text: String,
     pub properties: BTreeMap<String, Any>,
+    /// The UTF-16 ranges of `text` that are page numbers in links, each one story unit.
+    pub(crate) page_numbers: Vec<[u32; 2]>,
 }
 
 /// One paragraph of a [`EditingDoc::seed_story`] batch.
@@ -2593,6 +2595,7 @@ impl EditingDoc {
     pub fn paragraphs(&self, story_id: &str) -> EditResult<Vec<ParagraphSnapshot>> {
         let mut paragraphs = Vec::new();
         let mut text = String::new();
+        let mut page_numbers = Vec::new();
         for segment in self.story_segments(story_id)? {
             match segment.content {
                 SegmentContent::Text(value) => text.push_str(&value),
@@ -2601,9 +2604,16 @@ impl EditingDoc {
                         para_id: properties.para_id,
                         text: std::mem::take(&mut text),
                         properties: properties.values,
+                        page_numbers: std::mem::take(&mut page_numbers),
                     });
                 }
-                SegmentContent::OtherEmbed { .. } => {}
+                SegmentContent::OtherEmbed { payload, .. } => {
+                    if let Some(number) = search::linked_number(&payload) {
+                        let start = text.encode_utf16().count() as u32;
+                        text.push_str(number);
+                        page_numbers.push([start, start + number.encode_utf16().count() as u32]);
+                    }
+                }
             }
         }
         Ok(paragraphs)

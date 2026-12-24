@@ -6,6 +6,7 @@ import {
   type YrsSidebarDisplayPoint,
 } from '../layout/render/yrsSidebarProjection';
 import { extractTrackedChangesFromYrs } from '../layout/render/yrsTrackedChanges';
+import { linkedPageNumber } from './storyPlainText';
 
 export type DocxSidebarReader = Pick<
   YrsSession,
@@ -108,25 +109,26 @@ export function readOutlineHeadings(
   // Host proposal decisions affect rendering only, so their text stays in the outline until withdrawal.
   const parts: string[] = [];
   for (const segment of reader.storySegments('body')) {
-    if (segment.kind === 'text') {
+    const text = segment.kind === 'text' ? segment.text : linkedPageNumber(segment);
+    if (text) {
       const deletion = segment.attributes?.del as { revisionId?: unknown; id?: unknown } | undefined;
       if (deletion != null) {
         const id = deletion.revisionId ?? deletion.id;
         if (typeof id !== 'string' || !proposalRevisions?.has(id)) continue;
       }
-      parts.push(segment.text);
+      parts.push(text);
       continue;
     }
     if (segment.kind !== 'pilcrow') continue;
     const level = levels.get(segment.paraId);
-    const text = level == null ? '' : parts.join('').trim();
+    const heading = level == null ? '' : parts.join('').trim();
     parts.length = 0;
-    if (level == null || !text) continue;
+    if (level == null || !heading) continue;
     const position = projection.locToDisplayPoint({
       story: 'body', paraId: segment.paraId, offset: 0,
     })?.position;
     if (position == null) continue;
-    headings.push({ story: 'body', paraId: segment.paraId, text, level, position });
+    headings.push({ story: 'body', paraId: segment.paraId, text: heading, level, position });
   }
   return headings;
 }

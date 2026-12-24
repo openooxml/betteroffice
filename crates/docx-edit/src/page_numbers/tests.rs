@@ -10,6 +10,7 @@ use crate::{
     DocUndoManager, FormatPolicy, KIND_KEY, Position, SegmentContent, StoryRange, UndoCaptureMode,
 };
 
+mod reads;
 mod turns;
 
 const BODY: &str = "body";

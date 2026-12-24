@@ -1,0 +1,90 @@
+//! What reads of a contents line give for its page number, which is one story unit.
+
+use super::*;
+use crate::{Loc, LocRange, NavDirection, NavUnit, OpError, TextView};
+
+fn line(doc: &EditingDoc) -> String {
+    doc.search_text("Intro", true, None).unwrap()[0]
+        .para_id
+        .clone()
+}
+
+fn found(doc: &EditingDoc, query: &str) -> Vec<(u32, u32, String)> {
+    doc.search_text(query, true, None)
+        .unwrap()
+        .into_iter()
+        .map(|found| (found.start, found.end, found.text))
+        .collect()
+}
+
+#[test]
+fn a_search_finds_whole_page_numbers_of_contents_lines() {
+    let doc = seed(&linked(&["12"]));
+    assert_eq!(found(&doc, "12"), [(6, 7, "12".to_owned())]);
+    assert_eq!(found(&doc, "Intro\t12"), [(0, 7, "Intro\t12".to_owned())]);
+    assert!(found(&doc, "1").is_empty());
+    assert!(found(&doc, "2").is_empty());
+    type_at(&doc, line_start(&doc, 1) + 7, " x");
+    assert_eq!(found(&doc, "12 x"), [(6, 9, "12 x".to_owned())]);
+    assert_eq!(found(&doc, "x"), [(8, 9, "x".to_owned())]);
+    let paragraph = &doc.paragraphs(BODY).unwrap()[1];
+    assert_eq!(
+        (paragraph.text.as_str(), &paragraph.page_numbers[..]),
+        ("Intro\t12 x", &[[6, 8]][..])
+    );
+}
+
+#[test]
+fn the_text_of_a_contents_line_holds_its_page_number() {
+    let doc = seed(&linked(&["12"]));
+    let para = line(&doc);
+    let at = |offset| Loc::new(BODY, para.clone(), offset);
+    let whole = LocRange {
+        start: at(0),
+        end: at(7),
+    };
+    assert_eq!(
+        doc.text_between(&whole, TextView::Raw).unwrap(),
+        "Intro\t12"
+    );
+    assert_eq!(
+        doc.text_between(&whole, TextView::Vanilla).unwrap(),
+        "Intro12"
+    );
+    let number = doc
+        .resolve_search(BODY, None, "12", TextView::Vanilla)
+        .unwrap();
+    assert_eq!((number.start, number.end), (at(6), at(7)));
+    assert!(matches!(
+        doc.resolve_search(BODY, None, "2", TextView::Vanilla),
+        Err(OpError::SearchNotFound(_))
+    ));
+    for unit in [NavUnit::Grapheme, NavUnit::Word] {
+        assert_eq!(
+            doc.nav_boundary(&at(6), unit, NavDirection::Next).unwrap(),
+            at(7)
+        );
+        assert_eq!(
+            doc.nav_boundary(&at(7), unit, NavDirection::Prev).unwrap(),
+            at(6)
+        );
+    }
+}
+
+#[test]
+fn the_preview_of_a_deleted_contents_line_shows_its_page_number() {
+    let doc = seed(&linked(&["12"]));
+    let start = line_start(&doc, 1);
+    doc.delete_range(
+        &EditCtx::local("Ada", "2026-01-01T00:00:00Z").suggesting(),
+        StoryRange::new(BODY, start, start + 7),
+    )
+    .unwrap();
+    let previews: Vec<_> = doc
+        .list_revisions()
+        .unwrap()
+        .into_iter()
+        .map(|revision| revision.preview)
+        .collect();
+    assert_eq!(previews, ["Intro\t12"]);
+}

@@ -402,6 +402,8 @@ struct Span {
     len: u32,
     stamped: bool,
     atom: bool,
+    /// Whether the atom is a page reference in a link, which edits replace like text.
+    linked_number: bool,
 }
 
 /// A paragraph mark's properties and whether it carries a revision.
@@ -554,9 +556,9 @@ impl ParagraphView {
     }
 
     pub fn has_atom_in(&self, start: u32, end: u32) -> bool {
-        self.spans
-            .iter()
-            .any(|span| span.atom && span.view < end && start < span.view + span.len)
+        self.spans.iter().any(|span| {
+            span.atom && !span.linked_number && span.view < end && start < span.view + span.len
+        })
     }
 
     pub fn has_stamped_in(&self, start: u32, end: u32) -> bool {
@@ -728,6 +730,7 @@ impl ParagraphBuilder {
                 len,
                 stamped,
                 atom,
+                linked_number: false,
             }),
         }
         self.view_len += len;
@@ -965,6 +968,9 @@ impl StoryView {
                         });
                         current.text.push('\u{FFFC}');
                         current.push(chunk.start, 1, stamped, true);
+                        if let Some(span) = current.spans.last_mut() {
+                            span.linked_number = chunk.is_run_text(txn);
+                        }
                     }
                 }
             }
