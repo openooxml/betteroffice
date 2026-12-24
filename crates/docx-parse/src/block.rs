@@ -12,8 +12,10 @@ use crate::inline::{
 use crate::media::MediaMap;
 use crate::numbering::NumberingMap;
 use crate::paragraph::{
-    DrawingContext, HexIdAllocator, Paragraph, ParagraphContent, parse_paragraph_with_story_context,
+    DrawingContext, HexIdAllocator, Paragraph, ParagraphContent, authored_paragraph_id,
+    paragraph_text_id, parse_paragraph_with_story_context,
 };
+use crate::paragraph_identity::parse_paragraph_id;
 use crate::relationships::RelationshipMap;
 use crate::shape::{RelativeRect, Shape, ShapeTextBody, ShapeTextBodyProperties};
 use crate::smart_art::SmartArtContext;
@@ -188,7 +190,7 @@ pub struct StoryParser<'a, 'limits> {
     pub part: &'a str,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct StoryContext {
     pub in_header_footer: bool,
     pub watermark_claimed_separately: bool,
@@ -382,16 +384,7 @@ impl StoryParser<'_, '_> {
             }
             let paragraphs_before = self.budget.paragraph_count();
             if !typed_block(child) {
-                let raw = if is_block_bookmark(parent, child) {
-                    Some(crate::inline::RawInlineXml {
-                        node_type: crate::inline::RawInlineXmlType::RawXml,
-                        xml: bookmark_source(child),
-                        source_ordinal: None,
-                    })
-                } else {
-                    crate::inline::raw_foreign_node(child, self.budget)
-                };
-                if let Some(raw) = raw {
+                if let Some(raw) = self.raw_block(parent, child) {
                     extend_open_fields(&mut records, &open_fields, content.len());
                     content.push(BlockContent::RawXml(Arc::new(raw)));
                     weight = weight.saturating_add(
@@ -412,19 +405,7 @@ impl StoryParser<'_, '_> {
             {
                 open.mode = FieldMode::Result;
             }
-            self.budget.charge_block(self.part)?;
-            let mut parsed = match child.local_name() {
-                "p" => self.parse_story_paragraph(child, depth, context)?,
-                "tbl" => BlockContent::Table(Arc::new(self.parse_table(child, depth, context)?)),
-                "sdt" => {
-                    BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(child, depth, context)?))
-                }
-                "oMath" | "oMathPara" => {
-                    self.budget.charge_paragraph(self.part)?;
-                    BlockContent::Paragraph(Arc::new(math_paragraph(child)))
-                }
-                _ => unreachable!(),
-            };
+            let mut parsed = self.parse_typed_block(child, depth, context)?;
 
             remove_external_field_end_runs(&mut parsed, events.external_ends);
             let parsed_index = content.len();
@@ -466,6 +447,72 @@ impl StoryParser<'_, '_> {
 
         attach_recorded_field_blocks(&mut content, records);
         Ok((content, read, budget_stopped))
+    }
+
+    /// Reads the body blocks among `children` for what the whole document takes from them:
+    /// budget charges, warnings and the paragraph IDs it returns. Keeps an empty paragraph where
+    /// they start and, without their content, the paragraphs that end a section.
+    pub(crate) fn skim_blocks(
+        &mut self,
+        children: &[&XmlElement],
+    ) -> Result<(Vec<BlockContent>, Vec<u32>), ParseError> {
+        let mut kept = vec![BlockContent::Paragraph(Arc::new(empty_paragraph()))];
+        let mut para_ids = Vec::new();
+        for child in children.iter().filter(|child| typed_block(child)) {
+            ooxml_opc::progress::tick();
+            if is_plain_paragraph(child) {
+                self.budget.charge_block(self.part)?;
+                self.budget.charge_paragraph(self.part)?;
+                paragraph_text_id(child, self.ids);
+                para_ids.extend(
+                    authored_paragraph_id(child).and_then(|(_, id)| parse_paragraph_id(id)),
+                );
+                continue;
+            }
+            match self.parse_typed_block(child, 0, StoryContext::default())? {
+                BlockContent::Paragraph(paragraph) if paragraph.section_properties.is_some() => {
+                    let mut paragraph = Arc::unwrap_or_clone(paragraph);
+                    paragraph.content.clear();
+                    kept.push(BlockContent::Paragraph(Arc::new(paragraph)));
+                }
+                block => push_paragraph_ids(&block, &mut para_ids),
+            }
+        }
+        Ok((kept, para_ids))
+    }
+
+    fn raw_block(
+        &self,
+        parent: &XmlElement,
+        child: &XmlElement,
+    ) -> Option<crate::inline::RawInlineXml> {
+        if is_block_bookmark(parent, child) {
+            return Some(crate::inline::RawInlineXml {
+                node_type: crate::inline::RawInlineXmlType::RawXml,
+                xml: bookmark_source(child),
+                source_ordinal: None,
+            });
+        }
+        crate::inline::raw_foreign_node(child, self.budget)
+    }
+
+    fn parse_typed_block(
+        &mut self,
+        child: &XmlElement,
+        depth: usize,
+        context: StoryContext,
+    ) -> Result<BlockContent, ParseError> {
+        self.budget.charge_block(self.part)?;
+        Ok(match child.local_name() {
+            "p" => self.parse_story_paragraph(child, depth, context)?,
+            "tbl" => BlockContent::Table(Arc::new(self.parse_table(child, depth, context)?)),
+            "sdt" => BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(child, depth, context)?)),
+            "oMath" | "oMathPara" => {
+                self.budget.charge_paragraph(self.part)?;
+                BlockContent::Paragraph(Arc::new(math_paragraph(child)))
+            }
+            _ => unreachable!(),
+        })
     }
 
     #[inline(never)]
@@ -563,6 +610,13 @@ impl StoryParser<'_, '_> {
         let properties = element.child("w", "trPr");
         let mut formatting = parse_document_table_row_properties(properties);
         let property_changes = parse_table_row_property_changes(properties, formatting.as_ref());
+        if let Some(margins) = crate::table::parse_cell_margins(
+            element
+                .child("w", "tblPrEx")
+                .and_then(|pr| pr.child("w", "tblCellMar")),
+        ) {
+            formatting.get_or_insert_with(Default::default).cell_margins = Some(margins);
+        }
         if let Some(formatting) = formatting
             .as_mut()
             .filter(|value| value.hidden == Some(true))
@@ -584,6 +638,10 @@ impl StoryParser<'_, '_> {
             }),
             property_changes,
             structural_change: parse_table_row_structural_change(properties),
+            structural_deletion: properties
+                .filter(|pr| pr.child("w", "ins").is_some())
+                .and_then(|pr| pr.child("w", "del"))
+                .map(crate::table::parse_change_info),
             formatting,
             cells: Vec::new(),
             leading_bookmarks: None,
@@ -984,8 +1042,85 @@ fn visit_direction_scoped_elements<'a>(parent: &'a XmlElement, children: &mut Ve
 }
 
 /// Whether the story dispatcher reads `element` as a typed block.
-fn typed_block(element: &XmlElement) -> bool {
+pub(crate) fn typed_block(element: &XmlElement) -> bool {
     typed_block_name(&element.name)
+}
+
+/// How many of the blocks among these `children` of `body` to parse for its first `limit` ones.
+/// The last of them is a paragraph, for what an export says about a block can name the paragraph
+/// after it. `None` when there are no more blocks, and when blocks in front may depend on them:
+/// an export says up front where raw markup after the last paragraph lies, and a tracked move
+/// makes other changes with the same revision moves too.
+pub(crate) fn leading_blocks(
+    body: &XmlElement,
+    children: &[&XmlElement],
+    limit: usize,
+) -> Option<usize> {
+    let mut blocks = children
+        .iter()
+        .filter(|child| is_story_block(child) || is_block_bookmark(body, child));
+    let paragraph = |child: &&&XmlElement| child.matches_name("w", "p");
+    let last = blocks
+        .clone()
+        .rfind(|child| paragraph(child) || !typed_block(child))?;
+    let before = limit.saturating_sub(1);
+    let rest = blocks
+        .by_ref()
+        .skip(before)
+        .position(|child| paragraph(&child))?;
+    let more = blocks.clone().next().is_some();
+    (paragraph(&last) && more && !blocks.any(|child| holds_move(child)))
+        .then_some(before + rest + 1)
+}
+
+/// Whether `element` holds a tracked move. The path of a drawn shape holds commands of that name.
+fn holds_move(element: &XmlElement) -> bool {
+    let path = element.local_name() == "path";
+    element.child_elements().any(|child| {
+        let moved = matches!(child.local_name(), "moveFrom" | "moveTo");
+        (moved && !path) || holds_move(child)
+    })
+}
+
+/// Whether `element` is a paragraph of plain text runs that ends no section: parsing it raises
+/// nothing and adds nothing but the paragraph.
+fn is_plain_paragraph(element: &XmlElement) -> bool {
+    let named = |element: &XmlElement, names: &[&str]| {
+        names.iter().any(|name| element.matches_name("w", name))
+    };
+    named(element, &["p"])
+        && element.child_elements().all(|child| {
+            if named(child, &["pPr"]) {
+                child.child("w", "sectPr").is_none()
+            } else if named(child, &["r"]) {
+                child
+                    .child_elements()
+                    .all(|item| named(item, &["rPr", "t", "tab", "br", "cr"]))
+            } else {
+                named(child, &["proofErr", "bookmarkStart", "bookmarkEnd"])
+            }
+        })
+}
+
+/// The authored paragraph IDs of `block` and the blocks inside it, repeats included.
+fn push_paragraph_ids(block: &BlockContent, ids: &mut Vec<u32>) {
+    match block {
+        BlockContent::Paragraph(paragraph) => {
+            ids.extend(paragraph.para_id.as_deref().and_then(parse_paragraph_id));
+        }
+        BlockContent::Table(table) => {
+            let cells = table.rows.iter().flat_map(|row| &row.cells);
+            for block in cells.flat_map(|cell| &cell.content) {
+                push_paragraph_ids(block, ids);
+            }
+        }
+        BlockContent::BlockSdt(sdt) => {
+            for block in &sdt.content {
+                push_paragraph_ids(block, ids);
+            }
+        }
+        BlockContent::RawXml(_) => {}
+    }
 }
 
 pub(crate) fn typed_block_name(name: &str) -> bool {
@@ -1525,6 +1660,52 @@ mod tests {
             closing.content[0],
             ParagraphContent::Inline(InlineNode::BookmarkEnd(_))
         ));
+    }
+
+    #[test]
+    fn row_revisions_round_trip_before_property_changes() {
+        use crate::serializer::{SerializerContext, SerializerDeterminism, serialize_table_row};
+
+        let ins = r#"<w:ins w:id="7" w:author="Alice"/>"#;
+        let del = r#"<w:del w:id="8" w:author="Carol"/>"#;
+        let change = concat!(
+            r#"<w:trPrChange w:id="9" w:author="Bob">"#,
+            "<w:trPr><w:cantSplit/></w:trPr></w:trPrChange>"
+        );
+        let row = |marks: &str| format!("<w:tr><w:trPr>{marks}</w:trPr></w:tr>");
+        let pair = row(&format!("{ins}{del}{change}"));
+        let blocks = parse(&format!(
+            r#"<w:body xmlns:w="w"><w:tbl>{pair}{}{}</w:tbl></w:body>"#,
+            row(ins),
+            row(del)
+        ));
+        let BlockContent::Table(table) = &blocks[0] else {
+            panic!("table")
+        };
+        let mut context = SerializerContext::new(&SerializerDeterminism {
+            seed: "0".repeat(64),
+            now: "2000-01-01T00:00:00.000Z".to_owned(),
+        })
+        .unwrap();
+        let mut serialize = |row: &TableRow| serialize_table_row(row, &mut context).unwrap();
+        let paired = &table.rows[0];
+        let json = serde_json::to_value(paired).unwrap();
+        assert_eq!(json["structuralChange"]["type"], "tableRowInsertion");
+        assert_eq!(json["structuralChange"]["info"]["author"], "Alice");
+        assert_eq!(json["structuralDeletion"]["author"], "Carol");
+        assert_eq!(serialize(paired), pair);
+        for (single, mark) in table.rows[1..].iter().zip([ins, del]) {
+            let json = serde_json::to_value(single).unwrap();
+            assert!(json.get("structuralDeletion").is_none());
+            assert_eq!(serialize(single), row(mark));
+        }
+
+        let mut deleted = table.rows[2].clone();
+        deleted.structural_deletion = Some(paired.structural_change.as_ref().unwrap().info.clone());
+        assert_eq!(serialize(&deleted), row(del));
+        deleted.structural_change = None;
+        deleted.structural_deletion = paired.structural_deletion.clone();
+        assert_eq!(serialize(&deleted), row(del));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! spreadsheetml -> `xlsx_model::Workbook`. streaming; nothing is sized from a
 //! file-supplied `count`/`dimension`, cells and shared strings are capped.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use quick_xml::events::Event;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
@@ -17,8 +17,8 @@ use crate::merges::normalize_merges;
 use crate::styles::parse_stylesheet;
 use crate::table_style::TableStyleInfo;
 use crate::xml::{
-    PartNames, attr, collect_text, find_part, local_name, next_event, reader, resolve_entity,
-    resolve_part_name, resolve_part_path, xml_err,
+    PartNames, attr, collect_text, find_entry, find_exact, find_part, local_name, next_event,
+    reader, resolve_entity, resolve_part_name, resolve_part_path, xml_err,
 };
 use crate::{
     MAX_CELLS, MAX_COL_STYLES, MAX_DEFINED_NAME_BYTES, MAX_HYPERLINKS, MAX_ROW_STYLES,
@@ -87,13 +87,12 @@ pub(crate) fn parse_workbook_indexed_subset(
     let wb_rels = find_part(parts, "xl/_rels/workbook.xml.rels");
     let rels = wb_rels.map(parse_rels).transpose()?.unwrap_or_default();
 
-    let [strings_path, styles_path, theme_path] = workbook_style_and_string_paths(wb_rels)?;
-    let (shared_strings, rich_shared_strings) = match find_part(parts, &strings_path) {
+    let [strings, styles_bytes, theme_bytes] =
+        workbook_style_and_string_parts(wb_rels)?.map(|part| part.find(parts));
+    let (shared_strings, rich_shared_strings) = match strings {
         Some(bytes) => parse_shared_strings(bytes)?,
         None => Default::default(),
     };
-    let styles_bytes = find_part(parts, &styles_path);
-    let theme_bytes = find_part(parts, &theme_path);
     let (mut styles, legacy_styles) = parse_stylesheet(styles_bytes, theme_bytes)?;
 
     let mut sheets = Vec::with_capacity(meta.sheets.len());
@@ -101,6 +100,7 @@ pub(crate) fn parse_workbook_indexed_subset(
     let mut cell_facts = Vec::with_capacity(meta.sheets.len());
     let mut legacy_dimensions = Vec::with_capacity(meta.sheets.len());
     let mut declined_parts = Vec::new();
+    let mut sheet_parts = HashMap::new();
     let mut tables = Vec::new();
     for (idx, entry) in meta.sheets.iter().enumerate() {
         xlsx_model::progress::pulse();
@@ -111,6 +111,22 @@ pub(crate) fn parse_workbook_indexed_subset(
             cell_facts.push(WorksheetCellFacts::default());
             legacy_dimensions.push(LegacySheetDimensions::default());
             continue;
+        }
+        let path = worksheet_path(relationship, idx);
+        let found = if relationship.is_some_and(|relationship| !relationship.external) {
+            find_entry(parts, &path)
+        } else {
+            find_exact(parts, &path)
+        };
+        if let Some((own, _)) = found {
+            let exact = own == path.trim_start_matches('/');
+            // sheets that spell one part in two ways would save over each other
+            if sheet_parts
+                .insert(own, exact)
+                .is_some_and(|other_exact| !(exact && other_exact))
+            {
+                return Err(ParseError::MissingPart(path));
+            }
         }
         if relationship.is_some_and(|relationship| !relationship.is_worksheet()) {
             let mut sheet = Sheet::new(&entry.name);
@@ -126,8 +142,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             legacy_dimensions.push(LegacySheetDimensions::default());
             continue;
         }
-        let path = worksheet_path(relationship, idx);
-        let bytes = find_part(parts, &path).ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+        let (_, bytes) = found.ok_or_else(|| ParseError::MissingPart(path.clone()))?;
         let sheet_rels = find_part(parts, &relationship_part_path(&path))
             .map(parse_rels)
             .transpose()?
@@ -205,12 +220,29 @@ fn references_zero_style(sheets: &[Sheet]) -> bool {
     })
 }
 
-pub(crate) fn workbook_style_and_string_paths(
+/// A part the workbook relates to under `path`, or its usual name when it relates to none.
+pub(crate) struct TypedPart {
+    pub(crate) path: String,
+    related: bool,
+}
+
+impl TypedPart {
+    pub(crate) fn find<'a>(&self, parts: &'a [(String, Vec<u8>)]) -> Option<&'a [u8]> {
+        if self.related {
+            find_part(parts, &self.path)
+        } else {
+            find_exact(parts, &self.path).map(|(_, bytes)| bytes)
+        }
+    }
+}
+
+/// The shared strings, the styles and the theme.
+pub(crate) fn workbook_style_and_string_parts(
     wb_rels: Option<&[u8]>,
-) -> Result<[String; 3], ParseError> {
+) -> Result<[TypedPart; 3], ParseError> {
     Ok([
         typed_part_name(wb_rels, "sharedStrings", "xl/sharedStrings.xml")?,
-        styles_part_name(wb_rels)?,
+        typed_part_name(wb_rels, "styles", "xl/styles.xml")?,
         typed_part_name(wb_rels, "theme", "xl/theme/theme1.xml")?,
     ])
 }
@@ -223,26 +255,31 @@ pub(crate) fn typed_part<'a>(
     type_suffix: &str,
     fallback: &str,
 ) -> Result<Option<&'a [u8]>, ParseError> {
-    let path = typed_part_name(wb_rels, type_suffix, fallback)?;
-    Ok(find_part(parts, &path))
+    Ok(typed_part_name(wb_rels, type_suffix, fallback)?.find(parts))
 }
 
 #[doc(hidden)]
 pub fn styles_part_name(wb_rels: Option<&[u8]>) -> Result<String, ParseError> {
-    typed_part_name(wb_rels, "styles", "xl/styles.xml")
+    Ok(typed_part_name(wb_rels, "styles", "xl/styles.xml")?.path)
 }
 
 fn typed_part_name(
     wb_rels: Option<&[u8]>,
     type_suffix: &str,
     fallback: &str,
-) -> Result<String, ParseError> {
+) -> Result<TypedPart, ParseError> {
     if let Some(rels) = wb_rels
         && let Some(target) = rel_target_by_type(rels, type_suffix)?
     {
-        return Ok(resolve_part_path("xl", &target));
+        return Ok(TypedPart {
+            path: resolve_part_path("xl", &target),
+            related: true,
+        });
     }
-    Ok(fallback.to_string())
+    Ok(TypedPart {
+        path: fallback.to_string(),
+        related: false,
+    })
 }
 
 /// find the `Target` of the first `Relationship` whose `Type` ends with
@@ -494,14 +531,14 @@ fn collect_tables(
         if !seen.push(path.clone()) {
             continue;
         }
-        let Some(bytes) = find_part(parts, &path) else {
+        let Some((path, bytes)) = find_entry(parts, &path) else {
             continue;
         };
         if let Some(table) = parse_table(bytes, sheet)? {
             if out.len() >= MAX_TABLES {
                 return Err(ParseError::Malformed("table count exceeded cap".into()));
             }
-            out.push((path, table));
+            out.push((path.to_owned(), table));
         }
     }
     Ok(())
@@ -558,6 +595,7 @@ fn parse_table(data: &[u8], sheet: SheetId) -> Result<Option<ParsedTable>, Parse
                     totals_rows,
                     columns: Vec::new(),
                     style: Vec::new(),
+                    created: None,
                 });
             }
             Event::Start(e) if local_name(&e) == b"tableStyleInfo" && table.is_some() => {

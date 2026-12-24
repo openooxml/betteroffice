@@ -205,43 +205,48 @@ fn all_targets<T: ReadTxn>(txn: &T) -> Vec<TargetPara> {
     let Some(stories) = txn.get_map(crate::STORIES) else {
         return Vec::new();
     };
-    let mut story_ids: Vec<String> = crate::live_stories(&stories, txn)
-        .map(|(id, _)| id.to_owned())
+    let mut story_ids: Vec<&str> = crate::live_stories(&stories, txn)
+        .map(|(id, _)| id)
         .collect();
-    story_ids.sort();
-    let mut result = Vec::new();
-    for story_id in story_ids {
-        let Some(Out::YText(story)) = stories.get(txn, &story_id) else {
-            continue;
-        };
-        let pilcrow_maps: HashMap<u32, MapRef> = crate::pilcrows(&story, txn).into_iter().collect();
-        for bounds in para_bounds(&story, txn) {
-            if let Some(map) = pilcrow_maps.get(&bounds.pilcrow) {
-                result.push(TargetPara {
-                    story_id: story_id.clone(),
-                    story: story.clone(),
-                    bounds,
-                    map: map.clone(),
-                });
-            }
-        }
-    }
-    result
+    story_ids.sort_unstable();
+    story_ids
+        .into_iter()
+        .flat_map(|story_id| story_targets(txn, story_id))
+        .collect()
+}
+
+/// The paragraphs of the live story `story_id`, in order.
+fn story_targets<T: ReadTxn>(txn: &T, story_id: &str) -> Vec<TargetPara> {
+    let Some(story) = crate::story_text(txn, story_id) else {
+        return Vec::new();
+    };
+    let mut pilcrow_maps: HashMap<u32, MapRef> = crate::pilcrows(&story, txn).into_iter().collect();
+    para_bounds(&story, txn)
+        .into_iter()
+        .filter_map(|bounds| {
+            let map = pilcrow_maps.remove(&bounds.pilcrow)?;
+            Some(TargetPara {
+                story_id: story_id.to_owned(),
+                story: story.clone(),
+                bounds,
+                map,
+            })
+        })
+        .collect()
 }
 
 /// Resolves a selector to pilcrow targets, validating BEFORE any mutation.
 fn resolve_selector<T: ReadTxn>(txn: &T, selector: &ParaSelector) -> OpResult<Vec<TargetPara>> {
-    let all = all_targets(txn);
     match selector {
         ParaSelector::One(id) => {
-            let target = all
+            let target = all_targets(txn)
                 .into_iter()
                 .find(|target| target.bounds.para_id == *id)
                 .ok_or_else(|| crate::empty_cells::unknown_paragraph(txn, id))?;
             Ok(vec![target])
         }
         ParaSelector::Many(ids) => {
-            let mut by_id: HashMap<String, TargetPara> = all
+            let mut by_id: HashMap<String, TargetPara> = all_targets(txn)
                 .into_iter()
                 .map(|target| (target.bounds.para_id.clone(), target))
                 .collect();
@@ -260,14 +265,10 @@ fn resolve_selector<T: ReadTxn>(txn: &T, selector: &ParaSelector) -> OpResult<Ve
                     end: range.end,
                 });
             }
-            let targets: Vec<TargetPara> = all
-                .into_iter()
-                .filter(|target| {
-                    target.story_id == range.story
-                        && target.bounds.start <= range.end
-                        && target.bounds.pilcrow >= range.start
-                })
-                .collect();
+            let mut targets = story_targets(txn, &range.story);
+            targets.retain(|target| {
+                target.bounds.start <= range.end && target.bounds.pilcrow >= range.start
+            });
             if targets.is_empty() {
                 return Err(match story_ref(txn, &range.story) {
                     Err(error @ crate::EditError::CellHasNoStory(_)) => error.into(),
@@ -632,9 +633,16 @@ impl EditingDoc {
                 }
             } else {
                 let (donor_id, mut donor_props) = capture_pilcrow(&boundary.map, &txn);
-                donor_props.retain(|(key, _)| !matches!(key.as_str(), PPR_INS | PPR_DEL));
+                let mark_revisions = [PPR_INS, PPR_DEL];
+                donor_props.retain(|(key, _)| !mark_revisions.contains(&key.as_str()));
                 story.remove_range(&mut txn, pilcrow_index, 1);
-                adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+                adopt_pilcrow(
+                    &mut txn,
+                    &survivor.map,
+                    &donor_id,
+                    &donor_props,
+                    &mark_revisions,
+                );
                 if let Some(carry) = carry {
                     carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
                 }
@@ -651,7 +659,7 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props, &[]);
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }

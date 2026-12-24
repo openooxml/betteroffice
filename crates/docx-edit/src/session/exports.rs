@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use ooxml_opc::PackageBytes;
 use serde_json::json;
 
@@ -24,11 +25,33 @@ impl EditSessionCore {
 
     /// [`EditSessionCore::export_structured_json`] rendered as Markdown from the same read:
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
+    /// Text hidden in Word is left out until the document is first changed; after that it is
+    /// printed.
+    /// Only direct Markdown export includes the text of text boxes and the state
+    /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown_json(&self, options: &str) -> EngineResult<String> {
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    /// [`EditSessionCore::export_markdown_json`] with the Markdown options
+    /// `{"maxBytes"?,"blockMarkers"?}`.
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> EngineResult<String> {
         self.on_stack(|| {
             let options: ExportOptions =
                 serde_json::from_str(options).map_err(EngineError::message)?;
-            outcome_json(&self.engine.doc().export_markdown(&options)).map_err(EngineError::message)
+            let markdown_options =
+                serde_json::from_str(markdown_options).map_err(EngineError::message)?;
+            outcome_json(
+                &self
+                    .engine
+                    .doc()
+                    .export_markdown_with_options(&options, &markdown_options),
+            )
+            .map_err(EngineError::message)
         })
     }
 
@@ -104,6 +127,8 @@ impl EditSessionCore {
     /// then pass the saved bytes to [`EditSessionCore::finish_compared_docx_json`], or the save
     /// failure to [`EditSessionCore::fail_compared_docx_json`]. Malformed options and internal
     /// failures throw.
+    /// A refusal with a `standalone` field carries the finished result for a pair with formatting
+    /// changes.
     pub fn compare_docx_json(
         &self,
         original: &[u8],
@@ -111,7 +136,8 @@ impl EditSessionCore {
         options: &str,
     ) -> EngineResult<String> {
         self.awaiting_comment_baseline.set(false);
-        let options = match crate::compare::parse_options(options).map_err(EngineError::message)? {
+        let wire = options;
+        let options = match crate::compare::parse_options(wire).map_err(EngineError::message)? {
             Ok(options) => options,
             Err(diagnostic) => {
                 return crate::compare::refused_json(diagnostic).map_err(EngineError::message);
@@ -128,6 +154,19 @@ impl EditSessionCore {
         let json = outcome
             .to_json(&options.limits)
             .map_err(EngineError::message)?;
+        if let CompareOutcome::Refused(diagnostics) = &outcome
+            && diagnostics.needs_composer
+        {
+            let (result, bytes) = crate::compare::compare_docx_json(original, revised, wire)
+                .map_err(EngineError::message)?;
+            let mut refusal: serde_json::Value =
+                serde_json::from_str(&json).map_err(EngineError::message)?;
+            refusal["standalone"] = json!({
+                "result": result,
+                "docx": bytes.map(|b| base64::engine::general_purpose::STANDARD.encode(b)),
+            });
+            return serde_json::to_string(&refusal).map_err(EngineError::message);
+        }
         if let CompareOutcome::Applied(applied) = outcome {
             self.engine.set_relayout_trigger(RelayoutTrigger::Open);
             self.docx_source.replace(Some(PackageBytes::from(original)));

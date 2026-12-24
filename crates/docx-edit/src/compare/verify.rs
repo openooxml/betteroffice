@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 use yrs::{Any, Transact};
 
@@ -33,6 +34,7 @@ pub(crate) struct ChangedParagraph {
     /// The paragraph's changes, as positions in the change list.
     pub changes: Range<usize>,
     pub hunks: Vec<Hunk>,
+    pub format_ids: Vec<u32>,
 }
 
 /// What a saved comparison must satisfy.
@@ -65,10 +67,47 @@ fn mismatch(
 /// Formatting in comparable form, without the complex-script bold and italic a comparison states
 /// for its save, which a reopened document leaves implicit.
 pub(crate) fn comparable(attrs: &UnitAttrs) -> String {
+    text::attrs_key(&view_attrs(attrs, View::Accepted))
+}
+
+fn view_attrs(attrs: &UnitAttrs, view: View) -> BTreeMap<String, Any> {
     let mut normalized = (**attrs).clone();
+    if let Some(Any::Array(changes)) = normalized.remove(crate::format::RPR_CHANGE)
+        && view == View::Original
+    {
+        for change in changes.iter().rev() {
+            for (key, value) in crate::format::previous_run_properties(&normalized, change) {
+                if value == Any::Null {
+                    normalized.remove(key.as_ref());
+                } else {
+                    normalized.insert(key.to_string(), value);
+                }
+            }
+        }
+    }
     normalized.remove(COMPLEX_SCRIPT_BOLD);
     normalized.remove(COMPLEX_SCRIPT_ITALIC);
-    text::attrs_key(&normalized)
+    normalized
+}
+
+fn restores_attrs(saved: &UnitAttrs, original: &UnitAttrs) -> bool {
+    let restored = view_attrs(saved, View::Original);
+    let mut expected = view_attrs(original, View::Plain);
+    if restored == expected {
+        return true;
+    }
+    if let Some(Any::Array(changes)) = saved.get(crate::format::RPR_CHANGE)
+        && !changes.is_empty()
+    {
+        for key in ["textColor", "underline"] {
+            if let Some(Any::Map(mark)) = expected.get_mut(key)
+                && mark.get("inheritedHyperlink") == Some(&Any::Bool(true))
+            {
+                Arc::make_mut(mark).remove("inheritedHyperlink");
+            }
+        }
+    }
+    restored == expected
 }
 
 fn seeded(bytes: &[u8]) -> Option<(EditingDoc, StoryView, StoryView)> {
@@ -158,17 +197,16 @@ fn revision_field<'a>(revision: &'a Any, field: &str) -> Option<&'a str> {
     }
 }
 
-/// The revision ids of every `w:ins` and `w:del` below `element`, and other tracked-change
-/// elements found.
 fn serialized_revisions(
     element: &docx_parse::XmlElement,
     author: &str,
     date: &str,
     found: &mut Vec<(bool, Option<u32>)>,
+    formats: &mut Vec<u32>,
 ) -> Result<(), String> {
     for child in element.child_elements() {
         let local = child.local_name();
-        if child.matches_name("w", "ins") || child.matches_name("w", "del") {
+        if matches!(local, "ins" | "del" | "rPrChange") && child.matches_name("w", local) {
             if child.attribute(Some("w"), "author") != Some(author)
                 || child.attribute(Some("w"), "date") != Some(date)
             {
@@ -177,7 +215,11 @@ fn serialized_revisions(
             let id = child
                 .attribute(Some("w"), "id")
                 .and_then(|id| id.parse::<u32>().ok());
-            found.push((local == "ins", id));
+            if local == "rPrChange" {
+                formats.push(id.ok_or("a w:rPrChange has no revision id")?);
+            } else {
+                found.push((local == "ins", id));
+            }
         } else if matches!(
             local,
             "moveFrom"
@@ -189,7 +231,7 @@ fn serialized_revisions(
         ) {
             return Err(format!("the paragraph holds an unexpected w:{local}"));
         }
-        serialized_revisions(child, author, date, found)?;
+        serialized_revisions(child, author, date, found, formats)?;
     }
     Ok(())
 }
@@ -407,6 +449,38 @@ pub(crate) fn verify_saved_comparison(
         return Err(mismatch("the saved document cannot be opened", None, None));
     };
     let count = source_view.paragraphs.len();
+    let mut formats = expected
+        .paragraphs
+        .iter()
+        .flat_map(|p| &p.format_ids)
+        .peekable();
+    if formats.peek().is_some() {
+        let revisions = saved
+            .list_changes(BODY)
+            .map_err(|_| mismatch("the saved revisions cannot be read", Some(part), None))?;
+        let reopened = revisions
+            .iter()
+            .filter(|change| change.kind == crate::queries::ChangeKind::RunPropertiesChanged);
+        for change in reopened {
+            if formats.next().map(u32::to_string).as_ref() != Some(&change.revision_id)
+                || change.author != expected.author.trim()
+                || change.date != expected.date
+            {
+                return Err(mismatch(
+                    "the saved run revisions changed",
+                    Some(part),
+                    None,
+                ));
+            }
+        }
+        if formats.next().is_some() {
+            return Err(mismatch(
+                "the saved run revisions changed",
+                Some(part),
+                None,
+            ));
+        }
+    }
     if accepted.paragraphs.len() != count || rejected.paragraphs.len() != count {
         return Err(mismatch(
             "the saved body has a different number of paragraphs",
@@ -456,18 +530,23 @@ pub(crate) fn verify_saved_comparison(
                 "accepting every change does not give the revised text",
             ));
         }
-        let keys = |doc: &EditingDoc, view: &ParagraphView| -> Vec<String> {
-            text::unit_attrs(doc, BODY, view)
-                .iter()
-                .map(comparable)
-                .collect()
-        };
-        if keys(&saved, now) != paragraph.revised_attrs {
+        if text::unit_attrs(&saved, BODY, now)
+            .iter()
+            .map(comparable)
+            .ne(paragraph.revised_attrs.iter().map(String::as_str))
+        {
             return Err(fail(
                 "accepting every change does not give the revised formatting",
             ));
         }
-        if keys(&saved, then) != keys(&source, before) {
+        let restored = text::unit_attrs(&saved, BODY, then);
+        let original = text::unit_attrs(&source, BODY, before);
+        if restored.len() != original.len()
+            || !restored
+                .iter()
+                .zip(&original)
+                .all(|(a, b)| restores_attrs(a, b))
+        {
             return Err(fail(
                 "rejecting every change does not restore the original formatting",
             ));
@@ -498,8 +577,20 @@ pub(crate) fn verify_saved_comparison(
             return Err(fail("a changed paragraph cannot be read"));
         };
         let mut found = Vec::new();
-        serialized_revisions(root, &expected.author, &expected.date, &mut found)
-            .map_err(|message| fail(&message))?;
+        let mut formats = Vec::new();
+        serialized_revisions(
+            root,
+            &expected.author,
+            &expected.date,
+            &mut found,
+            &mut formats,
+        )
+        .map_err(|message| fail(&message))?;
+        if formats != paragraph.format_ids {
+            return Err(fail(
+                "the run formatting revisions differ from the planned ids",
+            ));
+        }
         let mut serialized: Vec<(bool, Option<u32>)> = found;
         serialized.sort_unstable();
         let mut planned: Vec<(bool, Option<u32>)> = expected.change_ids[paragraph.changes.clone()]

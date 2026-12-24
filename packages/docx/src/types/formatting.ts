@@ -625,6 +625,8 @@ export interface TableFormatting {
  * Table row formatting properties (w:trPr)
  */
 export interface TableRowFormatting {
+  /** Per-row cell margin exceptions (`w:tblPrEx/w:tblCellMar`). */
+  cellMargins?: CellMargins;
   /** Row height */
   height?: TableMeasurement;
   /** Height rule */

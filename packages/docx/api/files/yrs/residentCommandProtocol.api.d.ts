@@ -189,6 +189,8 @@ export interface DocxEchoGlyphFace {
     fontId: number;
     /** Face measurement takes line metrics from for these characters; see `DocxEchoGlyphLine.faces`. */
     metrics: number;
+    /** Italic requested from an upright face: painted sheared without changing advances. */
+    syntheticItalic?: boolean;
 }
 /**
  * @internal The echoed line as the engine places it: one cluster per character, shaped through
@@ -222,6 +224,8 @@ export interface DocxEchoGlyphLine {
     color: string;
     /** Bold requested from a regular face: `glyphSet` carries that face's widened outlines. */
     syntheticBold?: boolean;
+    /** Italic requested from an upright face: painted sheared without changing advances. */
+    syntheticItalic?: boolean;
     x: number;
     y: number;
     /** The paragraph character after the line, which kerns with its last one; empty at the end. */
@@ -431,6 +435,7 @@ export interface DocxCommandPayloads {
     };
     pasteFragment: DocxSelectionIntent & {
         fragment: DocxClipboardFragment;
+        merge?: true;
     };
     replacePasteFragment: DocxSelectionIntent & {
         fragment: DocxClipboardFragment;

@@ -3894,11 +3894,233 @@ fn concrete_paragraph_property_change_still_patches() {
     );
 }
 
+fn plain_text_control(id: &str, content: &str) -> String {
+    format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="{id}"/><w:text/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
+    )
+}
+
+fn fill_control(doc: &EditingDoc, id: &str, value: &str) {
+    let request: EditRequest = serde_json::from_value(json!({"expectVersion": doc.version().as_str(), "steps": [{"op":"setContentControlText","target":{"kind":"ooxmlId","ooxmlId":id},"text":value}]})).unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn text_before_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("x")));
+    let doc = open(&content);
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn text_after_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", plain_text_control("1", &text("old")), text("abc"));
+    let doc = open(&content);
+    replace(&doc, 2, 3, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn filling_one_of_two_controls_with_text_outside_changed_is_legacy() {
+    let content = format!(
+        "{}{}{}",
+        text("abc"),
+        plain_text_control("1", &text("one")),
+        plain_text_control("2", &text("two"))
+    );
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn text_outside_a_plain_control_with_two_runs_is_legacy() {
+    let runs = format!("{}{}", text("x"), text("y"));
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &runs));
+    let doc = open(&content);
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_run_property_change_outside_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("x")));
+    let doc = open(&content);
+    format(
+        &doc,
+        1,
+        2,
+        InlineFormatDelta {
+            bold: Patch::Set(true),
+            ..Default::default()
+        },
+    );
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_pure_plain_control_fill_is_planned_with_the_control_text() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    let plan = patch(&doc);
+    assert_eq!(plan.control_text.as_deref(), Some("new"));
+    assert!(plan.text_edits.is_empty());
+}
+
+#[test]
+fn a_plain_control_fill_with_an_alignment_change_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &ParaSelector::One(key),
+        &ParaAttrDelta {
+            alignment: Patch::Set("right".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_plain_control_fill_with_non_plain_text_is_legacy() {
+    for value in ["a\u{2011}b", "a\u{ad}b", "a\u{f0a7}b"] {
+        let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+        let doc = open(&content);
+        fill_control(&doc, "1", value);
+        assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+    }
+}
+
+fn marked_control_doc(bookmark: bool) -> (EditingDoc, Vec<u8>, String) {
+    let second = r#"<w:p w14:paraId="00000002"><w:r w:rsidR="12345678"><w:rPr><w:b/></w:rPr><w:t>keep</w:t></w:r></w:p>"#
+        .to_owned();
+    let first = format!(
+        r#"<w:p w14:paraId="00000001">{}{}</w:p>"#,
+        text("abc"),
+        plain_text_control("1", &text("old"))
+    );
+    let bytes = package_body_with_styles(&format!("{first}{second}"), None);
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    fill_control(&doc, "1", "new");
+    if bookmark {
+        let mark = Any::Map(Arc::new(std::collections::HashMap::from([
+            ("id".to_owned(), Any::Number(7.0)),
+            ("kind".to_owned(), Any::from("start")),
+            ("name".to_owned(), Any::from("Boundary")),
+            ("offset".to_owned(), Any::Number(0.0)),
+        ])));
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::SetEmbedAttr {
+                index: 4,
+                key: "bookmarks".to_owned(),
+                value: Any::Array(vec![mark].into()),
+            }],
+            &ctx(),
+        )
+        .unwrap();
+    } else {
+        doc.add_comment(
+            &[StoryRange::new("body", 0, 3)],
+            "Ada",
+            "2026-10-21T00:00:00Z",
+            Any::from("note"),
+        )
+        .unwrap();
+    }
+    (doc, bytes, second)
+}
+
+fn assert_marked_fill_is_legacy_and_keeps_other_paragraphs(bookmark: bool) {
+    let (doc, bytes, second) = marked_control_doc(bookmark);
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.changed, vec![0]);
+    assert!(part.paragraph_patches.is_empty());
+    assert_eq!(part.legacy_paragraphs.len(), 1);
+    assert_eq!(
+        part.legacy_paragraphs[0].code,
+        PatchErrorCode::UnsupportedStructure
+    );
+    assert!(part.legacy_paragraphs[0].detail.starts_with("sdt:"));
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |_| {})
+    });
+    assert!(saved_document_xml(&saved).contains(&second));
+}
+
+#[test]
+fn a_plain_control_fill_with_a_comment_added_is_legacy_and_keeps_other_paragraphs() {
+    assert_marked_fill_is_legacy_and_keeps_other_paragraphs(false);
+}
+
+#[test]
+fn a_plain_control_fill_with_a_bookmark_added_is_legacy_and_keeps_other_paragraphs() {
+    assert_marked_fill_is_legacy_and_keeps_other_paragraphs(true);
+}
+
+#[test]
+fn a_control_with_two_text_elements_saves_with_a_table_patch() {
+    let control = plain_text_control("1", "<w:r><w:t>o</w:t><w:t>ld</w:t></w:r>");
+    let first = format!(r#"<w:p w14:paraId="00000001">{control}</w:p>"#);
+    let table = concat!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/>"#,
+        r#"</w:tcBorders></w:tcPr><w:p w14:paraId="00000003"><w:r><w:t>Cell</w:t></w:r>"#,
+        "</w:p></w:tc></w:tr></w:tbl>",
+    );
+    let bytes = package_body_with_styles(&format!("{first}{table}"), None);
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    fill_control(&doc, "1", "new");
+    let borders = json!({"top": {"style": "double", "size": 8}});
+    let sides = serde_json::from_value(borders.clone()).unwrap();
+    doc.set_cell_borders(
+        &ctx(),
+        &TableRange::cell(CellLoc::new("body", 0, 0, 0)),
+        &sides,
+    )
+    .unwrap();
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.paragraph_patches.len(), 1);
+    assert_eq!(part.table_patches.len(), 1);
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |document| {
+            document["content"][0]["content"][0]["content"][0]["content"] =
+                json!([{"type": "text", "text": "new"}]);
+            document["content"][1]["rows"][0]["cells"][0]["formatting"]["borders"] =
+                borders.clone();
+        })
+    });
+    let xml = saved_document_xml(&saved);
+    let (_, rest) = xml.split_once("<w:sdtContent>").unwrap();
+    let (control, _) = rest.split_once("</w:sdtContent>").unwrap();
+    assert!(xml.contains(r#"<w:top w:val="double" w:sz="8"/>"#), "{xml}");
+    assert!(control.contains(">new<"), "{control}");
+    assert!(!control.contains(">o<"), "{control}");
+    assert!(!control.contains(">ld<"), "{control}");
+}
+
 #[test]
 fn unsupported_source_structures_have_typed_reason_prefixes() {
     for (content, prefix) in [
         (
-            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            "sdt:",
+        ),
+        (
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:lock w:val="contentLocked"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
             "sdt:",
         ),
         (
@@ -5298,4 +5520,24 @@ fn bootstrap_sidecar_rejects_state_from_another_moment_or_document() {
             bootstrap_body_plan(&source, &state, &metadata, &sidecar, false)
         );
     }
+}
+
+#[test]
+fn filling_inline_text_keeps_run_properties_and_bookmark_edges() {
+    let source = concat!(
+        r#"<w:bookmarkStart w:id="1" w:name="box"/><w:sdt><w:sdtPr><w:id w:val="21"/><w:tag w:val="name"/><w:text/></w:sdtPr><w:sdtContent>"#,
+        r#"<w:r w:rsidR="00AA0002" w:rsidRPr="00AA0003"><w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" w:hAnsi="MS Gothic" w:hint="eastAsia"/><w:bCs/><w:noProof/><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:lang w:val="en-AU"/></w:rPr><w:t>old</w:t></w:r>"#,
+        r#"</w:sdtContent></w:sdt><w:bookmarkEnd w:id="1"/><w:proofErr w:type="spellStart"/><w:r w:rsidR="00AA0004"><w:rPr><w:noProof/></w:rPr><w:t xml:space="preserve"> Yess</w:t></w:r><w:proofErr w:type="spellEnd"/>"#
+    );
+    let doc = open(source);
+    let request: EditRequest = serde_json::from_value(json!({"expectVersion": doc.version().as_str(), "steps": [{"op":"setContentControlText","target":{"kind":"ooxmlId","ooxmlId":"21"},"text":"new"}]})).unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+    let (saved, warnings) = save_recorded_paragraph(&doc, source);
+    assert_eq!(
+        saved,
+        document_xml(source).replace(">old<", ">new<"),
+        "{warnings:?}"
+    );
 }

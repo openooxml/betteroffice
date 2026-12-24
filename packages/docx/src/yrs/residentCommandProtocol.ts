@@ -220,6 +220,8 @@ export interface DocxEchoGlyphFace {
   fontId: number;
   /** Face measurement takes line metrics from for these characters; see `DocxEchoGlyphLine.faces`. */
   metrics: number;
+  /** Italic requested from an upright face: painted sheared without changing advances. */
+  syntheticItalic?: boolean;
 }
 
 /**
@@ -254,6 +256,8 @@ export interface DocxEchoGlyphLine {
   color: string;
   /** Bold requested from a regular face: `glyphSet` carries that face's widened outlines. */
   syntheticBold?: boolean;
+  /** Italic requested from an upright face: painted sheared without changing advances. */
+  syntheticItalic?: boolean;
   x: number;
   y: number;
   /** The paragraph character after the line, which kerns with its last one; empty at the end. */
@@ -375,7 +379,7 @@ export interface DocxCommandPayloads {
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
   setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
-  pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment };
+  pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };
   insertPageBreak: DocxSelectionIntent;
   insertSectionBreak: DocxSelectionIntent & { type: 'nextPage' | 'continuous' | 'oddPage' | 'evenPage' };

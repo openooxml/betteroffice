@@ -91,6 +91,31 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "betteroffice-agents"
+version = "0.7.1"
+dependencies = [
+ "betteroffice-docx",
+ "betteroffice-docx-edit",
+ "betteroffice-docx-layout",
+ "betteroffice-docx-parse",
+ "betteroffice-ooxml-fidelity",
+ "betteroffice-ooxml-raster",
+ "betteroffice-opc",
+ "betteroffice-pptx",
+ "betteroffice-pptx-edit",
+ "betteroffice-pptx-parse",
+ "betteroffice-xlsx",
+ "betteroffice-xlsx-model",
+ "betteroffice-xlsx-parse",
+ "betteroffice-xlsx-render",
+ "png",
+ "serde",
+ "serde_json",
+ "tiny-skia",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "betteroffice-base-latin"
 version = "0.7.1"
 dependencies = [
@@ -122,6 +147,7 @@ dependencies = [
 name = "betteroffice-docx-edit"
 version = "0.7.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-drawingml",
@@ -511,6 +537,7 @@ dependencies = [
  "thiserror",
  "unicode-properties",
  "unicode-segmentation",
+ "yrs",
 ]
 
 [[package]]
@@ -724,6 +751,7 @@ name = "betteroffice-xlsx-calc"
 version = "0.7.1"
 dependencies = [
  "betteroffice-xlsx-model",
+ "hashbrown 0.17.2",
  "libm",
 ]
 

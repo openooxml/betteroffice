@@ -92,47 +92,69 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         return;
     }
     drop(txn);
-    let update = seed_marker(SEQUENCE_METADATA_CLIENT, OPAQUE_SEQUENCES, names);
+    let update = seed_marker(
+        SEQUENCE_METADATA_CLIENT,
+        crate::identity::SESSION,
+        OPAQUE_SEQUENCES,
+        names,
+    );
     document
         .apply_verbatim_v1(&update)
         .expect("a one-entry session update applies");
 }
 
 pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, spacing: Option<(&str, bool)>) {
+    let entry = spacing.map(|(style_id, inherited)| {
+        let value = HashMap::from([
+            ("styleId".to_owned(), Any::String(style_id.into())),
+            ("inherited".to_owned(), Any::Bool(inherited)),
+        ]);
+        let client = cell_spacing_client(style_id, inherited);
+        (client, Any::Map(value.into()))
+    });
+    seed_entry(
+        document,
+        crate::identity::SESSION,
+        CELL_EDGE_CONTEXTUAL_SPACING,
+        entry,
+    );
+}
+
+/// Writes `entry`, a value and the client id made from it, so that equal seeds of two peers
+/// merge into one. It replaces what an earlier seed wrote, and `None` removes that.
+pub(crate) fn seed_entry(
+    document: &EditingDoc,
+    root: &'static str,
+    key: &'static str,
+    entry: Option<(u64, Any)>,
+) {
     use yrs::updates::decoder::Decode;
 
     let mut txn = document.transact_for(&EditCtx::system(""));
-    let session = txn
-        .get_map(crate::identity::SESSION)
-        .expect("session root is declared by EditingDoc::new");
-    let key = CELL_EDGE_CONTEXTUAL_SPACING;
-    let previous = session.get(&txn, key);
-    let Some((style_id, inherited)) = spacing else {
+    let map = txn
+        .get_map(root)
+        .expect("seeded roots are declared by EditingDoc::new");
+    let previous = map.get(&txn, key);
+    let Some((client, value)) = entry else {
         if previous.is_some() {
-            session.remove(&mut txn, key);
+            map.remove(&mut txn, key);
         }
         return;
     };
-    let value = HashMap::from([
-        ("styleId".to_owned(), Any::String(style_id.into())),
-        ("inherited".to_owned(), Any::Bool(inherited)),
-    ]);
-    let value = Any::Map(value.into());
-    let client = cell_spacing_client(style_id, inherited);
-    if previous.is_some() || txn.before_state().get(&yrs::ClientID::new(client)) != 0 {
-        if previous != Some(Out::Any(value.clone())) {
-            session.insert(&mut txn, key, value);
-        }
-        return;
+    if previous.is_none() {
+        let update = seed_marker(client, root, key, value.clone());
+        txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
+            .expect("a one-entry update applies");
     }
-    let update = seed_marker(client, key, value);
-    txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
-        .expect("a one-entry session update applies");
+    // A removed entry can still win over the one just applied.
+    if map.get(&txn, key) != Some(Out::Any(value.clone())) {
+        map.insert(&mut txn, key, value);
+    }
 }
 
-fn seed_marker(client: u64, key: &'static str, value: Any) -> Vec<u8> {
+fn seed_marker(client: u64, root: &'static str, key: &'static str, value: Any) -> Vec<u8> {
     let marker = yrs::Doc::with_client_id(client);
-    let root = marker.get_or_insert_map(crate::identity::SESSION);
+    let root = marker.get_or_insert_map(root);
     let mut marker_txn = marker.transact_mut();
     root.insert(&mut marker_txn, key, value);
     marker_txn.encode_update_v1()
@@ -680,6 +702,7 @@ impl UnseededTableStyle<'_> {
                 table_borders: borders,
                 style_cell: style_cell.as_ref(),
                 default_margins: None,
+                row_margins: false,
                 theme: self.theme.as_ref(),
                 table_bidi: truthy(field(formatting, "bidi")),
             },
@@ -1403,8 +1426,41 @@ impl SourceMetadata {
         self.read.comment_writes = CommentWrites::watch(doc);
     }
 
+    pub(crate) fn styles(&self) -> StyleResolver {
+        self.styles.clone()
+    }
+
     pub(crate) fn has_style(&self, style_id: &str) -> bool {
         self.styles.style(style_id).is_some()
+    }
+
+    /// Whether one style hides text and another turns hidden off: how the two combine in a run is
+    /// in doubt.
+    pub(crate) fn styles_disagree_on_hidden(&self) -> bool {
+        let styles = self.styles.styles.values().chain(&self.styles.doc_defaults);
+        let any = |hidden| {
+            styles
+                .clone()
+                .any(|style| boolean(field(style.get("rPr"), "hidden")) == Some(hidden))
+        };
+        any(true) && any(false)
+    }
+
+    pub(crate) fn table_style_hides_text(&self, style_id: Option<&str>) -> bool {
+        let hides = |style: &Value| boolean(field(style.get("rPr"), "hidden")) == Some(true);
+        let mut current = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let mut seen = HashSet::new();
+        while let Some(style) = current {
+            if hides(style) || array(style.get("tblStylePr")).iter().any(hides) {
+                return true;
+            }
+            current = string(style.get("basedOn"))
+                .filter(|id| seen.insert(*id))
+                .and_then(|id| self.styles.style(id));
+        }
+        false
     }
 
     /// The paragraph style that applies when a paragraph names none or an undefined one.
@@ -1429,6 +1485,37 @@ impl SourceMetadata {
             field(self.styles.style(style_id), "pPr"),
             "outlineLevel",
         ))
+    }
+
+    pub(crate) fn result_run_attrs(
+        &self,
+        style: Option<&str>,
+        run: &Value,
+        text: &str,
+    ) -> Option<Attrs> {
+        if !cached_run_texts(run).flat_map(str::bytes).eq(text.bytes()) {
+            return None;
+        }
+        let formatting = self
+            .styles
+            .effective_run_formatting(style, run.get("formatting"));
+        let mut attrs = Attrs::new();
+        for (key, attr) in [
+            ("fontFamily", "fontFamily"),
+            ("cs", "complexScript"),
+            ("rtl", "rtl"),
+            ("hidden", "hidden"),
+        ] {
+            if let Some(value) = field(formatting.as_ref(), key) {
+                let mut value = value.clone();
+                // Seeding a run drops the hint as well.
+                if let Some(fonts) = value.as_object_mut() {
+                    fonts.remove("hint");
+                }
+                attrs.insert(attr.into(), any_from_value(value).ok()?);
+            }
+        }
+        Some(attrs)
     }
 
     /// Whether paragraph styles `left` and `right` give runs the same bold, italic, underline,
@@ -1462,6 +1549,9 @@ impl SourceMetadata {
     }
 
     pub(crate) fn run_revision(&self, story: &str, para_id: &str) -> bool {
+        if self.structure.run_revisions.is_empty() {
+            return false;
+        }
         self.structure
             .run_revisions
             .contains(&(story.to_owned(), para_id.to_owned()))
@@ -1590,7 +1680,7 @@ impl<'de> Deserialize<'de> for OrderedValue {
 #[serde(deny_unknown_fields)]
 pub struct StyleResolver {
     enabled: bool,
-    styles: BTreeMap<String, Value>,
+    styles: Arc<BTreeMap<String, Value>>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
     doc_defaults: Option<Value>,
     #[serde(deserialize_with = "crate::peer_bootstrap::required_option")]
@@ -2349,10 +2439,13 @@ pub(crate) fn package_styles(
         .filter(|xml| !xml.is_empty())
         .map(|xml| {
             docx_parse::parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget)
-                .map_err(failed)
-                .and_then(|styles| serde_json::to_value(styles).map_err(|error| error.to_string()))
         })
-        .transpose()?;
+        .transpose()
+        .map_err(failed)?
+        .or_else(|| docx_parse::s9::absent_styles_defaults(parts, None, &limits))
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     Ok((theme, definitions))
 }
 
@@ -2476,17 +2569,19 @@ impl StyleResolver {
         let Some(definitions) = object(definitions) else {
             return Self::default();
         };
-        let mut resolver = Self {
-            enabled: true,
-            doc_defaults: definitions.get("docDefaults").cloned(),
-            ..Self::default()
-        };
+        let mut styles = BTreeMap::new();
         for style in array(definitions.get("styles")) {
             let Some(style_id) = string(field(Some(style), "styleId")) else {
                 continue;
             };
-            resolver.styles.insert(style_id.to_owned(), style.clone());
+            styles.insert(style_id.to_owned(), style.clone());
         }
+        let mut resolver = Self {
+            enabled: true,
+            styles: Arc::new(styles),
+            doc_defaults: definitions.get("docDefaults").cloned(),
+            ..Self::default()
+        };
         resolver.default_paragraph = resolver.find_default("paragraph").or_else(|| {
             resolver
                 .styles
@@ -2500,7 +2595,7 @@ impl StyleResolver {
 
     pub(crate) fn for_shape_styles(&self) -> Self {
         let mut styles = self.clone();
-        styles.styles.retain(|_, style| {
+        Arc::make_mut(&mut styles.styles).retain(|_, style| {
             matches!(
                 style.get("type").and_then(Value::as_str),
                 Some("paragraph" | "character")
@@ -6177,6 +6272,7 @@ struct CellOptions<'a> {
     table_borders: Option<&'a Value>,
     style_cell: Option<&'a Value>,
     default_margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
     table_bidi: bool,
 }
@@ -6227,6 +6323,8 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
                 })
             )
         }))
+    } else if options.row_margins {
+        None
     } else {
         options.default_margins.cloned()
     };
@@ -6314,6 +6412,7 @@ struct TableStyleContext<'a> {
     style: Option<&'a Value>,
     borders: Option<&'a Value>,
     margins: Option<&'a Value>,
+    row_margins: bool,
     theme: Option<&'a Value>,
 }
 
@@ -6619,6 +6718,7 @@ fn project_row<'a>(
     style_context: &TableStyleContext<'_>,
 ) -> ProjectedRow<'a> {
     let formatting = field(Some(row), "formatting");
+    let row_margins = style_context.row_margins;
     let mut attrs = map_from_value(json!({
         "height": nullish(field(field(formatting, "height"), "value")),
         "heightRule": nullish(field(formatting, "heightRule")),
@@ -6636,6 +6736,12 @@ fn project_row<'a>(
             }
             _ => {}
         }
+    }
+    if let Some(info) = field(Some(row), "structuralDeletion")
+        && !info.is_null()
+        && !attrs.contains_key("trDel")
+    {
+        attrs.insert("trDel".to_owned(), revision_attrs(info));
     }
     if !array(field(Some(row), "propertyChanges")).is_empty() {
         attrs.insert(
@@ -6687,6 +6793,7 @@ fn project_row<'a>(
                         "firstRow",
                     )),
                 rowspan: span.map(|(rowspan, _)| *rowspan).unwrap_or(1),
+                row_margins,
                 grid_width,
                 first_row: outer[0],
                 last_row: outer[1],
@@ -6753,6 +6860,7 @@ fn project_row<'a>(
                     )),
                 rowspan: 1,
                 grid_width: (total_width > 0.0).then_some(100.0),
+                row_margins,
                 first_row: outer[0],
                 last_row: outer[1],
                 first_column: outer[2],
@@ -6899,6 +7007,10 @@ fn project_table<'a>(
     }
     let row_spans = calculate_row_spans(table);
     let column_count = table_column_count(table);
+    let row_margins = array(field(Some(table), "rows")).iter().any(|row| {
+        field(field(Some(row), "formatting"), "cellMargins")
+            .is_some_and(|margins| !margins.is_null())
+    });
     let rows = array(field(Some(table), "rows"))
         .iter()
         .enumerate()
@@ -6913,6 +7025,7 @@ fn project_table<'a>(
                     style,
                     borders,
                     margins: default_margins.as_ref(),
+                    row_margins,
                     theme,
                 },
             )
@@ -8319,14 +8432,52 @@ pub(crate) fn parse_docx_with_parts(
 pub(crate) fn parse_docx_with_parts_scanned(
     bytes: &[u8],
 ) -> Result<(docx_parse::S9WireEnvelope, SourceParts, usize), docx_parse::ParseError> {
-    let (envelope, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+    parse_docx_leading_blocks(bytes, |_| None)
+        .map(|(envelope, parts, depth, _)| (envelope, parts, depth))
+}
+
+/// Where a body parsed in part ends.
+pub(crate) struct BodyEnd {
+    /// The id seeding gives the empty paragraph that stands for what follows.
+    pub(crate) para_id: String,
+    /// At most how many stream units the whole body takes.
+    pub(crate) units: usize,
+}
+
+/// Parses the body in part when `leading` names how many of its blocks to parse and up to which
+/// size.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_docx_leading_blocks(
+    bytes: &[u8],
+    leading: impl FnOnce(&[(String, Vec<u8>)]) -> Option<(usize, usize)>,
+) -> Result<
+    (
+        docx_parse::S9WireEnvelope,
+        SourceParts,
+        usize,
+        Option<BodyEnd>,
+    ),
+    docx_parse::ParseError,
+> {
+    let (envelope, parts, depth, leading) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
         bytes,
         docx_parse::S9ParseOptions::default(),
         &docx_parse::ParseLimits::default(),
+        leading,
     )?;
+    let end = leading.map(|(blocks, units)| {
+        let paragraphs = envelope.document.package.document.content[..blocks]
+            .iter()
+            .filter(|block| matches!(block, docx_parse::BlockContent::Paragraph(_)))
+            .count();
+        BodyEnd {
+            para_id: format!("body:p{paragraphs}"),
+            units,
+        }
+    });
     let mut parts = SourceParts::new(parts);
     parts.scanned_depth = Some(depth);
-    Ok((envelope, parts, depth))
+    Ok((envelope, parts, depth, end))
 }
 
 type SourceRoot = (String, SourceStoryKind, Option<String>);
@@ -8653,8 +8804,8 @@ fn seed_lowered(
     document
         .apply_raw_story_batches(deletes, &ctx)
         .map_err(|error| error.to_string())?;
-    if let Some(styles) = shape_styles.as_ref().filter(|_| seed_shape_styles) {
-        crate::shape_styles::seed(document, styles);
+    if seed_shape_styles {
+        crate::shape_styles::seed(document, shape_styles.as_ref());
     }
     let ranges = document
         .apply_raw_seed_batches(batches, &ctx)
@@ -8831,15 +8982,22 @@ pub(crate) fn seed_blocks(
     source: Option<&SourceMetadata>,
     stories: &[(String, &[Value])],
 ) -> Result<Provenance, String> {
-    let mut context = scratch_context(
-        source
-            .map(|source| source.styles.clone())
-            .unwrap_or_default(),
-        doc.package_depth.get(),
-    );
+    let mut styles = source.map(SourceMetadata::styles).unwrap_or_default();
+    seed_styled_blocks(doc, &mut styles, stories)
+}
+
+/// [`seed_blocks`] with a style resolver the caller keeps, so many small stories share one copy
+/// of the styles and what it already resolved.
+pub(crate) fn seed_styled_blocks(
+    doc: &EditingDoc,
+    styles: &mut StyleResolver,
+    stories: &[(String, &[Value])],
+) -> Result<Provenance, String> {
+    let mut context = scratch_context(std::mem::take(styles), doc.package_depth.get());
     for (story, blocks) in stories {
         visit_story(&mut context, story.clone(), blocks, scratch_options());
     }
+    *styles = context.styles;
     doc.create_empty_stories(
         &context
             .plans
@@ -9937,6 +10095,26 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_cell_spacing_decision_can_be_seeded_again() {
+        let spacings = [("N", false), ("N", true), ("Other", false), ("Other", true)];
+        for first in spacings {
+            for second in spacings {
+                let doc = EditingDoc::new(2);
+                seed_cell_edge_spacing(&doc, Some(first));
+                seed_cell_edge_spacing(&doc, None);
+                assert_eq!(cell_spacing_entry(doc.yrs_doc()), None);
+                seed_cell_edge_spacing(&doc, Some(second));
+                let fresh = EditingDoc::new(3);
+                seed_cell_edge_spacing(&fresh, Some(second));
+                assert_eq!(
+                    cell_spacing_entry(doc.yrs_doc()),
+                    cell_spacing_entry(fresh.yrs_doc())
+                );
+            }
+        }
+    }
+
+    #[test]
     fn cell_spacing_is_one_independent_marker_across_seed_and_sync() {
         use yrs::updates::decoder::Decode;
         use yrs::{StateVector, Update};
@@ -9993,7 +10171,7 @@ mod tests {
                 let doc = EditingDoc::new(4);
                 seed_cell_edge_spacing(&doc, Some((&style_id, inherited)));
                 let state = doc.encode_state_as_update_v1();
-                crate::update_chunks::validate_peer_update(&state, &BTreeSet::new(), 5, 0).unwrap();
+                crate::update_chunks::validate_peer_update(&state, &BTreeMap::new(), 5, 0).unwrap();
             }
         }
 
@@ -13452,6 +13630,25 @@ mod tests {
     }
 
     #[test]
+    fn seeds_both_row_revisions_and_prefers_a_primary_deletion() {
+        let table = json!({"rows": [
+            {"cells": [], "structuralChange": {
+                "type": "tableRowInsertion", "info": {"id": 7, "author": "Alice"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralChange": {
+                "type": "tableRowDeletion", "info": {"id": 9, "author": "Bob"}
+            }, "structuralDeletion": {"id": 8, "author": "Carol"}},
+            {"cells": [], "structuralDeletion": {"id": 8, "author": "Carol"}}
+        ]});
+        let projected = project_table(&table, &StyleResolver::new(None), None, 12);
+        let rows = &projected.rows;
+        assert_eq!(rows[0].attrs["trIns"]["author"], "Alice");
+        assert_eq!(rows[0].attrs["trDel"]["author"], "Carol");
+        assert_eq!(rows[1].attrs["trDel"]["author"], "Bob");
+        assert_eq!(rows[2].attrs["trDel"]["author"], "Carol");
+    }
+
+    #[test]
     fn table_lowering_preserves_reference_payloads_and_synthetic_stories() {
         let paragraph = |id, text| {
             json!({
@@ -15073,7 +15270,7 @@ mod shape_style_seed_tests {
         assert_eq!(payload["textBoxJson"], wire);
         let doc = EditingDoc::new(75376);
         let styles = crate::shape_styles::for_package(&content, &StyleResolver::default()).unwrap();
-        crate::shape_styles::seed(&doc, &styles);
+        crate::shape_styles::seed(&doc, Some(&styles));
         assert_eq!(payload["textBoxJson"], wire);
         assert!(doc.shape_style_resolver().is_some());
     }
