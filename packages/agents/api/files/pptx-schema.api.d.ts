@@ -612,6 +612,22 @@ export declare const pptxProposalShapeEditSchema: z.ZodDiscriminatedUnion<[z.Zod
         mediaBase64: z.ZodString;
     }, z.core.$strict>;
 }, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"addTable">;
+    ref: z.ZodOptional<z.ZodString>;
+    slideId: z.ZodString;
+    draft: z.ZodObject<{
+        name: z.ZodOptional<z.ZodString>;
+        rect: z.ZodObject<{
+            x: z.ZodNumber;
+            y: z.ZodNumber;
+            width: z.ZodNumber;
+            height: z.ZodNumber;
+        }, z.core.$strict>;
+        rows: z.ZodNumber;
+        columns: z.ZodNumber;
+        cells: z.ZodOptional<z.ZodArray<z.ZodArray<z.ZodString>>>;
+    }, z.core.$strict>;
+}, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"removeShape">;
     slideId: z.ZodString;
     shapeId: z.ZodString;
@@ -857,6 +873,22 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
             "image/jpg": "image/jpg";
         }>;
         mediaBase64: z.ZodString;
+    }, z.core.$strict>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"addTable">;
+    ref: z.ZodOptional<z.ZodString>;
+    slideId: z.ZodString;
+    draft: z.ZodObject<{
+        name: z.ZodOptional<z.ZodString>;
+        rect: z.ZodObject<{
+            x: z.ZodNumber;
+            y: z.ZodNumber;
+            width: z.ZodNumber;
+            height: z.ZodNumber;
+        }, z.core.$strict>;
+        rows: z.ZodNumber;
+        columns: z.ZodNumber;
+        cells: z.ZodOptional<z.ZodArray<z.ZodArray<z.ZodString>>>;
     }, z.core.$strict>;
 }, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"removeShape">;

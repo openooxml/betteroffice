@@ -9,7 +9,8 @@ use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
     PresetShapeDraft, ShapeDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke,
-    TableColumnWidth, TableInsertPosition, TextParagraphDraft, TextStyle, TextStylePatch,
+    TableColumnWidth, TableDraft, TableInsertPosition, TextParagraphDraft, TextStyle,
+    TextStylePatch,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,6 +45,12 @@ pub enum ProposalEdit {
         reference: Option<String>,
         slide_id: String,
         draft: PictureDraft,
+    },
+    AddTable {
+        #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        slide_id: String,
+        draft: TableDraft,
     },
     RemoveShape {
         slide_id: String,
@@ -504,6 +511,7 @@ impl DeckSession {
                         | ProposalEdit::AddShape { .. }
                         | ProposalEdit::AddLine { .. }
                         | ProposalEdit::AddPicture { .. }
+                        | ProposalEdit::AddTable { .. }
                         | ProposalEdit::RemoveShape { .. }
                         | ProposalEdit::ReorderShape { .. }
                         | ProposalEdit::InsertTableRow { .. }
@@ -614,6 +622,7 @@ impl DeckSession {
                             | ProposalEdit::AddShape { .. }
                             | ProposalEdit::AddLine { .. }
                             | ProposalEdit::AddPicture { .. }
+                            | ProposalEdit::AddTable { .. }
                             | ProposalEdit::RemoveShape { .. }
                             | ProposalEdit::ReorderShape { .. }
                             | ProposalEdit::SetStoryParagraphs { .. }
@@ -790,7 +799,8 @@ impl DeckSession {
                 | ProposalEdit::AddTextBox { reference, .. }
                 | ProposalEdit::AddShape { reference, .. }
                 | ProposalEdit::AddLine { reference, .. }
-                | ProposalEdit::AddPicture { reference, .. } => reference.as_ref(),
+                | ProposalEdit::AddPicture { reference, .. }
+                | ProposalEdit::AddTable { reference, .. } => reference.as_ref(),
                 _ => None,
             };
             if let Some(reference) = reference
@@ -871,7 +881,8 @@ fn resolve_edit(
         | ProposalEdit::AddTextBox { slide_id, .. }
         | ProposalEdit::AddShape { slide_id, .. }
         | ProposalEdit::AddLine { slide_id, .. }
-        | ProposalEdit::AddPicture { slide_id, .. } => resolve(slide_id)?,
+        | ProposalEdit::AddPicture { slide_id, .. }
+        | ProposalEdit::AddTable { slide_id, .. } => resolve(slide_id)?,
         ProposalEdit::SetShapeRect {
             slide_id, shape_id, ..
         }
@@ -976,6 +987,9 @@ fn apply_structural_edit(
         } => Ok(Some(
             session.add_picture(&context, slide_id, draft)?.shape_id,
         )),
+        ProposalEdit::AddTable {
+            slide_id, draft, ..
+        } => Ok(Some(session.add_table(&context, slide_id, draft)?.shape_id)),
         ProposalEdit::RemoveShape { slide_id, shape_id } => {
             session.remove_shape(&context, slide_id, shape_id)?;
             Ok(None)
@@ -1115,6 +1129,7 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         | ProposalEdit::AddShape { .. }
         | ProposalEdit::AddLine { .. }
         | ProposalEdit::AddPicture { .. }
+        | ProposalEdit::AddTable { .. }
         | ProposalEdit::RemoveShape { .. }
         | ProposalEdit::InsertSlide { .. }
         | ProposalEdit::DuplicateSlide { .. }
@@ -1320,6 +1335,7 @@ fn target(
         | ProposalEdit::AddShape { slide_id, .. }
         | ProposalEdit::AddLine { slide_id, .. }
         | ProposalEdit::AddPicture { slide_id, .. }
+        | ProposalEdit::AddTable { slide_id, .. }
         | ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. } => Ok((slide_id.clone(), None)),
@@ -1385,6 +1401,7 @@ fn changes_for(
                 | ProposalEdit::AddShape { .. }
                 | ProposalEdit::AddLine { .. }
                 | ProposalEdit::AddPicture { .. }
+                | ProposalEdit::AddTable { .. }
                 | ProposalEdit::InsertSlide { .. }
                 | ProposalEdit::DuplicateSlide { .. }
                 | ProposalEdit::DeleteSlide { .. }
@@ -1443,7 +1460,8 @@ fn changes_for(
             ProposalEdit::AddTextBox { slide_id, .. }
             | ProposalEdit::AddShape { slide_id, .. }
             | ProposalEdit::AddLine { slide_id, .. }
-            | ProposalEdit::AddPicture { slide_id, .. } => Some(slide_id),
+            | ProposalEdit::AddPicture { slide_id, .. }
+            | ProposalEdit::AddTable { slide_id, .. } => Some(slide_id),
             _ => None,
         })
         .collect();
@@ -1662,6 +1680,7 @@ fn stale_targets(
                 | ProposalEdit::AddShape { .. }
                 | ProposalEdit::AddLine { .. }
                 | ProposalEdit::AddPicture { .. }
+                | ProposalEdit::AddTable { .. }
                 | ProposalEdit::SetSlideLayout { .. }
                 | ProposalEdit::SetSlideBackground { .. }
         ) {
@@ -1713,7 +1732,8 @@ fn stale_targets(
             ProposalEdit::AddTextBox { slide_id, .. }
             | ProposalEdit::AddShape { slide_id, .. }
             | ProposalEdit::AddLine { slide_id, .. }
-            | ProposalEdit::AddPicture { slide_id, .. } => (Some(slide_id.as_str()), None, false),
+            | ProposalEdit::AddPicture { slide_id, .. }
+            | ProposalEdit::AddTable { slide_id, .. } => (Some(slide_id.as_str()), None, false),
             ProposalEdit::MoveSlide {
                 slide_id,
                 after_slide_id,

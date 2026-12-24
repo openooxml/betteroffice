@@ -23,11 +23,11 @@ use betteroffice_pptx::{
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle,
-    TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
-    UpdateOrigin, UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
-    snapshot_outcome_json,
+    SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableDraft, TableEdit,
+    TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
+    TextRunSnapshot, TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt,
+    UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription, export_outcome_json,
+    outcome_json, oversized_request, snapshot_outcome_json,
 };
 
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -2039,6 +2039,36 @@ impl PyPresentation {
             media_bytes: data.as_bytes().to_vec(),
         };
         let receipt = self.committed(self.presentation.add_picture(
+            &self.edit_ctx(),
+            &slide_id,
+            &draft,
+        ))?;
+        Ok(PyShapeEdit::from_core(receipt))
+    }
+
+    #[pyo3(signature = (slide, rows, columns, *, x, y, width, height, cells = Vec::new(), name = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_table(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        rows: u32,
+        columns: u32,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        cells: Vec<Vec<String>>,
+        name: Option<String>,
+    ) -> PyResult<PyShapeEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let draft = TableDraft {
+            name: name.unwrap_or_else(|| "Table".to_owned()),
+            rect: rect(x, y, width, height),
+            rows,
+            columns,
+            cells,
+        };
+        let receipt = self.committed(self.presentation.add_table(
             &self.edit_ctx(),
             &slide_id,
             &draft,

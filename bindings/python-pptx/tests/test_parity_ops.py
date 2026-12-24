@@ -200,6 +200,26 @@ def test_picture_and_media_bytes(sample_bytes):
         deck.add_picture(0, b"", content_type="image/png", x=0, y=0, width=1, height=1)
 
 
+def test_add_table_saves_and_takes_row_edits(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    edit = deck.add_table(
+        0, 2, 2, x=0, y=0, width=4_000_000, height=1_000_000,
+        cells=[["Region", "Q1"], ["North"]], name="Parity table",
+    )
+    assert isinstance(edit, bo.ShapeEdit)
+    deck.insert_table_row(0, edit.shape_id, 1, "after", ["South"])
+    reopened = bo.Presentation.open(deck.save())
+    table = next(shape for shape in reopened[0].shapes if shape.name == "Parity table")
+    assert [story.text for story in table.stories] == ["Region", "Q1", "North", "", "South", ""]
+    applied = deck.apply_edits({"expectVersion": deck.version(), "steps": [{
+        "op": "addTable", "target": {"slideId": deck.slide_ids[0]},
+        "draft": {"rect": {"x": 0, "y": 0, "width": 900, "height": 900}, "rows": 1, "columns": 1},
+    }]})
+    assert applied["receipts"][0]["target"]["shapeId"] == deck[0].shapes[-1].id
+    with pytest.raises(bo.PptxError, match="1 to 75 rows"):
+        deck.add_table(0, 0, 1, x=0, y=0, width=900, height=900)
+
+
 @pytest.mark.parametrize("method,from_index,to_index", [
     ("bring_shape_to_front", 0, -1),
     ("send_shape_to_back", -1, 0),

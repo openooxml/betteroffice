@@ -102,6 +102,19 @@ paragraphs styles each of them as a single undoable edit. `delete_text` is the
 strict one: a range crossing a paragraph boundary raises `RangeError` rather
 than silently swallowing the break.
 
+## Tables
+
+```python
+edit = deck.add_table(
+    0, 2, 3, x=INCH, y=INCH, width=6 * INCH, height=INCH,
+    cells=[["Region", "Q1", "Q2"], ["North", "12"]],
+)
+deck.insert_table_row(0, edit.shape_id, 1, "after", ["South", "9"])
+```
+
+Columns and rows get even sizes. The first row is a header, and the table uses the
+deck's default table style.
+
 ## Agent proposals
 
 Proposals stage a group of edits without modifying the deck, its saved file, or
@@ -140,7 +153,7 @@ explicit null indices.
 Edit objects support `replaceText`, `formatText`, `setParagraphAlignment`,
 `setStoryParagraphs`, `setShapeRect`, `setShapeFill`, `setShapeStroke`,
 `setShapeAdjust`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
-`addTextBox`, `addShape`, `addPicture`, `removeShape`, `insertSlide`,
+`addTextBox`, `addShape`, `addPicture`, `addTable`, `removeShape`, `insertSlide`,
 `duplicateSlide`, `moveSlide`, `deleteSlide`, `reorderShape`, `insertTableRow`, `deleteTableRow`,
 `insertTableColumn`, and `deleteTableColumn`. Table edits use `slideId`, `shapeId`,
 and a zero-based `index`. Inserts require `position` (`before` or `after`) and accept
@@ -377,7 +390,7 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `deck.story(id)` | one text flow |
 | `deck.media()` | embedded images and other binary parts |
 | `insert_slide` / `delete_slide` / `move_slide` | slide order |
-| `add_text_box` / `add_shape` / `remove_shape` | shape lifecycle |
+| `add_text_box` / `add_shape` / `add_table` / `remove_shape` | shape lifecycle |
 | `move_shape` / `resize_shape` / `set_shape_rect` | shape geometry |
 | `set_shape_fill` / `set_shape_stroke` / `set_shape_adjust` | shape styling |
 | `insert_text` / `delete_text` / `format_text` | text editing |
