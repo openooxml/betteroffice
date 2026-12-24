@@ -1,6 +1,7 @@
 //! What reads of a contents line give for its page number, which is one story unit.
 
 use super::*;
+use crate::structured::{ExportOptions, RevisionView};
 use crate::{EditTextView, Loc, LocRange, NavDirection, NavUnit, OpError, TextView};
 
 fn line(doc: &EditingDoc) -> String {
@@ -69,6 +70,15 @@ fn the_text_of_a_contents_line_holds_its_page_number() {
             at(6)
         );
     }
+}
+
+#[test]
+fn the_markdown_of_a_contents_line_has_its_page_number_in_one_link() {
+    let options = ExportOptions::new(RevisionView::Accepted);
+    let read = seed(&linked(&["12"])).export_markdown(&options).unwrap();
+    let line = "[**Intro**](#Entry0)[\t](#Entry0)[**12**](#Entry0)";
+    let text = read.content.markdown;
+    assert!(text.contains(line), "{text}");
 }
 
 #[test]
