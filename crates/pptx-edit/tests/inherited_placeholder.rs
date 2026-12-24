@@ -1,6 +1,9 @@
 use std::collections::BTreeMap;
 
-use pptx_edit::{DeckSession, EditCtx, EditFailureCode, EditRequest, ShapeRect, TextStyle};
+use pptx_edit::{
+    DeckSession, EditCtx, EditFailureCode, EditRequest, ProposalEdit, ProposalRequest,
+    ProposalShapeChangeKind, ShapeRect, TextStyle,
+};
 use serde_json::json;
 
 const FIXTURE: &[u8] = include_bytes!("../../pptx-parse/tests/fixtures/style-matrix-deck.pptx");
@@ -287,6 +290,11 @@ fn a_placeholder_that_inherits_a_rotation_can_be_reset_to_zero() {
         };
 
         assert!(!batch(30.0));
+        let receipt = session
+            .set_shape_rotation(&context(), &slide_id, &shape_id, 30.0)
+            .unwrap();
+        assert_eq!((receipt.before, receipt.after), (30.0, 30.0));
+        assert_eq!(session.snapshot().unwrap(), snapshot);
         if batched {
             assert!(batch(0.0));
         } else {
@@ -370,4 +378,25 @@ fn a_placeholder_without_a_size_anywhere_is_refused() {
         .unwrap_err();
     assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
     assert_eq!(session.snapshot().unwrap(), before);
+}
+
+#[test]
+fn a_proposed_turn_of_an_inheriting_placeholder_is_not_a_resize() {
+    let session = DeckSession::open(&turned_fixture(), 916).unwrap();
+    let slide = session.snapshot().unwrap().slides[1].clone();
+    let proposal = session
+        .propose(ProposalRequest {
+            agent_id: "agent".into(),
+            note: None,
+            edits: vec![ProposalEdit::SetShapeRotation {
+                slide_id: slide.id.clone(),
+                shape_id: slide.shapes[0].id.clone(),
+                degrees: 45.0,
+            }],
+        })
+        .unwrap();
+    let diff = session
+        .preview_proposal_diff_slide_by_id(&proposal.id, &slide.id)
+        .unwrap();
+    assert_eq!(diff.shape_changes[0].kind, ProposalShapeChangeKind::Changed);
 }

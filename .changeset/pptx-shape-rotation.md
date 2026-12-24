@@ -2,7 +2,6 @@
 '@betteroffice/pptx': minor
 '@betteroffice/pptx-native': minor
 '@betteroffice/pptx-react': minor
-'@betteroffice/agents': minor
 '@betteroffice/python-pptx': minor
 '@betteroffice/rust-crates': minor
 ---

@@ -302,6 +302,63 @@ fn a_rotation_only_transform_keeps_its_own_rotation_through_a_resize() {
     assert_eq!(drawn(&reopened(&session), &body.id), live);
 }
 
+#[test]
+fn a_turn_of_a_partial_transform_keeps_the_rect_it_draws_at() {
+    for own in [
+        r#"<a:xfrm><a:off x="123825" y="657225"/></a:xfrm>"#,
+        r#"<a:xfrm rot="1200000"/>"#,
+    ] {
+        let deck = body_deck(&format!("<p:spPr>{own}</p:spPr>"));
+        let session = DeckSession::open(&deck, 1).unwrap();
+        let body = shape(&session, 0);
+
+        session
+            .set_shape_rotation(&context(), &slide_id(&session), &body.id, 45.0)
+            .unwrap();
+
+        let live = drawn(&session, &body.id);
+        assert_eq!(live, (LAYOUT_BODY, turned(45.0, false)));
+        assert_eq!(drawn(&reopened(&session), &body.id), live);
+    }
+}
+
+#[test]
+fn both_copies_of_an_inheriting_placeholder_end_at_one_angle() {
+    let own = r#"<a:xfrm rot="1800000" flipH="1"><a:off x="952500" y="1905000"/><a:ext cx="7620000" cy="2857500"/></a:xfrm>"#;
+    let zero = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>"#;
+    let body = |transform| sp(3, "Body", r#"<p:ph type="body"/>"#, &filled(transform));
+    let copies = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>"#,
+        body(own),
+        body(zero)
+    );
+    let bytes = deck(&copies, &body(own), "");
+    for (degrees, saved_angle) in [
+        (None, r#" rot="1800000""#),
+        (Some(45.0), r#" rot="2700000""#),
+    ] {
+        let session = DeckSession::open(&bytes, 1).unwrap();
+        let (slide, body) = (slide_id(&session), shape(&session, 0));
+        match degrees {
+            Some(degrees) => session
+                .set_shape_rotation(&context(), &slide, &body.id, degrees)
+                .map(drop),
+            None => session
+                .move_shape(&context(), &slide, &body.id, 0, 0)
+                .map(drop),
+        }
+        .unwrap();
+        let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
+        let (_, xml) = parts
+            .iter()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml")
+            .unwrap();
+        let xml = std::str::from_utf8(xml).unwrap();
+        assert_eq!(xml.matches(" rot=").count(), 2, "{xml}");
+        assert_eq!(xml.matches(saved_angle).count(), 2, "{xml}");
+    }
+}
+
 /// A slide number and a date whose indices name the layout's content
 /// placeholders, while the master's own slide number and date sit elsewhere.
 fn footer_deck() -> Vec<u8> {

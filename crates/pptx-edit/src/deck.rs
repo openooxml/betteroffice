@@ -9,8 +9,8 @@ use ooxml_drawingml::{
     resolve_color_value_to_hex_with_theme,
 };
 use pptx_parse::{
-    ChartAxis, ChartSpace, GraphicFrameData, Placeholder, PptxPackage, ShapeBase, ShapeNode, Slide,
-    SlideLayout, TextAutofit,
+    ChartAxis, ChartSpace, GraphicFrameData, Placeholder, PptxPackage, ShapeBase, ShapeNode,
+    ShapeTransform, Slide, SlideLayout, TextAutofit,
 };
 #[cfg(any(feature = "engine", test))]
 use serde::Serialize;
@@ -1482,22 +1482,25 @@ impl DeckSession {
                 "graphic frames cannot be rotated".to_owned(),
             ));
         }
-        let layout_position = self.materialize_inherited(&mut txn, slide_id, &shape)?;
+        let source = self.layout_source(&txn, slide_id, &shape)?;
         let rect = shape_rect(&shape, &txn)?;
-        if rect.width <= 0 && rect.height <= 0 {
+        if source.is_none() && rect.width <= 0 && rect.height <= 0 {
             return Err(EditError::InvalidGeometry(
                 "a shape without a size cannot be rotated".to_owned(),
             ));
         }
-        if let Some((x, y)) = layout_position
-            && (rect.x, rect.y) == (0, 0)
-        {
-            shape.insert(&mut txn, "x", x as f64);
-            shape.insert(&mut txn, "y", y as f64);
+        let before = normalize_rotation(match source {
+            Some((transform, true)) => transform.rotation_deg,
+            _ => map_number(&shape, &txn, "rotationDeg").unwrap_or_default(),
+        })?;
+        if before != after {
+            self.materialize_inherited(&mut txn, slide_id, &shape)?;
+            if let Some((transform, _)) = source {
+                shape.insert(&mut txn, "x", transform.x as f64);
+                shape.insert(&mut txn, "y", transform.y as f64);
+            }
+            shape.insert(&mut txn, "rotationDeg", after);
         }
-        let before =
-            normalize_rotation(map_number(&shape, &txn, "rotationDeg").unwrap_or_default())?;
-        shape.insert(&mut txn, "rotationDeg", after);
         Ok(ShapeRotationReceipt {
             slide_id: slide_id.to_owned(),
             shape_id: shape_id.to_owned(),
@@ -1717,14 +1720,36 @@ impl DeckSession {
 
     /// Gives a placeholder without an extent the whole inherited transform, or,
     /// beside a partial transform of its own, just the layout's extent, so a
-    /// geometry edit never leaves a zero extent behind. The second case returns
-    /// the layout's position.
+    /// geometry edit never leaves a zero extent behind.
     fn materialize_inherited(
         &self,
         txn: &mut TransactionMut<'_>,
         slide_id: &str,
         shape: &MapRef,
-    ) -> EditResult<Option<(i64, i64)>> {
+    ) -> EditResult<()> {
+        let Some((transform, whole)) = self.layout_source(txn, slide_id, shape)? else {
+            return Ok(());
+        };
+        if whole {
+            shape.insert(txn, "x", transform.x as f64);
+            shape.insert(txn, "y", transform.y as f64);
+            shape.insert(txn, "rotationDeg", transform.rotation_deg);
+            shape.insert(txn, "flipH", transform.flip_h);
+            shape.insert(txn, "flipV", transform.flip_v);
+        }
+        shape.insert(txn, "width", transform.width as f64);
+        shape.insert(txn, "height", transform.height as f64);
+        Ok(())
+    }
+
+    /// The layout transform a shape without an extent is drawn at, and whether
+    /// it inherits all of it rather than only the rectangle.
+    fn layout_source<T: ReadTxn>(
+        &self,
+        txn: &T,
+        slide_id: &str,
+        shape: &MapRef,
+    ) -> EditResult<Option<(&ShapeTransform, bool)>> {
         let rect = shape_rect(shape, txn)?;
         if rect.width > 0 && rect.height > 0 {
             return Ok(None);
@@ -1739,23 +1764,10 @@ impl DeckSession {
             source_part_path.as_deref(),
             layout_part_path.as_deref(),
         );
-        if let Some(transform) = inherited_transform(&context, source_id, placeholder.as_ref()) {
-            shape.insert(txn, "x", transform.x as f64);
-            shape.insert(txn, "y", transform.y as f64);
-            shape.insert(txn, "width", transform.width as f64);
-            shape.insert(txn, "height", transform.height as f64);
-            shape.insert(txn, "rotationDeg", transform.rotation_deg);
-            shape.insert(txn, "flipH", transform.flip_h);
-            shape.insert(txn, "flipV", transform.flip_v);
-        } else if let Some(transform) = placeholder
-            .as_ref()
-            .and_then(|placeholder| layout_transform(&context, placeholder))
-        {
-            shape.insert(txn, "width", transform.width as f64);
-            shape.insert(txn, "height", transform.height as f64);
-            return Ok(Some((transform.x, transform.y)));
-        }
-        Ok(None)
+        let whole = inherited_transform(&context, source_id, placeholder.as_ref()).is_some();
+        Ok(placeholder
+            .and_then(|placeholder| layout_transform(&context, &placeholder))
+            .map(|transform| (transform, whole)))
     }
 }
 

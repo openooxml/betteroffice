@@ -796,7 +796,11 @@ fn shape_patch(
     let moved = materialized || (shape.x, shape.y) != (base.x, base.y);
     let resized =
         (shape.width, shape.height) != (base.width, base.height) || shape.table_structure.is_some();
-    let turned = shape.rotation_deg != base.rotation_deg;
+    let turned_from = base
+        .inherited
+        .filter(|_| materialized)
+        .map_or(base.rotation_deg, |transform| transform.rotation_deg);
+    let turned = shape.rotation_deg != turned_from;
     if moved || resized || turned {
         patch.offset = moved.then_some((shape.x, shape.y));
         patch.extent = resized.then_some((shape.width, shape.height));

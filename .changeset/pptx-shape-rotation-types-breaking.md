@@ -5,4 +5,4 @@
 '@betteroffice/agents': minor
 ---
 
-**Breaking:** `PptxEditStep` and `ProposalEdit` gain `setShapeRotation`, which has no `expect`. Handle it in exhaustive switches.
+**Breaking:** `PptxEditStep`, `ProposalEdit` and `PptxProposalEdit` gain `setShapeRotation`, which has no `expect`. Handle it in exhaustive switches.

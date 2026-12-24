@@ -90,7 +90,7 @@ describe('PPTX collaboration replica', () => {
     )).toBe(true);
     expect(left.snapshot().slides.find((slide) => slide.id === slideId)?.shapes.find(
       (candidate) => candidate.id === shape.shapeId
-    )?.adjustValues).toEqual({ adj: 0.25 });
+    )).toMatchObject({ adjustValues: { adj: 0.25 }, rotationDeg: 30 });
     expect(leftOrigins).toContain('local');
     expect(leftOrigins).toContain('remote');
     expect(rightOrigins).toContain('local');
