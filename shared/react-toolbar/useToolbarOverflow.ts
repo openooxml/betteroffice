@@ -8,6 +8,8 @@ export interface ToolbarOverflowOptions {
   more: RefObject<HTMLElement | null>;
   /** Whether a unit may move into the overflow menu. */
   canHide(unit: HTMLElement): boolean;
+  /** Whether a unit moves into the overflow menu before the trailing units do. */
+  yieldsFirst?(unit: HTMLElement): boolean;
   /** Called when a resize hid the focused element; focus the trigger here. */
   onFocusHidden?(): void;
   /** Width reserved for the trigger before it has been measured. */
@@ -121,10 +123,11 @@ function sameUnits(a: readonly HTMLElement[], b: readonly HTMLElement[]): boolea
 }
 
 /**
- * Moves trailing units of a toolbar row into an overflow menu when the row is
- * too narrow. Hidden units stay mounted for measurement, but are inert and out
- * of the accessibility tree. When the units that cannot hide still do not fit,
- * the row scrolls, and a focused control scrolls into view.
+ * Moves units of a toolbar row into an overflow menu when the row is too
+ * narrow: first those that yield, then the trailing ones. Hidden units stay
+ * mounted for measurement, but are inert and out of the accessibility tree.
+ * When the units that cannot hide still do not fit, the row scrolls, and a
+ * focused control scrolls into view.
  */
 export function useToolbarOverflow(options: ToolbarOverflowOptions): ToolbarOverflowState {
   const optionsRef = useRef(options);
@@ -135,7 +138,7 @@ export function useToolbarOverflow(options: ToolbarOverflowOptions): ToolbarOver
   const moreWidthRef = useRef(options.moreWidth ?? 32);
 
   const measure = useCallback(() => {
-    const { items, more, canHide, onFocusHidden } = optionsRef.current;
+    const { items, more, canHide, yieldsFirst, onFocusHidden } = optionsRef.current;
     const row = items.current;
     const rail = row?.parentElement;
     if (!row || !rail) return;
@@ -159,6 +162,12 @@ export function useToolbarOverflow(options: ToolbarOverflowOptions): ToolbarOver
     if (total > available + 0.5) {
       const budget = available - moreWidthRef.current;
       const hideable = units.map((unit) => canHide(unit));
+      let excess = total - budget;
+      const yielded = units.map((unit, index) => {
+        if (excess <= 0 || !hideable[index] || !yieldsFirst?.(unit)) return false;
+        excess -= widths[index] + gap;
+        return true;
+      });
       let used = units.reduce(
         (sum, _unit, index) => (hideable[index] ? sum : sum + widths[index] + gap),
         0
@@ -166,6 +175,10 @@ export function useToolbarOverflow(options: ToolbarOverflowOptions): ToolbarOver
       let cut = false;
       units.forEach((unit, index) => {
         if (!hideable[index]) return;
+        if (yielded[index]) {
+          next.push(unit);
+          return;
+        }
         if (!cut && used + widths[index] <= budget) {
           used += widths[index] + gap;
           return;
