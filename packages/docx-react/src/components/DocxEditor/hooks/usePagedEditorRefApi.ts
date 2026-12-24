@@ -1,3 +1,4 @@
+import { type ParagraphScroll } from '../internals/paragraphScroll';
 import { useEffect, useImperativeHandle, useRef } from 'react';
 
 import type { Layout } from '@betteroffice/docx/layout/pagination';
@@ -78,7 +79,7 @@ interface RefApiInputs {
   getLayoutRequest: () => string | null;
   readLayoutRequest: () => Promise<string | null>;
   scrollToPositionImpl: (pmPos: number, forParaIdScroll?: boolean) => void;
-  revealPositionImpl: (position: number, signal?: AbortSignal) => RevealPositionOutcome;
+  revealPositionImpl: (position: number, signal?: AbortSignal, alignment?: ParagraphScroll) => RevealPositionOutcome;
   scrollToParaIdImpl: (paraId: string, options?: ScrollToParaIdOptions) => boolean;
   scrollToPageImpl: (pageNumber: number) => void;
   setIsFocused: React.Dispatch<React.SetStateAction<boolean>>;
@@ -284,8 +285,10 @@ function buildRefApi(inputs: RefApiInputs): PagedEditorRef {
     hasPendingInput: () => yrsInputRef.current?.hasPendingInput() ?? false,
     getYrsStoredFormatting: () => yrsInputRef.current?.storedFormatting() ?? null,
     yrsLocToDisplayPosition: (loc) => yrsLocToDisplayPositionRef.current(loc),
-    syncYrsInputState: (docChanged, dirtyStories, options) =>
-      syncYrsInputStateRef.current(docChanged, dirtyStories, options),
+    syncYrsInputState: (docChanged, dirtyStories, options) => {
+      if (options?.keepInPlace) yrsInputRef.current?.settleCaretView?.();
+      return syncYrsInputStateRef.current(docChanged, dirtyStories, options);
+    },
     applyYrsFormatting: (action) => applyYrsFormattingRef.current(action),
     applyYrsCommand: (command) => applyYrsCommandRef.current(command),
     getLayout: () => layout,
@@ -297,9 +300,9 @@ function buildRefApi(inputs: RefApiInputs): PagedEditorRef {
       beforeNavigation();
       scrollToPositionImpl(position);
     },
-    revealDisplayPosition: (position, signal) => {
+    revealDisplayPosition: (position, signal, alignment) => {
       beforeNavigation();
-      return revealPositionImpl(position, signal);
+      return revealPositionImpl(position, signal, alignment);
     },
     scrollToParaId: (paraId, options) => {
       beforeNavigation();
@@ -372,7 +375,7 @@ export interface UsePagedEditorRefApiOptions {
   getLayoutRequest: () => string | null;
   readLayoutRequest: () => Promise<string | null>;
   scrollToPositionImpl: (pmPos: number, forParaIdScroll?: boolean) => void;
-  revealPositionImpl: (position: number, signal?: AbortSignal) => RevealPositionOutcome;
+  revealPositionImpl: (position: number, signal?: AbortSignal, alignment?: ParagraphScroll) => RevealPositionOutcome;
   scrollToParaIdImpl: (paraId: string, options?: ScrollToParaIdOptions) => boolean;
   scrollToPageImpl: (pageNumber: number) => void;
   setIsFocused: React.Dispatch<React.SetStateAction<boolean>>;

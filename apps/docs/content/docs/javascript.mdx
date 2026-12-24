@@ -559,7 +559,9 @@ so one component can draw every card and keep its state while that `id` stays.
 `navigation.scrollToParagraph`
 flushes input, waits briefly for a matching layout, keeps focus unless asked, and
 reports `layout-unavailable` or `unsupported` instead of success when it cannot
-scroll. In a narrow editor, side docks show tabs that open panels as drawers.
+scroll. `block` (`start`, `center` or `nearest`) and `offset`, a top inset in
+CSS pixels, choose where the paragraph's first line goes; `offset` alone means
+`start`. In a narrow editor, side docks show tabs that open panels as drawers.
 
 **Failures.** Each contribution renders behind its own error boundary and with
 a command context restricted to its plugin. A throwing hook, renderer, sidebar
