@@ -20,7 +20,7 @@ pub(super) type Store = crate::proposals::Store<CellChange, Pending>;
 
 /// The engine's proposal and the clock it was calculated with: under another one it would look
 /// stale in a workbook that shows the time.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Pending {
     pub engine: String,
     pub options: CalculationOptions,
