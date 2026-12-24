@@ -257,6 +257,21 @@ test('a second save repeats the first, and undo after a save brings the file bac
   expect(again.refreshPageNumbers()).toEqual({ ok: true, changed: 0 });
 }, TIMEOUT);
 
+test('an update keeps another field of the first line when its body is written whole', async () => {
+  const date = `<w:fldSimple w:instr=" DATE ">${run('TODAY')}</w:fldSimple>`;
+  const dated: Line = (name, value) => plain(name, value) + (name === 'One' ? date : '');
+  const file = makeDocx(contents(dated, '99') + names.map(heading).join('') + '<w:p><w:r><w:t> loose</w:t></w:r></w:p>' + `<w:p>${run('Tail')}</w:p>`);
+  const state = (await refreshed(file, 3)).encodeState();
+  const xml = await opened(file, state, async session => {
+    session.insertText({ story: 'body', paraId: paragraph(session, -1), offset: 1 }, 'X');
+    return bodyOf(await save(session));
+  });
+  expect(xml).toContain('TXail');
+  expect(xml.match(/<w:t>1<\/w:t>/g)).toHaveLength(3);
+  expect(xml.match(/<w:hyperlink /g)).toHaveLength(3);
+  expect(xml.match(/<w:fldSimple w:instr=" DATE ">[^]*?<\/w:fldSimple>/)?.[0]).toContain('TODAY');
+}, TIMEOUT);
+
 test('a locked reference beside one to the same page keeps its number', async () => {
   const locked = (name: string, value: string) => field(name, run(value)).replace('"begin"', '"begin" w:fldLock="true"');
   // A digit in the run of the separator is missing in the text that is read.
@@ -282,6 +297,6 @@ test('a number behind an empty hidden run stays visible when its body is written
   expect(xml).toContain('TXail');
   expect(xml).not.toContain('>99<');
   const numbers = [...xml.matchAll(/<w:fldSimple.*?<\/w:fldSimple>/gs)].map(([number]) => number);
-  expect(numbers.map(number => number.match(/<w:r>.*?<\/w:r>/gs)!.map(part => [part.includes('w:vanish'), textOf(part)]))).toEqual(
+  expect(numbers.map(number => number.match(/<w:r>.*?<\/w:r>/gs)!.map(part => [part.includes('w:vanish'), textOf(part).trim()]))).toEqual(
     Array(3).fill([[true, ''], [false, '1']]));
 }, TIMEOUT);

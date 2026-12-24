@@ -1600,6 +1600,7 @@ function restoreProjectedFieldResults(
     const projection = asObject(owner.payload.resultProjection);
     const originals = Array.isArray(projection?.children) ? projection.children : [];
     const replacements = new Map<number, FieldInlineContent[]>();
+    let edited = false;
     const currentGroups = groups.get(owner);
     const units = (length: number, item: InlineItem) => length + (item.kind === 'text' ? item.text.length : 1);
     const linked = [...(currentGroups?.values() ?? [])].flat()
@@ -1627,6 +1628,7 @@ function restoreProjectedFieldResults(
         replacements.set(index, renumbered([original], numbers));
         continue;
       }
+      edited = true;
       const rebuilt = fieldInlineContent(withPageReferenceRuns(buildParagraphContent(current, recovery, format)));
       if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
         const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
@@ -1647,7 +1649,7 @@ function restoreProjectedFieldResults(
     }
     stored.fieldResult = inline.flatMap((child) => child.type === 'run' ? [child]
       : child.type === 'hyperlink' ? child.children.filter((entry): entry is Run => entry.type === 'run')
-      : child.type === 'simpleField' && child.fieldType === 'PAGEREF'
+      : child.type === 'simpleField' && (!edited || child.fieldType === 'PAGEREF')
         ? child.content.filter((entry): entry is Run => entry.type === 'run') : []);
     owner.payload = { ...owner.payload, fieldData: JSON.stringify(stored) };
   }
