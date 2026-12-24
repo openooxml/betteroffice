@@ -720,6 +720,66 @@ impl SourceIndex {
         String::from_utf8(xml).ok()
     }
 
+    /// The XML the package holds for `shape`, looked for in the paragraph `key` first, then in its
+    /// story's part, then anywhere. `Ok(None)` when the package never held the shape.
+    pub(crate) fn shape_source(
+        &self,
+        story: &str,
+        key: &str,
+        shape: &docx_parse::shape::Shape,
+    ) -> Result<Option<String>, &'static str> {
+        use docx_parse::serializer::shape_edit::find_shape_sources;
+
+        let root = crate::structured::source::story_root(story);
+        let own = self
+            .parts
+            .iter()
+            .position(|part| part.roots.iter().any(|story| story == root));
+        let mut differs = false;
+        let mut search = |part: usize, ordinal: Option<u32>| {
+            let part = &self.parts[part];
+            let Some(xml) = self.part_xml(part) else {
+                return Ok(None);
+            };
+            let range = match ordinal {
+                Some(ordinal) => {
+                    let Some(at) = part.occurrence(ordinal).map(|found| found.tag.start) else {
+                        return Ok(None);
+                    };
+                    let source = ParagraphPatchSource::new(xml);
+                    let end = source.paragraph_xml(at).map_or(at, |xml| at + xml.len());
+                    let sources = find_shape_sources(source.as_str(), at..end, shape);
+                    differs |= sources.differs;
+                    return one_source(sources.found);
+                }
+                None => 0..xml.len(),
+            };
+            let sources = find_shape_sources(&xml, range, shape);
+            differs |= sources.differs;
+            one_source(sources.found)
+        };
+        if let Some(((part, ordinal), _)) = self.view_of(key)
+            && let Some(source) = search(part, Some(ordinal))?
+        {
+            return Ok(Some(source));
+        }
+        for part in own
+            .into_iter()
+            .chain((0..self.parts.len()).filter(|part| Some(*part) != own))
+        {
+            if let Some(source) = search(part, None)? {
+                if Some(part) != own && source.contains(" r:") {
+                    return Err("it uses a picture or link of another part");
+                }
+                return Ok(Some(source));
+            }
+        }
+        if differs {
+            return Err("the file holds it in another form");
+        }
+        Ok(None)
+    }
+
     pub(crate) fn run_size_source(&self, key: &str, story: &str) -> Option<Arc<ParagraphSizes>> {
         if self.seeded.get(key)?.root != crate::structured::source::story_root(story) {
             return None;
@@ -1066,6 +1126,15 @@ impl SourceIndex {
 pub(crate) enum SourcePackage {
     Pending(PackageBytes, Option<String>),
     Ready(Arc<SourceIndex>),
+}
+
+fn one_source(mut found: Vec<String>) -> Result<Option<String>, &'static str> {
+    found.dedup();
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => Err("the file holds more than one like it"),
+    }
 }
 
 pub(crate) fn source_index(source: &Mutex<Option<SourcePackage>>) -> Option<Arc<SourceIndex>> {

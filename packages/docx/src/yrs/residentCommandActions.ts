@@ -3,6 +3,7 @@ import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { applyCommandBatch, commandBatchRequest } from './residentCommandBatches';
 import { isTableUnavailableRefusal } from './tableUnavailable';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
+import { selectedShape, shapeRefusal } from './shapeDraft';
 import { createProposalRegistry } from './proposals';
 import { applyReviewCommand, grantedHostProposal, preflightReviewCommand, reviewCommandKeys, type ReviewCommand } from './residentReviewCommands';
 import { applyListToggle } from './listCommands';
@@ -328,7 +329,7 @@ const DOCX_COMMAND_POLICIES = {
   setTabStops: { keys: ['tabs', 'expectVersion'] }, removeTabStop: { keys: ['positionTwips', 'expectVersion'] },
   formatSelection: { keys: ['delta'] }, toggleStrike: { keys: [] }, toggleList: { keys: ['kind'] },
   changeIndent: { keys: ['direction', 'preserveNumbering'] },
-  insertImage: { keys: ['image'] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
+  insertImage: { keys: ['image'] }, insertShape: { keys: ['shape'] }, setShape: { keys: ['id', 'change'] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
   replacePasteFragment: { keys: ['fragment', 'plain', 'merge'] },
   insertPageBreak: { keys: [] }, insertSectionBreak: { keys: ['type'] },
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
@@ -533,6 +534,13 @@ function validCommandIntent(
       break;
     case 'insertImage':
       if (!object(payload.image) || !json(payload.image) || Object.hasOwn(payload.image, '_kind') || ['widthEmu', 'heightEmu'].some(key => payload.image && object(payload.image) && payload.image[key] !== undefined && !positive(payload.image[key]))) return refuse('invalid-image');
+      break;
+    case 'insertShape':
+      if (!object(payload.shape) || !json(payload.shape)) return refuse('invalid-payload');
+      break;
+    case 'setShape':
+      if (!object(payload.change) || !json(payload.change) || payload.suggesting !== undefined ||
+        (payload.id !== undefined && !string(payload.id))) return refuse('invalid-payload');
       break;
     case 'insertSectionBreak':
       if (!oneOf('nextPage', 'continuous', 'oddPage', 'evenPage')(payload.type)) return refuse('invalid-payload');
@@ -964,6 +972,11 @@ export function preflightDocxCommand(
     if (command.expectVersion && command.basis.version !== context.currentVersion) return refuse('stale-version');
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
+  if (command.kind === 'setShape' && command.payload.id !== undefined) {
+    if (readOnly) return refuse('read-only');
+    if (command.basis.epoch !== context.basis.epoch) return refuse('stale-epoch');
+    return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
+  }
   let objectSelection: DocxCommandSelection | undefined;
   if (command.kind === 'select' && command.payload.object !== undefined) {
     // Select a picture by its issued handle: the handle's sticky position finds the embed, and a stale version is refused.
@@ -1223,7 +1236,7 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
   }
 }
 
-const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'moveEmbed', 'insertTable',
+const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertShape', 'setShape', 'moveEmbed', 'insertTable',
   'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak']);
 
 type TabStops = ReturnType<typeof nativeTabStops>;
@@ -1281,9 +1294,10 @@ export function applyDocxCommand(
     // that has no story, before it writes anything; no command writes before its first table
     // operation (TABLE-COMMANDS.md).
     const unavailable = isTableUnavailableRefusal(error);
-    if (!unavailable && (!isCellHasNoStoryRefusal(error) || engine.proposalEngine.version() !== version)) throw error;
+    const invalidShape = shapeRefusal(error);
+    if (!unavailable && ((invalidShape === null && !isCellHasNoStoryRefusal(error)) || engine.proposalEngine.version() !== version)) throw error;
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
-    return { status: 'refused', reason: unavailable ? 'table-unavailable' : 'unsupported', selection: corrected?.ok ? corrected.selection : null,
+    return { status: 'refused', reason: unavailable ? 'table-unavailable' : invalidShape ?? 'unsupported', selection: corrected?.ok ? corrected.selection : null,
       editState: projectCommandEditState(engine, state, corrected) };
   } finally {
     // Any other local edit ends the typed text, so no later step types over it or undoes past that edit.
@@ -1387,6 +1401,16 @@ function applyPreparedDocxCommand(
     return result(changed ? 'applied' : 'noop');
   }
   if (propertyCommand(command.kind)) return result(applyPropertyCommand(engine, command).status as 'applied' | 'noop');
+  if (command.kind === 'setShape') {
+    const { id, change } = command.payload;
+    const target = id === undefined ? selectedShape(selection?.anchor, selection?.focus) : { id };
+    const before = engine.proposalEngine.version();
+    engine.beginUndoCapture();
+    engine.addUndoBoundary();
+    engine.setShape(target, change);
+    engine.addUndoBoundary();
+    return result(engine.proposalEngine.version() === before ? 'noop' : 'applied');
+  }
   if (command.kind === 'setSectionMargins') {
     engine.beginUndoCapture();
     engine.addUndoBoundary();
@@ -1733,6 +1757,13 @@ function applyPreparedDocxCommand(
     case 'changeIndent':
       for (const change of prepared.paragraphChanges ?? []) engine.setParagraphAttrs(change.range, change.attrs, command.payload.suggesting);
       break;
+    case 'insertShape': {
+      const receipt = engine.insertShape(range, command.payload.shape, command.payload.suggesting);
+      if (!receipt.range) throw new Error('Shape receipt lacks range');
+      state.storedMarks = null;
+      caret({ story: receipt.range.story, ...receipt.range.end });
+      break;
+    }
     case 'insertImage': case 'insertTable': case 'insertPageBreak': case 'insertSectionBreak': {
       let at = { story: range.story, ...range.start };
       if (!collapsed(range)) {

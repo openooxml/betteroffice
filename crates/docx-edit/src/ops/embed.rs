@@ -2,18 +2,18 @@
 
 use yrs::types::AsPrelim;
 use yrs::types::text::YChange;
-use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact};
+use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
 use crate::control_values::{guard_embed_insert, guard_embed_write};
-use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
+use crate::op::{OpError, OpResult, Receipt, global_of_loc, loc_range_in_txn};
 use crate::ops::bookmarks::Carry;
 use crate::ops::{
     ChunkKind, adjacent_paragraph_change_revision_id, adjacent_revision_id, past_leading_blocks,
     position_chunks,
 };
 use crate::{
-    EditCtx, EditingDoc, INS, KIND_KEY, PILCROW_KIND, Position, check_position, insertion_attrs,
-    is_pilcrow, out_len, revision_value, story_ref,
+    EditCtx, EditingDoc, INS, KIND_KEY, PILCROW_KIND, Position, StoryRange, check_position,
+    insertion_attrs, is_pilcrow, out_len, revision_value, story_ref,
 };
 
 /// Finds the map-backed embed sitting exactly at story `index` (any kind,
@@ -126,6 +126,45 @@ impl EditingDoc {
         };
         let map = embed_map_at(&story, &txn, at.index)?;
         Ok(crate::map_string(&map, &txn, KIND_KEY))
+    }
+
+    /// The model of the shape at `at`, or `None` when another embed is there.
+    pub(crate) fn shape_json(&self, at: &Position) -> OpResult<Option<String>> {
+        if self.embed_kind(at)?.as_deref() != Some("shape") {
+            return Ok(None);
+        }
+        let txn = self.yrs_doc().transact();
+        let map = embed_map_at(&story_ref(&txn, &at.story)?, &txn, at.index)?;
+        Ok(crate::map_string(&map, &txn, "shapeJson"))
+    }
+
+    /// Every shape, with its place and model, in story order.
+    pub(crate) fn shapes(&self) -> Vec<(Position, String)> {
+        let txn = self.yrs_doc().transact();
+        let Some(stories) = txn.get_map(crate::STORIES) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = crate::live_stories(&stories, &txn)
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        ids.sort();
+        let mut shapes = Vec::new();
+        for id in ids {
+            let Some(Out::YText(story)) = stories.get(&txn, &id) else {
+                continue;
+            };
+            let mut offset = 0;
+            for diff in story.diff(&txn, YChange::identity) {
+                if let Out::YMap(map) = &diff.insert
+                    && crate::map_string(map, &txn, KIND_KEY).as_deref() == Some("shape")
+                    && let Some(json) = crate::map_string(map, &txn, "shapeJson")
+                {
+                    shapes.push((Position::new(&id, offset), json));
+                }
+                offset += out_len(&diff.insert);
+            }
+        }
+        shapes
     }
 
     /// Sets (or, with [`Any::Null`], removes) payload entries on the map-backed
@@ -311,7 +350,7 @@ impl EditingDoc {
     pub fn insert_embed(
         &self,
         ctx: &EditCtx,
-        mut at: Position,
+        at: Position,
         kind: &str,
         payload: Vec<(String, Any)>,
     ) -> OpResult<Receipt> {
@@ -330,49 +369,87 @@ impl EditingDoc {
         )?;
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let story = story_ref(&txn, &at.story)?;
-        check_position(&story, &txn, at.index)?;
-        if !crate::segments::is_block_embed(kind) {
-            at.index = past_leading_blocks(&story, &txn, at.index);
+        self.insert_embed_in(&mut txn, ctx, at, kind, payload)
+    }
+
+    /// Puts one embed in place of `range`, in one transaction; as a suggestion it follows the
+    /// struck-out content. `range` may be empty.
+    pub(crate) fn insert_embed_over(
+        &self,
+        ctx: &EditCtx,
+        range: StoryRange,
+        kind: &str,
+        payload: Vec<(String, Any)>,
+    ) -> OpResult<Receipt> {
+        self.refuse_cell_write(&range.story)?;
+        let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
+        let mut txn = self.transact_for(ctx);
+        let mut at = Position::new(&range.story, range.start);
+        let mut revision_ids = Vec::new();
+        if range.start != range.end {
+            let removed = self.delete_range_in(&mut txn, ctx, range)?;
+            revision_ids = removed.revision_ids;
+            if let Some(removed) = removed.range {
+                let story = story_ref(&txn, &at.story)?;
+                at.index = global_of_loc(&story, &txn, &removed.end)?;
+            }
         }
-        crate::identity::promote_at(self, &mut txn, &at.story, &story, at.index);
-        let chunks = position_chunks(&story, &txn, &mut at.index);
+        let mut receipt = self.insert_embed_in(&mut txn, ctx, at, kind, payload)?;
+        receipt.revision_ids.extend(revision_ids);
+        Ok(receipt)
+    }
+
+    fn insert_embed_in(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        ctx: &EditCtx,
+        mut at: Position,
+        kind: &str,
+        payload: Vec<(String, Any)>,
+    ) -> OpResult<Receipt> {
+        let story = story_ref(txn, &at.story)?;
+        check_position(&story, txn, at.index)?;
+        if !crate::segments::is_block_embed(kind) {
+            at.index = past_leading_blocks(&story, txn, at.index);
+        }
+        crate::identity::promote_at(self, txn, &at.story, &story, at.index);
+        let chunks = position_chunks(&story, txn, &mut at.index);
         let append_paragraph = kind == "pageBreak"
             && at.story == "body"
-            && at.index + 1 == story.len(&txn)
+            && at.index + 1 == story.len(txn)
             && chunks.iter().any(|chunk| {
                 chunk.start == at.index && matches!(chunk.kind, ChunkKind::Pilcrow(_))
             });
         let revision_id = ctx.is_suggesting().then(|| {
             adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
                 .or_else(|| {
-                    adjacent_paragraph_change_revision_id(&chunks, at.index, &txn, &ctx.author)
+                    adjacent_paragraph_change_revision_id(&chunks, at.index, txn, &ctx.author)
                 })
-                .unwrap_or_else(|| self.next_id(&txn))
+                .unwrap_or_else(|| self.next_id(txn))
         });
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         let carry = (!crate::segments::is_block_embed(kind))
-            .then(|| Carry::capture(&story, &txn, at.index, at.index, None))
+            .then(|| Carry::capture(&story, txn, at.index, at.index, None))
             .flatten();
         let embed = story.insert_embed_with_attributes(
-            &mut txn,
+            txn,
             at.index,
             MapPrelim::default(),
             insertion_attrs(ins, None),
         );
-        embed.insert(&mut txn, KIND_KEY, kind);
+        embed.insert(txn, KIND_KEY, kind);
         for (key, value) in payload {
-            embed.insert(&mut txn, key, value);
+            embed.insert(txn, key, value);
         }
         if let Some(carry) = carry {
-            carry.inserted(&mut txn, at.index, 1);
+            carry.inserted(txn, at.index, 1);
         }
         let new_para_ids = if append_paragraph {
             let split = self.split_paragraph_in_transaction(
                 ctx,
-                &mut txn,
+                txn,
                 Position::new(&at.story, at.index + 1),
                 None,
                 revision_id.clone(),
@@ -381,7 +458,7 @@ impl EditingDoc {
         } else {
             Vec::new()
         };
-        let range = loc_range_in_txn(&at.story, &story, &txn, at.index, at.index + 1)?;
+        let range = loc_range_in_txn(&at.story, &story, txn, at.index, at.index + 1)?;
         Ok(Receipt {
             new_para_ids,
             revision_ids: revision_id.into_iter().collect(),

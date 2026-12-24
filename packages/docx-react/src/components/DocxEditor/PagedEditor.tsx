@@ -81,6 +81,7 @@ import type {
 import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
 import {
   breakRefusedWhileSuggesting,
+  selectedShape,
   yrsLocToProjectedDisplayPosition,
   type YrsInlineFormatDelta,
   type YrsLoc,
@@ -1242,7 +1243,29 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const executeYrsCommand = useCallback(
       (command: YrsEditorCommand): boolean => {
         const session = yrsCore.session;
-        if (!session || activeYrsRootStory !== 'body') return false;
+        if (!session) return false;
+        if (command.type === 'insertShape') {
+          const map = yrsCore.inputPositionMap(session.selection()?.head.story ?? activeYrsRootStory);
+          const range = map && currentYrsToolbarSelection(session, map)?.range;
+          if (!range) return false;
+          const landed = session.insertShape(
+            range,
+            command.shape,
+            isSuggesting ? { name: author, date: new Date().toISOString() } : undefined
+          ).range;
+          if (landed) session.setSelection({ story: landed.story, ...landed.end });
+          return syncYrsInputState(true);
+        }
+        if (command.type === 'setShape') {
+          const selection = session.selection();
+          const before = session.version();
+          session.setShape(
+            command.id === undefined ? selectedShape(selection?.anchor, selection?.head) : { id: command.id },
+            command.change
+          );
+          return session.version() !== before && syncYrsInputState(true);
+        }
+        if (activeYrsRootStory !== 'body') return false;
         const displaySelection = yrsInputRef.current?.displaySelection() ?? { anchor: 0, head: 0 };
         const positionProjection = getYrsPositionProjectionRef.current('body');
         if (!positionProjection) return false;
@@ -1543,6 +1566,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
         author,
         handleYrsStateChange,
         isSuggesting,
+        syncYrsInputState,
         yrsCore.inputPositionMap,
         yrsCore.publishDirectInput,
         yrsCore.session,

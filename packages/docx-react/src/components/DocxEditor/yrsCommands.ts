@@ -1,5 +1,7 @@
 import type {
   DocxClipboardSlice,
+  DocxShapeChange,
+  ShapeDraft,
   TablePayload,
   TablePayloadRow,
   YrsCellBorders,
@@ -33,6 +35,8 @@ export type YrsEditorCommand =
       action: 'rotateCW' | 'rotateCCW' | 'flipH' | 'flipV';
     }
   | { type: 'insertImage'; image: Readonly<Record<string, unknown>> }
+  | { type: 'insertShape'; shape: ShapeDraft }
+  | { type: 'setShape'; id?: string; change: DocxShapeChange }
   | {
       type: 'contentControlValue';
       pmPos: number;

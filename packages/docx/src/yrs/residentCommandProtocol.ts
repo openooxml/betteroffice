@@ -1,3 +1,4 @@
+import type { DocxShapeChange, ShapeDraft } from './shapeDraft';
 import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
 import type { DocxEditRequest, DocxEditResult, DocxTextRange } from './edits';
 import type { DisplayListRect } from '../layout/render/displayListQueries';
@@ -368,6 +369,9 @@ export interface DocxCommandPayloads {
   toggleList: DocxSelectionIntent & { kind: 'bullet' | 'numbered' };
   changeIndent: DocxSelectionIntent & { direction: 'increase' | 'decrease'; preserveNumbering?: boolean };
   insertImage: DocxSelectionIntent & { image: Readonly<Record<string, unknown>> };
+  insertShape: DocxSelectionIntent & { shape: ShapeDraft };
+  /** Changes the selected shape, or the one with a drawing ID. */
+  setShape: { selection?: DocxCommandSelection; id?: string; change: DocxShapeChange };
   insertTable: DocxSelectionIntent & { rows: number; columns: number };
   insertTableRow: DocxSelectionIntent & { side: 'above' | 'below' };
   insertTableColumn: DocxSelectionIntent & { side: 'left' | 'right' };
@@ -719,7 +723,7 @@ export interface DocxTypedText {
 
 export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession,
   | 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload'
-  | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
+  | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
   | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle'
   | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable'
   | 'mergeCells' | 'splitCell' | 'setCellShading'

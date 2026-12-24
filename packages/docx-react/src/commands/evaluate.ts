@@ -357,6 +357,10 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
         (value.columns as number) >= 1 &&
         (value.columns as number) <= MAX_TABLE_COLUMNS
       );
+    case 'insertShape':
+      return isRecord(value) && nonEmpty(value.preset) && [value.width, value.height].every(Number.isFinite);
+    case 'setShape':
+      return isRecord(value) && (value.id === undefined || nonEmpty(value.id));
     case 'imageWrap':
       return isRecord(value) && typeof value.wrap === 'string' && IMAGE_WRAPS.has(value.wrap);
     case 'imageTransform':
@@ -599,6 +603,12 @@ function evaluate<K extends DocxCommandId>(
     case 'insertLink':
     case 'insertImage':
       return { gate: bodyGate(env) };
+    case 'insertShape':
+      return { gate: textGate(env) };
+    case 'setShape': {
+      const byId = (args as DocxCommandArgs['setShape'] | undefined)?.id !== undefined;
+      return { gate: (byId ? writeGate(env) : textGate(env)) ?? suggestingGate(env) };
+    }
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':

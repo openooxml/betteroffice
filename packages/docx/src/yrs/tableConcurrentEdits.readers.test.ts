@@ -446,6 +446,8 @@ const WRITES: WriteCase[] = [
   { name: 'insertLineBreak', prepare: (s, story) => () => s.insertLineBreak(cellLoc(s, story)) },
   { name: 'splitParagraph', prepare: (s, story) => () => s.splitParagraph(cellLoc(s, story)) },
   { name: 'insertTable', prepare: (s, story) => () => s.insertTable(cellLoc(s, story), 1, 1) },
+  { name: 'insertShape', prepare: (s, story) => () => s.insertShape({ story, start: cellLoc(s, story), end: cellLoc(s, story) }, { preset: 'rect', width: 9525, height: 9525 }) },
+  { name: 'setShape', prepare: (s, story) => () => s.setShape(cellLoc(s, story), { width: 9525 }) },
   { name: 'insertImage', prepare: (s, story) => () => s.insertImage(cellLoc(s, story), { rId: 'rIdImage' }) },
   { name: 'insertPageBreak', prepare: (s, story) => () => s.insertPageBreak(cellLoc(s, story)) },
   { name: 'insertSectionBreak', hostRefusal: /^Section breaks belong to body paragraphs$/, prepare: (s, story) => () => s.insertSectionBreak(cellLoc(s, story), 'nextPage') },

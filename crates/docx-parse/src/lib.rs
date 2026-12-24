@@ -69,6 +69,7 @@ pub mod section;
 pub mod serializer;
 pub mod settings;
 pub mod shape;
+pub mod shape_draft;
 pub mod smart_art;
 pub mod styles;
 pub mod table;

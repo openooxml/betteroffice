@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "पैराग्राफ़ शैली",
     "fontFamily": "फ़ॉन्ट",
+    "insertShape": "आकृति सम्मिलित करें",
+    "setShape": "आकृति बदलें",
     "imageWrap": "टेक्स्ट रैपिंग",
     "editingMode": "संपादन मोड",
     "review": "समीक्षा",

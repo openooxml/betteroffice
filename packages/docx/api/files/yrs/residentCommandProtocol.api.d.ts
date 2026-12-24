@@ -1,5 +1,6 @@
 // @betteroffice/docx declaration yrs/residentCommandProtocol.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
+import type { DocxShapeChange, ShapeDraft } from './shapeDraft';
 import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
 import type { DocxEditRequest, DocxEditResult, DocxTextRange } from './edits';
 import type { DisplayListRect } from '../layout/render/displayListQueries';
@@ -399,6 +400,15 @@ export interface DocxCommandPayloads {
     };
     insertImage: DocxSelectionIntent & {
         image: Readonly<Record<string, unknown>>;
+    };
+    insertShape: DocxSelectionIntent & {
+        shape: ShapeDraft;
+    };
+    /** Changes the selected shape, or the one with a drawing ID. */
+    setShape: {
+        selection?: DocxCommandSelection;
+        id?: string;
+        change: DocxShapeChange;
     };
     insertTable: DocxSelectionIntent & {
         rows: number;
@@ -846,7 +856,7 @@ export interface DocxTypedText {
     /** The input time of every step since the text replaced a selection as its own undo step; emptying it undoes that step. */
     undoes?: number;
 }
-export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
+export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
 export type ResolvedDocxCommandSelection = {
     ok: true;
     selection: DocxCommandSelection;

@@ -12,7 +12,7 @@ pub(super) const WORD: &str = "http://schemas.openxmlformats.org/wordprocessingm
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
 #[derive(Clone)]
-pub(super) struct Attribute {
+pub(in crate::serializer) struct Attribute {
     pub name: String,
     pub identifier: bool,
     pub run_revision: bool,
@@ -21,7 +21,7 @@ pub(super) struct Attribute {
 }
 
 #[derive(Clone)]
-pub(super) struct Node {
+pub(in crate::serializer) struct Node {
     pub name: String,
     pub namespace: String,
     pub local: String,
@@ -60,7 +60,7 @@ impl Node {
     }
 }
 
-pub(super) struct Xml {
+pub(in crate::serializer) struct Xml {
     pub nodes: Vec<Node>,
     pub root_namespaces: BTreeMap<String, String>,
 }

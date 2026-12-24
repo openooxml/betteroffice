@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "סגנון פסקה",
     "fontFamily": "גופן",
+    "insertShape": "הוספת צורה",
+    "setShape": "שינוי צורה",
     "imageWrap": "גלישת טקסט",
     "editingMode": "מצב עריכה",
     "review": "סקירה",

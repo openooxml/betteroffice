@@ -1109,6 +1109,50 @@ results, or comments and bookmarks crossing it refuses, as does a step after
 which saving would move an opaque XML block; a batch holds at most 128 steps,
 1,048,576 inserted UTF-16 units and 1,024 new paragraphs.
 
+In the React editor, `insertShape` puts a shape, a line or a text box in place of
+the selection. Lengths are in EMU, 914400 to the inch. With a `position` the
+shape floats and `wrap` says how text runs around it; without one it sits in the
+text:
+
+```ts
+await ref.commands.execute("insertShape", {
+  preset: "roundRect",
+  width: 1828800,
+  height: 914400,
+  fill: "4472C4",
+  outline: { color: "1F3763", width: 12700 },
+  text: "Approved",
+  position: { x: 914400, y: 0 },
+  wrap: "square",
+});
+```
+
+A shape that is not valid, such as an unknown preset, fails with
+`invalid-arguments`, and the document stays as it was. Footnotes and endnotes
+take no shapes. `YrsSession` has the same method, `insertShape(range, shape)`.
+
+`setShape` changes the size, position, wrapping, fill or outline of the selected
+shape, or of the one with a drawing `id`. What you leave out stays as it is.
+`readShape` on the editor ref reads the current values:
+
+```ts
+const { shape } = await ref.readShape();
+if (shape) {
+  await ref.commands.execute("setShape", {
+    width: shape.width * 2,
+    fill: "FFC000",
+    outline: { width: 25400 },
+  });
+}
+```
+
+`position: null` puts a floating shape in the text, and `fill: null` or
+`outline: null` takes them away. A shape from Word keeps its effects, its text
+and the older copy Word saves with it. A shape that cannot be changed without
+losing something, such as a group, fails with `invalid-arguments` and stays as it
+was. The command is off in suggesting mode, like the picture commands.
+`YrsSession` has `setShape(target, change)` and `shapeProperties(target)`.
+
 `DocxProposalInput` replacements accept an optional `at: { offset }` in the
 paragraph's accepted UTF-16 text. It selects the exact range instead of
 `occurrence`, and `search` must match at that offset.

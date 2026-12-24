@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "단락 스타일",
     "fontFamily": "글꼴",
+    "insertShape": "도형 삽입",
+    "setShape": "도형 변경",
     "imageWrap": "텍스트 줄 바꿈",
     "editingMode": "편집 모드",
     "review": "검토",

@@ -19,6 +19,7 @@ import { createResidentCommandHost, isSelectionStepCommand } from './residentCom
 import { createResidentDocxCommandHooks } from './residentCommandActions';
 import { readDocxSelectionFocus, releaseResidentSelectionReads } from './residentCommandSelection';
 import { currentSelectionRange, readCommandStickyPosition } from './residentCommandAnchors';
+import { selectedShape, shapeRefusal } from './shapeDraft';
 import { projectCommandEchoContext } from './residentCommandViewProjection';
 import { EchoGlyphSources, type EchoGlyphEngine } from './residentEchoGlyphSource';
 import { echoBackgroundPage, stageCommandPresentation } from './residentCommandPresentation';
@@ -1695,7 +1696,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertShape' || kind === 'setShape' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
@@ -2497,6 +2498,18 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'findContentControls':
         value = session.findContentControls(request.read.query, request.read.options);
         break;
+      case 'shape': {
+        const { id, selection } = request.read;
+        try {
+          const range = id === undefined && selection ? currentSelectionRange(session, selection) : null;
+          value = session.shapeProperties(id !== undefined ? { id }
+            : selectedShape(range ? { story: range.story, ...range.start } : undefined, range ? { story: range.story, ...range.end } : undefined));
+        } catch (error) {
+          if (shapeRefusal(error) === null) throw error;
+          value = null;
+        }
+        break;
+      }
       case 'rangeHighlights':
         value = !retainedFrame || engine.version() !== request.read.expectVersion || retainedLayoutVersion !== engine.version() ||
           (request.read.expectFrameEpoch !== undefined && request.read.expectFrameEpoch !== retainedFrame.frameEpoch) ||

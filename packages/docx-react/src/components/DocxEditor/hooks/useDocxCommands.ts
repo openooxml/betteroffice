@@ -11,6 +11,7 @@ import type { createStyleResolver } from '@betteroffice/docx/styles';
 import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/document';
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
 import {
+  shapeRefusal,
   sameYrsSelection,
   type YrsChangeTarget,
   type YrsRevisionInfo,
@@ -704,6 +705,19 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           const { rows, columns } = args as DocxCommandArgs['insertTable'];
           return executed(editor?.command({ type: 'insertTable', rows, columns }) ?? false);
         }
+        case 'insertShape':
+        case 'setShape':
+          try {
+            if (id === 'setShape') {
+              const { id: shape, ...change } = args as DocxCommandArgs['setShape'];
+              return executed(editor?.command({ type: 'setShape', id: shape, change }) ?? false);
+            }
+            return executed(editor?.command({ type: 'insertShape', shape: args as DocxCommandArgs['insertShape'] }) ?? false);
+          } catch (error) {
+            const message = shapeRefusal(error);
+            if (message === null) throw error;
+            return { ok: false, failure: { code: 'invalid-arguments', message } };
+          }
         case 'insertPageBreak':
           return executed(editor?.command({ type: 'insertPageBreak' }) ?? false);
         case 'insertSectionBreakNextPage':

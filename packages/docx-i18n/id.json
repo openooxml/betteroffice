@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "Gaya paragraf",
     "fontFamily": "Font",
+    "insertShape": "Sisipkan bentuk",
+    "setShape": "Ubah bentuk",
     "imageWrap": "Lipat Teks",
     "editingMode": "Mode pengeditan",
     "review": "Tinjau",

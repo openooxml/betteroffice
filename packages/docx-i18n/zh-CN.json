@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "段落样式",
     "fontFamily": "字体",
+    "insertShape": "插入形状",
+    "setShape": "更改形状",
     "imageWrap": "文字环绕",
     "editingMode": "编辑模式",
     "review": "审阅",

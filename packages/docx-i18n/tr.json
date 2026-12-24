@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
+    "insertShape": "Şekil ekle",
+    "setShape": "Şekli değiştir",
     "imageWrap": "Metin Kaydırma",
     "editingMode": "Düzenleme modu",
     "review": "Gözden Geçir",

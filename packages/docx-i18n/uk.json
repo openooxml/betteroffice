@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "Стиль абзацу",
     "fontFamily": "Шрифт",
+    "insertShape": "Вставити фігуру",
+    "setShape": "Змінити фігуру",
     "imageWrap": "Обтікання текстом",
     "editingMode": "Режим редагування",
     "review": "Рецензування",

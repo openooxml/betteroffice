@@ -148,10 +148,35 @@ describe('command gate', () => {
       'imageWrap',
       'imageTransform',
       'imageProperties',
+      'setShape',
       'pageSetup',
       'watermark',
     ] as const) {
       expect([id, codeOf(id, env)]).toEqual([id, 'suggesting-unsupported']);
+    }
+  });
+
+  test('a shape changes by selection or id, and never as a suggestion', () => {
+    const gate = (args: unknown, overrides: Partial<DocxCommandEnvironment> = {}) =>
+      evaluateDocxCommand('setShape', args as never, testEnvironment(overrides)).disabledReason?.code ?? null;
+    expect(gate({ width: 1 }, { bodyStory: false })).toBeNull();
+    expect(gate({ width: 1 }, { selection: null })).toBe('selection-required');
+    expect(gate({ id: '4', width: 1 }, { selection: null })).toBeNull();
+    expect(gate({ id: '4', width: 1 }, { mode: 'suggesting' })).toBe('suggesting-unsupported');
+    expect(gate({ id: '4', width: 1 }, { readOnly: true })).toBe('read-only');
+    for (const invalid of [null, { id: '' }, { id: 4 }]) expect(gate(invalid)).toBe('invalid-arguments');
+  });
+
+  test('a shape goes wherever text does and needs a preset and a size', () => {
+    const gate = (args: unknown, overrides: Partial<DocxCommandEnvironment> = {}) =>
+      evaluateDocxCommand('insertShape', args as never, testEnvironment(overrides)).disabledReason?.code ?? null;
+    const args = { preset: 'rect', width: 1, height: 1 };
+    expect(gate(args, { bodyStory: false })).toBeNull();
+    expect(gate(args, { mode: 'suggesting' })).toBeNull();
+    expect(gate(args, { selection: null })).toBe('selection-required');
+    expect(gate(args, { readOnly: true })).toBe('read-only');
+    for (const invalid of [null, {}, { ...args, preset: '' }, { ...args, width: '1' }, { preset: 'rect', width: 1 }]) {
+      expect(gate(invalid)).toBe('invalid-arguments');
     }
   });
 

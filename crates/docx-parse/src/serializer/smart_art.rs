@@ -393,6 +393,13 @@ pub(super) fn replay(
     context: &mut SerializerContext,
     whole_run: bool,
 ) -> Result<Option<String>, ParseError> {
+    if let Some(source) = super::shape_edit::kept_source(shape) {
+        validate_replayed_fragment(source)?;
+        return Ok((!whole_run).then(|| source.to_owned()));
+    }
+    if super::shape_edit::is_kept(shape) {
+        return Ok(None);
+    }
     if shape
         .drawing_model
         .as_ref()

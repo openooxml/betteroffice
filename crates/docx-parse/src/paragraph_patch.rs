@@ -21,6 +21,8 @@ pub struct ParagraphPatchV1 {
     pub seed: SeedV1,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atom_edits: Vec<AtomEditV1>,
     pub text_edits: Vec<TextEditV1>,
     pub run_edits: Vec<RunEditV1>,
     pub para_deltas: Vec<AttrDeltaV1>,
@@ -84,6 +86,14 @@ pub enum UnitV1 {
         payload: Attrs,
         attrs: Attrs,
     },
+}
+
+/// A changed shape: the atom at `at` in the seed gets `payload`, which holds its new XML.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AtomEditV1 {
+    pub at: u32,
+    pub payload: Attrs,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

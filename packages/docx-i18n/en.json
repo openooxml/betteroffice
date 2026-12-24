@@ -831,6 +831,8 @@
   "commands": {
     "paragraphStyle": "Paragraph style",
     "fontFamily": "Font",
+    "insertShape": "Insert shape",
+    "setShape": "Change shape",
     "imageWrap": "Text wrapping",
     "editingMode": "Editing mode",
     "review": "Review",

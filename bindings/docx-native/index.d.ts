@@ -146,6 +146,7 @@ export declare class EditSession {
   insert_page_break(story: string, paraId: string, offset: number): void
   insert_row(atJson: string, after: boolean, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_section_break(story: string, paraId: string, offset: number, breakType: string): void
+  insert_shape(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, shapeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_table(story: string, paraId: string, offset: number, rows: number, columns: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_table_fragment(story: string, paraId: string, offset: number, fragmentJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_text(story: string, paraId: string, offset: number, text: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
@@ -238,6 +239,10 @@ export declare class EditSession {
   set_hyperlink(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, hyperlinkJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void
   set_image_geometry_at(story: string, paraId: string, offset: number, geometryJson: string): void
   set_image_geometry(embedId: string, geometryJson: string): void
+  set_shape(shapeId: string, changeJson: string): void
+  set_shape_at(story: string, paraId: string, offset: number, changeJson: string): void
+  shape_properties(shapeId: string): string
+  shape_properties_at(story: string, paraId: string, offset: number): string
   set_media_tokens(enabled: boolean): void
   set_paragraph_attr(paraId: string, key: string, valueJson: string): void
   set_paragraph_attrs(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, attrsJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void

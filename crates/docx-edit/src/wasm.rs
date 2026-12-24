@@ -2236,6 +2236,35 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Puts a shape in place of a range. `shape_json` holds `preset`, `width` and `height`, and
+    /// optionally `fill`, `outline`, `text`, `position` and `wrap`, with lengths in EMU. The
+    /// receipt is that of `insert_image`. Errors, before anything changes, when it is not valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_shape(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        shape_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .insert_shape(
+                story,
+                start_para,
+                start_offset,
+                end_para,
+                end_offset,
+                shape_json,
+                author_name,
+                author_date,
+            )
+            .map_err(JsValue::from)
+    }
+
     /// Moves one inline embed in one local transaction.
     #[allow(clippy::too_many_arguments)]
     pub fn move_embed(
@@ -2319,6 +2348,46 @@ impl EditSession {
     ) -> Result<(), JsValue> {
         self.core
             .set_image_geometry_at(story, para_id, offset, geometry_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Changes the shape with a drawing ID. `change_json` holds any of `width`, `height`,
+    /// `position`, `wrap`, `fill` and `outline`, with lengths in EMU; the rest stays. Always a
+    /// plain local edit. Errors, before anything changes, when it is not valid or cannot be saved
+    /// whole.
+    pub fn set_shape(&self, shape_id: &str, change_json: &str) -> Result<(), JsValue> {
+        self.core
+            .set_shape(shape_id, change_json)
+            .map_err(JsValue::from)
+    }
+
+    /// [`EditSession::set_shape`] for the shape at `(story, para_id, offset)`.
+    pub fn set_shape_at(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+        change_json: &str,
+    ) -> Result<(), JsValue> {
+        self.core
+            .set_shape_at(story, para_id, offset, change_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The current values of what [`EditSession::set_shape`] changes, as JSON.
+    pub fn shape_properties(&self, shape_id: &str) -> Result<String, JsValue> {
+        self.core.shape_properties(shape_id).map_err(JsValue::from)
+    }
+
+    /// [`EditSession::shape_properties`] for the shape at `(story, para_id, offset)`.
+    pub fn shape_properties_at(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .shape_properties_at(story, para_id, offset)
             .map_err(JsValue::from)
     }
 
