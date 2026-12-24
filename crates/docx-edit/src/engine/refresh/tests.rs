@@ -259,6 +259,24 @@ fn locked_line_joined(name: &str) {
 }
 
 #[test]
+fn a_locked_contents_in_another_control_does_not_hold_up_an_open_one() {
+    let control = |xml: &str| format!("<w:sdt><w:sdtContent>{xml}</w:sdtContent></w:sdt>");
+    let file = |value: &str| {
+        let locked = toc(&link(&field("99"))).replacen("begin\"", "begin\" w:fldLock=\"true\"", 1);
+        let open = toc(&link(&field(value)));
+        let xml = format!("{}{}<w:p>{MARK}</w:p>", control(&locked), control(&open));
+        Package::new(&xml).bytes()
+    };
+    let (engine, _) = lowering_pages::laid_out(&file("99"), 1);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1})
+    );
+    let saved = engine.doc().save_docx().unwrap().bytes;
+    assert_eq!(document_xml(&saved), document_xml(&file("1")));
+}
+
+#[test]
 fn updates_every_reference_in_contents_but_locked_and_unsupported_ones() {
     let entry = field("99");
     let locked = simple("77").replace("w:instr", r#"w:fldLock="true" w:instr"#);
@@ -614,8 +632,13 @@ fn a_line_whose_number_is_not_surely_known_keeps_it_and_is_named() {
     let package =
         |contents: &str| Package::new(&format!("{contents}<w:p>{MARK}</w:p>{SMALL}")).bytes();
     // The first line of the contents reads its simple field in front of the text of its own.
-    let lines: [(&dyn Fn(&str) -> String, bool, bool); 5] = [
+    let looks = simple("1").replace(
+        "</w:r>",
+        "</w:r><w:r><w:rPr><w:rStyle w:val=\"X\"/></w:rPr><w:t>2</w:t></w:r>",
+    );
+    let lines: [(&dyn Fn(&str) -> String, bool, bool); 6] = [
         (&|_| format!("{title}{parts}"), false, false),
+        (&|_| format!("{title}{}{looks}", field("12")), false, false),
         (
             &|value| format!("{title}{}{}", field(value), locked(simple("9"))),
             false,

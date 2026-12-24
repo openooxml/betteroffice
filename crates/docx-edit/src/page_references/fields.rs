@@ -165,12 +165,15 @@ fn joined<'a>(
     paragraphs: &HashMap<String, HashMap<String, u32>>,
 ) -> HashSet<(u32, &'a str)> {
     let mut joined = HashSet::new();
-    if scan.locked.is_empty() {
-        return joined;
-    }
-    for ids in paragraphs.values() {
+    let held: HashSet<u32> = paragraphs
+        .values()
+        .flat_map(HashMap::values)
+        .copied()
+        .collect();
+    let gone: Vec<u32> = scan.locked.difference(&held).copied().collect();
+    for ids in paragraphs.values().filter(|_| !gone.is_empty()) {
         let held: BTreeSet<u32> = ids.values().copied().collect();
-        for &gone in scan.locked.iter().filter(|line| !held.contains(line)) {
+        for &gone in &gone {
             let next = [held.range(..gone).next_back(), held.range(gone..).next()];
             for &line in next.into_iter().flatten() {
                 let names = scan.references(gone).iter();

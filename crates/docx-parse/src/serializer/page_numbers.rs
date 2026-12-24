@@ -49,7 +49,8 @@ impl S13PageNumbers {
 }
 
 /// The XML of one paragraph with the new `numbers` in place, which name every page reference it
-/// holds, in their order. `None` unless they do and each one that changes shows plain text.
+/// holds, in their order. `None` unless they do, each one that changes shows plain text and those
+/// that nothing tells apart change together.
 pub fn numbers_in_place(paragraph: &str, numbers: &[S13PageNumber]) -> Option<String> {
     let references = references(paragraph)?;
     if references.len() != numbers.len() {
@@ -57,15 +58,22 @@ pub fn numbers_in_place(paragraph: &str, numbers: &[S13PageNumber]) -> Option<St
     }
     let mut edits = Vec::new();
     for (place, number) in references.iter().zip(numbers) {
-        if place.code.trim() != number.code.trim() || place.locked != number.locked {
+        let shown = |other: &S13PageNumber| {
+            place.code.trim() == other.code.trim()
+                && place.locked == other.locked
+                && place.text == other.from
+        };
+        if !shown(number) {
             return None;
         }
         if number.from == number.to {
             continue;
         }
+        // The first line of a contents is not read in the order of its XML.
+        let apart = |other: &S13PageNumber| shown(other) && other.to != number.to;
         if place.locked
             || !place.plain
-            || place.text != number.from
+            || numbers.iter().any(apart)
             || number.to.is_empty()
             || number.to.trim() != number.to
         {
@@ -130,18 +138,18 @@ fn references(xml: &str) -> Option<Vec<Reference>> {
                 found.extend(open.pop().filter(is_reference));
                 false
             }
-            ("w:instrText" | "w:delInstrText" | "w:t", false) => {
+            ("w:instrText" | "w:t", false) => {
                 from = tag.range.end;
                 false
             }
-            ("w:instrText" | "w:delInstrText" | "w:t", true) => {
+            ("w:instrText" | "w:t", true) => {
                 let range = from..tag.range.start;
                 if let Some(field) = open.last_mut() {
                     let text = unescaped(xml, range.clone())?;
                     if tag.name == "w:t" && field.result {
                         field.text.push_str(&text);
                         field.texts.push(range);
-                    } else if tag.name != "w:t" && !field.result {
+                    } else if tag.name == "w:instrText" && !field.result {
                         field.code.push_str(&text);
                     } else {
                         field.plain = false;
@@ -276,18 +284,24 @@ mod tests {
         };
         let paragraph = |line: &[&str]| Some(format!("<w:p>{}</w:p>", line.concat()));
         assert_eq!(
-            written(&[&three, &three], [&stays, &changes]),
-            paragraph(&[&three, &four])
+            written(&[&three, &three], [&changes, &changes]),
+            paragraph(&[&four, &four])
         );
+        for numbers in [[&stays, &changes], [&changes, &stays]] {
+            assert_eq!(written(&[&three, &three], numbers), None);
+        }
+        // The reader drops a deleted field.
         let deleted = three
             .replace("w:instrText", "w:delInstrText")
             .replace("w:t>", "w:delText>");
         let deleted = format!("<w:del w:id=\"1\">{deleted}</w:del>");
         assert_eq!(
-            written(&[&deleted, &three], [&stays, &changes]),
+            numbers_in_place(
+                &format!("<w:p>{deleted}{three}</w:p>"),
+                std::slice::from_ref(&changes)
+            ),
             paragraph(&[&deleted, &four])
         );
-        assert_eq!(written(&[&deleted, &three], [&changes, &stays]), None);
         for (open, held, new) in [
             (three.clone(), lock(&three), four.clone()),
             (simple("3"), lock(&simple("3")), simple("4")),
@@ -312,7 +326,9 @@ mod tests {
             assert_eq!(written(line, [&changes, &changes]), None);
         }
         let longer = complex("PAGEREF A", &text("13"));
-        assert_eq!(written(&[&longer, &three], [&changes, &stays]), None);
+        for numbers in [[&changes, &stays], [&stays, &changes]] {
+            assert_eq!(written(&[&longer, &three], numbers), None);
+        }
         let changed_lock = S13PageNumber {
             locked: true,
             ..changes.clone()
