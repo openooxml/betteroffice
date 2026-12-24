@@ -870,6 +870,7 @@ impl EditingDoc {
             target
                 .map
                 .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
+            sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
         }
         Ok(Receipt::default())
     }
@@ -894,6 +895,7 @@ impl EditingDoc {
                     .map
                     .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
             }
+            sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
         }
         Ok(Receipt::default())
     }
@@ -2510,6 +2512,9 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
             stops.iter().map(TabStop::to_any).collect::<Vec<_>>(),
         ))
     });
+    if delta.tabs != Patch::Keep {
+        sync_original_formatting(txn, map, &[TABS], &[]);
+    }
     apply(
         txn,
         map,
