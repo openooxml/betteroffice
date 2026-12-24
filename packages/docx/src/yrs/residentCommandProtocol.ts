@@ -368,6 +368,7 @@ export interface DocxCommandPayloads {
   toggleList: DocxSelectionIntent & { kind: 'bullet' | 'numbered' };
   changeIndent: DocxSelectionIntent & { direction: 'increase' | 'decrease'; preserveNumbering?: boolean };
   insertImage: DocxSelectionIntent & { image: Readonly<Record<string, unknown>> };
+  insertEquation: DocxSelectionIntent & { omml: string };
   insertTable: DocxSelectionIntent & { rows: number; columns: number };
   insertTableRow: DocxSelectionIntent & { side: 'above' | 'below' };
   insertTableColumn: DocxSelectionIntent & { side: 'left' | 'right' };
@@ -719,7 +720,7 @@ export interface DocxTypedText {
 
 export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession,
   | 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload'
-  | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
+  | 'insertText' | 'insertLineBreak' | 'insertEquation' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
   | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle'
   | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable'
   | 'mergeCells' | 'splitCell' | 'setCellShading'

@@ -400,6 +400,9 @@ export interface DocxCommandPayloads {
     insertImage: DocxSelectionIntent & {
         image: Readonly<Record<string, unknown>>;
     };
+    insertEquation: DocxSelectionIntent & {
+        omml: string;
+    };
     insertTable: DocxSelectionIntent & {
         rows: number;
         columns: number;
@@ -846,7 +849,7 @@ export interface DocxTypedText {
     /** The input time of every step since the text replaced a selection as its own undo step; emptying it undoes that step. */
     undoes?: number;
 }
-export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
+export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertEquation' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
 export type ResolvedDocxCommandSelection = {
     ok: true;
     selection: DocxCommandSelection;

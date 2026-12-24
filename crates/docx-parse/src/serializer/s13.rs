@@ -4161,7 +4161,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
                 _ if self.in_control => self.inline(item)?,
                 InlineNode::Run(run) => self.run(run)?,
                 InlineNode::Hyperlink(link) => self.hyperlink(link)?,
-                InlineNode::InlineSdt(_) => self.inline(item)?,
+                InlineNode::InlineSdt(_) | InlineNode::Math(_) => self.inline(item)?,
                 InlineNode::Tracked(_) if item.has_tracked_control(false, true) => {
                     self.inline(item)?
                 }

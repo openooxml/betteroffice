@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "Absatzformatvorlage",
     "fontFamily": "Schriftart",
+    "insertEquation": "Formel einfügen",
     "imageWrap": "Textumbruch",
     "editingMode": "Bearbeitungsmodus",
     "review": "Überprüfen",

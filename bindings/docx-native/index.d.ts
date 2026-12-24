@@ -142,6 +142,7 @@ export declare class EditSession {
   history_stories(): string[]
   insert_column(atJson: string, after: boolean): string
   insert_image(story: string, paraId: string, offset: number, payloadJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
+  insert_equation(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, omml: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_line_break(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_page_break(story: string, paraId: string, offset: number): void
   insert_row(atJson: string, after: boolean, authorName?: string | undefined | null, authorDate?: string | undefined | null): string

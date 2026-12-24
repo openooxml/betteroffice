@@ -71,3 +71,14 @@ test('worker picked images preserve the hybrid payload and refuse a moved select
   controller.empty();
   expect(await insert(image)).toMatchObject({ ok: false, failure: { code: 'document-replaced' } });
 });
+
+test('a worker equation submits its OMML and reports what the engine refuses', async () => {
+  const { controller, submit, parity } = toolbarFixture();
+  const args = { omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' };
+  parity('insertEquation', args);
+  expect(await controller.commands.store.execute('insertEquation', args)).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'insertEquation', payload: args }, { fence: true });
+  const message = 'invalid equation: m:oMath is empty';
+  submit.mockImplementationOnce((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ seq: 2, status: 'refused', reason: message }) } })) as never);
+  expect(await controller.commands.store.execute('insertEquation', args)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+});

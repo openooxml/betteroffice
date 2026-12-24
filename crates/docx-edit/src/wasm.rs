@@ -2236,6 +2236,35 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Puts an equation, given as OMML, in place of a range; an equation in the range is replaced.
+    /// The receipt is that of `insert_image`. Errors, before anything changes, when the OMML is
+    /// not valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        omml: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .insert_equation(
+                story,
+                start_para,
+                start_offset,
+                end_para,
+                end_offset,
+                omml,
+                author_name,
+                author_date,
+            )
+            .map_err(JsValue::from)
+    }
+
     /// Moves one inline embed in one local transaction.
     #[allow(clippy::too_many_arguments)]
     pub fn move_embed(

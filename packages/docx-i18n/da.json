@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "Afsnitstypografi",
     "fontFamily": "Skrifttype",
+    "insertEquation": "Indsæt ligning",
     "imageWrap": "Tekstombrydning",
     "editingMode": "Redigeringstilstand",
     "review": "Gennemse",

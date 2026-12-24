@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "Alineastijl",
     "fontFamily": "Lettertype",
+    "insertEquation": "Vergelijking invoegen",
     "imageWrap": "Tekstterugloop",
     "editingMode": "Bewerkingsmodus",
     "review": "Controleren",

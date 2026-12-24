@@ -1,0 +1,9 @@
+---
+'@betteroffice/docx': minor
+'@betteroffice/docx-react': minor
+'@betteroffice/docx-i18n': minor
+'@betteroffice/docx-native': minor
+'@betteroffice/rust-crates': minor
+---
+
+**New:** The `insertEquation` command puts an Office Math (OMML) equation at the caret or in place of the selection, inline or on its own line. OMML that is not valid is refused.

@@ -506,6 +506,148 @@ fn refuses_a_new_line_break() {
     refuses_an_unsourced("unsourcedBreak", &session);
 }
 
+const FRACTION: &str = "<m:oMath><m:f><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>";
+const MATH: &str = r#" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+
+fn declared(omml: &str) -> String {
+    let end = omml.find('>').unwrap();
+    format!("{}{MATH}{}", &omml[..end], &omml[end..])
+}
+
+fn insert_equation(
+    session: &EditSessionCore,
+    para: &str,
+    range: std::ops::Range<u32>,
+    omml: &str,
+) -> String {
+    session
+        .insert_equation("body", para, range.start, para, range.end, omml, None, None)
+        .unwrap()
+}
+
+#[test]
+fn an_inserted_equation_saves_reopens_undoes_and_redoes() {
+    let source = package(&body());
+    let session = open(&source);
+    session.track_undo();
+    let epsilon = key(&session, "body", "Epsilon");
+    let before = session.story_segments("body").unwrap();
+    insert_equation(&session, &epsilon, 0..7, FRACTION);
+    let display = format!("<m:oMathPara>{FRACTION}</m:oMathPara>");
+    session.add_undo_boundary();
+    insert_equation(&session, &epsilon, 1..1, &display);
+
+    let saved = save(&session).bytes;
+    let xml = document_xml(&saved);
+    let expected = format!("{}{}", declared(FRACTION), declared(&display));
+    let paragraph = xml.split(r#"<w:p w14:paraId="1A000005""#).nth(1).unwrap();
+    let paragraph = &paragraph[..paragraph.find("</w:p>").unwrap()];
+    assert!(paragraph.contains(&expected), "{paragraph}");
+    assert!(
+        paragraph.ends_with(r#"<w:t xml:space="preserve"> plain</w:t></w:r>"#),
+        "{paragraph}"
+    );
+    assert!(xml.contains(UNTOUCHED), "{xml}");
+
+    let reopened = open(&saved);
+    assert_eq!(
+        reopened
+            .story_segments("body")
+            .unwrap()
+            .matches(r#""embedKind":"math""#)
+            .count(),
+        2
+    );
+    assert_eq!(save(&reopened).bytes, saved);
+
+    let after = session.story_segments("body").unwrap();
+    assert!(session.undo());
+    assert!(session.undo());
+    assert_eq!(session.story_segments("body").unwrap(), before);
+    assert_eq!(save(&session).bytes, source);
+    assert!(session.redo());
+    assert!(session.redo());
+    assert_eq!(session.story_segments("body").unwrap(), after);
+}
+
+#[test]
+fn an_equation_replaces_a_saved_equation_and_keeps_the_one_beside_it() {
+    let kept = "<m:oMath><m:r><m:t>keep</m:t></m:r></m:oMath>";
+    let source = body().replace(
+        "<w:r><w:t>Epsilon plain</w:t></w:r>",
+        &format!(
+            "<w:r><w:t>Epsilon</w:t></w:r>{}{}",
+            declared(FRACTION),
+            declared(kept)
+        ),
+    );
+    let session = open(&package(&source));
+    let epsilon = key(&session, "body", "Epsilon");
+    insert_equation(
+        &session,
+        &epsilon,
+        7..8,
+        "<m:oMath><m:r><m:t>new</m:t></m:r></m:oMath>",
+    );
+    let xml = document_xml(&save(&session).bytes);
+    let new = declared("<m:oMath><m:r><m:t>new</m:t></m:r></m:oMath>");
+    assert!(xml.contains(&format!("{new}{}", declared(kept))), "{xml}");
+    assert!(!xml.contains("<m:f>"), "{xml}");
+}
+
+#[test]
+fn an_invalid_equation_is_refused_before_the_selection_goes() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    let before = session.story_segments("body").unwrap();
+    for omml in ["", "x", "<w:p/>", "<m:oMath><w:p/></m:oMath>"] {
+        let error = session
+            .insert_equation("body", &epsilon, 0, &epsilon, 7, omml, None, None)
+            .unwrap_err();
+        assert!(
+            error.message.starts_with("invalid equation: "),
+            "{}",
+            error.message
+        );
+    }
+    assert_eq!(session.story_segments("body").unwrap(), before);
+}
+
+#[test]
+fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_equation(
+            "body",
+            &epsilon,
+            0,
+            &epsilon,
+            7,
+            FRACTION,
+            Some(REVIEWER.to_owned()),
+            Some(DATE.to_owned()),
+        )
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    let deleted = xml.find("<w:delText").unwrap();
+    let insertion = xml.find("<w:ins ").unwrap();
+    assert!(deleted < insertion, "{xml}");
+    let insertion = &xml[insertion..];
+    let insertion = &insertion[..insertion.find("</w:ins>").unwrap()];
+    assert!(insertion.contains(&declared(FRACTION)), "{xml}");
+    let reopened = open(&save(&session).bytes);
+    let segments: serde_json::Value =
+        serde_json::from_str(&reopened.story_segments("body").unwrap()).unwrap();
+    let equation = segments
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|segment| segment["embedKind"] == "math")
+        .expect("the reopened story holds the equation");
+    assert_eq!(equation["attributes"]["ins"]["author"], REVIEWER);
+}
+
 #[test]
 fn refuses_merging_fields_into_a_paragraph_without_them() {
     let fields = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;

@@ -584,6 +584,19 @@ describe('editor command binding', () => {
     expect(inserted).toHaveLength(2);
   });
 
+  test('an equation reports what the engine refuses', async () => {
+    const { session } = await newSession();
+    const editor = mount(session);
+    const commands: unknown[] = [];
+    editor.bridge.command = (command: unknown) => commands.push(command) > 0;
+    const args = { omml: '<m:oMath/>' };
+    expect(code(await editor.store.execute('insertEquation', args))).toBe('executed');
+    expect(commands).toEqual([{ type: 'insertEquation', ...args }]);
+    const message = 'invalid equation: m:oMath is empty';
+    editor.bridge.command = () => { throw message; };
+    expect(await editor.store.execute('insertEquation', args)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+  });
+
   test('replace finds its target again after preceding input and refuses a moved one', async () => {
     const { session, paraId } = await newSession('foo bar foo');
     const editor = mount(session);

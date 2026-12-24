@@ -1,3 +1,4 @@
+use docx_parse::equation::Equation;
 use serde_json::Value;
 use yrs::{Any, Assoc, Transact};
 
@@ -8,7 +9,7 @@ use super::{EditSessionCore, EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::content_controls::{ContentControlQuery, ContentControlsOptions};
 use crate::presence::encode_sticky;
-use crate::{EditCtx, Position};
+use crate::{EditCtx, Position, StoryRange};
 
 impl EditSessionCore {
     pub fn insert_image(
@@ -37,6 +38,33 @@ impl EditSessionCore {
             .engine
             .doc()
             .insert_embed(&ctx, Position::new(story, index), "image", entries)
+            .map_err(EngineError::message)?;
+        Ok(text_receipt_json(receipt))
+    }
+
+    /// Puts an equation, given as OMML, in place of a range. Refused before anything changes
+    /// when the OMML is not valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        omml: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> EngineResult<String> {
+        let equation = Equation::parse(omml).map_err(EngineError::message)?;
+        writable_story(self.engine.doc(), story)?;
+        let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
+        let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
+        let ctx = edit_ctx(author_name, author_date)?;
+        let receipt = self
+            .engine
+            .doc()
+            .insert_equation(&ctx, StoryRange::new(story, start, end), &equation)
             .map_err(EngineError::message)?;
         Ok(text_receipt_json(receipt))
     }

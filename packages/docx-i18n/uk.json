@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "Стиль абзацу",
     "fontFamily": "Шрифт",
+    "insertEquation": "Вставити рівняння",
     "imageWrap": "Обтікання текстом",
     "editingMode": "Режим редагування",
     "review": "Рецензування",

@@ -136,6 +136,11 @@ export interface DocxCommandArgs {
   setRtl: null;
   insertLink: null;
   insertImage: null;
+  /**
+   * Puts an equation in place of the selection: `m:oMath` inline, `m:oMathPara` on its own line.
+   * Only valid Office Math is accepted.
+   */
+  insertEquation: { omml: string };
   insertTable: { rows: number; columns: number };
   insertPageBreak: null;
   insertSectionBreakNextPage: null;
@@ -221,6 +226,7 @@ export interface DocxCommandValues {
   setRtl: null;
   insertLink: null;
   insertImage: null;
+  insertEquation: null;
   insertTable: null;
   insertPageBreak: null;
   insertSectionBreakNextPage: null;

@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "段落样式",
     "fontFamily": "字体",
+    "insertEquation": "插入公式",
     "imageWrap": "文字环绕",
     "editingMode": "编辑模式",
     "review": "审阅",

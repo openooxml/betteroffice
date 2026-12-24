@@ -2680,6 +2680,35 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "insert_equation")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_equation(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+        omml: String,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .insert_equation(
+                &story,
+                &start_para,
+                start_offset,
+                &end_para,
+                end_offset,
+                &omml,
+                author_name,
+                author_date,
+            )
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "insert_line_break")]
     pub fn insert_line_break(
         &self,

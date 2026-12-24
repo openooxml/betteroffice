@@ -791,7 +791,8 @@ fn parse_paragraph_contents(
                             ParagraphContent::Inline(
                                 node @ (InlineNode::Run(_)
                                 | InlineNode::Hyperlink(_)
-                                | InlineNode::InlineSdt(_)),
+                                | InlineNode::InlineSdt(_)
+                                | InlineNode::Math(_)),
                             ) => Some(node),
                             ParagraphContent::Tracked(change) => {
                                 let node = InlineNode::Tracked(Box::new(change));

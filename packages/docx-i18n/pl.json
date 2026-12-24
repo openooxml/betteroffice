@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "Styl akapitu",
     "fontFamily": "Czcionka",
+    "insertEquation": "Wstaw równanie",
     "imageWrap": "Zawijanie tekstu",
     "editingMode": "Tryb edycji",
     "review": "Recenzja",

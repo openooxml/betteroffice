@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "पैराग्राफ़ शैली",
     "fontFamily": "फ़ॉन्ट",
+    "insertEquation": "समीकरण सम्मिलित करें",
     "imageWrap": "टेक्स्ट रैपिंग",
     "editingMode": "संपादन मोड",
     "review": "समीक्षा",

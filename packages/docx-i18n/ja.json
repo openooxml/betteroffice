@@ -831,6 +831,7 @@
   "commands": {
     "paragraphStyle": "段落スタイル",
     "fontFamily": "フォント",
+    "insertEquation": "数式の挿入",
     "imageWrap": "文字列の折り返し",
     "editingMode": "編集モード",
     "review": "校閲",
