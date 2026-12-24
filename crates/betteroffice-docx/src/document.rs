@@ -192,7 +192,7 @@ impl Document {
         let _ = options;
         #[cfg(feature = "fonts")]
         let font_manager = FontManager::new(&options.font_source, options.font_loading)?;
-        let (parsed, original_parts, nesting_depth) =
+        let (parsed, original_parts, nesting_depth, _) =
             docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
                 bytes,
                 S9ParseOptions {
@@ -200,6 +200,7 @@ impl Document {
                     ..S9ParseOptions::default()
                 },
                 limits,
+                |_| None,
             )?;
         docx_parse::nesting::with_nesting_stack(nesting_depth, || {
             let mut document = parsed.document;
