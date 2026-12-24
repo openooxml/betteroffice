@@ -307,7 +307,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   }, []);
   const ownInput = useRef<HTMLTextAreaElement>(null);
   const input = inputRef ?? ownInput;
-  const click = useRef<{ time: number; x: number; y: number; pageId: string; count: number; press: number } | null>(null);
+  const click = useRef<{ time: number; x: number; y: number; pageId: string; count: number; press: number; opening?: boolean } | null>(null);
   const touchPointer = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const touchLongPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const touchSelection = useRef<HTMLDivElement | null>(null);
@@ -743,10 +743,14 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     let { y } = point;
     if (!drag && (x < 0 || x > page.bounds.width || y < 0 || y > page.bounds.height)) return;
     let clickCount = 1;
+    let opening = false;
     if (!drag) {
       const previous = click.current;
-      clickCount = previous && previous.press === presses.current - 1 && event.timeStamp - previous.time < 500 && previous.pageId === page.page.pageId &&
-        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous.count % 3 + 1 : 1;
+      const continued = previous && previous.press === presses.current - 1 && event.timeStamp - previous.time < 500 && previous.pageId === page.page.pageId &&
+        Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < (event.pointerType === 'touch' ? TOUCH_TAP_SLOP_PX : 5) ? previous : null;
+      // While a header or footer opens, further presses belong to the double-click that opens it.
+      opening = continued?.opening === true;
+      clickCount = opening ? 3 : continued ? continued.count % 3 + 1 : 1;
       click.current = { time: event.timeStamp, x: event.clientX, y: event.clientY, pageId: page.page.pageId, count: clickCount, press: presses.current };
     } else click.current = null;
     const capture = () => captureSelectionIntent({
@@ -762,12 +766,15 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     if (!drag && intent.kind === 'selectPoint') {
       const part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
       if (part === true) {
-        // A double-click consumed to enter a header or footer ends that gesture.
-        // The next press in the same spot belongs to the newly opened story.
-        if (clickCount === 2) click.current = null;
+        if (clickCount > 1 && click.current) click.current.opening = true;
         return true;
       }
-      if (part) {
+      if (opening) {
+        // The part is open now, so this press is the first one in it.
+        clickCount = 1;
+        if (click.current) click.current.count = 1;
+        intent = capture();
+      } else if (part) {
         y = part.bodyY;
         intent = capture();
       }

@@ -1682,20 +1682,28 @@ for (const pointerType of ['mouse', 'touch']) {
   });
 }
 
-test('after opening a header, the first press in the same cell places a caret instead of selecting the paragraph', async () => {
+test('presses after a double-click on a header are held until it opens, then the first one places a caret', async () => {
   const counts: number[] = [];
+  let open = false;
   const editor = await mount(false, false, false, undefined, undefined, {
-    onPartPoint: ({ clickCount }) => { counts.push(clickCount); return counts.length <= 2; },
+    onPartPoint: ({ clickCount }) => { counts.push(clickCount); return !open; },
   });
   const { host } = pointerHost(editor.container);
   const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
-  for (const time of [100, 180, 300]) {
+  const press = (time: number) => {
     fireTimedPointer(host, 'pointerdown', point, time);
     fireTimedPointer(host, 'pointerup', point, time + 10);
-  }
-  expect(counts).toEqual([1, 2, 1]);
+  };
+  for (const time of [100, 180, 260, 340]) press(time);
+  expect(counts).toEqual([1, 2, 3, 3]);
+  expect(editor.commands).toHaveLength(0);
+  open = true;
+  press(420);
   await waitFor(() => expect(editor.commands).toHaveLength(1));
   expect(editor.commands[0]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 1 } });
+  press(500);
+  await waitFor(() => expect(editor.commands).toHaveLength(2));
+  expect(editor.commands[1]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 2 } });
 });
 
 test('a band press the part handler maps to the body selects that body point and focuses the input', async () => {
