@@ -139,6 +139,45 @@ fn check(gone: &[u32], before: &str, expected: &str) {
 }
 
 #[test]
+fn a_parallel_container_keeps_the_other_effect() {
+    let parallel = |effects: String, animated: &[u32]| {
+        let nested = format!(
+            r#"<p:par><p:cTn id="22"><p:childTnLst>{effects}</p:childTnLst></p:cTn></p:par>"#
+        );
+        let own = turn(20, INDEFINITE, &[(21, 100, nested)]);
+        timing(&main_sequence(&own), animated)
+    };
+    let source = parallel(on_click(4) + &with(3), &[3, 4]);
+    check(&[3], &source, &parallel(on_click(4), &[4]));
+}
+
+#[test]
+fn a_build_list_without_time_nodes_keeps_the_other_builds() {
+    let builds = |items: &str| format!("<p:timing><p:bldLst>{items}</p:bldLst></p:timing>");
+    let gone = r#"<p:bldP spid="3" grpId="0"/>"#;
+    let kept = r#"<p:bldP spid="4" grpId="0"/>"#;
+    check(&[3], &builds(&format!("{gone}{kept}")), &builds(kept));
+}
+
+#[test]
+fn many_deleted_clicks_join_the_same_group_in_order() {
+    let mut steps = vec![(21, 0, on_click(5))];
+    let mut turns = turn(20, INDEFINITE, &steps);
+    for i in 1..=300 {
+        let id = 100 + 3 * i;
+        turns += &turn(
+            id,
+            INDEFINITE,
+            &[(id + 1, 0, on_click(3)), (id + 2, 500, after(4))],
+        );
+        steps.push((id + 2, 500 * i, after(4)));
+    }
+    let source = timing(&main_sequence(&turns), &[3, 4, 5]);
+    let expected = timing(&main_sequence(&turn(20, INDEFINITE, &steps)), &[4, 5]);
+    check(&[3], &source, &expected);
+}
+
+#[test]
 fn effects_after_a_deleted_one_join_the_click_before() {
     let first = |more: &str| on_click(3) + more;
     let source = timing(
@@ -244,6 +283,18 @@ fn effects_of_a_deleted_trigger_move_to_the_main_sequence() {
     let alone = timing(&triggered(2, 3, &moved(AT_ONCE)), &[5, 6, 7]);
     let expected = timing(&main_sequence(&moved(INDEFINITE)), &[5, 6, 7]);
     check(&[3], &alone, &expected);
+}
+
+#[test]
+fn a_deleted_trigger_leaves_its_local_prefix_bound() {
+    let local = |xml: String| {
+        let ns = r#"xmlns:q="http://schemas.openxmlformats.org/presentationml/2006/main""#;
+        xml.replace("p:", "q:").replacen('>', &format!(" {ns}>"), 1)
+    };
+    let own = turn(20, AT_ONCE, &[(21, 0, on_click(3) + &with(4))]);
+    let source = timing(&local(triggered(2, 3, &own)), &[3, 4]);
+    let moved = local(turn(20, WITH_SLIDE, &[(21, 0, with(4))]));
+    check(&[3], &source, &timing(&main_sequence(&moved), &[4]));
 }
 
 #[test]

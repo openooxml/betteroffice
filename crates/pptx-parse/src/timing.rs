@@ -84,6 +84,21 @@ fn children(element: &XmlElement) -> impl Iterator<Item = &XmlElement> {
         .flat_map(XmlElement::child_elements)
 }
 
+fn carry_namespaces(element: &XmlElement, child: &mut XmlElement) {
+    let parents = nodes(element)
+        .into_iter()
+        .chain(element.child("cTn"))
+        .chain([element]);
+    for (name, value) in parents.flat_map(|parent| &parent.attributes) {
+        if name == "xmlns" || name.starts_with("xmlns:") {
+            child
+                .attributes
+                .entry(name.clone())
+                .or_insert_with(|| value.clone());
+        }
+    }
+}
+
 fn delay(element: &XmlElement) -> Option<u64> {
     let start = time_node(element)?.child("stCondLst")?.child("cond")?;
     start.attribute("delay")?.parse().ok()
@@ -182,7 +197,12 @@ fn join_step(steps: &mut Vec<Step>, mut step: Step) {
         && let Some(list) = nodes_mut(&mut last.element)
         && let Some(joining) = nodes_mut(&mut step.element)
     {
-        list.children.append(&mut joining.children);
+        for mut node in std::mem::take(&mut joining.children) {
+            if let XmlNode::Element(effect) = &mut node {
+                carry_namespaces(&step.element, effect);
+            }
+            list.children.push(node);
+        }
         last.length = last.length.max(step.length);
         last.wait = 0;
         return;
@@ -202,6 +222,19 @@ fn put_steps(group: &mut XmlElement, steps: Vec<Step>) {
     }
 }
 
+fn join_groups(groups: &mut XmlElement, previous: Option<(usize, Vec<Step>)>) {
+    if let Some((index, joining)) = previous
+        && !joining.is_empty()
+        && let XmlNode::Element(group) = &mut groups.children[index]
+    {
+        let mut steps = take_steps(group);
+        for step in joining {
+            join_step(&mut steps, step);
+        }
+        put_steps(group, steps);
+    }
+}
+
 /// Changes what starts `group`, which then no longer waits.
 fn restart(group: &mut XmlElement, start: &str) {
     set_delay(group, start);
@@ -212,10 +245,10 @@ fn restart(group: &mut XmlElement, start: &str) {
     put_steps(group, steps);
 }
 
-/// An empty main sequence, named like `sibling`.
-fn main_sequence(sibling: &XmlElement, id: &str) -> XmlElement {
+/// An empty main sequence, named like its parent.
+fn main_sequence(parent: &XmlElement, id: &str) -> XmlElement {
     let element = |local: &str| {
-        XmlElement::new(match sibling.name.rsplit_once(':') {
+        XmlElement::new(match parent.name.rsplit_once(':') {
             Some((prefix, _)) => format!("{prefix}:{local}"),
             None => local.to_owned(),
         })
@@ -319,10 +352,8 @@ impl Targets<'_> {
         if let Some(builds) = element.child_mut("bldLst") {
             retain_elements(builds, |build| !self.lists(build));
         }
-        let plays = element.child("tnLst").is_some_and(|list| !is_empty(list));
         retain_elements(element, |child| match child.local_name() {
-            "tnLst" => plays,
-            "bldLst" => plays && !is_empty(child),
+            "tnLst" | "bldLst" => !is_empty(child),
             _ => true,
         });
         !is_empty(element)
@@ -349,13 +380,15 @@ impl Targets<'_> {
                 return true;
             }
             let id = time_node(sequence).and_then(|node| node.attribute("id"));
-            spare = Some(main_sequence(sequence, id.unwrap_or("2")));
+            spare = Some(id.unwrap_or("2").to_owned());
             if let Some(groups) = nodes_mut(sequence) {
-                retain_elements(groups, |group| {
-                    restart(group, "indefinite");
-                    true
-                });
-                released.append(&mut groups.children);
+                for mut node in std::mem::take(&mut groups.children) {
+                    if let XmlNode::Element(group) = &mut node {
+                        carry_namespaces(sequence, group);
+                        restart(group, "indefinite");
+                    }
+                    released.push(node);
+                }
             }
             false
         });
@@ -367,7 +400,8 @@ impl Targets<'_> {
             if node_type(sequence) == Some("mainSeq") && nodes(sequence).is_some())
         };
         let index = sequences.children.iter().position(main).unwrap_or_else(|| {
-            sequences.children.insert(0, XmlNode::Element(spare));
+            let sequence = main_sequence(sequences, &spare);
+            sequences.children.insert(0, XmlNode::Element(sequence));
             0
         });
         if let XmlNode::Element(sequence) = &mut sequences.children[index]
@@ -387,48 +421,42 @@ impl Targets<'_> {
         let Some(groups) = nodes_mut(sequence).filter(|_| changes) else {
             return;
         };
+        let mut previous: Option<(usize, Vec<Step>)> = None;
         for node in std::mem::take(&mut groups.children) {
-            let mut group = match node {
-                XmlNode::Element(group) if self.acts(&group) => group,
-                node => {
-                    groups.children.push(node);
-                    continue;
-                }
-            };
-            let clicked = starts_on_click(&group);
-            let mut steps = Vec::new();
-            for step in take_steps(&mut group) {
-                if let Some(step) = self.patch_step(step) {
-                    join_step(&mut steps, step);
-                }
-            }
-            if steps.is_empty() {
+            let XmlNode::Element(mut group) = node else {
+                groups.children.push(node);
                 continue;
-            }
-            put_steps(&mut group, steps);
-            if clicked && !starts_on_click(&group) {
-                let previous = groups
-                    .children
-                    .iter_mut()
-                    .rev()
-                    .find_map(|node| match node {
-                        XmlNode::Element(previous) => Some(previous),
-                        XmlNode::Text(_) => None,
-                    });
-                if let Some(previous) = previous {
-                    let mut steps = take_steps(previous);
-                    for step in take_steps(&mut group) {
+            };
+            if self.acts(&group) {
+                let clicked = starts_on_click(&group);
+                let mut steps = Vec::new();
+                for step in take_steps(&mut group) {
+                    if let Some(step) = self.patch_step(step) {
                         join_step(&mut steps, step);
                     }
-                    put_steps(previous, steps);
+                }
+                if steps.is_empty() {
                     continue;
                 }
-                if is_main {
-                    start_with_slide(&mut group, &id);
+                put_steps(&mut group, steps);
+                if clicked && !starts_on_click(&group) {
+                    if let Some((_, joining)) = &mut previous {
+                        for mut step in take_steps(&mut group) {
+                            carry_namespaces(&group, &mut step.element);
+                            joining.push(step);
+                        }
+                        continue;
+                    }
+                    if is_main {
+                        start_with_slide(&mut group, &id);
+                    }
                 }
             }
+            join_groups(groups, previous);
+            previous = Some((groups.children.len(), Vec::new()));
             groups.children.push(XmlNode::Element(group));
         }
+        join_groups(groups, previous);
         if !is_main
             && let Some(XmlNode::Element(first)) = groups
                 .children
@@ -445,13 +473,15 @@ impl Targets<'_> {
             return Some(step);
         }
         let known = step_length(&step.element) == step.length;
-        if children(&step.element)
-            .next()
-            .is_some_and(|first| self.acts(first))
-        {
-            step.wait = 0;
-        }
-        retain_elements(nodes_mut(&mut step.element)?, |effect| !self.acts(effect));
+        let mut first = true;
+        retain_elements(nodes_mut(&mut step.element)?, |effect| {
+            let keep = self.keep_node(effect);
+            if first && !keep {
+                step.wait = 0;
+            }
+            first = false;
+            keep
+        });
         children(&step.element).next()?;
         if known {
             step.length = step_length(&step.element);
