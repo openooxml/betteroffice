@@ -23,6 +23,7 @@ const chrome = {
 
 const toolbarGroups: Record<Format, [string, string[]][]> = {
   docx: [
+    ['Clipboard', ['Paste']],
     ['History', ['Undo', 'Redo']],
     ['Zoom', ['Zoom level']],
     ['Styles', ['Paragraph style']],
