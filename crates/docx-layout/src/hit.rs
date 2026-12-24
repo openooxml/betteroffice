@@ -2806,8 +2806,8 @@ mod tests {
             vec![cut, run(160.0, 188.0, 0.0, 41)],
         );
         for (y, pos) in [(170.0, 11), (178.0, 11), (190.0, 41)] {
-            assert_eq!(hit_test(&dl, 0, 160.0, y), Some(pos), "{y}");
-            assert_eq!(hit_test_regions(&dl, 0, 160.0, y).unwrap().pos, Some(pos));
+            assert_eq!(hit_test(&dl, 0, 167.0, y), Some(pos), "{y}");
+            assert_eq!(hit_test_regions(&dl, 0, 167.0, y).unwrap().pos, Some(pos));
         }
     }
 
