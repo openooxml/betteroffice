@@ -930,6 +930,39 @@ fn can_omit_trailing_body_page_break<T: ReadTxn>(
         })
 }
 
+/// Adds the number a linked page reference shows, and returns whether its size is the link
+/// style's. Kept out of the walks that add it, whose frames repeat for every nesting level.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn push_linked_number(
+    runs: &mut Vec<RawRun>,
+    number: Option<String>,
+    attributes: Option<&Attrs>,
+    comments: &[CommentInterval],
+    story_index: u32,
+    pm_start: u32,
+    widget: Option<&Value>,
+    env: &RenderEnv,
+) -> bool {
+    let mut formatting = lower_run_formatting(attributes, env);
+    formatting.comment_ids = comment_ids_over(comments, story_index, story_index + 1);
+    let inherited_hyperlink = inherited_hyperlink_style(attributes, env);
+    runs.push(RawRun {
+        kind: RawRunKind::Text(number.unwrap_or_default()),
+        formatting,
+        story_start: story_index,
+        story_end: story_index + 1,
+        pm_start,
+        pm_end: pm_start + 1,
+        inherited_hyperlink,
+        hyperlink_size_inherited: false,
+        inline_sdt_widget: widget.cloned(),
+        atom: true,
+        revision_hidden: env.revision_hidden(attributes),
+    });
+    inherited_hyperlink.2
+}
+
 /// Adds a page or column break. A section end's own page break ends its page before the next
 /// section starts. Kept out of `walk_story_chunks`, whose frame repeats for every nesting level.
 #[inline(never)]
@@ -1668,25 +1701,17 @@ fn walk_story_chunks<T: ReadTxn>(
                 at_block_boundary = false;
             }
             Out::YMap(_) if linked_number.is_some() => {
-                let attributes = styled.as_ref().or(attributes);
-                let mut formatting = lower_run_formatting(attributes, env);
-                formatting.comment_ids = comment_ids_over(comments, story_index, story_index + 1);
-                let inherited_hyperlink = inherited_hyperlink_style(attributes, env);
-                paragraph_has_hyperlink_size |= inherited_hyperlink.2;
+                paragraph_has_hyperlink_size |= push_linked_number(
+                    &mut paragraph_runs,
+                    linked_number,
+                    styled.as_ref().or(attributes),
+                    comments,
+                    story_index,
+                    paragraph_pm_units,
+                    None,
+                    env,
+                );
                 linked_numbers.push(story_index);
-                paragraph_runs.push(RawRun {
-                    kind: RawRunKind::Text(linked_number.unwrap_or_default()),
-                    formatting,
-                    story_start: story_index,
-                    story_end: story_index + 1,
-                    pm_start: paragraph_pm_units,
-                    pm_end: paragraph_pm_units + 1,
-                    inherited_hyperlink,
-                    hyperlink_size_inherited: false,
-                    inline_sdt_widget: None,
-                    atom: true,
-                    revision_hidden: env.revision_hidden(attributes),
-                });
                 story_index += 1;
                 paragraph_pm_units += 1;
                 at_block_boundary = false;
@@ -4236,23 +4261,16 @@ fn lower_inline_sdt_values(
             "field"
                 if payload.is_some_and(|payload| payload.contains_key(crate::seed::LINK_RUNS)) =>
             {
-                runs.push(RawRun {
-                    kind: RawRunKind::Text(
-                        payload
-                            .and_then(|payload| map_string(payload, "displayText"))
-                            .unwrap_or_default(),
-                    ),
-                    formatting,
-                    story_start: story_index,
-                    story_end: story_index + 1,
-                    pm_start: child_pm_start,
-                    pm_end: child_pm_start + 1,
-                    inherited_hyperlink: inherited_hyperlink_style(Some(&attrs), env),
-                    hyperlink_size_inherited: false,
-                    inline_sdt_widget: widget.clone(),
-                    atom: true,
-                    revision_hidden: env.revision_hidden(Some(&attrs)),
-                });
+                push_linked_number(
+                    runs,
+                    payload.and_then(|payload| map_string(payload, "displayText")),
+                    Some(&attrs),
+                    &[],
+                    story_index,
+                    child_pm_start,
+                    widget.as_ref(),
+                    env,
+                );
             }
             "field" => {
                 let field_type = payload
