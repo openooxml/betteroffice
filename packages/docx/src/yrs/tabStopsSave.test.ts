@@ -40,7 +40,7 @@ const EDITS = {
 } as const;
 type Edit = keyof typeof EDITS;
 
-function fixture(kind: Kind): Uint8Array {
+function fixture(kind: Kind, xml: string = PARAGRAPHS[kind].xml): Uint8Array {
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes(
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -58,7 +58,7 @@ function fixture(kind: Kind): Uint8Array {
     '<w:style w:type="paragraph" w:styleId="Plain"><w:name w:val="Plain"/><w:basedOn w:val="Normal"/></w:style>' +
     `<w:style w:type="paragraph" w:styleId="Stops"><w:name w:val="Stops"/><w:basedOn w:val="Normal"/><w:pPr>${tabsXml(STYLE)}</w:pPr></w:style></w:styles>`));
   parts.set('word/document.xml', toBytes(`<w:document xmlns:w="${W}"><w:body>` +
-    `<w:p>${PARAGRAPHS[kind].xml}<w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`));
+    `<w:p>${xml}<w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
@@ -211,4 +211,32 @@ describe('a suggested change of the tab stops, saved and opened again', () => {
       expect(savedStops(resolved, kind)).toEqual([...expected]);
     }, TIMEOUT);
   }
+
+  for (const [name, stops] of [['a stop', [STYLE[1]!]], ['all stops', []]] as [string, TabStop[]][]) {
+    it(`does not bring ${name} of the style back when another suggestion is rejected`, async () => {
+      const kind = 'a style with stops';
+      const first = await open(fixture(kind));
+      setStops(first, stops);
+      const at = { paraId: first.paragraphs('body')[0]!.paraId, offset: 0 };
+      first.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' }, { name: 'Ann', date: '2026-01-01T00:00:00Z' });
+      const suggested = (await saveYrsDocx(first)).bytes;
+      expect(firstParagraph(suggested)).toContain('<w:pPrChange ');
+
+      const second = await open(suggested);
+      const [start, end] = second.paragraphs('body').map(({ paraId }) => ({ paraId, offset: 0 }));
+      second.rejectChange({ story: 'body', start: start!, end: end! });
+      const rejected = (await saveYrsDocx(second)).bytes;
+      expect(firstParagraph(rejected)).not.toMatch(/<w:(pPrChange|jc) /);
+      expect(savedStops(rejected, kind)).toEqual(stops);
+    }, TIMEOUT);
+  }
+
+  it('keeps a stop at the place of a cleared one in the earlier formatting', async () => {
+    const stops = [tab(1440, 'clear'), tab(1440, 'right')];
+    const session = await open(fixture('a style with stops', `<w:pPr><w:pStyle w:val="Stops"/>${tabsXml(stops)}</w:pPr>`));
+    const at = { paraId: session.paragraphs('body')[0]!.paraId, offset: 0 };
+    session.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' }, { name: 'Ann', date: '2026-01-01T00:00:00Z' });
+    const earlier = firstParagraph((await saveYrsDocx(session)).bytes).match(/<w:pPrChange .*<\/w:pPrChange>/)![0];
+    expect([...earlier.matchAll(/<w:tab [^>]*w:val="(\w+)"/g)].map(([, alignment]) => alignment)).toEqual(['clear', 'right']);
+  }, TIMEOUT);
 });
