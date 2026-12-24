@@ -3,7 +3,7 @@ import { partText, rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts'
 import { unzipContainer } from '../docx/wasm';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
 
-const element = (name: string) => new RegExp(`<(?:[\\w.-]+:)?(?:${name})(?=[\\s/>])[^>]*?(?:/>|>\\s*</(?:[\\w.-]+:)?(?:${name})\\s*>)`, 'g');
+const element = (name: string) => new RegExp(`<(?:[\\w.-]+:)?(?:${name})(?=[\\s/>])(?:[^>"']|"[^"]*"|'[^']*')*?(?:/>|>\\s*</(?:[\\w.-]+:)?(?:${name})\\s*>)`, 'g');
 const RELATIONSHIP = element('Relationship');
 const OVERRIDE = element('Override');
 const REFERENCE = element('headerReference|footerReference');

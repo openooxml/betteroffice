@@ -90,3 +90,16 @@ test('a removed header goes with its reference, relationship and part, and a par
   });
   expect(withoutMissingHeadersFooters(before, new Set(), new Set(['rIdOther']))).toBe(before);
 });
+
+test('a removed header takes its reference with a quoted end of tag along', () => {
+  const quoted = '<w:headerReference xmlns:e="urn:e" e:label="a/>b" r:id="rId1" w:type="default"/>';
+  const before = build({
+    'word/document.xml': document(paragraph('One', section(quoted, reference('rId2', 'first'))), section()),
+    'word/_rels/document.xml.rels': relationships(relationship('rId1', 'header', 'header1.xml'), relationship('rId2', 'header', 'header2.xml')),
+    'word/header1.xml': header('Gone'),
+    'word/header2.xml': header('Kept'),
+  });
+  const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));
+  expect(after['word/document.xml']).toBe(document(paragraph('One', section(reference('rId2', 'first'))), section()));
+  expect(after['word/header1.xml']).toBeUndefined();
+});
