@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::section_patch::{Node, apply, expanded, insert_child, nodes};
 use crate::block::BlockContent;
 use crate::document::DocumentBody;
+use crate::paragraph_identity::unescaped;
 use crate::xml::{namespaces, parse_on_off};
 
 const EVEN_AND_ODD: &str = "evenAndOddHeaders";
@@ -122,7 +123,7 @@ pub(super) fn set_even_and_odd(xml: &str, on: bool) -> Option<String> {
             .attributes
             .iter()
             .find(|(name, _)| expanded(name, &node.bindings, true) == (word, "val"))
-            .and_then(|(_, range)| parse_on_off(&xml[range.clone()]))
+            .and_then(|(_, range)| parse_on_off(&unescaped(xml, range.clone())?))
             .unwrap_or(true)
     });
     if enabled == on {
@@ -188,10 +189,14 @@ mod tests {
 
     #[test]
     fn an_authored_value_is_replaced_and_other_spellings_are_followed() {
-        assert_eq!(
-            set_even_and_odd(&settings("<w:evenAndOddHeaders w:val=\"0\"/>"), true).unwrap(),
-            settings("<w:evenAndOddHeaders/>")
-        );
+        for off in ["0", "&#48;", "f&#x61;lse"] {
+            let source = settings(&format!("<w:evenAndOddHeaders w:val=\"{off}\"/>"));
+            assert_eq!(
+                set_even_and_odd(&source, true).unwrap(),
+                settings("<w:evenAndOddHeaders/>")
+            );
+            assert_eq!(set_even_and_odd(&source, false).unwrap(), source);
+        }
         let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
         assert_eq!(
             set_even_and_odd(&format!("<settings xmlns=\"{strict}\"/>"), true).unwrap(),

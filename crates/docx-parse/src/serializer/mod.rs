@@ -10,6 +10,7 @@ pub mod numbering;
 pub mod paragraph;
 pub mod paragraph_ids;
 pub(crate) mod paragraph_patch;
+mod part_links;
 pub mod parts;
 mod permissions;
 pub(crate) mod raw;

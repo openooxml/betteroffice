@@ -40,6 +40,7 @@ use super::paragraph_ids::{
     COMMENTS_PART, S13ParagraphIds, S13SplicedPart, S13TouchedPart, S13WholePart,
     apply_assignments, comment_companions, model_paragraph_ids, patch_comment_parts, patch_part,
 };
+use super::part_links;
 use super::parts::{
     serialize_comments_extended_part, serialize_comments_extensible_part,
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
@@ -2599,19 +2600,14 @@ fn ensure_numbering_part(
 fn write_even_and_odd(on: bool, package: &mut Package) -> Result<bool, ParseError> {
     use super::settings_patch::{new_settings, set_even_and_odd};
 
-    let rels_path = package.document_relationships_path.clone();
-    let mut relationships = read_rels_or_stub(package, &rels_path)?;
-    let related = relationships
-        .entries
-        .iter()
-        .find(|entry| {
-            relationships
-                .attr(&entry.relationship_type)
-                .is_some_and(|kind| kind.ends_with("/relationships/settings"))
-        })
-        .and_then(|entry| relationships.target(entry))
-        .map(|target| resolve_relative_path(&package.document_path, target))
-        .transpose()?;
+    let relationships = package
+        .text(&package.document_relationships_path)
+        .unwrap_or_else(|| EMPTY_RELS_XML.to_owned());
+    let related = part_links::related_part(
+        &relationships,
+        &package.document_path,
+        "/relationships/settings",
+    )?;
     let linked = related.is_some();
     let path = related.unwrap_or_else(|| "word/settings.xml".to_owned());
     let missing = !package.contains(&path);
@@ -2630,29 +2626,25 @@ fn write_even_and_odd(on: bool, package: &mut Package) -> Result<bool, ParseErro
         return Ok(true);
     }
     package.set_text(path.clone(), updated);
-    if !missing {
+    if !missing && linked {
         return Ok(true);
     }
-    if let Some(content_types) = package.text("[Content_Types].xml")
-        && !content_types.contains(&format!("PartName=\"/{path}\""))
+    if let Some(updated) = package
+        .text("[Content_Types].xml")
+        .and_then(|xml| part_links::with_content_type(&xml, &path, SETTINGS_CONTENT_TYPE))
     {
-        let entry =
-            format!("<Override PartName=\"/{path}\" ContentType=\"{SETTINGS_CONTENT_TYPE}\"/>");
-        if let Some(updated) = append_before(&content_types, "</Types>", &entry) {
-            package.set_text("[Content_Types].xml", updated);
-        }
+        package.set_text("[Content_Types].xml", updated);
     }
-    if !linked {
-        let id = relationships.next_id();
-        let target = if package.document_path.starts_with("word/") {
-            "settings.xml".to_owned()
-        } else {
-            format!("/{path}")
-        };
-        relationships.push_new(id, relationship_types::SETTINGS, target, None);
-        if let Some(updated) = relationships.serialize() {
-            package.set_text(rels_path, updated);
-        }
+    if !linked
+        && let Some(updated) = part_links::with_relationship(
+            &relationships,
+            &package.document_path,
+            &path,
+            relationship_types::SETTINGS,
+            None,
+        )
+    {
+        package.set_text(package.document_relationships_path.clone(), updated);
     }
     Ok(true)
 }
@@ -6200,6 +6192,75 @@ mod tests {
             final_section(document).even_and_odd_headers = Some(false);
         });
         assert!(part_map(&off)["word/settings.xml"].ends_with(b"\"></w:settings>"));
+    }
+
+    fn save_even_pages(
+        edit: impl FnOnce(&mut IndexMap<String, String>),
+    ) -> IndexMap<String, String> {
+        let text = |parts: IndexMap<String, Vec<u8>>| -> IndexMap<String, String> {
+            parts
+                .into_iter()
+                .map(|(path, bytes)| (path, String::from_utf8_lossy(&bytes).into_owned()))
+                .collect()
+        };
+        let mut parts = text(part_map(&base_package(&section_document(""))));
+        edit(&mut parts);
+        let parts: Vec<_> = parts
+            .into_iter()
+            .map(|(path, xml)| (path, xml.into_bytes()))
+            .collect();
+        let source = ooxml_opc::rezip_parts(&parts).unwrap();
+        text(part_map(&section_save(&source, |document| {
+            final_section(document).even_and_odd_headers = Some(true);
+        })))
+    }
+
+    #[test]
+    fn the_settings_are_linked_from_a_main_document_in_a_subfolder() {
+        let saved = save_even_pages(|parts| {
+            for (from, to) in [
+                ("word/document.xml", "word/sub/document.xml"),
+                (
+                    "word/_rels/document.xml.rels",
+                    "word/sub/_rels/document.xml.rels",
+                ),
+            ] {
+                let xml = parts.shift_remove(from).unwrap();
+                parts.insert(to.to_owned(), xml);
+            }
+            for path in ["_rels/.rels", "[Content_Types].xml"] {
+                parts[path] = parts[path].replace("word/document.xml", "word/sub/document.xml");
+            }
+        });
+        assert!(saved["word/settings.xml"].contains("<w:evenAndOddHeaders/>"));
+        assert!(
+            saved["word/sub/_rels/document.xml.rels"].contains(r#"Target="/word/settings.xml""#)
+        );
+    }
+
+    #[test]
+    fn settings_without_a_relationship_are_linked_once_edited() {
+        let settings = format!(
+            r#"<w:settings xmlns:w="{}"><w:compat/></w:settings>"#,
+            namespaces::W
+        );
+        let saved = save_even_pages(|parts| {
+            parts.insert("word/settings.xml".to_owned(), settings.clone());
+        });
+        assert!(saved["word/settings.xml"].contains("<w:evenAndOddHeaders/><w:compat/>"));
+        assert!(saved["word/_rels/document.xml.rels"].contains(r#"Target="settings.xml""#));
+        assert!(saved["[Content_Types].xml"].contains(r#"PartName="/word/settings.xml""#));
+
+        let linked = format!(
+            "<p:Relationships xmlns:p='http://schemas.openxmlformats.org/package/2006/relationships'><p:Relationship Id='rId1' Type='{}' Target='settings.xml'/></p:Relationships>",
+            relationship_types::SETTINGS
+        );
+        let saved = save_even_pages(|parts| {
+            parts.insert("word/settings.xml".to_owned(), settings);
+            parts["word/_rels/document.xml.rels"] = linked.clone();
+        });
+        assert!(saved["word/settings.xml"].contains("<w:evenAndOddHeaders/>"));
+        assert_eq!(saved["word/_rels/document.xml.rels"], linked);
     }
 
     #[test]

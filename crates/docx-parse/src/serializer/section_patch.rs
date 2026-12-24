@@ -39,7 +39,7 @@ pub struct SectionEdit {
 pub(super) struct Node<'a> {
     pub(super) tag: Tag<'a>,
     pub(super) span: Range<usize>,
-    close: usize,
+    pub(super) close: usize,
     pub(super) parent: Option<usize>,
     /// Shared with the parent unless this tag declares a namespace.
     pub(super) bindings: Rc<BTreeMap<String, String>>,
