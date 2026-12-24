@@ -1348,11 +1348,11 @@ export class EditSession {
      */
     set_partial_document(partial: boolean): void;
     /**
-     * Sets the properties the JSON object `format_json` ([`RowFormat`](crate::RowFormat))
-     * holds on rows `first_row` to `last_row` of the table `table_json`
-     * ([`TableLocator`]) names. Always a plain local edit.
+     * Formats rows of the table `table_json` ([`TableLocator`]) names. `formats_json` is a
+     * JSON array of `[first, last, format]` with [`RowFormat`](crate::RowFormat) objects.
+     * Always a plain local edit.
      */
-    set_row_format(table_json: string, first_row: number, last_row: number, format_json: string): string;
+    set_row_formats(table_json: string, formats_json: string): string;
     /**
      * Sets the height, in twips, and the `w:hRule` of the row holding the cell
      * `at_json` ([`CellLoc`]) names. Always a plain local edit. Errors unless
@@ -2185,7 +2185,7 @@ export interface InitOutput {
     readonly editsession_set_paragraph_attrs: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number];
     readonly editsession_set_part_metadata: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_set_partial_document: (a: number, b: number) => void;
-    readonly editsession_set_row_format: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly editsession_set_row_formats: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_row_height: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_set_section_margins: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_set_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];

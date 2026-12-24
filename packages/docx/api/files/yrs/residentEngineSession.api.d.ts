@@ -10,7 +10,7 @@ import type { ResidentSaveRecord } from './residentSave';
 import type { Comment } from '../types/content';
 import type { Document, SectionProperties } from '../types/document';
 import type { DocxCommentPatch } from './residentReview';
-import type { DocxRowHeight, DocxSvgMedia, DocxTableRowPatch } from './residentCommandProtocol';
+import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
 import { type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { type ResidentPartGeometry } from './residentParts';
 import type { RetainedFrame } from '../layout/render/frameDelta';
@@ -30,8 +30,8 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
      * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
      */
     equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight][] | null | undefined;
-    /** Formats rows `first` to `last` of a table; an omitted property keeps its value. */
-    setRowFormat(table: YrsTableLoc, first: number, last: number, format: DocxTableRowPatch): YrsTableReceipt;
+    /** Formats rows of a table in one change; an omitted property keeps its value. */
+    setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
     /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
     moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
     /**

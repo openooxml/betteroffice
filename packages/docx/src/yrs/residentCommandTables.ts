@@ -4,7 +4,7 @@ import type {
   DocxColumnWidthPatch,
   DocxCommandIntent,
   DocxCommandSelection,
-  DocxTableRowPatch,
+  DocxRowFormat,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
 } from './residentCommandProtocol';
@@ -25,7 +25,7 @@ const PAINTED_GRID_TOLERANCE_TWIPS = 30;
 export interface DocxTableCommandTarget {
   /** Width of every column once the command is applied. */
   columnWidths?: number[];
-  rowFormats?: { first: number; last: number; format: DocxTableRowPatch }[];
+  rowFormats?: DocxRowFormat[];
   focused: YrsCellLoc;
   range: YrsTableRange;
   table: YrsTableLoc;
@@ -212,13 +212,12 @@ export function preflightTableCommand(
       if (heights === undefined) return { reason: 'layout-pending' };
       if (heights === null) return { reason: 'unsupported-table-rows' };
       return { target: { ...resolved, near: null,
-        rowFormats: heights.map(([row, height]) => ({ first: row, last: row, format: { height } })) } };
+        rowFormats: heights.map(([row, height]) => [row, row, { height }] as const) } };
     }
     const { rows, columnWidth } = tableFormat(command.payload);
     const widths = columnWidth && changedColumnWidths(data, range, columnWidth);
     if (widths && 'reason' in widths) return widths;
-    const rowFormats = rows && [{ first: Math.min(range.anchor.row, range.head.row),
-      last: Math.max(range.anchor.row, range.head.row), format: rows }];
+    const rowFormats = rows && [[Math.min(range.anchor.row, range.head.row), Math.max(range.anchor.row, range.head.row), rows] as const];
     return { target: { ...resolved, near: null, ...widths, ...(rowFormats ? { rowFormats } : {}) } };
   }
   const removes = command.kind === 'deleteTable' || command.kind === 'deleteTableRow' || command.kind === 'deleteTableColumn';
@@ -394,7 +393,7 @@ export function applyTableCommand(
         width: Math.round(columnWidths.reduce((sum, width) => sum + width, 0)) };
       if (fixed || table) engine.setTableProperties(target.table, { ...fixed, ...table });
       columnWidths?.forEach((width, column) => engine.setColumnWidth({ ...target.focused, column }, width));
-      for (const { first, last, format } of rowFormats ?? []) engine.setRowFormat(target.table, first, last, format);
+      if (rowFormats) engine.setRowFormats(target.table, rowFormats);
       break;
     }
   }

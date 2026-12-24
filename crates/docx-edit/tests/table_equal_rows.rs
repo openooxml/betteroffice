@@ -89,16 +89,20 @@ impl Open {
         let EqualRows::Rows(rows) = self.engine.equal_row_heights(at, first, last).unwrap() else {
             panic!("the table is laid out");
         };
-        for &(row, height) in &rows {
-            let format = RowFormat {
-                height: Some(height),
-                cant_split: None,
-            };
-            self.engine
-                .doc()
-                .set_row_format(&EditCtx::local("", ""), at, row, row, &format)
-                .unwrap();
-        }
+        let formats: Vec<_> = rows
+            .iter()
+            .map(|&(row, height)| {
+                let format = RowFormat {
+                    height: Some(height),
+                    cant_split: None,
+                };
+                (row, row, format)
+            })
+            .collect();
+        self.engine
+            .doc()
+            .set_row_formats(&EditCtx::local("", ""), at, &formats)
+            .unwrap();
         self.lay_out();
         rows
     }
@@ -216,7 +220,7 @@ fn heights_wait_for_the_layout_of_the_current_document() {
     };
     open.engine
         .doc()
-        .set_row_format(&EditCtx::local("", ""), &at, 1, 1, &format)
+        .set_row_formats(&EditCtx::local("", ""), &at, &[(1, 1, format)])
         .unwrap();
     assert_eq!(
         open.engine.equal_row_heights(&at, 0, 5).unwrap(),

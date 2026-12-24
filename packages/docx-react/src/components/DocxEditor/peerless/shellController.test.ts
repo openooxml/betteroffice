@@ -981,6 +981,34 @@ test('making rows or columns equal uses the table as the current document shows 
   expect(submit).not.toHaveBeenCalled();
 });
 
+test('a size command waiting for the layout keeps its table and stops when another one is selected', async () => {
+  const { controller, submit, viewStore, show } = tableFixture({ rowCount: 2, columnCount: 2 });
+  const at = (story: string, offset = 0) => ({ anchor: { story, paraId: 'p1', offset }, focus: { story, paraId: 'p1', offset } });
+  let seq = 0;
+  const edit = (selection: ReturnType<typeof at>, typed = true) => {
+    const view = viewStore.getSnapshot();
+    if (typed) seq += 1;
+    viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection, version: view.version + (typed ? 1 : 0), throughSeq: seq });
+  };
+  for (const [type, op] of [['distributeRows', 'equalRows'], ['distributeColumns', 'columnWidth']] as const) {
+    for (const [next, ok] of [[at('body:t0:r0c0', 3), true], [at('body:t1:r0c0'), false]] as const) {
+      submit.mockClear();
+      edit(at('body:t0:r0c0'));
+      const waiting = controller.commands.store.execute('tableAction', { type });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      edit(next, false);
+      show(`layout ${type} ${ok}`, seq);
+      if (ok) {
+        expect(await waiting).toMatchObject({ ok: true });
+        expect((submit.mock.calls as unknown as unknown[][])[0]![0]).toMatchObject({ payload: { op, selection: next } });
+      } else {
+        expect(await waiting).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+        expect(submit).not.toHaveBeenCalled();
+      }
+    }
+  }
+});
+
 test('table properties apply sizes together with the table settings', async () => {
   const { controller, submit, read, viewStore, show } = tableFixture({ rowCount: 2, columnCount: 2, rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 2000 });
   const view = viewStore.getSnapshot();

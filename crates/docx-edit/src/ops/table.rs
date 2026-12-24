@@ -3269,36 +3269,38 @@ impl EditingDoc {
             .map(|cell| cell.story.clone()))
     }
 
-    /// Formats the rows `first..=last` of a table. Changes nothing when they already have
-    /// the format.
-    pub fn set_row_format(
+    /// Formats rows of a table, each entry the rows `first..=last`, and writes the table once.
+    /// Changes nothing when they already have the format.
+    pub fn set_row_formats(
         &self,
         ctx: &EditCtx,
         locator: &TableLocator,
-        first: u32,
-        last: u32,
-        format: &RowFormat,
+        formats: &[(u32, u32, RowFormat)],
     ) -> OpResult<TableReceipt> {
-        if let Some(RowHeight::AtLeast(value) | RowHeight::Exact(value)) = format.height
-            && !(value.is_finite() && value > 0.0)
-        {
-            return Err(OpError::InvalidFormatValue(
-                "row height must be a positive finite twip value".to_owned(),
-            ));
+        for (_, _, format) in formats {
+            if let Some(RowHeight::AtLeast(value) | RowHeight::Exact(value)) = format.height
+                && !(value.is_finite() && value > 0.0)
+            {
+                return Err(OpError::InvalidFormatValue(
+                    "row height must be a positive finite twip value".to_owned(),
+                ));
+            }
         }
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
-        let rows = data
-            .rows
-            .get_mut(first as usize..=last as usize)
-            .filter(|rows| !rows.is_empty())
-            .ok_or_else(|| invalid(format!("rows {first} to {last} are outside the table")))?;
         let mut changed = false;
-        for row in rows {
-            let before = row.tr_pr.clone();
-            format_row(row, format);
-            changed |= row.tr_pr != before;
+        for (first, last, format) in formats {
+            let rows = data
+                .rows
+                .get_mut(*first as usize..=*last as usize)
+                .filter(|rows| !rows.is_empty())
+                .ok_or_else(|| invalid(format!("rows {first} to {last} are outside the table")))?;
+            for row in rows {
+                let before = row.tr_pr.clone();
+                format_row(row, format);
+                changed |= row.tr_pr != before;
+            }
         }
         if changed {
             write_table(&mut txn, &table, &data);
@@ -4387,12 +4389,12 @@ mod tests {
     }
 
     #[test]
-    fn set_row_format_changes_only_the_given_rows_and_properties() {
+    fn set_row_formats_changes_only_the_given_rows_and_properties() {
         let doc = seed_table();
         let table = TableLocator::new("body", 0);
         let set = |first, last, format: Value| {
             let format: RowFormat = serde_json::from_value(format).unwrap();
-            doc.set_row_format(&direct(), &table, first, last, &format)
+            doc.set_row_formats(&direct(), &table, &[(first, last, format)])
         };
         let before = table_value(&doc);
         set(
@@ -4428,6 +4430,15 @@ mod tests {
         ] {
             assert!(set(first, last, format).is_err());
         }
+        assert_eq!(table_value(&doc).2, rows);
+        let split = RowFormat {
+            height: None,
+            cant_split: Some(true),
+        };
+        assert!(
+            doc.set_row_formats(&direct(), &table, &[(0, 0, split.clone()), (9, 9, split)])
+                .is_err()
+        );
         assert_eq!(table_value(&doc).2, rows);
         let version = doc.yrs_doc().transact().state_vector();
         set(

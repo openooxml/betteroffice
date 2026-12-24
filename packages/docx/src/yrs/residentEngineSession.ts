@@ -51,7 +51,7 @@ import type { Comment } from '../types/content';
 import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
-import type { DocxRowHeight, DocxSvgMedia, DocxTableRowPatch } from './residentCommandProtocol';
+import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
@@ -185,8 +185,8 @@ export type ResidentEngineSession = Pick<
    * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
    */
   equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight][] | null | undefined;
-  /** Formats rows `first` to `last` of a table; an omitted property keeps its value. */
-  setRowFormat(table: YrsTableLoc, first: number, last: number, format: DocxTableRowPatch): YrsTableReceipt;
+  /** Formats rows of a table in one change; an omitted property keeps its value. */
+  setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
@@ -987,8 +987,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const heights = session.equal_row_heights(JSON.stringify(table), first, last);
       return heights === undefined ? undefined : JSON.parse(heights);
     },
-    setRowFormat: (table, first, last, format) => applyCommandMutation(table.story, () =>
-      JSON.parse(session.set_row_format(JSON.stringify(table), first, last, JSON.stringify(format)))),
+    setRowFormats: (table, formats) => applyCommandMutation(table.story, () =>
+      JSON.parse(session.set_row_formats(JSON.stringify(table), JSON.stringify(formats)))),
     beginUndoCapture: ensureUndo,
     setUndoInputTime: (span) => {
       if (span) session.set_undo_input_time(span[0], span[1]);

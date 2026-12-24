@@ -608,16 +608,16 @@ export function createPeerlessShellController(initial: Options) {
             } } });
           case 'distributeRows': {
             const originBinding = binding;
-            if (!await shownTableSizes()) return tableNotShown(originBinding);
-            const result = await submit({ kind: 'setTableProperties', payload: { op: 'equalRows' } });
+            const shown = await selectedTableSizes();
+            if ('ok' in shown) return shown;
+            const result = await submit({ kind: 'setTableProperties', payload: { op: 'equalRows', ...shown.at } });
             return result.ok || result.failure.message !== 'layout-pending' ? result : tableNotShown(originBinding);
           }
           case 'columnWidth': case 'distributeColumns': {
-            const originBinding = binding;
-            const shown = await shownTableSizes();
-            if (!shown) return tableNotShown(originBinding);
-            const { columns } = shown;
-            return submit({ kind: 'setTableProperties', payload: { op: 'columnWidth', patch: {
+            const shown = await selectedTableSizes();
+            if ('ok' in shown) return shown;
+            const { columns } = shown.sizes;
+            return submit({ kind: 'setTableProperties', payload: { op: 'columnWidth', ...shown.at, patch: {
               width: key === 'distributeColumns' ? 'equal'
                 : Math.round((args as Extract<DocxCommandArgs['tableAction'], { type: 'columnWidth' }>).width),
               ...(columns ? { paintedColumnTwips: columns } : {}),
@@ -1131,6 +1131,18 @@ export function createPeerlessShellController(initial: Options) {
    */
   const shownTableSizes = (version?: string) => whenLayout(geometryMatchesDocument, TABLE_LAYOUT_WAIT_MS).then(
     (view) => version === undefined || view.geometry?.documentVersion === version ? paintedTableSizes(view) : {}, () => null);
+  /** The shown sizes and the selection they belong to, or a failure when another cell is selected meanwhile. */
+  const selectedTableSizes = async () => {
+    const originBinding = binding;
+    const before = snapshot.view?.workerSelection;
+    const sizes = await shownTableSizes();
+    if (!sizes) return tableNotShown(originBinding);
+    const selection = snapshot.view?.workerSelection;
+    if (before && !sameParagraphs(before, selection)) {
+      return { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } } satisfies DocxCommandResult;
+    }
+    return { sizes, at: selection ? { selection } : {} };
+  };
   const exportStructuredWithPages: DocxEditorRef['exportStructuredWithPages'] = async (config) => {
     const current = await opened();
     await flush();
@@ -1474,6 +1486,11 @@ function sameIdentity(first: PeerlessViewSnapshot['identity'], second: PeerlessV
 function sameSelection(first: DocxCommandSelection, second: DocxCommandSelection | null | undefined) {
   return second && (['anchor', 'focus'] as const).every(key => first[key].story === second[key].story &&
     first[key].paraId === second[key].paraId && first[key].offset === second[key].offset);
+}
+
+/** Like `sameSelection`, but typing in between may have moved the caret. */
+function sameParagraphs(first: DocxCommandSelection, second: DocxCommandSelection | null | undefined) {
+  return second && (['anchor', 'focus'] as const).every(key => first[key].story === second[key].story && first[key].paraId === second[key].paraId);
 }
 
 function workerStyleOptions(styles: DocxDocumentReadValues['toolbarMetadata']['styles'], translate: DocxCommandEnvironment['translate']): DocxCommandEnvironment['styles'] {

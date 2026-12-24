@@ -77,6 +77,9 @@ export interface DocxTablePatch {
   justification?: 'left' | 'center' | 'right' | null;
 }
 
+/** @internal Rows `first` to `last` of a table and what to set on them. */
+export type DocxRowFormat = readonly [first: number, last: number, format: DocxTableRowPatch];
+
 /** A row property left out keeps its value. */
 export interface DocxTableRowPatch { height?: DocxRowHeight; cantSplit?: boolean }
 

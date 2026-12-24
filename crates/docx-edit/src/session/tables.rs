@@ -228,25 +228,14 @@ impl EditSessionCore {
             .map_err(EngineError::message)
     }
 
-    pub fn set_row_format(
-        &self,
-        table_json: &str,
-        first_row: u32,
-        last_row: u32,
-        format_json: &str,
-    ) -> EngineResult<String> {
+    pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
-        let format: RowFormat = serde_json::from_str(format_json).map_err(EngineError::message)?;
+        let formats: Vec<(u32, u32, RowFormat)> =
+            serde_json::from_str(formats_json).map_err(EngineError::message)?;
         let receipt = self
             .engine
             .doc()
-            .set_row_format(
-                &EditCtx::local("", ""),
-                &table,
-                first_row,
-                last_row,
-                &format,
-            )
+            .set_row_formats(&EditCtx::local("", ""), &table, &formats)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
