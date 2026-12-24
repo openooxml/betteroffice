@@ -353,7 +353,14 @@
         "left": "Izquierda",
         "center": "Centro",
         "right": "Derecha"
-      }
+      },
+      "rowHeight": "Alto de fila",
+      "heightRules": {
+        "atLeast": "Mínimo",
+        "exact": "Exacto"
+      },
+      "allowRowBreak": "Permitir dividir la fila entre páginas",
+      "columnWidth": "Ancho de columna"
     },
     "footnoteProperties": {
       "title": "Propiedades de notas al pie y notas al final",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "Activar o desactivar sin ajuste de texto",
     "height": "Alto",
     "toggleHeaderRow": "Activar o desactivar fila de encabezado",
+    "distributeRows": "Distribuir filas uniformemente",
     "distributeColumns": "Distribuir columnas uniformemente",
     "autoFit": "Ajuste automático al contenido",
     "tableProperties": "Propiedades de la tabla...",

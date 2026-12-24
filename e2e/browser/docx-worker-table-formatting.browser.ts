@@ -191,7 +191,7 @@ test('worker table properties dialog reads and applies after typing', async ({ p
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('select').first()).toHaveValue('dxa');
   await dialog.locator('select').first().selectOption('pct');
-  await dialog.locator('input[type=number]').fill('2500');
+  await dialog.locator('input[type=number]').first().fill('2500');
   await dialog.locator('select').nth(1).selectOption('center');
   await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(dialog).toBeHidden();

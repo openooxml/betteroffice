@@ -20,6 +20,8 @@ import type { DocxCommandEnvironment } from '../../../commands/evaluate';
 import type { DocxCommandArgs, DocxCommandId, DocxCommandResult, DocxImageTransform } from '../../../commands/types';
 import type { DocxCommentInsertion, DocxDocumentChange, DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
+import { paintedTableSizes } from './tableResize';
+import type { TableSizeChange, TableSizes } from '../../dialogs/TablePropertiesDialog';
 import { geometryMatchesDocument, type PeerlessViewSnapshot } from './viewStore';
 import { sameShellView } from './shellSnapshot';
 import { readWorkerSelection } from './clipboard';
@@ -109,7 +111,8 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   openSplitCell?(defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>): void;
   openTableProperties?(initialProps: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null },
-    apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }) => Promise<DocxCommandResult>): void;
+    apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }, change?: TableSizeChange) => Promise<DocxCommandResult>,
+    sizes: TableSizes): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -227,7 +230,8 @@ export function createPeerlessShellController(initial: Options) {
       tableActions: new Set(['selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
-        'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
+        'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
+        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
       selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? null,
         fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? null } : null,
@@ -591,6 +595,29 @@ export function createPeerlessShellController(initial: Options) {
             const props = (args as { props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } }).props;
             return submit({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
           }
+          case 'rowHeight': {
+            const { height, rule } = args as Extract<DocxCommandArgs['tableAction'], { type: 'rowHeight' }>;
+            return submit({ kind: 'setTableProperties', payload: { op: 'rows', patch: {
+              height: height === null || rule === 'auto' ? 'auto' : rule === 'exact' ? { exact: Math.round(height) } : { atLeast: Math.round(height) },
+            } } });
+          }
+          case 'rowCantSplit':
+            return submit({ kind: 'setTableProperties', payload: { op: 'rows', patch: {
+              cantSplit: (args as Extract<DocxCommandArgs['tableAction'], { type: 'rowCantSplit' }>).cantSplit,
+            } } });
+          case 'distributeRows': {
+            const { rows } = paintedTableSizes(snapshot.view);
+            if (!rows) return { ok: false, failure: { code: 'command-failed', message: 'Some rows of the table are not laid out yet.' } };
+            return submit({ kind: 'setTableProperties', payload: { op: 'equalRows', patch: { paintedRowTwips: rows } } });
+          }
+          case 'columnWidth': case 'distributeColumns': {
+            const { columns } = paintedTableSizes(snapshot.view);
+            return submit({ kind: 'setTableProperties', payload: { op: 'columnWidth', patch: {
+              width: key === 'distributeColumns' ? 'equal'
+                : Math.round((args as Extract<DocxCommandArgs['tableAction'], { type: 'columnWidth' }>).width),
+              ...(columns ? { paintedColumnTwips: columns } : {}),
+            } } });
+          }
           case 'openTableProperties': {
             if (!options.openTableProperties) break;
             const deferred = commands.defer('tableAction', args as DocxCommandArgs['tableAction'], 'selection');
@@ -605,9 +632,16 @@ export function createPeerlessShellController(initial: Options) {
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            options.openTableProperties(opened.value.properties, (props) =>
-              deferred.complete(() => applyQuery(opened, { kind: 'setTableProperties',
-                payload: { op: 'patch', patch: props, expectVersion: opened.version, selection: captured } })));
+            const { rowIndex, rowHeight, rowCantSplit, columnWidth } = snapshot.view?.editState?.tableContext ?? {};
+            const { rows, columns } = paintedTableSizes(snapshot.view);
+            options.openTableProperties(opened.value.properties, (props, change) => deferred.complete(() => {
+              const at = { expectVersion: opened.version, selection: captured };
+              return applyQuery(opened, { kind: 'setTableProperties', payload: !change ? { op: 'patch', patch: props, ...at }
+                : { op: 'format', ...at, patch: { table: props, ...(change.rows ? { rows: change.rows } : {}),
+                  ...(change.columnWidth === undefined ? {}
+                    : { columnWidth: { width: change.columnWidth, ...(columns ? { paintedColumnTwips: columns } : {}) } }) } } });
+            }), { rowHeight, rowCantSplit, columnWidth,
+              shownRowHeight: rowIndex === undefined ? undefined : rows?.[rowIndex] });
             return { ok: true, status: 'opened' };
           }
           default: break;

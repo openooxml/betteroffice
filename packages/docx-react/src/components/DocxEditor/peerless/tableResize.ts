@@ -1,6 +1,6 @@
 import { tableRowEdges, type TableCellBox, type TableRowEdge } from '../internals/tableRowEdges';
 import type { PeerlessPropertyIntent } from './inputEvents';
-import type { PeerlessFrameGeometry } from './viewStore';
+import type { PeerlessFrameGeometry, PeerlessViewSnapshot } from './viewStore';
 
 /** Twips per layout pixel. */
 const TWIPS_PER_PX = 15;
@@ -95,6 +95,37 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
     }
   }
   return handles;
+}
+
+/**
+ * @internal Sizes in twips the table at the selection is shown at: one per grid column, and one per
+ * row over every page the row is on. Either is missing while a part of the table is not laid out.
+ */
+export function paintedTableSizes(view: Pick<PeerlessViewSnapshot, 'geometry' | 'editState'> | null | undefined): { rows?: number[]; columns?: number[] } {
+  const context = view?.editState?.tableContext;
+  const objects = presentedObjects(view?.geometry);
+  if (!context || !objects) return {};
+  const heights = new Array<number>(context.rowCount).fill(0);
+  const pages = new Map<number, number[][]>();
+  for (const { kind, cell, rects } of objects.objects) {
+    if (kind !== 'cell' || cell?.table !== `${context.story}#${context.tableIndex}` || !cell.exact) continue;
+    let height = 0;
+    for (const rect of rects) {
+      if (!rect.repeatedHeader) height += rect.height;
+      const edges = pages.get(rect.pageIndex) ?? Array.from({ length: context.columnCount + 1 }, () => []);
+      pages.set(rect.pageIndex, edges);
+      edges[cell.column]?.push(rect.x);
+      edges[cell.column + cell.colspan]?.push(rect.x + rect.width);
+    }
+    if (cell.rowspan === 1) heights[cell.row] = Math.max(heights[cell.row] ?? 0, height);
+  }
+  const twips = (sizes: number[]) => sizes.map((size) => Math.round(size * TWIPS_PER_PX));
+  const shown = (sizes: number[], count: number) => sizes.length === count && sizes.every((size) => size > 0);
+  const columns = [...pages.values()].map((edges) => {
+    const at = edges.map((seen) => seen.reduce((sum, x) => sum + x, 0) / seen.length);
+    return at.slice(1).map((x, column) => x - at[column]!);
+  }).find((widths) => shown(widths, context.columnCount));
+  return { ...(shown(heights, context.rowCount) ? { rows: twips(heights) } : {}), ...(columns ? { columns: twips(columns) } : {}) };
 }
 
 /** @internal The handle whose border is nearest page-local `x`, `y` on `pageIndex`, within `tolerance` px. */

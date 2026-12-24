@@ -1,8 +1,10 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
 import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import type {
+  DocxColumnWidthPatch,
   DocxCommandIntent,
   DocxCommandSelection,
+  DocxTableRowPatch,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
 } from './residentCommandProtocol';
@@ -16,7 +18,14 @@ export type TableCommandKind =
 
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
 
+export const MIN_COLUMN_TWIPS = 300;
+/** Painted columns within this of the stored grid count as the same width. */
+const PAINTED_GRID_TOLERANCE_TWIPS = 30;
+
 export interface DocxTableCommandTarget {
+  /** Width of every column once the command is applied. */
+  columnWidths?: number[];
+  rowFormat?: { first: number; last: number; format: DocxTableRowPatch };
   focused: YrsCellLoc;
   range: YrsTableRange;
   table: YrsTableLoc;
@@ -112,6 +121,54 @@ export function liveTableAncestors(engine: DocxWorkerCommandEngine, story: strin
   return tables;
 }
 
+type TableFormat = Extract<Extract<TableCommandIntent, { kind: 'setTableProperties' }>['payload'], { op: 'format' }>['patch'];
+
+function tableFormat(payload: Extract<TableCommandIntent, { kind: 'setTableProperties' }>['payload']): TableFormat {
+  switch (payload.op) {
+    case 'patch': return { table: payload.patch };
+    case 'rows': return { rows: payload.patch };
+    case 'columnWidth': return { columnWidth: payload.patch };
+    case 'equalRows': return {};
+    case 'format': return payload.patch;
+  }
+}
+
+/** The rows or columns `range` covers, or all `count` of them when it covers one. */
+function sharedSpan(range: YrsTableRange, axis: 'row' | 'column', count: number): [number, number] {
+  const first = Math.min(range.anchor[axis], range.head[axis]);
+  const last = Math.max(range.anchor[axis], range.head[axis]);
+  return first === last ? [0, count - 1] : [first, last];
+}
+
+/**
+ * The width of every column after `width` is given to the columns `range` covers. Fixing the layout
+ * stops autofit, so the other columns keep the widths they are shown at.
+ */
+function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width, paintedColumnTwips: painted }: DocxColumnWidthPatch):
+  { columnWidths: number[] } | { reason: string } {
+  const stored = data.grid ?? [];
+  const refit = painted?.length === stored.length &&
+    painted.some((shown, column) => !(Math.abs(shown - Number(stored[column])) <= PAINTED_GRID_TOLERANCE_TWIPS));
+  const grid: readonly unknown[] = refit ? painted : stored;
+  const { columns } = tableAnchors(data);
+  if (grid.length !== columns || !grid.every((n): n is number => typeof n === 'number' && n > 0)) {
+    return { reason: 'invalid-cell-target' };
+  }
+  const columnWidths = [...grid];
+  if (width === 'equal') {
+    const [first, last] = sharedSpan(range, 'column', columns);
+    const count = last - first + 1;
+    const total = grid.slice(first, last + 1).reduce((sum, column) => sum + column, 0);
+    for (let index = 0; index < count; index += 1) {
+      columnWidths[first + index] = Math.round(total * (index + 1) / count) - Math.round(total * index / count);
+    }
+    if (total / count < MIN_COLUMN_TWIPS) return { reason: 'invalid-table-size' };
+  } else {
+    columnWidths.fill(width, Math.min(range.anchor.column, range.head.column), Math.max(range.anchor.column, range.head.column) + 1);
+  }
+  return { columnWidths };
+}
+
 export function preflightTableCommand(
   engine: DocxWorkerCommandEngine,
   command: TableCommandIntent,
@@ -144,6 +201,25 @@ export function preflightTableCommand(
   if (command.kind === 'setTableProperties' && command.payload.expectVersion !== undefined &&
     command.payload.expectVersion !== engine.proposalEngine.version()) {
     return { reason: 'stale-version' };
+  }
+  if (command.kind === 'setTableProperties' && command.payload.op !== 'patch') {
+    const data = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
+    if (!data || isUnavailableTablePayload(data)) return { reason: 'invalid-cell-target' };
+    const { range } = resolved;
+    if (command.payload.op === 'equalRows') {
+      const painted = command.payload.patch.paintedRowTwips;
+      if (painted.length !== data.rows.length) return { reason: 'stale-version' };
+      const [first, last] = sharedSpan(range, 'row', painted.length);
+      // The tallest row: at a smaller height its content would keep it taller than the others.
+      const height = Math.round(painted.slice(first, last + 1).reduce((tallest, row) => Math.max(tallest, row), 0));
+      return { target: { ...resolved, near: null, rowFormat: { first, last, format: { height: { atLeast: height } } } } };
+    }
+    const { rows, columnWidth } = tableFormat(command.payload);
+    const widths = columnWidth && changedColumnWidths(data, range, columnWidth);
+    if (widths && 'reason' in widths) return widths;
+    const rowFormat = rows && { first: Math.min(range.anchor.row, range.head.row),
+      last: Math.max(range.anchor.row, range.head.row), format: rows };
+    return { target: { ...resolved, near: null, ...widths, ...(rowFormat ? { rowFormat } : {}) } };
   }
   const removes = command.kind === 'deleteTable' || command.kind === 'deleteTableRow' || command.kind === 'deleteTableColumn';
   return { target: { ...resolved, near: removes ? nearTable(engine, resolved.table) : null } };
@@ -311,9 +387,16 @@ export function applyTableCommand(
     case 'setTableBorders':
       engine.setCellBorders(target.range, command.payload.borders);
       break;
-    case 'setTableProperties':
-      engine.setTableProperties(target.table, command.payload.patch);
+    case 'setTableProperties': {
+      const { table } = tableFormat(command.payload);
+      const { columnWidths, rowFormat } = target;
+      const fixed = columnWidths && { tableLayout: 'fixed' as const, widthType: 'dxa',
+        width: Math.round(columnWidths.reduce((sum, width) => sum + width, 0)) };
+      if (fixed || table) engine.setTableProperties(target.table, { ...fixed, ...table });
+      columnWidths?.forEach((width, column) => engine.setColumnWidth({ ...target.focused, column }, width));
+      if (rowFormat) engine.setRowFormat(target.table, rowFormat.first, rowFormat.last, rowFormat.format);
       break;
+    }
   }
   if (engine.proposalEngine.version() !== version) state.storedMarks = null;
 }

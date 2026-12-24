@@ -353,7 +353,14 @@
         "left": "左揃え",
         "center": "中央揃え",
         "right": "右揃え"
-      }
+      },
+      "rowHeight": "行の高さ",
+      "heightRules": {
+        "atLeast": "最小値",
+        "exact": "固定値"
+      },
+      "allowRowBreak": "行の途中で改ページする",
+      "columnWidth": "列の幅"
     },
     "footnoteProperties": {
       "title": "脚注と文末脚注のプロパティ",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "折り返しなしの切り替え",
     "height": "高さ",
     "toggleHeaderRow": "見出し行の切り替え",
+    "distributeRows": "行の高さを均等にする",
     "distributeColumns": "列の幅を均等にする",
     "autoFit": "内容に合わせて自動調整",
     "tableProperties": "表のプロパティ…",

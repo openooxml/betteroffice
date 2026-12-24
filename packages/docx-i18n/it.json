@@ -353,7 +353,14 @@
         "left": "Sinistra",
         "center": "Al centro",
         "right": "Destra"
-      }
+      },
+      "rowHeight": "Altezza riga",
+      "heightRules": {
+        "atLeast": "Almeno",
+        "exact": "Esatta"
+      },
+      "allowRowBreak": "Consenti la divisione della riga tra le pagine",
+      "columnWidth": "Larghezza colonna"
     },
     "footnoteProperties": {
       "title": "Proprietà note a piè di pagina e di chiusura",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "Attiva/disattiva testo non a capo",
     "height": "Altezza",
     "toggleHeaderRow": "Attiva/disattiva riga di intestazione",
+    "distributeRows": "Distribuisci righe uniformemente",
     "distributeColumns": "Distribuisci colonne uniformemente",
     "autoFit": "Adatta al contenuto",
     "tableProperties": "Proprietà tabella...",

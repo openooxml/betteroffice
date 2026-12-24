@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent } from './tableResize';
+import { paintedTableSizes, tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent } from './tableResize';
 import type { PeerlessFrameGeometry } from './viewStore';
 
 type Cell = { story: string; row: number; column: number; colspan?: number; rects: { pageIndex: number; x: number; y: number; width: number; height: number }[] };
@@ -32,6 +32,16 @@ test('column borders and the right edge sit on the cell edges and span the fragm
   ]);
   expect(handles[0]).toMatchObject({ minDelta: -188, maxDelta: 188 });
   expect(handles[2]).toMatchObject({ minDelta: -188, maxDelta: Infinity });
+});
+
+test('the sizes a table is shown at add up a row split across pages and need every row', () => {
+  const split = grid(1, 900).map((cell) => ({ ...cell, rects: [...cell.rects, { ...cell.rects[0]!, pageIndex: 1, y: 96, height: 30 }] }));
+  const editState = { tableContext: { story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 3 } };
+  const sizes = (cells: Cell[]) => paintedTableSizes({ geometry: geometry(cells), editState } as never);
+  expect(sizes([...grid(0, 880), ...split])).toEqual({ rows: [300, 750], columns: [3120, 3120, 3120] });
+  expect(sizes(grid(0, 880))).toEqual({ columns: [3120, 3120, 3120] });
+  expect(sizes(grid(0, 880).slice(1))).toEqual({});
+  expect(paintedTableSizes(null)).toEqual({});
 });
 
 test('a table split across pages gets handles per page fragment and only on the pages asked for', () => {

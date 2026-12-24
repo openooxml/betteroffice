@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::args::{edit_ctx, loc_index, parse_any_object, writable_story};
 use super::{EditSessionCore, EngineError, EngineResult};
-use crate::{CellLoc, EditCtx, EditingDoc, Position, TableLocator, TableRange};
+use crate::{CellLoc, EditCtx, EditingDoc, Position, RowFormat, TableLocator, TableRange};
 
 impl EditSessionCore {
     #[allow(clippy::too_many_arguments)]
@@ -201,6 +201,29 @@ impl EditSessionCore {
             .engine
             .doc()
             .set_row_height(&EditCtx::local("", ""), &at, height_twips, rule)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn set_row_format(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+        format_json: &str,
+    ) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let format: RowFormat = serde_json::from_str(format_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .set_row_format(
+                &EditCtx::local("", ""),
+                &table,
+                first_row,
+                last_row,
+                &format,
+            )
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }

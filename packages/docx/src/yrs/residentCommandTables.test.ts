@@ -5,7 +5,9 @@ import {
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import type { YrsCellBorders } from './index';
+import { projectDocxEditState } from './residentCommandEditState';
 import { tableAnchors, type TablePayload } from './storyPlainText';
+import { unzipContainer } from '../wasm/opc';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const cell = (text: string, properties = '') => `<w:tc><w:tcPr>${properties}</w:tcPr>${paragraph(text)}</w:tc>`;
@@ -456,6 +458,99 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   expect(execute(arm, tableCommand(arm, 'setTableProperties', {
     op: 'patch', patch: { justification: 'right' }, suggesting: { name: 'W', date: '2026-01-01' },
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+}, TIMEOUT);
+
+test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
+  const arm = await inCell('C');
+  const rows = () => payload(arm)!.rows.map(({ trPr }) => [trPr?.height ?? null, trPr?.heightRule ?? null,
+    (trPr?._originalFormatting as { cantSplit?: boolean } | null)?.cantSplit ?? false]);
+  const set = (patch: Record<string, unknown>) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'rows', patch })).status;
+  const plain = [null, null, false];
+  expect(set({ height: { exact: 567 }, cantSplit: true })).toBe('applied');
+  expect(rows()).toEqual([plain, [567, 'exact', true]]);
+  expect(projectDocxEditState(arm.engine, arm.state).tableContext).toMatchObject({ rowIndex: 1,
+    rowHeight: { exact: 567 }, rowCantSplit: true, columnWidth: 2000 });
+  expect(set({ height: { atLeast: 600 } })).toBe('applied');
+  expect(rows()).toEqual([plain, [600, 'atLeast', true]]);
+  expect(set({ height: 'auto', cantSplit: false })).toBe('applied');
+  expect(rows()).toEqual([plain, plain]);
+  expect(undo(arm).status).toBe('applied');
+  expect(rows()).toEqual([plain, [600, 'atLeast', true]]);
+  selectCells(arm, [0, 0], [1, 0]);
+  expect(set({ height: { atLeast: 700 } })).toBe('applied');
+  expect(rows()).toEqual([[700, 'atLeast', false], [700, 'atLeast', true]]);
+}, TIMEOUT);
+
+test('equal_rows_take_the_height_of_the_tallest_one', async () => {
+  const arm = await inCell();
+  const equal = (paintedRowTwips: number[]) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'equalRows', patch: { paintedRowTwips } }));
+  expect(equal([400, 801, 5]).status).toBe('refused');
+  expect(equal([400, 801]).status).toBe('applied');
+  expect(payload(arm)!.rows.map(({ trPr }) => [trPr?.height, trPr?.heightRule])).toEqual([[801, 'atLeast'], [801, 'atLeast']]);
+}, TIMEOUT);
+
+test('column_width_starts_from_the_shown_widths_and_keeps_the_other_columns', async () => {
+  const arm = await inCell('B');
+  const set = (patch: Record<string, unknown>) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'columnWidth', patch })).status;
+  expect(set({ width: 1134, paintedColumnTwips: [3000, 1500] })).toBe('applied');
+  expect(payload(arm)).toMatchObject({ grid: [3000, 1134], tblPr: { width: 4134, widthType: 'dxa', tableLayout: 'fixed' } });
+  expect(payload(arm)!.rows.map(({ cells }) => cells.map(({ tcPr }) => tcPr?.width))).toEqual([[3000, 1134], [3000, 1134]]);
+  expect(set({ width: 'equal' })).toBe('applied');
+  expect(payload(arm)!.grid).toEqual([2067, 2067]);
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)!.grid).toEqual([3000, 1134]);
+}, TIMEOUT);
+
+test('row_and_column_size_commands_refuse_bad_payloads', async () => {
+  const arm = await inCell();
+  for (const extra of [
+    { op: 'rows', patch: {} }, { op: 'rows', patch: { height: 500 } }, { op: 'rows', patch: { height: { atLeast: 0 } } },
+    { op: 'rows', patch: { height: { atLeast: 500, exact: 500 } } }, { op: 'rows', patch: { height: { exact: 31681 } } },
+    { op: 'rows', patch: { cantSplit: 'yes' } }, { op: 'equalRows', patch: {} }, { op: 'equalRows', patch: { paintedRowTwips: [0, 1] } },
+    { op: 'columnWidth', patch: {} }, { op: 'columnWidth', patch: { width: 299 } }, { op: 'columnWidth', patch: { width: 'half' } },
+  ]) {
+    expect(execute(arm, tableCommand(arm, 'setTableProperties', extra))).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+}, TIMEOUT);
+
+test('row_height_and_page_splitting_survive_a_save', async () => {
+  const properties = '<w:trPr><w:cantSplit/><w:trHeight w:val="400"/></w:trPr>';
+  const xml = paragraph('Before') + table([cell('A') + cell('B'), cell('C') + cell('D')]).replace('<w:tr>', `<w:tr>${properties}`) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml: xml });
+  await inCellOn(arm, 'C');
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'rows', patch: { height: { exact: 567 }, cantSplit: true } })).status).toBe('applied');
+  await inCellOn(arm, 'A');
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'rows', patch: { cantSplit: false } })).status).toBe('applied');
+  const saved = await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false });
+  const out = new TextDecoder().decode(unzipContainer(new Uint8Array(saved))['word/document.xml']);
+  const rows = out.match(/<w:tr[ >].*?<\/w:tr>/gs)!;
+  expect(rows[0]).not.toContain('<w:cantSplit');
+  expect(rows[0]).toContain('w:val="400"');
+  expect(rows[1]).toContain('<w:cantSplit/>');
+  expect(rows[1]).toMatch(/<w:trHeight (?=[^>]*w:val="567")(?=[^>]*w:hRule="exact")/);
+}, TIMEOUT);
+
+test('several_table_formats_apply_and_undo_as_one_step_or_not_at_all', async () => {
+  const arm = await inCell('B');
+  const before = JSON.stringify(payload(arm));
+  const format = (patch: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format', patch, ...extra }));
+  const table = { width: 2500, widthType: 'pct' };
+  for (const patch of [{}, { table, borders: {} }, { table: { width: -5 } }, { table, rows: {} }, { table, columnWidth: { width: 299 } }]) {
+    expect(format(patch), JSON.stringify(patch)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+  expect(format({ table, columnWidth: { width: 'equal', paintedColumnTwips: [200, 200] } }))
+    .toMatchObject({ status: 'refused', reason: 'invalid-table-size' });
+  expect(format({ table, rows: { cantSplit: true } }, { expectVersion: 'stale' })).toMatchObject({ status: 'refused', reason: 'stale-version' });
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(format({ table, rows: { height: { exact: 567 } }, columnWidth: { width: 1134 } }).status).toBe('applied');
+  const after = payload(arm)!;
+  expect(after).toMatchObject({ grid: [2000, 1134], tblPr: { tableLayout: 'fixed', width: 2500, widthType: 'pct' } });
+  expect(after.rows.map(({ trPr }) => trPr?.height ?? null)).toEqual([567, null]);
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(payload(arm)).toEqual(after);
 }, TIMEOUT);
 
 test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_mutation', async () => {

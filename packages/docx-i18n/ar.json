@@ -353,7 +353,14 @@
         "left": "يسار",
         "center": "توسيط",
         "right": "يمين"
-      }
+      },
+      "rowHeight": "ارتفاع الصف",
+      "heightRules": {
+        "atLeast": "على الأقل",
+        "exact": "تمامًا"
+      },
+      "allowRowBreak": "السماح بتقسيم الصف عبر الصفحات",
+      "columnWidth": "عرض العمود"
     },
     "footnoteProperties": {
       "title": "خصائص الحواشي السفلية والتعليقات الختامية",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "تبديل عدم الالتفاف",
     "height": "الارتفاع",
     "toggleHeaderRow": "تبديل صف الرأس",
+    "distributeRows": "توزيع الصفوف بالتساوي",
     "distributeColumns": "توزيع الأعمدة بالتساوي",
     "autoFit": "احتواء تلقائي حسب المحتويات",
     "tableProperties": "خصائص الجدول…",

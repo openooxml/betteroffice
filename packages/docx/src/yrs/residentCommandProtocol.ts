@@ -68,6 +68,21 @@ export interface DocxStoredMarks {
   delta: YrsInlineFormatDelta;
 }
 
+/** A row height in twips, or `auto` for the height its content needs. */
+export type DocxRowHeight = 'auto' | { atLeast: number } | { exact: number };
+
+export interface DocxTablePatch {
+  width?: number | null;
+  widthType?: string | null;
+  justification?: 'left' | 'center' | 'right' | null;
+}
+
+/** A row property left out keeps its value. */
+export interface DocxTableRowPatch { height?: DocxRowHeight; cantSplit?: boolean }
+
+/** `paintedColumnTwips` holds the width each grid column is shown at, which autofit can move away from the stored grid. */
+export interface DocxColumnWidthPatch { width: number | 'equal'; paintedColumnTwips?: number[] }
+
 export interface DocxCommandTableContext {
   story: string;
   tableIndex: number;
@@ -82,6 +97,12 @@ export interface DocxCommandTableContext {
   rowSpan?: number;
   columnSpan?: number;
   justification?: string;
+  /** Height of the row at `rowIndex`. */
+  rowHeight?: DocxRowHeight;
+  /** Whether the row at `rowIndex` stays on one page. */
+  rowCantSplit?: boolean;
+  /** Stored width in twips of the column at `columnIndex`. */
+  columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
 }
@@ -378,7 +399,18 @@ export interface DocxCommandPayloads {
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
-  setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
+  /**
+   * `rows` and `columnWidth` change the selected rows and columns. `equalRows` and the width `equal`
+   * even out the selected rows or columns, or all of them when only one is selected. `format` applies
+   * several of these as one undo step.
+   */
+  setTableProperties: DocxSelectionIntent & { expectVersion?: string } & (
+    | { op: 'patch'; patch: DocxTablePatch }
+    | { op: 'rows'; patch: DocxTableRowPatch }
+    | { op: 'equalRows'; patch: { paintedRowTwips: number[] } }
+    | { op: 'columnWidth'; patch: DocxColumnWidthPatch }
+    | { op: 'format'; patch: { table?: DocxTablePatch; rows?: DocxTableRowPatch; columnWidth?: DocxColumnWidthPatch } }
+  );
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };
   insertPageBreak: DocxSelectionIntent;

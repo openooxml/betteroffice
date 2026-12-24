@@ -353,7 +353,14 @@
         "left": "左对齐",
         "center": "居中",
         "right": "右对齐"
-      }
+      },
+      "rowHeight": "行高",
+      "heightRules": {
+        "atLeast": "最小值",
+        "exact": "固定值"
+      },
+      "allowRowBreak": "允许跨页断行",
+      "columnWidth": "列宽"
     },
     "footnoteProperties": {
       "title": "脚注和尾注属性",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "切换文本换行",
     "height": "高度",
     "toggleHeaderRow": "切换标题行",
+    "distributeRows": "平均分布各行",
     "distributeColumns": "平均分布各列",
     "autoFit": "根据内容自动调整",
     "tableProperties": "表格属性...",

@@ -353,7 +353,14 @@
         "left": "左",
         "center": "置中",
         "right": "右"
-      }
+      },
+      "rowHeight": "列高",
+      "heightRules": {
+        "atLeast": "最小高度",
+        "exact": "固定高度"
+      },
+      "allowRowBreak": "允許列跨頁分割",
+      "columnWidth": "欄寬"
     },
     "footnoteProperties": {
       "title": "註腳與章節附註內容",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "切換不換列",
     "height": "高度",
     "toggleHeaderRow": "切換標題列",
+    "distributeRows": "平均分配列高",
     "distributeColumns": "平均分配欄寬",
     "autoFit": "依內容自動調整",
     "tableProperties": "表格內容…",

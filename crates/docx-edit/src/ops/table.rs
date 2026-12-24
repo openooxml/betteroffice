@@ -165,6 +165,24 @@ struct CellData {
     story: String,
 }
 
+/// Row properties to set; an omitted one keeps its value.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RowFormat {
+    pub height: Option<RowHeight>,
+    /// Keeps the row on one page (`w:cantSplit`).
+    pub cant_split: Option<bool>,
+}
+
+/// A row height in twips; `Auto` removes the row's own height.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RowHeight {
+    Auto,
+    AtLeast(f64),
+    Exact(f64),
+}
+
 #[derive(Clone, Debug)]
 struct RowData {
     tr_pr: HashMap<String, Any>,
@@ -1314,6 +1332,34 @@ fn selected_anchors(data: &TableData, range: &TableRange) -> OpResult<Vec<CellAn
                 && anchor.column + anchor.colspan <= rect.right
         })
         .collect())
+}
+
+fn format_row(row: &mut RowData, format: &RowFormat) {
+    let height = match format.height {
+        Some(RowHeight::AtLeast(value)) => Some((value, "atLeast")),
+        Some(RowHeight::Exact(value)) => Some((value, "exact")),
+        _ => None,
+    };
+    if let Some((value, rule)) = height {
+        row.tr_pr.insert("height".to_owned(), Any::Number(value));
+        row.tr_pr.insert("heightRule".to_owned(), Any::from(rule));
+    } else if format.height.is_some() {
+        row.tr_pr.remove("height");
+        row.tr_pr.remove("heightRule");
+    }
+    if let Some(cant_split) = format.cant_split {
+        let mut original = match row.tr_pr.get("_originalFormatting") {
+            Some(Any::Map(original)) => original.as_ref().clone(),
+            _ => HashMap::new(),
+        };
+        if cant_split {
+            original.insert("cantSplit".to_owned(), Any::Bool(true));
+        } else {
+            original.remove("cantSplit");
+        }
+        row.tr_pr
+            .insert("_originalFormatting".to_owned(), Any::Map(original.into()));
+    }
 }
 
 fn reset_cell_spans(mut cell: CellData) -> CellData {
@@ -3205,6 +3251,43 @@ impl EditingDoc {
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
+    /// Formats the rows `first..=last` of a table.
+    pub fn set_row_format(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        first: u32,
+        last: u32,
+        format: &RowFormat,
+    ) -> OpResult<TableReceipt> {
+        if let Some(RowHeight::AtLeast(value) | RowHeight::Exact(value)) = format.height
+            && !(value.is_finite() && value > 0.0)
+        {
+            return Err(OpError::InvalidFormatValue(
+                "row height must be a positive finite twip value".to_owned(),
+            ));
+        }
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let rows = data
+            .rows
+            .get_mut(first as usize..=last as usize)
+            .filter(|rows| !rows.is_empty())
+            .ok_or_else(|| invalid(format!("rows {first} to {last} are outside the table")))?;
+        for row in rows {
+            format_row(row, format);
+        }
+        write_table(&mut txn, &table, &data);
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
     /// Sets the table-wide preferred width in twips (`tblPr.widthType = dxa`).
     pub fn set_table_width(
         &self,
@@ -4277,6 +4360,51 @@ mod tests {
         );
         let (_, _, rows) = table_value(&doc);
         assert_eq!(rows[0]["trPr"]["height"].as_f64(), Some(400.0));
+    }
+
+    #[test]
+    fn set_row_format_changes_only_the_given_rows_and_properties() {
+        let doc = seed_table();
+        let table = TableLocator::new("body", 0);
+        let set = |first, last, format: Value| {
+            let format: RowFormat = serde_json::from_value(format).unwrap();
+            doc.set_row_format(&direct(), &table, first, last, &format)
+        };
+        let before = table_value(&doc);
+        set(
+            1,
+            1,
+            serde_json::json!({"height": {"exact": 500}, "cantSplit": true}),
+        )
+        .unwrap();
+        let (tbl_pr, grid, rows) = table_value(&doc);
+        assert_eq!((&tbl_pr, &grid), (&before.0, &before.1));
+        assert_eq!(rows[0], before.2[0]);
+        assert_eq!(rows[1]["trPr"]["height"].as_f64(), Some(500.0));
+        assert_eq!(rows[1]["trPr"]["heightRule"], "exact");
+        assert_eq!(rows[1]["trPr"]["_originalFormatting"]["cantSplit"], true);
+        set(0, 1, serde_json::json!({"height": "auto"})).unwrap();
+        let (_, _, rows) = table_value(&doc);
+        for row in rows.as_array().unwrap() {
+            assert!(row["trPr"].get("height").is_none());
+            assert!(row["trPr"].get("heightRule").is_none());
+        }
+        assert_eq!(rows[1]["trPr"]["_originalFormatting"]["cantSplit"], true);
+        set(1, 1, serde_json::json!({"cantSplit": false})).unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert!(
+            rows[1]["trPr"]["_originalFormatting"]
+                .get("cantSplit")
+                .is_none()
+        );
+        for (first, last, format) in [
+            (0, 99, serde_json::json!({"cantSplit": true})),
+            (1, 0, serde_json::json!({"cantSplit": true})),
+            (0, 0, serde_json::json!({"height": {"atLeast": 0}})),
+        ] {
+            assert!(set(first, last, format).is_err());
+        }
+        assert_eq!(table_value(&doc).2, rows);
     }
 
     #[test]

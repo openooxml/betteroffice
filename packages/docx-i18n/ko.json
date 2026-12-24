@@ -353,7 +353,14 @@
         "left": "왼쪽",
         "center": "가운데",
         "right": "오른쪽"
-      }
+      },
+      "rowHeight": "행 높이",
+      "heightRules": {
+        "atLeast": "최소",
+        "exact": "고정"
+      },
+      "allowRowBreak": "페이지 끝에서 행을 자동으로 나누기",
+      "columnWidth": "열 너비"
     },
     "footnoteProperties": {
       "title": "각주 및 미주 속성",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "줄 바꿈 안 함 설정/해제",
     "height": "높이",
     "toggleHeaderRow": "머리글 행 설정/해제",
+    "distributeRows": "행 높이를 같게 배분",
     "distributeColumns": "열 너비를 같게 배분",
     "autoFit": "내용에 자동 맞춤",
     "tableProperties": "표 속성...",

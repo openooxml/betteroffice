@@ -353,7 +353,14 @@
         "left": "Links",
         "center": "Centreren",
         "right": "Rechts"
-      }
+      },
+      "rowHeight": "Rijhoogte",
+      "heightRules": {
+        "atLeast": "Ten minste",
+        "exact": "Exact"
+      },
+      "allowRowBreak": "Rij over pagina's verdelen toestaan",
+      "columnWidth": "Kolombreedte"
     },
     "footnoteProperties": {
       "title": "Eigenschappen van voet- en eindnoten",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "Niet-teruglopen in-/uitschakelen",
     "height": "Hoogte",
     "toggleHeaderRow": "Koprij in-/uitschakelen",
+    "distributeRows": "Rijen gelijkmatig verdelen",
     "distributeColumns": "Kolommen gelijkmatig verdelen",
     "autoFit": "Automatisch aanpassen aan inhoud",
     "tableProperties": "Tabeleigenschappen…",

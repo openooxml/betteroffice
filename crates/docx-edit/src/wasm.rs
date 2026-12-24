@@ -1782,6 +1782,21 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Sets the properties the JSON object `format_json` ([`RowFormat`](crate::RowFormat))
+    /// holds on rows `first_row` to `last_row` of the table `table_json`
+    /// ([`TableLocator`]) names. Always a plain local edit.
+    pub fn set_row_format(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+        format_json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_row_format(table_json, first_row, last_row, format_json)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the preferred width, in twips, of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit. Errors unless
     /// `width_twips` is finite and positive.

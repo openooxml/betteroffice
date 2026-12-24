@@ -353,7 +353,14 @@
         "left": "Left",
         "center": "Center",
         "right": "Right"
-      }
+      },
+      "rowHeight": "Row height",
+      "heightRules": {
+        "atLeast": "At least",
+        "exact": "Exactly"
+      },
+      "allowRowBreak": "Allow row to break across pages",
+      "columnWidth": "Column width"
     },
     "footnoteProperties": {
       "title": "Footnote & Endnote Properties",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "Toggle no-wrap",
     "height": "Height",
     "toggleHeaderRow": "Toggle header row",
+    "distributeRows": "Distribute rows evenly",
     "distributeColumns": "Distribute columns evenly",
     "autoFit": "Auto-fit to contents",
     "tableProperties": "Table properties...",

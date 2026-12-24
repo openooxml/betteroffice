@@ -353,7 +353,14 @@
         "left": "बाएं",
         "center": "केंद्र",
         "right": "दाएं"
-      }
+      },
+      "rowHeight": "पंक्ति की ऊंचाई",
+      "heightRules": {
+        "atLeast": "कम से कम",
+        "exact": "ठीक"
+      },
+      "allowRowBreak": "पंक्ति को पृष्ठों के बीच विभाजित होने दें",
+      "columnWidth": "स्तंभ की चौड़ाई"
     },
     "footnoteProperties": {
       "title": "पाद-टिप्पणी और अंत-टिप्पणी की विशेषताएँ",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "नो-रैप टॉगल करें",
     "height": "ऊंचाई",
     "toggleHeaderRow": "हेडर पंक्ति टॉगल करें",
+    "distributeRows": "पंक्तियों को समान रूप से वितरित करें",
     "distributeColumns": "स्तंभों को समान रूप से वितरित करें",
     "autoFit": "सामग्री के अनुसार स्वतः फिट करें",
     "tableProperties": "तालिका की विशेषताएँ...",

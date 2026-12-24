@@ -353,7 +353,14 @@
         "left": "Links",
         "center": "Zentriert",
         "right": "Rechts"
-      }
+      },
+      "rowHeight": "Zeilenhöhe",
+      "heightRules": {
+        "atLeast": "Mindestens",
+        "exact": "Genau"
+      },
+      "allowRowBreak": "Zeilenwechsel auf Seiten zulassen",
+      "columnWidth": "Spaltenbreite"
     },
     "footnoteProperties": {
       "title": "Fuß- und Endnoteneinstellungen",
@@ -684,6 +691,7 @@
     "toggleNoWrap": "Textumbruch umschalten",
     "height": "Höhe",
     "toggleHeaderRow": "Überschriftenzeile umschalten",
+    "distributeRows": "Zeilen gleichmäßig verteilen",
     "distributeColumns": "Spalten gleichmäßig verteilen",
     "autoFit": "An Inhalt anpassen",
     "tableProperties": "Tabelleneigenschaften...",

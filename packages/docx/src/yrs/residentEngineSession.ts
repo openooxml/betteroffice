@@ -21,6 +21,8 @@ import type {
   YrsTextMatch,
   YrsLoc,
   YrsInlineFormatDelta,
+  YrsTableLoc,
+  YrsTableReceipt,
 } from './index';
 import type {
   CollaborationTextInsertion,
@@ -49,7 +51,7 @@ import type { Comment } from '../types/content';
 import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
-import type { DocxSvgMedia } from './residentCommandProtocol';
+import type { DocxSvgMedia, DocxTableRowPatch } from './residentCommandProtocol';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
@@ -178,6 +180,8 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /** Formats rows `first` to `last` of a table; an omitted property keeps its value. */
+  setRowFormat(table: YrsTableLoc, first: number, last: number, format: DocxTableRowPatch): YrsTableReceipt;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
@@ -974,6 +978,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.set_column_width(JSON.stringify(at), width))),
     setRowHeight: (at, height, rule) => applyCommandMutation(at.story, () =>
       JSON.parse(session.set_row_height(JSON.stringify(at), height, rule))),
+    setRowFormat: (table, first, last, format) => applyCommandMutation(table.story, () =>
+      JSON.parse(session.set_row_format(JSON.stringify(table), first, last, JSON.stringify(format)))),
     beginUndoCapture: ensureUndo,
     setUndoInputTime: (span) => {
       if (span) session.set_undo_input_time(span[0], span[1]);

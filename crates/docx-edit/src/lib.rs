@@ -182,7 +182,8 @@ pub use ops::paragraph::{
 };
 pub use ops::resolve::ChangeTarget;
 pub use ops::table::{
-    CellLoc, FragmentCaret, TableFragmentReceipt, TableLocator, TableRange, TableReceipt,
+    CellLoc, FragmentCaret, RowFormat, RowHeight, TableFragmentReceipt, TableLocator, TableRange,
+    TableReceipt,
 };
 pub use ops::text::RichRun;
 pub use peer_bootstrap::{PeerBootstrap, PeerBootstrapSource, PeerMetadataError};

@@ -1,0 +1,56 @@
+import { GlobalRegistrator } from '@happy-dom/global-registrator';
+import { afterAll, afterEach, expect, mock, test } from 'bun:test';
+import { TablePropertiesDialog, type TableSizes } from './TablePropertiesDialog';
+
+const ownsDom = !GlobalRegistrator.isRegistered;
+if (ownsDom) GlobalRegistrator.register();
+const { cleanup, fireEvent, render } = await import('@testing-library/react');
+afterEach(cleanup);
+afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
+
+const table = { width: 5000, widthType: 'dxa', justification: 'center' };
+
+function open(currentSizes?: TableSizes) {
+  const onApply = mock((..._args: unknown[]) => {});
+  const view = render(<TablePropertiesDialog isOpen currentProps={table} currentSizes={currentSizes} onApply={onApply} onClose={() => {}} />);
+  const button = view.getByRole('button', { name: 'Apply' }) as HTMLButtonElement;
+  return { view, onApply, button,
+    change: (label: string, value: string) => fireEvent.change(view.getByLabelText(label), { target: { value } }) };
+}
+
+test('without sizes the dialog shows and applies only the table settings', () => {
+  const { view, onApply, button } = open();
+  expect(view.queryByLabelText('Row height')).toBeNull();
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[table, undefined]]);
+});
+
+test('only changed sizes are applied, and a new column width decides the table width', () => {
+  const { view, onApply, button, change } = open({ rowHeight: { atLeast: 340 }, rowCantSplit: false, columnWidth: 1701 });
+  fireEvent.click(button);
+  expect(onApply.mock.lastCall).toEqual([table, undefined]);
+  change('Row height', 'exact');
+  fireEvent.click(button);
+  expect(onApply.mock.lastCall).toEqual([table, { rows: { height: { exact: 340 } } }]);
+  change('Row height', 'atLeast');
+  fireEvent.click(view.getByLabelText('Allow row to break across pages'));
+  change('Column width', '2268');
+  fireEvent.click(button);
+  expect(onApply.mock.lastCall).toEqual([{ justification: 'center' }, { rows: { cantSplit: true }, columnWidth: 2268 }]);
+});
+
+test('an automatic row starts from the height it is shown at, and sizes out of range are refused', () => {
+  const { view, onApply, button, change } = open({ rowHeight: 'auto', shownRowHeight: 415, columnWidth: 1701 });
+  expect(view.queryByLabelText('Height')).toBeNull();
+  change('Row height', 'atLeast');
+  expect((view.getByLabelText('Height') as HTMLInputElement).value).toBe('415');
+  for (const [label, bad, good] of [['Height', '14', '500'], ['Height', '', '500'], ['Column width', '299', '1701']] as const) {
+    change(label, bad);
+    expect(button.disabled).toBe(true);
+    fireEvent.keyDown(view.getByLabelText(label), { key: 'Enter' });
+    change(label, good);
+  }
+  expect(onApply).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[table, { rows: { height: { atLeast: 500 } } }]]);
+});
