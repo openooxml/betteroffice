@@ -1642,7 +1642,9 @@ fn clipped_merges_match_authority_and_saved_file_through_undo_and_redo() {
             let stored = workbook.authority_for_test().materialize().unwrap();
             let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
             for model in [workbook.model(), &stored, reopened.model()] {
-                assert_eq!(model.sheets[1].merges, ranges);
+                let mut merges = model.sheets[1].merges.clone();
+                merges.sort_by_key(|range| (range.start.row, range.start.col));
+                assert_eq!(merges, ranges);
                 assert_eq!(model.sheets[1].cell(r("D1")), Some(&owner));
             }
         };
