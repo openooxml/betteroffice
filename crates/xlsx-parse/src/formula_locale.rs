@@ -85,7 +85,8 @@ fn localize(formula: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> O
 }
 
 /// `text` with the separators, numbers, booleans and errors of `locale` in
-/// English, or `None` when they do not read as such.
+/// English, or `None` when they do not read as such. In Dutch `A1,1` holds the
+/// number `,1`, which in English would join the reference as the name `A1.1`.
 fn english_punctuation(
     text: &str,
     locale: &FormulaLocale,
@@ -110,7 +111,9 @@ fn english_punctuation(
         };
         Some((token.start..token.end, replacement))
     });
-    Some(splice(text, edits))
+    let english = splice(text, edits);
+    let same = lex(&english).ok()?.len() == tokens.len();
+    same.then_some(english)
 }
 
 type Edit<'a> = (Range<usize>, Cow<'a, str>);

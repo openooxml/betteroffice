@@ -167,6 +167,9 @@ fn english_is_read_where_it_is_unambiguous() {
         ("=NORM.INV(0.5,0,1)", "=NORM.INV(0.5,0,1)"),
         ("=NORM.INV(0,5;0;1)", "=NORMINV(0.5,0,1)"),
         ("=SUM(1,5)", "=SUM(1.5)"),
+        ("=SUM(A1,1)", "=SUM(A1,1)"),
+        ("=LET(x,1,2)", "=LET(x,1,2)"),
+        ("=LET(waar,2,3)", "=LET(waar,2,3)"),
         ("=SUM({1,2;3,4})", "=SUM({1.2;3.4})"),
     ] {
         assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
