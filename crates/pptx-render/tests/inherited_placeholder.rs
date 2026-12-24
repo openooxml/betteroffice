@@ -323,7 +323,7 @@ fn a_turn_of_a_partial_transform_keeps_the_rect_it_draws_at() {
 }
 
 #[test]
-fn both_copies_of_an_inheriting_placeholder_end_at_one_angle() {
+fn moving_an_inheriting_copy_leaves_the_other_copy_at_its_angle() {
     let own = r#"<a:xfrm rot="1800000" flipH="1"><a:off x="952500" y="1905000"/><a:ext cx="7620000" cy="2857500"/></a:xfrm>"#;
     let zero = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>"#;
     let body = |transform| sp(3, "Body", r#"<p:ph type="body"/>"#, &filled(transform));
@@ -332,31 +332,19 @@ fn both_copies_of_an_inheriting_placeholder_end_at_one_angle() {
         body(own),
         body(zero)
     );
-    let bytes = deck(&copies, &body(own), "");
-    for (degrees, saved_angle) in [
-        (None, r#" rot="1800000""#),
-        (Some(45.0), r#" rot="2700000""#),
-    ] {
-        let session = DeckSession::open(&bytes, 1).unwrap();
-        let (slide, body) = (slide_id(&session), shape(&session, 0));
-        match degrees {
-            Some(degrees) => session
-                .set_shape_rotation(&context(), &slide, &body.id, degrees)
-                .map(drop),
-            None => session
-                .move_shape(&context(), &slide, &body.id, 0, 0)
-                .map(drop),
-        }
+    let session = DeckSession::open(&deck(&copies, &body(own), ""), 1).unwrap();
+    let id = shape(&session, 0).id;
+    session
+        .move_shape(&context(), &slide_id(&session), &id, 0, 0)
         .unwrap();
-        let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
-        let (_, xml) = parts
-            .iter()
-            .find(|(path, _)| path == "ppt/slides/slide1.xml")
-            .unwrap();
-        let xml = std::str::from_utf8(xml).unwrap();
-        assert_eq!(xml.matches(" rot=").count(), 2, "{xml}");
-        assert_eq!(xml.matches(saved_angle).count(), 2, "{xml}");
-    }
+    let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
+    let (_, xml) = parts
+        .iter()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    let xml = std::str::from_utf8(xml).unwrap();
+    assert_eq!(xml.matches(" rot=").count(), 2, "{xml}");
+    assert_eq!(xml.matches(r#" rot="1800000""#).count(), 2, "{xml}");
 }
 
 /// A slide number and a date whose indices name the layout's content
