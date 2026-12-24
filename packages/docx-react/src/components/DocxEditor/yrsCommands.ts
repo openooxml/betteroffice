@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { linkedPageNumber, readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -148,7 +148,7 @@ function flatStorySegments(session: YrsSession, story: string): FlatStorySegment
     result.push({
       start: offset,
       end: offset + length,
-      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : '',
+      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : linkedPageNumber(segment),
       attributes: segment.attributes,
     });
     offset += length;
@@ -226,7 +226,8 @@ export function yrsSelectedText(session: YrsSession): string {
     .map((segment) => {
       const from = Math.max(start, segment.start);
       const to = Math.min(end, segment.end);
-      return from < to ? segment.text.slice(from - segment.start, to - segment.start) : '';
+      if (from >= to) return '';
+      return segment.end - segment.start === 1 ? segment.text : segment.text.slice(from - segment.start, to - segment.start);
     })
     .join('');
 }
