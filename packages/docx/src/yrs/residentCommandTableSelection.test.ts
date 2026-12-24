@@ -110,6 +110,9 @@ test('paragraph_formatting_reaches_every_selected_cell_and_undoes_in_one_step', 
   const lists = read('numPr') as Array<{ numId: number } | null>;
   expect(lists[0]?.numId).toBeGreaterThan(0);
   expect(lists).toEqual([lists[0]!, null, lists[0]!, null]);
+  const definitions = read('listDef') as Array<{ key: string } | null>;
+  expect(definitions[0]?.key).toBeTruthy();
+  expect(definitions[2]?.key).toBe(definitions[0]!.key);
   arm.engine.setParagraphAttrs(selectedCellRanges(arm.engine, arm.state.selection!.focus)![1]!, { numPr: { ...lists[0]!, ilvl: 1 } });
   apply(command(arm, 'toggleList', { kind: 'bullet' }));
   expect((read('numPr') as Array<{ ilvl: number } | null>).map(list => list?.ilvl ?? null)).toEqual([0, null, 1, null]);
@@ -128,6 +131,13 @@ test('tab_stops_and_paragraph_styles_reach_every_selected_cell', async () => {
   expect(read('tabs')).toEqual([stops, null, stops, null]);
   apply(command(arm, 'removeTabStop', { positionTwips: 720, expectVersion: arm.engine.proposalEngine.version() }));
   expect(read('tabs')).toEqual([[stops[1]], null, [stops[1]], null]);
+  const own = { position: 2160, alignment: 'center' as const };
+  arm.engine.setParagraphAttrs(selectedCellRanges(arm.engine, arm.state.selection!.focus)![1]!, { tabs: [stops[0]!, own] });
+  const added = { position: 2880, alignment: 'left' as const };
+  apply(command(arm, 'setTabStops', { tabs: [stops[1]!, added], expectVersion: arm.engine.proposalEngine.version() }));
+  expect(read('tabs')).toEqual([[stops[1], added], null, [stops[0], own, added], null]);
+  apply(command(arm, 'setTabStops', { tabs: [added], expectVersion: arm.engine.proposalEngine.version() }));
+  expect(read('tabs')).toEqual([[added], null, [stops[0], own, added], null]);
   apply(command(arm, 'applyParagraphStyle', { styleId: 'Heading1' }));
   expect(read('pStyle')).toEqual(['Heading1', null, 'Heading1', null]);
 }, TIMEOUT);

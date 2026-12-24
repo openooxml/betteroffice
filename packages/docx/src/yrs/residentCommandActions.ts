@@ -1225,6 +1225,30 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
 const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'moveEmbed', 'insertTable',
   'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak']);
 
+type TabStops = ReturnType<typeof nativeTabStops>;
+
+/** The paragraphs of `ranges`, each with its own tab stops. */
+function paragraphTabStops(engine: DocxWorkerCommandEngine, ranges: readonly YrsStoryRange[]): { at: YrsStoryRange; tabs: TabStops }[] {
+  return ranges.flatMap(({ story, start: from, end: to }) => {
+    const paragraphs = engine.paragraphs(story);
+    const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
+    const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
+    return paragraphs.slice(start, end + 1).map(({ paraId, properties }) => {
+      const at = { paraId, offset: 0 };
+      return { at: { story, start: at, end: at }, tabs: nativeTabStops(properties.tabs) };
+    });
+  });
+}
+
+/** `own` with the change that turns `before` into `after`, so that the other stops of `own` stay. */
+function withTabStopChange(own: TabStops, before: TabStops, after: TabStops): TabStops {
+  const added = after.filter(tab => !before.some(old =>
+    old.position === tab.position && old.alignment === tab.alignment && (old.leader ?? 'none') === (tab.leader ?? 'none')));
+  const removed = before.filter(old => !after.some(tab => tab.position === old.position));
+  const changed = new Set([...added, ...removed].map(({ position }) => position));
+  return [...own.filter(({ position }) => !changed.has(position)), ...added].sort((a, b) => a.position - b.position);
+}
+
 function isDiscreteCommand(kind: string): boolean {
   return DISCRETE_COMMANDS.has(kind) || isTableCommandKind(kind);
 }
@@ -1598,23 +1622,23 @@ function applyPreparedDocxCommand(
   let pastedMarks: DocxStoredMarks | null = null;
   const ranges = prepared.cellRanges ?? [range];
   switch (command.kind) {
-    case 'setTabStops':
-      for (const target of ranges) engine.setParagraphAttrs(target, { tabs: command.payload.tabs });
-      break;
-    case 'removeTabStop': {
-      for (const { story, start: from, end: to } of ranges) {
-        const paragraphs = engine.paragraphs(story);
-        const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
-        const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
-        for (const paragraph of paragraphs.slice(start, end + 1)) {
-          const tabs = nativeTabStops(paragraph.properties.tabs);
-          if (!tabs.some(tab => tab.position === command.payload.positionTwips)) continue;
-          const at = { paraId: paragraph.paraId, offset: 0 };
-          engine.setParagraphAttrs({ story, start: at, end: at }, { tabs: tabs.filter(tab => tab.position !== command.payload.positionTwips) });
+    case 'setTabStops': {
+      const { tabs } = command.payload;
+      if (prepared.cellRanges && tabs) {
+        const [caretParagraph] = paragraphTabStops(engine, [range]);
+        for (const { at, tabs: own } of paragraphTabStops(engine, ranges)) {
+          const next = withTabStopChange(own, caretParagraph!.tabs, tabs);
+          if (JSON.stringify(next) !== JSON.stringify(own)) engine.setParagraphAttrs(at, { tabs: next });
         }
-      }
+      } else for (const target of ranges) engine.setParagraphAttrs(target, { tabs });
       break;
     }
+    case 'removeTabStop':
+      for (const { at, tabs } of paragraphTabStops(engine, ranges)) {
+        const kept = tabs.filter(tab => tab.position !== command.payload.positionTwips);
+        if (kept.length < tabs.length) engine.setParagraphAttrs(at, { tabs: kept });
+      }
+      break;
     case 'insertText': case 'replaceSelection': {
       // A composition step that empties the composition removes what it typed (one paragraph).
       const removal = command.kind === 'insertText' && command.payload.replaceBefore !== undefined && emptyText;
