@@ -72,7 +72,7 @@ const queries = {
   pageBounds: (pageIndex: number) => ({ pageIndex, x: 0, y: 0, ...PAGE }),
 } as unknown as DisplayListQueries;
 
-function scrollApi(host: HTMLElement, scroller: HTMLElement) {
+function scrollApi(host: HTMLElement, scroller: HTMLElement, source = queries) {
   return renderHook(() =>
     usePagedScrollApi({
       pagesContainerRef: { current: host as HTMLDivElement },
@@ -80,7 +80,7 @@ function scrollApi(host: HTMLElement, scroller: HTMLElement) {
       yrsSession: null,
       yrsLocToDisplayPosition: () => null,
       getScrollContainer: () => scroller as HTMLDivElement,
-      displayListQueries: queries,
+      displayListQueries: source,
       canvasHostRef: { current: host as HTMLDivElement },
     })
   ).result.current;
@@ -149,4 +149,30 @@ test('scrollToPage computes an unzoomed target exactly as before', () => {
   scrollApi(host, scroller).scrollToPageImpl(3);
   const clientY = host.children[2]!.getBoundingClientRect().top + PAGE.height / 2;
   expect(moves[0]).toBe(scrollTop + clientY - SCROLLER_TOP - SCROLLER_HEIGHT / 2);
+});
+
+test('paragraph navigation respects the toolbar inset in CSS pixels', () => {
+  for (const zoom of [0.8, 1, 1.25]) {
+    const { host, scroller, moves } = scene(zoom, 100);
+    const anchorRect = () => ({ pageIndex: 1, x: 0, y: 30, width: 10, height: 20 });
+    const api = scrollApi(host, scroller, { ...queries, anchorRect } as DisplayListQueries);
+    api.revealPositionImpl(1, undefined, { offset: 48 });
+    expect(moves[0]).toBeCloseTo(230);
+    api.revealPositionImpl(1, undefined, { block: 'center', offset: 48 });
+    expect(moves[1]).toBeCloseTo(114);
+    api.revealPositionImpl(1, undefined, { block: 'nearest', offset: 48 });
+    expect(moves[2]).toBeCloseTo(100);
+  }
+});
+
+test('nearest alignment keeps an oversized anchor start below the toolbar inset', () => {
+  const anchorRect = () => ({ pageIndex: 1, x: 0, y: 30, width: 10, height: 280 });
+  for (const zoom of [0.8, 1, 1.25]) {
+    for (const [scrollTop, expected] of [[100, 230], [240, 240], [580, 258]] as const) {
+      const { host, scroller, moves } = scene(zoom, scrollTop);
+      const api = scrollApi(host, scroller, { ...queries, anchorRect } as DisplayListQueries);
+      api.revealPositionImpl(1, undefined, { block: 'nearest', offset: 48 });
+      expect(moves[0]).toBeCloseTo(expected);
+    }
+  }
 });
