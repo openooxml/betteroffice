@@ -1722,7 +1722,7 @@ test('a third press that reaches a closed header after a double-click in the bod
 });
 
 test('a table border dragged without a reported move resizes the table, a press that hardly moves does not', async () => {
-  const resize = mock(() => {});
+  const resize = mock((_intent: unknown) => {});
   const cell = (column: number) => ({ handle: `cell-${column}`, kind: 'cell' as const, story: `body:t0:r0c${column}`,
     rects: [{ pageId: '1', pageIndex: 0, x: column * 100, y: 5, width: 100, height: 30 }],
     cell: { table: 'body#0', row: 0, column, rowspan: 1, colspan: 1, columns: 2, exact: true } });
