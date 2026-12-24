@@ -1062,6 +1062,7 @@ fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
     x >= sx && x <= sx + w && y >= sy && y <= sy + h
 }
 
+#[derive(PartialEq)]
 struct CellClip {
     left: f64,
     top: f64,
@@ -1072,6 +1073,13 @@ struct CellClip {
 impl CellClip {
     fn contains(&self, x: f64, y: f64) -> bool {
         self.left <= x && x < self.left + self.width && self.top <= y && y < self.top + self.height
+    }
+
+    fn encloses(&self, other: &Self) -> bool {
+        self.left <= other.left
+            && self.top <= other.top
+            && self.left + self.width >= other.left + other.width
+            && self.top + self.height >= other.top + other.height
     }
 }
 
@@ -1086,12 +1094,12 @@ fn cell_clip(attrs: &DocAttrs) -> Option<CellClip> {
     })
 }
 
-fn containing_cell_area(hit: &TextHit<'_>, x: f64, y: f64) -> Option<f64> {
+fn containing_cell_area(hit: &TextHit<'_>, x: f64, y: f64) -> Option<CellClip> {
     if hit.attrs.cell.as_ref()?.continuation == Some(true) {
         return None;
     }
     let clip = cell_clip(hit.attrs)?;
-    clip.contains(x, y).then_some(clip.width * clip.height)
+    clip.contains(x, y).then_some(clip)
 }
 
 fn image_contains_point(img: &ImagePrimitive, x: f64, y: f64) -> bool {
@@ -1195,16 +1203,13 @@ fn resolve_point_in<'a>(
         }
     }
 
-    // Direct hits above include floating text drawn over a table.
-    // A blank cell has only a zero-width caret stop. Scope the nearest-line
-    // search to the painted cell before comparing distances to other stops.
-    // The innermost cell of a nested table has the smallest containing clip.
+    // A parent can paint more text after its nested table.
     if let Some(area) = hits
         .iter()
         .filter_map(|hit| containing_cell_area(hit, x, y))
-        .min_by(f64::total_cmp)
+        .reduce(|back, front| if front.encloses(&back) { back } else { front })
     {
-        hits.retain(|hit| containing_cell_area(hit, x, y) == Some(area));
+        hits.retain(|hit| containing_cell_area(hit, x, y).as_ref() == Some(&area));
     }
 
     if hits.is_empty() {
@@ -2810,6 +2815,23 @@ mod tests {
         let p = hit_test_regions(&dl, 0, 286.0, 176.0).unwrap();
         assert_eq!(p.pos, Some(21));
         assert_eq!(p.target, HoverTarget::Text);
+    }
+
+    #[test]
+    fn table_click_prefers_the_last_painted_overlapping_cell() {
+        let mut back = cell_run(100.0, 100.0, 0, 11, true);
+        back["clipGroup"]["clip"] = serde_json::json!({"x":100,"y":100,"w":80,"h":50});
+        let mut front = cell_run(100.0, 120.0, 0, 31, true);
+        front["clipGroup"]["clip"] = serde_json::json!({"x":100,"y":120,"w":160,"h":60});
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![back, front],
+        );
+        assert_eq!(hit_test(&dl, 0, 130.0, 130.0), Some(31));
+        assert_eq!(
+            hit_test_regions(&dl, 0, 130.0, 130.0).unwrap().pos,
+            Some(31)
+        );
     }
 
     #[test]
