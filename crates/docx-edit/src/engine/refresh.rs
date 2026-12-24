@@ -1,4 +1,5 @@
 use std::cell::RefMut;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -50,34 +51,44 @@ impl EngineSession {
         }
         let request = request.to_string();
         let epoch = self.doc_epoch();
-        let refs = self
+        let mut refs = self
             .contents(&source)
             .references(&self.doc)
             .ok_or("unsettled")?;
-        let copy = Self::from_doc(self.doc.number_copy().ok_or("no-source")?);
-        let changes = refs
-            .settle(&copy.doc, |refs, current| {
-                let pass = copy
-                    .layout_regions_for_trigger(&request, None, RelayoutTrigger::Open)
-                    .ok()?;
-                if !pass.notes_converged || pass.provisional {
-                    return None;
-                }
-                let pages = copy.pagination.borrow();
-                Some(refs.resolve(
-                    pages.layout.as_ref()?,
-                    &pages.input.as_ref()?.measured,
-                    current,
-                ))
-            })
-            .ok_or("unsettled")?;
+        let changes = loop {
+            let copy = Self::from_doc(self.doc.number_copy().ok_or("no-source")?);
+            let changes = refs
+                .settle(&copy.doc, |refs, current| {
+                    let pass = copy
+                        .layout_regions_for_trigger(&request, None, RelayoutTrigger::Open)
+                        .ok()?;
+                    if !pass.notes_converged || pass.provisional {
+                        return None;
+                    }
+                    let pages = copy.pagination.borrow();
+                    Some(refs.resolve(
+                        pages.layout.as_ref()?,
+                        &pages.input.as_ref()?.measured,
+                        current,
+                    ))
+                })
+                .ok_or("unsettled")?;
+            let unplaced = if changes.is_empty() {
+                HashSet::new()
+            } else {
+                copy.doc.unplaced_page_numbers(&source)
+            };
+            if !refs.skip(&changes, &unplaced) {
+                break changes;
+            }
+        };
         if self.doc_epoch() != epoch {
             return Err("unsettled");
         }
         if changes.is_empty() {
-            return Ok((0, refs.skipped));
+            return Ok((0, refs.skipped()));
         }
-        Ok((self.doc.write_page_numbers(&changes), refs.skipped))
+        Ok((self.doc.write_page_numbers(&changes), refs.skipped()))
     }
 
     fn contents_request(&self) -> Option<Value> {

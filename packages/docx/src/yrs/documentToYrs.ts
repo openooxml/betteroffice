@@ -1223,7 +1223,7 @@ function hyperlinkToUnits(
   let covered = 0;
   for (const [index, child] of children.entries()) {
     if (index < covered) continue;
-    const reference = linkedPageReference(children.slice(index));
+    const reference = linkedPageReference(children, index);
     if (reference) {
       covered = index + reference.runs;
       const payload = {

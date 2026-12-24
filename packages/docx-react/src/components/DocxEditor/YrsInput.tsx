@@ -292,10 +292,11 @@ function nextWordOffset(text: string, offset: number): number {
   return next;
 }
 
-/** A paragraph's text for offsets in it: a page number in a link counts as the one unit it takes. */
+/** A paragraph's text for offsets in it, with one character for each unit that is not text. */
 function unitText(session: YrsSession, story: string, paraId: string): string {
   return (session.paragraphSegments(story, paraId) ?? [])
-    .map((segment) => segment.kind === 'text' ? segment.text : linkedPageNumber(segment) && '0')
+    .map((segment) => segment.kind === 'text' ? segment.text
+      : segment.kind === 'pilcrow' ? '' : linkedPageNumber(segment) ? '0' : '\uFFFC')
     .join('');
 }
 

@@ -38,6 +38,9 @@ pub struct S13ParagraphIds {
     /// write loses from them is the edit's, and only what it loses elsewhere is reported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched_parts: Vec<S13TouchedPart>,
+    /// New page numbers, written into the source before this save reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_numbers: Option<super::page_numbers::S13PageNumbers>,
 }
 
 /// A part of [`S13ParagraphIds::touched_parts`], with the ordinals of those paragraphs.

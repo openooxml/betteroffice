@@ -4,6 +4,7 @@
 //! and re-emit unchanged markup, so every byte outside an explicitly changed
 //! paragraph remains authored exactly as it appeared in the source package.
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -294,8 +295,61 @@ impl From<ParseError> for WriteError {
     }
 }
 
+/// Writes the planned page numbers into the source part they stand in, which the rest of the plan
+/// then names by its new digest.
+fn numbered_source(
+    ids: &mut S13ParagraphIds,
+    package: &Package<'_>,
+) -> Result<Option<(usize, Vec<u8>)>, ParseError> {
+    let Some(numbers) = ids.page_numbers.take() else {
+        return Ok(None);
+    };
+    let error = |code, detail: &str| paragraph_patch_save_error(&numbers.part, None, code, detail);
+    let index = package.positions.get(package.resolve_path(&numbers.part));
+    let (index, (_, source)) = index
+        .and_then(|index| Some((*index, package.original.get(*index)?)))
+        .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let was = digest(source);
+    if was != numbers.sha256.to_ascii_lowercase() {
+        // Over another package the part is written from the model, which holds the numbers.
+        let patched = &ids.patched_parts;
+        if !patched.iter().any(|part| part.part == numbers.part) {
+            return Ok(None);
+        }
+        return Err(error(
+            PatchErrorCode::SourceDigestMismatch,
+            "source part digest differs",
+        ));
+    }
+    let bytes = numbers.write(source).ok_or_else(|| {
+        error(
+            PatchErrorCode::InvalidPlan,
+            "page number is not in the source",
+        )
+    })?;
+    let now = digest(&bytes);
+    let spliced = ids.spliced_parts.iter_mut();
+    let named = spliced.map(|part| (&part.part, &mut part.sha256)).chain(
+        ids.whole_parts
+            .iter_mut()
+            .map(|part| (&part.part, &mut part.sha256)),
+    );
+    for (part, sha256) in named {
+        if *part == numbers.part && sha256.to_ascii_lowercase() == was {
+            sha256.clone_from(&now);
+        }
+    }
+    if let Some(sections) = &mut ids.section_edits
+        && sections.sha256.to_ascii_lowercase() == was
+    {
+        sections.sha256 = now;
+    }
+    Ok(Some((index, bytes)))
+}
+
 fn write_parts(
-    request: S13SaveRequest,
+    mut request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
     limits: crate::ParseLimits,
@@ -306,7 +360,7 @@ fn write_parts(
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
-    let package = Package::new(original_parts, document_path);
+    let mut package = Package::new(original_parts, document_path);
     let commented = |ids: &S13ParagraphIds| {
         ids.spliced_parts.iter().any(|part| {
             part.part != COMMENTS_PART
@@ -319,6 +373,13 @@ fn write_parts(
     };
     let retry = (mode.complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
         .then(|| Box::new(request.clone()));
+    let numbered = request
+        .paragraph_ids
+        .as_mut()
+        .map_or(Ok(None), |ids| numbered_source(ids, &package))?;
+    package.numbered = numbered
+        .as_ref()
+        .map(|(index, bytes)| (*index, bytes.as_slice()));
     match write_package(
         request,
         package,
@@ -722,7 +783,7 @@ fn write_package(
                     &context.field_spans.paragraphs,
                     projected,
                     ordinals,
-                    || crate::s9::source_body_blocks(original_parts, source, limits),
+                    || crate::s9::source_body_blocks(&package.numbered_parts(), source, limits),
                 );
             }
         }
@@ -1281,6 +1342,8 @@ fn rezip_package(package: &Package, source: Option<&[u8]>) -> Result<Vec<u8>, Pa
 #[derive(Debug)]
 struct Package<'a> {
     original: &'a [(String, Vec<u8>)],
+    /// The original entry this save reads and writes with new page numbers.
+    numbered: Option<(usize, &'a [u8])>,
     appended: Vec<(String, Vec<u8>)>,
     overrides: HashMap<usize, Vec<u8>>,
     /// Maps a part path to an index into `original` followed by `appended`.
@@ -1300,6 +1363,7 @@ impl<'a> Package<'a> {
             crate::relationships::relationship_part_path(&document_path);
         Self {
             original,
+            numbered: None,
             appended: Vec::new(),
             overrides: HashMap::new(),
             positions,
@@ -1325,7 +1389,7 @@ impl<'a> Package<'a> {
         Some(if index < self.original.len() {
             self.overrides
                 .get(&index)
-                .map_or(self.original[index].1.as_slice(), Vec::as_slice)
+                .map_or(self.source(index)?, Vec::as_slice)
         } else {
             self.appended[index - self.original.len()].1.as_slice()
         })
@@ -1338,8 +1402,23 @@ impl<'a> Package<'a> {
 
     /// The part as the source package holds it, ignoring this save's edits.
     fn original_bytes(&self, path: &str) -> Option<&'a [u8]> {
-        let index = *self.positions.get(self.resolve_path(path))?;
-        self.original.get(index).map(|(_, bytes)| bytes.as_slice())
+        self.source(*self.positions.get(self.resolve_path(path))?)
+    }
+
+    /// The original entries, with the new page numbers.
+    fn numbered_parts(&self) -> Cow<'a, [(String, Vec<u8>)]> {
+        let mut parts = Cow::Borrowed(self.original);
+        if let Some((index, bytes)) = self.numbered {
+            parts.to_mut()[index].1 = bytes.to_vec();
+        }
+        parts
+    }
+
+    fn source(&self, index: usize) -> Option<&'a [u8]> {
+        match self.numbered {
+            Some((numbered, bytes)) if numbered == index => Some(bytes),
+            _ => self.original.get(index).map(|(_, bytes)| bytes.as_slice()),
+        }
     }
 
     fn has_comment_markers(&self, path: &str) -> bool {
@@ -1380,10 +1459,8 @@ impl<'a> Package<'a> {
     fn refs(&self) -> Vec<(String, &[u8])> {
         let mut entries = Vec::with_capacity(self.original.len() + self.appended.len());
         for (index, (path, bytes)) in self.original.iter().enumerate() {
-            let bytes = self
-                .overrides
-                .get(&index)
-                .map_or(bytes.as_slice(), Vec::as_slice);
+            let bytes = self.source(index).unwrap_or(bytes);
+            let bytes = self.overrides.get(&index).map_or(bytes, Vec::as_slice);
             entries.push((path.clone(), bytes));
         }
         entries.extend(

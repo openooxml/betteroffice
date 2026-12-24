@@ -20,7 +20,7 @@ use yrs::{
 };
 
 use crate::identity::{IdentityRepair, IdentityWatch};
-use crate::page_numbers::{Fields, restore_source};
+use crate::page_numbers::{Fields, restore_deleted};
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{COMMENTS, EditingDoc, STORIES};
 
@@ -442,9 +442,7 @@ impl DocUndoManager {
                 .get_map(crate::REMOVED_STORIES)
                 .expect("removed stories root is declared");
             let tables = tables.lock().unwrap();
-            for map in tables.iter() {
-                restore_source(map, &mut txn);
-            }
+            restore_deleted(&tables, &mut txn);
             let live_tables: Vec<_> = if tables.is_empty() {
                 Vec::new()
             } else {

@@ -1411,6 +1411,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
             .into_iter()
             .map(|(part, touched)| S13TouchedPart { part, touched })
             .collect(),
+        page_numbers: None,
     }
 }
 

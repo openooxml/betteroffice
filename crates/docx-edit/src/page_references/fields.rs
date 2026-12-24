@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -5,14 +6,15 @@ use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
 use yrs::{Any, Map, MapRef, Out, ReadTxn, SharedRef, Text, Transact};
 
-use super::{EditingDoc, Number, References, Scan, Target, reference};
+use super::{EditingDoc, Line, Number, References, Scan, Target, reference};
 use crate::{KIND_KEY, PARA_ID, is_pilcrow, map_string, out_len, story_text};
 
 /// A paragraph of a story: its id, how many units it holds, its mark and its runs.
-type Line<'a> = (String, u32, &'a MapRef, &'a [Diff<YChange>]);
+type Runs<'a> = (String, u32, &'a MapRef, &'a [Diff<YChange>]);
 
-/// What one line shows, how many page references it holds and those that can be updated.
+/// One line: its paragraph, what it shows, how many page references it holds and those that can be updated.
 struct Shown {
+    id: String,
     text: String,
     references: usize,
     numbers: Vec<(Number, String)>,
@@ -38,7 +40,7 @@ pub(super) fn read(
             continue;
         };
         let diffs = text.diff(&txn, YChange::identity);
-        let mut lines: Vec<Line<'_>> = Vec::new();
+        let mut lines: Vec<Runs<'_>> = Vec::new();
         let (mut first, mut start, mut at) = (0, 0, 0);
         for (i, diff) in diffs.iter().enumerate() {
             let end = at;
@@ -110,41 +112,48 @@ pub(super) fn read(
                     lines: Vec::new(),
                 });
             }
-            groups.last_mut().unwrap().lines.push(shown(runs, &txn));
+            groups.last_mut().unwrap().lines.push(shown(id, runs, &txn));
         }
     }
     let mut numbers = Vec::new();
-    let mut skipped = Vec::new();
+    let mut read = Vec::new();
     for Group { source, lines } in groups {
         let held: usize = lines.iter().map(|line| line.references).sum();
         let had = source.map_or(0, |ordinal| scan.references(ordinal));
         // More page references than the file has here came out of the contents.
-        if held <= had && !source.is_some_and(|ordinal| scan.updates(ordinal)) {
+        let moved = held > had;
+        if !moved && !source.is_some_and(|ordinal| scan.updates(ordinal)) {
             continue;
         }
+        // They may have come out of a locked one.
+        let unsure = moved && !scan.locked.is_empty();
         for line in lines {
-            let mut stays = if line.references == 0 {
-                held < had && !line.text.is_empty()
-            } else {
-                line.numbers.len() < line.references
-            };
-            for (number, name) in line.numbers {
+            let mut stays = held < had && !line.text.is_empty()
+                || line.numbers.len() < line.references
+                || unsure && line.references > 0;
+            for (number, name) in line.numbers.into_iter().filter(|_| !unsure) {
                 let target = targets.get(&name).cloned().flatten();
                 match target.filter(|_| !scan.refused.contains(&name)) {
-                    Some(target) => numbers.push((number, target)),
+                    Some(target) => numbers.push((number, target, read.len())),
                     None => stays = true,
                 }
             }
-            if stays {
-                skipped.push(line.text);
-            }
+            read.push(Line {
+                id: line.id,
+                text: line.text,
+                stays: Cell::new(stays),
+            });
         }
     }
-    References { numbers, skipped }
+    References {
+        numbers,
+        lines: read,
+    }
 }
 
-fn shown(runs: &[Diff<YChange>], txn: &impl ReadTxn) -> Shown {
+fn shown(id: &str, runs: &[Diff<YChange>], txn: &impl ReadTxn) -> Shown {
     let mut line = Shown {
+        id: id.to_owned(),
         text: String::new(),
         references: 0,
         numbers: Vec::new(),
@@ -190,14 +199,23 @@ fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)
     }
 }
 
-fn pageref<'a>(data: &'a mut Value, display: &str) -> Option<(&'a mut Value, Range<usize>)> {
+/// Whether a page reference in a contents field is part of the text the contents field shows: a
+/// simple field is a unit of its own.
+fn is_shown_by_owner(child: &Value) -> bool {
+    child["type"] == "complexField" && child["fieldType"] == "PAGEREF"
+}
+
+pub(super) fn pageref<'a>(
+    data: &'a mut Value,
+    display: &str,
+) -> Option<(&'a mut Value, Range<usize>)> {
     let inline = data
         .pointer_mut("/structuredResult/inline")?
         .as_array_mut()?;
     let mut indices = inline
         .iter()
         .enumerate()
-        .filter(|(_, child)| child["fieldType"] == "PAGEREF");
+        .filter(|(_, child)| is_shown_by_owner(child));
     let (index, field) = indices.next()?;
     if indices.next().is_some() {
         return None;
@@ -208,11 +226,10 @@ fn pageref<'a>(data: &'a mut Value, display: &str) -> Option<(&'a mut Value, Ran
             .filter_map(|item| item["text"].as_str())
             .collect()
     };
-    let result = field
-        .pointer("/structuredResult/inline")
-        .or_else(|| field.get("content"))?;
-    let shown = text(result.as_array()?);
-    if shown.is_empty() {
+    let shown = text(field.pointer("/structuredResult/inline")?.as_array()?);
+    // A hidden number is not in the text, where only the title may hold its digits.
+    let others = text(&inline[..index]) + &text(&inline[index + 1..]);
+    if shown.is_empty() || display == others {
         return None;
     }
     let at = display.find(&shown)?;
@@ -242,7 +259,7 @@ fn embedded(map: &MapRef, txn: &impl ReadTxn, display: &str) -> Option<Option<(N
         let inline = data.pointer("/structuredResult/inline")?.as_array()?;
         inline
             .iter()
-            .find(|child| child["fieldType"] == "PAGEREF" && child["fldLock"] != true)?;
+            .find(|child| is_shown_by_owner(child) && child["fldLock"] != true)?;
         let Some((field, label)) = pageref(&mut data, display) else {
             return Some(None);
         };
@@ -307,11 +324,20 @@ pub(crate) fn field_update(
         return None;
     }
     let original = map_string(map, txn, "fieldData")?;
-    let mut data: Value = serde_json::from_str(&original).ok()?;
+    let data = updated(&original, &display, value)?;
+    Some((
+        [display, original],
+        [value.to_owned(), serde_json::to_string(&data).ok()?],
+    ))
+}
+
+/// The data of a field that shows `display` once an update makes it show `value`.
+pub(super) fn updated(original: &str, display: &str, value: &str) -> Option<Value> {
+    let mut data: Value = serde_json::from_str(original).ok()?;
     match data["fieldType"].as_str()? {
         "PAGEREF" => set_result(&mut data, value),
         "TOC" => {
-            let (field, span) = pageref(&mut data, &display)?;
+            let (field, span) = pageref(&mut data, display)?;
             let label = value
                 .strip_prefix(&display[..span.start])?
                 .strip_suffix(&display[span.end..])?;
@@ -319,8 +345,5 @@ pub(crate) fn field_update(
         }
         _ => return None,
     }
-    Some((
-        [display, original],
-        [value.to_owned(), serde_json::to_string(&data).ok()?],
-    ))
+    Some(data)
 }

@@ -15,6 +15,33 @@ mod turns;
 
 const BODY: &str = "body";
 
+/// The contents lines of `body` without their links, with simple fields if `simple`, and with the
+/// first one in the paragraph in which the contents begin if `joined`.
+fn unlinked(body: &str, simple: bool, joined: bool) -> String {
+    let [begin, separate, end] = ["begin", "separate", "end"]
+        .map(|kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#));
+    let mut body = body.replace("</w:hyperlink>", "");
+    for i in 0..3 {
+        body = body.replace(&format!(r#"<w:hyperlink w:anchor="Entry{i}">"#), "");
+        if simple {
+            let code = format!(" PAGEREF Entry{i} \\h ");
+            body = body.replace(
+                &format!(
+                    r#"{begin}<w:r><w:instrText xml:space="preserve">{code}</w:instrText></w:r>{separate}"#
+                ),
+                &format!(r#"<w:fldSimple w:instr="{code}">"#),
+            );
+        }
+    }
+    if simple {
+        body = body.replace(&format!("</w:t></w:r>{end}"), "</w:t></w:r></w:fldSimple>");
+    }
+    if joined {
+        body = body.replacen("</w:p><w:p>", "", 1);
+    }
+    body
+}
+
 /// One contents line per value, each showing the page of the heading with its index.
 fn contents(values: &[&str], headings: usize) -> String {
     let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
@@ -393,6 +420,142 @@ fn a_line_deleted_by_one_person_takes_the_number_another_updates_with_it() {
             refresh(&group[1].doc, "56");
             settle(&group);
             assert_eq!(shown(&group[0].doc), ["56"; 2]);
+        }
+    }
+}
+
+/// The text of every field that shows a number, in a link or not.
+fn numbers(doc: &EditingDoc) -> Vec<String> {
+    let segments = doc.story_segments(BODY).unwrap().into_iter();
+    let fields = segments.filter_map(|segment| match segment.content {
+        SegmentContent::OtherEmbed { payload, .. } => Some(payload),
+        _ => None,
+    });
+    let mut numbers = Vec::new();
+    for payload in fields {
+        let kind = payload.get("fieldType");
+        if ![Some(&Any::from("PAGEREF")), Some(&Any::from("TOC"))].contains(&kind) {
+            continue;
+        }
+        let (Some(Any::String(text)), Some(Any::String(_))) =
+            (payload.get("displayText"), payload.get("fieldData"))
+        else {
+            panic!("a field came back empty: {payload:?}");
+        };
+        if text.parse::<u32>().is_ok() {
+            numbers.push(text.to_string());
+        }
+    }
+    numbers
+}
+
+/// All read each other until nothing is left to repair, and then hold the same story.
+fn share(peers: &[Peer]) {
+    for _ in 0..3 {
+        exchange(peers, &(0..peers.len()).collect::<Vec<_>>());
+    }
+    let first = peers[0].doc.story_segments(BODY).unwrap();
+    for peer in &peers[1..] {
+        assert_eq!(peer.doc.story_segments(BODY).unwrap(), first);
+    }
+}
+
+/// The document saved and opened again, unless only the browser's save writes its lines.
+fn reopened(doc: &EditingDoc) -> Option<EditingDoc> {
+    Some(seed(&doc.save_docx().ok()?.bytes))
+}
+
+/// What another person does with a line that somebody deleted and then brings back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Other {
+    Updates,
+    UpdatesTwice,
+    SavesAndReopens,
+    IsTwoPeople,
+}
+
+#[test]
+fn undo_brings_back_a_line_with_the_last_number_others_gave_it() {
+    let source = contents(&["8", "9"], 2);
+    let forms = [
+        source.clone(),
+        source.replacen("</w:p><w:p>", "", 1),
+        unlinked(&source, false, false),
+        unlinked(&source, false, true),
+        unlinked(&source, true, false),
+        unlinked(&source, true, true),
+    ];
+    let others = [
+        Other::Updates,
+        Other::UpdatesTwice,
+        Other::SavesAndReopens,
+        Other::IsTwoPeople,
+    ];
+    for (form, body) in forms.iter().enumerate() {
+        let linked = form < 2;
+        let source = seed(&Package::new(body).bytes());
+        assert_eq!(numbers(&source), ["8", "9"], "{form}");
+        // The first line, the second one, and both.
+        let first = usize::from(![1, 3, 5].contains(&form));
+        for (from, to) in [
+            (first, first + 1),
+            (first + 1, first + 2),
+            (first, first + 2),
+        ] {
+            for other in others {
+                for ids in [[101, 102, 103], [103, 102, 101]] {
+                    let what = format!("form {form} lines {from}..{to} {other:?} {ids:?}");
+                    let mut group = ids.map(|id| Peer::of(id, &source));
+                    let range =
+                        StoryRange::new(BODY, line_start(&source, from), line_start(&source, to));
+                    let ctx = EditCtx::local("", "");
+                    group[0].doc.delete_range(&ctx, range).unwrap();
+                    assert_eq!(refresh(&group[1].doc, "12"), 2, "{what}");
+                    let mut last = vec!["12"];
+                    match other {
+                        Other::Updates => {}
+                        Other::UpdatesTwice => {
+                            assert_eq!(refresh(&group[1].doc, "34"), 2, "{what}");
+                            last = vec!["34"];
+                        }
+                        Other::SavesAndReopens => {
+                            group[1].read(&group[0]);
+                            group[1] = Peer::new(104, &group[1].state(), &source);
+                        }
+                        Other::IsTwoPeople => {
+                            assert_eq!(refresh(&group[2].doc, "56"), 2, "{what}");
+                            last.push("56");
+                        }
+                    }
+                    let [deleter, writer, third] = &group;
+                    deleter.read(writer);
+                    deleter.read(third);
+                    assert!(group[0].undo.undo(), "{what}");
+                    share(&group);
+                    for peer in &group {
+                        let back = numbers(&peer.doc);
+                        assert_eq!(back.len(), 2, "{what}: {back:?}");
+                        for (line, number) in back.iter().enumerate() {
+                            let deleted = (from - first..to - first).contains(&line);
+                            // A link keeps the number of the file for such an undo.
+                            let right = if linked && deleted {
+                                *number == ["8", "9"][line]
+                            } else {
+                                last.contains(&number.as_str())
+                            };
+                            assert!(right, "{what}: {back:?}");
+                        }
+                        if let Some(saved) = reopened(&peer.doc) {
+                            assert_eq!(numbers(&saved), back, "{what}");
+                        }
+                    }
+                    assert_eq!(refresh(&group[2].doc, "78"), 2, "{what}");
+                    share(&group);
+                    if let Some(saved) = reopened(&group[0].doc) {
+                        assert_eq!(numbers(&saved), ["78", "78"], "{what}");
+                    }
+                }
+            }
         }
     }
 }

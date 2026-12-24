@@ -1508,6 +1508,59 @@ function projectionSignature(items: InlineItem[]): string {
   return stableStringify(normalized);
 }
 
+const isPageReference = (item: InlineItem): item is EmbedItem =>
+  item.kind === 'embed' && item.embedKind === 'field' && item.payload.fieldType === 'PAGEREF';
+
+/** `items` with their page references showing the numbers of `live`. */
+function withPageNumbers(items: InlineItem[], live: readonly EmbedItem[]): InlineItem[] {
+  let next = 0;
+  return items.map((item) => {
+    const shown = isPageReference(item) ? live[next++] : undefined;
+    if (!shown) return item;
+    const { displayText, fieldData } = shown.payload;
+    return { ...item, payload: { ...(item as EmbedItem).payload, displayText, fieldData } } as InlineItem;
+  });
+}
+
+/** `children` as they were read, with their page references showing `numbers`. */
+function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: readonly T[], numbers: readonly string[]): T[] {
+  let next = 0;
+  let end = 0;
+  let text = '';
+  const run = (source: Run): Run => ({
+    ...source,
+    content: source.content.map((item) => {
+      if (item.type !== 'text') return item;
+      const shown = { ...item, text };
+      text = '';
+      return shown;
+    }),
+  });
+  const runs = children as readonly HyperlinkContent[];
+  return children.map((child, index): T => {
+    const reference = index < end ? undefined : linkedPageReference(runs, index);
+    if (reference) {
+      end = index + reference.runs;
+      text = numbers[next++] ?? '';
+    }
+    if (index < end) return child.type === 'run' ? run(child) as T : child;
+    if (child.type === 'hyperlink') {
+      if (!child.structuredChildren) return { ...child, children: renumbered(child.children, numbers) };
+      const structuredChildren = renumbered(child.structuredChildren, numbers);
+      return { ...child, children: structuredChildren.filter(isPlainLinkChild), structuredChildren };
+    }
+    if (child.type !== 'simpleField' || child.fieldType !== 'PAGEREF') return child;
+    text = numbers[next++] ?? '';
+    const content = child.content.map((entry) => entry.type === 'run' ? run(entry) : entry);
+    const inline = content as FieldInlineContent[];
+    return {
+      ...child, content,
+      ...(child.structuredResult ? { structuredResult: { ...child.structuredResult, inline } } : {}),
+      ...(child.fieldTree ? { fieldTree: { ...child.fieldTree, result: { ...child.fieldTree.result, inline } } } : {}),
+    } as T;
+  });
+}
+
 function restoreProjectedFieldResults(
   items: InlineItem[],
   recovery: ChartRecovery,
@@ -1565,9 +1618,16 @@ function restoreProjectedFieldResults(
       const lengths = owner.projectedFieldLengths;
       if (lengths) lengths.seeded = (child.items as InlineItem[]).reduce(units, lengths.seeded);
       const current = currentGroups?.get(index) ?? [];
-      if (projectionSignature(current) === projectionSignature(child.items as InlineItem[])) continue;
-      const rebuilt = fieldInlineContent(withPageReferenceRuns(buildParagraphContent(current, recovery, format)));
+      const signature = projectionSignature(current);
+      if (signature === projectionSignature(child.items as InlineItem[])) continue;
       const original = index < 0 ? stored.structuredCode?.inline?.[-index - 1] : stored.structuredResult?.inline?.[index];
+      const references = current.filter(isPageReference);
+      if (original && signature === projectionSignature(withPageNumbers(child.items as InlineItem[], references))) {
+        const numbers = references.map(({ payload }) => asString(payload.displayText) ?? '');
+        replacements.set(index, renumbered([original], numbers));
+        continue;
+      }
+      const rebuilt = fieldInlineContent(withPageReferenceRuns(buildParagraphContent(current, recovery, format)));
       if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
         const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
         rebuilt[0] = marked ? restorePageReference(link, original) : link;
@@ -1586,7 +1646,8 @@ function restoreProjectedFieldResults(
       if (code) stored.fieldTree.code = { ...stored.fieldTree.code, inline: code };
     }
     stored.fieldResult = inline.flatMap((child) => child.type === 'run' ? [child]
-      : child.type === 'hyperlink' ? child.children.filter((entry): entry is Run => entry.type === 'run') : []);
+      : child.type === 'hyperlink' ? child.children.filter((entry): entry is Run => entry.type === 'run')
+      : child.type === 'simpleField' ? child.content.filter((entry): entry is Run => entry.type === 'run') : []);
     owner.payload = { ...owner.payload, fieldData: JSON.stringify(stored) };
   }
   return remaining;
@@ -2279,7 +2340,7 @@ function linkUnits(link: Hyperlink): { child: HyperlinkContent; shown?: Run }[] 
   let covered = 0;
   return children.flatMap((child, index) => {
     if (index < covered) return [];
-    const reference = linkedPageReference(children.slice(index));
+    const reference = linkedPageReference(children, index);
     if (!reference) return [{ child }];
     covered = index + reference.runs;
     return [{ child, shown: reference.shown }];
@@ -3883,14 +3944,16 @@ export function unlinkedTocEntryRuns(field: ComplexField): Run[] | undefined {
  * @internal
  */
 export function linkedPageReference(
-  children: readonly HyperlinkContent[]
+  children: readonly HyperlinkContent[],
+  start = 0
 ): { field: ComplexField; shown: Run; runs: number } | undefined {
   let code = '';
   let stage = '';
   let fldLock = false;
   let dirty = false;
   const result: Run[] = [];
-  for (const [index, run] of children.entries()) {
+  for (let index = start; index < children.length; index += 1) {
+    const run = children[index];
     if (run.type !== 'run' || run.propertyChanges?.length || run.directionScopes?.length) return undefined;
     for (const item of run.content) {
       if (stage === '' && item.type === 'fieldChar' && item.charType === 'begin' && !item.formData) {
@@ -3922,7 +3985,7 @@ export function linkedPageReference(
         ...(dirty ? { dirty } : {}),
       },
       shown,
-      runs: index + 1,
+      runs: index - start + 1,
     };
   }
   return undefined;

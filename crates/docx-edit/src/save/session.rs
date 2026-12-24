@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,9 +15,9 @@ use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{self, update_core_properties};
 use docx_parse::serializer::{
-    DroppedStructure, KeptParagraph, S13ParagraphId, S13ParagraphIds, S13PatchedPart,
-    S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave, S13SourceParagraphs,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    DroppedStructure, KeptParagraph, S13PageNumbers, S13ParagraphId, S13ParagraphIds,
+    S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest, S13SelectiveSave,
+    S13SourceParagraphs, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode, parse_xml};
@@ -265,6 +266,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                 .into_iter()
                 .map(|(part, touched)| S13TouchedPart { part, touched })
                 .collect(),
+            page_numbers: None,
         }
     }
 }
@@ -305,6 +307,7 @@ pub(crate) struct BodySourceCheck {
     pub(crate) part: String,
     written: WrittenParagraphs,
     identities: ParagraphIdentities,
+    page_numbers: Option<S13PageNumbers>,
 }
 
 impl BodySourceCheck {
@@ -315,7 +318,17 @@ impl BodySourceCheck {
     ) -> Result<(), SessionSaveError> {
         if report.kept_unchanged.contains_key(&self.part)
             || parts.and_then(|(before, saved)| {
-                keeps_body_source(before, saved, &self.written, &self.identities, &self.part)
+                let numbered = match &self.page_numbers {
+                    Some(numbers) => Cow::Owned(numbers.write(before)?),
+                    None => Cow::Borrowed(before),
+                };
+                keeps_body_source(
+                    &numbered,
+                    saved,
+                    &self.written,
+                    &self.identities,
+                    &self.part,
+                )
             }) != Some(true)
         {
             return Err(Unsupported::WholePart { part: self.part }.into());
@@ -653,7 +666,9 @@ impl EditingDoc {
         self.refuse_comment_edits(false)?;
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
-        let plan = self.paragraph_save_plan();
+        let mut page_numbers = None;
+        let plan =
+            self.paragraph_save_plan_with_local_provenance(false, &mut 0, Some(&mut page_numbers));
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
         let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
@@ -782,7 +797,10 @@ impl EditingDoc {
                 &written,
                 determinism,
                 save_options(options),
-                plan.into(),
+                S13ParagraphIds {
+                    page_numbers: page_numbers.clone(),
+                    ..plan.into()
+                },
             )?;
             Ok((request, output.session_revision_placeholders))
         };
@@ -795,6 +813,7 @@ impl EditingDoc {
             part: body_part,
             written,
             identities,
+            page_numbers,
         };
         if let Some((slot, refusal, key, original, allocated)) = bookmark {
             *slot = Some(
@@ -994,6 +1013,7 @@ impl EditingDoc {
                 part: part.to_owned(),
                 written,
                 identities,
+                page_numbers: None,
             }),
         })
     }
@@ -2100,6 +2120,9 @@ impl EditingDoc {
         key: &str,
         allocated: Option<&str>,
     ) -> Option<SessionSave> {
+        if check.page_numbers.is_some() {
+            return None;
+        }
         let part = check.part.as_str();
         let ordinal = retained.source_ordinal?;
         let bytes = source.bytes();

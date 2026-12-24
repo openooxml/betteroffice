@@ -205,6 +205,28 @@ fn locks_apply_to_the_entire_contents_field() {
 }
 
 #[test]
+fn joining_lines_does_not_open_a_locked_contents() {
+    let begin = BEGIN.replace("begin\"", "begin\" w:fldLock=\"true\"");
+    let entry = link(&field("99"));
+    let xml = format!(
+        "<w:p><w:r><w:t>Contents</w:t></w:r></w:p><w:p>{begin}{entry}</w:p><w:p>{entry}</w:p>
+        <w:p>{entry}{END}</w:p><w:p>{MARK}</w:p>"
+    );
+    for (joined, text) in [
+        ("body:p1", "ContentsChapter\t99"),
+        ("body:p2", "Chapter\t99Chapter\t99"),
+        ("body:p3", "Chapter\t99Chapter\t99"),
+    ] {
+        let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+        engine
+            .doc()
+            .merge_paragraphs(&EditCtx::local("", ""), joined, MergeDirection::Backward)
+            .unwrap();
+        unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[text]}));
+    }
+}
+
+#[test]
 fn updates_every_reference_in_contents_but_locked_and_unsupported_ones() {
     let entry = field("99");
     let locked = simple("77").replace("w:instr", r#"w:fldLock="true" w:instr"#);
@@ -324,7 +346,7 @@ fn linked_entry(value: &str) -> Vec<u8> {
 }
 
 #[test]
-fn browser_plan_replaces_the_linked_page_number() {
+fn browser_plan_names_the_new_page_number_and_no_changed_paragraph() {
     use crate::session::{EditSessionCore, Host};
 
     let bytes = linked_entry("1");
@@ -344,14 +366,9 @@ fn browser_plan_replaces_the_linked_page_number() {
             .paragraph_save_plan_with_local_provenance(recorded)
             .unwrap();
         let plan: Value = serde_json::from_str(&plan).unwrap();
-        let patch = &plan["splicedParts"][0]["paragraphPatches"][0];
-        assert!(patch.is_object(), "{plan}");
-        assert_eq!(patch["ordinal"], 1, "{plan}");
-        let edit = &patch["textEdits"][0];
-        assert_eq!(edit["from"], 8);
-        assert_eq!(edit["to"], 9);
-        assert_eq!(edit["donor"], json!({"kind":"at","at":8}));
-        assert_eq!(edit["insert"][0]["text"], "21");
+        let number = json!({"code":"PAGEREF Silver \\h","from":"1","to":"21"});
+        assert_eq!(plan["pageNumbers"]["paragraphs"], json!([[1, [number]]]));
+        assert_eq!(plan["splicedParts"][0]["changed"], json!([]), "{plan}");
     }
 }
 
@@ -521,6 +538,108 @@ fn a_number_typed_over_by_hand_stays_and_its_line_is_named() {
         json!({"ok":true,"changed":0,"skipped":["Chapter\t46"]}),
     );
     assert_eq!(shown(&engine, "body"), "Chapter\t46");
+}
+
+#[test]
+fn a_line_is_named_when_one_of_its_two_numbers_was_typed_over() {
+    let entries = format!("{}{}", link(&field("9")), link(&field("9")));
+    let xml = format!("{}<w:p>{MARK}</w:p>{SMALL}", toc(&entries));
+    let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    let ctx = EditCtx::local("", "");
+    engine
+        .doc()
+        .replace_range(&ctx, StoryRange::new("body", 8, 9), "46")
+        .unwrap();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1,"skipped":["Chapter\t46Chapter\t9"]})
+    );
+    assert_eq!(shown(&engine, "body"), "Chapter\t46Chapter\t1");
+}
+
+#[test]
+fn a_line_is_named_when_its_heading_is_on_no_page() {
+    let hidden = "<w:rPr><w:vanish/></w:rPr>";
+    let heading = MARK.replace("<w:t>", &format!("{hidden}<w:t>"));
+    let visible = MARK.replace("Silver", "Gold").replace("\"0\"", "\"1\"");
+    let entries = [
+        link(&field("9")),
+        link(&field("9")).replace("Silver", "Gold"),
+    ];
+    let xml = format!(
+        "<w:p>{BEGIN}{}</w:p><w:p>{}{END}</w:p><w:p><w:pPr>{hidden}</w:pPr>{heading}</w:p>
+        <w:p>{visible}</w:p>{SMALL}",
+        entries[0], entries[1]
+    );
+    let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1,"skipped":["Chapter\t9"]})
+    );
+    assert_eq!(line(engine.doc(), 0), "Chapter\t9");
+    assert_eq!(line(engine.doc(), 1), "Chapter\t1");
+}
+
+#[test]
+fn an_update_never_changes_the_digits_of_a_title() {
+    let title = "<w:r><w:t>Chapter 1</w:t></w:r>";
+    let tab = "<w:r><w:tab/></w:r>";
+    let hidden = field("1").replace("<w:r><w:t>", "<w:r><w:rPr><w:vanish/></w:rPr><w:t>");
+    let suggested = |entry: &str| {
+        format!(r#"<w:ins w:id="9" w:author="Ann" w:date="2026-01-02T00:00:00Z">{entry}</w:ins>"#)
+    };
+    let entries = [
+        format!("{title}{}", simple("1")),
+        format!("{title}{tab}{}", simple("1")),
+        format!("{title}{}", field("1")),
+        format!("{title}{tab}{}", field("1")),
+        format!("{title}{tab}{hidden}"),
+        link(&simple("1")).replace("Chapter", "Chapter 1"),
+        link(&field("1")).replace("Chapter", "Chapter 1"),
+    ];
+    for (index, entry) in entries.iter().enumerate() {
+        for (entry, typed) in [
+            (entry.clone(), false),
+            (entry.clone(), true),
+            (suggested(entry), false),
+            (suggested(entry), true),
+        ] {
+            let xml = format!("{}<w:p>{MARK}</w:p>{SMALL}", toc(&entry));
+            let (engine, request) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+            let doc = engine.doc();
+            if typed {
+                let ctx = EditCtx::local("Ann", "2026-01-02T00:00:00Z").suggesting();
+                let start = Position::new("body", 0);
+                doc.insert_text(&ctx, start, "1", FormatPolicy::Inherit)
+                    .unwrap();
+            }
+            let before = line(doc, 0);
+            renumber(&engine, &request, 4);
+            let result = engine.refresh_page_numbers();
+            let after = line(doc, 0);
+            let what = format!("{index} typed {typed}: {before:?} {result} {after:?} {entry}");
+            assert!(after.contains("Chapter 1"), "{what}");
+            if result["changed"] == 1 {
+                assert_eq!(after.matches('4').count(), 1, "{what}");
+                assert_eq!(after.replace('4', "1"), before, "{what}");
+                assert!(result.get("skipped").is_none(), "{what}");
+            } else {
+                assert_eq!(
+                    (&after, &result["skipped"]),
+                    (&before, &json!([before])),
+                    "{what}"
+                );
+            }
+            let updates = index != 4 && !entry.starts_with("<w:ins");
+            assert_eq!(result["changed"], u8::from(updates), "{what}");
+            // Some of these lines only the browser's save writes.
+            if let Ok(saved) = doc.save_docx() {
+                let reopened = crate::EditingDoc::new(7);
+                crate::seed_from_docx(&reopened, &saved.bytes).unwrap();
+                assert_eq!(line(&reopened, 0), after, "{what}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1168,6 +1287,92 @@ fn a_line_never_takes_the_number_of_a_deleted_one() {
                 engine.refresh_page_numbers();
                 assert_eq!(contents(&engine), after, "{what}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_line_that_only_an_earlier_update_changed_does_not_hold_up_the_next() {
+    let run = "<w:r><w:t>7</w:t></w:r>";
+    let tagged = format!(r#"<w:smartTag w:uri="u" w:element="e">{run}</w:smartTag>"#);
+    let xml = format!(
+        "<w:p>{BEGIN}</w:p><w:p>{}</w:p><w:p>{}</w:p><w:p>{END}</w:p><w:p>{MARK}</w:p>{SMALL}",
+        link(&field("7").replace(run, &tagged)),
+        link(&field("7"))
+    );
+    let (engine, request) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    let doc = engine.doc();
+    let refs = engine
+        .contents(&doc.source_index().unwrap())
+        .references(doc);
+    let changes = refs
+        .unwrap()
+        .settle(&doc.number_copy().unwrap(), |_, current| {
+            Some(vec!["1".to_owned(); current.len()])
+        });
+    assert_eq!(doc.write_page_numbers(&changes.unwrap()), 2);
+    for (start, changed, lines) in [
+        (1, 0, None),
+        (21, 1, Some(json!(["Chapter\t1"]))),
+        (21, 0, Some(json!(["Chapter\t1"]))),
+        (1, 1, None),
+    ] {
+        renumber(&engine, &request, start);
+        let result = engine.refresh_page_numbers();
+        assert_eq!(result["changed"], changed, "{result}");
+        assert_eq!(result.get("skipped"), lines.as_ref());
+    }
+}
+
+#[test]
+fn a_native_save_writes_the_digits_beside_other_edits() {
+    let file = |value: &str, heading: &str, text: &str| {
+        let entry = link(&field(value)).replace("Chapter</w:t>", r#"Chapter</w:t><w:lang/>"#);
+        Package::new(&format!(
+            "<w:p>{BEGIN}{entry}</w:p><w:p>{}</w:p><w:p>{entry}{END}</w:p><w:p>{}</w:p><w:p><w:r><w:t>{text}</w:t></w:r></w:p>",
+            simple(value),
+            MARK.replace("Chapter", heading)
+        ))
+        .bytes()
+    };
+    let body = |bytes: &[u8]| {
+        let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+        let (_, xml) = parts
+            .into_iter()
+            .find(|(path, _)| path == "word/document.xml")
+            .unwrap();
+        String::from_utf8(xml).unwrap()
+    };
+    for updated in [false, true] {
+        for (edited, heading, text) in [
+            (None, "Chapter", "Tail"),
+            (Some(3), "CXhapter", "Tail"),
+            (Some(4), "Chapter", "TXail"),
+        ] {
+            let (engine, _) = lowering_pages::laid_out(&file("99", "Chapter", "Tail"), 1);
+            let doc = engine.doc();
+            if updated {
+                assert_eq!(engine.refresh_page_numbers()["changed"], 3);
+            }
+            if let Some(edited) = edited {
+                let (mut at, mut lines) = (1, 0);
+                for segment in doc.story_segments("body").unwrap() {
+                    if lines < edited {
+                        lines += usize::from(matches!(segment.content, SegmentContent::Pilcrow(_)));
+                        at += match segment.content {
+                            SegmentContent::Text(text) => text.len(),
+                            _ => 1,
+                        };
+                    }
+                }
+                insert(&engine, "body", at as u32, "X");
+            }
+            let shown = if updated { "1" } else { "99" };
+            let saved = doc.save_docx().ok().map(|saved| body(&saved.bytes));
+            // This save writes a letter in a bookmark only where nothing else changed.
+            let written =
+                (!updated || edited != Some(3)).then(|| body(&file(shown, heading, text)));
+            assert_eq!(saved, written, "{updated} {edited:?}");
         }
     }
 }

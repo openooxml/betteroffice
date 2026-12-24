@@ -781,7 +781,7 @@ export interface DocxEditorRef {
   print: () => void;
   /**
    * Update the page numbers in the table of contents as one undoable edit. `skipped` holds the
-   * text of the lines that keep their number because it cannot be matched to a heading.
+   * text of the lines with a number that was not updated.
    */
   refreshPageNumbers: () => Promise<{ ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'read-only' | 'suggesting' | 'no-source' | 'no-layout' | 'unsettled' | 'unsupported' }>;
   /** Load a pre-parsed document programmatically */

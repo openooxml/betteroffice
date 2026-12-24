@@ -1,6 +1,8 @@
 use super::{EditSessionCore, EngineError, EngineResult};
 
 impl EditSessionCore {
+    /// For our editors, no promise.
+    #[doc(hidden)]
     pub fn refresh_page_numbers(&self) -> String {
         self.on_stack(|| {
             let _fonts = self.fonts.enter();
@@ -8,6 +10,8 @@ impl EditSessionCore {
         })
     }
 
+    /// For our editors, no promise.
+    #[doc(hidden)]
     pub fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
         self.on_stack(|| self.engine.is_in_contents(story, paragraph_id))
     }

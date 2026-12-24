@@ -1,10 +1,16 @@
 use std::sync::Mutex;
 
-use yrs::{Hook, Map, MapRef, TransactionMut};
+use yrs::types::text::YChange;
+use yrs::updates::decoder::Decode;
+use yrs::updates::encoder::{Encoder, EncoderV1};
+use yrs::{
+    ClientID, Doc, Hook, IdSet, Map, MapRef, Options, Out, ReadTxn, SharedRef, Snapshot, Text,
+    Transact, TransactionMut, Update,
+};
 
 use crate::page_references::field_update;
 use crate::seed::{LINK_RUNS, linked_page_reference_text};
-use crate::{EditCtx, EditingDoc};
+use crate::{EditCtx, EditingDoc, STORIES, map_string};
 
 /// A field that an update wrote, with its `displayText` and `fieldData` before and after.
 #[derive(Clone)]
@@ -41,14 +47,77 @@ impl Fields {
     }
 }
 
-/// Fills a page reference that came back empty with its line, with the number the file has.
-pub(crate) fn restore_source(map: &MapRef, txn: &mut TransactionMut<'_>) {
-    if is_empty(map, txn)
-        && let Some(runs) = crate::map_string(map, txn, LINK_RUNS)
-        && let Some(value) = linked_page_reference_text(&runs)
-    {
-        write(map, txn, &value);
+/// Fills the page references that came back empty with their line: one in a link with the number
+/// the file has, any other with what it showed last.
+pub(crate) fn restore_deleted(maps: &[MapRef], txn: &mut TransactionMut<'_>) {
+    let mut kept = None;
+    for map in maps {
+        if !is_empty(map, txn) || !holds_number(map, txn) {
+            continue;
+        }
+        let value = if let Some(runs) = map_string(map, txn, LINK_RUNS) {
+            linked_page_reference_text(&runs)
+        } else {
+            let kept = kept.get_or_insert_with(|| undeleted(txn).unwrap_or_default());
+            last_value(&map.hook(), kept)
+        };
+        if let Some(value) = value {
+            write(map, txn, &value);
+        }
     }
+}
+
+fn holds_number(map: &MapRef, txn: &impl ReadTxn) -> bool {
+    let kind = map_string(map, txn, "fieldType");
+    matches!(kind.as_deref(), Some("PAGEREF" | "TOC"))
+}
+
+/// A page reference or contents field, deleted or not, with what it showed last.
+struct Kept {
+    field: Hook<MapRef>,
+    code: Option<String>,
+    value: Option<[String; 2]>,
+}
+
+/// These fields as if nobody had deleted anything: an undo history keeps all of it.
+fn undeleted(txn: &TransactionMut<'_>) -> Option<Vec<Kept>> {
+    let mut state = EncoderV1::new();
+    let everything = Snapshot::new(txn.state_vector(), IdSet::default());
+    txn.encode_state_from_snapshot(&everything, &mut state)
+        .ok()?;
+    let mut options = Options::with_client_id(ClientID::new(1));
+    options.skip_gc = true;
+    let doc = Doc::with_options(options);
+    let stories = doc.get_or_insert_map(STORIES);
+    let update = Update::decode_v1(&state.to_vec()).ok()?;
+    doc.transact_mut().apply_update(update).ok()?;
+    let txn = doc.transact();
+    let mut kept = Vec::new();
+    for (_, story) in stories.iter(&txn) {
+        let Out::YText(story) = story else { continue };
+        for unit in story.diff(&txn, YChange::identity) {
+            if let Out::YMap(map) = unit.insert
+                && holds_number(&map, &txn)
+            {
+                let display = map_string(&map, &txn, "displayText");
+                let data = map_string(&map, &txn, "fieldData");
+                kept.push(Kept {
+                    field: map.hook(),
+                    code: map_string(&map, &txn, "instruction"),
+                    value: display.zip(data).map(<[String; 2]>::from),
+                });
+            }
+        }
+    }
+    Some(kept)
+}
+
+/// What the deleted field that `field` came back for showed last: it stands right behind it.
+fn last_value(field: &Hook<MapRef>, kept: &[Kept]) -> Option<[String; 2]> {
+    let mut kept = kept.iter();
+    let back = kept.find(|kept| kept.field == *field)?;
+    kept.filter(|kept| kept.code == back.code)
+        .find_map(|kept| kept.value.clone())
 }
 
 /// Yrs restores no value of a field that somebody else wrote over in the meantime.

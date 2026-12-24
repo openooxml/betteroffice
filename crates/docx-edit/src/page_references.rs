@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
@@ -9,9 +10,11 @@ use crate::EditingDoc;
 use crate::identity::{ParagraphRef, SourceIndex, SourceStoryKind};
 use crate::ops::utf16_len;
 
+mod alone;
 mod fields;
 mod shown;
 
+pub(crate) use alone::renumbered;
 pub(crate) use fields::field_update;
 pub(crate) use shown::{Shown, holds_unit};
 
@@ -348,10 +351,18 @@ struct Number {
     shown: String,
 }
 
+/// A contents line.
+struct Line {
+    id: String,
+    text: String,
+    /// Whether a number of it stays as it is.
+    stays: Cell<bool>,
+}
+
 pub(crate) struct References {
-    numbers: Vec<(Number, Target)>,
-    /// Contents lines with a number that stays as it is.
-    pub(crate) skipped: Vec<String>,
+    /// Each number with its target and its line.
+    numbers: Vec<(Number, Target, usize)>,
+    lines: Vec<Line>,
 }
 
 type Labels = Vec<String>;
@@ -361,8 +372,29 @@ type Changes = Vec<(Hook<MapRef>, String)>;
 impl References {
     #[cfg(test)]
     pub(crate) fn headings(&self) -> impl Iterator<Item = &str> {
-        let targets = self.numbers.iter().map(|(_, target)| target);
+        let targets = self.numbers.iter().map(|(_, target, _)| target);
         targets.map(|target| target.paragraph.as_str())
+    }
+
+    /// Contents lines with a number that stays as it is.
+    pub(crate) fn skipped(&self) -> Vec<String> {
+        let lines = self.lines.iter().filter(|line| line.stays.get());
+        lines.map(|line| line.text.clone()).collect()
+    }
+
+    /// Leaves the lines among `paragraphs` that `changes` would write as they are, and says whether
+    /// there were any.
+    pub(crate) fn skip(&mut self, changes: &Changes, paragraphs: &HashSet<String>) -> bool {
+        let named = self.numbers.iter().filter(|(number, _, line)| {
+            paragraphs.contains(&self.lines[*line].id)
+                && changes.iter().any(|(field, _)| *field == number.field)
+        });
+        let held: HashSet<usize> = named.map(|(_, _, line)| *line).collect();
+        for line in &held {
+            self.lines[*line].stays.set(true);
+        }
+        self.numbers.retain(|(_, _, line)| !held.contains(line));
+        !held.is_empty()
     }
 
     pub(crate) fn resolve(
@@ -377,7 +409,7 @@ impl References {
 
         let mut labels = current.to_vec();
         let mut requests = HashMap::<&str, Vec<(usize, u32)>>::new();
-        for (index, (_, target)) in self.numbers.iter().enumerate() {
+        for (index, (_, target, _)) in self.numbers.iter().enumerate() {
             requests
                 .entry(&target.paragraph)
                 .or_default()
@@ -426,6 +458,10 @@ impl References {
                 });
             }
         }
+        // The target is on no page.
+        for (index, _) in requests.into_values().flatten() {
+            self.lines[self.numbers[index].2].stays.set(true);
+        }
         labels
     }
 
@@ -435,7 +471,7 @@ impl References {
             .zip(from)
             .zip(to)
             .filter(|((_, old), new)| old != new)
-            .map(|(((number, _), _), new)| {
+            .map(|(((number, ..), _), new)| {
                 let value = format!("{}{new}{}", number.prefix, number.suffix);
                 (number.field.clone(), value)
             })
@@ -450,7 +486,7 @@ impl References {
         let initial: Labels = self
             .numbers
             .iter()
-            .map(|(number, _)| number.shown.clone())
+            .map(|(number, ..)| number.shown.clone())
             .collect();
         if initial.is_empty() {
             return Some(Vec::new());

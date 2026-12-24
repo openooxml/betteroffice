@@ -94,7 +94,7 @@ impl Numbers {
             _ => VALUES.iter().any(|own| own[2] == number),
         };
         let view = view(doc);
-        let mut named = refs.skipped.clone();
+        let mut named = refs.skipped();
         let mut at = 0;
         for line in view.text.split('\n') {
             let numbers = view.numbers.range(at..at + line.len());
@@ -135,7 +135,8 @@ fn view(doc: &EditingDoc) -> View {
             Out::Any(Any::String(value)) => text.push_str(&value),
             Out::YMap(map) if crate::is_pilcrow(&map, &txn) => text.push('\n'),
             Out::YMap(map)
-                if map.contains_key(&txn, LINK_RUNS) || !map.contains_key(&txn, KIND_KEY) =>
+                if crate::map_string(&map, &txn, "fieldType").as_deref() == Some("PAGEREF")
+                    || !map.contains_key(&txn, KIND_KEY) =>
             {
                 let shown = crate::map_string(&map, &txn, "displayText").unwrap_or_default();
                 numbers.insert(text.len(), shown);
@@ -374,7 +375,8 @@ fn lines() -> String {
 fn run(all: bool) {
     let bold = lines();
     let plain = bold.replace("<w:rPr><w:b/></w:rPr>", "");
-    let files = [bold, plain].map(|body| {
+    let unlinked = unlinked(&bold, false, false);
+    let files = [bold, plain, unlinked].map(|body| {
         let bytes = Package::new(&body).bytes();
         (states(&bytes), bytes)
     });

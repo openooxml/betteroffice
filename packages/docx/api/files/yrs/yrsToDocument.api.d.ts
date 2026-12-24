@@ -33,7 +33,7 @@ export declare function unlinkedTocEntryRuns(field: ComplexField): Run[] | undef
  * shows, and how many runs it takes. One whose result is more than text of one look stays text.
  * @internal
  */
-export declare function linkedPageReference(children: readonly HyperlinkContent[]): {
+export declare function linkedPageReference(children: readonly HyperlinkContent[], start?: number): {
     field: ComplexField;
     shown: Run;
     runs: number;

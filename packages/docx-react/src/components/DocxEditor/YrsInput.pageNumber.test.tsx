@@ -30,14 +30,15 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-test('words, the whole line and Enter at its end count a linked page number as one unit', async () => {
-  const run = (inner: string) => `<w:r>${inner}</w:r>`;
-  const mark = (type: string) => run(`<w:fldChar w:fldCharType="${type}"/>`);
-  const page = `${mark('begin')}${run('<w:instrText> PAGEREF One \\h </w:instrText>')}${mark('separate')}${run('<w:t>123</w:t>')}${mark('end')}`;
+const run = (inner: string) => `<w:r>${inner}</w:r>`;
+const mark = (type: string) => run(`<w:fldChar w:fldCharType="${type}"/>`);
+const page = `${mark('begin')}${run('<w:instrText> PAGEREF One \\h </w:instrText>')}${mark('separate')}${run('<w:t>123</w:t>')}${mark('end')}`;
+
+/** An editor without a worker for a line with this content in its link. */
+async function edit(content: string) {
   const session = await createYrsSession();
   sessions.push(session);
-  session.openDocx(makeDocx(`<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:hyperlink w:anchor="One">${run('<w:t xml:space="preserve">Intro </w:t>')}${page}` +
-    `${run('<w:t xml:space="preserve"> more</w:t>')}</w:hyperlink></w:p>`), true);
+  session.openDocx(makeDocx(`<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:hyperlink w:anchor="One">${content}</w:hyperlink></w:p>`), true);
   const { paraId } = session.paragraphs('body')[0]!;
   const input = createRef<YrsInputRef>();
   const map = (story = 'body') => createYrsInputPositionMap(story, session.paragraphSpans(story));
@@ -63,6 +64,12 @@ test('words, the whole line and Enter at its end count a linked page number as o
     fireEvent.keyDown(view.getByTestId('yrs-input'), { key, ctrlKey });
     await act(async () => { await input.current!.flushPendingInput(); });
   };
+  return { session, paraId, input, next, at, selected, press };
+}
+
+test('words, the whole line and Enter at its end count a linked page number as one unit', async () => {
+  const { session, paraId, input, next, at, selected, press } = await edit(
+    `${run('<w:t xml:space="preserve">Intro </w:t>')}${page}${run('<w:t xml:space="preserve"> more</w:t>')}`);
   act(() => input.current!.selectParagraphAtDisplay(at(2)));
   expect(selected()).toEqual([0, 12]);
   act(() => input.current!.selectWordAtDisplay(at(9)));
@@ -75,4 +82,15 @@ test('words, the whole line and Enter at its end count a linked page number as o
   session.setSelection({ story: 'body', paraId, offset: 12 });
   await press('Enter');
   expect(next).toEqual(['TOC1']);
+}, 30_000);
+
+test('the caret passes and Delete removes a linked page number behind a line break', async () => {
+  const { session, paraId, selected, press } = await edit(`${run('<w:br/>')}${page}`);
+  session.setSelection({ story: 'body', paraId, offset: 1 });
+  await press('ArrowRight');
+  expect(selected()).toEqual([2, 2]);
+  await press('ArrowLeft');
+  expect(selected()).toEqual([1, 1]);
+  await press('Delete');
+  expect(session.paragraphSegments('body', paraId)!.filter(segment => segment.kind === 'embed').map(segment => segment.embedKind)).toEqual(['break']);
 }, 30_000);
