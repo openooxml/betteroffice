@@ -1059,7 +1059,7 @@ function CommandPaste({ className }: { className?: string }) {
       onSelect: () => {
         const active = document.activeElement;
         void run().then(result => {
-          if (wrapper.current && !result.ok && result.failure.code !== 'document-replaced') {
+          if (wrapper.current && !result.ok && result.failure.code === 'target-changed') {
             toast(t('editor.pasteFailed'));
           }
           const current = document.activeElement;

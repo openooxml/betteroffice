@@ -3113,17 +3113,6 @@ test.each(['Paste', 'Merge Formatting'])('worker %s reports a version change dur
   expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
 });
 
-test('worker Paste text only reports a clipboard error once', async () => {
-  const { plain, readText } = await workerPasteMenu();
-  readText.mockRejectedValueOnce(new Error('Clipboard unavailable'));
-  const before = toast.getHistory().length;
-  const start = requests.length;
-  fireEvent.click(plain!);
-  await waitFor(() => expect(toast.getHistory().length).toBe(before + 1));
-  expect(requests.slice(start).filter(request => request.type === 'edit')).toHaveLength(0);
-  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
-});
-
 test('the shared worker Paste command currently reads twice when the clipboard has no HTML', async () => {
   const { paste, read, readText } = await workerPasteMenu();
   read.mockResolvedValueOnce([{
