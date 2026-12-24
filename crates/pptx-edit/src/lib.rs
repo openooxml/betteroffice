@@ -132,6 +132,7 @@ pub struct DeckSession {
     state_update: RefCell<Option<(u64, Arc<Vec<u8>>)>>,
     remote_deletions: remote_cleanup::RemoteDeletions,
     metafile_svgs: RefCell<MetafileSvgCache>,
+    added_parts: RefCell<Vec<u8>>,
     story_owners: story_owners::StoryOwners,
 }
 
@@ -255,6 +256,7 @@ impl DeckSession {
             state_update: RefCell::new(None),
             remote_deletions: Default::default(),
             metafile_svgs: Default::default(),
+            added_parts: Default::default(),
             story_owners: Default::default(),
         })
     }

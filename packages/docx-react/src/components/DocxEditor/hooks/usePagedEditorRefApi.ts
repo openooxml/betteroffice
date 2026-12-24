@@ -285,8 +285,10 @@ function buildRefApi(inputs: RefApiInputs): PagedEditorRef {
     hasPendingInput: () => yrsInputRef.current?.hasPendingInput() ?? false,
     getYrsStoredFormatting: () => yrsInputRef.current?.storedFormatting() ?? null,
     yrsLocToDisplayPosition: (loc) => yrsLocToDisplayPositionRef.current(loc),
-    syncYrsInputState: (docChanged, dirtyStories, options) =>
-      syncYrsInputStateRef.current(docChanged, dirtyStories, options),
+    syncYrsInputState: (docChanged, dirtyStories, options) => {
+      if (options?.keepInPlace) yrsInputRef.current?.settleCaretView?.();
+      return syncYrsInputStateRef.current(docChanged, dirtyStories, options);
+    },
     applyYrsFormatting: (action) => applyYrsFormattingRef.current(action),
     applyYrsCommand: (command) => applyYrsCommandRef.current(command),
     getLayout: () => layout,

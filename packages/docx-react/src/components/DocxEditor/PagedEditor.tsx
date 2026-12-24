@@ -14,8 +14,8 @@
  * 4. Selection changes → compute rects → update overlay
  */
 
-import { docxInputText } from '../../../../../shared/docxText';
 import { type ParagraphScroll } from './internals/paragraphScroll';
+import { docxInputText } from '../../../../../shared/docxText';
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';
@@ -482,12 +482,13 @@ export interface PagedEditorRef {
   /**
    * Publish a yrs selection/mutation through the direct-input refresh path. `dirtyStories`
    * names every story a mutation changed; the live selection's story by default. `inWorker`
-   * lets the resident worker lay out a host batch, which no caret waits on.
+   * lets the resident worker lay out a host batch, which no caret waits on. `keepInPlace`
+   * shows the session's selection without scrolling to its caret.
    */
   syncYrsInputState(
     docChanged: boolean,
     dirtyStories?: readonly string[],
-    options?: { inWorker?: boolean }
+    options?: { inWorker?: boolean; keepInPlace?: boolean }
   ): boolean;
   /** Schedules layout of the resident worker document. */
   refreshWorkerLayout(): void;
@@ -2302,6 +2303,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             id={inputId}
             ref={yrsInputRef}
             enabled
+            shared={!!collaboration}
             readOnly={(readOnly && !holdInput) || (!!partEdit && activeYrsRootStory === 'body')}
             holdInput={holdInput}
             inputScope={inputScope}

@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
+use crate::save::{EastAsianFonts, collect_run_data};
 use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
@@ -268,6 +269,20 @@ impl ProposalChange {
             .clone()
             .unwrap_or_else(|| self.slide_id.clone())
     }
+
+    /// Marks a change of only the East Asian face, which snapshots leave out.
+    pub(crate) fn mark_changed_face(&mut self, changed: impl Fn(&str) -> bool) {
+        if self.kind.is_none()
+            && self.before == self.after
+            && self
+                .after
+                .iter()
+                .flat_map(|shape| &shape.text_stories)
+                .any(|story| changed(&story.id))
+        {
+            self.kind = Some(ProposalChangeKind::Content);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -377,12 +392,16 @@ impl DeckSession {
         }
         let before = self.snapshot()?;
         let ProposalStage {
+            session,
             snapshot,
             refs,
             resolved,
-            ..
         } = self.preview_edits(&request.edits, false)?;
-        let changes = changes_for(&before, &snapshot, &resolved)?;
+        let faces = changed_faces(
+            &collect_run_data(self, &before)?.0,
+            &collect_run_data(&session, &snapshot)?.0,
+        );
+        let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         let mut store = self.proposals.borrow_mut();
         store.next_id += 1;
         let proposal = Proposal {
@@ -442,13 +461,17 @@ impl DeckSession {
         self.proposals.borrow_mut().previews.remove(id);
         let before = self.snapshot()?;
         let ProposalStage {
+            session,
             snapshot,
             refs,
             resolved,
-            ..
         } = self.preview_edits(&proposal.edits, true)?;
         proposal.stale_targets = self.proposal_stale_targets(&before, &proposal);
-        proposal.changes = changes_for(&before, &snapshot, &resolved)?;
+        let faces = changed_faces(
+            &collect_run_data(self, &before)?.0,
+            &collect_run_data(&session, &snapshot)?.0,
+        );
+        proposal.changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         proposal.refs = refs;
         let preview = ProposalPreview { proposal, snapshot };
         if let Some(pending) = self
@@ -528,9 +551,10 @@ impl DeckSession {
             resolved,
             ..
         } = self.preview_edits(&proposal.edits, force)?;
-        let applied = before != snapshot
-            || crate::save::collect_run_data(&preview, &snapshot)?
-                != crate::save::collect_run_data(self, &before)?;
+        let old = collect_run_data(self, &before)?;
+        let new = collect_run_data(&preview, &snapshot)?;
+        let faces = changed_faces(&old.0, &new.0);
+        let applied = before != snapshot || old != new;
         if applied {
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
             let isolated = proposal.edits.iter().any(|edit| {
@@ -565,7 +589,7 @@ impl DeckSession {
             adopted?;
         }
         self.reject_proposal(id);
-        let changed_targets = changes_for(&before, &snapshot, &resolved)?
+        let changed_targets = changes_for(&before, &snapshot, &resolved, &faces)?
             .iter()
             .filter(|change| {
                 change.kind.is_some()
@@ -1269,10 +1293,20 @@ fn capture(
     }
 }
 
+/// Stories whose East Asian faces differ on the stage; snapshots leave those out.
+fn changed_faces(old: &EastAsianFonts, new: &EastAsianFonts) -> BTreeSet<String> {
+    let stories = old.keys().chain(new.keys());
+    stories
+        .filter(|story| old.get(*story) != new.get(*story))
+        .cloned()
+        .collect()
+}
+
 fn changes_for(
     before: &DeckSnapshot,
     after: &DeckSnapshot,
     edits: &[ProposalEdit],
+    faces: &BTreeSet<String>,
 ) -> Result<Vec<ProposalChange>, EditError> {
     let mut changes = BTreeMap::new();
     for edit in edits {
@@ -1420,6 +1454,9 @@ fn changes_for(
                 change.kind = Some(ProposalChangeKind::Content);
             }
         }
+    }
+    for change in changes.values_mut() {
+        change.mark_changed_face(|story| faces.contains(story));
     }
     Ok(changes.into_values().collect())
 }
@@ -1632,7 +1669,10 @@ fn stale_targets(
 
 #[cfg(test)]
 mod tests {
-    use crate::{DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest};
+    use crate::{
+        DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest, ProposalStripStatus,
+        TextStyle, TextStylePatch,
+    };
 
     const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 
@@ -1649,6 +1689,51 @@ mod tests {
             slide_id: slide_id.into(),
             text: text.into(),
         })
+    }
+
+    #[test]
+    fn a_changed_east_asian_face_names_its_shape() {
+        let session = DeckSession::open(DECK, 98).unwrap();
+        let slide = session.snapshot().unwrap().slides[0].clone();
+        let shape = slide
+            .shapes
+            .iter()
+            .find(|shape| !shape.text_stories.is_empty())
+            .unwrap();
+        let story_id = shape.text_stories[0].id.clone();
+        let style = TextStyle {
+            font_family: Some("Arial".into()),
+            ..Default::default()
+        };
+        for (index, text) in [(0, "A"), (1, "中文")] {
+            session
+                .insert_text(&EditCtx::local("human"), &story_id, index, text, &style)
+                .unwrap();
+        }
+        let format = ProposalEdit::FormatText {
+            story_id,
+            start: 0,
+            end: 3,
+            patch: TextStylePatch {
+                font_family: style.font_family,
+                ..Default::default()
+            },
+        };
+        let before = session.snapshot().unwrap();
+        let proposal = session.propose(request(format)).unwrap();
+        let strip = session.proposal_slide_strip(&proposal.id).unwrap();
+        assert_eq!(strip[0].status, ProposalStripStatus::Changed);
+        let whole = session.preview_proposal(&proposal.id).unwrap();
+        let one = session
+            .preview_proposal_diff_slide(&proposal.id, 0)
+            .unwrap();
+        assert_eq!(one.proposal.changes, whole.proposal.changes);
+        let accepted = session
+            .accept_proposal_compact(&proposal.id, false)
+            .unwrap();
+        assert!(accepted.applied);
+        assert_eq!(session.snapshot().unwrap(), before);
+        assert_eq!(accepted.changed_targets, [shape.id.as_str()]);
     }
 
     #[test]

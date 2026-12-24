@@ -394,12 +394,22 @@ export type ConnectorGeometry =
   | 'curvedConnector4'
   | 'curvedConnector5';
 
+/** The side of a box a routed connector leaves or arrives at. */
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
+
 export interface LineDraft {
   name?: string;
   from: ShapePoint;
   to: ShapePoint;
   geometry?: ConnectorGeometry;
   stroke?: ShapeStroke;
+  /** With `toSide`, routes a bent connector; the route picks the `bentConnector` preset. */
+  fromSide?: ConnectorSide;
+  toSide?: ConnectorSide;
+  /** How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500. */
+  detour?: number;
+  /** Bend positions (`adj1` to `adj3`) of a bent connector as fractions of its frame, replacing the computed ones. */
+  adjustValues?: Record<string, number>;
 }
 
 export interface PresetShapeDraft {

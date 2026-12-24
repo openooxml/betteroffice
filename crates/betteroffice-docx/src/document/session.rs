@@ -773,6 +773,25 @@ impl Document {
         })
     }
 
+    /// Runs `read` on a private editing session of the current state. Its second argument turns
+    /// a story's session paragraph id into the id the model shows.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn with_session<T, E: From<Error>>(
+        &self,
+        read: impl FnOnce(&EditingDoc, &dyn Fn(&str, &str) -> String) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.read_session(|replica| {
+            Ok(read(&replica.doc, &|story, id| {
+                let ids = replica.model_ids.0.get(story);
+                ids.and_then(|ids| ids.get(id)?.as_deref())
+                    .unwrap_or(id)
+                    .to_owned()
+            }))
+        })?
+    }
+
     /// Accepts the tracked changes `target` names, source revisions and session suggestions alike.
     pub fn accept_change(&mut self, target: &ChangeTarget) -> Result<Receipt> {
         self.resolve(1, |_, _| Ok(SessionOp::Accept(target.clone())))
@@ -941,7 +960,7 @@ impl Document {
             self.session_plan = request.paragraph_ids;
             self.session_write_body = write_body;
             self.empty_insertions = empty_insertions;
-            self.session_checkpoint = Some((checkpoint, replica.base));
+            self.session_checkpoint = Some(Arc::new((checkpoint, replica.base)));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
             self.generation += 1;
@@ -1098,7 +1117,7 @@ impl Document {
             }
             Some(client_id) => self.joined_replica(client_id)?,
         };
-        let base = match &self.session_checkpoint {
+        let base = match self.session_checkpoint.as_deref() {
             Some((checkpoint, base)) => {
                 doc.restore_checkpoint(checkpoint)?;
                 base.clone()

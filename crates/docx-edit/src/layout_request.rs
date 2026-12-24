@@ -272,7 +272,13 @@ fn render_environment(package: &Value) -> Value {
                 Value::Object(hyperlink_sizes),
             );
         }
-        env.insert("docDefaultFontSize".into(), json!(doc_default / 2.0));
+        let absent = definitions["styles"].as_array().is_some_and(Vec::is_empty)
+            && definitions["docDefaults"]["rPr"]
+                .as_object()
+                .is_some_and(Map::is_empty);
+        if !absent {
+            env.insert("docDefaultFontSize".into(), json!(doc_default / 2.0));
+        }
         let tables = styles.iter().filter(|style| style["type"] == "table");
         let margins: Map<String, Value> = tables
             .clone()

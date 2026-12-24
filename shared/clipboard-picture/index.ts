@@ -23,7 +23,8 @@ export function pictureFileType(file: Pick<File, 'name' | 'type'>): string | und
 }
 
 // Safari's Copy Image pairs the source URL with a file named image.png.
-function isWebImageAddress(text: string): boolean {
+export function isWebImageAddress(text: string): boolean {
+  if (/^data:image\//i.test(text)) return !/\s/.test(text);
   if (!/^https?:\S+$/i.test(text)) return false;
   let url: URL;
   try { url = new URL(text); } catch { return false; }
@@ -51,7 +52,9 @@ function matchedFileName(line: string, names: Set<string>): string | null {
   return names.has(name) ? name : null;
 }
 
-export function clipboardPictureFiles(data: DataTransfer | null): File[] {
+export function clipboardPictureFiles<T extends { type: string; name?: string }>(
+  data: { files: ArrayLike<T>; getData(type: string): string } | null,
+): T[] {
   if (!data) return [];
   const files = Array.from(data.files);
   let pictures = files.filter(({ type }) => type === 'image/png' || type === 'image/jpeg' || type === 'image/jpg');
@@ -59,7 +62,7 @@ export function clipboardPictureFiles(data: DataTransfer | null): File[] {
 
   const text = data.getData('text/plain').trim();
   if (text) {
-    const names = new Set(files.map((file) => file.name));
+    const names = new Set(files.map(file => file.name).filter(name => name !== undefined));
     const matched = new Set<string>();
     for (const raw of text.split(/[\r\n]/)) {
       const line = raw.trim();
@@ -68,7 +71,7 @@ export function clipboardPictureFiles(data: DataTransfer | null): File[] {
       if (name === null) { if (!isWebImageAddress(text)) return []; break; }
       matched.add(name);
     }
-    if (matched.size) pictures = pictures.filter((file) => matched.has(file.name));
+    if (matched.size) pictures = pictures.filter((file) => file.name !== undefined && matched.has(file.name));
   }
   const html = data.getData('text/html').trim();
   if (html) {

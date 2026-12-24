@@ -14,7 +14,7 @@ import type { YrsLoc, YrsSession } from '@betteroffice/docx/yrs';
 
 import type { YrsInputRef } from '../YrsInput';
 import { layoutScrollCompensation } from '../internals/scrollRestore';
-import { runAfterFrames } from '../internals/scrollUtils';
+import { runAfterFrames, USER_SCROLL_EVENTS } from '../internals/scrollUtils';
 import { scrollViewport } from '../internals/viewportBand';
 import type { DisplayPageNavigation } from './useDisplayList';
 
@@ -57,10 +57,11 @@ export interface UsePagedScrollApiReturn {
 const SMOOTH_SCROLL_VIEWPORTS = 2;
 const REFINE_WINDOW_MS = 3000;
 const SCROLL_EPSILON = 1;
-const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
 
 interface PendingRefine {
   alignment?: ParagraphScroll;
+  /** The scrollTop before the guess scroll. */
+  start: number;
   position: number;
   pageIndex: number;
   until: number;
@@ -149,7 +150,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
   );
 
   const scrollRectIntoView = useCallback(
-    (rect: DisplayListRect, smooth: boolean, queries = displayListQueries, alignment?: ParagraphScroll): boolean => {
+    (rect: DisplayListRect, smooth: boolean, queries = displayListQueries, alignment?: ParagraphScroll, start?: number): boolean => {
       const host = canvasHostRef?.current ?? pagesContainerRef.current;
       if (!queries || !host) return false;
       const pageRect = resolveDisplayPageClientRect(host, queries, rect.pageIndex);
@@ -159,8 +160,9 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
       const viewport = scrollViewport(scroller);
       const scaleY = pageSize.height > 0 ? pageRect.height / pageSize.height : 1;
       const clientY = pageRect.top + (rect.y + rect.height / 2) * scaleY;
-      const top = alignment ? scroller.scrollTop + paragraphDelta(
-        (pageRect.top + rect.y * scaleY - viewport.top) / viewport.zoom,
+      const from = start ?? scroller.scrollTop;
+      const top = alignment ? from + paragraphDelta(
+        scroller.scrollTop - from + (pageRect.top + rect.y * scaleY - viewport.top) / viewport.zoom,
         rect.height * scaleY / viewport.zoom, viewport.height, alignment
       ) : scroller.scrollTop +
         clientY / viewport.zoom -
@@ -214,6 +216,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
         const until = performance.now() + REFINE_WINDOW_MS;
         pendingRefineRef.current = {
           alignment,
+          start: scroller.scrollTop,
           position,
           pageIndex: rect.pageIndex,
           until,
@@ -260,7 +263,7 @@ export function usePagedScrollApi(opts: UsePagedScrollApiOptions): UsePagedScrol
       } else {
         clearPendingRefine();
       }
-      scrollRectIntoView(rect, false, queries, pending.alignment);
+      scrollRectIntoView(rect, false, queries, pending.alignment, pending.start);
     },
     [checkPendingScroll, clearPendingRefine, pageNavigation, scrollRectIntoView, yrsSession]
   );

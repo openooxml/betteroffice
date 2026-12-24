@@ -1,4 +1,4 @@
-import { paragraphDelta, type ParagraphScroll } from '../internals/paragraphScroll';
+import { paragraphDelta, paragraphScroll, type ParagraphScroll } from '../internals/paragraphScroll';
 import { createDisplayListQueries, effectiveZoom, loadRustDisplayListQueryEngine, type DisplayListQueries, type DisplayListRect, type RustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
 import { createRenderedDomContext, type DisplayListPageProjector } from '@betteroffice/docx/plugin-api/RenderedDomContext';
 import { anchorFailure, type DocxReservationsPayload, type ProposalGeometryTarget } from '@betteroffice/docx/yrs';
@@ -448,6 +448,7 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
   };
   const navigation: DocxPluginNavigation = {
     async scrollToParagraph(target, options) {
+      const alignment = paragraphScroll(options);
       const identity = controller.getSnapshot().view?.identity;
       const check = () => {
         const snapshot = controller.getSnapshot();
@@ -463,9 +464,8 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       check();
       if (typeof resolved === 'string') return { ok: false, failure: { code: resolved === 'ambiguous-target' ? 'ambiguous-target' : resolved === 'unsupported' ? 'unsupported' : 'missing-target', message: resolved } };
       if (navigate) {
-        const revealed = options.block === undefined && options.offset === undefined
-          ? await navigate(target, options.focus === true, token.version)
-          : await navigate(target, options.focus === true, token.version, options);
+        const revealed = alignment ? await navigate(target, options.focus === true, token.version, alignment)
+          : await navigate(target, options.focus === true, token.version);
         check();
         if (!revealed) return { ok: false, failure: { code: 'layout-unavailable', message: 'The paragraph could not be presented' } };
         if (options.focus) controller.ref.focus();
@@ -486,8 +486,7 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       if (!scroller) return { ok: false, failure: { code: 'layout-unavailable', message: 'The scroll container is unavailable' } };
       check();
       const top = container.getBoundingClientRect().top - scroller.getBoundingClientRect().top + (page.bounds.y + rect.y) * source.layout.zoom;
-      scroller.scrollTop += options.block === undefined && options.offset === undefined ? top - 24
-        : paragraphDelta(top, rect.height * source.layout.zoom, scroller.clientHeight, options);
+      scroller.scrollTop += alignment ? paragraphDelta(top, rect.height * source.layout.zoom, scroller.clientHeight, alignment) : top - 24;
       if (options.focus) controller.ref.focus();
       return { ok: true };
     },

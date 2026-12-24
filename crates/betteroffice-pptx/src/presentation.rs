@@ -56,7 +56,7 @@ fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> 
 }
 
 pub struct Presentation {
-    session: DeckSession,
+    pub(super) session: DeckSession,
     renderer: Mutex<SlideRenderer>,
     #[cfg(feature = "fonts")]
     font_manager: FontManager,
@@ -103,9 +103,7 @@ impl Presentation {
         policy: FontPolicy,
     ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
-        let scope = slide_scope(&preview, slide_index)?;
-        let (rendered, _) = self.render_scoped_slide_with_fonts(&preview, &scope, policy)?;
-        Ok(rendered)
+        Ok(self.render_session_slide(&preview, slide_index, policy)?.0)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -1213,8 +1211,17 @@ impl Presentation {
         slide_index: usize,
         policy: FontPolicy,
     ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
-        let scope = slide_scope(&self.session, slide_index)?;
-        self.render_scoped_slide_with_fonts(&self.session, &scope, policy)
+        self.render_session_slide(&self.session, slide_index, policy)
+    }
+
+    pub(super) fn render_session_slide(
+        &self,
+        session: &DeckSession,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        let scope = slide_scope(session, slide_index)?;
+        self.render_scoped_slide_with_fonts(session, &scope, policy)
     }
 
     fn render_scoped_slide_with_fonts(
@@ -1262,14 +1269,26 @@ impl Presentation {
     /// The container is rebuilt, so the output is not byte-identical to the
     /// source even without edits.
     pub fn save(&self) -> Result<Vec<u8>> {
+        self.save_session(&self.session)
+    }
+
+    /// The bytes [`Self::save`] would write after accepting a pending proposal.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_proposal(&self, id: &str) -> Result<Vec<u8>> {
+        self.save_session(&self.session.proposal_preview_session(id)?)
+    }
+
+    fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
         #[cfg(feature = "fonts")]
         {
-            let scopes = (0..self.slide_ids()?.len())
-                .map(|index| slide_scope(&self.session, index))
+            let scopes = (0..session.slide_ids()?.len())
+                .map(|index| slide_scope(session, index))
                 .collect::<Result<Vec<_>>>()?;
-            self.prepare_fonts(self.session.package(), &scopes)?;
+            self.prepare_fonts(session.package(), &scopes)?;
         }
-        Ok(self.renderer().save(&self.session)?)
+        Ok(self.renderer().save(session)?)
     }
 
     pub fn encode_state_vector_v1(&self) -> Vec<u8> {
