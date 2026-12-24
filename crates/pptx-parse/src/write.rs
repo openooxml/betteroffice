@@ -1809,8 +1809,28 @@ fn patch_slide(
     )?;
     let kept = drawing_ids(tree);
     gone.retain(|id| !kept.contains(id));
-    remove_animations(root, &gone);
+    if !gone.is_empty() {
+        detach_connectors(tree, &gone);
+        remove_animations(root, &gone);
+    }
     Ok(())
+}
+
+/// Removes the connections of lines to the shapes in `gone`.
+fn detach_connectors(element: &mut XmlElement, gone: &HashSet<String>) {
+    element.children.retain_mut(|node| {
+        let XmlNode::Element(child) = node else {
+            return true;
+        };
+        match child.local_name() {
+            "extLst" => true,
+            "stCxn" | "endCxn" => child.attribute("id").is_none_or(|id| !gone.contains(id)),
+            _ => {
+                detach_connectors(child, gone);
+                true
+            }
+        }
+    });
 }
 
 /// Inserts, replaces or removes the slide's `p:bg` declaration.

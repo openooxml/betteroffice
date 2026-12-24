@@ -471,3 +471,25 @@ fn timing_nested_another_way_only_loses_the_shape() {
     check(&[3], &loose(&(on_click(3) + &after(4))), &loose(&after(4)));
     check(&[3], &loose(&on_click(3)), "");
 }
+
+#[test]
+fn an_animated_shape_with_a_line_loses_both_and_undo_restores_them() {
+    let line = |start: &str| {
+        format!(
+            r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="5" name="S5"/><p:cNvCxnSpPr>{start}<a:endCxn id="4" idx="1"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="390000" y="45000"/><a:ext cx="10000" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom></p:spPr></p:cxnSp>"#
+        )
+    };
+    let kept = turn(20, INDEFINITE, &[(21, 0, on_click(4) + &with(5))]);
+    let gone = turn(22, INDEFINITE, &[(23, 0, on_click(3))]);
+    let before = timing(&main_sequence(&(kept.clone() + &gone)), &[3, 4]);
+    let shapes = shape(3) + &shape(4) + &line(r#"<a:stCxn id="3" idx="3"/>"#);
+    let source = deck(&shapes, &before);
+    let session = open(&source);
+    delete(&session, 0, 3);
+    let xml = part(&session.save().unwrap(), SLIDE);
+    assert!(xml.contains(&(shape(4) + &line(""))));
+    let expected = timing(&main_sequence(&kept), &[4]);
+    assert_eq!(tags(timing_of(&xml)), tags(&expected));
+    assert!(session.undo());
+    assert_eq!(part(&session.save().unwrap(), SLIDE), part(&source, SLIDE));
+}
