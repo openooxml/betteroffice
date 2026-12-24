@@ -218,6 +218,13 @@ describe.each(editorEngines)('DocxEditor toolbar prop (%s engine)', (_engine, ex
     });
   };
 
+  budgeted('the default toolbar starts with the paste button', async () => {
+    const { view } = await mount({});
+    const groups = within(within(view.container).getByRole('toolbar')).getAllByRole('group');
+    expect(groups[0]!.getAttribute('aria-label')).toBe('Clipboard');
+    expect(within(groups[0]!).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Paste', 'Paste options']);
+  });
+
   budgeted('replaces the default chrome and drives the editor through its commands', async () => {
     const { ref, view } = await mount({ toolbar: COMPACT });
     const body = within(view.container);
