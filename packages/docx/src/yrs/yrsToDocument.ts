@@ -1647,7 +1647,8 @@ function restoreProjectedFieldResults(
     }
     stored.fieldResult = inline.flatMap((child) => child.type === 'run' ? [child]
       : child.type === 'hyperlink' ? child.children.filter((entry): entry is Run => entry.type === 'run')
-      : child.type === 'simpleField' ? child.content.filter((entry): entry is Run => entry.type === 'run') : []);
+      : child.type === 'simpleField' && child.fieldType === 'PAGEREF'
+        ? child.content.filter((entry): entry is Run => entry.type === 'run') : []);
     owner.payload = { ...owner.payload, fieldData: JSON.stringify(stored) };
   }
   return remaining;
