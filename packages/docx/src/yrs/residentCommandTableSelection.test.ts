@@ -137,15 +137,14 @@ test('delete_empties_exactly_the_rows_or_column_selected_by_named_cells', async 
   expect(cellTexts(column)).toEqual(['Title', 'A', '', 'C', '', 'E', '']);
 }, TIMEOUT);
 
-test('a_named_row_that_starts_late_drops_the_cells_selected_before', async () => {
+test('a_named_row_that_starts_late_selects_its_own_cells', async () => {
   const late = '<w:trPr><w:gridBefore w:val="1"/></w:trPr>';
-  const arm = await openEngine([], { bodyXml: paragraph('Before') + table([cell('A') + cell('B'), late + cell('D')]) + paragraph('After') });
+  const arm = await openEngine([], { bodyXml: paragraph('Before') + table([cell('A') + cell('B') + cell('C'), late + cell('D') + cell('E')]) + paragraph('After') });
   const { pick } = await picker(arm);
   pick('row', 'A');
-  expect(selectedTexts(arm)).toEqual(['A', 'B']);
-  const result = pick('row', 'D');
-  expect(arm.engine.paragraphs(result.selection!.focus.story)[0]!.text).toBe('D');
-  expect(selectedCellRanges(arm.engine, result.selection!.focus)?.length ?? 0).toBeLessThan(2);
+  expect(selectedTexts(arm)).toEqual(['A', 'B', 'C']);
+  pick('row', 'D');
+  expect(selectedTexts(arm)).toEqual(['D', 'E']);
 }, TIMEOUT);
 
 test('select_table_cells_covers_every_cell_when_a_corner_cell_is_merged', async () => {
