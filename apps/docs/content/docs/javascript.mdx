@@ -190,7 +190,8 @@ import {
 />;
 ```
 
-In the worker-based editor, the **Paste** button reads the clipboard like **Paste**
+The default toolbar starts with the **Paste** button, `<ToolbarCommand id="paste" />`.
+In the worker-based editor, it reads the clipboard like **Paste**
 in the context menu and shows no message if the browser blocks the read.
 When the clipboard has no formatted content, the button reads it twice, so
 Firefox and Safari may ask for permission twice.
