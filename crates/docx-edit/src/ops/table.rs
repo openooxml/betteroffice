@@ -1114,8 +1114,9 @@ fn resize_omissions(
         fmt.remove(key);
         if count > 0 {
             fmt.insert(key.to_owned(), Any::Number(count as f64));
+            // A split leaves the omission as wide as it was, a deletion does not.
             if let Some(Any::Map(mut value)) = measurement
-                && value.get("type") != Some(&Any::from("pct"))
+                && (replacement > 0 || value.get("type") != Some(&Any::from("pct")))
             {
                 if value.get("type") == Some(&Any::from("dxa")) {
                     let first = start.min(range.start);
@@ -1700,9 +1701,22 @@ fn written_width(cell: &CellData) -> Option<(&Any, f64)> {
         .then_some((kind, width))
 }
 
+/// Whether the file gives the cell a width. Without one the seed fills in its share of the
+/// grid, in whole percents instead of the fiftieths of a written percentage.
+fn has_source_width(cell: &CellData) -> bool {
+    matches!(cell.tc_pr.get("_originalFormatting"), Some(Any::Map(fields))
+        if fields.get("width").is_some_and(|width| !matches!(width, Any::Null | Any::Undefined)))
+}
+
 /// The written width of cells side by side, if all of them have one of the same type.
 fn joined_width<'a>(cells: impl Iterator<Item = &'a CellData>) -> Option<f64> {
-    let widths = cells.map(written_width).collect::<Option<Vec<_>>>()?;
+    let widths = cells
+        .map(|cell| {
+            let (kind, width) = written_width(cell)?;
+            let percent = *kind == Any::from("pct");
+            Some(((kind, percent && has_source_width(cell)), width))
+        })
+        .collect::<Option<Vec<_>>>()?;
     let (kind, _) = widths.first()?;
     widths
         .iter()
@@ -3866,6 +3880,24 @@ mod tests {
         assert_eq!(
             row_properties_xml(&doc, 1),
             r#"<w:trPr><w:gridBefore w:val="1"/></w:trPr>"#
+        );
+    }
+
+    #[test]
+    fn splitting_a_cell_keeps_the_percentage_width_of_skipped_columns() {
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/><w:gridCol w:w="2000"/>"#,
+            r#"<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc>"#,
+            r#"<w:trPr><w:gridAfter w:val="1"/><w:wAfter w:w="3333" w:type="pct"/></w:trPr><w:tc><w:p/></w:tc>"#,
+        );
+        let doc = EditingDoc::new(76);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc.split_cell_grid(&direct(), &cell(0, 0), Some(1), Some(3))
+            .unwrap();
+        assert_eq!(
+            row_properties_xml(&doc, 1),
+            r#"<w:trPr><w:gridAfter w:val="2"/><w:wAfter w:w="3333" w:type="pct"/></w:trPr>"#
         );
     }
 
