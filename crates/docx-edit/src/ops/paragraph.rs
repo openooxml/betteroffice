@@ -2135,8 +2135,11 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
         if chunk.start < node_start || chunk.end() > pilcrow {
             continue;
         }
-        let field_formatting = field_run_formatting(chunk, txn);
-        let formats_run = matches!(chunk.kind, ChunkKind::Text(_))
+        let text = chunk.is_run_text(txn);
+        let field_formatting = (direct_numbering || !text)
+            .then(|| field_run_formatting(chunk, txn))
+            .flatten();
+        let formats_run = text
             || field_formatting.is_some()
             || (direct_numbering && is_note_reference(chunk, txn));
         if !formats_run {

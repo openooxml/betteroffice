@@ -1905,11 +1905,13 @@ fn the_selection_state_reads_a_linked_page_number_as_text() {
 fn a_new_link_gives_a_linked_page_number_its_look() {
     let engine = contents_line("<w:b/>");
     assert!(page_number(&engine)["runStyle"].is_null());
-    let line = StoryRange::new("body", 0, 9);
-    engine
-        .doc()
-        .set_hyperlink(&EditCtx::local("", ""), line, Some(link_target()))
-        .unwrap();
+    for target in [None, Some(link_target())] {
+        let line = StoryRange::new("body", 0, 9);
+        engine
+            .doc()
+            .set_hyperlink(&EditCtx::local("", ""), line, target)
+            .unwrap();
+    }
     let number = page_number(&engine);
     assert_eq!(number["runStyle"]["styleId"], "Hyperlink");
     assert_eq!(number["bold"], true);

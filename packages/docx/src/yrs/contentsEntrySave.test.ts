@@ -107,7 +107,7 @@ test('a suggested deletion of a contents line writes its page number as deleted 
 
 test.each([
   ['the contents', 7], ['a part of the text behind it', 9], ['all text behind it', 11],
-] as const)('a comment from a one-line contents to the end of %s stays there, saved and opened again', async (_name, end) => {
+] as const)('a comment from a one-line contents to the end of %s ends there, saved and opened again', async (_name, end) => {
   const bytes = makeDocx(
     `<w:p>${open('TOC \\h')}<w:hyperlink w:anchor="Only">${run('Only')}<w:r><w:tab/></w:r>${complex('Only', '99')}</w:hyperlink>${character('end')}${run('tail')}</w:p>`);
   const session = await createYrsSession();
@@ -115,10 +115,10 @@ test.each([
   try {
     session.openDocx(bytes, true);
     const { paraId } = session.paragraphs('body')[0]!;
-    session.addComment([{ story: 'body', start: { paraId, offset: 1 }, end: { paraId, offset: end } }], 'A', '2026-01-01T00:00:00Z', []);
+    session.addComment([{ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: end } }], 'A', '2026-01-01T00:00:00Z', []);
     reopened.openDocx((await saveYrsDocx(session, { updateModifiedDate: false })).bytes, true);
     for (const opened of [session, reopened]) {
-      expect(opened.listComments().map(comment => opened.resolveComment(comment.id))).toEqual([[{ story: 'body', start: 1, end }]]);
+      expect(opened.listComments().map(comment => opened.resolveComment(comment.id))).toEqual([[{ story: 'body', start: 0, end }]]);
     }
   } finally {
     session.destroy();
