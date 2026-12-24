@@ -340,6 +340,7 @@
       "widthType": "Width type",
       "widthLabel": "Width",
       "alignmentLabel": "Alignment",
+      "cellMargins": "Cell margins",
       "widthTypes": {
         "auto": "Auto",
         "fixed": "Fixed (twips)",

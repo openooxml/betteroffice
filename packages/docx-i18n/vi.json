@@ -340,6 +340,7 @@
       "widthType": "Loại chiều rộng",
       "widthLabel": "Chiều rộng",
       "alignmentLabel": "Căn chỉnh",
+      "cellMargins": "Lề ô",
       "widthTypes": {
         "auto": "Tự động",
         "fixed": "Cố định (twips)",

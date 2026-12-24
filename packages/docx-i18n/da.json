@@ -340,6 +340,7 @@
       "widthType": "Breddetype",
       "widthLabel": "Bredde",
       "alignmentLabel": "Justering",
+      "cellMargins": "Cellemargener",
       "widthTypes": {
         "auto": "Automatisk",
         "fixed": "Fast (twips)",

@@ -28,6 +28,8 @@ export interface TableMoreDropdownProps {
     canSplitCell?: boolean;
     hasMultiCellSelection?: boolean;
     table?: { attrs?: { justification?: string } };
+    cellNoWrap?: boolean;
+    cellVerticalAlign?: 'top' | 'center' | 'bottom';
   } | null;
 }
 
@@ -91,7 +93,7 @@ export function TableMoreDropdown({
     icon: string,
     label: string,
     action: TableAction,
-    opts?: { danger?: boolean; itemDisabled?: boolean }
+    opts?: { danger?: boolean; itemDisabled?: boolean; checked?: boolean }
   ) => {
     const state = actionState?.(action);
     const isItemDisabled = disabled || (state ? !state.enabled : opts?.itemDisabled);
@@ -100,7 +102,8 @@ export function TableMoreDropdown({
       <button
         key={id}
         type="button"
-        role="menuitem"
+        role={opts?.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+        aria-checked={opts?.checked}
         title={reason}
         style={{
           ...menuItemStyles,
@@ -131,6 +134,7 @@ export function TableMoreDropdown({
           className={opts?.danger && !isItemDisabled ? 'text-destructive' : ''}
         />
         <span style={{ flex: 1 }}>{label}</span>
+        {opts?.checked && <MaterialSymbol name="check" size={16} />}
       </button>
     );
   };
@@ -229,10 +233,14 @@ export function TableMoreDropdown({
                 center: 'tableAdvanced.middle' as const,
                 bottom: 'tableAdvanced.bottom' as const,
               };
+              const isActive = tableContext?.cellVerticalAlign === align;
+              const background = isActive ? 'var(--doc-primary-light)' : 'transparent';
               return (
                 <button
                   key={align}
                   type="button"
+                  aria-label={t(labelKeys[align])}
+                  aria-pressed={isActive}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -241,7 +249,9 @@ export function TableMoreDropdown({
                     height: 28,
                     border: '1px solid var(--doc-border)',
                     borderRadius: 4,
-                    backgroundColor: 'transparent',
+                    backgroundColor: background,
+                    borderColor: isActive ? 'var(--doc-primary)' : 'var(--doc-border)',
+                    color: isActive ? 'var(--doc-primary)' : 'var(--doc-text)',
                     cursor: 'pointer',
                   }}
                   onMouseDown={(e) => e.preventDefault()}
@@ -250,7 +260,7 @@ export function TableMoreDropdown({
                       'var(--doc-bg-hover)';
                   }}
                   onMouseLeave={(e) => {
-                    (e.currentTarget as HTMLButtonElement).style.backgroundColor = 'transparent';
+                    (e.currentTarget as HTMLButtonElement).style.backgroundColor = background;
                   }}
                   disabled={actionState ? !actionState({ type: 'cellVerticalAlign', align }).enabled : false}
                   title={
@@ -326,7 +336,7 @@ export function TableMoreDropdown({
           })}
           {menuItem('noWrap', 'wrap_text', t('tableAdvanced.toggleNoWrap'), {
             type: 'toggleNoWrap',
-          })}
+          }, { checked: tableContext?.cellNoWrap })}
 
           <div style={separatorStyles} role="separator" />
 

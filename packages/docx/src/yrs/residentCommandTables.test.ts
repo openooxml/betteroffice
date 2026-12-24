@@ -5,7 +5,9 @@ import {
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import type { YrsCellBorders } from './index';
+import { projectDocxEditState } from './residentCommandEditState';
 import { tableAnchors, type TablePayload } from './storyPlainText';
+import { unzipContainer } from '../wasm/opc';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const cell = (text: string, properties = '') => `<w:tc><w:tcPr>${properties}</w:tcPr>${paragraph(text)}</w:tc>`;
@@ -508,6 +510,101 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
   expect(execute(arm, tableCommand(arm, 'deleteTable', { suggesting: { name: 'W', date: '2026-01-01' } })))
     .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+}, TIMEOUT);
+
+const formatCells = (arm: Arm, patch: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  execute(arm, tableCommand(arm, 'setTableProperties', { op: 'cells', patch, ...extra }));
+const cellProperties = (arm: Arm) => payload(arm)!.rows.flatMap((row) => row.cells.map(({ tcPr }) => tcPr));
+const tableContext = (arm: Arm) => projectDocxEditState(arm.engine, arm.state).tableContext;
+
+test('cell_format_applies_to_the_selected_cells_and_keeps_the_other_margins', async () => {
+  const arm = await inCell();
+  expect(tableContext(arm)).toMatchObject({ cellMargins: {}, cellNoWrap: false });
+  expect(tableContext(arm)).not.toHaveProperty('cellVerticalAlign');
+  expect(formatCells(arm, { margins: { left: 300 } }).status).toBe('applied');
+  selectCells(arm, [0, 0], [0, 1]);
+  const before = JSON.stringify(payload(arm));
+  expect(formatCells(arm, { margins: { top: 200 }, noWrap: true, verticalAlign: 'center' }).status).toBe('applied');
+  expect(cellProperties(arm).map((tcPr) => tcPr?.margins ?? null)).toEqual([{ left: 300, top: 200 }, { top: 200 }, null, null]);
+  expect(cellProperties(arm).map((tcPr) => [tcPr?.noWrap === true, tcPr?.verticalAlign ?? null]))
+    .toEqual([[true, 'center'], [true, 'center'], [false, null], [false, null]]);
+  expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 1 } });
+  expect(tableContext(arm)).toMatchObject({ cellMargins: { top: 200, left: 300 }, cellNoWrap: true, cellVerticalAlign: 'center' });
+  const after = JSON.stringify(payload(arm));
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(after);
+}, TIMEOUT);
+
+test('cell_format_reaches_every_merged_cell_the_selection_touches', async () => {
+  const xml = paragraph('Before') + table([
+    cell('Wide', '<w:gridSpan w:val="2"/>') + cell('B'),
+    cell('C') + cell('D') + cell('E'),
+  ], 3);
+  const arm = await inCell('C', xml);
+  expect(formatCells(arm, { margins: { left: 40 } }).status).toBe('applied');
+  selectCells(arm, [0, 0], [1, 0]);
+  expect(formatCells(arm, { margins: { top: 80 } }).status).toBe('applied');
+  expect(cellProperties(arm).map((tcPr) => tcPr?.margins ?? null))
+    .toEqual([{ top: 80 }, null, { top: 80, left: 40 }, { top: 80 }, null]);
+}, TIMEOUT);
+
+test('cell_format_changes_the_table_in_the_same_undo_step', async () => {
+  const arm = await inCell('B');
+  const before = JSON.stringify(payload(arm));
+  const { story, paraId } = arm.state.selection!.focus;
+  selectCells(arm, [0, 1], [1, 1]);
+  expect(formatCells(arm, { margins: { bottom: 60 } }, {
+    table: { justification: 'center' }, selection: selection(paraId, 0, 0, story), expectVersion: arm.engine.proposalEngine.version(),
+  }).status).toBe('applied');
+  expect(payload(arm)!.tblPr).toMatchObject({ justification: 'center' });
+  expect(cellProperties(arm).map((tcPr) => tcPr?.margins ?? null)).toEqual([null, { bottom: 60 }, null, { bottom: 60 }]);
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+}, TIMEOUT);
+
+test('cell_format_refusals_leave_the_table_unchanged', async () => {
+  const arm = await inCell();
+  const before = JSON.stringify(payload(arm));
+  const noWrap = { noWrap: true };
+  for (const [patch, extra] of [[{}], [{ margins: {} }], [{ margins: { top: -1 } }], [{ margins: { top: 1.5 } }],
+    [{ margins: { top: 31681 } }], [{ margins: { start: 1 } }], [{ noWrap: 1 }], [{ verticalAlign: 'both' }], [{ width: 5 }],
+    [noWrap, { table: { width: -5 } }], [{ justification: 'center' }, { op: 'patch', table: { width: 5 } }]] as const) {
+    expect(formatCells(arm, patch, extra), JSON.stringify([patch, extra])).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+  expect(formatCells(arm, noWrap, { expectVersion: 'stale' })).toMatchObject({ status: 'refused', reason: 'stale-version' });
+  expect(formatCells(arm, noWrap, { suggesting: { name: 'W', date: '2026-01-01T00:00:00Z' } }))
+    .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+  expect(JSON.stringify(payload(arm))).toBe(before);
+}, TIMEOUT);
+
+test('the_margins_of_a_cell_come_from_the_cell_its_row_and_its_table', async () => {
+  const margins = (tag: string, sides: string) => `<w:${tag}>${sides}</w:${tag}>`;
+  const side = (name: string, width: number) => `<w:${name} w:w="${width}" w:type="dxa"/>`;
+  const xml = `<w:tbl><w:tblPr>${margins('tblCellMar', side('top', 10) + side('left', 20) + side('right', 30))}</w:tblPr>` +
+    '<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
+    `<w:tr><w:tblPrEx>${margins('tblCellMar', side('left', 25))}</w:tblPrEx>` +
+    `${cell('A', margins('tcMar', side('top', 15)))}${cell('B')}</w:tr></w:tbl>${paragraph('After')}`;
+  const arm = await inCell('A', xml);
+  expect(tableContext(arm)?.cellMargins).toEqual({ top: 15, left: 25, right: 30 });
+  await inCellOn(arm, 'B');
+  expect(tableContext(arm)?.cellMargins).toEqual({ top: 10, left: 25, right: 30 });
+}, TIMEOUT);
+
+test('cell_format_survives_a_save', async () => {
+  const arm = await inCell();
+  const save = async () => {
+    const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+    return new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  };
+  expect(formatCells(arm, { margins: { top: 57, right: 113, bottom: 170, left: 0 }, noWrap: true, verticalAlign: 'bottom' }).status).toBe('applied');
+  const [first, second] = await save();
+  for (const part of ['<w:noWrap/>', '<w:vAlign w:val="bottom"/>']) expect(first).toContain(part);
+  expect(first).toMatch(/<w:tcMar>(?=.*<w:top w:w="57")(?=.*<w:(right|end) w:w="113")(?=.*<w:bottom w:w="170")(?=.*<w:(left|start) w:w="0").*<\/w:tcMar>/);
+  expect(second).not.toMatch(/noWrap|vAlign|tcMar/);
+  expect(formatCells(arm, { noWrap: false }).status).toBe('applied');
+  expect((await save())[0]).not.toContain('noWrap');
 }, TIMEOUT);
 
 test('deleting_the_last_row_removes_the_table_beside_it', async () => {

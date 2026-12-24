@@ -340,6 +340,7 @@
       "widthType": "סוג רוחב",
       "widthLabel": "רוחב",
       "alignmentLabel": "יישור",
+      "cellMargins": "שולי תא",
       "widthTypes": {
         "auto": "אוטומטי",
         "fixed": "קבוע (twips)",

@@ -340,6 +340,7 @@
       "widthType": "幅の種類",
       "widthLabel": "幅",
       "alignmentLabel": "配置",
+      "cellMargins": "セルの余白",
       "widthTypes": {
         "auto": "自動",
         "fixed": "固定（twips）",

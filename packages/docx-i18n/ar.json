@@ -340,6 +340,7 @@
       "widthType": "نوع العرض",
       "widthLabel": "العرض",
       "alignmentLabel": "المحاذاة",
+      "cellMargins": "هوامش الخلية",
       "widthTypes": {
         "auto": "تلقائي",
         "fixed": "ثابت (twips)",

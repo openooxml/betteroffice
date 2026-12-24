@@ -340,6 +340,7 @@
       "widthType": "Jenis lebar",
       "widthLabel": "Lebar",
       "alignmentLabel": "Perataan",
+      "cellMargins": "Margin sel",
       "widthTypes": {
         "auto": "Otomatis",
         "fixed": "Tetap (twip)",

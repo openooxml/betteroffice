@@ -100,6 +100,7 @@ export type ResidentEngineSession = Pick<
   | 'mergeCells'
   | 'splitCell'
   | 'setCellShading'
+  | 'setCellTextFormat'
   | 'setCellBorders'
   | 'setTableProperties'
   | 'insertTable'
@@ -925,6 +926,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }),
     setCellShading: (range, color) => applyCommandMutation(range.anchor.story, () => {
       const receipt = JSON.parse(session.set_cell_shading(JSON.stringify(range), color ?? undefined));
+      markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
+      return receipt;
+    }),
+    setCellTextFormat: (range, patch) => applyCommandMutation(range.anchor.story, () => {
+      const receipt = JSON.parse(session.set_cell_text_format(JSON.stringify(range), JSON.stringify(patch)));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),

@@ -68,6 +68,19 @@ export interface DocxStoredMarks {
   delta: YrsInlineFormatDelta;
 }
 
+/** Cell margins in twips. */
+export interface DocxCellMargins { top: number; right: number; bottom: number; left: number }
+
+/** Settings of table cells; one left out keeps its value. */
+export interface DocxCellFormat {
+  /** A side left out keeps its margin. */
+  margins?: Partial<DocxCellMargins>;
+  noWrap?: boolean;
+  verticalAlign?: 'top' | 'center' | 'bottom';
+}
+
+export type DocxTablePatch = { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null };
+
 export interface DocxCommandTableContext {
   story: string;
   tableIndex: number;
@@ -84,6 +97,12 @@ export interface DocxCommandTableContext {
   justification?: string;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  /** Margins of the cell holding the caret; a side left out follows the table style. */
+  cellMargins?: Partial<DocxCellMargins>;
+  /** Whether the text of the cell holding the caret stays on one line. */
+  cellNoWrap?: boolean;
+  /** Set only when the cell holding the caret has its own vertical alignment. */
+  cellVerticalAlign?: 'top' | 'center' | 'bottom';
 }
 
 export type DocxEffectiveFormatting = Pick<
@@ -378,7 +397,10 @@ export interface DocxCommandPayloads {
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
-  setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
+  setTableProperties: DocxSelectionIntent & { expectVersion?: string } & (
+    | { op: 'patch'; patch: DocxTablePatch }
+    /** Formats the selected cells; `table` changes the table in the same undo step. */
+    | { op: 'cells'; patch: DocxCellFormat; table?: DocxTablePatch });
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };
   insertPageBreak: DocxSelectionIntent;

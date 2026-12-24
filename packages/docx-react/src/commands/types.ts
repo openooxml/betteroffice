@@ -53,6 +53,7 @@ export type DocxTableAction =
   | { type: 'cellVerticalAlign'; align: 'top' | 'center' | 'bottom' }
   | {
       type: 'cellMargins';
+      /** In twips; a side left out keeps its margin. */
       margins: { top?: number; bottom?: number; left?: number; right?: number };
     }
   | { type: 'cellTextDirection'; direction: string | null }
@@ -99,6 +100,12 @@ export type DocxTableValue = {
   /** RGB hex without `#`. */
   fillColor: string | null;
   justification: string | null;
+  /** Margins in twips of the cell at the selection; a side left out follows the table style. */
+  cellMargins?: { top?: number; right?: number; bottom?: number; left?: number };
+  /** Whether the text of the cell at the selection stays on one line. */
+  cellNoWrap?: boolean;
+  /** Set only when the cell at the selection has its own vertical alignment. */
+  cellVerticalAlign?: 'top' | 'center' | 'bottom';
 };
 
 /**

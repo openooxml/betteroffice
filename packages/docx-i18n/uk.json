@@ -340,6 +340,7 @@
       "widthType": "Тип ширини",
       "widthLabel": "Ширина",
       "alignmentLabel": "Вирівнювання",
+      "cellMargins": "Поля клітинки",
       "widthTypes": {
         "auto": "Авто",
         "fixed": "Фіксована (твіпи)",

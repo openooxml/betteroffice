@@ -340,6 +340,7 @@
       "widthType": "Breitentyp",
       "widthLabel": "Breite",
       "alignmentLabel": "Ausrichtung",
+      "cellMargins": "Zellenbegrenzungen",
       "widthTypes": {
         "auto": "Automatisch",
         "fixed": "Fest (Twips)",

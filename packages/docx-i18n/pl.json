@@ -340,6 +340,7 @@
       "widthType": "Typ szerokości",
       "widthLabel": "Szerokość",
       "alignmentLabel": "Wyrównanie",
+      "cellMargins": "Marginesy komórki",
       "widthTypes": {
         "auto": "Automatyczna",
         "fixed": "Stała (twips)",

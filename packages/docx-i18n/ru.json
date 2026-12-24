@@ -340,6 +340,7 @@
       "widthType": "Тип ширины",
       "widthLabel": "Ширина",
       "alignmentLabel": "Выравнивание",
+      "cellMargins": "Поля ячейки",
       "widthTypes": {
         "auto": "Авто",
         "fixed": "Фиксированная (твипы)",

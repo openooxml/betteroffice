@@ -340,6 +340,7 @@
       "widthType": "Genişlik tipi",
       "widthLabel": "Genişlik",
       "alignmentLabel": "Hizalama",
+      "cellMargins": "Hücre kenar boşlukları",
       "widthTypes": {
         "auto": "Otomatik",
         "fixed": "Sabit (twip)",

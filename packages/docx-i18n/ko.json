@@ -340,6 +340,7 @@
       "widthType": "너비 종류",
       "widthLabel": "너비",
       "alignmentLabel": "맞춤",
+      "cellMargins": "셀 여백",
       "widthTypes": {
         "auto": "자동",
         "fixed": "고정 (twips)",

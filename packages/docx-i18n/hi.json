@@ -340,6 +340,7 @@
       "widthType": "चौड़ाई का प्रकार",
       "widthLabel": "चौड़ाई",
       "alignmentLabel": "संरेखण",
+      "cellMargins": "सेल के हाशिये",
       "widthTypes": {
         "auto": "स्वतः",
         "fixed": "निश्चित (twips)",

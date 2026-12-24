@@ -340,6 +340,7 @@
       "widthType": "Breedtetype",
       "widthLabel": "Breedte",
       "alignmentLabel": "Uitlijning",
+      "cellMargins": "Celmarges",
       "widthTypes": {
         "auto": "Automatisch",
         "fixed": "Vast (twips)",
