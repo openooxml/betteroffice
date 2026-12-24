@@ -60,12 +60,16 @@ export function applyListToggle(
   let lead: string | undefined;
   // For a list paragraph after the first, the engine's answer depends only on its level.
   const joined = new Map<unknown, YrsParagraphAttrs>();
+  const done = new Set<string>();
   for (const { story, start: from, end: to } of ranges) {
     const paragraphs = engine.paragraphs(story);
     const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
     const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
     const styleNumbers = styleNumbering(engine, story);
     for (const { paraId, properties } of paragraphs.slice(start, end + 1)) {
+      // A range can lie in an earlier one.
+      if (done.has(`${story} ${paraId}`)) continue;
+      done.add(`${story} ${paraId}`);
       const at = { story, start: { paraId, offset: 0 }, end: { paraId, offset: 0 } };
       let attrs: YrsParagraphAttrs;
       if (remove) attrs = listOffAttrs(properties, styleNumbers(paraId, properties));

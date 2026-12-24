@@ -142,6 +142,45 @@ test('tab_stops_and_paragraph_styles_reach_every_selected_cell', async () => {
   expect(read('pStyle')).toEqual(['Heading1', null, 'Heading1', null]);
 }, TIMEOUT);
 
+test('the_list_button_follows_the_caret_paragraph_when_every_selected_cell_starts_with_a_list', async () => {
+  const two = `<w:tc><w:tcPr/>${paragraph('A')}${paragraph('A2')}</w:tc>`;
+  const arm = await inCell(paragraph('Before') + table([two + cell('B'), cell('C') + cell('D')]) + paragraph('After'));
+  execute(arm, command(arm, 'selectTableCells', { target: 'row' }));
+  const [first, second] = tableAnchors(payload(arm)!).anchors.map(({ story }) => story!);
+  const listed = () => [first!, second!].flatMap((story) => arm.engine.paragraphs(story)).map(({ properties }) => properties.numPr != null);
+  const toggle = () => expect(execute(arm, command(arm, 'toggleList', { kind: 'bullet' })).status).toBe('applied');
+  toggle();
+  expect(listed()).toEqual([true, true, true]);
+  const plain = arm.engine.paragraphs(first!)[1]!.paraId;
+  execute(arm, command(arm, 'select', { selection: selection(plain, 0, 0, first!) }));
+  toggle();
+  expect(listed()).toEqual([true, false, true]);
+  execute(arm, command(arm, 'selectTableCells', { target: 'row' }));
+  toggle();
+  expect(listed()).toEqual([true, true, true]);
+  toggle();
+  expect(listed()).toEqual([false, false, false]);
+}, TIMEOUT);
+
+test('paragraph_formatting_of_selected_cells_keeps_the_stored_marks_of_the_caret', async () => {
+  const arm = await inCell(paragraph('Before') + table([cell('') + cell('B'), cell('C') + cell('D')]) + paragraph('After'), '');
+  execute(arm, command(arm, 'toggleMark', { mark: { type: 'italic' } }));
+  execute(arm, command(arm, 'selectTableCells', { target: 'row' }));
+  expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe('applied');
+  expect(arm.state.storedMarks).toMatchObject({ delta: { italic: true } });
+}, TIMEOUT);
+
+test('paragraph_formatting_stays_in_the_caret_cell_inside_a_content_locked_control', async () => {
+  const locked = (lock: string) => `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>${table([cell('A') + cell('B')])}</w:sdtContent></w:sdt>`;
+  for (const [lock, centered] of [['contentLocked', ['A']], ['sdtContentLocked', ['A']], ['sdtLocked', ['A', 'B']]] as const) {
+    const arm = await inCell(paragraph('Before') + locked(lock) + paragraph('After'));
+    expect(execute(arm, command(arm, 'selectTableCells', { target: 'row' })).status).toBe('noop');
+    expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe('applied');
+    expect(arm.engine.geometryReader.storyIds().flatMap((story) => arm.engine.paragraphs(story))
+      .filter(({ properties }) => properties.alignment === 'center').map(({ text }) => text).sort()).toEqual([...centered]);
+  }
+}, TIMEOUT);
+
 test('paragraph_formatting_stays_in_the_caret_cell_of_a_table_with_a_late_row', async () => {
   const late = '<w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell('C');
   const arm = await inCell(paragraph('Before') + table([cell('A') + cell('B'), late]) + paragraph('After'));
