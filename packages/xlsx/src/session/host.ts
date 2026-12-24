@@ -538,7 +538,7 @@ export function createWorkbookSessionHost(
         const view = sheetView(info.activeSheet);
         const paint = { ...frame({ x: view.initialScrollX, y: view.initialScrollY,
           width: initial.width / initial.zoom, height: initial.height / initial.zoom,
-          ...initial.numberSeparators && { numberSeparators: initial.numberSeparators } }, info.activeSheet),
+          ...initial.formatConventions && { formatConventions: initial.formatConventions } }, info.activeSheet),
           ...commandIdentity, coversThroughSeq: 0, requestGeneration: initial.requestGeneration,
           zoom: initial.zoom, dpr: initial.dpr };
         commandHost!.rememberFrame({ sheet: info.activeSheet, viewport: paint.viewport,
@@ -687,10 +687,10 @@ export function createWorkbookSessionHost(
       checkSheet(opened, sheet);
       return opened.selectionData(sheet, row, col, direction);
     },
-    cellInputs(_, sheet, range, numberSeparators) {
+    cellInputs(_, sheet, range, formatConventions) {
       const opened = workbook();
       checkSheet(opened, sheet);
-      return { sheet, version: opened.version(), cells: opened.rangeCells(sheet, range, numberSeparators) };
+      return { sheet, version: opened.version(), cells: opened.rangeCells(sheet, range, formatConventions) };
     },
     translateFormulas: (_, items) => translateFormulasOn(workbook(), items),
     captureFormat(_, sheet, range) {
@@ -709,10 +709,6 @@ export function createWorkbookSessionHost(
       const opened = workbook();
       const result = opened.exportMarkdown(options, markdownOptions);
       if (!commands || !(commands.throughSeq || commands.sheetRevision)) return result;
-      if (result.ok) {
-        const structured = exported(options);
-        if (!structured.ok) return structured;
-      }
       return translateWorkbookSheetIds(result, opened.sheetInfo().sheetIds, commands.sheetIds);
     },
     printDisplayList(_, sheet, range, metrics, gridlines) {

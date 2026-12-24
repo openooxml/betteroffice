@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { DocxEchoRect } from '@betteroffice/docx/worker';
 import type { DocxCommandPageIdentity } from '@betteroffice/docx/worker';
 import { displayPageNoteAnchorRevision, displayPageRevision, loadedRustDisplayListQueryEngine, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
@@ -14,8 +14,8 @@ import { PeerlessInput, type PeerlessInputProps, type PeerlessPasteRecorder } fr
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import type { PeerlessCompositionState } from './composition';
 import { captureSelectionIntent } from './selection';
-import { holdPointerExtension, type PeerlessAdmissionResult } from './inputAdmission';
-import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from './viewStore';
+import { holdPointerExtension, isCollapsed, type PeerlessAdmissionResult } from './inputAdmission';
+import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewSnapshot, type PeerlessViewStore } from './viewStore';
 import { clientPointToPage } from './pagePoint';
 import { beginPictureDrag, floatingPictureAt, inlinePictureAt, movePictureDrag, pictureAt, pictureDropIntent, pictureInSelection, type PictureDrag } from './pictureDrag';
 import { beginPictureResize, movePictureResize, pictureResizeIntent, type PictureResize, type PictureResizeHandle } from './pictureResize';
@@ -79,6 +79,13 @@ function provisionalTextHitAtPoint(page: PageGeometry, x: number, y: number, cac
   } finally {}
 }
 
+/**
+ * The unscaled layer page bitmaps sit in, with the zoom that maps column units to its CSS pixels.
+ * Kept outside the zoomed pages host so the browser shows each bitmap pixel for pixel instead of
+ * resampling it through the host's scale.
+ */
+const PageImagePlane = createContext<{ ref: RefObject<HTMLDivElement | null>; zoom: number; ratio: number } | null>(null);
+
 const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visible, noteAnchorRevision, hold, fullMirror }: {
   geometry: PageGeometry;
   canvasForPage(page: DocxCommandPageIdentity): HTMLCanvasElement | null;
@@ -88,24 +95,48 @@ const PeerlessPage = memo(function PeerlessPage({ geometry, canvasForPage, visib
   hold: PageChromeHold;
   fullMirror: boolean;
 }): ReactElement {
-  const surface = useRef<HTMLDivElement>(null);
+  const plane = useContext(PageImagePlane);
+  const { x, y, width, height } = geometry.bounds;
   useLayoutEffect(() => {
-    if (!visible) return;
+    const layer = plane?.ref.current;
+    if (!visible || !plane || !layer) return;
     const canvas = canvasForPage(geometry.page);
-    if (!canvas || !surface.current) return;
+    if (!canvas) return;
     canvas.dataset.pageIndex = String(geometry.page.pageIndex);
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.display = 'block';
-    surface.current.appendChild(canvas);
-    return () => { canvas.remove(); };
-  }, [canvasForPage, geometry.page.pageId, geometry.page.pageIndex, visible]);
+    canvas.dataset.pageId = geometry.page.pageId;
+    // page boxes are multiples of 1 / rasterScale, so the corner lands on whole device pixels; rounding
+    // drops the float error a product like (715 / 0.9) * 0.9 leaves
+    const { zoom, ratio } = plane;
+    const device = (length: number) => Math.round(length * zoom * ratio);
+    Object.assign(canvas.style, {
+      display: 'block', position: 'absolute', left: `${device(x) / ratio}px`, top: `${device(y) / ratio}px`, background: 'white', contentVisibility: 'auto',
+      // an app's `canvas { max-width: 100% }` would measure against the empty layer
+      maxWidth: 'none', maxHeight: 'none',
+    });
+    const box = { width: device(width), height: device(height) };
+    // a bitmap drawn for this page box shows pixel for pixel, sized from the bitmap itself, so a page
+    // length times an uneven zoom landing a hair off it can't resample it; a bitmap still drawn for
+    // another zoom is stretched to the box until its replacement arrives, so text stays under the caret
+    // and selection. A new bitmap resizes the canvas without a render, hence the observer
+    const size = () => {
+      const drawn = Math.abs(canvas.width - box.width) <= 1 && Math.abs(canvas.height - box.height) <= 1;
+      canvas.style.width = `${(drawn ? canvas.width : box.width) / ratio}px`;
+      canvas.style.height = `${(drawn ? canvas.height : box.height) / ratio}px`;
+    };
+    size();
+    const resized = typeof MutationObserver === 'function' ? new MutationObserver(size) : null;
+    resized?.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+    layer.appendChild(canvas);
+    return () => {
+      resized?.disconnect();
+      canvas.remove();
+    };
+  }, [canvasForPage, geometry.page.pageId, geometry.page.pageIndex, visible, plane, x, y, width, height]);
   return <div
-    ref={surface}
     data-page-id={geometry.page.pageId}
     data-page-index={geometry.page.pageIndex}
     className="paged-editor__page canvas-page"
-    style={{ position: 'absolute', left: geometry.bounds.x, top: geometry.bounds.y, width: geometry.bounds.width, height: geometry.bounds.height, background: 'white', touchAction: 'manipulation', cursor: 'text',
+    style={{ position: 'absolute', left: geometry.bounds.x, top: geometry.bounds.y, width: geometry.bounds.width, height: geometry.bounds.height, background: visible ? undefined : 'white', touchAction: 'manipulation', cursor: 'text',
       contentVisibility: 'auto', containIntrinsicSize: `${geometry.bounds.width}px ${geometry.bounds.height}px` }}
   >{geometry.displayPage && <CanvasPageMirror page={geometry.displayPage} active={visible && fullMirror} visible={visible}
     noteAnchorRevision={noteAnchorRevision} hold={hold} />}</div>;
@@ -186,6 +217,14 @@ function PeerlessCaret({ caret, input, pages }: { caret: DocxEchoRect; input: Re
   return <div aria-hidden data-docx-caret style={{ position: 'absolute', left: 0, top: 0, transform: `translate(${caret.x}px, ${caret.y}px)`, willChange: 'transform', width: Math.max(1, caret.width), height: caret.height, background: color, boxShadow: halo ? `0 0 0 1px ${halo}` : undefined, opacity: focused && lit ? 1 : 0, pointerEvents: 'none' }} />;
 }
 
+/** The engine gives a caret for the body only. In a header, footer or note it stands at the focus; a header or footer shows it on the opened page. */
+function partCaret({ workerSelection: selection, geometry, editState }: PeerlessViewSnapshot, pages: readonly PageGeometry[]): DocxEchoRect | null {
+  const focus = geometry?.selectionFocus;
+  if (!focus || geometry.selectionRects.length || !selection || !isCollapsed(selection) || /^body(?::|$)/u.test(selection.focus.story)) return null;
+  const page = clientPointToPage(focus.x, focus.y, { left: 0, top: 0 }, 1, pages)?.page.page.pageIndex;
+  return selection.focus.story.startsWith('hf:') && editState?.activePart?.page !== page ? null : focus;
+}
+
 function useShownProvisionalCaret(viewStore: PeerlessViewStore): PeerlessProvisionalCaret | null {
   const subscribe = useCallback((listener: () => void) => viewStore.subscribeProvisionalCaret?.(listener) ?? (() => {}), [viewStore]);
   const get = useCallback(() => viewStore.getProvisionalCaret?.() ?? null, [viewStore]);
@@ -224,7 +263,7 @@ function PeerlessCaretLayer({ viewStore, geometryCaret, matches, composition, co
   return <PeerlessCaret caret={caret} input={input} pages={pages} />;
 }
 
-function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, inputRef, onRecoverableText, displayWindow, onDisplayWindowChange, onClipboard, onPasteFragment, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror, readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables, queryEngineReady }: {
+function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, inputRef, onRecoverableText, displayWindow, onDisplayWindowChange, onClipboard, onPasteFragment, onPasteRefused, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror, readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables, queryEngineReady }: {
   binding: PeerlessEditSessionBinding;
   canvasForPage(page: DocxCommandPageIdentity): HTMLCanvasElement | null;
   zoom: number;
@@ -235,7 +274,8 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   displayWindow: readonly [number, number];
   onDisplayWindowChange(start: number, end: number): void;
   onClipboard?: PeerlessInputProps['onClipboard'];
-  onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number): boolean;
+  onPasteFragment?: PeerlessInputProps['onPasteFragment'];
+  onPasteRefused?: PeerlessInputProps['onPasteRefused'];
   pasteOptions?: boolean;
   onReplacePasteFragment?(fragment: DocxClipboardFragment, selection: import('@betteroffice/docx/yrs').DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false;
   pasteRecorder?: RefObject<PeerlessPasteRecorder | null>;
@@ -284,6 +324,11 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const { height } = layout;
   const layoutZoom = fitToWidth ? zoom : undefined;
   const column = useRef<HTMLDivElement>(null);
+  const pageImages = useRef<HTMLDivElement>(null);
+  // the device pixel ratio the bitmaps are drawn for; a new one (the window moved to another screen)
+  // re-places every page
+  const pixelRatio = geometry?.rasterScale && zoom > 0 ? geometry.rasterScale / zoom : 1;
+  const plane = useMemo(() => ({ ref: pageImages, zoom, ratio: pixelRatio }), [zoom, pixelRatio]);
   const [mirrorCurrentPage, setMirrorCurrentPage] = useState(0);
   const mirrorNavigate = useCallback((number: number) => {
     setMirrorCurrentPage(number - 1);
@@ -304,8 +349,20 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     const view = host.ownerDocument.defaultView ?? window;
     let applied = { x: 0, y: 0 };
     let frame: number | null = null;
+    const images = pageImages.current;
+    // the image layer takes the host's whole-pixel correction in its layout position: a sub-pixel
+    // translate on the layer is placed differently by browsers and resamples the bitmaps. Written only
+    // on change: a style write can trigger the observers that schedule this pass
+    const placeImages = () => {
+      if (!images) return;
+      const left = `${applied.x}px`;
+      const top = `${applied.y}px`;
+      if (images.style.left !== left) images.style.left = left;
+      if (images.style.top !== top) images.style.top = top;
+    };
     const align = () => {
       frame = null;
+      placeImages();
       const ratio = view.devicePixelRatio || 1;
       const rect = host.getBoundingClientRect();
       const x = (rect.left - applied.x) * ratio;
@@ -315,6 +372,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
       applied = next;
       const scale = layoutZoom ?? 1;
       host.style.translate = next.x || next.y ? `${next.x / scale}px ${next.y / scale}px` : '';
+      placeImages();
     };
     const schedule = () => { if (frame === null) frame = view.requestAnimationFrame(align); };
     align();
@@ -804,10 +862,14 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     <CanvasA11yLiveRegion active getSelectionContext={getSelectionContext} notifyRef={notify} />
     <div ref={column} data-docx-caret-host style={{ position: 'relative', width: width * zoom, height: height * zoom, marginLeft: 'auto', marginRight: 'auto' }}>
       <PeerlessInput admission={binding.admission} viewStore={binding.viewStore} textareaRef={input} autoFocus={autoFocus}
-        onCompositionChange={onCompositionChange} onRecoverableText={onRecoverableText} onClipboard={onClipboard} onPasteFragment={onPasteFragment}
+        onCompositionChange={onCompositionChange} onRecoverableText={onRecoverableText} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={onPasteRefused}
         pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder}
         onPasteOptionsLiveChange={binding.setPasteOptionsLive}
         caretHostRef={column} zoom={zoom} onNavigateCell={onNavigateCell} />
+      {/* An empty box whose margin puts it where CSS puts the pages host, in either text direction. */}
+      <div ref={pageImages} data-docx-page-images
+        style={{ position: 'relative', width: 0, height: 0, marginRight: layoutZoom ? width * zoom : width, pointerEvents: 'none' }} />
+      <PageImagePlane.Provider value={plane}>
       <div data-docx-pages-host data-table-resize={tableAxis && (tableAxis === 'x' ? 'col' : 'row')} style={{ position: 'relative', width, height, zoom: layoutZoom, transform: `scale(${layoutZoom ? 1 : zoom})`, transformOrigin: 'top left', touchAction: 'manipulation' }}
         onMouseDown={(event) => {
           if (event.button === 0 && !(event.target as HTMLElement).closest('button, input, select, [data-docx-escape-layer]')) event.preventDefault();
@@ -920,7 +982,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {highlights?.map((rect, index) => <div key={`find-${index}`} aria-hidden style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.width, height: rect.height, background: rect.current ? 'rgba(255, 150, 0, 0.4)' : 'rgba(255, 220, 0, 0.3)', pointerEvents: 'none' }} />)}
         <PeerlessSelectionLayer viewStore={binding.viewStore} rects={geometry?.selectionRects}
           visible={composition?.phase !== 'active' && geometryMatchesDocument(snapshot)} />
-        <PeerlessCaretLayer viewStore={binding.viewStore} geometryCaret={geometry?.caret ?? null} pages={pages}
+        <PeerlessCaretLayer viewStore={binding.viewStore} geometryCaret={geometry?.caret ?? partCaret(snapshot, pages)} pages={pages}
           matches={geometryMatchesDocument(snapshot)} composition={composition} coversThroughSeq={geometry?.coversThroughSeq}
           multiCell={snapshot.editState?.tableContext?.hasMultiCellSelection === true} input={input} />
         {picturePreview && <div className="paged-editor__picture-drag-preview" aria-hidden style={{ position: 'absolute', left: picturePreview.x, top: picturePreview.y,
@@ -963,6 +1025,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
               pointerEvents: 'none', zIndex: 14 }} />;
         })}
       </div>
+      </PageImagePlane.Provider>
     </div>
   </>;
 }
@@ -981,7 +1044,8 @@ export interface PeerlessPagedEditorProps {
   displayWindow?: readonly [number, number];
   onDisplayWindowChange?(window: readonly [number, number]): void;
   onClipboard?: PeerlessInputProps['onClipboard'];
-  onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number): boolean;
+  onPasteFragment?: PeerlessInputProps['onPasteFragment'];
+  onPasteRefused?: PeerlessInputProps['onPasteRefused'];
   pasteOptions?: boolean;
   onReplacePasteFragment?(fragment: DocxClipboardFragment, selection: import('@betteroffice/docx/yrs').DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false;
   pasteRecorder?: RefObject<PeerlessPasteRecorder | null>;
@@ -1017,7 +1081,7 @@ export interface PeerlessPictureMoves {
 }
 
 /** @internal */
-export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, className, autoFocus, inputRef, onReady, displayWindow, onDisplayWindowChange, onClipboard, onPasteFragment, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror = 'text', readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables }: PeerlessPagedEditorProps): ReactElement | null {
+export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, className, autoFocus, inputRef, onReady, displayWindow, onDisplayWindowChange, onClipboard, onPasteFragment, onPasteRefused, pasteOptions, onReplacePasteFragment, pasteRecorder, highlights, onNavigateCell, onPartPoint, onDragSelectionChange, pageOverlays, pageMirror, unbuiltPageMirror = 'text', readPageTexts, mirrorReadBlocked, scrollToPage, overlay, pictures, tables }: PeerlessPagedEditorProps): ReactElement | null {
   const { t } = useTranslation();
   const [queryEngineReady, setQueryEngineReady] = useState(() => !!loadedRustDisplayListQueryEngine());
   useEffect(() => {
@@ -1141,7 +1205,8 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
   }, [sessionOptions.source, session.status === 'failed']);
   return <div className={className} data-docx-worker-editor="true" aria-busy={session.status === 'opening'}>
     {session.status === 'ready' && <PeerlessReady binding={session.binding} canvasForPage={canvasForPage} zoom={pageZoom} fitToWidth={fitToWidth} autoFocus={autoFocus} inputRef={inputRef}
-      onRecoverableText={retainText} displayWindow={pageWindow} onDisplayWindowChange={changeWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={highlights} onNavigateCell={onNavigateCell} onPartPoint={onPartPoint} onDragSelectionChange={onDragSelectionChange} pageOverlays={pageOverlays} pageMirror={pageMirror} unbuiltPageMirror={unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={scrollToPage} overlay={overlay} pictures={pictures} tables={tables} queryEngineReady={queryEngineReady} />}
+      onRecoverableText={retainText} displayWindow={pageWindow} onDisplayWindowChange={changeWindow} onClipboard={onClipboard} onPasteFragment={onPasteFragment} onPasteRefused={onPasteRefused}
+      pasteOptions={pasteOptions} onReplacePasteFragment={onReplacePasteFragment} pasteRecorder={pasteRecorder} highlights={highlights} onNavigateCell={onNavigateCell} onPartPoint={onPartPoint} onDragSelectionChange={onDragSelectionChange} pageOverlays={pageOverlays} pageMirror={pageMirror} unbuiltPageMirror={unbuiltPageMirror} readPageTexts={readPageTexts} mirrorReadBlocked={mirrorReadBlocked} scrollToPage={scrollToPage} overlay={overlay} pictures={pictures} tables={tables} queryEngineReady={queryEngineReady} />}
     {session.status === 'failed' && <div role="alert">{t(session.recoveryFailed ? 'errors.recoveryFailedDescription' : 'errors.failedToLoad')}</div>}
     {recoverableText.map((text, index) => <div key={index} role="status">
       {t('editor.recoverableTextNotice')}

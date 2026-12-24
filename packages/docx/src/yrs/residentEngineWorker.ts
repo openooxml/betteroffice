@@ -1122,7 +1122,10 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
         const cells = readCellSelection(engine);
-        const cellRects = !shown.layoutProvisional ? readResidentCellSelectionRects(engine, layout.frame, cells) : null;
+        const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
+          (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||
+          hooks.editState().tableContext?.hasMultiCellSelection);
+        const cellRects = cellsShown ? readResidentCellSelectionRects(engine, layout.frame, cells) : null;
         const selectionRects = cellRects ?? (!shown.layoutProvisional && selected && (selected.anchor.story !== selected.focus.story ||
           selected.anchor.paraId !== selected.focus.paraId || selected.anchor.offset !== selected.focus.offset)
           ? (await readResidentRangeHighlights(engine, layout.frame, [{
@@ -1147,7 +1150,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           pageFrames: preceding, coversThroughSeq, caret: finalized.caret,
           layoutRevision, documentVersion: engine.proposalEngine.version(),
           selectionRects,
-          selectionFocus: selected && !shown.layoutProvisional && !cellRects && !finalized.caret.caretRect
+          selectionFocus: selected && !shown.layoutProvisional && (!cellRects || rootOf(selected.focus.story) !== 'body') && !finalized.caret.caretRect
             ? readDocxSelectionFocus(engine, selected, layout) ?? undefined : undefined,
           ...(fonts.snapshot ? { fontEnvironment: fonts.snapshot } : {}),
           parts,
@@ -2680,7 +2683,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
         break;
       case 'headings':
-        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion);
+        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
+          new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
       case 'pageTexts':
         value = !retainedFrame || retainedLayoutVersion !== engine.version() ||

@@ -33,7 +33,6 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
   'crates/betteroffice-docx/tests/corpus/fixtures/wordprocessingml-comprehensive.docx': [
     'blocks.body:body.length', 'fonts', 'layout', 'paint[].noteAreas[].y', 'paint[].primitives.length',
   ],
-  'crates/betteroffice-docx/tests/fixtures/fidelity.docx': ['blocks.body:body[].innerText[].runs[].fontFamily'],
   'crates/docx-edit/tests/fixtures/compatibility-spacing/break-default.docx': [
     'blocks.body:body.length', 'layout', 'paint[].primitives.length',
   ],
@@ -52,12 +51,6 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
   ],
   'crates/docx-edit/tests/fixtures/structured-export/principal.docx': [
     'blocks.body:body[].sectionMarkIneligible', 'fonts', 'layout', 'paint[].noteAreas[].y',
-  ],
-  'crates/docx-edit/tests/fixtures/textbox-text/outline.docx': [
-    'blocks.body:body[].innerText[].runs[].fontFamily', 'fonts', 'paint[].primitives[].echo.stretch',
-  ],
-  'crates/docx-edit/tests/fixtures/textbox-text/styles.docx': [
-    'blocks.body:body[].innerText[].runs[].fontFamily', 'fonts', 'paint[].primitives[].echo.stretch',
   ],
   'direct-run': ['blocks.body:body[].runs[].language.latin', 'fonts', 'layout', 'paint[].primitives[].lang'],
   'field': ['blocks.body:body[].runs[].language.latin', 'layout', 'paint[].primitives[].lang'],
@@ -102,14 +95,12 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
     'blocks.body:body[].rows[].cells[].blocks[].attrs.defaultFontSize', 'fonts', 'layout',
     'paint[].primitives.length', 'paint[].primitives[].text',
   ],
-  'text-box-style': ['blocks.body:body[].innerText[].runs[].fontFamily', 'fonts', 'paint[].primitives[].size'],
   'themed-defaults': [
     'blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text',
   ],
   'two-page-breaks': [
     'blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length', 'paint[].primitives[].text',
   ],
-  'unstyled-text-box': ['blocks.body:body[].innerText[].attrs.spacing', 'fonts', 'paint[].primitives[].glyphs[].y'],
 };
 
 async function snapshot(bytes: Uint8Array, route: 'bytes' | 'parsed') {

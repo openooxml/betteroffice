@@ -189,8 +189,11 @@ export interface PresentationHandle extends CollaborationReplica {
    * options throw.
    */
   exportStructured(options?: PptxExportOptions): PptxExportResult<PptxStructuredContent>;
-  /** `exportStructured` rendered as Markdown from the same read. */
-  exportMarkdown(options?: PptxExportOptions): PptxExportResult<PptxMarkdownContent>;
+  /** Exports the committed deck as Markdown with versioned anchors. */
+  exportMarkdown(
+    options?: PptxExportOptions,
+    markdownOptions?: PptxMarkdownOptions
+  ): PptxExportResult<PptxMarkdownContent>;
   /** Runs every check of `applyEdits`, staging included, without changing anything. */
   validateEdits(request: PptxEditRequest): PptxValidationResult;
   /**
@@ -504,6 +507,18 @@ export function presentationDeleteTextJoiningParagraphs(
   })), true);
 }
 
+/** @internal */
+export function presentationReplaceText(
+  handle: PresentationHandle, storyId: string, start: number, end: number, text: string,
+  style?: TextStyle, colorChosen = false
+): TextReceipt {
+  const context = presentationContexts.get(handle);
+  if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
+  return context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
+    storyId, index: start, replaceEnd: end, text, colorChosen, style,
+  })), true);
+}
+
 const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
 
 export function presentationMetadata(handle: PresentationHandle): PresentationMetadata {
@@ -617,14 +632,16 @@ export async function exportPptxStructured(
   return exported(() => exportPptxStructuredJson(bytes, json));
 }
 
-/** `exportPptxStructured` rendered as Markdown with anchor markers. */
+/** Exports PPTX bytes as Markdown with snapshot anchors. */
 export async function exportPptxMarkdown(
   bytes: Uint8Array,
-  options: PptxExportOptions = {}
+  options: PptxExportOptions = {},
+  markdownOptions: PptxMarkdownOptions = {}
 ): Promise<PptxMarkdownContent> {
   await initWasm();
   const json = requestJson(options);
-  return exported(() => exportPptxMarkdownJson(bytes, json));
+  const markdownJson = requestJson(markdownOptions);
+  return exported(() => exportPptxMarkdownJson(bytes, json, markdownJson));
 }
 
 /**
@@ -922,9 +939,10 @@ function openPresentationInternal(
       const json = requestJson(options);
       return jsonWasmCall(() => doc.exportStructuredJson(json));
     },
-    exportMarkdown(options = {}) {
+    exportMarkdown(options = {}, markdownOptions = {}) {
       const json = requestJson(options);
-      return jsonWasmCall(() => doc.exportMarkdownJson(json));
+      const markdownJson = requestJson(markdownOptions);
+      return jsonWasmCall(() => doc.exportMarkdownJson(json, markdownJson));
     },
     validateEdits(request) {
       const json = requestJson(request);
@@ -1210,6 +1228,9 @@ function openPresentationInternal(
       return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
     },
     addLine(slideId, draft): ShapeReceipt {
+      if (draft.detour != null && !Number.isFinite(draft.detour)) {
+        throw new Error('connector detour must be a finite number');
+      }
       return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {

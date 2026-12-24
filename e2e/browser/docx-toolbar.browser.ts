@@ -55,7 +55,7 @@ async function focusDocument(page: Page) {
   await expect.poll(caret).not.toBe('0px,0px');
   const home = await caret();
   await page
-    .locator('.canvas-page canvas, .paged-editor__page canvas')
+    .locator('.canvas-page')
     .first()
     .click({ position: { x: 150, y: 150 } });
   await expect.poll(caret).not.toBe(home);

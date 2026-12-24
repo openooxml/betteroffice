@@ -23,8 +23,13 @@ export function oneLine(value: string) {
   return value.replace(/[\x00-\x1f\x7f]/g, ' ');
 }
 
+/** An escaped sign, or an equation of an export: outside `\text` it never holds a Markdown escape, mark or link, as text between dollar signs can. */
+const ESCAPE_OR_EQUATION = /\\[^\n]|(\$\$?)(?!\s)(?:\\text\{(?:\\.|\{\}|[^\\{}\n$<])*\}|\\\\ |\\(?!text\{)[^\n\\`*_()\[\]+.!|<>~-]|\](?!\()|<(?![a-z/!?])|[^\\$\n`*~\]<])+(?<!\s)\1(?![\d$])/gi;
+
 export function markdownToText(markdown: string) {
+  const equations: string[] = [];
   return markdown
+    .replace(ESCAPE_OR_EQUATION, (match, equation?: string) => equation ? `\0${equations.push(match) - 1}\0` : match)
     .replace(/^\s*<!--[^\n]*?-->[ \t]*$/gm, '')
     .replace(/^\s{0,3}(?:`{3,}|~{3,}).*$/gm, '')
     .replace(/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/gm, '')
@@ -33,7 +38,8 @@ export function markdownToText(markdown: string) {
     .replace(/!?\[([^\]]*)\]\([^\n)]*\)/g, '$1')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/(?<!\\)(\*\*\*|___|\*\*|__|~~|`+|\*|_)(?=\S)([^\n]*?\S)\1/g, '$2')
-    .replace(/\\([\\`*_{}\[\]()#+.!|<>~-])/g, '$1')
+    .replace(/\\([\\`*_{}\[\]()#+.!|<>~$-])/g, '$1')
+    .replace(/\0(\d+)\0/g, (_, index: string) => equations[Number(index)] ?? '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

@@ -9223,14 +9223,26 @@ fn emit_line<'a>(
 
     // A line with no positioned text still needs a doc position for hit
     // testing. A blank row from a line break carries the break's own inline
-    // position; an empty paragraph line carries the paragraph's CONTENT
-    // position, which is `pmStart + 1`. The fragment's own pmStart is the
-    // paragraph boundary, and a caret cannot sit there — emitting it would land
-    // every click and vertical move BEFORE the paragraph.
+    // position; the row after a break that ends the paragraph carries the end of
+    // the content, `pmEnd - 1`, if text or a break holds the start; an empty paragraph
+    // line carries the paragraph's CONTENT position, which is `pmStart + 1`. The
+    // fragment's own pmStart is the paragraph boundary, and a caret cannot sit
+    // there — emitting it would land every click and vertical move BEFORE the
+    // paragraph.
     if !emitted_positioned_text
         && !(leading_inline_box && segments.is_empty() && !block.runs.is_empty())
     {
-        let pos = line_break_pos.or(geom.frag_pm_start.map(|p| p + 1));
+        let opening = match block.runs.first() {
+            Some(RunIn::Text(run)) if run.fmt.hidden != Some(true) => run.pm_start,
+            Some(RunIn::LineBreak(run)) => run.pm_start,
+            _ => None,
+        };
+        let closing = geom.para_ends_with_line_break
+            && line.head_run == block.runs.len()
+            && opening.is_some_and(|start| block.pm_start == Some(start - 1));
+        let pos = line_break_pos
+            .or(block.pm_end.filter(|_| closing).map(|end| end - 1))
+            .or(geom.frag_pm_start.map(|p| p + 1));
         if let Some(p) = pos {
             let mut marker_attrs = block_ref.attrs();
             marker_attrs.doc_start = Some(p);

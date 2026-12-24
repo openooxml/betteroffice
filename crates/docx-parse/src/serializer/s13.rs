@@ -172,8 +172,13 @@ pub fn write_docx_s13_with_warnings(
     original_docx: &[u8],
 ) -> Result<(Vec<u8>, Vec<String>), ParseError> {
     let original_parts = ooxml_opc::unzip_parts(original_docx).map_err(ParseError::Container)?;
-    write_docx_s13_parts_with_report(request, &original_parts, Some(original_docx))
-        .map(|(bytes, report)| (bytes, report.warnings))
+    write_parts_with_report(
+        request,
+        &original_parts,
+        Some(original_docx),
+        WriteMode::default(),
+    )
+    .map(|(bytes, report)| (bytes, report.warnings))
 }
 
 /// [`write_docx_s13`] seeded from already-inflated parts. `source` is the
@@ -184,16 +189,22 @@ pub fn write_docx_s13_parts(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<Vec<u8>, ParseError> {
-    write_docx_s13_parts_with_report(request, original_parts, source).map(|(bytes, _)| bytes)
+    write_parts_with_report(request, original_parts, source, WriteMode::default())
+        .map(|(bytes, _)| bytes)
 }
 
-/// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes.
+/// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes, with what a save
+/// without paragraph identities drops from the stories it writes.
 pub fn write_docx_s13_parts_with_report(
     request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
-    write_parts_with_report(request, original_parts, source, false)
+    let mode = WriteMode {
+        reports_unplanned: true,
+        ..WriteMode::default()
+    };
+    write_parts_with_report(request, original_parts, source, mode)
 }
 
 /// Internal to this workspace's crates, with no stability promise.
@@ -206,27 +217,31 @@ pub fn write_docx_s13_parts_with_complete_changes(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
-    write_parts_with_report(request, original_parts, source, true)
+    let mode = WriteMode {
+        complete_changes: true,
+        ..WriteMode::default()
+    };
+    write_parts_with_report(request, original_parts, source, mode)
+}
+
+#[derive(Clone, Copy, Default)]
+struct WriteMode {
+    /// Each splice's `changed` names every paragraph edited in text or comment marks.
+    complete_changes: bool,
+    /// Report what a whole write without paragraph identities drops.
+    reports_unplanned: bool,
 }
 
 fn write_parts_with_report(
     request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
-    complete_changes: bool,
+    mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        write_parts(
-            request,
-            original_parts,
-            source,
-            limits,
-            depth,
-            None,
-            complete_changes,
-        )
+        write_parts(request, original_parts, source, limits, depth, None, mode)
     })
 }
 
@@ -262,7 +277,7 @@ pub(crate) fn write_json_with_report(
             limits,
             depth,
             body_source_ordinals.as_ref(),
-            false,
+            WriteMode::default(),
         )
         .map_err(|error| error.to_string())
     })
@@ -286,7 +301,7 @@ fn write_parts(
     limits: crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
-    complete_changes: bool,
+    mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
@@ -302,7 +317,7 @@ fn write_parts(
                     .any(|patch| patch.part == part.part)
         })
     };
-    let retry = (complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
+    let retry = (mode.complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
         .then(|| Box::new(request.clone()));
     match write_package(
         request,
@@ -311,7 +326,7 @@ fn write_parts(
         &limits,
         depth,
         body_source_ordinals,
-        complete_changes,
+        mode,
     ) {
         Ok(saved) => Ok(saved),
         Err(WriteError::Parse(error)) => Err(error),
@@ -322,7 +337,10 @@ fn write_parts(
             limits,
             depth,
             body_source_ordinals,
-            false,
+            WriteMode {
+                complete_changes: false,
+                ..mode
+            },
         ),
     }
 }
@@ -334,9 +352,10 @@ fn write_package(
     limits: &crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
-    complete_changes: bool,
+    mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), WriteError> {
     let original_parts = package.original;
+    let complete_changes = mode.complete_changes;
     let comment_ids: HashSet<_> = request
         .document
         .comments
@@ -467,7 +486,8 @@ fn write_package(
         return Ok((bytes, context.take_report()));
     }
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
-    let reports_dropped = request.paragraph_ids.is_some();
+    let projected = request.paragraph_ids.is_some();
+    let unplanned = mode.reports_unplanned && !projected && request.selective.is_none();
     let paragraph_ids = request.paragraph_ids.take().unwrap_or_default();
     paragraph_ids.validate()?;
     if let Some(sections) = &paragraph_ids.section_edits {
@@ -555,7 +575,8 @@ fn write_package(
             .section_edits
             .as_ref()
             .is_none_or(|sections| sections.edits.iter().all(|edit| edit.paragraph.is_none())),
-        reports_dropped,
+        reports_dropped: projected || unplanned,
+        unplanned,
         comment_ids: &comment_ids,
         comments: super::splice::SavedComments {
             deleted: &removed_comments,
@@ -699,7 +720,7 @@ fn write_package(
                     xml,
                     &request.document.content,
                     &context.field_spans.paragraphs,
-                    reports_dropped,
+                    projected,
                     ordinals,
                     || crate::s9::source_body_blocks(original_parts, source, limits),
                 );
@@ -1550,6 +1571,8 @@ struct StoryParts<'r> {
     /// No section edit of this save moves a paragraph's section boundary.
     boundaries_stay: bool,
     reports_dropped: bool,
+    /// The save has no paragraph identities, so no edit is known to account for a loss.
+    unplanned: bool,
     comment_ids: &'r HashSet<String>,
     /// The comments this save deletes, whose markers its splices take out, and the comment
     /// markers its model holds.
@@ -1891,7 +1914,8 @@ impl StoryParts<'_> {
     }
 
     /// Reports the structure a session save's whole write of `path` holds less of than its source,
-    /// outside the `touched` paragraphs of the edits, whose structure is theirs to change.
+    /// outside the `touched` paragraphs of the edits, whose structure is theirs to change. An
+    /// unplanned save has no such paragraphs: everything its write of the part lost is reported.
     fn report_dropped(
         &self,
         package: &Package,
@@ -1908,7 +1932,12 @@ impl StoryParts<'_> {
         else {
             return;
         };
-        if dropped_names(source, xml).is_empty() {
+        let from_story = if self.unplanned {
+            super::splice::dropped_from_story(source, xml)
+        } else {
+            dropped_names(source, xml)
+        };
+        if from_story.is_empty() {
             return;
         }
         let occurrences =
@@ -1920,7 +1949,17 @@ impl StoryParts<'_> {
                 .or(occurrence.para_id.as_ref())
                 .cloned()
         };
-        let source_ids: HashSet<String> = occurrences.iter().filter_map(&id_of).collect();
+        let mut source_ids: HashSet<String> = HashSet::new();
+        let repeated: HashSet<String> = occurrences
+            .iter()
+            .filter_map(&id_of)
+            .filter(|id| !source_ids.insert(id.clone()))
+            .collect();
+        let reported: Vec<&str> = from_story
+            .iter()
+            .map(String::as_str)
+            .filter(|name| super::splice::reported_anywhere(name))
+            .collect();
         let identified = source_ids.len() == occurrences.len();
         let mut written = HashMap::new();
         let mut unidentified: Vec<(String, std::ops::Range<usize>)> = Vec::new();
@@ -1973,10 +2012,16 @@ impl StoryParts<'_> {
             if now.is_none() && !identified {
                 continue;
             }
-            let lost = super::splice::dropped_structure(
-                &source[was.clone()],
-                now.map_or("", |now| &xml[now.clone()]),
-            );
+            if self.unplanned && para_id.as_ref().is_some_and(|id| repeated.contains(id)) {
+                continue;
+            }
+            let was_xml = &source[was.clone()];
+            let now_xml = now.map_or("", |now| &xml[now.clone()]);
+            let lost = if self.unplanned {
+                super::splice::dropped_from_paragraph(&reported, was_xml, now_xml)
+            } else {
+                super::splice::dropped_structure(was_xml, now_xml)
+            };
             if now.is_none() && text.is_empty() && lost == ["w:p"] {
                 inside_source.push(was);
                 continue;
@@ -1991,18 +2036,23 @@ impl StoryParts<'_> {
                 dropped: lost.into_iter().map(str::to_owned).collect(),
             });
         }
-        inside_written.extend(unidentified.into_iter().map(|(_, span)| span));
-        let mut dropped: Vec<String> = super::splice::dropped_structure(
-            &without_spans(source, inside_source),
-            &without_spans(xml, inside_written),
-        )
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        if touched.is_empty() {
-            dropped.extend(super::splice::dropped_outside_paragraphs(source, xml));
-            dropped.dedup();
-        }
+        let dropped = if self.unplanned {
+            from_story
+        } else {
+            inside_written.extend(unidentified.into_iter().map(|(_, span)| span));
+            let mut dropped: Vec<String> = super::splice::dropped_structure(
+                &without_spans(source, inside_source),
+                &without_spans(xml, inside_written),
+            )
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            if touched.is_empty() {
+                dropped.extend(super::splice::dropped_outside_paragraphs(source, xml));
+                dropped.dedup();
+            }
+            dropped
+        };
         if dropped.is_empty() {
             return;
         }
@@ -3509,8 +3559,9 @@ fn register_image_extensions(package: &mut Package, extensions: &HashSet<String>
             ordered.push(extension.to_owned());
         }
     }
+    let declared = content_types.to_ascii_lowercase();
     for extension in ordered {
-        if content_types.contains(&format!("Extension=\"{extension}\"")) {
+        if declared.contains(&format!("extension=\"{extension}\"").to_ascii_lowercase()) {
             continue;
         }
         let content_type = image_content_type(&extension);
@@ -6650,6 +6701,37 @@ mod tests {
             String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"])
                 .contains("Id=\"rIdHeader\"")
         );
+    }
+
+    #[test]
+    fn a_new_picture_reuses_a_content_type_whose_extension_is_in_capitals() {
+        for declared in ["png", "PNG", "Png"] {
+            let mut parts = part_map(&base_package(
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
+            ));
+            let types = String::from_utf8(parts["[Content_Types].xml"].clone()).unwrap();
+            let types = types.replacen(
+                "<Default ",
+                &format!("<Default Extension=\"{declared}\" ContentType=\"image/png\"/><Default "),
+                1,
+            );
+            parts.insert("[Content_Types].xml".to_owned(), types.clone().into_bytes());
+            let original = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+            let request: S13SaveRequest = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [image_paragraph("data:image/png;base64,AQID")] },
+                "options": { "updateModifiedDate": false }
+            }))
+            .expect("request");
+            let saved = part_map(&write_docx_s13(request, &original).expect("save"));
+
+            assert_eq!(saved["word/media/image1.png"], [1, 2, 3]);
+            assert_eq!(
+                String::from_utf8_lossy(&saved["[Content_Types].xml"]),
+                types,
+                "{declared}"
+            );
+        }
     }
 
     #[test]

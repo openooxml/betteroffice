@@ -15,11 +15,11 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
 use python_common::{generated_client_id, host_font, map_io_error};
 
 use betteroffice_pptx::{
-    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
-    EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
-    FindRequest, FontPolicy, LineDraft, LineEnd, MAX_COLLABORATION_BYTES,
-    MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot, ParseLimits, PictureDraft,
-    PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
+    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide,
+    DeckSnapshot, EditCtx, EditError, EditOrigin, EditRequest, Error as CoreError,
+    ExportError as CoreExportError, FindRequest, FontPolicy, LineDraft, LineEnd,
+    MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot,
+    ParseLimits, PictureDraft, PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
@@ -146,6 +146,11 @@ fn export_options(options: &str) -> PyResult<PptxExportOptions> {
         .map_err(|error| PyValueError::new_err(format!("invalid export options: {error}")))
 }
 
+fn parse_markdown_options(options: &str) -> PyResult<PptxMarkdownOptions> {
+    serde_json::from_str(options)
+        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))
+}
+
 /// Keeps a headless export's refusal as data; unreadable bytes raise `ParseError`.
 fn refusal_as_data<T>(outcome: Result<T, CoreError>) -> PyResult<Result<T, CoreExportError>> {
     match outcome {
@@ -176,17 +181,22 @@ fn export_pptx_structured_json(
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
-/// `export_pptx_structured_json` rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 #[pyfunction]
+#[pyo3(signature = (data, options, markdown_options = "{}"))]
 fn export_pptx_markdown_json(
     py: Python<'_>,
     data: &Bound<'_, PyBytes>,
     options: &str,
+    markdown_options: &str,
 ) -> PyResult<String> {
     let options = export_options(options)?;
+    let markdown = parse_markdown_options(markdown_options)?;
     let data = borrow_bytes(data);
     let data: &[u8] = &data;
-    let outcome = py.detach(move || betteroffice_pptx::export_pptx_markdown(data, &options));
+    let outcome = py.detach(move || {
+        betteroffice_pptx::export_pptx_markdown_with_options(data, &options, &markdown)
+    });
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
 
@@ -196,8 +206,7 @@ fn export_pptx_markdown_json(
 fn render_pptx_markdown_json(py: Python<'_>, content: &str, options: &str) -> PyResult<String> {
     let content: PptxStructuredContent = serde_json::from_str(content)
         .map_err(|error| PyValueError::new_err(format!("invalid structured content: {error}")))?;
-    let options: PptxMarkdownOptions = serde_json::from_str(options)
-        .map_err(|error| PyValueError::new_err(format!("invalid Markdown options: {error}")))?;
+    let options = parse_markdown_options(options)?;
     let outcome = py.detach(move || betteroffice_pptx::render_pptx_markdown(&content, &options));
     envelope(snapshot_outcome_json(refusal_as_data(outcome)?))
 }
@@ -350,6 +359,19 @@ fn autofit_name(autofit: TextAutofitMode) -> &'static str {
         TextAutofitMode::Normal => "normal",
         TextAutofitMode::None => "none",
     }
+}
+
+fn parse_connector_side(side: Option<&str>, field: &str) -> PyResult<Option<ConnectorSide>> {
+    side.map(|value| match value {
+        "top" => Ok(ConnectorSide::Top),
+        "right" => Ok(ConnectorSide::Right),
+        "bottom" => Ok(ConnectorSide::Bottom),
+        "left" => Ok(ConnectorSide::Left),
+        other => Err(PyValueError::new_err(format!(
+            "{field} must be top, right, bottom, or left, not {other:?}"
+        ))),
+    })
+    .transpose()
 }
 
 fn parse_line_end(end: Option<&Bound<'_, PyDict>>, field: &str) -> PyResult<Option<LineEnd>> {
@@ -2153,7 +2175,8 @@ impl PyPresentation {
     #[pyo3(signature = (
         slide, *, from_x, from_y, to_x, to_y,
         geometry = None, name = None, color = None, width_pt = None,
-        dash = None, head_end = None, tail_end = None
+        dash = None, head_end = None, tail_end = None,
+        from_side = None, to_side = None, detour = None, adjust_values = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_line(
@@ -2170,10 +2193,16 @@ impl PyPresentation {
         dash: Option<String>,
         head_end: Option<&Bound<'_, PyDict>>,
         tail_end: Option<&Bound<'_, PyDict>>,
+        from_side: Option<&str>,
+        to_side: Option<&str>,
+        detour: Option<i64>,
+        adjust_values: Option<BTreeMap<String, f64>>,
     ) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
         let head_end = parse_line_end(head_end, "head_end")?;
         let tail_end = parse_line_end(tail_end, "tail_end")?;
+        let from_side = parse_connector_side(from_side, "from_side")?;
+        let to_side = parse_connector_side(to_side, "to_side")?;
         let has_stroke = color.is_some()
             || width_pt.is_some()
             || dash.is_some()
@@ -2194,6 +2223,10 @@ impl PyPresentation {
                 head_end,
                 tail_end,
             }),
+            from_side,
+            to_side,
+            detour,
+            adjust_values,
         };
         let receipt = self.committed(self.presentation.add_line(
             &self.edit_ctx(),
@@ -3078,12 +3111,14 @@ impl PyPresentation {
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }
 
-    /// `export_structured_json` rendered as Markdown from the same read.
-    fn export_markdown_json(&self, options: &str) -> PyResult<String> {
+    /// Exports the committed deck as Markdown with versioned anchors.
+    #[pyo3(signature = (options, markdown_options = "{}"))]
+    fn export_markdown_json(&self, options: &str, markdown_options: &str) -> PyResult<String> {
         let options = export_options(options)?;
+        let markdown = parse_markdown_options(markdown_options)?;
         let outcome = self
             .presentation
-            .export_markdown(&options)
+            .export_markdown_with_options(&options, &markdown)
             .map_err(map_error)?;
         export_outcome_json(&outcome).map_err(|error| PptxError::new_err(error.to_string()))
     }

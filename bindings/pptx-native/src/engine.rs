@@ -577,6 +577,15 @@ impl PptxDocument {
             .map_err(|error| map_error(env, error))
     }
 
+    #[doc(hidden)]
+    #[napi(catch_unwind)]
+    pub fn change_snapshot_json(&self, env: Env, publish: bool) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .change_snapshot_json(publish)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind)]
     pub fn session_metadata_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -640,10 +649,16 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
-    pub fn export_markdown_json(&self, env: Env, options: String) -> Result<String> {
+    pub fn export_markdown_json(
+        &self,
+        env: Env,
+        options: String,
+        markdown_options: Option<String>,
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
         self.document(env)?
-            .export_markdown_json(&options)
+            .export_markdown_json_with_options(&options, markdown_options)
             .map_err(|error| map_error(env, error))
     }
 
@@ -1586,9 +1601,16 @@ pub fn export_pptx_structured_json(env: Env, data: Uint8Array, options: String) 
 }
 
 #[napi(catch_unwind, js_name = "exportPptxMarkdownJson")]
-pub fn export_pptx_markdown_json(env: Env, data: Uint8Array, options: String) -> Result<String> {
+pub fn export_pptx_markdown_json(
+    env: Env,
+    data: Uint8Array,
+    options: String,
+    markdown_options: Option<String>,
+) -> Result<String> {
     let data = data.to_vec();
-    pptx_engine::export_pptx_markdown_json(&data, &options).map_err(|error| map_error(env, error))
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    pptx_engine::export_pptx_markdown_json(&data, &options, markdown_options)
+        .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "renderPptxMarkdownJson")]

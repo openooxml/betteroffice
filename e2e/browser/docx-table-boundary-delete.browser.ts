@@ -46,7 +46,7 @@ async function fixture(twoTables: boolean): Promise<Buffer> {
 async function open(page: Page, buffer: Buffer) {
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'table-boundary.docx', mimeType, buffer });
-  await expect(page.locator(`${root} .paged-editor__page canvas`).first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(`${root} canvas[data-page-index]`).first()).toBeVisible({ timeout: 60_000 });
   await expect(input(page)).toBeEditable();
   await expect(mirror(page)).toContainText('T1-B2');
   await expect(page.locator('.notice')).toHaveCount(0);
