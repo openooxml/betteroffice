@@ -46,7 +46,7 @@ pub(super) fn related_part<'a>(
     xml: &str,
     document: &str,
     kind: &str,
-    mut parts: impl Iterator<Item = &'a str>,
+    parts: impl Iterator<Item = &'a str>,
 ) -> Option<String> {
     let parsed = nodes(xml, &BTreeMap::new())?;
     let path = parsed
@@ -62,9 +62,17 @@ pub(super) fn related_part<'a>(
                 && !states("TargetMode", &|value| value == "External")
         })
         .and_then(|node| unescaped(xml, attribute(&node.tag, "Target")?))
+        .filter(|target| !target.is_empty())
         .and_then(|target| resolve_relative_path(document, &target).ok())?;
-    let known = parts.find(|part| part.eq_ignore_ascii_case(&path));
-    Some(known.map_or_else(|| path.clone(), str::to_owned))
+    Some(spelled(&path, parts))
+}
+
+/// `path` as spelled in `parts` when it is there.
+pub(super) fn spelled<'a>(path: &str, mut parts: impl Iterator<Item = &'a str>) -> String {
+    parts
+        .find(|part| part.eq_ignore_ascii_case(path))
+        .unwrap_or(path)
+        .to_owned()
 }
 
 /// `xml`, the relationships of `document`, with one to the part at `path`, named `id` when that

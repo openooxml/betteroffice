@@ -2644,17 +2644,18 @@ fn ensure_note_styles(kind: &NoteKind, package: &mut Package) {
         "/relationships/styles",
         package.paths(),
     );
-    let path = related.as_deref().unwrap_or("word/styles.xml");
-    let source = package.text(path).unwrap_or_else(|| {
+    let linked = related.is_some();
+    let path = related.unwrap_or_else(|| part_links::spelled("word/styles.xml", package.paths()));
+    let source = package.text(&path).unwrap_or_else(|| {
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"{}\"></w:styles>", namespaces::W)
     });
     let Some(updated) = styles_with_note_styles(&source, kind, used) else {
         return;
     };
-    package.set_text(path, updated);
-    if related.is_none() {
+    package.set_text(path.clone(), updated);
+    if !linked {
         relate_part(
-            path,
+            &path,
             relationship_types::STYLES,
             STYLES_CONTENT_TYPE,
             None,
@@ -6308,14 +6309,24 @@ mod tests {
 
     #[test]
     fn a_first_footnote_is_saved_whatever_form_the_part_links_have() {
-        for name in ["settings", "styles", "footnotes"] {
+        for (name, renamed) in [
+            ("settings", false),
+            ("styles", false),
+            ("styles", true),
+            ("footnotes", false),
+        ] {
             let authored = format!(r#"Target="{name}.xml""#);
             for link in [
                 format!(r#"Target="{}.xml""#, name.to_uppercase()),
                 format!(r#"Target="../../{name}.xml""#),
                 format!(r#"TargetMode="External" Target="https://example.com/{name}.xml""#),
+                r#"Target="""#.to_owned(),
             ] {
                 let saved = save_first_note_in("", Some(""), |parts| {
+                    if renamed {
+                        let styles = parts.swap_remove("word/styles.xml").unwrap();
+                        parts.insert("word/Styles.xml".to_owned(), styles);
+                    }
                     let related = &mut parts["word/_rels/document.xml.rels"];
                     let mut xml = String::from_utf8(related.clone()).unwrap();
                     if name == "footnotes" {
@@ -6331,10 +6342,12 @@ mod tests {
                 });
                 let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
                 assert!(text("word/footnotes.xml").contains(r#"<w:footnote w:id="1">"#));
-                assert!(
-                    text("word/styles.xml").contains(r#"w:styleId="FootnoteText""#),
-                    "{link}"
-                );
+                let styles: Vec<_> = saved
+                    .keys()
+                    .filter(|path| path.eq_ignore_ascii_case("word/styles.xml"))
+                    .collect();
+                assert_eq!(styles.len(), 1, "{link}");
+                assert!(text(styles[0]).contains(r#"w:styleId="FootnoteText""#));
             }
         }
     }
