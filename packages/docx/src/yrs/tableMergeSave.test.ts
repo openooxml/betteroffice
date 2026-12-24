@@ -222,6 +222,16 @@ describe('saving merged table cells after an earlier save', () => {
     }
   });
 
+  it('keeps the preferred width of a cell that is split into rows only', async () => {
+    const session = await opened(docx(table(paragraph('A'), paragraph('B')).replace('w:w="4680" w:type', 'w:w="4000" w:type')));
+    try {
+      session.splitCell(FIRST_ROW.anchor, 2, 1);
+      expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([4000, 4680, 4000, 4680]);
+    } finally {
+      session.destroy();
+    }
+  });
+
   for (const rows of [2, 3]) {
     for (const second of ['', 'A2']) {
       it(`saves a table of ${rows} rows without the row deleted after "${second}" was merged up from it`, async () => {

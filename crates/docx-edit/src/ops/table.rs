@@ -3145,7 +3145,8 @@ impl EditingDoc {
             }
         }
         for anchor in &mut next_anchors {
-            if (target.row..target.row + requested_rows).contains(&anchor.row)
+            if requested_columns > 1
+                && (target.row..target.row + requested_rows).contains(&anchor.row)
                 && (target.column..target.column + requested_columns).contains(&anchor.column)
             {
                 sync_cell_width(anchor, &data.grid);
