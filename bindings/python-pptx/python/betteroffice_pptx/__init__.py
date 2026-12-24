@@ -25,6 +25,7 @@ from .edits import (
     PptxReadResult,
     PptxShapeAdjustStep,
     PptxSlideBackgroundStep,
+    PptxSlideTransitionStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -114,6 +115,7 @@ __all__ = [
     "CaretAnchor",
     "PptxShapeAdjustStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideTransitionStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -411,6 +413,15 @@ class Presentation:
     ) -> dict[str, Any]:
         return self._inner.set_slide_background_json(
             slide, json.dumps(None if background is None else dict(background), allow_nan=False),
+        )
+
+    def set_slide_transition(
+        self, slides: "SlideKey | Sequence[SlideKey]", transition: "Mapping[str, Any] | None",
+    ) -> dict[str, Any]:
+        """Give one or more slides the same transition, as one undo step; None removes it."""
+        keys = [slides] if isinstance(slides, (int, str)) else list(slides)
+        return self._inner.set_slide_transition_json(
+            keys, json.dumps(None if transition is None else dict(transition), allow_nan=False),
         )
 
     def add_picture(

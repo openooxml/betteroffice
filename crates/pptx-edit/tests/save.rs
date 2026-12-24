@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use pptx_edit::{
     CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditError, PresetShapeDraft, ShapeDraft,
-    ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, TextStyle, TextStylePatch,
+    ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, SlideTransition, TextStyle, TextStylePatch,
+    TransitionDirection, TransitionEffect, TransitionMotion, TransitionOrientation,
+    TransitionSpeed,
 };
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -1051,4 +1053,248 @@ fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
             .and_then(|ph| ph.placeholder_type.as_deref()),
         Some("title")
     );
+}
+
+const SLIDE: &str = "ppt/slides/slide1.xml";
+const TIMING: &str = "<p:timing><p:tnLst/></p:timing>";
+
+fn slide_xml(bytes: &[u8]) -> String {
+    String::from_utf8(parts(bytes)[SLIDE].clone()).unwrap()
+}
+
+/// The fixture with `markup` between the colour map and the timing of its first slide.
+fn with_transition(markup: &str) -> Vec<u8> {
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let (_, xml) = entries.iter_mut().find(|(path, _)| path == SLIDE).unwrap();
+    let slide = std::str::from_utf8(xml).unwrap();
+    let body = slide.split("</p:cSld>").next().unwrap();
+    *xml = format!(
+        "{body}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>{markup}{TIMING}</p:sld>"
+    )
+    .into_bytes();
+    ooxml_opc::rezip_parts(&entries).unwrap()
+}
+
+fn first_slide(session: &DeckSession) -> pptx_edit::SlideSnapshot {
+    let slides = session.snapshot().unwrap().slides;
+    slides
+        .into_iter()
+        .find(|slide| slide.source_part_path.as_deref() == Some(SLIDE))
+        .unwrap()
+}
+
+fn transition(effect: TransitionEffect) -> SlideTransition {
+    SlideTransition {
+        effect,
+        speed: None,
+        duration_ms: None,
+        advance_on_click: true,
+        advance_after_ms: None,
+    }
+}
+
+const VORTEX: &str = r#"
+  <mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition spd="slow" p14:dur="4400"><p14:vortex dir="r"/></p:transition></mc:Choice><mc:Fallback><p:transition spd="slow"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>
+  "#;
+
+#[test]
+fn transitions_write_in_schema_order_and_read_back() {
+    let source = with_transition("");
+    for (value, written) in [
+        (
+            transition(TransitionEffect::Fade {
+                through_black: true,
+            }),
+            r#"<p:transition><p:fade thruBlk="1"/></p:transition>"#,
+        ),
+        (
+            SlideTransition {
+                speed: Some(TransitionSpeed::Medium),
+                ..transition(TransitionEffect::Push {
+                    direction: TransitionDirection::Up,
+                })
+            },
+            r#"<p:transition spd="med"><p:push dir="u"/></p:transition>"#,
+        ),
+        (
+            transition(TransitionEffect::Wipe {
+                direction: TransitionDirection::Left,
+            }),
+            "<p:transition><p:wipe/></p:transition>",
+        ),
+        (
+            transition(TransitionEffect::Split {
+                orientation: TransitionOrientation::Vertical,
+                motion: TransitionMotion::In,
+            }),
+            r#"<p:transition><p:split dir="in" orient="vert"/></p:transition>"#,
+        ),
+        (
+            SlideTransition {
+                advance_on_click: false,
+                advance_after_ms: Some(5000),
+                ..transition(TransitionEffect::None)
+            },
+            r#"<p:transition advClick="0" advTm="5000"/>"#,
+        ),
+        (
+            SlideTransition {
+                duration_ms: Some(1500),
+                ..transition(TransitionEffect::Cut {
+                    through_black: false,
+                })
+            },
+            concat!(
+                r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#,
+                r#"<mc:Choice Requires="p14" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">"#,
+                r#"<p:transition p14:dur="1500" spd="slow"><p:cut/></p:transition></mc:Choice>"#,
+                r#"<mc:Fallback><p:transition spd="slow"><p:cut/></p:transition></mc:Fallback></mc:AlternateContent>"#,
+            ),
+        ),
+    ] {
+        let session = DeckSession::open(&source, 7).unwrap();
+        let slide = first_slide(&session).id;
+        let receipt = session
+            .set_slide_transition(&context(), &[&slide], Some(&value))
+            .unwrap();
+        assert_eq!(receipt.changed_slides, [slide.as_str()]);
+        let saved = session.save().unwrap();
+        let mut expected = parts(&source);
+        let xml = slide_xml(&source).replace(TIMING, &format!("{written}{TIMING}"));
+        expected.insert(SLIDE.to_owned(), xml.into_bytes());
+        assert_eq!(slide_xml(&saved), String::from_utf8_lossy(&expected[SLIDE]));
+        assert_eq!(parts(&saved), expected);
+        let reopened = DeckSession::open(&saved, 8).unwrap();
+        assert_eq!(
+            first_slide(&reopened).transition.as_deref(),
+            receipt.after.as_ref()
+        );
+        reopened
+            .set_slide_transition::<&str>(&context(), &[&first_slide(&reopened).id], None)
+            .unwrap();
+        assert_eq!(parts(&reopened.save().unwrap()), parts(&source));
+    }
+}
+
+#[test]
+fn an_unknown_transition_survives_other_edits_until_it_is_replaced() {
+    let source = with_transition(VORTEX);
+    let session = DeckSession::open(&source, 7).unwrap();
+    let slide = first_slide(&session);
+    let vortex = slide.transition.clone().unwrap();
+    assert_eq!(
+        *vortex,
+        SlideTransition {
+            speed: Some(TransitionSpeed::Slow),
+            duration_ms: Some(4400),
+            ..transition(TransitionEffect::Other {
+                name: "vortex".into()
+            })
+        }
+    );
+    let shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.kind == ShapeKind::Shape)
+        .unwrap();
+    session
+        .move_shape(&context(), &slide.id, &shape.id, 123_456, 234_567)
+        .unwrap();
+    assert!(slide_xml(&session.save().unwrap()).contains(VORTEX));
+    session.undo();
+
+    let ids = [slide.id.as_str()];
+    let fade = transition(TransitionEffect::Fade {
+        through_black: false,
+    });
+    session
+        .set_slide_transition(&context(), &ids, Some(&fade))
+        .unwrap();
+    let xml = slide_xml(&session.save().unwrap());
+    assert!(!xml.contains("AlternateContent"));
+    assert!(xml.contains("<p:transition><p:fade/></p:transition>"));
+    let kept = session
+        .set_slide_transition(&context(), &ids, Some(&vortex))
+        .unwrap();
+    assert_eq!(kept.changed_slides, ids);
+    assert_eq!(parts(&session.save().unwrap()), parts(&source));
+    let retimed = SlideTransition {
+        advance_after_ms: Some(1000),
+        ..*vortex
+    };
+    let version = session.version();
+    assert!(matches!(
+        session.set_slide_transition(&context(), &ids, Some(&retimed)),
+        Err(EditError::InvalidTransition(_))
+    ));
+    assert_eq!(session.version(), version);
+}
+
+#[test]
+fn a_replaced_transition_keeps_its_sound() {
+    let sound = r#"<p:sndAc><p:stSnd><p:snd r:embed="rId9" name="chime.wav"/></p:stSnd></p:sndAc>"#;
+    let source = with_transition(&format!(
+        r#"<p:transition spd="slow"><p:dissolve/>{sound}</p:transition>"#
+    ));
+    let session = DeckSession::open(&source, 7).unwrap();
+    let slide = first_slide(&session);
+    let wipe = transition(TransitionEffect::Wipe {
+        direction: TransitionDirection::Down,
+    });
+    session
+        .set_slide_transition(&context(), &[slide.id], Some(&wipe))
+        .unwrap();
+    let xml = slide_xml(&session.save().unwrap());
+    assert!(xml.contains(r#"<p:transition><p:wipe dir="d"/><p:sndAc>"#));
+    assert_eq!(xml.matches("chime.wav").count(), 1);
+}
+
+#[test]
+fn one_transition_for_all_slides_is_one_undo_step_and_follows_copies() {
+    let session = open_fixture();
+    let before = session.snapshot().unwrap();
+    let ids: Vec<_> = before.slides.iter().map(|slide| slide.id.clone()).collect();
+    let push = SlideTransition {
+        duration_ms: Some(600),
+        ..transition(TransitionEffect::Push {
+            direction: TransitionDirection::Right,
+        })
+    };
+    let receipt = session
+        .set_slide_transition(&context(), &ids, Some(&push))
+        .unwrap();
+    assert_eq!(receipt.changed_slides, ids);
+    let after = receipt.after.unwrap();
+    assert_eq!(after.speed, Some(TransitionSpeed::Medium));
+    let again = session
+        .set_slide_transition(&context(), &ids, Some(&push))
+        .unwrap();
+    assert_eq!(again.changed_slides, ids[..0]);
+    let changed = session.snapshot().unwrap();
+    assert!(session.undo());
+    assert!(!session.can_undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+    assert!(session.redo());
+    assert_eq!(session.snapshot().unwrap(), changed);
+
+    session.duplicate_slide(&context(), &ids[0], 1).unwrap();
+    let added = session.insert_slide(&context(), 2, None).unwrap();
+    session
+        .set_slide_transition(&context(), &[added.slide_id], Some(&push))
+        .unwrap();
+    let replica = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 9).unwrap();
+    assert_eq!(replica.snapshot().unwrap(), session.snapshot().unwrap());
+    let reopened = reopen(&session).snapshot().unwrap();
+    assert_eq!(reopened.slides.len(), ids.len() + 2);
+    for slide in &reopened.slides {
+        assert_eq!(slide.transition.as_deref(), Some(&after));
+    }
+
+    let version = session.version();
+    assert!(matches!(
+        session.set_slide_transition(&context(), &[ids[0].as_str(), "missing"], None),
+        Err(EditError::SlideNotFound(_))
+    ));
+    assert_eq!(session.version(), version);
 }

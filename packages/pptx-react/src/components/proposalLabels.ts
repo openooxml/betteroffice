@@ -22,8 +22,10 @@ export function proposalSlideLabels(change: ProposalChange, proposal: Proposal |
         : edit.type === 'deleteTableRow' ? 'proposals.rowDeleted'
           : edit.type === 'insertTableColumn' ? 'proposals.columnInserted' : 'proposals.columnDeleted';
       labels.push(t(key));
-    } else if (change.shapeId === null && (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground')) {
-      const label = t(edit.type === 'setSlideLayout' ? 'proposals.layoutChanged' : 'proposals.backgroundChanged');
+    } else if (change.shapeId === null && (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground' ||
+      edit.type === 'setSlideTransition')) {
+      const label = t(edit.type === 'setSlideLayout' ? 'proposals.layoutChanged'
+        : edit.type === 'setSlideBackground' ? 'proposals.backgroundChanged' : 'proposals.transitionChanged');
       if (!labels.includes(label)) labels.push(label);
     }
   }

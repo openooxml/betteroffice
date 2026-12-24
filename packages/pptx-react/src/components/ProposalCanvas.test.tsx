@@ -7,6 +7,7 @@ import type { ProposalDiffSlide, TextParagraphDraft } from '@betteroffice/pptx';
 import { createT, en, de, deepMerge, type LocaleStrings } from '@betteroffice/pptx-i18n';
 import { ProposalChangeDetails } from './ProposalDetails';
 import { ProposalSlideStrip } from './ProposalSlideStrip';
+import { proposalSlideLabels } from './proposalLabels';
 import { ProposalCanvasOverlay, useProposalCanvas } from './ProposalCanvas';
 import { LocaleProvider } from '../i18n/LocaleContext';
 import { useProposalTranslation } from '../i18n/useProposalTranslation';
@@ -130,6 +131,12 @@ test.each(['setSlideLayout', 'setSlideBackground'] as const)('canvas and strip p
     }
     expect(handle.snapshot()).toEqual(before);
   } finally { cleanup(); context.mockRestore(); handle.dispose(); }
+});
+
+test('a proposed transition shows its own label', () => {
+  const change = { slideId: 'slide', shapeId: null } as import('@betteroffice/pptx').ProposalChange;
+  const proposal = { edits: [{ type: 'setSlideTransition', slideId: 'slide', transition: { effect: { type: 'fade' } } }] } as unknown as import('@betteroffice/pptx').Proposal;
+  expect(proposalSlideLabels(change, proposal, createT(en))).toEqual(['Transition changed']);
 });
 
 test('slide review labels resolve created slide refs and keep both property changes', () => {

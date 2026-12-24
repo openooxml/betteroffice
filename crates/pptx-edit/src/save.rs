@@ -9,7 +9,7 @@ use pptx_parse::{
     BackgroundWrite, Bullet, CommentAuthorWrite, CommentFlavor, CommentSlide, CommentWrite,
     CommentsWrite, DeckWrite, InheritedTransform, LinkTextColor, NotesWrite, ParagraphWrite,
     PictureAdd, PptxPackage, RunProperties, RunWrite, ShapeAdd, ShapeNode, ShapePatch, ShapeWrite,
-    SlideWrite, TextAutofit, TextTarget, TextWrite,
+    SlideWrite, TextAutofit, TextTarget, TextWrite, TransitionWrite,
 };
 use yrs::Transact;
 
@@ -270,6 +270,7 @@ fn deck_write(
                             run_data,
                         )?,
                         background: background_write(slide, &base),
+                        transition: transition_write(slide, &base),
                         layout_part_path: changed_layout(slide, &base),
                     }
                 }
@@ -298,6 +299,7 @@ fn deck_write(
                         run_data,
                     )?,
                     background: background_write(slide, &base),
+                    transition: transition_write(slide, &base),
                     layout_part_path: changed_layout(slide, &base),
                 }
             }
@@ -310,6 +312,7 @@ fn deck_write(
                     .map(|shape| shape_add(shape, autofit, &context, &run_data.fonts))
                     .collect::<EditResult<Vec<_>>>()?,
                 background: slide.background.clone().map(Box::new),
+                transition: slide.transition.clone(),
             },
         };
         slides.push(write);
@@ -355,6 +358,13 @@ fn background_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option
         }
         _ => None,
     }
+}
+
+fn transition_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option<TransitionWrite> {
+    (current.transition != baseline.transition).then(|| match &current.transition {
+        Some(transition) => TransitionWrite::Set(transition.clone()),
+        None => TransitionWrite::Clear,
+    })
 }
 
 fn notes_write(current: &DeckSnapshot, baseline: &DeckSnapshot) -> Option<NotesWrite> {

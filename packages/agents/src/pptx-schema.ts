@@ -85,6 +85,19 @@ const proposalBackground = z.object({
   }).strict().optional(),
 }).strict();
 
+const milliseconds = z.number().int().nonnegative().max(4294967295);
+const proposalTransition = z.object({
+  effect: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('none') }).strict(),
+    z.object({ type: z.enum(['cut', 'fade']), throughBlack: z.boolean().optional() }).strict(),
+    z.object({ type: z.enum(['push', 'wipe']), direction: z.enum(['left', 'up', 'right', 'down']).optional() }).strict(),
+    z.object({ type: z.literal('split'), orientation: z.enum(['horizontal', 'vertical']).optional(), motion: z.enum(['in', 'out']).optional() }).strict(),
+  ]),
+  speed: z.enum(['slow', 'medium', 'fast']).optional(), durationMs: milliseconds.optional(),
+  advanceOnClick: z.boolean().optional().describe('Defaults to true.'),
+  advanceAfterMs: milliseconds.optional().describe('Moves on by itself after this time on the slide.'),
+}).strict();
+
 export const pptxProposalSlideEditSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('insertSlide'), ref: id.optional(), afterSlideId: id.nullable(), layoutPartPath: id.optional() }).strict(),
   z.object({ type: z.literal('duplicateSlide'), ref: id.optional(), slideId: id, afterSlideId: id.nullable().optional() }).strict(),
@@ -95,6 +108,9 @@ export const pptxProposalSlideEditSchema = z.discriminatedUnion('type', [
   }).strict(),
   z.object({ type: z.literal('setSlideBackground'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
     background: proposalBackground.nullable().describe('Solid or gradient fill with RGB hex without # or theme colors. Null removes the slide background and inherits from the layout or master.'),
+  }).strict(),
+  z.object({ type: z.literal('setSlideTransition'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
+    transition: proposalTransition.nullable().describe('How the slide appears in a slide show. Null removes the transition.'),
   }).strict(),
 ]);
 export type PptxProposalSlideEdit = z.infer<typeof pptxProposalSlideEditSchema>;

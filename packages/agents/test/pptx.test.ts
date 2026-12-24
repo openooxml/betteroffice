@@ -912,12 +912,14 @@ test('PPTX slide property proposals expose layout mappings, backgrounds, refs an
       { type: 'insertSlide', ref: 'new', afterSlideId: null, layoutPartPath: slide.layoutPartPath! },
       { type: 'setSlideLayout', slideId: '@new', layoutPartPath: 'ppt/slideLayouts/slideLayout2.xml' },
       { type: 'setSlideBackground', slideId: '@new', background },
+      { type: 'setSlideTransition', slideId: '@new', transition: { effect: { type: 'fade' }, advanceAfterMs: 4000 } },
     ] });
     expect(proposal.changes.some(change => change.slideId === slide.id && change.kind === 'content')).toBe(true);
     expect(handle.snapshot()).toEqual(before);
     const preview = openPresentation(await deck.export(proposal.id));
     try {
       expect(preview.snapshot().slides[0]!.background).toEqual(background);
+      expect(preview.snapshot().slides[0]!.transition).toMatchObject({ effect: { type: 'fade' }, advanceAfterMs: 4000 });
       expect(preview.snapshot().slides[1]!.layoutPartPath).toBe('ppt/slideLayouts/slideLayout2.xml');
     } finally { preview.dispose(); }
     await deck.accept(proposal.id);

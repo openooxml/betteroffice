@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "تم تغيير التخطيط",
     "backgroundChanged": "تم تغيير الخلفية",
+    "transitionChanged": "تم تغيير الانتقال",
     "rowInserted": "تم إدراج صف",
     "rowDeleted": "تم حذف صف",
     "columnInserted": "تم إدراج عمود",

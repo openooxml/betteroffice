@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} пт",
     "layoutChanged": "Макет змінено",
     "backgroundChanged": "Тло змінено",
+    "transitionChanged": "Перехід змінено",
     "rowInserted": "Рядок вставлено",
     "rowDeleted": "Рядок видалено",
     "columnInserted": "Стовпець вставлено",

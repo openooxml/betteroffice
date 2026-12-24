@@ -15,8 +15,9 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    clamp_adjustment, is_connector_geometry, normalized_background, shape_fill, stroked_outline,
-    validate_adjustments, validate_background, validate_shape_rect,
+    clamp_adjustment, is_connector_geometry, normalized_background, normalized_transition,
+    shape_fill, stroked_outline, validate_adjustments, validate_background, validate_shape_rect,
+    validate_transition,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
@@ -27,7 +28,8 @@ use crate::target::{
 };
 use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, MAX_UPDATE_BYTES, ShapeKind,
-    ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TextStyle, TextStylePatch,
+    ShapeRect, ShapeSnapshot, ShapeStroke, SlideTransition, StorySnapshot, TextStyle,
+    TextStylePatch,
 };
 
 const MAX_STEPS: usize = 128;
@@ -164,7 +166,7 @@ pub enum TargetEdge {
 }
 
 /// A required field that may be `null`.
-fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     Option::deserialize(deserializer)
@@ -273,6 +275,12 @@ pub enum EditStep {
         background: Option<Box<ShapeFill>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<BackgroundGuard>,
+    },
+    /// Replaces the slide's transition; `null` removes it.
+    SetSlideTransition {
+        target: SlideTarget,
+        #[serde(deserialize_with = "nullable")]
+        transition: Option<Box<SlideTransition>>,
     },
     SetShapeRect {
         target: ShapeTarget,
@@ -530,6 +538,7 @@ impl Claim {
 enum Property {
     Notes,
     Background,
+    Transition,
     Rect,
     Fill,
     Stroke,
@@ -564,6 +573,7 @@ enum Effect {
     },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
+    Transition(Option<Box<SlideTransition>>),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
@@ -661,7 +671,7 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes | Property::Background => self.slide_id.as_str(),
+            Property::Notes | Property::Background | Property::Transition => self.slide_id.as_str(),
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))
@@ -1377,6 +1387,29 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             background,
             expect,
         } => plan_background(deck, index, target, background, expect.as_ref()),
+        EditStep::SetSlideTransition { target, transition } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            let after = transition.as_deref().map(normalized_transition);
+            let current = slide.transition.as_deref();
+            let effect = if current == transition.as_deref() || current == after.as_ref() {
+                None
+            } else {
+                if !deck.declares_transition(slide, transition.as_deref()) {
+                    validate_transition(transition.as_deref())
+                        .map_err(|error| invalid(error, &requested))?;
+                }
+                Some(Effect::Transition(transition.clone()))
+            };
+            Ok(Planned::property(
+                index,
+                requested,
+                &slide.id,
+                None,
+                Property::Transition,
+                effect,
+            ))
+        }
         EditStep::SetShapeRect {
             target,
             rect,
@@ -1469,6 +1502,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {
                 stage.set_slide_background(&context, slide, background.as_deref())?;
+            }
+            Some(Effect::Transition(transition)) => {
+                stage.set_slide_transition(&context, &[slide], transition.as_deref())?;
             }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;

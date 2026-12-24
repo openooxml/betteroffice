@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use ooxml_drawingml::{LineEnd, ShapeFill, ShapeOutline};
 use pptx_parse::{BlipEffect, GraphicFrameData, Placeholder};
 
-pub use pptx_parse::{CommentFlavor, TextCaps};
+pub use pptx_parse::{
+    CommentFlavor, SlideTransition, TextCaps, TransitionDirection, TransitionEffect,
+    TransitionMotion, TransitionOrientation, TransitionSpeed,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -274,6 +277,8 @@ pub struct SlideSnapshot {
     /// `background` stands for the slide whatever `p:bg` that part holds.
     #[serde(default, skip_serializing_if = "is_false")]
     pub background_edited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Box<SlideTransition>>,
     pub shapes: Vec<ShapeSnapshot>,
 }
 
@@ -586,6 +591,14 @@ pub struct SlideBackgroundReceipt {
     pub after: Option<ShapeFill>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideTransitionReceipt {
+    /// The slides whose transition was different.
+    pub changed_slides: Vec<String>,
+    pub after: Option<SlideTransition>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokeReceipt {
@@ -644,6 +657,8 @@ pub enum EditError {
     ParagraphBoundary { start: u32, end: u32 },
     #[error("invalid shape geometry: {0}")]
     InvalidGeometry(String),
+    #[error("invalid slide transition: {0}")]
+    InvalidTransition(String),
     #[error("invalid fill: {0}")]
     InvalidFill(String),
     #[error("invalid shape adjustment: {0}")]

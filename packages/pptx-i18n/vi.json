@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Đã thay đổi bố cục",
     "backgroundChanged": "Đã thay đổi nền",
+    "transitionChanged": "Đã thay đổi chuyển tiếp",
     "rowInserted": "Đã chèn hàng",
     "rowDeleted": "Đã xóa hàng",
     "columnInserted": "Đã chèn cột",

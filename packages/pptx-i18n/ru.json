@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} пт",
     "layoutChanged": "Макет изменён",
     "backgroundChanged": "Фон изменён",
+    "transitionChanged": "Переход изменён",
     "rowInserted": "Строка вставлена",
     "rowDeleted": "Строка удалена",
     "columnInserted": "Столбец вставлен",

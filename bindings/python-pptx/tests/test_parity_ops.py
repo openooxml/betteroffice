@@ -179,6 +179,21 @@ def test_slide_notes_layout_and_background(sample_bytes):
         deck.set_slide_background(0, {"type": "solid"})
 
 
+def test_slide_transition_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    ids = list(deck.slide_ids)
+    fade = {"effect": {"type": "fade", "throughBlack": True}, "durationMs": 700}
+    receipt = deck.set_slide_transition(ids, fade)
+    assert receipt["changedSlides"] == ids
+    assert receipt["after"] == {**fade, "speed": "medium", "advanceOnClick": True}
+    reopened = bo.Presentation.open(deck.save())
+    assert _read_slide(reopened)["transition"] == receipt["after"]
+    assert reopened.set_slide_transition(0, None)["changedSlides"] == [reopened[0].id]
+    assert "transition" not in _read_slide(bo.Presentation.open(reopened.save()))
+    with pytest.raises(ValueError, match="can only be kept"):
+        deck.set_slide_transition(0, {"effect": {"type": "other", "name": "vortex"}})
+
+
 def test_picture_and_media_bytes(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     for media in deck.media():

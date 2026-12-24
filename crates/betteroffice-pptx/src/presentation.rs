@@ -17,10 +17,10 @@ use pptx_edit::{
     FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
-    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
-    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
-    ValidationOutcome,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideTransition, SlideTransitionReceipt,
+    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt,
+    TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt,
+    UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -644,6 +644,18 @@ impl Presentation {
         Ok(self
             .session
             .set_slide_background(context, slide_id, background)?)
+    }
+
+    /// Gives every listed slide the same transition, as one undo step; `None` removes it.
+    pub fn set_slide_transition<S: AsRef<str>>(
+        &self,
+        context: &EditCtx,
+        slide_ids: &[S],
+        transition: Option<&SlideTransition>,
+    ) -> Result<SlideTransitionReceipt> {
+        Ok(self
+            .session
+            .set_slide_transition(context, slide_ids, transition)?)
     }
 
     pub fn add_text_box(

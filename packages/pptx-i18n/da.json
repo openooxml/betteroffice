@@ -185,6 +185,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout ændret",
     "backgroundChanged": "Baggrund ændret",
+    "transitionChanged": "Overgang ændret",
     "rowInserted": "Række indsat",
     "rowDeleted": "Række slettet",
     "columnInserted": "Kolonne indsat",
