@@ -181,6 +181,8 @@ export function TablePropertiesDialog({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // Enter and Escape here belong to the input method.
+      if (e.nativeEvent.isComposing) return;
       if (e.key === 'Escape') onClose();
       if (e.key === 'Enter') handleApply();
     },

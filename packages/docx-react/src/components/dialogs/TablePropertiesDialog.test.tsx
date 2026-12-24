@@ -45,3 +45,12 @@ test('shows no indent, title or description where the editor does not report the
   fireEvent.click(view.getByText('Apply'));
   expect(onApply).toHaveBeenCalledWith(table);
 });
+
+test('Enter that confirms composed text keeps the dialog open', () => {
+  const onApply = mock(() => {});
+  const view = render(<TablePropertiesDialog isOpen currentProps={{ ...table, ...details }} onApply={onApply} onClose={() => {}} />);
+  fireEvent.keyDown(view.getByLabelText('Title'), { key: 'Enter', isComposing: true });
+  expect(onApply).not.toHaveBeenCalled();
+  fireEvent.keyDown(view.getByLabelText('Title'), { key: 'Enter' });
+  expect(onApply).toHaveBeenCalledTimes(1);
+});
