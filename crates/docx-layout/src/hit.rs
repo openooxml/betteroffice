@@ -1062,7 +1062,6 @@ fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
     x >= sx && x <= sx + w && y >= sy && y <= sy + h
 }
 
-#[derive(PartialEq)]
 struct CellClip {
     left: f64,
     top: f64,
@@ -1073,13 +1072,6 @@ struct CellClip {
 impl CellClip {
     fn contains(&self, x: f64, y: f64) -> bool {
         self.left <= x && x < self.left + self.width && self.top <= y && y < self.top + self.height
-    }
-
-    fn encloses(&self, other: &Self) -> bool {
-        self.left <= other.left
-            && self.top <= other.top
-            && self.left + self.width >= other.left + other.width
-            && self.top + self.height >= other.top + other.height
     }
 }
 
@@ -1094,12 +1086,11 @@ fn cell_clip(attrs: &DocAttrs) -> Option<CellClip> {
     })
 }
 
-fn containing_cell_area(hit: &TextHit<'_>, x: f64, y: f64) -> Option<CellClip> {
-    if hit.attrs.cell.as_ref()?.continuation == Some(true) {
-        return None;
-    }
-    let clip = cell_clip(hit.attrs)?;
-    clip.contains(x, y).then_some(clip)
+/// Whether the point lies in the painted cell that holds `hit`.
+fn in_own_cell(hit: &TextHit<'_>, x: f64, y: f64) -> bool {
+    let cell = hit.attrs.cell.as_ref();
+    cell.is_some_and(|cell| cell.continuation != Some(true))
+        && cell_clip(hit.attrs).is_some_and(|clip| clip.contains(x, y))
 }
 
 fn image_contains_point(img: &ImagePrimitive, x: f64, y: f64) -> bool {
@@ -1203,13 +1194,18 @@ fn resolve_point_in<'a>(
         }
     }
 
-    // A parent can paint more text after its nested table.
-    if let Some(area) = hits
-        .iter()
-        .filter_map(|hit| containing_cell_area(hit, x, y))
-        .reduce(|back, front| if front.encloses(&back) { back } else { front })
-    {
-        hits.retain(|hit| containing_cell_area(hit, x, y).as_ref() == Some(&area));
+    // Only text of the cells under the point stays, without the cells around a nested table there.
+    // Where tables overlap, the nearest line decides between their cells.
+    if hits.iter().any(|hit| in_own_cell(hit, x, y)) {
+        hits.retain(|hit| in_own_cell(hit, x, y));
+        let parents: Vec<_> = hits
+            .iter()
+            .filter_map(|hit| hit.attrs.table.as_ref()?.parent_table_id.as_deref())
+            .collect();
+        hits.retain(|hit| {
+            let table = hit.attrs.table.as_ref();
+            !table.is_some_and(|table| parents.contains(&table.table_id.as_str()))
+        });
     }
 
     if hits.is_empty() {
@@ -2817,21 +2813,62 @@ mod tests {
         assert_eq!(p.target, HoverTarget::Text);
     }
 
+    fn table_line(
+        table: &str,
+        parent: Option<&str>,
+        clip: [f64; 4],
+        center: f64,
+        pos: i64,
+    ) -> serde_json::Value {
+        let [x, y, w, h] = clip;
+        let mut item = cell_run(x, center - 10.0, 0, pos, true);
+        item["clipGroup"]["clip"] = serde_json::json!({"x":x,"y":y,"w":w,"h":h});
+        item["table"] = serde_json::json!({
+            "tableId":table,"rowStart":0,"rowEnd":1,"rowCount":1,"columnCount":1,"parentTableId":parent
+        });
+        item
+    }
+
     #[test]
-    fn table_click_prefers_the_last_painted_overlapping_cell() {
-        let mut back = cell_run(100.0, 100.0, 0, 11, true);
-        back["clipGroup"]["clip"] = serde_json::json!({"x":100,"y":100,"w":80,"h":50});
-        let mut front = cell_run(100.0, 120.0, 0, 31, true);
-        front["clipGroup"]["clip"] = serde_json::json!({"x":100,"y":120,"w":160,"h":60});
+    fn table_click_takes_the_nearest_line_where_two_tables_overlap() {
+        let back = [100.0, 100.0, 80.0, 50.0];
+        for front in [[100.0, 120.0, 160.0, 60.0], [90.0, 90.0, 200.0, 100.0]] {
+            let dl = page(
+                serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+                vec![
+                    table_line("back", None, back, 110.0, 11),
+                    table_line("front", None, front, 130.0, 31),
+                ],
+            );
+            for (y, pos) in [(105.0, 11), (130.0, 31), (145.0, 31)] {
+                assert_eq!(hit_test(&dl, 0, 130.0, y), Some(pos), "{front:?}, {y}");
+                assert_eq!(hit_test_regions(&dl, 0, 130.0, y).unwrap().pos, Some(pos));
+            }
+        }
+    }
+
+    #[test]
+    fn table_click_stays_in_a_nested_cell_when_a_line_of_the_outer_one_is_nearer() {
+        let outer = [160.0, 160.0, 120.0, 90.0];
+        let inner = [180.0, 164.0, 80.0, 40.0];
+        let innermost = [190.0, 166.0, 20.0, 30.0];
         let dl = page(
             serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
-            vec![back, front],
+            vec![
+                table_line("innermost", Some("inner"), innermost, 174.0, 11),
+                table_line("inner", Some("outer"), inner, 202.0, 21),
+                table_line("outer", None, outer, 215.0, 31),
+            ],
         );
-        assert_eq!(hit_test(&dl, 0, 130.0, 130.0), Some(31));
-        assert_eq!(
-            hit_test_regions(&dl, 0, 130.0, 130.0).unwrap().pos,
-            Some(31)
-        );
+        for (x, y, pos) in [
+            (200.0, 195.0, 11),
+            (240.0, 203.0, 21),
+            (240.0, 205.0, 31),
+            (270.0, 180.0, 31),
+        ] {
+            assert_eq!(hit_test(&dl, 0, x, y), Some(pos), "{x}, {y}");
+            assert_eq!(hit_test_regions(&dl, 0, x, y).unwrap().pos, Some(pos));
+        }
     }
 
     #[test]
