@@ -1483,6 +1483,12 @@ impl DeckSession {
             ));
         }
         self.materialize_inherited(&mut txn, slide_id, &shape)?;
+        let rect = shape_rect(&shape, &txn)?;
+        if rect.width <= 0 && rect.height <= 0 {
+            return Err(EditError::InvalidGeometry(
+                "a shape without a size cannot be rotated".to_owned(),
+            ));
+        }
         let before = map_number(&shape, &txn, "rotationDeg").unwrap_or_default();
         shape.insert(&mut txn, "rotationDeg", after);
         Ok(ShapeRotationReceipt {

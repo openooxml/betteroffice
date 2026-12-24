@@ -1433,6 +1433,12 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             if shape.kind == ShapeKind::GraphicFrame {
                 return Err(unsupported("graphic frames cannot be rotated", &requested));
             }
+            if shape.width <= 0 && shape.height <= 0 && shape.placeholder.is_none() {
+                return Err(unsupported(
+                    "a shape without a size cannot be rotated",
+                    &requested,
+                ));
+            }
             let degrees =
                 normalize_rotation(*degrees).map_err(|error| invalid(error, &requested))?;
             let current = shape

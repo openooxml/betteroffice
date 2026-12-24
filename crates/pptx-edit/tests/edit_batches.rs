@@ -978,13 +978,16 @@ fn rotation_batches_apply_normalize_and_undo() {
         refused(edit(&session, json!([turned[0], turned[0]]))).code,
         EditFailureCode::OverlappingSteps
     );
-    let table = json!([{
-        "op": "setShapeRotation", "target": shape_target(&before, "Table"), "degrees": 90
-    }]);
-    assert_eq!(
-        refused(edit(&session, table)).code,
-        EditFailureCode::Unsupported
-    );
+    for name in ["Table", "Nested"] {
+        let step = json!([{
+            "op": "setShapeRotation", "target": shape_target(&before, name), "degrees": 90
+        }]);
+        assert_eq!(
+            refused(edit(&session, step)).code,
+            EditFailureCode::Unsupported,
+            "{name}"
+        );
+    }
 }
 
 #[test]

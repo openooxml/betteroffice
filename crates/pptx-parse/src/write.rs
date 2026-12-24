@@ -2226,9 +2226,21 @@ fn patch_twins(
             let within_margin = dx.unsigned_abs().max(dy.unsigned_abs()) <= 36_000;
             Some(if within_margin { (dx, dy) } else { (0, 0) })
         };
+        let turned = |degrees: f64| {
+            if inherited.is_some() {
+                return Some(degrees);
+            }
+            let angle = |transform| numeric_attribute(Some(transform), "rot").unwrap_or_default();
+            let turn = (degrees * 60_000.0).round() as i64 - angle(old?);
+            Some(angle(own?).saturating_add(turn).rem_euclid(21_600_000) as f64 / 60_000.0)
+        };
         let same_preset = geometry.is_some() && geometry == preset(twin);
         let mut reduced = ShapePatch {
             inherited,
+            rotation_deg: patch
+                .rotation_deg
+                .filter(|_| twin.local_name() != "graphicFrame")
+                .and_then(turned),
             placeholder: patch.placeholder.clone().filter(|_| has_placeholder),
             outline: patch.outline.as_ref().filter(|_| can_outline).cloned(),
             adjust_values: patch

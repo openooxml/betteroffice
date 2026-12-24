@@ -939,7 +939,23 @@ fn rotation_is_stored_as_the_file_stores_it_and_refuses_tables() {
         session.set_shape_rotation(&context, &table_slide, &table.id, 45.0),
         Err(EditError::InvalidGeometry(_))
     ));
+    let (group_slide, group) = first_of_kind(&before, ShapeKind::Group);
+    assert!(matches!(
+        session.set_shape_rotation(&context, &group_slide, &group.children[0].id, 45.0),
+        Err(EditError::ShapeNotFound(_))
+    ));
     assert_eq!(session.snapshot().unwrap(), before);
+
+    let charts = DeckSession::open(
+        include_bytes!("../../pptx-parse/tests/fixtures/chart-deck.pptx"),
+        704,
+    )
+    .unwrap();
+    let (chart_slide, chart) = first_of_kind(&charts.snapshot().unwrap(), ShapeKind::GraphicFrame);
+    assert!(matches!(
+        charts.set_shape_rotation(&context, &chart_slide, &chart.id, 45.0),
+        Err(EditError::InvalidGeometry(_))
+    ));
 }
 
 fn first_of_kind(snapshot: &DeckSnapshot, kind: ShapeKind) -> (String, ShapeSnapshot) {
