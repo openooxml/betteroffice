@@ -134,7 +134,7 @@ fn deleting_either_target_detaches_only_its_end_and_undo_restores_it() {
 
 #[test]
 fn detaching_preserves_locks_extensions_and_an_already_dangling_end() {
-    let start = "<a:stCxn idx='1' id='002' />";
+    let start = "<a:stCxn idx='1' id='2' />";
     let xml = slide_xml(SOURCE)
         .replace(START, &format!("<a:cxnSpLocks noMove='1' />\n{start}"))
         .replace(
