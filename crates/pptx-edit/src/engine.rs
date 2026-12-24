@@ -373,6 +373,13 @@ struct AddLineArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct GroupShapesArgs {
+    slide_id: String,
+    shape_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AddPictureArgs {
     slide_id: String,
     name: String,
@@ -1218,6 +1225,24 @@ impl Document {
         json(
             self.session
                 .add_picture(&local_context(), &args.slide_id, &draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: GroupShapesArgs = parse_args(args)?;
+        json(
+            self.session
+                .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: ShapeArgs = parse_args(args)?;
+        json(
+            self.session
+                .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
                 .map_err(message_error)?,
         )
     }

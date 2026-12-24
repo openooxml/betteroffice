@@ -460,6 +460,16 @@ impl PptxDocument {
         self.inner.add_picture_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = groupShapesJson)]
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.group_shapes_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = ungroupShapesJson)]
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.ungroup_shapes_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = removeShapeJson)]
     pub fn remove_shape_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.remove_shape_json(args).map_err(to_js)

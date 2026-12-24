@@ -159,6 +159,9 @@ test('all_supported_ops_match_across_handles', async () => {
     name: 'Replay picture', rect, contentType: 'image/png',
     mediaBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=',
   }] });
+  apply({ method: 'groupShapes', args: [slide, [shape, textbox.id]] });
+  const group = peer.snapshot().slides[0].shapes.find((candidate) => candidate.children.some((child) => child.id === shape))!.id;
+  apply({ method: 'ungroupShapes', args: [slide, group] });
   apply({ method: 'setCommentFlavor', args: ['modern'] });
   apply({ method: 'addComment', args: [slide, {
     author: 'Replay', initials: 'RP', text: 'Root', created: '2026-10-05T12:00:00Z', xEmu: 2, yEmu: 3,
@@ -200,7 +203,7 @@ test('all_supported_ops_match_across_handles', async () => {
   expect([...seen].sort()).toEqual([
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
     'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
-    'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+    'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -421,7 +424,7 @@ test('ordinary_mutations_are_refused_on_retained_handles_at_every_stage', async 
   const methods = [
     'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
     'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
-    'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+    'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits', 'addUndoBoundary',

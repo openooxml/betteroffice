@@ -72,6 +72,7 @@ export class PptxDocument {
      */
     findTextJson(request: string): string;
     formatTextJson(args: string): string;
+    groupShapesJson(args: string): string;
     insertParagraphBreakJson(args: string): string;
     insertSlideJson(args: string): string;
     insertSlideProfiledJson(args: string): string;
@@ -155,6 +156,7 @@ export class PptxDocument {
      */
     undoProfiledJson(): string;
     undoReceiptJson(): string;
+    ungroupShapesJson(args: string): string;
     /**
      * Runs every check of `applyEditsJson`, staging included, without changing anything:
      * `{"ok":true,"baseVersion","wouldApply","previews"}`.
@@ -292,6 +294,7 @@ export interface InitOutput {
     readonly pptxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_formatTextJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_groupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertParagraphBreakJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_insertSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -351,6 +354,7 @@ export interface InitOutput {
     readonly pptxdocument_undoJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_undoProfiledJson: (a: number) => [number, number, number, number];
     readonly pptxdocument_undoReceiptJson: (a: number) => [number, number, number, number];
+    readonly pptxdocument_ungroupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_version: () => [number, number];

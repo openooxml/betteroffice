@@ -139,7 +139,7 @@ fn find_source_node(nodes: &[ShapeNode], source_id: u32) -> Option<&ShapeNode> {
     None
 }
 
-fn node_transform(node: &ShapeNode) -> &ShapeTransform {
+pub(crate) fn node_transform(node: &ShapeNode) -> &ShapeTransform {
     &node_base(node).transform
 }
 

@@ -174,6 +174,8 @@ export interface ShapeSnapshot {
   flipV: boolean;
   /** The geometry the shape draws at, present only while it has none of its own. */
   inherited?: InheritedGeometry | null;
+  /** The rectangle a group made in this session measures its shapes in. */
+  childFrame?: ShapeRect;
   /** Hides this shape and its descendants; omitted when false. */
   hidden?: boolean;
   textBox?: boolean;
@@ -451,6 +453,14 @@ export interface ShapeStrokeReceipt {
   shapeId: string;
   before: ShapeStroke | null;
   after: ShapeStroke | null;
+}
+
+export interface UngroupReceipt {
+  slideId: string;
+  /** The group that is gone. */
+  shapeId: string;
+  /** Its shapes, now on the slide itself, from back to front. */
+  shapeIds: string[];
 }
 
 export interface ShapeAdjustReceipt {

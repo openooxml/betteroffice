@@ -54,6 +54,7 @@ export const pptxdocument_exportMarkdownJson: (a: number, b: number, c: number, 
 export const pptxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_formatTextJson: (a: number, b: number, c: number) => [number, number, number, number];
+export const pptxdocument_groupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_insertParagraphBreakJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_insertSlideJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_insertSlideProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -113,6 +114,7 @@ export const pptxdocument_undoCaptureMode: (a: number) => [number, number];
 export const pptxdocument_undoJson: (a: number) => [number, number, number, number];
 export const pptxdocument_undoProfiledJson: (a: number) => [number, number, number, number];
 export const pptxdocument_undoReceiptJson: (a: number) => [number, number, number, number];
+export const pptxdocument_ungroupShapesJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_validateEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_validateProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const pptxdocument_version: () => [number, number];

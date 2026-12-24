@@ -5,8 +5,8 @@ use serde::Serialize;
 use yrs::{Map, TextRef, Transact};
 
 use crate::deck::{
-    live_shape_order, live_slide_ids, map_string_array, required_map, shape_ref, slide_ref,
-    slide_shape_order,
+    live_children, live_shape_order, live_slide_ids, map_string_array, required_map, shape_ref,
+    slide_ref, slide_shape_order,
 };
 use crate::{DeckSession, EditError, EditResult, STORIES, story::snapshot_story};
 
@@ -196,11 +196,7 @@ impl DeckSession {
                         position = end;
                     }
                 }
-                shapes.extend(
-                    map_string_array(&shape, &txn, "children")?
-                        .into_iter()
-                        .rev(),
-                );
+                shapes.extend(live_children(&txn, &shape_id)?.into_iter().rev());
             }
         }
         Ok(matches)

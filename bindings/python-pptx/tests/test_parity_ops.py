@@ -6,7 +6,12 @@ from xml.etree import ElementTree as ET
 import pytest
 
 import betteroffice_pptx as bo
-from betteroffice_pptx.edits import PptxShapeAdjustStep, PptxSlideBackgroundStep
+from betteroffice_pptx.edits import (
+    PptxGroupShapesStep,
+    PptxShapeAdjustStep,
+    PptxSlideBackgroundStep,
+    PptxUngroupShapesStep,
+)
 
 
 PNG = base64.b64decode(
@@ -378,6 +383,29 @@ def test_proposal_receipt_is_opt_in(sample_bytes):
     assert _saved_shape(deck, "Parity text").text == "Receipt"
     with pytest.raises(KeyError, match="no proposal"):
         deck.accept_proposal("missing", receipt=True)
+
+
+def test_shapes_group_and_ungroup(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    pair = [
+        deck.add_shape(0, "rect", x=x, y=0, width=100_000, height=100_000, name=f"Card {x}").shape_id
+        for x in (0, 300_000)
+    ]
+    group = deck.group_shapes(0, pair)
+    reopened = bo.Presentation.open(deck.save())
+    assert [shape.name for shape in reopened[0].shapes][-1].startswith("Group ")
+    assert deck.ungroup_shapes(0, group.shape_id) == pair
+    step: PptxGroupShapesStep = {
+        "op": "groupShapes", "target": {"slideId": deck[0].id}, "shapeIds": pair,
+    }
+    outcome = deck.apply_edits({"expectVersion": deck.version(), "steps": [step]})
+    made = outcome["receipts"][0]["target"]["shapeId"]
+    split: PptxUngroupShapesStep = {
+        "op": "ungroupShapes", "target": {"slideId": deck[0].id, "shapeId": made},
+    }
+    assert deck.apply_edits({"expectVersion": deck.version(), "steps": [split]})["applied"]
+    with pytest.raises(Exception, match="at least two shapes"):
+        deck.group_shapes(0, pair[:1])
 
 
 def test_png_shadow_budget_and_typed_steps(sample_bytes, font_bytes):

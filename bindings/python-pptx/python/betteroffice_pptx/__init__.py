@@ -23,8 +23,10 @@ from .edits import (
     PptxParagraphText,
     PptxReadRequest,
     PptxReadResult,
+    PptxGroupShapesStep,
     PptxShapeAdjustStep,
     PptxSlideBackgroundStep,
+    PptxUngroupShapesStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -112,8 +114,10 @@ __all__ = [
     "font_substitute",
     "AdjustEdit",
     "CaretAnchor",
+    "PptxGroupShapesStep",
     "PptxShapeAdjustStep",
     "PptxSlideBackgroundStep",
+    "PptxUngroupShapesStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -596,6 +600,12 @@ class Presentation:
     ) -> AdjustEdit:
         """Set preset geometry guides. Values are clamped into legal range."""
         return self._inner.set_shape_adjust(slide, shape_id, dict(adjustments))
+
+    def group_shapes(self, slide: SlideKey, shape_ids: "list[str]") -> ShapeEdit:
+        return self._inner.group_shapes(slide, shape_ids)
+
+    def ungroup_shapes(self, slide: SlideKey, shape_id: str) -> "list[str]":
+        return self._inner.ungroup_shapes(slide, shape_id)
 
     def remove_shape(self, slide: SlideKey, shape_id: str) -> ShapeEdit:
         return self._inner.remove_shape(slide, shape_id)

@@ -161,6 +161,7 @@ export type {
   PptxTextSearchOptions,
   PrimitiveTransform,
   ShapeAdjustReceipt,
+  UngroupReceipt,
   ShapeDraft,
   ShapeFill,
   ShapeFillReceipt,

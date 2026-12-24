@@ -85,6 +85,8 @@ enum Op {
     AddShape(String, PresetShapeDraft),
     AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
+    GroupShapes(String, Vec<String>),
+    UngroupShapes(String, String),
     RemoveShape(String, String),
     MoveShape(String, String, i64, i64),
     ResizeShape(String, String, i64, i64),
@@ -535,6 +537,14 @@ impl WireOp {
                     },
                 )
             }
+            "groupShapes" => {
+                let (slide, shapes) = tuple(a, 2, 2)?;
+                Op::GroupShapes(slide, shapes)
+            }
+            "ungroupShapes" => {
+                let (slide, shape) = tuple(a, 2, 2)?;
+                Op::UngroupShapes(slide, shape)
+            }
             "removeShape" => {
                 let (slide, shape) = tuple(a, 2, 2)?;
                 Op::RemoveShape(slide, shape)
@@ -699,6 +709,8 @@ impl Op {
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
             Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
             Self::AddPicture(id, draft) => value(session.add_picture(&ctx, id, draft)?),
+            Self::GroupShapes(slide, shapes) => value(session.group_shapes(&ctx, slide, shapes)?),
+            Self::UngroupShapes(slide, shape) => value(session.ungroup_shapes(&ctx, slide, shape)?),
             Self::RemoveShape(slide, shape) => value(session.remove_shape(&ctx, slide, shape)?),
             Self::MoveShape(slide, shape, x, y) => {
                 value(session.move_shape(&ctx, slide, shape, *x, *y)?)

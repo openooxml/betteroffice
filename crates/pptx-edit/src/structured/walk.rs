@@ -360,8 +360,36 @@ impl SlideContext<'_> {
     }
 }
 
+/// The source of a shape that left its level, found by the path in its id.
+fn source_by_path<'s>(
+    context: &SlideContext<'s>,
+    inventory: Option<&'s [SourceShape]>,
+    shape_id: &str,
+) -> Option<(&'s ShapeNode, Option<&'s SourceShape>)> {
+    let path = shape_id
+        .strip_prefix(context.slide.id.as_str())?
+        .strip_prefix(":shape:")?;
+    let mut nodes = context.parents.slide?.shapes.as_slice();
+    let mut sources = inventory;
+    let mut found = None;
+    for segment in path.split('.') {
+        let index = segment.parse::<usize>().ok()?;
+        let node = nodes.get(index)?;
+        let source = sources.and_then(|sources| sources.get(index));
+        nodes = match node {
+            ShapeNode::Group(group) => &group.children,
+            _ => &[],
+        };
+        sources = source.map(|source| source.children.as_slice());
+        found = Some((node, source));
+    }
+    found
+}
+
 /// One level of a shape tree: the current shape ids and what their seeded source holds.
 struct Level<'s> {
+    /// What the slide's own level holds.
+    slide_inventory: Option<&'s [SourceShape]>,
     nodes: Option<&'s [ShapeNode]>,
     inventory: Option<&'s [SourceShape]>,
     omitted: &'s [OmittedElement],
@@ -752,6 +780,7 @@ impl<T: ReadTxn> Walker<'_, T> {
         };
         self.inherited_content(&context);
         let level = Level {
+            slide_inventory: source.map(|source| source.shapes.as_slice()),
             nodes: context.parents.slide.map(|slide| slide.shapes.as_slice()),
             inventory: source.map(|source| source.shapes.as_slice()),
             omitted: source
@@ -866,11 +895,17 @@ impl<T: ReadTxn> Walker<'_, T> {
                 story_ids,
                 child_ids,
             } = shape_parts(&self.shapes, self.txn, shape_id, Some(context.theme))?;
+            let moved = seeded
+                .is_none()
+                .then(|| source_by_path(context, level.slide_inventory, shape_id))
+                .flatten();
             let node = seeded
                 .and_then(|position| level.nodes?.get(position))
+                .or(moved.map(|(node, _)| node))
                 .filter(|node| node.id() == shape.source_id);
             let inventory = seeded
                 .and_then(|position| level.inventory?.get(position))
+                .or(moved.and_then(|(_, source)| source))
                 .filter(|source| node.is_some() && source.id == shape.source_id);
             let anchor = PptxAnchor::Shape {
                 slide_id: context.slide.id.clone(),
@@ -939,6 +974,7 @@ impl<T: ReadTxn> Walker<'_, T> {
             match shape.kind {
                 ShapeKind::Group => {
                     let children = Level {
+                        slide_inventory: level.slide_inventory,
                         nodes: match node {
                             Some(ShapeNode::Group(group)) => Some(group.children.as_slice()),
                             _ => None,
@@ -947,7 +983,8 @@ impl<T: ReadTxn> Walker<'_, T> {
                         omitted: inventory
                             .map(|source| source.omitted.as_slice())
                             .unwrap_or_default(),
-                        seeded_prefix: seeded.map(|_| format!("{}.", shape.id)),
+                        seeded_prefix: (seeded.is_some() || moved.is_some())
+                            .then(|| format!("{}.", shape.id)),
                         export_prefix: record.id.clone(),
                         hidden,
                     };

@@ -946,6 +946,44 @@ function oneCallPerWord(
   return calls;
 }
 
+test('a group of shapes renders the same, synchronizes, reopens and comes apart again', () => {
+  const fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+  const source = openPresentation(fixture, { clientId: 9421, fonts });
+  const peer = openPresentation(fixture, { clientId: 9422, fonts });
+  const top = (deck: PresentationHandle, count: number) => deck.snapshot().slides[0]!.shapes.slice(-count);
+  try {
+    const slideId = source.snapshot().slides[0]!.id;
+    const pair = [0, 1_000_000].map((x) => source.addShape(slideId, {
+      name: `Card ${x}`, geometry: 'rect', rect: { x, y: 0, width: 500_000, height: 500_000 },
+    }).shapeId);
+    const before = top(source, 2);
+    const primitives = () => JSON.parse(JSON.stringify(source.layoutSlide(0).primitives,
+      (_, value) => typeof value === 'number' ? Math.round(value * 1000) / 1000 : value));
+    const drawn = primitives();
+    const { shapeId } = source.groupShapes(slideId, pair);
+    const group = top(source, 1)[0]!;
+    expect([group.id, group.kind, group.width]).toEqual([shapeId, 'group', 1_500_000]);
+    expect(group.children.map((child) => child.id)).toEqual(pair);
+    expect(primitives()).toEqual(drawn);
+    peer.applyUpdate(source.encodeStateAsUpdate());
+    expect(peer.snapshot()).toEqual(source.snapshot());
+    const reopened = openPresentation(source.save(), { clientId: 9423, fonts });
+    try { expect(top(reopened, 1)[0]!.children.map((child) => child.name)).toEqual(['Card 0', 'Card 1000000']); }
+    finally { reopened.dispose(); }
+    expect(source.ungroupShapes(slideId, shapeId)).toEqual({ slideId, shapeId, shapeIds: pair });
+    expect(top(source, 2)).toEqual(before);
+
+    const batch = source.applyEdits({ expectVersion: source.version(), steps: [
+      { op: 'groupShapes', target: { slideId }, shapeIds: pair },
+    ] });
+    expect(batch.ok && batch.receipts[0]!.target).toEqual({ kind: 'shape', slideId, shapeId: top(source, 1)[0]!.id });
+    const proposal = source.propose('agent', null, [{ type: 'ungroupShapes', slideId, shapeId: top(source, 1)[0]!.id }]);
+    expect(source.acceptProposal(proposal.id).applied).toBe(true);
+    expect(top(source, 2)).toEqual(before);
+    expect(() => source.groupShapes(slideId, [pair[0]!])).toThrow('at least two shapes');
+  } finally { source.dispose(); peer.dispose(); }
+});
+
 test('inserted pictures render, synchronize, arrange and reopen with their bytes', () => {
   const source = openPresentation(fixture, { clientId: 9401, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }] });
   const peer = openPresentation(fixture, { clientId: 9402, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }] });

@@ -18,6 +18,7 @@ mod batch;
 mod comments;
 mod deck;
 mod effects;
+mod group;
 mod inherit;
 #[doc(hidden)]
 pub mod links;

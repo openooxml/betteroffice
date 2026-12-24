@@ -20,6 +20,8 @@ export type ProposalEdit =
   | { type: 'addLine'; ref?: string; slideId: string; draft: LineDraft }
   | { type: 'addPicture'; ref?: string; slideId: string; draft: PictureDraft }
   | { type: 'removeShape'; slideId: string; shapeId: string }
+  | { type: 'groupShapes'; ref?: string; slideId: string; shapeIds: string[] }
+  | { type: 'ungroupShapes'; slideId: string; shapeId: string }
   | { type: 'reorderShape'; slideId: string; shapeId: string; to: 'front' | 'back' | 'forward' | 'backward' }
   | { type: 'insertTableRow'; slideId: string; shapeId: string; index: number; position: 'before' | 'after'; cells?: string[] }
   | { type: 'deleteTableRow'; slideId: string; shapeId: string; index: number }

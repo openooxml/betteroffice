@@ -7,8 +7,8 @@ use yrs::{ArrayRef, Map, MapRef, ReadTxn, Transact};
 
 use crate::comments::{snapshot_comments, snapshot_flavor};
 use crate::deck::{
-    live_shape_order, live_slide_ids, map_string, map_string_array, required_map, slide_notes,
-    slide_ref, slide_shape_order, snapshot_shape,
+    live_children, live_shape_order, live_slide_ids, map_string, map_string_array, required_map,
+    slide_notes, slide_ref, slide_shape_order, snapshot_shape,
 };
 use crate::inherit::{SlideContext, record_inherited};
 use crate::proposals::shape_text;
@@ -54,6 +54,8 @@ fn proposal_shape_changes(proposal: &Proposal, slide_id: &str) -> Vec<ProposalSh
                 | ProposalEdit::AddPicture { .. }
                 | ProposalEdit::RemoveShape { .. }
                 | ProposalEdit::ReorderShape { .. }
+                | ProposalEdit::GroupShapes { .. }
+                | ProposalEdit::UngroupShapes { .. }
                 | ProposalEdit::InsertTableRow { .. }
                 | ProposalEdit::DeleteTableRow { .. }
                 | ProposalEdit::InsertTableColumn { .. }
@@ -158,6 +160,8 @@ impl DeckSession {
                     | ProposalEdit::AddPicture { .. }
                     | ProposalEdit::RemoveShape { .. }
                     | ProposalEdit::ReorderShape { .. }
+                    | ProposalEdit::GroupShapes { .. }
+                    | ProposalEdit::UngroupShapes { .. }
                     | ProposalEdit::SetSlideLayout { .. }
                     | ProposalEdit::SetSlideBackground { .. }
                     | ProposalEdit::InsertTableRow { .. }
@@ -326,7 +330,11 @@ impl DeckSession {
                             && change.shape_id.as_deref() == Some(shape.id.as_str())
                             && change.before.is_some()
                             && change.after.is_none()
-                    }) {
+                    }) && !shape
+                        .children
+                        .iter()
+                        .any(|child| find_shape_mut(&mut slide.shapes, &child.id).is_some())
+                    {
                         slide
                             .shapes
                             .insert(index.min(slide.shapes.len()), shape.clone());
@@ -515,7 +523,7 @@ pub(crate) fn story_owner<T: ReadTxn>(
             {
                 return Ok(Some((slide_id, shape_id)));
             }
-            let mut children = map_string_array(&shape, txn, "children")?;
+            let mut children = live_children(txn, &shape_id)?;
             children.reverse();
             pending.extend(children);
         }
@@ -526,7 +534,6 @@ pub(crate) fn story_owner<T: ReadTxn>(
 /// Whether `shape_id` is reachable from the slide's shape order — the scoped
 /// equivalent of `find_shape` over a materialized slide.
 fn shape_in_tree<T: ReadTxn>(txn: &T, order: &ArrayRef, shape_id: &str) -> EditResult<bool> {
-    let shapes = required_map(txn, SHAPES)?;
     let mut pending = live_shape_order(order, txn)?;
     pending.reverse();
     let mut seen = HashSet::new();
@@ -537,11 +544,7 @@ fn shape_in_tree<T: ReadTxn>(txn: &T, order: &ArrayRef, shape_id: &str) -> EditR
         if !seen.insert(id.clone()) {
             continue;
         }
-        let shape = shapes
-            .get(txn, &id)
-            .and_then(|value| value.cast::<MapRef>().ok())
-            .ok_or_else(|| EditError::InvalidState(format!("missing shape {id}")))?;
-        let mut children = map_string_array(&shape, txn, "children")?;
+        let mut children = live_children(txn, &id)?;
         children.reverse();
         pending.extend(children);
     }
