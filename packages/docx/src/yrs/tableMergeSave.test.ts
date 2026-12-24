@@ -208,6 +208,20 @@ describe('saving merged table cells after an earlier save', () => {
     });
   }
 
+  it('saves all three columns when splitting a merged cell whose last column is one twip wide', async () => {
+    const body = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2999"/><w:gridCol w:w="1"/></w:tblGrid>' +
+      '<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>';
+    const session = await opened(docx(body));
+    try {
+      session.splitCell(FIRST_ROW.anchor, 1, 3);
+      const xml = documentXml((await saveYrsDocx(session)).bytes);
+      expect(gridWidths(xml)).toEqual([1000, 1000, 1000]);
+      expect(cellWidths(xml)).toEqual([1000, 1000, 1000]);
+    } finally {
+      session.destroy();
+    }
+  });
+
   for (const rows of [2, 3]) {
     for (const second of ['', 'A2']) {
       it(`saves a table of ${rows} rows without the row deleted after "${second}" was merged up from it`, async () => {

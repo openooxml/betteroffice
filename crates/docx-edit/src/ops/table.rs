@@ -3116,19 +3116,24 @@ impl EditingDoc {
             .collect();
 
         ensure_grid(&mut data, existing_columns);
-        // Extra columns divide only the last covered one, so the borders of other rows stay.
+        // Keep as many existing borders as possible while allowing one twip per segment.
         if delta_columns > 0 {
             let last = target_column_end - 1;
-            let count = delta_columns + 1;
-            let width = any_number(Some(&data.grid[last]))
-                .unwrap_or_default()
-                .round();
+            let mut first = last;
+            let mut count = delta_columns + 1;
+            let mut width = any_number(Some(&data.grid[last])).unwrap_or_default();
+            while first > target.column && width.round() < count as f64 {
+                first -= 1;
+                count += 1;
+                width += any_number(Some(&data.grid[first])).unwrap_or_default();
+            }
+            let width = width.round().max(count as f64);
             let segment = (width / count as f64).floor();
             let remainder = width - segment * count as f64;
             let replacement = (0..count).map(|index| {
                 Any::Number(segment + if (index as f64) < remainder { 1.0 } else { 0.0 })
             });
-            data.grid.splice(last..target_column_end, replacement);
+            data.grid.splice(first..target_column_end, replacement);
             for (i, end) in ends.into_iter().enumerate() {
                 let i = if i < target_row_end {
                     i
@@ -3136,7 +3141,7 @@ impl EditingDoc {
                     i + delta_rows
                 };
                 let range = last..target_column_end;
-                resize_omissions(&mut data.rows[i], end, range, count, &data.grid)?;
+                resize_omissions(&mut data.rows[i], end, range, delta_columns + 1, &data.grid)?;
             }
         }
         for anchor in &mut next_anchors {
