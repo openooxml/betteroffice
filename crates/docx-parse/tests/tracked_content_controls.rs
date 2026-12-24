@@ -66,7 +66,7 @@ fn assert_content(model: &Value, kind: &str, outer_control: bool, mixed: bool) {
 }
 
 fn round_trip(tag: &str, kind: &str, outer_control: bool, mixed: bool) {
-    let text = run("Inserted", matches!(tag, "del" | "moveFrom"));
+    let text = run("Inserted", tag == "del");
     let content = if outer_control {
         control(&format!(
             "{}{}{}",
@@ -90,19 +90,16 @@ fn round_trip(tag: &str, kind: &str, outer_control: bool, mixed: bool) {
     assert_content(&model, kind, outer_control, mixed);
     let saved = repack(&original, model);
     assert_content(&parse(&saved), kind, outer_control, mixed);
-    if matches!(tag, "del" | "moveFrom") {
-        let xml = ooxml_opc::unzip_parts(&saved)
-            .unwrap()
-            .into_iter()
-            .find(|(path, _)| path == "word/document.xml")
-            .unwrap()
-            .1;
-        assert!(
-            String::from_utf8(xml)
-                .unwrap()
-                .contains("<w:delText>Inserted</w:delText>")
-        );
-    }
+    let xml = document_xml(&saved);
+    assert!(xml.contains(&text), "{xml}");
+}
+
+fn document_xml(package: &[u8]) -> String {
+    let parts = ooxml_opc::unzip_parts(package).unwrap();
+    let document = parts
+        .into_iter()
+        .find(|(path, _)| path == "word/document.xml");
+    String::from_utf8(document.unwrap().1).unwrap()
 }
 
 fn repack(original: &[u8], model: Value) -> Vec<u8> {
@@ -243,6 +240,38 @@ fn a_moved_away_link_keeps_plain_text_tags() {
         );
         let (_, xml) = repacked_document(&package(&tracked("moveFrom", &link)));
         assert!(xml.contains("<w:t>Linked</w:t>"), "{xml}");
+    }
+}
+
+#[test]
+fn moved_away_text_keeps_plain_tags_beside_a_deletion() {
+    for deleted in [false, true] {
+        let content = [
+            tracked("moveFrom", &run("Moved", deleted)),
+            tracked("del", &run("Gone", true)),
+        ];
+        let (_, xml) = repacked_document(&package(&content.concat()));
+        assert!(xml.contains("<w:t>Moved</w:t>"), "{xml}");
+        assert!(xml.contains("<w:delText>Gone</w:delText>"), "{xml}");
+        assert_eq!(xml.matches("<w:delText").count(), 1, "{xml}");
+    }
+}
+
+#[test]
+fn a_moved_away_field_in_a_control_keeps_its_instruction_tag() {
+    for (tag, instruction, text) in [
+        ("moveFrom", "instrText", "t"),
+        ("del", "delInstrText", "delText"),
+    ] {
+        let field = format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:{instruction}>PAGE</w:{instruction}></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:{text}>1</w:{text}></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        );
+        let (_, xml) = repacked_document(&package(&control(&tracked(tag, &field))));
+        assert!(
+            xml.contains(&format!("PAGE</w:{instruction}>")),
+            "{tag}: {xml}"
+        );
+        assert!(xml.contains(&format!("1</w:{text}>")), "{tag}: {xml}");
     }
 }
 
