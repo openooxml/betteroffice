@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { linkedPageNumber, readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -131,6 +131,12 @@ export function currentYrsSelectionRange(session: YrsSession): YrsStoryRange | n
     start: { paraId: start.paraId, offset: start.offset },
     end: { paraId: end.paraId, offset: end.offset },
   };
+}
+
+/** The page number a page reference in a link shows: one story unit that reads as text. */
+export function linkedPageNumber(segment: ReturnType<YrsSession['storySegments']>[number]): string {
+  return segment.kind === 'embed' && segment.payload.linkRuns !== undefined &&
+    typeof segment.payload.displayText === 'string' ? segment.payload.displayText : '';
 }
 
 interface FlatStorySegment {

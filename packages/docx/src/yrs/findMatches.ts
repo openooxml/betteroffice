@@ -1,6 +1,6 @@
 import type { YrsLoc, YrsParagraph, YrsParagraphLength, YrsSession, YrsStoryRange, YrsStorySegment } from './index';
 import { findAllMatches, type FindOptions } from '../utils/findReplace';
-import { linkedPageNumber } from './storyPlainText';
+import { linkedPageNumber } from './linkedPageNumber';
 
 /** @internal */
 export interface DocxFindDisplayMatch {

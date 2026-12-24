@@ -6,7 +6,7 @@ import {
   type YrsSidebarDisplayPoint,
 } from '../layout/render/yrsSidebarProjection';
 import { extractTrackedChangesFromYrs } from '../layout/render/yrsTrackedChanges';
-import { linkedPageNumber } from './storyPlainText';
+import { linkedPageNumber } from './linkedPageNumber';
 
 export type DocxSidebarReader = Pick<
   YrsSession,

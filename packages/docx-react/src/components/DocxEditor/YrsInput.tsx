@@ -20,7 +20,6 @@ import {
   clipboardFragmentHasPictures,
   clipboardFragmentIsTextOnly,
   isCellHasNoStoryRefusal,
-  linkedPageNumber,
   sameYrsSelection,
   tableBoundaryDeleteTarget,
   withYrsSelectionCause,
@@ -44,6 +43,7 @@ import type { ResolveDisplayListQueries } from './hooks/displayListQueryEpochGat
 import { findWordBoundaries } from '@betteroffice/docx/utils';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import {
+  linkedPageNumber,
   yrsCellLocFromStory,
   yrsCellStory,
   yrsClipboardSlice,
