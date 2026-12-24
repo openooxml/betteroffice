@@ -904,9 +904,9 @@ fn write_package(
                 context.field_spans = FieldSpans::default();
                 package.set_text(path, xml?);
                 if let Some(separators) = separators {
-                    relate_notes_part(kind, &separators, &relationships, &mut package)?;
+                    relate_notes_part(kind, &separators, &relationships, &mut package);
                 }
-                ensure_note_styles(kind, &mut package)?;
+                ensure_note_styles(kind, &mut package);
             }
         }
     }
@@ -2606,27 +2606,27 @@ fn relate_notes_part(
     separators: &[f64],
     relationships: &IndexMap<String, Relationship>,
     package: &mut Package,
-) -> Result<(), ParseError> {
+) {
     let id = relationships
         .iter()
         .find(|(_, relationship)| relationship.relationship_type == kind.relationship)
         .map(|(id, _)| id.as_str());
-    relate_part(kind.path, kind.relationship, kind.content_type, id, package)?;
+    relate_part(kind.path, kind.relationship, kind.content_type, id, package);
     if let Some(settings) = part_links::related_part(
         &document_relationships(package),
         &package.document_path,
         "/relationships/settings",
-    )? && let Some(updated) = package
+        package.paths(),
+    ) && let Some(updated) = package
         .text(&settings)
         .and_then(|xml| settings_with_separators(&xml, separators, kind))
     {
         package.set_text(settings, updated);
     }
-    Ok(())
 }
 
 /// Defines the styles of note text and numbers that this save starts to use.
-fn ensure_note_styles(kind: &NoteKind, package: &mut Package) -> Result<(), ParseError> {
+fn ensure_note_styles(kind: &NoteKind, package: &mut Package) {
     let document = package.document_path.clone();
     let parts = [document.as_str(), kind.path];
     let holds = |bytes: Option<&[u8]>, value: &str| {
@@ -2642,13 +2642,14 @@ fn ensure_note_styles(kind: &NoteKind, package: &mut Package) -> Result<(), Pars
         &document_relationships(package),
         &package.document_path,
         "/relationships/styles",
-    )?;
+        package.paths(),
+    );
     let path = related.as_deref().unwrap_or("word/styles.xml");
     let source = package.text(path).unwrap_or_else(|| {
         format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"{}\"></w:styles>", namespaces::W)
     });
     let Some(updated) = styles_with_note_styles(&source, kind, used) else {
-        return Ok(());
+        return;
     };
     package.set_text(path, updated);
     if related.is_none() {
@@ -2658,9 +2659,8 @@ fn ensure_note_styles(kind: &NoteKind, package: &mut Package) -> Result<(), Pars
             STYLES_CONTENT_TYPE,
             None,
             package,
-        )?;
+        );
     }
-    Ok(())
 }
 
 fn document_relationships(package: &Package) -> String {
@@ -2677,7 +2677,7 @@ fn relate_part(
     content_type: &str,
     id: Option<&str>,
     package: &mut Package,
-) -> Result<(), ParseError> {
+) {
     if let Some(updated) = package
         .text("[Content_Types].xml")
         .and_then(|xml| part_links::with_content_type(&xml, path, content_type))
@@ -2686,13 +2686,12 @@ fn relate_part(
     }
     let xml = document_relationships(package);
     let document = &package.document_path;
-    if part_links::related_part(&xml, document, relationship_type)?.is_none()
+    if part_links::related_part(&xml, document, relationship_type, package.paths()).is_none()
         && let Some(updated) =
             part_links::with_relationship(&xml, document, path, relationship_type, id)
     {
         package.set_text(package.document_relationships_path.clone(), updated);
     }
-    Ok(())
 }
 
 fn serialize_comment_parts(
@@ -6304,6 +6303,39 @@ mod tests {
                 related.contains(&format!(r#"Target="/{path}""#)),
                 "{related}"
             );
+        }
+    }
+
+    #[test]
+    fn a_first_footnote_is_saved_whatever_form_the_part_links_have() {
+        for name in ["settings", "styles", "footnotes"] {
+            let authored = format!(r#"Target="{name}.xml""#);
+            for link in [
+                format!(r#"Target="{}.xml""#, name.to_uppercase()),
+                format!(r#"Target="../../{name}.xml""#),
+                format!(r#"TargetMode="External" Target="https://example.com/{name}.xml""#),
+            ] {
+                let saved = save_first_note_in("", Some(""), |parts| {
+                    let related = &mut parts["word/_rels/document.xml.rels"];
+                    let mut xml = String::from_utf8(related.clone()).unwrap();
+                    if name == "footnotes" {
+                        let notes = relationship_types::FOOTNOTES;
+                        xml = xml.replace(
+                            "</Relationships>",
+                            &format!(
+                                r#"<Relationship Id="notes" Type="{notes}" {authored}/></Relationships>"#
+                            ),
+                        );
+                    }
+                    *related = xml.replace(&authored, &link).into_bytes();
+                });
+                let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+                assert!(text("word/footnotes.xml").contains(r#"<w:footnote w:id="1">"#));
+                assert!(
+                    text("word/styles.xml").contains(r#"w:styleId="FootnoteText""#),
+                    "{link}"
+                );
+            }
         }
     }
 

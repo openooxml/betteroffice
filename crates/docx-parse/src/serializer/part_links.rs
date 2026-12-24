@@ -7,7 +7,7 @@ use super::section_patch::{Node, insert_child, nodes};
 use super::xml_writer::escape_xml;
 use crate::paragraph_identity::{attribute, unescaped};
 use crate::relationships::resolve_relative_path;
-use crate::xml::{ParseError, local_name};
+use crate::xml::local_name;
 
 fn values(xml: &str, nodes: &[Node<'_>], element: &str, name: &str) -> Vec<String> {
     nodes
@@ -40,14 +40,16 @@ pub(super) fn with_content_type(xml: &str, path: &str, content_type: &str) -> Op
     append(xml, parsed.first()?, "Override", &attributes)
 }
 
-/// The part that `xml`, the relationships of `document`, names by a type ending in `kind`.
-pub(super) fn related_part(
+/// The part that `xml`, the relationships of `document`, names by a type ending in `kind`, as
+/// spelled in `parts` when it is there.
+pub(super) fn related_part<'a>(
     xml: &str,
     document: &str,
     kind: &str,
-) -> Result<Option<String>, ParseError> {
-    let parsed = nodes(xml, &BTreeMap::new()).unwrap_or_default();
-    parsed
+    mut parts: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let parsed = nodes(xml, &BTreeMap::new())?;
+    let path = parsed
         .iter()
         .filter(|node| node.parent == Some(0) && local_name(node.tag.name) == "Relationship")
         .find(|node| {
@@ -60,8 +62,9 @@ pub(super) fn related_part(
                 && !states("TargetMode", &|value| value == "External")
         })
         .and_then(|node| unescaped(xml, attribute(&node.tag, "Target")?))
-        .map(|target| resolve_relative_path(document, &target))
-        .transpose()
+        .and_then(|target| resolve_relative_path(document, &target).ok())?;
+    let known = parts.find(|part| part.eq_ignore_ascii_case(&path));
+    Some(known.map_or_else(|| path.clone(), str::to_owned))
 }
 
 /// `xml`, the relationships of `document`, with one to the part at `path`, named `id` when that
@@ -123,19 +126,21 @@ mod tests {
                 )
             );
             assert_eq!(
-                related_part(&linked, document, "/s").unwrap().as_deref(),
-                Some("word/styles.xml")
+                related_part(&linked, document, "/s", ["Word/Styles.xml"].into_iter()).as_deref(),
+                Some("Word/Styles.xml")
             );
         }
     }
 
     #[test]
-    fn an_external_target_is_no_part_and_large_ids_stay_apart() {
+    fn a_target_outside_the_package_is_no_part_and_large_ids_stay_apart() {
         let related = r#"<Relationships><Relationship Id="rId4294967296" Type="t/s" TargetMode="External" Target="../../s.xml"/></Relationships>"#;
-        assert_eq!(
-            related_part(related, "word/document.xml", "/s").unwrap(),
-            None
-        );
+        for xml in [related, &related.replace("External", "Internal")] {
+            assert_eq!(
+                related_part(xml, "word/document.xml", "/s", std::iter::empty()),
+                None
+            );
+        }
         assert!(
             with_relationship(related, "word/document.xml", "word/s.xml", "t/s", None)
                 .unwrap()
