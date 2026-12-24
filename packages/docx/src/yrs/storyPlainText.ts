@@ -1,4 +1,4 @@
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsTableRange } from './index';
 
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
@@ -201,6 +201,34 @@ export function tableAnchors(payload: TablePayload): { anchors: TableCellAnchor[
   });
 
   return { anchors, columns };
+}
+
+/** @internal The slots of `range`, grown until no cell of `anchors` crosses its edge. */
+export function expandedTableRange(
+  anchors: readonly TableCellAnchor[],
+  range: YrsTableRange
+): { top: number; bottom: number; left: number; right: number } {
+  let top = Math.min(range.anchor.row, range.head.row);
+  let bottom = Math.max(range.anchor.row, range.head.row) + 1;
+  let left = Math.min(range.anchor.column, range.head.column);
+  let right = Math.max(range.anchor.column, range.head.column) + 1;
+  for (;;) {
+    const beforeTop = top;
+    const beforeBottom = bottom;
+    const beforeLeft = left;
+    const beforeRight = right;
+    for (const anchor of anchors) {
+      const intersects = anchor.row < bottom && anchor.row + anchor.rowspan > top &&
+        anchor.column < right && anchor.column + anchor.colspan > left;
+      if (!intersects) continue;
+      top = Math.min(top, anchor.row);
+      bottom = Math.max(bottom, anchor.row + anchor.rowspan);
+      left = Math.min(left, anchor.column);
+      right = Math.max(right, anchor.column + anchor.colspan);
+    }
+    if (beforeTop === top && beforeBottom === bottom && beforeLeft === left && beforeRight === right) break;
+  }
+  return { top, bottom, left, right };
 }
 
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */

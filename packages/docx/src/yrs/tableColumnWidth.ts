@@ -1,5 +1,5 @@
 import type { YrsSession, YrsTableRange } from './index';
-import type { TablePayload } from './storyPlainText';
+import { expandedTableRange, tableAnchors, type TablePayload } from './storyPlainText';
 
 /** The widest column Word accepts, 22 inches. */
 export const MAX_COLUMN_TWIPS = 31_680;
@@ -11,8 +11,8 @@ export function gridColumnWidth(payload: TablePayload, column: number): number |
 }
 
 /**
- * @internal Gives every column of `range` exactly `widthTwips` and fixes the table's layout, so
- * content no longer widens a column.
+ * @internal Gives every column of `range`, grown to whole merged cells, exactly `widthTwips` and
+ * fixes the table's layout, so content no longer widens a column.
  */
 export function setExactColumnWidth(
   session: Pick<YrsSession, 'setColumnWidth' | 'setTableProperties' | 'tablePayload'>,
@@ -20,8 +20,9 @@ export function setExactColumnWidth(
   widthTwips: number
 ): void {
   const { story, tableIndex, row } = range.anchor;
-  const last = Math.max(range.anchor.column, range.head.column);
-  for (let column = Math.min(range.anchor.column, range.head.column); column <= last; column++) {
+  const payload = session.tablePayload(story, tableIndex) as TablePayload | null;
+  const { left, right } = expandedTableRange(payload ? tableAnchors(payload).anchors : [], range);
+  for (let column = left; column < right; column++) {
     session.setColumnWidth({ story, tableIndex, row, column }, widthTwips);
   }
   const grid = (session.tablePayload(story, tableIndex) as TablePayload | null)?.grid ?? [];

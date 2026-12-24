@@ -1656,6 +1656,29 @@ fn ensure_grid(data: &mut TableData, columns: usize) {
     data.grid = vec![Any::Number(width); columns];
 }
 
+/// The table's twip width over its grid's, or `None` when it has no twip width.
+fn width_over_grid(data: &TableData) -> Option<f64> {
+    let width = any_number(data.tbl_pr.get("width")).filter(|width| *width > 0.0)?;
+    let twips = data.tbl_pr.get("widthType") == Some(&Any::from("dxa"));
+    let grid = grid_width(data);
+    (twips && grid > 0.0).then(|| width / grid)
+}
+
+fn grid_width(data: &TableData) -> f64 {
+    data.grid
+        .iter()
+        .filter_map(|width| any_number(Some(width)))
+        .sum()
+}
+
+/// Widens or narrows the table with its grid, keeping the ratio [`width_over_grid`] found.
+fn follow_grid(data: &mut TableData, ratio: Option<f64>) {
+    if let Some(ratio) = ratio {
+        let width = (grid_width(data) * ratio).round();
+        data.tbl_pr.insert("width".to_owned(), Any::Number(width));
+    }
+}
+
 fn receipt(
     locator: TableLocator,
     data: Option<&TableData>,
@@ -2582,6 +2605,7 @@ impl EditingDoc {
         cell_anchors.extend(inserted);
         data.rows = reconstruct_rows(data.rows, cell_anchors)?;
         ensure_grid(&mut data, columns);
+        let ratio = width_over_grid(&data);
         let inserted_width = if boundary > 0 {
             data.grid[boundary - 1].clone()
         } else {
@@ -2592,6 +2616,7 @@ impl EditingDoc {
         for story_id in &created {
             new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
         }
+        follow_grid(&mut data, ratio);
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), created, Vec::new(), new_para_ids)
     }
@@ -2701,7 +2726,9 @@ impl EditingDoc {
         let remaining = row_cell_ends(data.rows.len(), &kept);
         data.rows = reconstruct_rows(data.rows, kept)?;
         ensure_grid(&mut data, columns);
+        let ratio = width_over_grid(&data);
         data.grid.drain(rect.left..rect.right);
+        follow_grid(&mut data, ratio);
         for (i, end) in ends.into_iter().enumerate().rev() {
             let row = &mut data.rows[i];
             let skips = omitted_columns(row, "gridBefore")? + omitted_columns(row, "gridAfter")?;
@@ -3656,6 +3683,42 @@ mod tests {
         assert_ne!(state(), before);
         assert!(undo.undo());
         assert_eq!(state(), before);
+    }
+
+    #[test]
+    fn a_twip_table_width_follows_its_columns() {
+        let table = |width: &str| {
+            let doc = EditingDoc::new(74);
+            let body = format!(
+                r#"<w:tbl><w:tblPr>{width}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}</w:tr></w:tbl>"#,
+                "<w:tc><w:p/></w:tc>".repeat(3)
+            );
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc
+        };
+        let width = |doc: &EditingDoc| table_value(doc).0["width"].as_f64();
+        for (total, inserted, deleted) in [(5000, 6000.0, 3000.0), (6000, 7200.0, 3600.0)] {
+            let xml = format!(r#"<w:tblW w:w="{total}" w:type="dxa"/>"#);
+            let doc = table(&xml);
+            doc.insert_column(&direct(), &cell(0, 1), true).unwrap();
+            assert_eq!(width(&doc), Some(inserted));
+            let doc = table(&xml);
+            doc.delete_column(&direct(), &TableRange::cell(cell(0, 2)))
+                .unwrap();
+            assert_eq!(width(&doc), Some(deleted));
+        }
+        for xml in [
+            r#"<w:tblW w:w="0" w:type="auto"/>"#,
+            r#"<w:tblW w:w="5000" w:type="pct"/>"#,
+        ] {
+            let doc = table(xml);
+            let before = table_value(&doc).0;
+            doc.insert_column(&direct(), &cell(0, 1), true).unwrap();
+            doc.delete_column(&direct(), &TableRange::cell(cell(0, 3)))
+                .unwrap();
+            assert_eq!(table_value(&doc).0, before);
+        }
     }
 
     #[test]
