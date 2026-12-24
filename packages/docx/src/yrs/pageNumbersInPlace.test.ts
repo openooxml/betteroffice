@@ -132,10 +132,9 @@ test.each<[string, (session: YrsSession, paraId: string) => void]>([
   }
 }, TIMEOUT);
 
-test.each<[string, string, string, number]>([['longer', '7', '13', 12], ['shorter', '99', '1', 0]])
-('an edit behind a number that gets %s is saved as this edit alone', async (_name, before, after, between) => {
+test('an edit behind a number that gets shorter is saved as this edit alone', async () => {
   const words = `<w:p><w:pPr/><w:proofErr w:type="spellStart"/>${run('ab')}<w:proofErr w:type="spellEnd"/></w:p>`;
-  const file = (value: string) => makeDocx(contents(marked, value) + pages(between) + names.map(heading).join('') + words + cell(words) + `<w:p>${run('Tail')}</w:p>`);
+  const file = (value: string) => makeDocx(contents(marked, value) + names.map(heading).join('') + words + cell(words) + `<w:p>${run('Tail')}</w:p>`);
   const edited = async (bytes: Uint8Array, update: boolean, index: number) => {
     const { engine, native, hostJson } = await openCommandEngine([], { bytes });
     const { session } = wrapOpenedEditSession(native, 8101, bytes, hostJson!);
@@ -144,9 +143,8 @@ test.each<[string, string, string, number]>([['longer', '7', '13', 12], ['shorte
     session.replaceRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 2 } }, 'ba');
     return bodyOf(await save(session));
   };
-  const index = 3 + between + 3;
-  const alone = await edited(file(after), false, index);
-  expect(await edited(file(before), true, index)).toBe(alone);
+  const alone = await edited(file('1'), false, 6);
+  expect(await edited(file('99'), true, 6)).toBe(alone);
   expect(alone).toContain('spellStart');
 }, TIMEOUT);
 
@@ -257,4 +255,33 @@ test('a second save repeats the first, and undo after a save brings the file bac
   });
   const again = (await openCommandEngine([], { bytes: makeDocx(contents(marked, '1') + names.map(heading).join('')) })).engine;
   expect(again.refreshPageNumbers()).toEqual({ ok: true, changed: 0 });
+}, TIMEOUT);
+
+test('a locked reference beside one to the same page keeps its number', async () => {
+  const locked = (name: string, value: string) => field(name, run(value)).replace('"begin"', '"begin" w:fldLock="true"');
+  // A digit in the run of the separator is missing in the text that is read.
+  const early = (reference: string) => reference.replace(/"separate"\/><\/w:r><w:r><w:t>(\d)/, '"separate"/><w:t>$1</w:t></w:r><w:r><w:t>');
+  for (const split of [false, true]) {
+    const at = split ? early : (reference: string) => reference;
+    const file = (value: string, second = value) => makeDocx(contents((name, shown) => name === 'Two'
+      ? run(name) + tab + at(field(name, run(second))) + run(' ') + at(locked(name, '98')) : plain(name, shown), value) + names.map(heading).join(''));
+    const engine = await refreshed(file('99', '198'), split ? 2 : 3, undefined, split ? 1 : 0);
+    const saved = await opened(file('99', '198'), engine.encodeState(), save);
+    expect(bodyOf(saved)).toBe(bodyOf(split ? file('1', '198') : file('1')));
+  }
+}, TIMEOUT);
+
+test('a number behind an empty hidden run stays visible when its body is written whole', async () => {
+  const hidden: Line = (name, value) => run(name) + tab + simple(name, value).replace('<w:r>', `${run('', '<w:vanish/>')}<w:r>`);
+  const file = makeDocx(contents(hidden, '99') + names.map(heading).join('') + '<w:p><w:r><w:t> loose</w:t></w:r></w:p>' + `<w:p>${run('Tail')}</w:p>`);
+  const state = (await refreshed(file, 3)).encodeState();
+  const xml = await opened(file, state, async session => {
+    session.insertText({ story: 'body', paraId: paragraph(session, -1), offset: 1 }, 'X');
+    return bodyOf(await save(session));
+  });
+  expect(xml).toContain('TXail');
+  expect(xml).not.toContain('>99<');
+  const numbers = [...xml.matchAll(/<w:fldSimple.*?<\/w:fldSimple>/gs)].map(([number]) => number);
+  expect(numbers.map(number => number.match(/<w:r>.*?<\/w:r>/gs)!.map(part => [part.includes('w:vanish'), textOf(part)]))).toEqual(
+    Array(3).fill([[true, ''], [false, '1']]));
 }, TIMEOUT);

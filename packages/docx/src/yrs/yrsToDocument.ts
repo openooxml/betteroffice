@@ -1530,7 +1530,7 @@ function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: r
   const run = (source: Run): Run => ({
     ...source,
     content: source.content.map((item) => {
-      if (item.type !== 'text') return item;
+      if (item.type !== 'text' || !item.text) return item;
       const shown = { ...item, text };
       text = '';
       return shown;

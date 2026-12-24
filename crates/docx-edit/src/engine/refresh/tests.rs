@@ -228,14 +228,19 @@ fn joining_lines_does_not_open_a_locked_contents() {
 
 #[test]
 fn a_locked_line_joined_with_one_whose_number_was_typed_over_stays() {
-    let gold = |xml: &str| xml.replace("Silver", "Gold");
+    for name in ["Gold", "Silver"] {
+        locked_line_joined(name);
+    }
+}
+
+fn locked_line_joined(name: &str) {
     let locked = BEGIN.replace("begin\"", "begin\" w:fldLock=\"true\"");
     let entry = link(&field("99"));
     let xml = format!(
         "<w:p>{BEGIN}{entry}</w:p><w:p>{entry}{END}</w:p><w:p>{locked}{}</w:p><w:p>{entry}{END}</w:p>
         <w:p>{MARK}</w:p><w:p>{}</w:p>",
-        gold(&entry),
-        gold(MARK).replace("w:id=\"0\"", "w:id=\"1\""),
+        entry.replace("Silver", name),
+        MARK.replace("Silver", "Gold").replace("w:id=\"0\"", "w:id=\"1\""),
     );
     let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
     let doc = engine.doc();
@@ -346,6 +351,15 @@ fn a_pasted_copy_is_updated_as_well() {
     assert_eq!(shown(&engine, "body"), "11");
 }
 
+fn document_xml(bytes: &[u8]) -> String {
+    let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+    let (_, xml) = parts
+        .into_iter()
+        .find(|(path, _)| path == "word/document.xml")
+        .unwrap();
+    String::from_utf8(xml).unwrap()
+}
+
 fn second_page(entry: &str) -> (EngineSession, String) {
     let xml = format!(
         "{}<w:p><w:pPr><w:pageBreakBefore/></w:pPr>{MARK}</w:p>{SMALL}",
@@ -393,7 +407,7 @@ fn browser_plan_names_the_new_page_number_and_no_changed_paragraph() {
             .paragraph_save_plan_with_local_provenance(recorded)
             .unwrap();
         let plan: Value = serde_json::from_str(&plan).unwrap();
-        let number = json!({"code":"PAGEREF Silver \\h","from":"1","to":"21"});
+        let number = json!({"code":"PAGEREF Silver \\h","locked":false,"from":"1","to":"21"});
         assert_eq!(plan["pageNumbers"]["paragraphs"], json!([[1, [number]]]));
         assert_eq!(plan["splicedParts"][0]["changed"], json!([]), "{plan}");
     }
@@ -595,28 +609,92 @@ fn a_line_whose_number_is_not_surely_known_keeps_it_and_is_named() {
         let field = field.replace("begin\"", "begin\" w:fldLock=\"true\"");
         field.replace("<w:fldSimple", "<w:fldSimple w:fldLock=\"true\"")
     };
-    let simple = simple("9").replace("Silver ", "Silver \\h ");
-    let entries = [
-        format!("{title}{parts}"),
-        format!("{title}{}{}", field("9"), locked(simple.clone())),
-        format!("{title}{}{}", locked(simple.clone()), field("9")),
-        format!("{title}{}{}", locked(field("9")), simple),
-        format!("{title}{}{}", field("9"), locked(field("9"))),
+    let simple = |value: &str| simple(value).replace("Silver ", "Silver \\h ");
+    let alone = |entry: &str| format!("<w:p>{BEGIN}</w:p><w:p>{entry}</w:p><w:p>{END}</w:p>");
+    let package =
+        |contents: &str| Package::new(&format!("{contents}<w:p>{MARK}</w:p>{SMALL}")).bytes();
+    // The first line of the contents reads its simple field in front of the text of its own.
+    let lines: [(&dyn Fn(&str) -> String, bool, bool); 5] = [
+        (&|_| format!("{title}{parts}"), false, false),
+        (
+            &|value| format!("{title}{}{}", field(value), locked(simple("9"))),
+            false,
+            true,
+        ),
+        (
+            &|value| format!("{title}{}{}", locked(simple("9")), field(value)),
+            true,
+            true,
+        ),
+        (
+            &|value| format!("{title}{}{}", locked(field("9")), simple(value)),
+            false,
+            true,
+        ),
+        (
+            &|value| format!("{title}{}{}", field(value), locked(field("9"))),
+            false,
+            true,
+        ),
     ];
-    for entry in entries {
-        for contents in [
-            toc(&entry),
-            format!("<w:p>{BEGIN}</w:p><w:p>{entry}</w:p><w:p>{END}</w:p>"),
-        ] {
-            let xml = format!("{contents}<w:p>{MARK}</w:p>{SMALL}");
-            let bytes = Package::new(&xml).bytes();
+    for (entry, first, other) in lines {
+        for (contents, known) in [(toc as fn(&str) -> String, first), (alone, other)] {
+            let bytes = package(&contents(&entry("9")));
             let (engine, request) = lowering_pages::laid_out(&bytes, 1);
             renumber(&engine, &request, 4);
             let doc = engine.doc();
+            if known {
+                assert_eq!(
+                    engine.refresh_page_numbers(),
+                    json!({"ok":true,"changed":1})
+                );
+                let saved = document_xml(&doc.save_docx().unwrap().bytes);
+                assert_eq!(saved, document_xml(&package(&contents(&entry("4")))));
+                continue;
+            }
             let lines = [0, 1].map(|index| line(doc, index));
             let shown = lines.iter().find(|line| line.contains("Chapter 12"));
             unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[shown]}));
             assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+        }
+    }
+}
+
+#[test]
+fn digits_beside_the_separator_never_change_another_reference() {
+    let early = |value: &str| {
+        let (first, rest) = value.split_at(1);
+        let run = format!("\"separate\"/><w:t>{first}</w:t>");
+        field(rest).replace("\"separate\"/>", &run)
+    };
+    let locked = early("98").replace("begin\"", "begin\" w:fldLock=\"true\"");
+    let open = early("198");
+    for entry in [
+        open.clone(),
+        format!("{open}{locked}"),
+        format!("{locked}{open}"),
+    ] {
+        let title = "<w:r><w:t>Chapter</w:t><w:tab/></w:r>";
+        for (entry, read) in [(link(&entry), true), (format!("{title}{entry}"), false)] {
+            let xml = format!(
+                "<w:p>{BEGIN}</w:p><w:p>{entry}</w:p><w:p>{END}</w:p><w:p>{MARK}</w:p>{SMALL}"
+            );
+            let bytes = Package::new(&xml).bytes();
+            let (engine, _) = lowering_pages::laid_out(&bytes, 1);
+            let doc = engine.doc();
+            let shown = line(doc, 1);
+            if read {
+                assert_eq!(
+                    engine.refresh_page_numbers(),
+                    json!({"ok":true,"changed":1})
+                );
+                assert_eq!(line(doc, 1), shown.replace("198", "1"));
+            } else {
+                unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[shown]}));
+            }
+            let saved = document_xml(&doc.save_docx().unwrap().bytes);
+            assert_eq!(saved.contains(&locked), entry.contains(&locked));
+            assert_eq!(saved.contains(&open), !read);
         }
     }
 }
@@ -1399,14 +1477,6 @@ fn a_native_save_writes_the_digits_beside_other_edits() {
         ))
         .bytes()
     };
-    let body = |bytes: &[u8]| {
-        let parts = ooxml_opc::unzip_parts(bytes).unwrap();
-        let (_, xml) = parts
-            .into_iter()
-            .find(|(path, _)| path == "word/document.xml")
-            .unwrap();
-        String::from_utf8(xml).unwrap()
-    };
     for updated in [false, true] {
         for (edited, heading, text) in [
             (None, "Chapter", "Tail"),
@@ -1432,10 +1502,10 @@ fn a_native_save_writes_the_digits_beside_other_edits() {
                 insert(&engine, "body", at as u32, "X");
             }
             let shown = if updated { "1" } else { "99" };
-            let saved = doc.save_docx().ok().map(|saved| body(&saved.bytes));
+            let saved = doc.save_docx().ok().map(|saved| document_xml(&saved.bytes));
             // This save writes a letter in a bookmark only where nothing else changed.
             let written =
-                (!updated || edited != Some(3)).then(|| body(&file(shown, heading, text)));
+                (!updated || edited != Some(3)).then(|| document_xml(&file(shown, heading, text)));
             assert_eq!(saved, written, "{updated} {edited:?}");
         }
     }

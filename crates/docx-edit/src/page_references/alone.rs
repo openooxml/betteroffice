@@ -32,8 +32,13 @@ pub(crate) fn renumbered(
             if !(same || before.updates_to(&after)?) || before.fixed() != after.fixed() {
                 return None;
             }
-            if let Some(((code, from), (_, to))) = before.number().zip(after.number()) {
-                numbers.push(S13PageNumber { code, from, to });
+            if let Some(((code, locked, from), (.., to))) = before.number().zip(after.number()) {
+                numbers.push(S13PageNumber {
+                    code,
+                    locked,
+                    from,
+                    to,
+                });
             } else if !same {
                 return None;
             }
@@ -96,15 +101,16 @@ impl Field<'_> {
         Some(data == after)
     }
 
-    /// The code of the page reference and the number it shows.
-    fn number(&self) -> Option<(String, String)> {
+    /// The code of the page reference, whether it is locked and the number it shows.
+    fn number(&self) -> Option<(String, bool, String)> {
         let mut data: Value = serde_json::from_str(self.data).ok()?;
         if data["fieldType"] == "PAGEREF" {
             let code = data["instruction"].as_str()?.to_owned();
-            return Some((code, self.display.to_owned()));
+            return Some((code, data["fldLock"] == true, self.display.to_owned()));
         }
         let (field, label) = pageref(&mut data, self.display)?;
         let code = field["instruction"].as_str()?.to_owned();
-        Some((code, self.display[label].to_owned()))
+        let locked = field["fldLock"] == true;
+        Some((code, locked, self.display[label].to_owned()))
     }
 }

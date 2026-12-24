@@ -71,6 +71,7 @@ export interface RustParagraphIds {
         sha256: string;
         paragraphs: Array<[number, Array<{
             code: string;
+            locked: boolean;
             from: string;
             to: string;
         }>]>;

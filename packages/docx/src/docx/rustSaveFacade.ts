@@ -53,7 +53,7 @@ export interface RustParagraphIds {
   pageNumbers?: {
     part: string;
     sha256: string;
-    paragraphs: Array<[number, Array<{ code: string; from: string; to: string }>]>;
+    paragraphs: Array<[number, Array<{ code: string; locked: boolean; from: string; to: string }>]>;
   };
   /**
    * Story parts written as their source bytes with only some paragraphs

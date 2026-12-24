@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use serde_json::Value;
@@ -117,6 +117,7 @@ pub(super) fn read(
             groups.last_mut().unwrap().lines.push(shown(id, runs, &txn));
         }
     }
+    let joined = joined(scan, paragraphs);
     let mut numbers = Vec::new();
     let mut read = Vec::new();
     for Group { source, lines } in groups {
@@ -137,7 +138,9 @@ pub(super) fn read(
                 || unsure && !line.references.is_empty();
             for (number, name) in line.numbers.into_iter().filter(|_| !unsure) {
                 let target = targets.get(&name).cloned().flatten();
-                match target.filter(|_| !scan.refused.contains(&name)) {
+                let known = !scan.refused.contains(&name)
+                    && !source.is_some_and(|line| joined.contains(&(line, &name)));
+                match target.filter(|_| known) {
                     Some(target) => numbers.push((number, target, read.len())),
                     None => stays = true,
                 }
@@ -153,6 +156,29 @@ pub(super) fn read(
         numbers,
         lines: read,
     }
+}
+
+/// The page references of locked lines that are gone, each with the lines left next to it: one of
+/// them holds it when they were joined.
+fn joined<'a>(
+    scan: &'a Scan,
+    paragraphs: &HashMap<String, HashMap<String, u32>>,
+) -> HashSet<(u32, &'a str)> {
+    let mut joined = HashSet::new();
+    if scan.locked.is_empty() {
+        return joined;
+    }
+    for ids in paragraphs.values() {
+        let held: BTreeSet<u32> = ids.values().copied().collect();
+        for &gone in scan.locked.iter().filter(|line| !held.contains(line)) {
+            let next = [held.range(..gone).next_back(), held.range(gone..).next()];
+            for &line in next.into_iter().flatten() {
+                let names = scan.references(gone).iter();
+                joined.extend(names.map(|name| (line, name.as_str())));
+            }
+        }
+    }
+    joined
 }
 
 fn shown(id: &str, runs: &[Diff<YChange>], txn: &impl ReadTxn) -> Shown {
@@ -313,18 +339,14 @@ fn embedded(
     Some((bookmark(&instruction), number))
 }
 
+/// Writes `value` into the first text of `runs` that shows something and empties the others.
 fn replace_runs(runs: &mut Value, value: &str) {
+    let runs = runs.as_array_mut().into_iter().flatten();
+    let runs = runs.filter(|run| run["type"] == "run");
+    let items = runs.flat_map(|run| run["content"].as_array_mut().into_iter().flatten());
     let mut next = value;
-    for run in runs.as_array_mut().into_iter().flatten() {
-        if run["type"] != "run" {
-            continue;
-        }
-        for item in run["content"].as_array_mut().into_iter().flatten() {
-            if item["type"] == "text" {
-                item["text"] = Value::String(next.to_owned());
-                next = "";
-            }
-        }
+    for item in items.filter(|item| item["type"] == "text" && item["text"] != "") {
+        item["text"] = Value::String(std::mem::take(&mut next).to_owned());
     }
 }
 

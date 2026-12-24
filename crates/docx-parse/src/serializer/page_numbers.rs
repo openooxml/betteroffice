@@ -19,11 +19,13 @@ pub struct S13PageNumbers {
     pub paragraphs: Vec<(u32, Vec<S13PageNumber>)>,
 }
 
-/// A page reference: its field code, the text it shows in the source and the text it is to show.
+/// A page reference: its field code, whether it is locked, the text it shows in the source and the
+/// text it is to show.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13PageNumber {
     pub code: String,
+    pub locked: bool,
     pub from: String,
     pub to: String,
 }
@@ -47,34 +49,26 @@ impl S13PageNumbers {
 }
 
 /// The XML of one paragraph with the new `numbers` in place, which name every page reference it
-/// is known to hold. `None` unless each one that changes is surely found and shows plain text.
+/// holds, in their order. `None` unless they do and each one that changes shows plain text.
 pub fn numbers_in_place(paragraph: &str, numbers: &[S13PageNumber]) -> Option<String> {
     let references = references(paragraph)?;
+    if references.len() != numbers.len() {
+        return None;
+    }
     let mut edits = Vec::new();
-    for (at, number) in numbers.iter().enumerate() {
+    for (place, number) in references.iter().zip(numbers) {
+        if place.code.trim() != number.code.trim() || place.locked != number.locked {
+            return None;
+        }
         if number.from == number.to {
             continue;
         }
-        let shows =
-            |code: &str, text: &str| code.trim() == number.code.trim() && text == number.from;
-        let same = |other: &&S13PageNumber| shows(&other.code, &other.from);
-        // Nothing tells equal references apart, as when one of them is locked.
-        if numbers
-            .iter()
-            .filter(same)
-            .any(|other| other.to != number.to)
+        if place.locked
+            || !place.plain
+            || place.text != number.from
+            || number.to.is_empty()
+            || number.to.trim() != number.to
         {
-            return None;
-        }
-        let places: Vec<_> = references
-            .iter()
-            .filter(|place| shows(&place.code, &place.text))
-            .collect();
-        if places.len() != numbers.iter().filter(same).count() {
-            return None;
-        }
-        let place = places[numbers[..at].iter().filter(same).count()];
-        if !place.plain || number.to.is_empty() || number.to.trim() != number.to {
             return None;
         }
         let mut next = escape_xml(&number.to);
@@ -82,7 +76,6 @@ pub fn numbers_in_place(paragraph: &str, numbers: &[S13PageNumber]) -> Option<St
             edits.push((range.clone(), std::mem::take(&mut next)));
         }
     }
-    edits.sort_by_key(|(range, _)| range.start);
     let mut output = paragraph.to_owned();
     for (range, text) in edits.into_iter().rev() {
         output.replace_range(range, &text);
@@ -94,6 +87,7 @@ pub fn numbers_in_place(paragraph: &str, numbers: &[S13PageNumber]) -> Option<St
 #[derive(Default)]
 struct Reference {
     code: String,
+    locked: bool,
     result: bool,
     text: String,
     /// Where the text stands, each the content of one `w:t`.
@@ -136,18 +130,18 @@ fn references(xml: &str) -> Option<Vec<Reference>> {
                 found.extend(open.pop().filter(is_reference));
                 false
             }
-            ("w:instrText" | "w:t", false) => {
+            ("w:instrText" | "w:delInstrText" | "w:t", false) => {
                 from = tag.range.end;
                 false
             }
-            ("w:instrText" | "w:t", true) => {
+            ("w:instrText" | "w:delInstrText" | "w:t", true) => {
                 let range = from..tag.range.start;
                 if let Some(field) = open.last_mut() {
                     let text = unescaped(xml, range.clone())?;
                     if tag.name == "w:t" && field.result {
                         field.text.push_str(&text);
                         field.texts.push(range);
-                    } else if tag.name == "w:instrText" && !field.result {
+                    } else if tag.name != "w:t" && !field.result {
                         field.code.push_str(&text);
                     } else {
                         field.plain = false;
@@ -177,18 +171,24 @@ fn references(xml: &str) -> Option<Vec<Reference>> {
             continue;
         }
         let in_result = open.iter().all(|field| field.result);
+        let locked = match attribute(tag, "w:fldLock") {
+            Some(value) => crate::xml::parse_on_off(&unescaped(xml, value)?) == Some(true),
+            None => false,
+        };
         if let Some(outer) = open.last_mut() {
             outer.plain = false;
         }
         if tag.name == "w:fldSimple" {
             open.push(Reference {
                 code: unescaped(xml, attribute(tag, "w:instr")?)?,
+                locked,
                 result: true,
                 plain: in_result,
                 ..Reference::default()
             });
         } else if tag.name == "w:fldChar" {
             open.push(Reference {
+                locked,
                 plain: in_result,
                 ..Reference::default()
             });
@@ -203,7 +203,12 @@ mod tests {
 
     fn number(code: &str, from: &str, to: &str) -> S13PageNumber {
         let [code, from, to] = [code, from, to].map(str::to_owned);
-        S13PageNumber { code, from, to }
+        S13PageNumber {
+            code,
+            locked: false,
+            from,
+            to,
+        }
     }
 
     fn complex(code: &str, result: &str) -> String {
@@ -250,17 +255,72 @@ mod tests {
     }
 
     #[test]
-    fn equal_references_change_together_or_not_at_all() {
+    fn references_are_told_apart_by_place_and_lock() {
         let [three, four] = ["3", "4"].map(|shown| complex("PAGEREF A", &text(shown)));
-        let source = format!("<w:p>{three}{three}</w:p>");
-        let [stays, changes] = ["3", "4"].map(|to| number("PAGEREF A", "3", to));
-        let both = [number(" PAGEREF A ", "3", "4"), changes.clone()];
+        let lock = |xml: &str| {
+            xml.replace("\"begin\"", "\"begin\" w:fldLock=\"1\"")
+                .replace(" w:instr", " w:fldLock=\"true\" w:instr")
+        };
+        let simple = |shown: &str| {
+            let run = text(shown);
+            format!(r#"<w:fldSimple w:instr="PAGEREF A">{run}</w:fldSimple>"#)
+        };
+        let [stays, changes] = ["3", "4"].map(|to| number(" PAGEREF A ", "3", to));
+        let locked = S13PageNumber {
+            locked: true,
+            ..stays.clone()
+        };
+        let written = |line: &[&str], numbers: [&S13PageNumber; 2]| {
+            let line = format!("<w:p>{}</w:p>", line.concat());
+            numbers_in_place(&line, &numbers.map(Clone::clone))
+        };
+        let paragraph = |line: &[&str]| Some(format!("<w:p>{}</w:p>", line.concat()));
         assert_eq!(
-            numbers_in_place(&source, &both).unwrap(),
-            format!("<w:p>{four}{four}</w:p>")
+            written(&[&three, &three], [&stays, &changes]),
+            paragraph(&[&three, &four])
         );
-        assert!(numbers_in_place(&source, &both[1..]).is_none());
-        assert!(numbers_in_place(&source, &[stays, changes]).is_none());
+        let deleted = three
+            .replace("w:instrText", "w:delInstrText")
+            .replace("w:t>", "w:delText>");
+        let deleted = format!("<w:del w:id=\"1\">{deleted}</w:del>");
+        assert_eq!(
+            written(&[&deleted, &three], [&stays, &changes]),
+            paragraph(&[&deleted, &four])
+        );
+        assert_eq!(written(&[&deleted, &three], [&changes, &stays]), None);
+        for (open, held, new) in [
+            (three.clone(), lock(&three), four.clone()),
+            (simple("3"), lock(&simple("3")), simple("4")),
+        ] {
+            assert_eq!(
+                written(&[&open, &held], [&changes, &locked]),
+                paragraph(&[&new, &held])
+            );
+            assert_eq!(
+                written(&[&held, &open], [&locked, &changes]),
+                paragraph(&[&held, &new])
+            );
+            for (line, numbers) in [
+                ([&open, &held], [&locked, &changes]),
+                ([&open, &held], [&stays, &changes]),
+                ([&open, &open], [&changes, &locked]),
+            ] {
+                assert_eq!(written(&line.map(String::as_str), numbers), None);
+            }
+        }
+        for line in [&[&three[..]][..], &[&three, &three, &three]] {
+            assert_eq!(written(line, [&changes, &changes]), None);
+        }
+        let longer = complex("PAGEREF A", &text("13"));
+        assert_eq!(written(&[&longer, &three], [&changes, &stays]), None);
+        let changed_lock = S13PageNumber {
+            locked: true,
+            ..changes.clone()
+        };
+        assert_eq!(
+            written(&[&lock(&three), &three], [&changed_lock, &stays]),
+            None
+        );
     }
 
     #[test]
