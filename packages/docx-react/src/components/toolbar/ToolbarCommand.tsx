@@ -1059,6 +1059,9 @@ function CommandPaste({ className }: { className?: string }) {
       onSelect: () => {
         const active = document.activeElement;
         void run().then(result => {
+          if (wrapper.current && !result.ok && result.failure.code !== 'document-replaced') {
+            toast(t('editor.pasteFailed'));
+          }
           const current = document.activeElement;
           if (wrapper.current && (current === active || wrapper.current.contains(current))) {
             restoreFocusAfterPointer(store, result);

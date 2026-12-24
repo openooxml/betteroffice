@@ -3089,10 +3089,39 @@ async function workerPasteMenu(fragment: yrs.DocxClipboardFragment = { paragraph
 
 test('worker Paste reads a rich fragment once', async () => {
   const { paste, read, readText } = await workerPasteMenu();
+  const before = toast.getHistory().length;
   fireEvent.click(paste!);
   await waitFor(() => expect(workers[0]!.text).toBe('Rich sample'));
   expect(read).toHaveBeenCalledTimes(1);
   expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+  expect(toast.getHistory()).toHaveLength(before);
+});
+
+test.each(['Paste', 'Merge Formatting'])('worker %s reports a version change during the read once', async label => {
+  const { paste, merge, read, readText } = await workerPasteMenu();
+  const pending = Promise.withResolvers<string>();
+  read.mockResolvedValueOnce([]);
+  readText.mockReturnValueOnce(pending.promise);
+  const before = toast.getHistory().length;
+  fireEvent.click(label === 'Paste' ? paste! : merge!);
+  await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+  const start = requests.length;
+  binding!.viewStore.getSnapshot().version += 1;
+  await act(async () => pending.resolve('Stale paste'));
+  await waitFor(() => expect(toast.getHistory().length).toBe(before + 1));
+  expect(requests.slice(start).filter(request => request.type === 'edit')).toHaveLength(0);
+  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
+});
+
+test('worker Paste text only reports a clipboard error once', async () => {
+  const { plain, readText } = await workerPasteMenu();
+  readText.mockRejectedValueOnce(new Error('Clipboard unavailable'));
+  const before = toast.getHistory().length;
+  const start = requests.length;
+  fireEvent.click(plain!);
+  await waitFor(() => expect(toast.getHistory().length).toBe(before + 1));
+  expect(requests.slice(start).filter(request => request.type === 'edit')).toHaveLength(0);
+  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
 });
 
 test('the shared worker Paste command currently reads twice when the clipboard has no HTML', async () => {
@@ -3166,10 +3195,12 @@ test('worker Paste text only reads plain text once', async () => {
 
 test('worker Paste shows the existing message for a refused fragment submission', async () => {
   const { view, paste } = await workerPasteMenu();
+  const before = toast.getHistory().length;
   workers[0]!.refuseNextEdit = true;
   fireEvent.click(paste!);
   await waitFor(() => expect(view.getByText('The paste could not be completed. Nothing was changed.')).toBeTruthy());
   expect(workers[0]!.text).toBe('');
+  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
 });
 
 const picture: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 24, height: 12 } }] }] };
