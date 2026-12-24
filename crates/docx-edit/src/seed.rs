@@ -8576,14 +8576,52 @@ pub(crate) fn parse_docx_with_parts(
 pub(crate) fn parse_docx_with_parts_scanned(
     bytes: &[u8],
 ) -> Result<(docx_parse::S9WireEnvelope, SourceParts, usize), docx_parse::ParseError> {
-    let (envelope, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+    parse_docx_leading_blocks(bytes, |_| None)
+        .map(|(envelope, parts, depth, _)| (envelope, parts, depth))
+}
+
+/// Where a body parsed in part ends.
+pub(crate) struct BodyEnd {
+    /// The id seeding gives the empty paragraph that stands for what follows.
+    pub(crate) para_id: String,
+    /// At most how many stream units the whole body takes.
+    pub(crate) units: usize,
+}
+
+/// Parses the body in part when `leading` names how many of its blocks to parse and up to which
+/// size.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_docx_leading_blocks(
+    bytes: &[u8],
+    leading: impl FnOnce(&[(String, Vec<u8>)]) -> Option<(usize, usize)>,
+) -> Result<
+    (
+        docx_parse::S9WireEnvelope,
+        SourceParts,
+        usize,
+        Option<BodyEnd>,
+    ),
+    docx_parse::ParseError,
+> {
+    let (envelope, parts, depth, leading) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
         bytes,
         docx_parse::S9ParseOptions::default(),
         &docx_parse::ParseLimits::default(),
+        leading,
     )?;
+    let end = leading.map(|(blocks, units)| {
+        let paragraphs = envelope.document.package.document.content[..blocks]
+            .iter()
+            .filter(|block| matches!(block, docx_parse::BlockContent::Paragraph(_)))
+            .count();
+        BodyEnd {
+            para_id: format!("body:p{paragraphs}"),
+            units,
+        }
+    });
     let mut parts = SourceParts::new(parts);
     parts.scanned_depth = Some(depth);
-    Ok((envelope, parts, depth))
+    Ok((envelope, parts, depth, end))
 }
 
 type SourceRoot = (String, SourceStoryKind, Option<String>);

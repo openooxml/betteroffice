@@ -50,61 +50,15 @@ impl Workbook {
             recalc,
             ..
         } = self.proposal_outcome(id, options)?;
-        let before_names = DefinedFunctionNames::new(&self.model.defined_names);
-        let after_names = DefinedFunctionNames::new(&after.defined_names);
-        let edited: HashSet<_> = proposal
-            .edits
-            .iter()
-            .map(|edit| (SheetId(edit.sheet), CellRef::new(edit.row, edit.col)))
-            .collect();
-        let cells = proposal
-            .edits
-            .iter()
-            .map(|edit| {
-                let (sheet, cell) = (SheetId(edit.sheet), CellRef::new(edit.row, edit.col));
-                let visible = Some(sheet);
-                ProposedCellChange {
-                    address: CellAddress { sheet, cell },
-                    a1: edit.a1.clone(),
-                    input_before: shown_input(
-                        &self.model,
-                        sheet,
-                        cell,
-                        before_names.visible_from(visible),
-                    )
-                    .0,
-                    input_after: shown_input(
-                        &after,
-                        sheet,
-                        cell,
-                        after_names.visible_from(visible),
-                    )
-                    .0,
-                    value_before: value_at(&self.model, sheet, cell),
-                    value_after: value_at(&after, sheet, cell),
-                }
-            })
-            .collect();
-        let mut recalculated: Vec<_> = recalc
-            .map(|recalc| recalc.changed)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|at| !edited.contains(at))
-            .filter_map(|(sheet, cell)| {
-                let value_before = value_at(&self.model, sheet, cell);
-                let value_after = value_at(&after, sheet, cell);
-                (value_before != value_after).then(|| RecalculatedCell {
-                    address: CellAddress { sheet, cell },
-                    a1: cell.to_a1(),
-                    value_before,
-                    value_after,
-                })
-            })
-            .collect();
-        recalculated.sort_by_key(|changed| {
-            let at = changed.address;
-            (at.sheet.0, at.cell.row, at.cell.col)
-        });
+        let edited = || {
+            let edits = proposal.edits.iter();
+            edits.map(|edit| (SheetId(edit.sheet), CellRef::new(edit.row, edit.col)))
+        };
+        let mut cells = written_cells(&self.model, &after, edited());
+        for (cell, edit) in cells.iter_mut().zip(&proposal.edits) {
+            cell.a1.clone_from(&edit.a1);
+        }
+        let recalculated = recalculated_cells(&self.model, &after, recalc, &edited().collect());
         Ok(ProposalPreview {
             proposal,
             cells,
@@ -341,6 +295,60 @@ impl Workbook {
             recalc: Some(recalc),
         })
     }
+}
+
+/// What `cells` hold before and after.
+pub(super) fn written_cells(
+    before: &WorkbookModel,
+    after: &WorkbookModel,
+    cells: impl Iterator<Item = (SheetId, CellRef)>,
+) -> Vec<ProposedCellChange> {
+    let before_names = DefinedFunctionNames::new(&before.defined_names);
+    let after_names = DefinedFunctionNames::new(&after.defined_names);
+    cells
+        .map(|(sheet, cell)| {
+            let visible = Some(sheet);
+            ProposedCellChange {
+                address: CellAddress { sheet, cell },
+                a1: cell.to_a1(),
+                input_before: shown_input(before, sheet, cell, before_names.visible_from(visible))
+                    .0,
+                input_after: shown_input(after, sheet, cell, after_names.visible_from(visible)).0,
+                value_before: value_at(before, sheet, cell),
+                value_after: value_at(after, sheet, cell),
+            }
+        })
+        .collect()
+}
+
+/// The cells outside `written` whose value the recalculation moved, in sheet and row order.
+pub(super) fn recalculated_cells(
+    before: &WorkbookModel,
+    after: &WorkbookModel,
+    recalc: Option<RecalcResult>,
+    written: &HashSet<(SheetId, CellRef)>,
+) -> Vec<RecalculatedCell> {
+    let mut recalculated: Vec<_> = recalc
+        .map(|recalc| recalc.changed)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|at| !written.contains(at))
+        .filter_map(|(sheet, cell)| {
+            let value_before = value_at(before, sheet, cell);
+            let value_after = value_at(after, sheet, cell);
+            (value_before != value_after).then(|| RecalculatedCell {
+                address: CellAddress { sheet, cell },
+                a1: cell.to_a1(),
+                value_before,
+                value_after,
+            })
+        })
+        .collect();
+    recalculated.sort_by_key(|changed| {
+        let at = changed.address;
+        (at.sheet.0, at.cell.row, at.cell.col)
+    });
+    recalculated
 }
 
 /// A proposal and the model accepting it leaves: the cells it writes and their recalculation,
