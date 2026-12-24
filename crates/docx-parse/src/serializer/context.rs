@@ -225,6 +225,8 @@ pub(crate) struct RecordedParagraphs {
     pub(super) sections: HashMap<u32, Arc<SectionProperties>>,
     /// The XML of each paragraph without a `sourceOrdinal`, in writing order.
     pub(crate) inserted: Vec<String>,
+    /// The `sourceOrdinal` of each of `inserted` that moved out of a removed row.
+    pub(super) moved: BTreeMap<usize, u32>,
     /// Every recorded paragraph in writing order: its `sourceOrdinal`, or `None` for the next
     /// of `inserted`.
     pub(crate) order: Vec<Option<u32>>,
@@ -500,11 +502,17 @@ impl SerializerContext {
         }
         let recorder = self.splice.as_mut()?;
         let recorded = &mut recorder.recorded;
-        let ordinal = paragraph
+        let moved = paragraph
             .source_ordinal
-            .filter(|ordinal| self.vmerge_continuation > 0 || !recorder.removed.contains(ordinal));
+            .filter(|ordinal| self.vmerge_continuation == 0 && recorder.removed.contains(ordinal));
+        let ordinal = paragraph.source_ordinal.filter(|_| moved.is_none());
         match ordinal {
-            None => recorded.inserted.push(xml.to_owned()),
+            None => {
+                if let Some(moved) = moved {
+                    recorded.moved.insert(recorded.inserted.len(), moved);
+                }
+                recorded.inserted.push(xml.to_owned());
+            }
             Some(ordinal) if recorder.expected.contains(&ordinal) => {
                 if let Some(previous) = recorded.written.get(&ordinal) {
                     recorder.conflict |= previous != xml;

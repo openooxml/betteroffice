@@ -151,8 +151,10 @@ test('a cell merged across rows interrupts the row border it covers', () => {
   expect(tableRowHandleAt(handles, 0, 400, 140, 3)?.row).toBe(1);
 });
 
-test('the right border keeps its handle beside a row that starts after a skipped column', () => {
-  const late = grid(1, 120).slice(1).map((cell) => ({ ...cell, column: cell.column - 1 }));
+test('every border keeps its handle beside a row that starts after a skipped column', () => {
+  const late = grid(1, 120).slice(0, 2);
   const handles = tableResizeHandles(geometry([...grid(0, 100), ...late]), new Set([0]));
-  for (const y of [110, 130]) expect(tableHandleAt(handles, 0, 720, y, 3)?.columnEdge).toBe(3);
+  for (const y of [110, 130]) {
+    expect([304, 512, 720].map((x) => tableHandleAt(handles, 0, x, y, 3)?.columnEdge)).toEqual([1, 2, 3]);
+  }
 });

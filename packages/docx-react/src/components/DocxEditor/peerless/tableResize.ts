@@ -61,7 +61,15 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
   const objects = presentedObjects(geometry);
   if (!objects) return [];
   const fragments = new Map<string, { table: string; pageIndex: number; columns: number; cell: string; cellColumn: number;
-    edges: Map<number, { x: number; start: number; end: number }[]> }>();
+    edges: Map<number, { x: number; start: number; end: number }[]>; unfilled: { start: number; end: number }[] }>();
+  // A row with skipped columns counts and places its cells from column 0, so its span keeps every border.
+  const filled = new Map<string, number>();
+  for (const { cell } of objects.objects) {
+    if (!cell) continue;
+    for (let row = cell.row; row < cell.row + cell.rowspan; row += 1) {
+      filled.set(`${cell.table}:${row}`, (filled.get(`${cell.table}:${row}`) ?? 0) + cell.colspan);
+    }
+  }
   for (const object of objects.objects) {
     const placement = object.cell;
     if (object.kind !== 'cell' || !placement?.exact || !isBodyStory(object.story)) continue;
@@ -71,7 +79,7 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
       let fragment = fragments.get(key);
       if (!fragment) {
         fragment = { table: placement.table, pageIndex: rect.pageIndex, columns: placement.columns, cell: object.handle,
-          cellColumn: placement.column, edges: new Map() };
+          cellColumn: placement.column, edges: new Map(), unfilled: [] };
         fragments.set(key, fragment);
       }
       for (const [edge, x] of [[placement.column, rect.x], [placement.column + placement.colspan, rect.x + rect.width]] as const) {
@@ -79,6 +87,9 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
         const piece = { x, start: rect.y, end: rect.y + rect.height };
         if (seen) seen.push(piece);
         else fragment.edges.set(edge, [piece]);
+      }
+      if (filled.get(`${placement.table}:${placement.row}`)! < placement.columns) {
+        fragment.unfilled.push({ start: rect.y, end: rect.y + rect.height });
       }
     }
   }
@@ -98,9 +109,7 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
       const next = after === undefined ? undefined : at(after)!;
       const kind = edge === fragment.columns ? 'right' : 'col';
       const border = `${fragment.table}@${fragment.pageIndex}:${edge}`;
-      // A row that starts after skipped columns counts its own from 0, so its borders are found by place too.
-      const pieces = [...fragment.edges].flatMap(([own, list]) => own === edge ? list : list.filter((piece) => Math.abs(piece.x - x) < 1));
-      visibleStretches(pieces).forEach(({ start: top, end: bottom }, index) => handles.push({
+      visibleStretches([...fragment.edges.get(edge)!, ...fragment.unfilled]).forEach(({ start: top, end: bottom }, index) => handles.push({
         id: `${border}:${index}`, border, kind, table: fragment.table, pageIndex: fragment.pageIndex,
         columnEdge: edge, x, top, bottom, cell: fragment.cell,
         cellColumn: fragment.cellColumn, columns: fragment.columns,

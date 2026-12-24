@@ -1702,7 +1702,8 @@ fn written_width(cell: &CellData) -> Option<(&Any, f64)> {
 }
 
 /// Whether the file gives the cell a width. Without one the seed fills in its share of the
-/// grid, in whole percents instead of the fiftieths of a written percentage.
+/// grid, in whole percents instead of the fiftieths of a written percentage. A split piece of a
+/// written one is told by its size.
 fn has_source_width(cell: &CellData) -> bool {
     matches!(cell.tc_pr.get("_originalFormatting"), Some(Any::Map(fields))
         if fields.get("width").is_some_and(|width| !matches!(width, Any::Null | Any::Undefined)))
@@ -1714,7 +1715,8 @@ fn joined_width<'a>(cells: impl Iterator<Item = &'a CellData>) -> Option<f64> {
         .map(|cell| {
             let (kind, width) = written_width(cell)?;
             let percent = *kind == Any::from("pct");
-            Some(((kind, percent && has_source_width(cell)), width))
+            let written = width > 100.0 || has_source_width(cell);
+            Some(((kind, percent && written), width))
         })
         .collect::<Option<Vec<_>>>()?;
     let (kind, _) = widths.first()?;
