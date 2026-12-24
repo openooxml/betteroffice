@@ -380,6 +380,20 @@ describe('a field inside a tracked change', () => {
     expect(count(xml, /<w:fldChar\b/g)).toBe(0);
   });
 
+  it('keeps each field that ends in its insertion and the text of the others', async () => {
+    const open = (code: string, result: string) => `${char('begin')}${run(`<w:instrText>${code}</w:instrText>`)}${char('separate')}${t(result)}`;
+    const end = char('end');
+    for (const [parts, kept] of [
+      [[open('PAGE', '1'), `${end}${open('DATE', '2')}`, end], []],
+      [[`${open('PAGE', '1')}${end}${open('DATE', '2')}`, end], ['PAGE']],
+    ] as const) {
+      const xml = part(await typedAndSaved(docx(paragraph(parts.map(inner => tracked(INS, inner)).join(''))), 'X'), 'word/document.xml');
+      expect(render(body(xml))).toBe('XHead12 tail');
+      expect(codes(xml).filter(code => code.includes('instrText'))).toEqual(kept.map(code => `<w:instrText>${code}`));
+      expect(count(xml, /<w:fldChar\b/g)).toBe(kept.length * 3);
+    }
+  });
+
   it('both seeders read the same field', async () => {
     for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const field of [simple, complex]) {
       const bytes = docx(paragraph(tracked(change, field(change.kind === 'deletion'))));

@@ -214,7 +214,11 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
             ParagraphContent::Tracked(change) => change.content.iter().any(|node| {
                 (matches!(
                     node,
-                    InlineNode::Run(_) | InlineNode::Hyperlink(_) | InlineNode::InlineSdt(_)
+                    InlineNode::Run(_)
+                        | InlineNode::Hyperlink(_)
+                        | InlineNode::SimpleField(_)
+                        | InlineNode::ComplexField(_)
+                        | InlineNode::InlineSdt(_)
                 ) || node.has_tracked_control(false, true))
                     && has_comment_reference(node, marker.id)
             }),

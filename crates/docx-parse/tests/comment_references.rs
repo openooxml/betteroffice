@@ -164,7 +164,21 @@ fn an_existing_comment_reference_is_preserved_without_a_duplicate() {
         }),
         json!({
             "type": "insertion", "info": { "id": 1, "author": "Reviewer" },
-            "content": [reference]
+            "content": [reference.clone()]
+        }),
+        json!({
+            "type": "insertion", "info": { "id": 1, "author": "Reviewer" },
+            "content": [{
+                "type": "simpleField", "instruction": "PAGE", "fieldType": "PAGE",
+                "content": [reference.clone()]
+            }]
+        }),
+        json!({
+            "type": "insertion", "info": { "id": 1, "author": "Reviewer" },
+            "content": [{
+                "type": "complexField", "instruction": "PAGE", "fieldType": "PAGE",
+                "fieldCode": [], "fieldResult": [reference]
+            }]
         }),
     ] {
         for index in [2, 3] {

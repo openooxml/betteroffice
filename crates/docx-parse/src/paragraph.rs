@@ -785,19 +785,14 @@ fn parse_paragraph_contents(
                 let content = if in_control {
                     filter_field_inline(content, true)
                 } else {
-                    let closed = closes_its_fields(child);
                     content
                         .into_iter()
                         .filter_map(|content| match content {
-                            ParagraphContent::Inline(node @ InlineNode::SimpleField(_)) => {
-                                Some(node)
-                            }
-                            ParagraphContent::Inline(node @ InlineNode::ComplexField(_)) => {
-                                closed.then_some(node)
-                            }
                             ParagraphContent::Inline(
                                 node @ (InlineNode::Run(_)
                                 | InlineNode::Hyperlink(_)
+                                | InlineNode::SimpleField(_)
+                                | InlineNode::ComplexField(_)
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
                             ParagraphContent::Tracked(change) => {
@@ -878,10 +873,13 @@ fn parse_paragraph_contents(
         let completed = field.finish();
         if let Some(parent) = fields.last_mut() {
             parent.absorb_nested(completed);
-        } else {
+        } else if in_control || !is_revision(element) {
             output.push(ParagraphContent::Inline(InlineNode::ComplexField(
                 Box::new(completed),
             )));
+        } else {
+            let result = completed.field_result.into_iter();
+            output.extend(result.map(|run| ParagraphContent::Inline(InlineNode::Run(run))));
         }
     }
     assign_marker_offsets(&mut output);
@@ -1200,21 +1198,8 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
         .collect()
 }
 
-/// Whether every complex field that opens in `element` also ends there.
-fn closes_its_fields(element: &XmlElement) -> bool {
-    fn open(element: &XmlElement) -> i32 {
-        let own = match element.attribute(Some("w"), "fldCharType") {
-            Some("begin") => 1,
-            Some("end") => -1,
-            _ => 0,
-        };
-        let children = element.children.iter().map(|node| match node {
-            XmlNode::Element(child) => open(child),
-            _ => 0,
-        });
-        own + children.sum::<i32>()
-    }
-    open(element) == 0
+fn is_revision(element: &XmlElement) -> bool {
+    matches!(element.local_name(), "ins" | "del" | "moveFrom" | "moveTo")
 }
 
 fn holds_field(element: &XmlElement) -> bool {

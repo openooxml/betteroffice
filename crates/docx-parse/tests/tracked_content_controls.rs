@@ -334,3 +334,54 @@ fn a_field_that_ends_outside_its_revision_keeps_only_its_text() {
     assert_eq!(model[0]["content"][0]["content"], json!([]));
     assert_eq!(model[0]["content"][1]["content"][0]["type"], "run");
 }
+
+#[test]
+fn a_field_in_a_revision_is_kept_when_it_ends_there_and_else_only_its_text() {
+    let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let open = |code: &str, result: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>{code}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}"#,
+            run(result, false)
+        )
+    };
+    let written = |content: &[String]| {
+        let content: String = content.iter().map(|part| tracked("ins", part)).collect();
+        let model = parse(&package(&content));
+        let revisions = model[0]["content"].as_array().unwrap();
+        revisions
+            .iter()
+            .map(|revision| {
+                let children = revision["content"].as_array().unwrap().iter();
+                children
+                    .filter_map(|child| match child["type"].as_str() {
+                        Some("complexField") => child["instruction"].as_str(),
+                        _ => child["content"][0]["text"].as_str(),
+                    })
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        written(&[
+            open("PAGE", "1"),
+            format!("{end}{}", open("DATE", "2")),
+            end.to_owned(),
+        ]),
+        [vec!["1"], vec!["2"], vec![]]
+    );
+    assert_eq!(
+        written(&[
+            format!("{}{end}{}", open("PAGE", "1"), open("DATE", "2")),
+            end.to_owned(),
+        ]),
+        [vec!["PAGE", "2"], vec![]]
+    );
+    assert_eq!(
+        written(&[
+            open("PAGE", "1"),
+            format!("{end}{}{end}", open("DATE", "2"))
+        ]),
+        [vec!["1"], vec!["DATE"]]
+    );
+}
