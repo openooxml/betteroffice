@@ -191,6 +191,15 @@ test('a ref to the blank paragraph a merge drops is refused, in the same batch a
   expect(await documentXml(await doc.export())).toBe(saved);
 });
 
+test('merging only empty cells keeps the blank paragraph of the first one', async () => {
+  const doc = await open();
+  const [first, second] = [at(doc, 1, 4, 2), at(doc, 1, 4, 3)];
+  const { results: [result] } = await doc.edit({ version: doc.list().version, edits: [{ op: 'merge_cells', from: second, to: first }] });
+  expect(result.refs).toEqual([first]);
+  expect(doc.read(first).text).toBe('');
+  expect(() => doc.read(second)).toThrow('Paragraph missing');
+});
+
 test('merge_cells refusals name the problem and change nothing', async () => {
   const doc = await open();
   const outline = doc.list({ limit: 100 });
