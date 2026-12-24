@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pptx_edit::{DeckSession, EditCtx, EditRequest, ShapeRect, TextStyle};
+use pptx_edit::{DeckSession, EditCtx, EditFailureCode, EditRequest, ShapeRect, TextStyle};
 use serde_json::json;
 
 const FIXTURE: &[u8] = include_bytes!("../../pptx-parse/tests/fixtures/style-matrix-deck.pptx");
@@ -304,4 +304,70 @@ fn a_placeholder_that_inherits_a_rotation_can_be_reset_to_zero() {
             (LAYOUT_RECT.width, LAYOUT_RECT.height)
         );
     }
+}
+
+fn with_title(from: &str, to: &str) -> DeckSession {
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let (_, slide) = entries
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide2.xml")
+        .unwrap();
+    let xml = String::from_utf8(slide.clone()).unwrap();
+    assert!(xml.contains(from));
+    *slide = xml.replacen(from, to, 1).into_bytes();
+    DeckSession::open(&ooxml_opc::rezip_parts(&entries).unwrap(), 914).unwrap()
+}
+
+fn turn_step(session: &DeckSession, degrees: f64) -> EditRequest {
+    let slide = &session.snapshot().unwrap().slides[1];
+    serde_json::from_value(json!({
+        "expectVersion": session.version(),
+        "steps": [{
+            "op": "setShapeRotation",
+            "target": {"slideId": slide.id, "shapeId": slide.shapes[0].id},
+            "degrees": degrees,
+        }],
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_placeholder_with_only_an_angle_stays_in_place_when_turned() {
+    let session = with_title(
+        "<p:spPr></p:spPr>",
+        r#"<p:spPr><a:xfrm rot="-2700000"/></p:spPr>"#,
+    );
+    let slide = session.snapshot().unwrap().slides[1].clone();
+    let unchanged = session.apply_edits(&turn_step(&session, 315.0)).unwrap();
+    assert!(!unchanged.unwrap().applied);
+
+    let receipt = session
+        .set_shape_rotation(&context(), &slide.id, &slide.shapes[0].id, 90.0)
+        .unwrap();
+    assert_eq!((receipt.before, receipt.after), (315.0, 90.0));
+
+    let reopened = DeckSession::open(&session.save().unwrap(), 915).unwrap();
+    let turned = &reopened.snapshot().unwrap().slides[1].shapes[0];
+    assert_eq!(turned.rotation_deg, 90.0);
+    assert_eq!(
+        (turned.x, turned.y, turned.width, turned.height),
+        (
+            LAYOUT_RECT.x,
+            LAYOUT_RECT.y,
+            LAYOUT_RECT.width,
+            LAYOUT_RECT.height
+        )
+    );
+}
+
+#[test]
+fn a_placeholder_without_a_size_anywhere_is_refused() {
+    let session = with_title(r#"<p:ph type="title"/>"#, r#"<p:ph type="pic" idx="42"/>"#);
+    let before = session.snapshot().unwrap();
+    let refusal = session
+        .apply_edits(&turn_step(&session, 30.0))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+    assert_eq!(session.snapshot().unwrap(), before);
 }

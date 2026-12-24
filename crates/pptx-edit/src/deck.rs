@@ -1482,14 +1482,21 @@ impl DeckSession {
                 "graphic frames cannot be rotated".to_owned(),
             ));
         }
-        self.materialize_inherited(&mut txn, slide_id, &shape)?;
+        let layout_position = self.materialize_inherited(&mut txn, slide_id, &shape)?;
         let rect = shape_rect(&shape, &txn)?;
         if rect.width <= 0 && rect.height <= 0 {
             return Err(EditError::InvalidGeometry(
                 "a shape without a size cannot be rotated".to_owned(),
             ));
         }
-        let before = map_number(&shape, &txn, "rotationDeg").unwrap_or_default();
+        if let Some((x, y)) = layout_position
+            && (rect.x, rect.y) == (0, 0)
+        {
+            shape.insert(&mut txn, "x", x as f64);
+            shape.insert(&mut txn, "y", y as f64);
+        }
+        let before =
+            normalize_rotation(map_number(&shape, &txn, "rotationDeg").unwrap_or_default())?;
         shape.insert(&mut txn, "rotationDeg", after);
         Ok(ShapeRotationReceipt {
             slide_id: slide_id.to_owned(),
@@ -1710,16 +1717,17 @@ impl DeckSession {
 
     /// Gives a placeholder without an extent the whole inherited transform, or,
     /// beside a partial transform of its own, just the layout's extent, so a
-    /// geometry edit never leaves a zero extent behind.
+    /// geometry edit never leaves a zero extent behind. The second case returns
+    /// the layout's position.
     fn materialize_inherited(
         &self,
         txn: &mut TransactionMut<'_>,
         slide_id: &str,
         shape: &MapRef,
-    ) -> EditResult<()> {
+    ) -> EditResult<Option<(i64, i64)>> {
         let rect = shape_rect(shape, txn)?;
         if rect.width > 0 && rect.height > 0 {
-            return Ok(());
+            return Ok(None);
         }
         let placeholder: Option<Placeholder> = optional_json(shape, txn, "placeholderJson")?;
         let source_id = required_u32(shape, txn, "sourceId")?;
@@ -1745,8 +1753,9 @@ impl DeckSession {
         {
             shape.insert(txn, "width", transform.width as f64);
             shape.insert(txn, "height", transform.height as f64);
+            return Ok(Some((transform.x, transform.y)));
         }
-        Ok(())
+        Ok(None)
     }
 }
 

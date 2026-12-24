@@ -265,7 +265,12 @@ fn a_turn_changes_only_the_rotation_attribute() {
         .set_shape_rotation(&context(), &slide_id, &shape.id, -45.0)
         .unwrap();
     let turned = session.save().unwrap();
-    assert_eq!(slide_xml(&turned).matches(" rot=\"18900000\"").count(), 1);
+    let turned_xml = slide_xml(&turned);
+    assert_eq!(turned_xml.matches(" rot=\"18900000\"").count(), 1);
+    assert_eq!(
+        turned_xml.replace(" rot=\"18900000\"", ""),
+        slide_xml(FIXTURE)
+    );
 
     session
         .set_shape_rotation(&context(), &slide_id, &shape.id, 0.0)

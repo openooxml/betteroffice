@@ -1433,7 +1433,7 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             if shape.kind == ShapeKind::GraphicFrame {
                 return Err(unsupported("graphic frames cannot be rotated", &requested));
             }
-            if shape.width <= 0 && shape.height <= 0 && shape.placeholder.is_none() {
+            if !deck.has_size(deck.slide(&target.slide_id, &requested)?, shape) {
                 return Err(unsupported(
                     "a shape without a size cannot be rotated",
                     &requested,
@@ -1444,6 +1444,8 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             let current = shape
                 .inherited
                 .map_or(shape.rotation_deg, |inherited| inherited.rotation_deg);
+            let current =
+                normalize_rotation(current).map_err(|error| invalid(error, &requested))?;
             let effect = (current != degrees).then_some(Effect::Rotation(degrees));
             Ok(Planned::property(
                 index,
