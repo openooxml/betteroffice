@@ -22,8 +22,8 @@ pub(super) type Store = crate::proposals::Store<CellChange, Pending>;
 /// stale in a workbook that shows the time.
 #[derive(Default)]
 pub(super) struct Pending {
-    engine: String,
-    options: CalculationOptions,
+    pub engine: String,
+    pub options: CalculationOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +172,9 @@ fn mark_stale(
 }
 
 impl XlsxAgentWorkbook {
+    /// Proposes new inputs for cells. A workbook without a random seed gets one that stays, so
+    /// `RAND` draws the same numbers from then on; once no proposal is pending,
+    /// `workbook_mut().set_rand_seed(None)` takes it away.
     pub fn propose_cells(&mut self, request: ProposeCellsRequest) -> Result<Proposal> {
         let ProposeCellsRequest {
             author,

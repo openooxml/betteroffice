@@ -1,0 +1,46 @@
+{
+  "parts": {
+    "[Content_Types].xml": "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/></Types>",
+    "_rels/.rels": "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"doc\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>",
+    "word/_rels/document.xml.rels": "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"notes\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" Target=\"footnotes.xml\"/></Relationships>",
+    "word/document.xml": "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"><w:body><w:p w14:paraId=\"71000001\"><w:pPr><w:spacing w:lineRule=\"exact\" w:line=\"1980\" w:after=\"0\"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/></w:rPr><w:t>Text</w:t></w:r></w:p><w:p w14:paraId=\"71000002\"><w:pPr><w:spacing w:lineRule=\"auto\" w:line=\"276\" w:before=\"0\"/><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/><w:sz w:val=\"24\"/></w:rPr></w:pPr></w:p><w:sectPr><w:pgSz w:w=\"4320\" w:h=\"2880\"/><w:pgMar w:top=\"300\" w:right=\"300\" w:bottom=\"300\" w:left=\"300\" w:header=\"150\" w:footer=\"150\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
+  },
+  "cases": [
+    {
+      "pages": 1,
+      "footnotes": "<w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote></w:footnotes>"
+    },
+    {
+      "pages": 2,
+      "footnotes": "<w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id=\"1\"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"
+    }
+  ],
+  "input": {
+    "options": {
+      "pageSize": { "w": 288, "h": 192 },
+      "margins": { "top": 20, "right": 20, "bottom": 20, "left": 20 }
+    },
+    "measured": [
+      {
+        "block": {
+          "kind": "paragraph", "id": 0, "runs": [{ "kind": "text", "text": "Text", "fontFamily": "Calibri" }],
+          "attrs": { "spacing": { "lineRule": "exact", "lineUnit": "px", "line": 132 } }
+        },
+        "measure": {
+          "kind": "paragraph", "totalHeight": 132,
+          "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 4, "width": 28, "ascent": 14, "descent": 4, "lineHeight": 132 }]
+        }
+      },
+      {
+        "block": {
+          "kind": "paragraph", "id": 1, "runs": [],
+          "attrs": { "defaultFontFamily": "Calibri", "defaultFontSize": 12, "spacing": { "lineRule": "auto", "lineUnit": "multiplier", "line": 1.15 } }
+        },
+        "measure": {
+          "kind": "paragraph", "totalHeight": 21.16,
+          "lines": [{ "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 0, "width": 0, "ascent": 14.4, "descent": 4, "lineHeight": 21.16 }]
+        }
+      }
+    ]
+  }
+}

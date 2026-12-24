@@ -1620,6 +1620,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     handleImageFileChange,
   } = useFileIO({
     pagedEditorRef,
+    shared: !!collaboration,
     experimentalWorkerOpen: workerOpen,
     viewerSession,
     resolveImage: canvasRenderer.resolveImage,

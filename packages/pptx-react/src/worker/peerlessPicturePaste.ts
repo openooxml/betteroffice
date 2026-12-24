@@ -7,6 +7,9 @@ import { insertPeerlessPicture, type PeerlessInsertionOrigin } from './usePeerle
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
 const queues = new WeakMap<PeerlessPresentation, Promise<void>>();
+type PicturePasteOptions = { blocked: () => boolean; onError(error: Error): void };
+type PictureSource = readonly File[] | (() => Promise<File | null>);
+type PictureResult = 'executed' | 'target-changed' | 'command-failed';
 
 function refusalError(refused: PictureRefusal): Error {
   return new Error(refused === 'too-many' ? 'Too many clipboard pictures' : 'Unsupported picture type or size');
@@ -42,50 +45,66 @@ async function settlePictureTarget(run: PeerlessPresentation, origin: PeerlessIn
     selection.slideId === origin.slideId ? selection : null;
 }
 
-async function process(run: PeerlessPresentation, files: readonly File[], origin: PeerlessInsertionOrigin,
-  blocked: () => boolean, onError: (error: Error) => void): Promise<void> {
+async function process(origin: PeerlessInsertionOrigin, source: PictureSource,
+  { blocked, onError }: PicturePasteOptions): Promise<PictureResult> {
+  const { run } = origin;
   const report = (error: Error) => { if (run.current) { try { onError(error); } catch {} } };
+  const guard = () => settlePictureTarget(run, origin, blocked);
+  let inserted = false;
+  let changed = false;
   try {
-    await settlePictureTarget(run, origin, blocked);
-    if (!run.current) return;
-    const { pictures, refused } = await readClipboardPictures(files);
-    if (!run.current) return;
-    if (!pictures.length) {
-      if (refused.length) report(refusalError(refused[0]!));
-      return;
+    await guard();
+    if (!run.current) return 'target-changed';
+    if (typeof source === 'function') {
+      const file = await source();
+      if (!file) throw refusalError('unsupported');
+      source = [file];
     }
-    for (let index = 0; index < pictures.length; index++) {
+    const { pictures, refused } = await readClipboardPictures(source);
+    for (let index = 0; run.current && index < pictures.length; index++) {
       const picture = pictures[index]!;
       const file = new File([picture.bytes], pictureName(picture.name), { type: picture.type });
       try {
-        await insertPeerlessPicture(origin, file, { offset: index, last: pictures.length - 1, guard: () => settlePictureTarget(run, origin, blocked) });
+        const ack = await insertPeerlessPicture(origin, file, { offset: index, last: pictures.length - 1, guard });
+        const outcome = ack.outcomes.find(({ seq }) => seq === ack.throughSeq);
+        if (outcome?.committed) inserted = true;
+        if (outcome?.reason === 'bad-target' || outcome?.reason === 'stale-basis') changed = true;
       } catch (error) {
-        if (!run.current) return;
-        if (targetChanged(error)) { report(new Error('Picture target changed')); return; }
+        if (targetChanged(error)) throw error;
         report(error instanceof Error ? error : new Error(String(error)));
       }
-      if (!run.current) return;
     }
     if (refused.length) report(refusalError(refused[0]!));
   } catch (error) {
-    if (!run.current) return;
-    report(targetChanged(error) ? new Error('Picture target changed')
-      : error instanceof Error ? error : new Error(String(error)));
+    if (targetChanged(error)) {
+      changed = true;
+      report(new Error('Picture target changed'));
+    } else report(error instanceof Error ? error : new Error(String(error)));
   }
+  return inserted ? 'executed' : changed || !run.current ? 'target-changed' : 'command-failed';
 }
 
-export function pastePeerlessPictures(run: PeerlessPresentation, event: ClipboardEvent,
-  options: { blocked: () => boolean; onError(error: Error): void }): boolean {
+export function capturePeerlessPicturePaste(run: PeerlessPresentation, options: PicturePasteOptions) {
+  const view = run.store.getSnapshot();
+  const slideId = peerlessPendingSlideId(run) ?? view.confirmed?.frame.slideId;
+  if (!run.inputEnabled || !slideId || options.blocked() || view.composition || view.editState.readOnly) return null;
+  const origin = { run, slideId };
+  return (source: PictureSource) => {
+    const previous = queues.get(run) ?? Promise.resolve();
+    const next = previous.then(() => process(origin, source, options));
+    const release = () => { if (queues.get(run) === tail) queues.delete(run); };
+    const tail = next.then(release, release);
+    queues.set(run, tail);
+    return next;
+  };
+}
+
+export function pastePeerlessPictures(run: PeerlessPresentation, event: ClipboardEvent, options: PicturePasteOptions): boolean {
   const files = clipboardPictureFiles(event.clipboardData);
   if (!files.length) return false;
-  const slideId = peerlessPendingSlideId(run) ?? run.store.getSnapshot().confirmed?.frame.slideId;
-  const origin: PeerlessInsertionOrigin | null = run.inputEnabled && slideId ? { run, slideId } : null;
-  const view = run.store.getSnapshot();
-  if (!origin || options.blocked() || view.composition || view.editState.readOnly) return false;
+  const paste = capturePeerlessPicturePaste(run, options);
+  if (!paste) return false;
   event.preventDefault();
-  const previous = queues.get(run) ?? Promise.resolve();
-  const next = previous.then(() => process(run, files, origin, options.blocked, options.onError));
-  queues.set(run, next);
-  void next.finally(() => { if (queues.get(run) === next) queues.delete(run); });
+  void paste(files);
   return true;
 }

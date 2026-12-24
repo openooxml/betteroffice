@@ -46,7 +46,7 @@ import type { DocxContentControlsResult } from './contentControls';
 import type { YrsPositionOutline } from './yrsPositionProjection';
 import type { ResidentSaveRecord } from './residentSave';
 import type { Comment } from '../types/content';
-import type { Document, SectionProperties } from '../types/document';
+import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
 import type { DocxSvgMedia } from './residentCommandProtocol';
@@ -59,6 +59,7 @@ import { decodeDocxHostJson, forgetMaterializedSource, seedDocxCommentMetadata, 
 import { documentToYrs } from './documentToYrs';
 import { residentSvgSources, tokenizeResidentDocument } from './residentSource';
 import { partMetadata, withPartMetadata, readPartGeometry, type ResidentPartMetadata, type ResidentPartGeometry } from './residentParts';
+import { residentBodyPositions } from './residentSearch';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
@@ -216,6 +217,10 @@ export type ResidentEngineSession = Pick<
   repeatControlAt(at: ResidentControlPosition, remove: boolean): boolean;
   setControlValue(at: ResidentControlPosition, value: import('./index').YrsContentControlValue): void;
   partDocument(): Document;
+  /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
+  inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
+  /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
+  storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
   partStory(relationshipId: string): string;
   partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
@@ -341,6 +346,15 @@ export function createResidentSaveWarmupSession(): ResidentEngineSession {
   return residentEngineSession(randomClientId());
 }
 
+/** Body paragraphs by place, one without a place left out; other stories last. */
+function inDocumentOrder(reader: ResidentEngineSession['geometryReader'], paragraphs: ResidentSectionParagraphs): ResidentSectionParagraphs {
+  const placeOf = residentBodyPositions(reader);
+  return paragraphs.map(paragraph => ({ paragraph, place: paragraph.story === 'body' || paragraph.story.startsWith('body:')
+    ? placeOf({ ...paragraph, offset: 0 }) : Number.MAX_SAFE_INTEGER }))
+    .filter((entry): entry is typeof entry & { place: number } => entry.place !== null)
+    .sort((left, right) => left.place - right.place).map(({ paragraph }) => paragraph);
+}
+
 function residentEngineSession(clientId: number): ResidentEngineSession {
   const hub = editSessionUpdateEvents(createEditSession(requireUnreservedClientId(clientId)));
   const session = hub.session;
@@ -389,14 +403,14 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
         document.package.document.sections?.map(section => [section.id, section.properties]),
         document.package.document.finalSectionProperties, margins]);
       if (sectionLayout?.revision !== revision) sectionLayout = { revision,
-        sections: readSectionSnapshot(resident, document, margins, seededSectionMarks, true).sections };
+        sections: readSectionSnapshot(resident, document, partBase!, margins, seededSectionMarks, true).sections };
       const sections = sectionLayout.sections;
       return { ...document, package: { ...document.package, document: { ...document.package.document,
         sections: sections.map(section => ({ id: section.section, properties: section.properties, content: [] })),
         finalSectionProperties: sections.at(-1)!.properties,
       } } };
     }
-    return Object.keys(margins).length ? withSectionSnapshot(document, readSectionSnapshot(resident, document, margins, seededSectionMarks)) : document;
+    return Object.keys(margins).length ? withSectionSnapshot(document, readSectionSnapshot(resident, document, partBase!, margins, seededSectionMarks)) : document;
   };
   const mergeRemote = <T>(apply: () => T): T => {
     sectionLayout = sectionSnapshot = null;
@@ -406,6 +420,17 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     return result;
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
+  /** What `save` writes, without references to new headers and footers whose part is gone. Later saves start from what `save` wrote. */
+  const withoutMissingReferences = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    // Page setup of the last section alone leaves `sections: null` in the metadata.
+    const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
+    const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
+    const opened = new Set(partBase ? [...listed(partBase.package.document), ...partBase.package.headers?.keys() ?? [], ...partBase.package.footers?.keys() ?? []] : []);
+    const marks = partBase ? resident.paragraphs('body').map(({ properties }) => (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined) : [];
+    const added = new Set([...marks.flatMap(named), ...partBase ? listed(partDocument().package.document) : []].filter(id => !opened.has(id)));
+    const saved = await save();
+    return added.size ? (await import('./headerFooterSave')).withoutMissingHeadersFooters(saved, added) : saved;
+  };
   const partLayoutInput = (input: string): string => {
     if (!partsTouched && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
       session.document_properties_json() === '{}' && session.section_margins_json() === '{}') return input;
@@ -452,15 +477,15 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const sectionProperties = (paragraphs?: ResidentSectionParagraphs): ResidentSectionSnapshot => {
     const document = partDocument();
     const margins = JSON.parse(session.section_margins_json()) as Record<string, DocxSectionMargins>;
-    if (!paragraphs) return readSectionSnapshot(resident, document, margins, seededSectionMarks, sectionsTouched);
+    if (!paragraphs) return readSectionSnapshot(resident, document, partBase!, margins, seededSectionMarks, sectionsTouched);
     const revision = JSON.stringify([session.resident_section_revision(), sectionsTouched, [...seededSectionMarks],
       document.package.document.sections?.map(section => [section.id, section.properties]),
       document.package.document.finalSectionProperties, margins]);
     if (sectionSnapshot?.revision !== revision) sectionSnapshot = { revision,
-      sections: readSectionSnapshot(resident, document, margins, seededSectionMarks, sectionsTouched, []).sections };
+      sections: readSectionSnapshot(resident, document, partBase!, margins, seededSectionMarks, sectionsTouched, []).sections };
     const live = new Set(paragraphs.length > 0 ? geometryReader.storyIds() : []);
     return { version: resident.proposalEngine.version(), sections: sectionSnapshot.sections,
-      paragraphs: paragraphs.flatMap(({ story, paraId }) => {
+      paragraphs: (paragraphs.length > 1 ? inDocumentOrder(geometryReader, paragraphs) : paragraphs).flatMap(({ story, paraId }) => {
         if (!live.has(story)) return [];
         let context: YrsSelectionContext;
         try { context = JSON.parse(session.selection_context(story, paraId, 0, paraId, 0)); } catch { return []; }
@@ -771,7 +796,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const document = withSectionNames(input, sectionNames.resident);
       const margins = JSON.parse(session.section_margins_json()) as Record<string, DocxSectionMargins>;
       let changed = false;
-      for (const section of sectionProperties([]).sections.slice(0, -1)) {
+      const marks = readSectionSnapshot(resident, partDocument(), undefined, margins, seededSectionMarks, sectionsTouched, []).sections;
+      for (const section of marks.slice(0, -1)) {
         const desired = document.package.document.sections?.find(entry => entry.id === section.section)?.properties;
         if (desired && JSON.stringify(section.properties) !== JSON.stringify(desired)) changed = setSectionMark(section.section, desired) || changed;
       }
@@ -793,6 +819,23 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     setControlValue: (at, value) => applyCommandMutation(at.story, () =>
       session.set_content_control_value_index(at.story, at.index, JSON.stringify(value))),
     partDocument: hostDocument,
+    inheritedReferences: section => {
+      const key = sectionNames.resident.get(section) ?? section;
+      const mark = seededSectionMarks.get(key);
+      if (!mark || sectionsTouched || session.section_margins_json() === '{}') return {};
+      const own = JSON.parse(mark) as SectionProperties;
+      const opened = partBase?.package.document.sections?.find(({ id }) => id === key)?.properties;
+      const inherited = (kind: 'headerReferences' | 'footerReferences') =>
+        opened?.[kind]?.filter(({ type }) => !own[kind]?.some(ref => ref.type === type));
+      return { headerReferences: inherited('headerReferences'), footerReferences: inherited('footerReferences') };
+    },
+    storesAddedReferences: section => {
+      const key = sectionNames.resident.get(section) ?? section;
+      const seeded = seededSectionMarks.get(key);
+      if (!seeded || sectionsTouched || session.section_margins_json() === '{}') return true;
+      const mark = resident.paragraphs('body').find(({ paraId }) => paraId === key)?.properties;
+      return sectionMarkKey(mark?.sectPr ?? mark?._sectionProperties) === seeded;
+    },
     partGeometry: frame => readPartGeometry(resident, frame),
     partStory: (id) => `hf:${(JSON.parse(session.header_footer_aliases_json()) as Record<string, string>)[id] ?? id}`,
     setPartDocument: (input, removeStories = []) => {
@@ -800,11 +843,17 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       ensureUndo();
       const document = withSectionNames(input, sectionNames.resident);
       let changed = false;
-      if (sectionsTouched) {
+      const withoutRemoved = (mark: SectionProperties): SectionProperties => {
+        const keep = <T extends { rId: string }>(refs?: T[]) => refs?.filter(({ rId }) =>
+          partBase?.package.headers?.has(rId) || partBase?.package.footers?.has(rId) || !removeStories.includes(resident.partStory(rId)));
+        return { ...mark, headerReferences: keep(mark.headerReferences), footerReferences: keep(mark.footerReferences) };
+      };
+      if (sectionsTouched || removeStories.length) {
         const boundaries = resident.paragraphs('body').filter(paragraph => paragraph.properties.sectPr || paragraph.properties._sectionProperties);
         for (const paragraph of boundaries) {
-          const desired = document.package.document.sections?.find(section => section.id === paragraph.paraId)?.properties;
-          if (!desired || JSON.stringify(desired) === JSON.stringify(paragraph.properties.sectPr ?? paragraph.properties._sectionProperties)) continue;
+          const mark = (paragraph.properties.sectPr ?? paragraph.properties._sectionProperties) as SectionProperties;
+          const desired = sectionsTouched ? document.package.document.sections?.find(section => section.id === paragraph.paraId)?.properties : withoutRemoved(mark);
+          if (!desired || JSON.stringify(desired) === JSON.stringify(mark)) continue;
           changed = setSectionMark(paragraph.paraId, desired) || changed;
         }
       }
@@ -1109,13 +1158,16 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       if (!parsedFacade || !partBase) throw new Error('The document worker holds no parsed document');
       const { saveEditorDocument } = await import('./editorSave');
       const facade = parsedFacade;
-      const { document, pending, revision } = await projectParsedDocument(facade, record.base ?? partBase, host);
-      const saved = await saveEditorDocument(facade, document, comments, record);
-      document.originalBuffer = saved;
-      record.base = document;
-      pending.clear();
-      parsedStoryRevision = revision;
-      return saved;
+      const base = record.base ?? partBase;
+      return withoutMissingReferences(async () => {
+        const { document, pending, revision } = await projectParsedDocument(facade, base, host);
+        const saved = await saveEditorDocument(facade, document, comments, record);
+        document.originalBuffer = saved;
+        record.base = document;
+        pending.clear();
+        parsedStoryRevision = revision;
+        return saved;
+      });
     },
     openDocx: (bytes, digest, generation, seedStories = true) => {
       commentAliases.clear();
@@ -1193,9 +1245,9 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     save: async (source, hostJson, host, comments, record, stories, yieldSave) => {
       const { saveResidentDocument } = await import('./residentSave');
       if (yieldSave) await yieldSave();
-      return saveResidentDocument(
+      return withoutMissingReferences(() => saveResidentDocument(
         session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
-      );
+      ));
     },
     markProjectionStories,
     revisionCount: (excluding) =>

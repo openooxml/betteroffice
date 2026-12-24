@@ -88,12 +88,19 @@ const bytes = new Uint8Array(readFileSync(resolve(
   '../../../../../../crates/docx-edit/tests/fixtures/page-fragments/pages.docx'
 )));
 
-async function longFixture(paragraphs = 205): Promise<Uint8Array> {
+async function longFixture(paragraphs = 205, neutralStyles = false): Promise<Uint8Array> {
   const zip = new JSZip();
   zip.file(
     '[Content_Types].xml',
-    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      (neutralStyles ? '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' : '') +
+      '</Types>'
   );
+  if (neutralStyles) {
+    zip.file('word/_rels/document.xml.rels',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+    zip.file('word/styles.xml', '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>');
+  }
   zip.file(
     '_rels/.rels',
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
@@ -110,6 +117,7 @@ async function longFixture(paragraphs = 205): Promise<Uint8Array> {
 }
 
 const longBytes = await longFixture();
+const neutralLongBytes = await longFixture(undefined, true);
 const font = new Uint8Array(readFileSync(resolve(
   import.meta.dir, '../../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf'
 )));
@@ -6360,7 +6368,7 @@ async function openingEditor(workerPreview = true, viewer = false, options: {
     }
     return facade;
   };
-  const props = { ...initialProps, source: options.source ?? (options.holdFullLayout ? await longFixture(1200) : longBytes),
+  const props = { ...initialProps, source: options.source ?? (options.holdFullLayout ? await longFixture(1200) : neutralLongBytes),
     previewFirstPage: true, workerPreview,
     viewer, workerProposals: viewer, readOnly: viewer };
   const selections: Array<ReturnType<YrsSession['cellSelection']>> = [];
@@ -7453,7 +7461,7 @@ test('a click during hydration preserves A, ArrowLeft, B in order and places the
 });
 
 test('table Tab during hydration follows held input and moves to the next cell', async () => {
-  const zip = await JSZip.loadAsync(longBytes);
+  const zip = await JSZip.loadAsync(neutralLongBytes);
   const xml = await zip.file('word/document.xml')!.async('string');
   const cells = ['Left', 'Right'].map((text) =>
     `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`
@@ -7583,7 +7591,7 @@ test('a click awaiting replacement geometry keeps its paragraph after the canvas
 });
 
 test('a queued drag across cells in one table publishes the cell selection', async () => {
-  const zip = await JSZip.loadAsync(longBytes);
+  const zip = await JSZip.loadAsync(neutralLongBytes);
   const xml = await zip.file('word/document.xml')!.async('string');
   const cells = ['Left', 'Right'].map((text) =>
     `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`

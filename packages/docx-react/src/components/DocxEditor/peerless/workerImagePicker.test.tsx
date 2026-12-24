@@ -1,6 +1,8 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, test } from 'bun:test';
+import { toast } from 'sonner';
 import type { DocxEditorRef } from '../../DocxEditor';
+import { pickPicture, pictureCases, pictureSource } from '../internals/pictureSize.testing';
 import { useWorkerFileIO } from './useWorkerFileIO';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -9,6 +11,24 @@ const { cleanup, renderHook, waitFor } = await import('@testing-library/react');
 const originalImage = globalThis.Image;
 afterEach(() => { cleanup(); globalThis.Image = originalImage; });
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
+
+for (const { shared, fits } of pictureCases) {
+  test(`worker Insert checks picture size (shared=${shared}, fits=${fits})`, async () => {
+    const focus = mock(() => {});
+    const insert = mock(async (_image: Readonly<Record<string, unknown>>) => ({ ok: true as const, status: 'executed' as const }));
+    const hook = renderHook(() => useWorkerFileIO({ collaboration: shared ? {} : undefined },
+      { focus } as unknown as DocxEditorRef, async () => {}, () => ({})));
+    const before = toast.getHistory().length;
+    hook.result.current.pickImage(insert);
+    pickPicture(pictureSource(fits), file => hook.result.current.imageChange({ currentTarget: { files: [file] } } as never));
+    await Promise.resolve();
+    const refused = shared && !fits;
+    expect(insert).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(focus).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(toast.getHistory().slice(before)).toEqual(refused
+      ? [expect.objectContaining({ title: 'The command could not be completed.' })] : []);
+  });
+}
 
 test('worker image picker decodes the picked file into the hybrid image payload', async () => {
   globalThis.Image = class {

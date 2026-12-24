@@ -6,13 +6,25 @@ use serde_json::json;
 
 use crate::{DocumentToolError, Result};
 
+mod anchor;
+#[cfg(feature = "raster")]
+mod check;
+#[cfg(feature = "raster")]
+mod labels;
 mod proposals;
+mod reading;
 #[cfg(feature = "raster")]
 mod render_around;
-
-pub use proposals::*;
 #[cfg(feature = "raster")]
-pub use render_around::{Anchor, Margin, RenderAround, RenderedArea};
+mod render_change;
+
+pub use anchor::Anchor;
+#[cfg(feature = "raster")]
+pub use labels::*;
+pub use proposals::*;
+pub use reading::*;
+#[cfg(feature = "raster")]
+pub use render_around::{Margin, RenderAround, RenderedArea};
 
 pub struct XlsxAgentWorkbook {
     catalog: Mutex<SheetCatalog>,

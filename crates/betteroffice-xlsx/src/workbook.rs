@@ -37,6 +37,7 @@ use self::hidden_sizes::{
     derive_replica_hidden_sizes, derive_source_hidden_sizes, dimension_changes, with_shared_model,
 };
 use self::proposals::{StagedProposal, proposal_edit_is_stale, proposal_targets};
+pub(crate) use self::rich_text::ExportText;
 use self::staging::PreparedCommit;
 
 use std::borrow::Cow;
@@ -53,7 +54,7 @@ use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
     recalc_after_with_recomputed, recalc_after_with_seed,
 };
-use xlsx_model::numfmt::NumberSeparators;
+use xlsx_model::numfmt::FormatConventions;
 use xlsx_model::{
     Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
     DefinedName, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet,
@@ -1989,6 +1990,7 @@ impl Workbook {
                 .as_ref()
                 .map(PackageSlot::materialize)
                 .transpose()?,
+            text: self.export_text(),
             origins: &self.preserved.origins,
             shared_string_cells: &self.preserved.shared_string_cells,
             axes: &self.preserved.axes,
@@ -2192,12 +2194,7 @@ impl Workbook {
 
     pub fn cell(&self, sheet: SheetId, cell: CellRef) -> Result<CellEdit> {
         let names = DefinedFunctionNames::new(&self.model.defined_names);
-        self.cell_shown(
-            sheet,
-            cell,
-            names.visible_from(Some(sheet)),
-            NumberSeparators::default(),
-        )
+        self.cell_shown(sheet, cell, names.visible_from(Some(sheet)), None)
     }
 
     fn cell_shown(
@@ -2205,12 +2202,12 @@ impl Workbook {
         sheet: SheetId,
         cell: CellRef,
         names: FormulaNames<'_>,
-        separators: NumberSeparators,
+        conventions: Option<&FormatConventions>,
     ) -> Result<CellEdit> {
         self.validate_cell(cell)?;
         self.sheet(sheet)?;
         let (input, is_formula) =
-            shown_input_with_separators(&self.model, sheet, cell, names, separators);
+            shown_input_with_separators(&self.model, sheet, cell, names, conventions);
         Ok(CellEdit {
             cell,
             input,
@@ -2258,14 +2255,14 @@ impl Workbook {
     }
 
     pub fn range_cells(&self, sheet: SheetId, range: CellRange) -> Result<Vec<Vec<CellEdit>>> {
-        self.range_cells_with_separators(sheet, range, NumberSeparators::default())
+        self.range_cells_with_separators(sheet, range, None)
     }
 
     fn range_cells_with_separators(
         &self,
         sheet: SheetId,
         range: CellRange,
-        separators: NumberSeparators,
+        conventions: Option<&FormatConventions>,
     ) -> Result<Vec<Vec<CellEdit>>> {
         let (rows, cols) = self.validate_bounded_range(sheet, range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
@@ -2278,7 +2275,7 @@ impl Workbook {
                     sheet,
                     CellRef::new(row, col),
                     names,
-                    separators,
+                    conventions,
                 )?);
             }
             cells.push(row_cells);
@@ -2586,7 +2583,7 @@ impl Workbook {
             input,
             options,
             protection,
-            NumberSeparators::default(),
+            &FormatConventions::default(),
         )
     }
 
@@ -2598,14 +2595,14 @@ impl Workbook {
         input: &str,
         options: CalculationOptions,
         protection: ProtectedSheets,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
     ) -> Result<MutationResult> {
         self.edit_cell_marked(
             CellAddress { sheet, cell },
             input,
             options,
             protection,
-            separators,
+            conventions,
             &mut |_| {},
         )
     }
@@ -2646,7 +2643,7 @@ impl Workbook {
                 input,
                 options,
                 protection,
-                NumberSeparators::default(),
+                &FormatConventions::default(),
                 mark,
             )
         })
@@ -2658,7 +2655,7 @@ impl Workbook {
         input: &str,
         options: CalculationOptions,
         protection: ProtectedSheets,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         self.validate_target(sheet, cell)?;
@@ -2671,7 +2668,7 @@ impl Workbook {
             cell,
             input,
             options.now_serial,
-            separators,
+            conventions,
         );
         state.formula = entered_formula(&self.model, sheet, cell, state.formula)?;
         let header = xlsx_ops::table_header_at(&self.model.tables, sheet, cell).is_some();
@@ -4173,7 +4170,7 @@ impl Workbook {
             sheet,
             viewport,
             Budget::Complete,
-            NumberSeparators::default(),
+            &FormatConventions::default(),
         )
         .map(|(display_list, _)| display_list)
     }
@@ -4189,7 +4186,12 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_frame_with_separators(sheet, viewport, None, NumberSeparators::default())
+        self.display_list_frame_with_separators(
+            sheet,
+            viewport,
+            None,
+            &FormatConventions::default(),
+        )
     }
 
     /// [`Self::display_list_frame_for`] with the frame's conditional formats
@@ -4204,7 +4206,7 @@ impl Workbook {
             sheet,
             viewport,
             Some(clock),
-            NumberSeparators::default(),
+            &FormatConventions::default(),
         )
     }
 
@@ -4214,9 +4216,9 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
         clock: Option<&dyn crate::FrameClock>,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
     ) -> Result<(DisplayList, u32)> {
-        self.display_list_within(sheet, viewport, Budget::Frame(clock), separators)
+        self.display_list_within(sheet, viewport, Budget::Frame(clock), conventions)
     }
 
     fn display_list_within(
@@ -4224,7 +4226,7 @@ impl Workbook {
         sheet: SheetId,
         viewport: &Viewport,
         budget: Budget<'_>,
-        separators: NumberSeparators,
+        conventions: &FormatConventions,
     ) -> Result<(DisplayList, u32)> {
         let sheet_ref = self.sheet(sheet)?;
         validate_viewport(viewport)?;
@@ -4279,7 +4281,7 @@ impl Workbook {
             Some(&geometry),
             Some(MAX_DISPLAY_CELLS),
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
-            separators,
+            conventions,
             |rows, cols| {
                 let (formats, undecided) = self.conditional_effects(sheet, rows, cols, budget);
                 pending = undecided;
@@ -4645,8 +4647,25 @@ impl Workbook {
         let width = ((viewport.width * scale).ceil() as u32).max(1);
         let height = ((viewport.height * scale).ceil() as u32).max(1);
         validate_render_size(width, height)?;
+        let display_list = self.committed_display_list(sheet_ref, sheet, viewport, geometry)?;
+        let display_list = if scale == 1.0 {
+            display_list
+        } else {
+            scaled(display_list, scale)
+        };
+        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+    }
+
+    #[cfg(feature = "raster")]
+    fn committed_display_list(
+        &self,
+        sheet_ref: &Sheet,
+        sheet: SheetId,
+        viewport: &Viewport,
+        geometry: &GridGeometry,
+    ) -> Result<DisplayList> {
         validate_display_region(sheet_ref, geometry, viewport)?;
-        let display_list = build_display_list_with_geometry_and_formats(
+        Ok(build_display_list_with_geometry_and_formats(
             &self.model,
             sheet,
             viewport,
@@ -4660,13 +4679,53 @@ impl Workbook {
                 self.conditional_effects(sheet, rows, cols, Budget::Complete)
                     .0
             },
-        )?;
-        let display_list = if scale == 1.0 {
-            display_list
-        } else {
-            scaled(display_list, scale)
+        )?)
+    }
+
+    /// Lends the display list of the viewport that `plan` picks from the sheet's geometry, without
+    /// pending proposals, with the width the painter draws a text at and the stand-in faces.
+    /// `None` from `plan` reads nothing.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn with_committed_display<T>(
+        &self,
+        sheet: SheetId,
+        plan: impl FnOnce(&GridGeometry) -> Option<Viewport>,
+        read: impl FnOnce(
+            &DisplayList,
+            &dyn Fn(&str, bool, bool, &str, f32) -> f32,
+            Vec<betteroffice_fonts::FontSubstitution>,
+        ) -> T,
+    ) -> Result<Option<T>> {
+        let geometry = self.sheet_geometry(sheet)?;
+        let Some(viewport) = plan(&geometry) else {
+            return Ok(None);
         };
-        self.rasterize_display_list(&display_list, width, height, None, Default::default())
+        validate_viewport(&viewport)?;
+        let list = self.committed_display_list(self.sheet(sheet)?, sheet, &viewport, &geometry)?;
+        #[cfg(feature = "fonts")]
+        let read = {
+            let fonts = self.raster_fonts_with(&list, Default::default())?;
+            let measure = |family: &str, bold: bool, italic: bool, text: &str, size: f32| {
+                fonts.fonts().measure(family, bold, italic, text, size)
+            };
+            read(&list, &measure, fonts.substitutions())
+        };
+        #[cfg(not(feature = "fonts"))]
+        let read = {
+            let report = crate::embedded_report::embedded_report(
+                &list,
+                Default::default(),
+                |_, _, _, _| false,
+            )?;
+            let measure = |_: &str, _: bool, _: bool, text: &str, size: f32| {
+                xlsx_raster::measure_text(text, size)
+            };
+            read(&list, &measure, report)
+        };
+        Ok(Some(read))
     }
 
     /// [`Self::render_sheet`], with `faces` as in [`Self::render_png_with_faces`].
@@ -7843,7 +7902,7 @@ fn edit_cell_state(
         cell,
         input,
         now_serial,
-        NumberSeparators::default(),
+        &FormatConventions::default(),
     )
 }
 
@@ -7854,7 +7913,7 @@ fn edit_cell_state_with_separators(
     cell: CellRef,
     input: &str,
     now_serial: Option<f64>,
-    separators: NumberSeparators,
+    conventions: &FormatConventions,
 ) -> (CellState, Option<Op>) {
     if xlsx_ops::table_header_at(&workbook.tables, sheet, cell).is_some() {
         let style = written_cell_style(workbook, sheet, cell, false);
@@ -7886,7 +7945,7 @@ fn edit_cell_state_with_separators(
         number_format,
         workbook.date_system,
         now_serial,
-        separators,
+        conventions,
     );
     let kept = match &parsed {
         xlsx_ops::ParsedInput::Formula(text) => kept_formula(workbook, sheet, cell, text),
@@ -8265,7 +8324,7 @@ fn shown_input(
     cell: CellRef,
     names: FormulaNames<'_>,
 ) -> (String, bool) {
-    shown_input_with_separators(model, sheet, cell, names, NumberSeparators::default())
+    shown_input_with_separators(model, sheet, cell, names, None)
 }
 
 fn shown_input_with_separators(
@@ -8273,13 +8332,13 @@ fn shown_input_with_separators(
     sheet: SheetId,
     cell: CellRef,
     names: FormulaNames<'_>,
-    separators: NumberSeparators,
+    conventions: Option<&FormatConventions>,
 ) -> (String, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
             Some(formula) => (format!("={}", display_formula(formula, names)), true),
             None => (
-                value_to_input(model, sheet, cell, &stored.value, separators),
+                value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,
             ),
         },
@@ -8292,26 +8351,39 @@ fn value_to_input(
     sheet: SheetId,
     cell: CellRef,
     value: &CellValue,
-    separators: NumberSeparators,
+    conventions: Option<&FormatConventions>,
 ) -> String {
+    let number_format = || {
+        let style = workbook
+            .sheet(sheet)
+            .and_then(|sheet| sheet.effective_style(cell));
+        workbook.styles.format_code_for(style.unwrap_or(0))
+    };
     match value {
         CellValue::Empty => String::new(),
-        CellValue::Number { value } => separators.decimal_text(value.to_string()),
+        CellValue::Number { value } => match conventions {
+            Some(conventions) => {
+                xlsx_ops::date_input(*value, number_format(), workbook.date_system, conventions)
+                    .unwrap_or_else(|| conventions.separators.decimal_text(value.to_string()))
+            }
+            None => value.to_string(),
+        },
         CellValue::Bool { value } => if *value { "TRUE" } else { "FALSE" }.to_string(),
         CellValue::Text { value } => {
-            let style = workbook
-                .sheet(sheet)
-                .and_then(|sheet| sheet.effective_style(cell));
-            let format = workbook
-                .styles
-                .resolved_format(Some(style.unwrap_or(0)))
-                .number_format;
-            let stays_text = [format, xlsx_model::FormatCode::Builtin(0)]
+            let default = FormatConventions::default();
+            let conventions = conventions.unwrap_or(&default);
+            let stays_text = [number_format(), xlsx_model::FormatCode::Builtin(0)]
                 .into_iter()
                 .all(|format| {
                     [None, Some(LEAP_YEAR_SERIAL)].into_iter().all(|now| {
                         matches!(
-                            xlsx_ops::parse_input_with_separators(value, format.clone(), workbook.date_system, now, separators).0,
+                            xlsx_ops::parse_input_with_separators(
+                                value,
+                                format.clone(),
+                                workbook.date_system,
+                                now,
+                                conventions,
+                            ).0,
                             xlsx_ops::ParsedInput::Text(text) if text == *value
                         )
                     })
@@ -8337,13 +8409,7 @@ fn entered_text(
     if let Some(formula) = &stored.formula {
         return ("", format!("={}", display_formula(formula, names)));
     }
-    let input = value_to_input(
-        workbook,
-        sheet,
-        cell,
-        &stored.value,
-        NumberSeparators::default(),
-    );
+    let input = value_to_input(workbook, sheet, cell, &stored.value, None);
     match input.strip_prefix('\'') {
         Some(text) if matches!(stored.value, CellValue::Text { .. }) => ("'", text.to_owned()),
         _ => ("", input),
@@ -8554,7 +8620,10 @@ impl Workbook {
     }
 
     /// The pictures `sheet` draws, anchored where a save places them.
-    fn sheet_pictures(&self, sheet: SheetId) -> Vec<SheetPicture> {
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn sheet_pictures(&self, sheet: SheetId) -> Vec<SheetPicture> {
         let index = sheet.0 as usize;
         let (Some(origin), Some(package)) = (
             self.preserved.origins.get(index).copied().flatten(),

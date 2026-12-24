@@ -32,7 +32,7 @@ import { PeerlessNotes } from './PeerlessNotes';
 import { PeerlessRecovery } from './PeerlessRecovery';
 import { PresentationFailure } from '../components/PresentationFailure';
 import { peerlessClipboard } from './peerlessClipboard';
-import { pastePeerlessPictures } from './peerlessPicturePaste';
+import { capturePeerlessPicturePaste, pastePeerlessPictures } from './peerlessPicturePaste';
 import { PeerlessReview, type PeerlessReviewState } from './PeerlessReview';
 import { peerlessExportPng } from './peerlessFrameSource';
 import { PeerlessPresence } from './PeerlessPresence';
@@ -321,9 +321,14 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     pictureOrigin.current = peerlessInsertionOrigin(presentation);
     if (pictureOrigin.current) picker.current?.click();
   }, [presentation]);
+  const picturePasteOptions = useMemo(() => ({
+    blocked: () => reviewRef.current.diff || reviewRef.current.presenting,
+    onError: (error: Error) => callbacks.current.onError?.(error),
+  }), []);
+  const capturePicturePaste = useCallback(() => presentation && capturePeerlessPicturePaste(presentation, picturePasteOptions),
+    [presentation, picturePasteOptions]);
   const picturePaste = useCallback((event: ClipboardEvent) => presentation
-    ? pastePeerlessPictures(presentation, event, { blocked: () => reviewRef.current.diff || reviewRef.current.presenting,
-      onError: (error) => callbacks.current.onError?.(error) }) : false, [presentation]);
+    ? pastePeerlessPictures(presentation, event, picturePasteOptions) : false, [presentation, picturePasteOptions]);
   const shapes = usePeerlessShapeGestures(selectable ? presentation?.store ?? null : null, { canvas, presentation });
   const linkPress = useRef<{ x: number; y: number; slideId: string; target: TextLinkTarget; released: boolean } | null>(null);
   const clearLinkCursor = useCallback((dragCursor?: string) => {
@@ -425,7 +430,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     }
   }, [presentation]);
   const commands = usePeerlessCommandBinding(presentation, { tool: insertion.tool, setTool: insertion.setTool,
-    openPicture, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng,
+    openPicture, capturePicturePaste, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng,
     fontFamilies: props.fontFamilies }, hiddenToolbarCommands);
   useLayoutEffect(() => {
     if (selectable || !presentation?.current) return;

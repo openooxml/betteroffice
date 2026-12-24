@@ -101,6 +101,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   commentsSidebar?: { open: boolean; control: DocxCommandEnvironment['sidebarControl']; toggle(): void };
   readPositionAtPoint?(x: number, y: number): Promise<import('../types').DocxPointPosition | null>;
   perform?(id: DocxCommandId, args: unknown, clipboardText?: Promise<string>): Promise<DocxCommandResult>;
+  pasteMerged?(): Promise<DocxCommandResult>;
   prepareFontFamily?(family: string): Promise<DocxFontEnvironment | void>;
   /** The worker accepted `environment` from {@link prepareFontFamily}. */
   fontEnvironmentApplied?(environment: DocxFontEnvironment): void;
@@ -696,6 +697,8 @@ export function createPeerlessShellController(initial: Options) {
     focusEditor: () => options.focus(),
   };
   commands.attach(commandBinding);
+  commands.pasteMerged = async () => options.pasteMerged?.() ??
+    { ok: false, failure: { code: 'editor-unavailable', message: translate('commands.reasons.editorUnavailable') } };
   const batchResults = new Map<number, DocxEditResult>();
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();

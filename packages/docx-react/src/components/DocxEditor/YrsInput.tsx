@@ -17,6 +17,7 @@ import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import {
   applyClipboardFragment,
+  clipboardFragmentHasPictures,
   clipboardFragmentIsTextOnly,
   isCellHasNoStoryRefusal,
   sameYrsSelection,
@@ -49,7 +50,8 @@ import {
   yrsSelectionPlainText,
   yrsTableSelectionRange,
 } from './yrsCommands';
-import { clipboardContent, clipboardFragmentHtml } from './internals/clipboardHtml';
+import { clipboardContent, clipboardFragmentHtml, clipboardHasImageFile } from './internals/clipboardHtml';
+import { hasOversizedPicture } from './internals/pictureSize';
 import { cutRefusalFrom, DocxCutRefusedError } from './internals/cutRefused';
 import { toast } from 'sonner';
 import { InputOperationQueue } from './inputOperationQueue';
@@ -97,6 +99,8 @@ export interface YrsInputRef {
   displaySelection(): YrsDisplaySelection | null;
   /** The current selection stays where it is on screen rather than scrolling into view. */
   keepSelectionInPlace(): void;
+  /** The view already shows the current selection and layout, so neither scrolls to the caret. */
+  settleCaretView?(): void;
   applyStoredFormatting(action: YrsStoredFormattingAction): void;
   clearStoredFormatting(): void;
   storedFormatting(): YrsStoredFormatting | null;
@@ -132,6 +136,7 @@ export interface YrsInputProps {
   id?: string;
   enabled: boolean;
   readOnly: boolean;
+  shared?: boolean;
   holdInput?: boolean;
   inputScope?: number;
   /** Theme slot to hex, which a copy resolves theme colours with. */
@@ -326,6 +331,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     id,
     enabled,
     readOnly,
+    shared = false,
     holdInput = false,
     themeColors,
     inputScope,
@@ -1917,12 +1923,18 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     [session, themeColors]
   );
 
-  const pasteMode = useRef({ readOnly, holdInput, isSuggesting });
-  pasteMode.current = { readOnly, holdInput, isSuggesting };
+  const pasteMode = useRef({ readOnly, holdInput, isSuggesting, shared });
+  pasteMode.current = { readOnly, holdInput, isSuggesting, shared };
   const pasteContent = useCallback(
-    (plain: string, content: ReturnType<typeof clipboardContent>) => {
+    (plain: string, content: ReturnType<typeof clipboardContent>, hasPicture = false) => {
       const picture = content instanceof Promise;
       const textOnly = !!content && !picture && clipboardFragmentIsTextOnly(content);
+      const report = (fragment: DocxClipboardFragment | null) => {
+        const mode = pasteMode.current;
+        if (plain || !session || !isCurrentInput(session) || mode.readOnly || mode.holdInput) return;
+        const suggestingOnly = clipboardFragmentHasPictures(fragment) && isBodyFlowStory(session.selection()?.anchor.story ?? story);
+        toast(t(suggestingOnly ? 'commands.reasons.suggestingUnsupported' : 'editor.pasteFailed'));
+      };
       if (content && session && !readOnly && (!isSuggesting || textOnly) && !holdInput) {
         verticalCaretGoalRef.current.reset();
         dispatchCaretInput();
@@ -1934,15 +1946,20 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           const fragment = picture ? await content : content;
           if (picture) {
             const mode = pasteMode.current;
-            if (!isCurrentInput(session) || mode.readOnly || mode.holdInput || mode.isSuggesting ||
+            if (!isCurrentInput(session) || mode.readOnly || mode.holdInput ||
                 composingRef.current || compositionPendingRef.current || target() !== before) return;
+            if (mode.isSuggesting) return report(fragment);
           }
-          if (!fragment) return insertText(plain, undefined, false, true);
+          if (!fragment) {
+            report(null);
+            return insertText(plain, undefined, false, true);
+          }
           const current = ensureSelection();
           const map = current ? inputPositionMap(current.anchor.story) : null;
           if (!current || !map) return;
           const range = toRange(current, map);
           if (!textOnly && !isBodyFlowStory(range.story)) {
+            if (hasPicture) report(null);
             return insertText(plain, undefined, false, true);
           }
           try {
@@ -1950,7 +1967,12 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
               for (const table of paragraph.tables ?? []) session.validateTableFragment(table);
             }
           } catch {
+            if (hasPicture) report(null);
             return insertText(plain, undefined, false, true);
+          }
+          if (pasteMode.current.shared && hasOversizedPicture(fragment)) {
+            toast(t('editor.pasteFailed'));
+            return;
           }
           session.addUndoBoundary();
           try {
@@ -1963,9 +1985,14 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         }, 'mutation');
         return;
       }
+      if (hasPicture && holdInput && !readOnly) toast(t('editor.pasteFailed'));
+      if (hasPicture && session && !readOnly && !holdInput) {
+        if (picture) void content.then(report);
+        else report(content);
+      }
       insertText(plain);
     },
-    [dispatchCaretInput, enqueueInputOperation, ensureSelection, finishMutation, holdInput, inputPositionMap, insertText, isCurrentInput, isSuggesting, readOnly, session, suggestingAuthor]
+    [dispatchCaretInput, enqueueInputOperation, ensureSelection, finishMutation, holdInput, inputPositionMap, insertText, isCurrentInput, isSuggesting, readOnly, session, story, suggestingAuthor, t]
   );
 
   const handlePaste = useCallback(
@@ -1975,7 +2002,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       const gesture = takeClipboardGesture(event.currentTarget);
       if (gesture === 'ignore') return;
       const content = gesture === 'plain' ? null : clipboardContent(event.clipboardData, prevented);
-      pasteContent(event.clipboardData.getData('text/plain'), content);
+      const plain = event.clipboardData.getData('text/plain');
+      const hasPicture = !plain && !prevented && gesture !== 'plain' &&
+        (content instanceof Promise || clipboardFragmentHasPictures(content) || clipboardHasImageFile(event.clipboardData));
+      pasteContent(plain, content, hasPicture);
     },
     [pasteContent]
   );
@@ -2220,6 +2250,11 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       keepSelectionInPlace() {
         quietSelectionRef.current = session?.selection() ?? null;
       },
+      settleCaretView() {
+        lastCaretScrollSelectionRef.current = session?.selection() ?? null;
+        revealedLayoutCommitRef.current = layoutCommit;
+        pendingLocalCaretRevealRef.current = null;
+      },
       applyStoredFormatting,
       clearStoredFormatting() {
         const current = ensureSelection();
@@ -2252,6 +2287,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       hasHeldInput,
       insertText,
       isCurrentInput,
+      layoutCommit,
       queueSelection,
       deleteSelection,
       hasTextRange,

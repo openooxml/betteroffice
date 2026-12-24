@@ -1,17 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::crop::{CropPlan, plan_crop};
-use crate::{DocumentToolError, Result};
-
-/// CSS pixels from the top left of a page, slide, or sheet.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
+use crate::crop::{CropPlan, plan_crop, png_size};
+use crate::{DocumentToolError, PageRect, Rect, Result};
 
 pub(crate) fn union(rects: &[Rect]) -> Rect {
     let left = rects
@@ -54,15 +44,6 @@ impl Default for Margin {
     fn default() -> Self {
         Self::Px(0.0)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PageRect {
-    /// One-based page or slide number.
-    pub page: u32,
-    pub bounds: Rect,
-    pub rects: Vec<Rect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,12 +120,36 @@ pub struct RenderedArea {
     pub height: u32,
     pub warnings: Vec<String>,
     pub bounds: Rect,
-    /// The whole anchor, which may reach past `bounds` where it hangs over the page edge.
+    /// The whole anchor, which may reach past `bounds` where it hangs over the page edge. Empty
+    /// for a whole page.
     pub anchor_bounds: Vec<Rect>,
     pub scale: f32,
 }
 
 impl RenderedArea {
+    /// A whole page. `page` is its number and the number of pages.
+    pub(crate) fn whole(
+        png: Vec<u8>,
+        page: (u32, u32),
+        bounds: Rect,
+        scale: f32,
+        warnings: Vec<String>,
+    ) -> Result<Self> {
+        let (width, height) =
+            png_size(&png).ok_or_else(|| DocumentToolError::engine("invalid PNG header"))?;
+        Ok(Self {
+            png,
+            page: page.0,
+            page_count: page.1,
+            width,
+            height,
+            warnings,
+            bounds,
+            anchor_bounds: Vec::new(),
+            scale,
+        })
+    }
+
     pub(crate) fn from_page(
         bytes: &[u8],
         hit: PageRect,

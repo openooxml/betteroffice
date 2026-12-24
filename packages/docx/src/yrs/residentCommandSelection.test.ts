@@ -735,6 +735,59 @@ test('d2a_region_navigation_uses_header_footer_and_note_geometry', () => {
   }
 });
 
+test('a_press_names_the_note_it_hits_and_the_page_it_hits_it_on', () => {
+  const arm = fakeArm({ body: ['Body'], 'hf:head': ['Header'], 'fn:7': ['Note'], 'fn:9': ['Other'] });
+  const index = new DisplayPositionIndex({
+    ...arm.engine.geometryReader, selectionText: arm.engine.selectionText, resolveComment: arm.engine.resolveComment,
+  });
+  const pos = (story: string) => index.positionOf({ story, paraId: `${story}-0`, offset: 2 }, story)!;
+  const hits: Record<string, ReturnType<queryModule.DisplayListQueries['hitTestRegions']>> = {
+    body: { region: 'body', pos: pos('body'), target: 'text' },
+    header: { region: 'header', rId: 'head', pos: pos('hf:head'), target: 'text' },
+    note: { region: 'footnote', noteId: 7, pos: pos('fn:7'), target: 'text' },
+    other: { region: 'footnote', noteId: 9, pos: pos('fn:9'), target: 'text' },
+    nothing: null,
+  };
+  const page = (pageIndex: number): DisplayPage => ({ pageIndex, width: 600, height: 800, primitives: [] });
+  const frame = fakeFrame([page(0), page(1)]);
+  let hit = hits.nothing!;
+  const queries = spyOn(queryModule, 'createDisplayListQueries').mockReturnValue(fakeQueries({
+    hitTestRegions: () => hit, visualLinesOnPage: () => [],
+  }));
+  const press = (from: DocxCommandSelection, at: string, pageIndex: number, { shift = false, clickCount = 1, pageId = String(pageIndex + 1) } = {}) => {
+    arm.state.selection = from;
+    hit = hits[at]!;
+    const intent = command(arm, 'selectPoint', {
+      page: { pageId, pageIndex }, x: 50, y: 80, layoutRevision: 0, frameEpoch: 1, clickCount,
+      modifiers: { shift, alt: false, ctrl: false, meta: false },
+    }) as DocxSelectionCommandIntent;
+    return resolveDocxSelectionIntent({ engine: arm.engine, state: arm.state, command: intent, context: context(arm, intent),
+      readLayout: () => ({ frame, layoutRevision: 0 }) });
+  };
+  const body = selection('body-0', 1), header = selection('hf:head-0', 0, 0, 'hf:head'), caret = selection('fn:7-0', 2, 2, 'fn:7');
+  const shift = { shift: true };
+  try {
+    expect(press(caret, 'note', 1).selection).toEqual(caret);
+    for (const [name, resolved, note] of [
+      ['press in a note', press(body, 'note', 0), ['fn:7', 0]],
+      ['Shift press from the body into a note', press(body, 'note', 0, shift), null],
+      ['press in the body', press(caret, 'body', 1), null],
+      ['Shift press in the body', press(caret, 'body', 1, shift), null],
+      ['press exactly at the caret', press(caret, 'note', 0), ['fn:7', 0]],
+      ['press exactly at the caret on the next page', press(caret, 'note', 1), ['fn:7', 1]],
+      ['Shift press on the next page of the note', press(caret, 'note', 1, shift), ['fn:7', 1]],
+      ['press in another note', press(caret, 'other', 1), ['fn:9', 1]],
+      ['Shift press in another note', press(caret, 'other', 1, shift), null],
+      ['press in a note from an open header', press(header, 'note', 1), ['fn:7', 1]],
+      ['Shift press in a note from an open header', press(header, 'note', 1, shift), null],
+      ['press in a header', press(caret, 'header', 0), null],
+      ['press on a page without text', press(caret, 'nothing', 1), null],
+      ['press on a page drawn anew', press(caret, 'note', 5, { pageId: 'gone' }), ['fn:7', 1]],
+      ['double click in a note', press(body, 'note', 1, { clickCount: 2 }), ['fn:7', 1]],
+    ] as const) expect([name, resolved.note ?? null]).toEqual([name, note && { story: note[0], pageIndex: note[1] }]);
+  } finally { queries.mockRestore(); }
+});
+
 test('d2a_character_and_word_navigation_reads_only_the_active_paragraph', () => {
   const arm = fakeArm({ body: ['Start', 'Alpha 😀 beta', 'Last'] });
   const frame = fakeFrame([]);

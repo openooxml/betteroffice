@@ -1,6 +1,6 @@
 import type { MethodPolicies } from '@betteroffice/shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { NumberSeparators, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 
@@ -34,7 +34,7 @@ type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteM
 
 export type WorkbookReplayOp = {
   [K in WorkbookReplayMethod]: { method: K; args: WorkbookReplayArgs<K> }
-}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext; numberSeparators?: NumberSeparators };
+}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext; formatConventions?: FormatConventions };
 
 export interface WorkbookReplayEnvelope {
   sequence: number;
@@ -345,14 +345,34 @@ function capturedBorder(value: unknown): boolean {
   return record(value) && ['left', 'right', 'top', 'bottom'].every((side) => capturedEdge(value[side]));
 }
 
-export function validNumberSeparators(value: unknown): value is NumberSeparators {
+const dateFields = new Set(['language', 'shortDate', 'longDate', 'time', 'months', 'monthsGenitive', 'monthsShort', 'weekdays', 'weekdaysShort']);
+
+function dateField(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 80;
+}
+
+function dateNames(value: unknown, size: number): boolean {
+  return value === undefined || Array.isArray(value) && value.length === size &&
+    Object.keys(value).length === size && Array.from(value).every(dateField);
+}
+
+function validDates(value: unknown): boolean {
+  return record(value) && Object.keys(value).every(key => dateFields.has(key)) &&
+    dateField(value.language) && dateField(value.shortDate) && dateField(value.longDate) && dateField(value.time) &&
+    dateNames(value.months, 12) && dateNames(value.monthsGenitive, 12) && dateNames(value.monthsShort, 12) &&
+    dateNames(value.weekdays, 7) && dateNames(value.weekdaysShort, 7);
+}
+
+export function validFormatConventions(value: unknown): value is FormatConventions {
   return record(value) && typeof value.decimal === 'string' && /^[.,٫]$/u.test(value.decimal) &&
-    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group;
+    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group &&
+    Object.keys(value).every(key => key === 'decimal' || key === 'group' || key === 'dates') &&
+    (value.dates === undefined || validDates(value.dates));
 }
 
 function validOp(value: unknown): boolean {
   if (!record(value) || !Array.isArray(value.args)) return false;
-  if (value.numberSeparators !== undefined && (value.method !== 'editCell' || !validNumberSeparators(value.numberSeparators))) return false;
+  if (value.formatConventions !== undefined && (value.method !== 'editCell' || !validFormatConventions(value.formatConventions))) return false;
   const args = Array.from(value.args);
   switch (value.method) {
     case 'editCell':
@@ -431,8 +451,8 @@ export function applyWorkbookReplayOp(
   handle: WorkbookHandle, op: WorkbookReplayOp
 ): WorkbookReplayReply['result'] {
   switch (op.method) {
-    case 'editCell': return op.numberSeparators
-      ? handle.editCell(...op.args, { numberSeparators: op.numberSeparators }) : handle.editCell(...op.args);
+    case 'editCell': return op.formatConventions
+      ? handle.editCell(...op.args, { formatConventions: op.formatConventions }) : handle.editCell(...op.args);
     case 'editCells': return handle.editCells(...op.args);
     case 'applyEdits': return handle.applyEdits(...op.args);
     case 'applyOps': return handle.applyOps(...op.args);

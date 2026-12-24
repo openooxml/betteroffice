@@ -810,7 +810,8 @@ export function submitPasteFragment(
   admission: PeerlessInputAdmission,
   fragment: DocxClipboardFragment,
   options: PeerlessAdmissionOptions,
-  onRefused: () => void
+  onRefused: () => void,
+  merge = false
 ): PeerlessAdmissionResult {
   const watch = (result: PeerlessAdmissionResult): void => {
     if (result.status === 'submitted') {
@@ -819,7 +820,7 @@ export function submitPasteFragment(
       void result.released.then(watch, () => {});
     }
   };
-  const submission = admitIntent(admission, { kind: 'pasteFragment', payload: { fragment } }, options);
+  const submission = admitIntent(admission, { kind: 'pasteFragment', payload: { fragment, ...(merge ? { merge: true as const } : {}) } }, options);
   watch(submission);
   return submission;
 }
@@ -965,7 +966,7 @@ function latestSelection(session: DocxWorkerEditSession<PeerlessEchoIntent>, vie
     ? session.state.selection : snapshot.workerSelection;
 }
 
-function isCollapsed(selection: DocxCommandSelection | null | undefined): boolean {
+export function isCollapsed(selection: DocxCommandSelection | null | undefined): boolean {
   return !!selection && selection.anchor.story === selection.focus.story &&
     selection.anchor.paraId === selection.focus.paraId && selection.anchor.offset === selection.focus.offset;
 }

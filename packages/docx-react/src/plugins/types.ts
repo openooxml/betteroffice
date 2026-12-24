@@ -312,7 +312,20 @@ export interface DocxPluginNavigation {
    */
   scrollToParagraph(
     target: { story: string; paraId: string },
-    options: { expectVersion: string; focus?: boolean }
+    options: {
+      expectVersion: string;
+      focus?: boolean;
+      /**
+       * Where the paragraph's first line goes in the space below `offset`: at the top, in the
+       * middle, or only as far as needed. Without both options the editor uses its default place.
+       */
+      block?: 'start' | 'center' | 'nearest';
+      /**
+       * Top inset in CSS pixels, 0 by default, for example a sticky toolbar's height. Supplying
+       * only an inset selects start alignment; a negative or non-finite inset counts as 0.
+       */
+      offset?: number;
+    }
   ): Promise<
     | { ok: true }
     | DocxPluginRefusal

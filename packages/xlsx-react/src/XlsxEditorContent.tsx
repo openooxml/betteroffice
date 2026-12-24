@@ -1,4 +1,4 @@
-import { numberSeparators, type NumberSeparators } from './formatLocale';
+import { formatConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
@@ -448,8 +448,8 @@ export interface XlsxInThreadHostFunctions {
   recalculate(): Promise<CalculationStatus>;
 }
 
-function editableCell(handle: WorkbookHandle, sheet: number, row: number, col: number, separators?: NumberSeparators) {
-  return separators ? handle.rangeCells(sheet, `${columnLetter(col)}${row + 1}`, separators)[0][0] : handle.cell(sheet, row, col);
+function editableCell(handle: WorkbookHandle, sheet: number, row: number, col: number, conventions?: FormatConventions) {
+  return conventions ? handle.rangeCells(sheet, `${columnLetter(col)}${row + 1}`, conventions)[0][0] : handle.cell(sheet, row, col);
 }
 
 export function XlsxEditorContent({
@@ -490,7 +490,7 @@ export function XlsxEditorContent({
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
 }) {
   const { t, lang } = useTranslation();
-  const separators = useMemo(() => numberSeparators(formatLocale), [formatLocale]);
+  const conventions = useMemo(() => formatConventions(formatLocale), [formatLocale]);
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
@@ -652,9 +652,9 @@ export function XlsxEditorContent({
       col,
       value,
       source,
-      numberSeparators: coordinator.draft ? coordinator.draft.numberSeparators : separators,
+      formatConventions: coordinator.draft ? coordinator.draft.formatConventions : conventions,
     }),
-    [coordinator, separators]
+    [coordinator, conventions]
   );
 
   const showDraft = useCallback((draft: InputDraft) => {
@@ -1321,7 +1321,7 @@ export function XlsxEditorContent({
     let dl: DisplayList;
     if (handle) {
       try {
-        dl = handle.displayList(separators ? { ...viewport, numberSeparators: separators } : viewport);
+        dl = handle.displayList(conventions ? { ...viewport, formatConventions: conventions } : viewport);
       } catch (paintError) {
         failPaint(paintError);
         return;
@@ -1376,7 +1376,7 @@ export function XlsxEditorContent({
     for (const waiter of waiters) if (covers(painted, waiter.mark)) waiter.resolve(true);
     releaseReady(pendingReadyRef, handle);
     return dl;
-  }, [activeSheet, paintWithDefaultFonts, presentGrid, t, zoom, separators]);
+  }, [activeSheet, paintWithDefaultFonts, presentGrid, t, zoom, conventions]);
 
   // paint loop: repaint on scroll/resize (rAF-coalesced) and whenever the open
   // workbook, active sheet, or a mutation (revision) changes the pixels.
@@ -1441,11 +1441,11 @@ export function XlsxEditorContent({
       return;
     }
     try {
-      setFocusedCell(editableCell(handle, activeSheet, selection.focus.row, selection.focus.col, separators));
+      setFocusedCell(editableCell(handle, activeSheet, selection.focus.row, selection.focus.col, conventions));
     } catch {
       setFocusedCell(null);
     }
-  }, [selection, sheetInfo, activeSheet, revision, separators]);
+  }, [selection, sheetInfo, activeSheet, revision, conventions]);
 
   // clear a stuck drag if the mouse is released outside the grid.
   useEffect(() => {
@@ -1627,7 +1627,7 @@ export function XlsxEditorContent({
       if (!handle) return false;
       if (readOnlyRef.current) return true;
       try {
-        const current = () => editableCell(handle, draft.sheet, draft.row, draft.col, draft.numberSeparators).input;
+        const current = () => editableCell(handle, draft.sheet, draft.row, draft.col, draft.formatConventions).input;
         if (current() === draft.value) return true;
         const source = draft.source === 'cell' ? 'cell-editor' : 'formula-bar';
         const gated = gateOutcome(gateWrites(editGate, handle, draft.sheet,
@@ -1636,7 +1636,7 @@ export function XlsxEditorContent({
         if (!Array.isArray(gated)) return gated;
         const [{ input }] = gated;
         if (current() !== input) {
-          const options = draft.numberSeparators && { numberSeparators: draft.numberSeparators };
+          const options = draft.formatConventions && { formatConventions: draft.formatConventions };
           applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input, options));
         }
         return true;
@@ -1916,7 +1916,7 @@ export function XlsxEditorContent({
       let value = seed ?? '';
       if (seed === undefined) {
         try {
-          value = editableCell(handle, activeSheetRef.current, row, col, separators).input;
+          value = editableCell(handle, activeSheetRef.current, row, col, conventions).input;
         } catch {
           value = '';
         }
@@ -1924,7 +1924,7 @@ export function XlsxEditorContent({
       setEditing({ row, col, value });
       coordinator.setDraft(draftFor('cell', row, col, value));
     },
-    [selectionRef, activeSheetRef, readOnly, coordinator, draftFor, cellEditable, separators]
+    [selectionRef, activeSheetRef, readOnly, coordinator, draftFor, cellEditable, conventions]
   );
 
   // commit the open editor, optionally stepping the selection like excel. the

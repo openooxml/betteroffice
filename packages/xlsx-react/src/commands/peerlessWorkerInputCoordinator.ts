@@ -44,6 +44,13 @@ function deferred<T>() {
   };
 }
 
+function inputConventions({ formatConventions }: InputDraft, input: string) {
+  if (!formatConventions?.dates) return formatConventions ? { formatConventions } : {};
+  const { language, shortDate, longDate, time, months, monthsGenitive, monthsShort } = formatConventions.dates;
+  const names = /\p{L}/u.test(input) && /\d/.test(input) ? { months, monthsGenitive, monthsShort } : {};
+  return { formatConventions: { ...formatConventions, dates: { language, shortDate, longDate, time, ...names } } };
+}
+
 function sameCell(a: InputDraft, b: InputDraft): boolean {
   return (
     a.generation === b.generation &&
@@ -681,7 +688,7 @@ export function createPeerlessWorkerInputCoordinator(
       try {
         const target = options.target ?? hooks.draftTarget?.(value) ?? hooks.target(value.sheet, value.row, value.col);
         const edit = (input: string): PeerlessWorkerCommandInput => ({ kind: 'editCell', payload: {
-          ...value.numberSeparators && { numberSeparators: value.numberSeparators },
+          ...inputConventions(value, input),
           args: [value.sheet, value.row, value.col, input], target,
         } });
         const gated = hooks.gateCommit?.(value, target) ?? null;
@@ -816,7 +823,7 @@ export function createPeerlessWorkerInputCoordinator(
         const captured = captureComposition(finished);
         const target = hooks.draftTarget?.(captured) ?? hooks.target(captured.sheet, captured.row, captured.col);
         return { kind: 'editCell', payload: {
-          ...captured.numberSeparators && { numberSeparators: captured.numberSeparators },
+          ...inputConventions(captured, captured.value),
           args: [captured.sheet, captured.row, captured.col, captured.value], target,
         } };
       }, run: () => {

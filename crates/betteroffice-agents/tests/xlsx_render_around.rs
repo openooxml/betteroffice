@@ -231,7 +231,7 @@ fn render_around_refuses_sheets_with_frozen_panes() {
     assert_eq!(error.code, "UNSUPPORTED");
     assert_eq!(
         error.message,
-        "render_around does not support sheets with frozen panes"
+        "sheets with frozen panes are not supported yet"
     );
 }
 

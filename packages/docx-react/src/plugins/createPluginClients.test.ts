@@ -143,12 +143,12 @@ async function setup(
       events.push('flush');
       await options.flush?.();
     },
-    syncYrsInputState: (docChanged: boolean, stories?: readonly string[]) => {
-      events.push(`sync:${docChanged}:${stories?.join(',') ?? '*'}`);
+    syncYrsInputState: (docChanged: boolean, stories?: readonly string[], options?: { keepInPlace?: boolean }) => {
+      events.push(`sync:${docChanged}:${stories?.join(',') ?? '*'}${options?.keepInPlace ? ':in-place' : ''}`);
       return true;
     },
-    revealDisplayPosition: (position: number) => {
-      events.push(`scroll:${position}`);
+    revealDisplayPosition: (position: number, _signal?: AbortSignal, alignment?: object) => {
+      events.push(`scroll:${position}${alignment ? `:${JSON.stringify(alignment)}` : ''}`);
       return state.anchorReady ? state.reveal : 'unsupported';
     },
     focus: () => events.push('focus'),
@@ -537,6 +537,17 @@ describe('plugin read and navigation clients', () => {
       expect(worker.flush).not.toHaveBeenCalled();
       expect(env.events).toEqual([]);
     });
+  });
+
+  test('navigation passes the alignment on and keeps the caret from scrolling after it', async () => {
+    const env = await setup();
+    routeWorker(env);
+    const target = { story: 'body', paraId: '00000002' };
+    const options = { expectVersion: env.session.version(), focus: true, block: 'start' as const, offset: 12 };
+    const jump = env.clients.navigation.scrollToParagraph(target, options);
+    options.offset = 99;
+    expect(await jump).toEqual({ ok: true });
+    expect(env.events).toEqual(['scroll:42:{"block":"start","offset":12}', 'sync:false:*:in-place', 'focus']);
   });
 
   test('navigation with focus waiting for the editor peer refuses with input-failed when the open fails and completes after the owner starts the peer, without starting it', async () => {

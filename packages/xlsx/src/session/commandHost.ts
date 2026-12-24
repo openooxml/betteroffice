@@ -18,10 +18,7 @@ import {
 } from './commandProtocol';
 import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 
-function projectionEquals(
-  previous: WorkbookCommandSelection | Partial<WorkbookEditState> | undefined,
-  next: WorkbookCommandSelection | Partial<WorkbookEditState> | undefined
-): boolean {
+function projectionEquals<T>(previous: T, next: T): boolean {
   return previous === next || JSON.stringify(previous) === JSON.stringify(next);
 }
 
@@ -161,8 +158,7 @@ export function createWorkbookCommandHost(options: {
         previous.sheet === request.sheet && previous.zoom === request.zoom && previous.dpr === request.dpr &&
         previous.viewport.x === request.viewport.x && previous.viewport.y === request.viewport.y &&
         previous.viewport.width === request.viewport.width && previous.viewport.height === request.viewport.height &&
-        previous.viewport.numberSeparators?.decimal === request.viewport.numberSeparators?.decimal &&
-        previous.viewport.numberSeparators?.group === request.viewport.numberSeparators?.group) return undefined;
+        projectionEquals(previous.viewport.formatConventions, request.viewport.formatConventions)) return undefined;
       const paint = options.frame(request, coversThroughSeq);
       represented = { version: paint.version, request: structuredClone(request) };
       pendingVisual = false;

@@ -194,7 +194,7 @@ pub struct FindRequest {
     /// Restricts the search to one rectangle. Takes precedence over `sheet_ids`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<RangeTarget>,
-    /// Omit or pass `values` to search the display text of every stored cell; `formulas`
+    /// Omit or pass `values` to search the formatted text of every stored cell; `formulas`
     /// searches the entered text the formula bar shows, `=` and formula source included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look_in: Option<ReplaceLookIn>,
@@ -213,7 +213,7 @@ pub struct FindRequest {
 #[serde(rename_all = "camelCase")]
 pub struct FindMatch {
     pub cell: CellTarget,
-    /// The cell's whole display text.
+    /// The cell's whole formatted text.
     pub text: String,
 }
 
@@ -914,7 +914,7 @@ impl Workbook {
         }
     }
 
-    /// Finds cells whose display text contains `request.text`, ignoring case unless
+    /// Finds cells whose formatted text contains `request.text`, ignoring case unless
     /// `match_case`, with the version they were read at. `Err` is an internal failure.
     pub fn find_text(&self, request: &FindRequest) -> Result<FindOutcome> {
         let version = self.version();

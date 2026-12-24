@@ -1,11 +1,12 @@
+use crate::canvas::Canvas;
 use crate::{DocumentToolError, Result};
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 const MAX_SURFACE_DIM: u32 = 16_384;
-const MAX_SURFACE_PIXELS: u64 = 16_777_216;
+pub(crate) const MAX_SURFACE_PIXELS: u64 = 16_777_216;
 
-fn surface_fits(width: u32, height: u32) -> bool {
+pub(crate) fn surface_fits(width: u32, height: u32) -> bool {
     width <= MAX_SURFACE_DIM
         && height <= MAX_SURFACE_DIM
         && u64::from(width) * u64::from(height) <= MAX_SURFACE_PIXELS
@@ -26,54 +27,7 @@ pub(crate) fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn crop_png(bytes: &[u8], x: u32, y: u32, width: u32, height: u32) -> Result<Vec<u8>> {
-    let (full_width, full_height) =
-        png_size(bytes).ok_or_else(|| DocumentToolError::engine("invalid PNG header"))?;
-    if !surface_fits(full_width, full_height) {
-        return Err(DocumentToolError::new(
-            "PAGE_TOO_LARGE",
-            "source image exceeds the crop size limits",
-        ));
-    }
-    let fits = |origin: u32, extent: u32, limit: u32| {
-        extent > 0 && origin.checked_add(extent).is_some_and(|end| end <= limit)
-    };
-    if !fits(x, width, full_width) || !fits(y, height, full_height) {
-        return Err(DocumentToolError::engine(
-            "crop rectangle lies outside the image",
-        ));
-    }
-    let limits = png::Limits {
-        bytes: MAX_SURFACE_PIXELS as usize * 4,
-    };
-    let mut reader = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), limits)
-        .read_info()
-        .map_err(DocumentToolError::engine)?;
-    let (color, depth) = reader.output_color_type();
-    if color != png::ColorType::Rgba || depth != png::BitDepth::Eight {
-        return Err(DocumentToolError::engine("crop needs an 8-bit RGBA PNG"));
-    }
-    let row = full_width as usize * 4;
-    let mut pixels = vec![0; row * full_height as usize];
-    reader
-        .next_frame(&mut pixels)
-        .map_err(DocumentToolError::engine)?;
-    let mut cropped = Vec::with_capacity(width as usize * height as usize * 4);
-    for line in y..y + height {
-        let start = line as usize * row + x as usize * 4;
-        cropped.extend_from_slice(&pixels[start..start + width as usize * 4]);
-    }
-    let mut data = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut data, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        let mut writer = encoder.write_header().map_err(DocumentToolError::engine)?;
-        writer
-            .write_image_data(&cropped)
-            .map_err(DocumentToolError::engine)?;
-    }
-    Ok(data)
+    Canvas::decode(bytes)?.cut(x, y, width, height)?.encode()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,6 +41,23 @@ pub(crate) struct CropPlan {
 }
 
 const SIZE_ERROR: &str = "the area does not fit the size limits";
+
+pub(crate) fn check_scale(scale: f32) -> Result<()> {
+    if scale.is_finite() && scale > 0.0 {
+        return Ok(());
+    }
+    Err(DocumentToolError::new(
+        "INVALID_SCALE",
+        "scale must be finite and positive",
+    ))
+}
+
+pub(crate) fn check_size(width: u32, height: u32) -> Result<()> {
+    if surface_fits(width, height) {
+        return Ok(());
+    }
+    Err(DocumentToolError::new("PAGE_TOO_LARGE", SIZE_ERROR))
+}
 
 impl CropPlan {
     pub(crate) fn crop(&self, bytes: &[u8]) -> Result<Vec<u8>> {
@@ -103,12 +74,7 @@ pub(crate) fn plan_crop(
     max_height: Option<u32>,
     page_pixels: impl Fn(f32) -> (u32, u32),
 ) -> Result<CropPlan> {
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(DocumentToolError::new(
-            "INVALID_SCALE",
-            "scale must be finite and positive",
-        ));
-    }
+    check_scale(scale)?;
     if !margin.is_finite() || margin < 0.0 {
         return Err(DocumentToolError::new(
             "INVALID_ARGUMENT",

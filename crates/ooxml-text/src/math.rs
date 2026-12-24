@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 mod latex;
 #[doc(hidden)]
-pub use latex::{Equation, omml_to_latex};
+pub use latex::{Equation, math_delimiter, math_neighbours, omml_to_latex};
 
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const SCRIPT_SCALE: f32 = 0.7;

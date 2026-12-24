@@ -2,17 +2,30 @@ use betteroffice_docx::Document;
 
 use crate::Result;
 
+mod anchor;
+#[cfg(feature = "raster")]
+mod check;
+#[cfg(feature = "raster")]
+mod labels;
+#[cfg(feature = "raster")]
+mod names;
 mod proposals;
+mod reading;
 #[cfg(feature = "raster")]
 mod render_around;
-
-pub use proposals::*;
 #[cfg(feature = "raster")]
-pub use render_around::Anchor;
+mod render_change;
+
+pub use anchor::Anchor;
+#[cfg(feature = "raster")]
+pub use labels::*;
+pub use proposals::*;
+pub use reading::*;
 
 pub struct DocxAgentDocument {
     document: Document,
     proposals: proposals::Store,
+    reading: std::sync::Mutex<reading::Cache>,
 }
 
 pub fn open_docx(bytes: &[u8]) -> Result<DocxAgentDocument> {
@@ -23,6 +36,7 @@ pub fn attach_docx(document: Document) -> DocxAgentDocument {
     DocxAgentDocument {
         document,
         proposals: proposals::Store::default(),
+        reading: Default::default(),
     }
 }
 
@@ -32,6 +46,7 @@ impl DocxAgentDocument {
     }
 
     pub fn document_mut(&mut self) -> &mut Document {
+        self.reading = Default::default();
         &mut self.document
     }
 

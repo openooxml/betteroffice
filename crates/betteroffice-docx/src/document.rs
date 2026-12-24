@@ -555,11 +555,21 @@ impl Document {
     /// Only direct Markdown export includes the text of text boxes and the state
     /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown(&self, options: &ExportOptions) -> Result<MarkdownContent> {
+        self.export_markdown_with_options(options, &MarkdownOptions::default())
+    }
+
+    /// [`Document::export_markdown`] with Markdown options. The smaller `max_bytes` applies.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &ExportOptions,
+        markdown_options: &MarkdownOptions,
+    ) -> Result<MarkdownContent> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             Ok(export_package_markdown(
                 self.envelope(),
                 &self.original_parts,
                 options,
+                markdown_options,
             )?)
         })
     }
@@ -632,10 +642,21 @@ impl Document {
         }
     }
 
+    fn prepare_layout_input(&self, input: &mut LayoutInput) {
+        input.options.document_has_notes.get_or_insert_with(|| {
+            self.model
+                .footnotes
+                .iter()
+                .chain(&self.model.endnotes)
+                .any(|note| !note.is_separator())
+        });
+        input.clamp_column_counts();
+    }
+
     #[cfg(feature = "fonts")]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            input.clamp_column_counts();
+            self.prepare_layout_input(&mut input);
             let requirements =
                 self.font_requirements(input.measured.iter().map(|measured| &measured.block));
             let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -732,7 +753,7 @@ impl Document {
     #[cfg(not(feature = "fonts"))]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            input.clamp_column_counts();
+            self.prepare_layout_input(&mut input);
             let layout = docx_layout::compute_layout_input(&mut input)?;
             let display_list =
                 docx_layout::build_display_list(&input, &layout).map_err(Error::DisplayList)?;
@@ -2097,6 +2118,28 @@ mod session_save_tests {
         let unchanged = [first_paragraph(), paragraph("0000000B", &run("Charlie"))];
         let unchanged: Vec<&str> = unchanged.iter().map(String::as_str).collect();
         assert_plan_keeps(&document, &unchanged, "Delta edited twice");
+    }
+
+    #[test]
+    fn model_layout_without_styles_uses_the_paragraph_mark_size_for_unsized_text() {
+        let document = open_with(&document_xml(
+            r#"<w:p><w:pPr><w:rPr><w:sz w:val="36"/></w:rPr></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>"#,
+        ));
+        let package = crate::requirements::layout_package(document.model()).unwrap();
+        let request = docx_edit::layout_request::region_layout_request(&package, 0.0);
+        let env = serde_json::from_value(request["renderEnv"].clone()).unwrap();
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(
+            engine.doc(),
+            document.envelope(),
+            document.original_parts.clone(),
+            document.source_bytes(),
+            document.source_depth,
+        )
+        .unwrap();
+        let blocks = engine.lower_story_json("body", &env).unwrap();
+        let blocks: serde_json::Value = serde_json::from_str(&blocks).unwrap();
+        assert_eq!(blocks[0]["runs"][0]["fontSize"], 18.0);
     }
 
     #[test]
