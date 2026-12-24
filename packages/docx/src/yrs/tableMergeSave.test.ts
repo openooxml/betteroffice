@@ -234,14 +234,14 @@ describe('saving merged table cells after an earlier save', () => {
     }
   });
 
-  for (const [type, widths, pieces] of [['dxa', [2000, 4000], [3000, 3000]], ['pct', [1667, 3333], [2500, 2500]]] as const) {
+  for (const [type, merged, pieces] of [['dxa', 5000, [2500, 2500]], ['pct', 1667, [1667, 1667]]] as const) {
     it(`merges and splits written ${type} widths of a table whose grid has other ones`, async () => {
-      const cells = widths.map((width) => cell('<w:p/>').replace('w:w="4680" w:type="dxa"', `w:w="${width}" w:type="${type}"`));
+      const cells = [1667, 3333].map((width) => cell('<w:p/>').replace('w:w="4680" w:type="dxa"', `w:w="${width}" w:type="${type}"`));
       const body = `<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="100"/>'.repeat(2)}</w:tblGrid><w:tr>${cells.join('')}</w:tr></w:tbl>`;
       const session = await opened(docx(body));
       try {
         session.mergeCells(FIRST_ROW);
-        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([widths[0] + widths[1]]);
+        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([merged]);
         session.splitCell(FIRST_ROW.anchor, 1, 2);
         expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([...pieces]);
       } finally {
@@ -250,30 +250,20 @@ describe('saving merged table cells after an earlier save', () => {
     });
   }
 
-  it('does not add up a written percentage and a width taken from the grid', async () => {
-    const cells = [2500, null, 2500].map((width) => cell('<w:p/>').replace(
-      '<w:tcW w:w="4680" w:type="dxa"/>', width ? `<w:tcW w:w="${width}" w:type="pct"/>` : ''));
-    const grid = [2250, 2250, 4500].map((width) => `<w:gridCol w:w="${width}"/>`).join('');
-    const session = await opened(docx(`<w:tbl><w:tblPr/><w:tblGrid>${grid}</w:tblGrid><w:tr>${cells.join('')}</w:tr></w:tbl>`));
-    try {
-      session.mergeCells(FIRST_ROW);
-      expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([2500, 2500]);
-    } finally {
-      session.destroy();
-    }
-  });
-
-  it('adds up a written percentage and a piece of one that was split', async () => {
-    const cells = cell('<w:p/>').replace('w:w="4680" w:type="dxa"', 'w:w="2500" w:type="pct"').repeat(2);
-    const session = await opened(docx(`<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="4680"/>'.repeat(2)}</w:tblGrid><w:tr>${cells}</w:tr></w:tbl>`));
-    try {
-      session.splitCell(FIRST_ROW.anchor, 1, 2);
-      session.mergeCells({ anchor: { ...FIRST_ROW.anchor, column: 1 }, head: { ...FIRST_ROW.head, column: 2 } });
-      expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([1250, 3750]);
-    } finally {
-      session.destroy();
-    }
-  });
+  for (const [width, columns] of [[201, [201, 201]], [2500, [50, 2450]]] as const) {
+    it(`keeps a width of ${width} in percent when its cell is split and merged back`, async () => {
+      const merged = cell('<w:p/>').replace('w:w="4680" w:type="dxa"/>', `w:w="${width}" w:type="pct"/><w:gridSpan w:val="2"/>`);
+      const grid = columns.map((column) => `<w:gridCol w:w="${column}"/>`).join('');
+      const session = await opened(docx(`<w:tbl><w:tblPr/><w:tblGrid>${grid}</w:tblGrid><w:tr>${merged}</w:tr></w:tbl>`));
+      try {
+        session.splitCell(FIRST_ROW.anchor, 1, 2);
+        session.mergeCells(FIRST_ROW);
+        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([width]);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
 
   for (const rows of [2, 3]) {
     for (const second of ['', 'A2']) {

@@ -1691,39 +1691,11 @@ fn plain_paragraph_format(value: &Out) -> bool {
     }))
 }
 
-/// The written width of a cell and its type, unless it is automatic.
-fn written_width(cell: &CellData) -> Option<(&Any, f64)> {
-    let kind = cell.tc_pr.get("widthType")?;
-    let width = any_number(cell.tc_pr.get("width")).filter(|width| *width > 0.0)?;
-    ["dxa", "pct"]
-        .iter()
-        .any(|known| *kind == Any::from(*known))
-        .then_some((kind, width))
-}
-
-/// Whether the file gives the cell a width. Without one the seed fills in its share of the
-/// grid, in whole percents instead of the fiftieths of a written percentage. A split piece of a
-/// written one is told by its size.
-fn has_source_width(cell: &CellData) -> bool {
-    matches!(cell.tc_pr.get("_originalFormatting"), Some(Any::Map(fields))
-        if fields.get("width").is_some_and(|width| !matches!(width, Any::Null | Any::Undefined)))
-}
-
-/// The written width of cells side by side, if all of them have one of the same type.
-fn joined_width<'a>(cells: impl Iterator<Item = &'a CellData>) -> Option<f64> {
-    let widths = cells
-        .map(|cell| {
-            let (kind, width) = written_width(cell)?;
-            let percent = *kind == Any::from("pct");
-            let written = width > 100.0 || has_source_width(cell);
-            Some(((kind, percent && written), width))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let (kind, _) = widths.first()?;
-    widths
-        .iter()
-        .all(|(other, _)| other == kind)
-        .then(|| widths.iter().map(|(_, width)| width).sum())
+/// The written width of a cell in twips. One in percent, which a cell without a written width
+/// also has, is left as it is.
+fn written_width(cell: &CellData) -> Option<f64> {
+    let twips = cell.tc_pr.get("widthType") == Some(&Any::from("dxa"));
+    any_number(cell.tc_pr.get("width")).filter(|width| twips && *width > 0.0)
 }
 
 /// Leaves a piece of a split cell its columns' share of the written width.
@@ -1735,7 +1707,7 @@ fn share_written_width(piece: &mut CellAnchor, grid: &[Any], split: Range<usize>
             .sum()
     };
     let end = piece.column + piece.colspan;
-    if let Some((_, width)) = written_width(&piece.cell)
+    if let Some(width) = written_width(&piece.cell)
         && let Some(whole) = sum(split.clone())
         && let Some(left) = sum(split.start..piece.column)
         && let Some(right) = sum(split.start..end)
@@ -3017,7 +2989,8 @@ impl EditingDoc {
         survivor.rowspan = rect.bottom - rect.top;
         survivor.colspan = rect.right - rect.left;
         let top_row = selected.iter().filter(|anchor| anchor.row == rect.top);
-        if let Some(width) = joined_width(top_row.map(|anchor| &anchor.cell)) {
+        let widths = top_row.map(|anchor| written_width(&anchor.cell));
+        if let Some(width) = widths.sum::<Option<f64>>() {
             let tc_pr = &mut survivor.cell.tc_pr;
             tc_pr.insert("width".to_owned(), Any::Number(width));
         }
