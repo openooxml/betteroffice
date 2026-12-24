@@ -16,6 +16,7 @@ use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
 };
+use crate::timing::{drawing_ids, remove_animations};
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
     alternate_content_branch_index, parse_xml, serialize_xml, serialize_xml_fragment,
@@ -1810,15 +1811,9 @@ fn patch_slide(
     gone.retain(|id| !kept.contains(id));
     if !gone.is_empty() {
         detach_connectors(tree, &gone);
+        remove_animations(root, &gone);
     }
     Ok(())
-}
-
-fn drawing_ids(tree: &XmlElement) -> HashSet<String> {
-    tree.descendants_named("cNvPr")
-        .iter()
-        .filter_map(|element| element.attribute("id").map(str::to_owned))
-        .collect()
 }
 
 /// Removes the connections of lines to the shapes in `gone`.
