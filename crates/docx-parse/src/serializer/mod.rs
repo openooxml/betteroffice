@@ -6,6 +6,7 @@ mod comment_splice;
 pub mod context;
 mod field_spans;
 pub mod foundation;
+mod note_parts;
 pub mod numbering;
 pub mod paragraph;
 pub mod paragraph_ids;
