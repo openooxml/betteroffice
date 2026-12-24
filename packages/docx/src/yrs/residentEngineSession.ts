@@ -51,7 +51,7 @@ import type { Comment } from '../types/content';
 import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
-import type { DocxSvgMedia, DocxTableRowPatch } from './residentCommandProtocol';
+import type { DocxRowHeight, DocxSvgMedia, DocxTableRowPatch } from './residentCommandProtocol';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
@@ -180,6 +180,11 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /**
+   * The heights that paint rows `first` to `last` of a table as high as the tallest of them.
+   * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
+   */
+  equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight][] | null | undefined;
   /** Formats rows `first` to `last` of a table; an omitted property keeps its value. */
   setRowFormat(table: YrsTableLoc, first: number, last: number, format: DocxTableRowPatch): YrsTableReceipt;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
@@ -978,6 +983,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.set_column_width(JSON.stringify(at), width))),
     setRowHeight: (at, height, rule) => applyCommandMutation(at.story, () =>
       JSON.parse(session.set_row_height(JSON.stringify(at), height, rule))),
+    equalRowHeights: (table, first, last) => {
+      const heights = session.equal_row_heights(JSON.stringify(table), first, last);
+      return heights === undefined ? undefined : JSON.parse(heights);
+    },
     setRowFormat: (table, first, last, format) => applyCommandMutation(table.story, () =>
       JSON.parse(session.set_row_format(JSON.stringify(table), first, last, JSON.stringify(format)))),
     beginUndoCapture: ensureUndo,

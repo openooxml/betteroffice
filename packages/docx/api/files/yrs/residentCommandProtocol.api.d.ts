@@ -453,7 +453,8 @@ export interface DocxCommandPayloads {
     };
     /**
      * `rows` and `columnWidth` change the selected rows and columns. `equalRows` and the width `equal`
-     * even out the selected rows or columns, or all of them when only one is selected. `format` applies
+     * even out the selected rows or columns, or all of them when only one is selected. `equalRows` needs
+     * the layout of the current document and is refused as `layout-pending` without it. `format` applies
      * several of these as one undo step.
      */
     setTableProperties: DocxSelectionIntent & {
@@ -466,9 +467,7 @@ export interface DocxCommandPayloads {
         patch: DocxTableRowPatch;
     } | {
         op: 'equalRows';
-        patch: {
-            paintedRowTwips: number[];
-        };
+        patch?: undefined;
     } | {
         op: 'columnWidth';
         patch: DocxColumnWidthPatch;

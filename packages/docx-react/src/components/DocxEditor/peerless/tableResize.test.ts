@@ -34,13 +34,26 @@ test('column borders and the right edge sit on the cell edges and span the fragm
   expect(handles[2]).toMatchObject({ minDelta: -188, maxDelta: Infinity });
 });
 
-test('the sizes a table is shown at add up a row split across pages and need every row', () => {
+test('the sizes a table is shown at come from the current document and a row on built pages', () => {
   const split = grid(1, 900).map((cell) => ({ ...cell, rects: [...cell.rects, { ...cell.rects[0]!, pageIndex: 1, y: 96, height: 30 }] }));
-  const editState = { tableContext: { story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0, rowCount: 2, columnCount: 3 } };
-  const sizes = (cells: Cell[]) => paintedTableSizes({ geometry: geometry(cells), editState } as never);
-  expect(sizes([...grid(0, 880), ...split])).toEqual({ rows: [300, 750], columns: [3120, 3120, 3120] });
-  expect(sizes(grid(0, 880))).toEqual({ columns: [3120, 3120, 3120] });
-  expect(sizes(grid(0, 880).slice(1))).toEqual({});
+  const sizes = (cells: Cell[], rowIndex: number, unbuiltPages: number[] = [], view: Record<string, unknown> = {}, provisional = false) => {
+    const shown = geometry(cells);
+    return paintedTableSizes({ throughSeq: 4, presentedThroughSeq: 4, editState: { tableContext: { story: 'body', tableIndex: 0, rowIndex,
+      columnIndex: 0, rowCount: 2, columnCount: 3 } }, geometry: { ...shown, coversThroughSeq: 4, layoutProvisional: provisional,
+      objects: { ...shown.objects, unbuiltPages } }, ...view } as never);
+  };
+  const columns = [3120, 3120, 3120];
+  const whole = [...grid(0, 880), ...split];
+  expect(sizes(whole, 0)).toEqual({ rowHeight: 300, columns });
+  expect(sizes(whole, 1)).toEqual({ rowHeight: 750, columns });
+  expect(sizes([...grid(0, 880), ...grid(1, 900)], 1, [1])).toEqual({ columns });
+  expect(sizes([...grid(0, 880), ...grid(1, 900)], 0, [1])).toEqual({ rowHeight: 300, columns });
+  expect(sizes(grid(1, 96, 1), 1, [0])).toEqual({ columns });
+  expect(sizes(whole, 1, [3])).toEqual({ rowHeight: 750, columns });
+  expect(sizes(whole, 1, [], {}, true)).toEqual({});
+  expect(sizes(whole, 1, [], { throughSeq: 5 })).toEqual({});
+  expect(sizes(whole, 1, [], { throughSeq: 5, versionSinceSeq: 3 })).toEqual({ rowHeight: 750, columns });
+  expect(sizes(grid(0, 880).slice(1), 0)).toEqual({ rowHeight: 300 });
   expect(paintedTableSizes(null)).toEqual({});
 });
 

@@ -254,7 +254,7 @@ function validColumnWidthPatch(value: unknown): boolean {
 
 const TABLE_PROPERTY_PATCHES: Record<string, (value: unknown) => boolean> = {
   patch: validTablePatch, rows: validRowPatch, columnWidth: validColumnWidthPatch,
-  equalRows: (value) => object(value) && value.paintedRowTwips !== undefined && fields(value, { paintedRowTwips: paintedTwips }),
+  equalRows: (value) => value === undefined,
   format: (value) => object(value) && Object.keys(value).length > 0 &&
     fields(value, { table: validTablePatch, rows: validRowPatch, columnWidth: validColumnWidthPatch }),
 };

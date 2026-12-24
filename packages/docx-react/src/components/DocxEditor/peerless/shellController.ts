@@ -50,6 +50,7 @@ export class WorkerReadSupersededError extends Error {}
 const OPEN_WAIT_MS = 120_000;
 const MAX_WAITING_ROUNDS = 64;
 const COMMENT_CLEANUP_MS = 400;
+const TABLE_LAYOUT_WAIT_MS = 3_000;
 const PROPOSAL_FAILURES = {
   'stale-version': true, 'missing-target': true, 'ambiguous-target': true, 'content-mismatch': true, 'overlapping-steps': true,
   'locked-target': true, 'read-only': true, 'tracked-revision-conflict': true, unsupported: true, 'invalid-step': true,
@@ -606,12 +607,16 @@ export function createPeerlessShellController(initial: Options) {
               cantSplit: (args as Extract<DocxCommandArgs['tableAction'], { type: 'rowCantSplit' }>).cantSplit,
             } } });
           case 'distributeRows': {
-            const { rows } = paintedTableSizes(snapshot.view);
-            if (!rows) return { ok: false, failure: { code: 'command-failed', message: 'Some rows of the table are not laid out yet.' } };
-            return submit({ kind: 'setTableProperties', payload: { op: 'equalRows', patch: { paintedRowTwips: rows } } });
+            const originBinding = binding;
+            if (!await shownTableSizes()) return tableNotShown(originBinding);
+            const result = await submit({ kind: 'setTableProperties', payload: { op: 'equalRows' } });
+            return result.ok || result.failure.message !== 'layout-pending' ? result : tableNotShown(originBinding);
           }
           case 'columnWidth': case 'distributeColumns': {
-            const { columns } = paintedTableSizes(snapshot.view);
+            const originBinding = binding;
+            const shown = await shownTableSizes();
+            if (!shown) return tableNotShown(originBinding);
+            const { columns } = shown;
             return submit({ kind: 'setTableProperties', payload: { op: 'columnWidth', patch: {
               width: key === 'distributeColumns' ? 'equal'
                 : Math.round((args as Extract<DocxCommandArgs['tableAction'], { type: 'columnWidth' }>).width),
@@ -626,22 +631,25 @@ export function createPeerlessShellController(initial: Options) {
             const originBinding = binding;
             const originMode = mode();
             const opened = await query({ kind: 'properties', target: { kind: 'tableSelection', selection: selected } });
+            const shown = await shownTableSizes(opened.version);
             if (binding !== originBinding) return { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
             if (mode() !== originMode || !sameSelection(selected, snapshot.view?.workerSelection)) {
               return { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } };
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            const { rowIndex, rowHeight, rowCantSplit, columnWidth } = snapshot.view?.editState?.tableContext ?? {};
-            const { rows, columns } = paintedTableSizes(snapshot.view);
-            options.openTableProperties(opened.value.properties, (props, change) => deferred.complete(() => {
+            const { rowHeight, rowCantSplit, columnWidth } = snapshot.view?.editState?.tableContext ?? {};
+            options.openTableProperties(opened.value.properties, (props, change) => deferred.complete(async () => {
+              const sizes = change?.columnWidth === undefined ? {} : shown ?? await shownTableSizes(opened.version);
+              if (!sizes) return tableNotShown(originBinding);
+              const { columns } = sizes;
               const at = { expectVersion: opened.version, selection: captured };
               return applyQuery(opened, { kind: 'setTableProperties', payload: !change ? { op: 'patch', patch: props, ...at }
                 : { op: 'format', ...at, patch: { table: props, ...(change.rows ? { rows: change.rows } : {}),
                   ...(change.columnWidth === undefined ? {}
                     : { columnWidth: { width: change.columnWidth, ...(columns ? { paintedColumnTwips: columns } : {}) } }) } } });
             }), { rowHeight, rowCantSplit, columnWidth,
-              shownRowHeight: rowIndex === undefined ? undefined : rows?.[rowIndex] });
+              shownRowHeight: shown?.rowHeight });
             return { ok: true, status: 'opened' };
           }
           default: break;
@@ -1083,13 +1091,14 @@ export function createPeerlessShellController(initial: Options) {
     if (receipt) return receipt;
     return { ok: false as const, version: request.expectVersion, failure: { code: (outcome.reason ?? 'unsupported') as import('@betteroffice/docx/yrs').DocxEditFailureCode, message: outcome.reason ?? 'Worker batch failed' } };
   };
-  const whenLayoutComplete: DocxEditorRef['whenLayoutComplete'] = ({ timeoutMs = 30000 } = {}) => new Promise<number>((resolve, reject) => {
+  /** Resolves with the view once pending input is applied and `settled` holds for what is shown. */
+  const whenLayout = (settled: (view: PeerlessViewSnapshot) => boolean, timeoutMs: number) => new Promise<PeerlessViewSnapshot>((resolve, reject) => {
     let current: PeerlessEditSessionBinding | null = null;
     let flushed = false;
     let stop: (() => void) | undefined;
     const settle = (error: Error | null) => {
       clearTimeout(timeout); waits.delete(check); stop?.(); stop = undefined;
-      if (error) reject(error); else resolve(current?.viewStore.getSnapshot().geometry?.pages.length ?? 0);
+      if (error) reject(error); else resolve(current!.viewStore.getSnapshot());
     };
     const check = () => {
       if (closed) return settle(new Error('Editor was closed'));
@@ -1097,7 +1106,7 @@ export function createPeerlessShellController(initial: Options) {
       if (current) {
         if (binding !== current) return settle(new Error('Document was replaced'));
         const view = current.viewStore.getSnapshot();
-        if (flushed && view.geometry && view.presentedThroughSeq >= view.throughSeq && !view.geometry.layoutProvisional) settle(null);
+        if (flushed && view.geometry && !view.geometry.layoutProvisional && settled(view)) settle(null);
         return;
       }
       if (snapshot.status !== 'ready' || !binding) return;
@@ -1112,6 +1121,16 @@ export function createPeerlessShellController(initial: Options) {
     waits.add(check);
     check();
   });
+  const whenLayoutComplete: DocxEditorRef['whenLayoutComplete'] = async ({ timeoutMs = 30000 } = {}) =>
+    (await whenLayout((view) => view.presentedThroughSeq >= view.throughSeq, timeoutMs)).geometry?.pages.length ?? 0;
+  const tableNotShown = (origin: PeerlessEditSessionBinding | null): DocxCommandResult => ({ ok: false, failure: binding === origin
+    ? { code: 'command-failed', message: 'The table is not laid out yet.' } : { code: 'document-replaced', message: 'Document was replaced.' } });
+  /**
+   * The sizes the selected table is shown at, or null when the current document is not laid out in time.
+   * Empty when the document is no longer at `version`.
+   */
+  const shownTableSizes = (version?: string) => whenLayout(geometryMatchesDocument, TABLE_LAYOUT_WAIT_MS).then(
+    (view) => version === undefined || view.geometry?.documentVersion === version ? paintedTableSizes(view) : {}, () => null);
   const exportStructuredWithPages: DocxEditorRef['exportStructuredWithPages'] = async (config) => {
     const current = await opened();
     await flush();

@@ -175,7 +175,7 @@ pub struct RowFormat {
 }
 
 /// A row height in twips; `Auto` removes the row's own height.
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RowHeight {
     Auto,
@@ -1352,13 +1352,19 @@ fn format_row(row: &mut RowData, format: &RowFormat) {
             Some(Any::Map(original)) => original.as_ref().clone(),
             _ => HashMap::new(),
         };
+        let kept = match original.get("cantSplit") {
+            Some(value) => cant_split && *value == Any::Bool(true),
+            None => !cant_split,
+        };
         if cant_split {
             original.insert("cantSplit".to_owned(), Any::Bool(true));
         } else {
             original.remove("cantSplit");
         }
-        row.tr_pr
-            .insert("_originalFormatting".to_owned(), Any::Map(original.into()));
+        if !kept {
+            row.tr_pr
+                .insert("_originalFormatting".to_owned(), Any::Map(original.into()));
+        }
     }
 }
 
@@ -3251,7 +3257,20 @@ impl EditingDoc {
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
-    /// Formats the rows `first..=last` of a table.
+    /// The story of a table's first cell, which layout names the table by.
+    pub(crate) fn first_cell_story(&self, locator: &TableLocator) -> OpResult<Option<String>> {
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, locator)?;
+        let data = read_table(&table, &txn)?;
+        Ok(data
+            .rows
+            .iter()
+            .find_map(|row| row.cells.first())
+            .map(|cell| cell.story.clone()))
+    }
+
+    /// Formats the rows `first..=last` of a table. Changes nothing when they already have
+    /// the format.
     pub fn set_row_format(
         &self,
         ctx: &EditCtx,
@@ -3275,10 +3294,15 @@ impl EditingDoc {
             .get_mut(first as usize..=last as usize)
             .filter(|rows| !rows.is_empty())
             .ok_or_else(|| invalid(format!("rows {first} to {last} are outside the table")))?;
+        let mut changed = false;
         for row in rows {
+            let before = row.tr_pr.clone();
             format_row(row, format);
+            changed |= row.tr_pr != before;
         }
-        write_table(&mut txn, &table, &data);
+        if changed {
+            write_table(&mut txn, &table, &data);
+        }
         receipt(
             locator.clone(),
             Some(&data),
@@ -4405,6 +4429,14 @@ mod tests {
             assert!(set(first, last, format).is_err());
         }
         assert_eq!(table_value(&doc).2, rows);
+        let version = doc.yrs_doc().transact().state_vector();
+        set(
+            1,
+            1,
+            serde_json::json!({"height": "auto", "cantSplit": false}),
+        )
+        .unwrap();
+        assert_eq!(doc.yrs_doc().transact().state_vector(), version);
     }
 
     #[test]

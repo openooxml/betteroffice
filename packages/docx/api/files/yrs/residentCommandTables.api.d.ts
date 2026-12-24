@@ -10,11 +10,11 @@ export declare const MIN_COLUMN_TWIPS = 300;
 export interface DocxTableCommandTarget {
     /** Width of every column once the command is applied. */
     columnWidths?: number[];
-    rowFormat?: {
+    rowFormats?: {
         first: number;
         last: number;
         format: DocxTableRowPatch;
-    };
+    }[];
     focused: YrsCellLoc;
     range: YrsTableRange;
     table: YrsTableLoc;

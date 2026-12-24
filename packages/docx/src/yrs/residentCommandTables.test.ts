@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import {
-  TIMEOUT, closeCommandEngines, execute, openCommandEngine, selection,
+  TIMEOUT, closeCommandEngines, execute, layOutCommandBody, openCommandEngine, selection,
   type CommandArm,
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
@@ -481,12 +481,30 @@ test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
   expect(rows()).toEqual([[700, 'atLeast', false], [700, 'atLeast', true]]);
 }, TIMEOUT);
 
-test('equal_rows_take_the_height_of_the_tallest_one', async () => {
-  const arm = await inCell();
-  const equal = (paintedRowTwips: number[]) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'equalRows', patch: { paintedRowTwips } }));
-  expect(equal([400, 801, 5]).status).toBe('refused');
-  expect(equal([400, 801]).status).toBe('applied');
-  expect(payload(arm)!.rows.map(({ trPr }) => [trPr?.height, trPr?.heightRule])).toEqual([[801, 'atLeast'], [801, 'atLeast']]);
+test('equal_rows_are_painted_as_high_as_the_tallest_one_and_stay_so', async () => {
+  const padded = '<w:tcMar><w:top w:w="300" w:type="dxa"/><w:bottom w:w="150" w:type="dxa"/></w:tcMar>';
+  const bordered = '<w:tcBorders><w:top w:val="single" w:sz="48"/><w:bottom w:val="single" w:sz="48"/></w:tcBorders>';
+  const minimum = '<w:trPr><w:trHeight w:val="900" w:hRule="atLeast"/></w:trPr>';
+  const arm = await inCell('A', table([cell('A', bordered) + cell('B'), cell('C', padded) + cell('D'),
+    minimum + cell('E', padded) + cell('F', bordered), cell('G') + cell('H')]) + paragraph('After'));
+  const painted = (): number[] => JSON.parse(arm.native.retained_kernel_inputs_json()).measured[0].measure.rows
+    .map(({ height }: { height: number }) => height);
+  const equal = () => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'equalRows' }));
+  const before = payload(arm)!.rows.map(({ trPr }) => trPr?.height ?? null);
+  const tallest = Math.max(...painted());
+  expect(equal().status).toBe('applied');
+  expect(equal()).toMatchObject({ status: 'refused', reason: 'layout-pending' });
+  layOutCommandBody(arm.engine);
+  for (const height of painted()) expect(Math.abs(height - tallest)).toBeLessThan(0.1);
+  expect(new Set(payload(arm)!.rows.map(({ trPr }) => trPr?.heightRule))).toEqual(new Set(['atLeast']));
+  const rows = painted();
+  expect(equal().status).toBe('noop');
+  layOutCommandBody(arm.engine);
+  expect(painted()).toEqual(rows);
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)!.rows.map(({ trPr }) => trPr?.height ?? null)).toEqual(before);
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'equalRows', patch: {} })))
+    .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
 }, TIMEOUT);
 
 test('column_width_starts_from_the_shown_widths_and_keeps_the_other_columns', async () => {

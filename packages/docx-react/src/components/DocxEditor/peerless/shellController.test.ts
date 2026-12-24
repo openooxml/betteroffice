@@ -822,7 +822,17 @@ function tableFixture(tableContext: Record<string, unknown> = {}) {
   const submit = mock(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'applied' }) } }));
   binding.commands = { submit } as never;
   controller.attach(binding);
-  return { controller, binding, viewStore, submit, read };
+  let frameEpoch = 0;
+  /** Shows a table of 2 rows and 2 columns, whose first column is `width` px wide, in document `documentVersion`. */
+  const show = (documentVersion: string, coversThroughSeq = 0, width = 100) => {
+    const stamp = { frameEpoch: ++frameEpoch, layoutRevision: frameEpoch };
+    viewStore.installFrameGeometry({ ...stamp, identity: state.identity, coversThroughSeq, documentVersion, pages: [],
+      objects: { ...stamp, version: documentVersion, unbuiltPages: [], objects: [[0, 0], [0, 1], [1, 0], [1, 1]].map(([row, column]) => ({ kind: 'cell',
+        cell: { table: 'body#0', row, column, rowspan: 1, colspan: 1, columns: 2, exact: true },
+        rects: [{ pageIndex: 0, x: column! * width, y: row! * 20, width: column ? 60 : width, height: row ? 40 : 20 }] })) } } as never);
+  };
+  show('native');
+  return { controller, binding, viewStore, submit, read, show };
 }
 
 test('table structure actions submit the worker table commands without a selection', async () => {
@@ -936,29 +946,43 @@ test('row and column size actions submit the table size commands', async () => {
     expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload });
   }
   submit.mockClear();
-  for (const action of [{ type: 'rowHeight', height: -1 }, { type: 'columnWidth', width: 0 }, { type: 'distributeRows' }] as const) {
+  for (const action of [{ type: 'rowHeight', height: -1 }, { type: 'columnWidth', width: 0 }] as const) {
     expect(await controller.commands.store.execute('tableAction', action)).toMatchObject({ ok: false });
   }
   expect(submit).not.toHaveBeenCalled();
 });
 
-test('making rows or columns equal passes the sizes the table is shown at', async () => {
-  const { controller, submit, viewStore } = tableFixture({ rowCount: 2, columnCount: 2 });
-  const stamp = { frameEpoch: 1, layoutRevision: 1 };
-  viewStore.installFrameGeometry({ ...stamp, identity: viewStore.getSnapshot().identity, coversThroughSeq: 0, documentVersion: 'v1', pages: [],
-    objects: { ...stamp, version: 'v1', objects: [[0, 0], [0, 1], [1, 0], [1, 1]].map(([row, column]) => ({ kind: 'cell',
-      cell: { table: 'body#0', row, column, rowspan: 1, colspan: 1, columns: 2, exact: true },
-      rects: [{ pageIndex: 0, x: column! * 100, y: row! * 20, width: column ? 60 : 100, height: row ? 40 : 20 }] })) } } as never);
+test('making rows or columns equal uses the table as the current document shows it', async () => {
+  const { controller, binding, submit, viewStore, show } = tableFixture({ rowCount: 2, columnCount: 2 });
+  const sent = () => (submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent);
+  const equalColumns = (first: number) => ({ kind: 'setTableProperties', payload: { op: 'columnWidth',
+    patch: { width: 'equal', paintedColumnTwips: [first, 900] } } });
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeRows' })).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeColumns' })).toMatchObject({ ok: true });
-  expect((submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent)).toEqual([
-    { kind: 'setTableProperties', payload: { op: 'equalRows', patch: { paintedRowTwips: [300, 600] } } },
-    { kind: 'setTableProperties', payload: { op: 'columnWidth', patch: { width: 'equal', paintedColumnTwips: [1500, 900] } } },
-  ]);
+  expect(sent()).toEqual([{ kind: 'setTableProperties', payload: { op: 'equalRows' } }, equalColumns(1500)]);
+
+  submit.mockClear();
+  const edited = viewStore.getSnapshot();
+  viewStore.acceptWorkerState(edited.identity, { ...edited, epoch: 1, selection: null, version: edited.version + 1, throughSeq: 1 });
+  const waiting = controller.commands.store.execute('tableAction', { type: 'distributeColumns' });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(submit).not.toHaveBeenCalled();
+  show('edited', 1, 200);
+  expect(await waiting).toMatchObject({ ok: true });
+  expect(sent()).toEqual([equalColumns(3000)]);
+
+  submit.mockClear();
+  const later = viewStore.getSnapshot();
+  viewStore.acceptWorkerState(later.identity, { ...later, epoch: 1, selection: null, version: later.version + 1, throughSeq: 2 });
+  const replaced = controller.commands.store.execute('tableAction', { type: 'distributeRows' });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  controller.attach({ ...binding } as never);
+  expect(await replaced).toMatchObject({ ok: false, failure: { code: 'document-replaced' } });
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('table properties apply sizes together with the table settings', async () => {
-  const { controller, submit, read, viewStore } = tableFixture({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 2000 });
+  const { controller, submit, read, viewStore, show } = tableFixture({ rowCount: 2, columnCount: 2, rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 2000 });
   const view = viewStore.getSnapshot();
   const selection = { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } };
   viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection });
@@ -968,11 +992,15 @@ test('table properties apply sizes together with the table settings', async () =
   controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1, openTableProperties } as never);
   expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
   const [, apply, sizes] = openTableProperties.mock.calls[0]!;
-  expect(sizes).toEqual({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 2000 });
+  expect(sizes).toEqual({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 2000, shownRowHeight: 300 });
   expect(await apply({ justification: 'left' }, { rows: { cantSplit: false }, columnWidth: 1500 })).toMatchObject({ ok: true });
   expect((submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent)).toEqual([{ kind: 'setTableProperties', payload: {
-    op: 'format', patch: { table: { justification: 'left' }, rows: { cantSplit: false }, columnWidth: { width: 1500 } },
+    op: 'format', patch: { table: { justification: 'left' }, rows: { cantSplit: false }, columnWidth: { width: 1500, paintedColumnTwips: [1500, 900] } },
     expectVersion: 'native', selection } }]);
+
+  show('changed while opening');
+  expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
+  expect((openTableProperties.mock.calls[1]![2] as { shownRowHeight?: number }).shownRowHeight).toBeUndefined();
 });
 
 test('table structure gates follow last row and column, merge selection and suggesting mode', async () => {

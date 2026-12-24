@@ -4989,14 +4989,7 @@ fn measure_table_with_compat_shift(
                 content_height = longest_line_width(&measured_cell.blocks);
                 previous_after = 0.0;
             }
-            let padding_height = source_cell
-                .padding
-                .as_ref()
-                .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.top)
-                + source_cell
-                    .padding
-                    .as_ref()
-                    .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.bottom);
+            let padding_height = cell_padding_height(source_cell);
             measured_cell.height =
                 (content_height + previous_after).max(float_bottom) + padding_height;
             if source_cell.row_span.unwrap_or(1.0) <= 1.0 {
@@ -5079,26 +5072,7 @@ fn measure_table_with_compat_shift(
         }
     }
 
-    let outer_width = |border: &crate::types::CellBorderSpec| {
-        if matches!(border.style.as_deref(), Some("none" | "nil")) {
-            0.0
-        } else {
-            border.width.unwrap_or(0.0)
-        }
-    };
-    let mut top_border = 0.0_f64;
-    let mut bottom_border = 0.0_f64;
-    for cell in &grid {
-        let Some(borders) = &table.rows[cell.row_index].cells[cell.cell_index].borders else {
-            continue;
-        };
-        if cell.row_index == 0 {
-            top_border = top_border.max(borders.top.as_ref().map_or(0.0, outer_width));
-        }
-        if cell.row_index + cell.row_span >= rows.len() {
-            bottom_border = bottom_border.max(borders.bottom.as_ref().map_or(0.0, outer_width));
-        }
-    }
+    let (top_border, bottom_border) = outer_border_heights(table, &grid);
     if let Some(row) = rows.first_mut().filter(|_| !exact[0]) {
         row.height += top_border / 2.0;
     }
@@ -5231,6 +5205,106 @@ pub fn extent_height(measure: &BlockExtent) -> f64 {
         BlockExtent::TextBox(value) => value.height,
         _ => 0.0,
     }
+}
+
+/// The height that paints one row as high as others, from [`equal_row_heights`].
+pub struct EqualRowHeight {
+    pub source_row: usize,
+    /// Whether the row has an exact height, which holds its padding and borders too.
+    pub exact: bool,
+    /// The row's own height in px; `None` when its padding and borders fill it.
+    pub height: Option<f64>,
+}
+
+/// Heights that paint the source rows `first..=last` of a measured table as high as the tallest
+/// of them. A minimum height excludes the cell padding and borders of its row, so rows that
+/// differ in those get different heights.
+pub fn equal_row_heights(
+    table: &TableBlock,
+    extent: &TableExtent,
+    first: usize,
+    last: usize,
+) -> Vec<EqualRowHeight> {
+    let count = table.rows.len().min(extent.rows.len());
+    let source = |index: usize| {
+        table.rows[index]
+            .source_row
+            .map_or(index, |row| row as usize)
+    };
+    let chosen: Vec<usize> = (0..count)
+        .filter(|&index| (first..=last).contains(&source(index)))
+        .collect();
+    let tallest = chosen
+        .iter()
+        .map(|&index| extent.rows[index].height)
+        .fold(0.0, f64::max);
+    let grid = crate::table_grid::resolve_cell_grid(table);
+    let (top_border, bottom_border) = outer_border_heights(table, &grid);
+    chosen
+        .into_iter()
+        .map(|index| {
+            let row = &table.rows[index];
+            let is_last = index + 1 == count;
+            let around = if row.is_exact_height() {
+                if is_last { bottom_border } else { 0.0 }
+            } else {
+                let padding = row
+                    .cells
+                    .iter()
+                    .filter(|cell| cell.row_span.unwrap_or(1.0) <= 1.0)
+                    .map(cell_padding_height)
+                    .fold(0.0, f64::max);
+                let borders = row.cells.iter().map(cell_border_height).fold(0.0, f64::max);
+                let top = if index == 0 { top_border / 2.0 } else { 0.0 };
+                let bottom = if is_last { bottom_border / 2.0 } else { 0.0 };
+                padding + borders + top + bottom
+            };
+            let height = tallest - around;
+            EqualRowHeight {
+                source_row: source(index),
+                exact: row.is_exact_height(),
+                height: (height > 0.0).then_some(height),
+            }
+        })
+        .collect()
+}
+
+/// The widest top border of the first row and bottom border of the last one.
+fn outer_border_heights(
+    table: &TableBlock,
+    grid: &[crate::table_grid::ResolvedGridCell],
+) -> (f64, f64) {
+    let outer_width = |border: &crate::types::CellBorderSpec| {
+        if matches!(border.style.as_deref(), Some("none" | "nil")) {
+            0.0
+        } else {
+            border.width.unwrap_or(0.0)
+        }
+    };
+    let mut top_border = 0.0_f64;
+    let mut bottom_border = 0.0_f64;
+    for cell in grid {
+        let Some(borders) = &table.rows[cell.row_index].cells[cell.cell_index].borders else {
+            continue;
+        };
+        if cell.row_index == 0 {
+            top_border = top_border.max(borders.top.as_ref().map_or(0.0, outer_width));
+        }
+        if cell.row_index + cell.row_span >= table.rows.len() {
+            bottom_border = bottom_border.max(borders.bottom.as_ref().map_or(0.0, outer_width));
+        }
+    }
+    (top_border, bottom_border)
+}
+
+fn cell_padding_height(cell: &crate::types::TableCell) -> f64 {
+    cell.padding
+        .as_ref()
+        .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.top)
+        + cell
+            .padding
+            .as_ref()
+            .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.bottom)
 }
 
 fn cell_border_height(cell: &crate::types::TableCell) -> f64 {

@@ -205,6 +205,29 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    /// `None` while the layout is not of the current document, and the JSON `null` for a table
+    /// the layout does not hold.
+    pub fn equal_row_heights(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> EngineResult<Option<String>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let rows = self
+            .engine
+            .equal_row_heights(&table, first_row, last_row)
+            .map_err(EngineError::message)?;
+        let rows = match rows {
+            crate::EqualRows::Pending => return Ok(None),
+            crate::EqualRows::Unknown => None,
+            crate::EqualRows::Rows(rows) => Some(rows),
+        };
+        serde_json::to_string(&rows)
+            .map(Some)
+            .map_err(EngineError::message)
+    }
+
     pub fn set_row_format(
         &self,
         table_json: &str,

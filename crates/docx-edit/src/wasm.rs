@@ -1782,6 +1782,21 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// The heights that paint rows `first_row` to `last_row` of the table `table_json`
+    /// ([`TableLocator`]) names as high as the tallest of them: a JSON array of
+    /// `[row, height]` with [`RowHeight`](crate::RowHeight) values. `undefined` while the
+    /// layout is not of the current document, `null` for a table it does not hold.
+    pub fn equal_row_heights(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<Option<String>, JsValue> {
+        self.core
+            .equal_row_heights(table_json, first_row, last_row)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the properties the JSON object `format_json` ([`RowFormat`](crate::RowFormat))
     /// holds on rows `first_row` to `last_row` of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit.

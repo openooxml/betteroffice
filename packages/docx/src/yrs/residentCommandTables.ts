@@ -25,7 +25,7 @@ const PAINTED_GRID_TOLERANCE_TWIPS = 30;
 export interface DocxTableCommandTarget {
   /** Width of every column once the command is applied. */
   columnWidths?: number[];
-  rowFormat?: { first: number; last: number; format: DocxTableRowPatch };
+  rowFormats?: { first: number; last: number; format: DocxTableRowPatch }[];
   focused: YrsCellLoc;
   range: YrsTableRange;
   table: YrsTableLoc;
@@ -207,19 +207,19 @@ export function preflightTableCommand(
     if (!data || isUnavailableTablePayload(data)) return { reason: 'invalid-cell-target' };
     const { range } = resolved;
     if (command.payload.op === 'equalRows') {
-      const painted = command.payload.patch.paintedRowTwips;
-      if (painted.length !== data.rows.length) return { reason: 'stale-version' };
-      const [first, last] = sharedSpan(range, 'row', painted.length);
-      // The tallest row: at a smaller height its content would keep it taller than the others.
-      const height = Math.round(painted.slice(first, last + 1).reduce((tallest, row) => Math.max(tallest, row), 0));
-      return { target: { ...resolved, near: null, rowFormat: { first, last, format: { height: { atLeast: height } } } } };
+      const [first, last] = sharedSpan(range, 'row', data.rows.length);
+      const heights = engine.equalRowHeights(resolved.table, first, last);
+      if (heights === undefined) return { reason: 'layout-pending' };
+      if (heights === null) return { reason: 'unsupported-table-rows' };
+      return { target: { ...resolved, near: null,
+        rowFormats: heights.map(([row, height]) => ({ first: row, last: row, format: { height } })) } };
     }
     const { rows, columnWidth } = tableFormat(command.payload);
     const widths = columnWidth && changedColumnWidths(data, range, columnWidth);
     if (widths && 'reason' in widths) return widths;
-    const rowFormat = rows && { first: Math.min(range.anchor.row, range.head.row),
-      last: Math.max(range.anchor.row, range.head.row), format: rows };
-    return { target: { ...resolved, near: null, ...widths, ...(rowFormat ? { rowFormat } : {}) } };
+    const rowFormats = rows && [{ first: Math.min(range.anchor.row, range.head.row),
+      last: Math.max(range.anchor.row, range.head.row), format: rows }];
+    return { target: { ...resolved, near: null, ...widths, ...(rowFormats ? { rowFormats } : {}) } };
   }
   const removes = command.kind === 'deleteTable' || command.kind === 'deleteTableRow' || command.kind === 'deleteTableColumn';
   return { target: { ...resolved, near: removes ? nearTable(engine, resolved.table) : null } };
@@ -389,12 +389,12 @@ export function applyTableCommand(
       break;
     case 'setTableProperties': {
       const { table } = tableFormat(command.payload);
-      const { columnWidths, rowFormat } = target;
+      const { columnWidths, rowFormats } = target;
       const fixed = columnWidths && { tableLayout: 'fixed' as const, widthType: 'dxa',
         width: Math.round(columnWidths.reduce((sum, width) => sum + width, 0)) };
       if (fixed || table) engine.setTableProperties(target.table, { ...fixed, ...table });
       columnWidths?.forEach((width, column) => engine.setColumnWidth({ ...target.focused, column }, width));
-      if (rowFormat) engine.setRowFormat(target.table, rowFormat.first, rowFormat.last, rowFormat.format);
+      for (const { first, last, format } of rowFormats ?? []) engine.setRowFormat(target.table, first, last, format);
       break;
     }
   }
