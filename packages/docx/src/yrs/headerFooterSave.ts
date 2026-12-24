@@ -7,7 +7,7 @@ const element = (name: string) => new RegExp(`<(?:[\\w.-]+:)?(?:${name})(?=[\\s/
 const RELATIONSHIP = element('Relationship');
 const REFERENCE = element('headerReference|footerReference');
 /** Finds every tag with attributes that `REFERENCE` finds, without stopping at every tag of a long document. */
-const REFERENCE_NAME = /(?:header|footer)Reference(?=(\s[^>]*))/g;
+const REFERENCE_NAME = /(?:header|footer)Reference(\s[^<>]*)/g;
 const ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&amp;': '&' };
 
 const attribute = (tag: string, name: string) => {
