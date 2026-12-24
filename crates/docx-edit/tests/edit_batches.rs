@@ -4218,6 +4218,27 @@ fn steps_replace_a_linked_page_number_with_the_text_around_it() {
 }
 
 #[test]
+fn a_search_target_with_a_linked_page_number_names_the_field() {
+    let line = r#"<w:p w14:paraId="00000001"><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter 😀</w:t></w:r><w:r><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF _Toc1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#;
+    let doc = open(line);
+    let undo = UndoSession::new();
+    for (text, message) in [
+        ("12", "reaches into a linked page number"),
+        ("2", "reaches into a linked page number"),
+        ("😀\t12", "reaches into a linked page number"),
+        ("13", "was not found"),
+        ("Chapter 12", "was not found"),
+    ] {
+        let failure = refuse(&doc, &undo, vec![replace(search(text, "00000001"), "x")]).failure;
+        assert_eq!(failure.code, EditFailureCode::MissingTarget, "{text}");
+        assert!(failure.message.contains(message), "{}", failure.message);
+    }
+    let number = range("00000001", 11, 12, EditTextView::Accepted);
+    apply(&doc, &undo, vec![replace(number, "x")]);
+    assert_eq!(accepted(&doc), ["Chapter 😀\tx"]);
+}
+
+#[test]
 fn restyle_comment_reference_marks_stay_unchanged() {
     for numbered in [false, true] {
         let numbering = if numbered {

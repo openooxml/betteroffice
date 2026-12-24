@@ -23,6 +23,7 @@ import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession
 import { geometryMatchesDocument, type PeerlessViewSnapshot } from './viewStore';
 import { sameShellView } from './shellSnapshot';
 import { readWorkerSelection } from './clipboard';
+import { selectedUnits } from './selection';
 import type { PeerlessInputIntent } from './inputEvents';
 import { flushAdmittedInput, type PeerlessAdmissionResult, type PeerlessFormattingIntent } from './inputAdmission';
 import type { DocxHostSearch } from '../hooks/useHostSearch';
@@ -973,13 +974,13 @@ export function createPeerlessShellController(initial: Options) {
       const selection = { anchor: { story, ...start }, focus: { story, ...end } };
       if (kind === 'deletion') {
         const deleted = (await query({ kind: 'clipboardSlice', selection, cells: null })).value?.text ?? '';
-        if (deleted.length !== length) return null;
         const found = (await query({ kind: 'searchText', query: deleted, caseSensitive: true })).value?.matches ?? [];
-        if (!found.some(match => match.story === story && match.paraId === start.paraId && match.start === start.offset)) return null;
+        const match = found.find(entry => entry.story === story && entry.paraId === start.paraId && entry.start === start.offset);
+        if (!match || (deleted.length !== length && match.displayTo - match.displayFrom !== length)) return null;
         continue;
       }
-      const text = (await query({ kind: 'rawSelectionInfo', selection })).value?.selectedText ?? '';
-      if (text.length !== length || text.includes('\uFFFC')) return null;
+      const { value: inserted } = await query({ kind: 'rawSelectionInfo', selection });
+      if (!inserted || selectedUnits(inserted).length !== length || inserted.selectedText.includes('\uFFFC')) return null;
     }
     return { version, range };
   };

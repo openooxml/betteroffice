@@ -1,7 +1,7 @@
 //! What reads of a contents line give for its page number, which is one story unit.
 
 use super::*;
-use crate::{Loc, LocRange, NavDirection, NavUnit, OpError, TextView};
+use crate::{EditTextView, Loc, LocRange, NavDirection, NavUnit, OpError, TextView};
 
 fn line(doc: &EditingDoc) -> String {
     doc.search_text("Intro", true, None).unwrap()[0]
@@ -87,4 +87,33 @@ fn the_preview_of_a_deleted_contents_line_shows_its_page_number() {
         .map(|revision| revision.preview)
         .collect();
     assert_eq!(previews, ["Intro\t12"]);
+    assert_eq!(found(&doc, "Intro\t12"), [(0, 7, "Intro\t12".to_owned())]);
+}
+
+#[test]
+fn a_selection_shows_its_page_numbers_and_the_texts_beside_it_keep_offsets() {
+    let doc = seed(&linked(&["12", "345"]));
+    let paragraphs = doc.paragraphs(BODY).unwrap();
+    let read = |from: (usize, u32), to: (usize, u32)| {
+        let at = |(index, offset): (usize, u32)| {
+            Loc::new(BODY, paragraphs[index].para_id.clone(), offset)
+        };
+        let range = LocRange {
+            start: at(from),
+            end: at(to),
+        };
+        doc.selection_text(&range, EditTextView::Accepted).unwrap()
+    };
+    let number = read((1, 6), (1, 7));
+    assert_eq!(number.selected_text, "12");
+    assert_eq!(number.before, "Intro\t");
+    assert_eq!(number.paragraph_text, "Intro\t\u{FFFC}");
+    assert_eq!(read((1, 0), (1, 6)).selected_text, "Intro\t");
+    assert_eq!(read((1, 0), (1, 6)).after, "\u{FFFC}");
+    assert_eq!(read((1, 7), (1, 7)).before, "Intro\t\u{FFFC}");
+    let lines = read((1, 3), (2, 7)).selected_text;
+    assert!(
+        lines.starts_with("ro\t12\n") && lines.ends_with("\t345"),
+        "{lines:?}"
+    );
 }
