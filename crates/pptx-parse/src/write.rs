@@ -2230,7 +2230,13 @@ fn patch_twins(
             if inherited.is_some() {
                 return Some(degrees);
             }
-            let (old, own) = (old.filter(|_| !patch.materializes)?, own?);
+            let has_size = |transform: &&XmlElement| {
+                let extent = transform.child("ext");
+                ["cx", "cy"]
+                    .into_iter()
+                    .any(|name| numeric_attribute(extent, name).unwrap_or_default() > 0)
+            };
+            let (old, own) = (old.filter(has_size)?, own?);
             let angle = |transform| numeric_attribute(Some(transform), "rot").unwrap_or_default();
             let turn = (degrees * 60_000.0).round() as i64 - angle(old);
             Some(angle(own).saturating_add(turn).rem_euclid(21_600_000) as f64 / 60_000.0)

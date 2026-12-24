@@ -322,8 +322,42 @@ fn a_turn_of_a_partial_transform_keeps_the_rect_it_draws_at() {
     }
 }
 
+/// `deck` with a second layout that differs only in its shapes.
+fn deck_with_second_layout(slide: &str, layout: &str, second: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&deck(slide, layout, "")).unwrap();
+    let extra = ooxml_opc::unzip_parts(&deck(slide, second, "")).unwrap();
+    for (path, bytes) in extra {
+        if path.starts_with("ppt/slideLayouts/") {
+            parts.push((path.replace("slideLayout1", "slideLayout2"), bytes));
+        }
+    }
+    for (path, from, to) in [
+        (
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Override PartName="/ppt/slideLayouts/slideLayout2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/></Types>"#,
+        ),
+        (
+            "ppt/slideMasters/slideMaster1.xml",
+            "</p:sldLayoutIdLst>",
+            r#"<p:sldLayoutId id="2147483650" r:id="rId3"/></p:sldLayoutIdLst>"#,
+        ),
+        (
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+            "</Relationships>",
+            r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout2.xml"/></Relationships>"#,
+        ),
+    ] {
+        let (_, bytes) = parts.iter_mut().find(|(name, _)| name == path).unwrap();
+        let xml = String::from_utf8(bytes.clone()).unwrap();
+        assert!(xml.contains(from));
+        *bytes = xml.replace(from, to).into_bytes();
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
 #[test]
-fn moving_an_inheriting_copy_leaves_the_other_copy_at_its_angle() {
+fn moving_a_copy_without_a_size_leaves_the_other_copy_at_its_angle() {
     let own = r#"<a:xfrm rot="1800000" flipH="1"><a:off x="952500" y="1905000"/><a:ext cx="7620000" cy="2857500"/></a:xfrm>"#;
     let zero = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>"#;
     let body = |transform| sp(3, "Body", r#"<p:ph type="body"/>"#, &filled(transform));
@@ -332,19 +366,33 @@ fn moving_an_inheriting_copy_leaves_the_other_copy_at_its_angle() {
         body(own),
         body(zero)
     );
-    let session = DeckSession::open(&deck(&copies, &body(own), ""), 1).unwrap();
-    let id = shape(&session, 0).id;
-    session
-        .move_shape(&context(), &slide_id(&session), &id, 0, 0)
-        .unwrap();
-    let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
-    let (_, xml) = parts
-        .iter()
-        .find(|(path, _)| path == "ppt/slides/slide1.xml")
-        .unwrap();
-    let xml = std::str::from_utf8(xml).unwrap();
-    assert_eq!(xml.matches(" rot=").count(), 2, "{xml}");
-    assert_eq!(xml.matches(r#" rot="1800000""#).count(), 2, "{xml}");
+    for switch_layout in [false, true] {
+        let first = if switch_layout { "" } else { &body(own) };
+        let bytes = deck_with_second_layout(&copies, first, &body(own));
+        let session = DeckSession::open(&bytes, 1).unwrap();
+        let slide = slide_id(&session);
+        if switch_layout {
+            let layout = "ppt/slideLayouts/slideLayout2.xml";
+            session
+                .set_slide_layout(&context(), &slide, layout, &[])
+                .unwrap();
+        }
+        let id = shape(&session, 0).id;
+        session.move_shape(&context(), &slide, &id, 0, 0).unwrap();
+        assert_eq!(drawn(&session, &id).1, turned(30.0, true));
+
+        let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
+        let (_, xml) = parts
+            .iter()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml")
+            .unwrap();
+        let xml = std::str::from_utf8(xml).unwrap();
+        let (choice, fallback) = xml.split_once("<mc:Fallback>").unwrap();
+        for copy in [choice, fallback] {
+            assert_eq!(copy.matches(" rot=").count(), 1, "{xml}");
+            assert!(copy.contains(r#" rot="1800000""#), "{xml}");
+        }
+    }
 }
 
 /// A slide number and a date whose indices name the layout's content
