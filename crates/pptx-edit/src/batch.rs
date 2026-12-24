@@ -21,7 +21,7 @@ use crate::deck::{
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
 use crate::staging::Adoption;
-use crate::story::{validate_alignment, validate_style_values};
+use crate::story::{checked_bullet, validate_alignment, validate_style_values};
 use crate::target::{
     Deck, ParagraphView, Selection, ShapeTarget, StoryTarget, TextRange, TextTarget, keeps_fields,
 };
@@ -216,8 +216,8 @@ pub struct SlideTarget {
     pub slide_id: String,
 }
 
-/// One batch step. Text steps stay inside one paragraph, except `formatText` and
-/// `setParagraphAlignment`, which may span paragraphs of one story.
+/// One batch step. Text steps stay inside one paragraph, except `formatText`,
+/// `setParagraphAlignment` and `setParagraphBullet`, which may span paragraphs of one story.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(
     tag = "op",
@@ -256,6 +256,14 @@ pub enum EditStep {
         target: TextTarget,
         #[serde(deserialize_with = "nullable")]
         alignment: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<TextGuard>,
+    },
+    /// `None` restores the inherited bullet.
+    SetParagraphBullet {
+        target: TextTarget,
+        #[serde(deserialize_with = "nullable")]
+        bullet: Option<pptx_parse::Bullet>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<TextGuard>,
     },
@@ -561,6 +569,11 @@ enum Effect {
         start: u32,
         end: u32,
         alignment: Option<String>,
+    },
+    Bullet {
+        start: u32,
+        end: u32,
+        bullet: Option<pptx_parse::Bullet>,
     },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
@@ -1141,6 +1154,50 @@ fn plan_alignment(
     ))
 }
 
+fn plan_bullet(
+    deck: &Deck<'_>,
+    index: u32,
+    target: &TextTarget,
+    bullet: Option<&pptx_parse::Bullet>,
+    expect: Option<&TextGuard>,
+) -> Result<Planned, EditFailure> {
+    let requested = EditTarget::from(target.clone());
+    let selection = deck.text(target)?;
+    check_text(expect, &selection.text(), &requested)?;
+    let bullet = bullet
+        .map(checked_bullet)
+        .transpose()
+        .map_err(|error| invalid(error, &requested))?;
+    let selected = selection.selected();
+    let effect = selected
+        .iter()
+        .any(|paragraph| {
+            paragraph
+                .bullet_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok())
+                != bullet
+        })
+        .then_some(Effect::Bullet {
+            start: selection.start,
+            end: selection.end,
+            bullet,
+        });
+    let paragraphs = selected
+        .iter()
+        .map(|paragraph| paragraph.id.clone())
+        .collect();
+    Ok(Planned::text(
+        index,
+        &selection,
+        Vec::new(),
+        paragraphs,
+        true,
+        effect,
+        Location::Kept,
+    ))
+}
+
 fn plan_notes(
     deck: &Deck<'_>,
     index: u32,
@@ -1367,6 +1424,11 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             alignment,
             expect,
         } => plan_alignment(deck, index, target, alignment, expect.as_ref()),
+        EditStep::SetParagraphBullet {
+            target,
+            bullet,
+            expect,
+        } => plan_bullet(deck, index, target, bullet.as_ref(), expect.as_ref()),
         EditStep::SetSlideNotes {
             target,
             text,
@@ -1465,6 +1527,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
                     *end,
                     alignment.as_deref(),
                 )?;
+            }
+            Some(Effect::Bullet { start, end, bullet }) => {
+                stage.set_paragraph_bullet(&context, story, *start, *end, bullet.as_ref())?;
             }
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {

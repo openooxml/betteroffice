@@ -128,6 +128,13 @@ pub enum ProposalEdit {
         end: u32,
         alignment: Option<String>,
     },
+    /// `None` restores the inherited bullet.
+    SetParagraphBullet {
+        story_id: String,
+        start: u32,
+        end: u32,
+        bullet: Option<pptx_parse::Bullet>,
+    },
     SetStoryParagraphs {
         story_id: String,
         paragraphs: Vec<TextParagraphDraft>,
@@ -837,6 +844,7 @@ fn resolve_edit(
         ProposalEdit::ReplaceText { story_id, .. }
         | ProposalEdit::FormatText { story_id, .. }
         | ProposalEdit::SetStoryParagraphs { story_id, .. }
+        | ProposalEdit::SetParagraphBullet { story_id, .. }
         | ProposalEdit::SetParagraphAlignment { story_id, .. } => {
             if story_id.starts_with('@') {
                 resolve(story_id)?;
@@ -1095,6 +1103,14 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
                 alignment.as_deref(),
             )?;
         }
+        ProposalEdit::SetParagraphBullet {
+            story_id,
+            start,
+            end,
+            bullet,
+        } => {
+            session.set_paragraph_bullet(&context, story_id, *start, *end, bullet.as_ref())?;
+        }
         ProposalEdit::SetStoryParagraphs {
             story_id,
             paragraphs,
@@ -1211,6 +1227,7 @@ fn target(
         ProposalEdit::ReplaceText { story_id, .. }
         | ProposalEdit::FormatText { story_id, .. }
         | ProposalEdit::SetStoryParagraphs { story_id, .. }
+        | ProposalEdit::SetParagraphBullet { story_id, .. }
         | ProposalEdit::SetParagraphAlignment { story_id, .. } => snapshot
             .slides
             .iter()

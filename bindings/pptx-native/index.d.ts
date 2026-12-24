@@ -59,6 +59,7 @@ export declare class PptxDocument {
   deleteTextJson(args: string): string
   deleteTextProfiledJson(args: string): string
   formatTextJson(args: string): string
+  setParagraphBulletJson(args: string): string
   setParagraphAlignmentJson(args: string): string
   addCommentJson(args: string): string
   replyToCommentJson(args: string): string

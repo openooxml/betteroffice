@@ -2,6 +2,7 @@ import type {
   DeckSnapshot,
   LineDraft,
   ParagraphAlignment,
+  ParagraphBullet,
   ShapeDraft,
   PresetShapeDraft,
   PictureDraft,
@@ -51,6 +52,7 @@ export type ProposalEdit =
       end: number;
       alignment: ParagraphAlignment | 'justLow' | 'dist' | 'thaiDist' | null;
     }
+  | { type: 'setParagraphBullet'; storyId: string; start: number; end: number; bullet: ParagraphBullet | null }
   | { type: 'setStoryParagraphs'; storyId: string; paragraphs: TextParagraphDraft[] }
   | { type: 'setShapeRect'; slideId: string; shapeId: string; rect: ShapeRect }
   | {

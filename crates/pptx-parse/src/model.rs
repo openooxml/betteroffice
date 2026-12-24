@@ -1000,6 +1000,10 @@ pub enum BulletSize {
     Points(f64),
 }
 
+fn first_number() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -1012,6 +1016,7 @@ pub enum Bullet {
     },
     AutoNumber {
         scheme: String,
+        #[serde(default = "first_number")]
         start_at: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         restart: bool,

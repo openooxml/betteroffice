@@ -999,6 +999,30 @@ fn overlapping_text_writes_refuse_with_both_step_indices() {
 }
 
 #[test]
+fn a_batch_numbers_paragraphs_once() {
+    let session = open();
+    let title = story(&read(&session), "Title");
+    let steps = json!([
+        {"op": "setParagraphBullet", "target": range(&title, 0, 20),
+         "bullet": {"type": "autoNumber", "scheme": "arabicPeriod"}},
+    ]);
+    assert!(edit(&session, steps.clone()).unwrap().applied);
+    let numbered = session.story(&title.story_id).unwrap();
+    assert!(
+        numbered.paragraphs[..2]
+            .iter()
+            .all(|paragraph| paragraph.bullet_json.is_some())
+    );
+    assert!(!edit(&session, steps).unwrap().applied);
+    let failure = refused(edit(
+        &session,
+        json!([{"op": "setParagraphBullet", "target": range(&title, 0, 0),
+                "bullet": {"type": "autoNumber", "scheme": "stars"}}]),
+    ));
+    assert_eq!(failure.step_index, Some(0));
+}
+
+#[test]
 fn no_op_batches_keep_the_version_history_and_redo() {
     let session = open();
     let title = story(&read(&session), "Title");

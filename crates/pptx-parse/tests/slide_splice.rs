@@ -93,6 +93,8 @@ fn table_patch(row: usize, text: &str) -> ShapePatch {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: text.to_owned(),
                     properties: RunProperties::default(),
@@ -117,6 +119,8 @@ fn text_patch(text: &str) -> ShapePatch {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: text.to_owned(),
                     properties: RunProperties::default(),
@@ -249,6 +253,8 @@ fn clearing_a_table_cell_space_leaves_an_empty_text_element() {
                         alignment: None,
                         level: 0,
                         bullet: None,
+                        margin_left: None,
+                        indent: None,
                         runs: vec![RunWrite {
                             text: String::new(),
                             properties: RunProperties::default(),
@@ -308,6 +314,8 @@ fn an_added_and_a_removed_shape_keep_the_survivors_byte_identical() {
                     alignment: None,
                     level: 0,
                     bullet: None,
+                    margin_left: None,
+                    indent: None,
                     runs: vec![RunWrite {
                         text: "Added text".to_owned(),
                         properties: RunProperties::default(),

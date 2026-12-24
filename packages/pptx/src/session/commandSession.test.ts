@@ -3432,6 +3432,8 @@ const deadStoryCommands: Array<[string, (story: PptxStoryText) => PresentationCo
     at: { source: 'confirmed', selection: selection(story, 0, 4) }, patch: { bold: true } } })],
   ['a paragraph alignment', (story) => ({ kind: 'setParagraphAlignment', payload: { ...input,
     at: { source: 'confirmed', selection: selection(story, 0, 4) }, alignment: 'ctr' } })],
+  ['a paragraph bullet', (story) => ({ kind: 'setParagraphBullet', payload: { ...input,
+    at: { source: 'confirmed', selection: selection(story, 0, 4) }, bullet: { type: 'none' } } })],
 ];
 
 for (const [name, intent] of deadStoryCommands) {

@@ -956,6 +956,38 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
         thaiDist: "thaiDist";
     }>>;
 }, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setParagraphBullet">;
+    storyId: z.ZodString;
+    start: z.ZodNumber;
+    end: z.ZodNumber;
+    bullet: z.ZodNullable<z.ZodDiscriminatedUnion<[z.ZodObject<{
+        type: z.ZodLiteral<"none">;
+    }, z.core.$strict>, z.ZodObject<{
+        type: z.ZodLiteral<"character">;
+        value: z.ZodString;
+    }, z.core.$strict>, z.ZodObject<{
+        type: z.ZodLiteral<"autoNumber">;
+        scheme: z.ZodEnum<{
+            arabicParenBoth: "arabicParenBoth";
+            arabicParenR: "arabicParenR";
+            arabicPeriod: "arabicPeriod";
+            alphaLcParenBoth: "alphaLcParenBoth";
+            alphaLcParenR: "alphaLcParenR";
+            alphaLcPeriod: "alphaLcPeriod";
+            alphaUcParenBoth: "alphaUcParenBoth";
+            alphaUcParenR: "alphaUcParenR";
+            alphaUcPeriod: "alphaUcPeriod";
+            romanLcParenBoth: "romanLcParenBoth";
+            romanLcParenR: "romanLcParenR";
+            romanLcPeriod: "romanLcPeriod";
+            romanUcParenBoth: "romanUcParenBoth";
+            romanUcParenR: "romanUcParenR";
+            romanUcPeriod: "romanUcPeriod";
+            arabicPlain: "arabicPlain";
+        }>;
+        startAt: z.ZodOptional<z.ZodNumber>;
+    }, z.core.$strict>], "type">>;
+}, z.core.$strict>, z.ZodObject<{
     type: z.ZodLiteral<"setStoryParagraphs">;
     storyId: z.ZodString;
     paragraphs: z.ZodArray<z.ZodObject<{

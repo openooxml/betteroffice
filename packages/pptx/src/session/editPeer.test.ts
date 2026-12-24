@@ -149,6 +149,7 @@ async function mixed(context: Awaited<ReturnType<typeof setup>>, parity: boolean
   await run({ method: 'insertParagraphBreak', args: [story, 2] });
   await run({ method: 'formatText', args: [story, 0, 2, { italic: true }] });
   await run({ method: 'setParagraphAlignment', args: [story, 0, 2, 'ctr'] });
+  await run({ method: 'setParagraphBullet', args: [story, 0, 2, { type: 'autoNumber', scheme: 'arabicPeriod' }] });
   await run({ method: 'setStoryParagraphs', args: [story, [{ runs: [{ text: 'New paragraphs', style: { italic: true } }] }, { runs: [{ text: 'Second' }] }]] });
   await run({ method: 'addShape', args: [slide, { name: 'Session shape', geometry: 'roundRect', rect, fill: '#123456' }] });
   const shape = access.snapshot().slides[0].shapes.find((item) => item.name === 'Session shape')!.id;

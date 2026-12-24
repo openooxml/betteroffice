@@ -749,6 +749,17 @@ class Presentation:
     def delete_paragraph_break(self, story_id: str, index: int) -> TextEdit:
         return self._inner.delete_paragraph_break(story_id, index)
 
+    def set_paragraph_bullet(
+        self, story_id: str, start: int, end: int, bullet: "dict[str, Any] | None",
+    ) -> TextEdit:
+        """Number or bullet the paragraphs a range touches.
+
+        ``bullet`` is ``{"type": "autoNumber", "scheme": "arabicPeriod"}``,
+        ``{"type": "character", "value": "•"}`` or ``{"type": "none"}``. ``None``
+        restores the inherited bullet.
+        """
+        return self._inner.set_paragraph_bullet(story_id, start, end, json.dumps(bullet))
+
     def set_paragraph_alignment(
         self, story_id: str, start: int, end: int, alignment: "str | None",
     ) -> TextEdit:

@@ -54,6 +54,18 @@ impl DeckSession {
         shape_id: &str,
         story_id: &str,
     ) -> EditResult<StorySnapshot> {
+        self.with_story_cascade(slide_id, shape_id, story_id, |cascade, theme| {
+            self.formatted_story(story_id, cascade, theme)
+        })?
+    }
+
+    pub(crate) fn with_story_cascade<T>(
+        &self,
+        slide_id: &str,
+        shape_id: &str,
+        story_id: &str,
+        read: impl FnOnce(&ParagraphCascade<'_>, &Theme) -> T,
+    ) -> EditResult<T> {
         let txn = self.doc.transact();
         let slide = slide_ref(&txn, slide_id)?;
         let source_path = map_string(&slide, &txn, "sourcePartPath");
@@ -99,11 +111,21 @@ impl DeckSession {
                 ..ParagraphCascade::default()
             };
         }
+        drop(txn);
+        Ok(read(&cascade, &theme))
+    }
+
+    fn formatted_story(
+        &self,
+        story_id: &str,
+        cascade: &ParagraphCascade<'_>,
+        theme: &Theme,
+    ) -> EditResult<StorySnapshot> {
         let mut story = self.story(story_id)?;
         let story_id = story.id.clone();
         for (index, paragraph) in story.paragraphs.iter_mut().enumerate() {
             let mut properties = cascade.properties(index, paragraph.level, None);
-            let strike = paragraph_strike(&cascade, &story_id, paragraph);
+            let strike = paragraph_strike(cascade, &story_id, paragraph);
             if properties.default_run.is_some() || strike.is_some() {
                 properties
                     .default_run
@@ -131,7 +153,7 @@ impl DeckSession {
             }
             for run in &mut paragraph.runs {
                 run.style =
-                    inherited_text_style(&run.style, properties.default_run.as_ref(), &theme);
+                    inherited_text_style(&run.style, properties.default_run.as_ref(), theme);
             }
         }
         Ok(story)
@@ -1049,8 +1071,8 @@ pub struct ParagraphCascade<'a> {
 }
 
 impl ParagraphCascade<'_> {
-    /// The effective properties of paragraph `index` at `level`. An `authored` numbered bullet
-    /// replaces the inherited bullet.
+    /// The effective properties of paragraph `index` at `level`. An `authored` bullet replaces the
+    /// inherited one.
     pub fn properties(
         &self,
         index: usize,
@@ -1108,7 +1130,13 @@ impl ParagraphCascade<'_> {
                     )
                 });
         }
-        if let Some(authored @ Bullet::AutoNumber { .. }) = authored {
+        if let Some(authored) = authored {
+            if matches!(authored, Bullet::AutoNumber { .. })
+                && !matches!(properties.bullet, Some(Bullet::AutoNumber { .. }))
+            {
+                properties.bullet_font =
+                    Some(pptx_parse::BulletFont::Typeface(NUMBER_FONT.to_owned()));
+            }
             properties.bullet = Some(authored.clone());
             if let Some(Bullet::AutoNumber {
                 restart, start_at, ..
@@ -1309,6 +1337,9 @@ impl ListCounters {
         }
     }
 }
+
+/// The theme font PowerPoint gives a list number.
+const NUMBER_FONT: &str = "+mj-lt";
 
 /// Formats a Latin, Roman or decimal `ST_TextAutonumberScheme` marker; `None` for any other
 /// scheme.

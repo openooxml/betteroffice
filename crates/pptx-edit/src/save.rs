@@ -998,6 +998,8 @@ fn paragraph_writes(
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: Vec::new(),
             });
             continue;
@@ -1007,6 +1009,8 @@ fn paragraph_writes(
                 base.alignment != paragraph.alignment
                     || base.level != paragraph.level
                     || base.bullet_json != paragraph.bullet_json
+                    || base.margin_left != paragraph.margin_left
+                    || base.indent != paragraph.indent
             }
             None => true,
         };
@@ -1029,6 +1033,8 @@ fn paragraph_writes(
             alignment: paragraph.alignment.clone(),
             level: paragraph.level,
             bullet,
+            margin_left: paragraph.margin_left,
+            indent: paragraph.indent,
             runs: paragraph
                 .runs
                 .iter()

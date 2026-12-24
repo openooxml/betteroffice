@@ -836,6 +836,21 @@ impl Presentation {
             .set_paragraph_alignment(context, story_id, start, end, alignment)?)
     }
 
+    /// Gives every paragraph the range touches a numbered or character bullet, or none.
+    /// `None` restores the inherited bullet.
+    pub fn set_paragraph_bullet(
+        &self,
+        context: &EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: Option<&pptx_parse::Bullet>,
+    ) -> Result<TextReceipt> {
+        Ok(self
+            .session
+            .set_paragraph_bullet(context, story_id, start, end, bullet)?)
+    }
+
     /// Inserts a row before or after an existing table row.
     #[allow(clippy::too_many_arguments)]
     pub fn insert_table_row(

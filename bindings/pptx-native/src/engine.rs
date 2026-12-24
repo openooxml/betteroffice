@@ -834,6 +834,14 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn set_paragraph_bullet_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_paragraph_bullet_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn set_paragraph_alignment_json(&self, env: Env, args: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
