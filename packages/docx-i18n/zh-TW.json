@@ -353,6 +353,11 @@
         "left": "左",
         "center": "置中",
         "right": "右"
+      },
+      "indentFromLeft": "左邊縮排",
+      "altText": {
+        "title": "標題",
+        "description": "描述"
       }
     },
     "footnoteProperties": {

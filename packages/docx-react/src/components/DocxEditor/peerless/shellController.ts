@@ -6,6 +6,7 @@ import { WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, t
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
 import type { YrsCellBorders } from '@betteroffice/docx/yrs';
+import type { TableProperties } from '../../dialogs/TablePropertiesDialog';
 import { getBuiltinTableStyle } from '../../ui/TableStyleGallery';
 import { normalizeFontFamilies } from '@betteroffice/docx/utils/fontOptions';
 import { DEFAULT_FONTS } from '../../ui/FontPicker';
@@ -108,8 +109,7 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   pickImage?(insert: (image: Readonly<Record<string, unknown>>) => Promise<DocxCommandResult>): void;
   openSplitCell?(defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>): void;
-  openTableProperties?(initialProps: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null },
-    apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }) => Promise<DocxCommandResult>): void;
+  openTableProperties?(initialProps: TableProperties, apply: (props: TableProperties) => Promise<DocxCommandResult>): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -588,7 +588,7 @@ export function createPeerlessShellController(initial: Options) {
             return { ok: true, status: 'opened' };
           }
           case 'tableProperties': {
-            const props = (args as { props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } }).props;
+            const { props } = args as Extract<DocxCommandArgs['tableAction'], { type: 'tableProperties' }>;
             return submit({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
           }
           case 'openTableProperties': {
@@ -605,7 +605,9 @@ export function createPeerlessShellController(initial: Options) {
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            options.openTableProperties(opened.value.properties, (props) =>
+            const table = snapshot.view?.editState?.tableContext;
+            const shown = { indent: table?.tableIndent, caption: table?.tableCaption, description: table?.tableDescription };
+            options.openTableProperties({ ...opened.value.properties, ...shown }, (props) =>
               deferred.complete(() => applyQuery(opened, { kind: 'setTableProperties',
                 payload: { op: 'patch', patch: props, expectVersion: opened.version, selection: captured } })));
             return { ok: true, status: 'opened' };

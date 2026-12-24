@@ -353,6 +353,11 @@
         "left": "Do lewej",
         "center": "Do środka",
         "right": "Do prawej"
+      },
+      "indentFromLeft": "Wcięcie z lewej",
+      "altText": {
+        "title": "Tytuł",
+        "description": "Opis"
       }
     },
     "footnoteProperties": {

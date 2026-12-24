@@ -353,6 +353,11 @@
         "left": "बाएं",
         "center": "केंद्र",
         "right": "दाएं"
+      },
+      "indentFromLeft": "बाएँ से इंडेंट",
+      "altText": {
+        "title": "शीर्षक",
+        "description": "विवरण"
       }
     },
     "footnoteProperties": {

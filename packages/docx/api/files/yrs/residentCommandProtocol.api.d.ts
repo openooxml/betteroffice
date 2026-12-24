@@ -38,6 +38,16 @@ export interface DocxStoredMarks {
     clear: boolean;
     delta: YrsInlineFormatDelta;
 }
+export type DocxTablePatch = {
+    width?: number | null;
+    widthType?: string | null;
+    justification?: 'left' | 'center' | 'right' | null;
+    /** Whole twips from the left margin (the right one in a right-to-left table); negative reaches into the margin. */
+    indent?: number | null;
+    /** Title and description for screen readers. */
+    caption?: string | null;
+    description?: string | null;
+};
 export interface DocxCommandTableContext {
     story: string;
     tableIndex: number;
@@ -52,6 +62,11 @@ export interface DocxCommandTableContext {
     rowSpan?: number;
     columnSpan?: number;
     justification?: string;
+    /** Distance in twips of the table from the left margin (the right one in a right-to-left table). */
+    tableIndent?: number;
+    /** Title and description of the table for screen readers. */
+    tableCaption?: string;
+    tableDescription?: string;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
 }
@@ -426,11 +441,7 @@ export interface DocxCommandPayloads {
     };
     setTableProperties: DocxSelectionIntent & {
         op: 'patch';
-        patch: {
-            width?: number | null;
-            widthType?: string | null;
-            justification?: 'left' | 'center' | 'right' | null;
-        };
+        patch: DocxTablePatch;
         expectVersion?: string;
     };
     pasteFragment: DocxSelectionIntent & {

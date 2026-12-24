@@ -353,6 +353,11 @@
         "left": "Venstre",
         "center": "Centrer",
         "right": "Højre"
+      },
+      "indentFromLeft": "Indrykning fra venstre",
+      "altText": {
+        "title": "Titel",
+        "description": "Beskrivelse"
       }
     },
     "footnoteProperties": {

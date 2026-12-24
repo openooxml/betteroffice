@@ -353,6 +353,11 @@
         "left": "Trái",
         "center": "Giữa",
         "right": "Phải"
+      },
+      "indentFromLeft": "Thụt lề từ trái",
+      "altText": {
+        "title": "Tiêu đề",
+        "description": "Mô tả"
       }
     },
     "footnoteProperties": {

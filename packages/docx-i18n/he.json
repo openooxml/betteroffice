@@ -353,6 +353,11 @@
         "left": "שמאל",
         "center": "מרכז",
         "right": "ימין"
+      },
+      "indentFromLeft": "כניסה משמאל",
+      "altText": {
+        "title": "כותרת",
+        "description": "תיאור"
       }
     },
     "footnoteProperties": {

@@ -4,9 +4,11 @@
  * Modal for editing table-level settings:
  * - Preferred width (twips or percentage)
  * - Alignment (left, center, right)
+ * - Indent from the left margin (twips)
+ * - Title and description for screen readers
  */
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useId } from 'react';
 import type { CSSProperties } from 'react';
 import { useTranslation } from '../../i18n';
 
@@ -18,6 +20,11 @@ export interface TableProperties {
   width?: number | null;
   widthType?: string | null;
   justification?: 'left' | 'center' | 'right' | null;
+  /** Twips from the left margin. Applied, like the title and description, only when changed. */
+  indent?: number | null;
+  /** Title and description for screen readers. */
+  caption?: string | null;
+  description?: string | null;
 }
 
 export interface TablePropertiesDialogProps {
@@ -108,6 +115,12 @@ const btnStyle: CSSProperties = {
   cursor: 'pointer',
 };
 
+const MAX_INDENT_TWIPS = 31680;
+const ALT_TEXT_FIELDS = [
+  ['caption', 'dialogs.tableProperties.altText.title'],
+  ['description', 'dialogs.tableProperties.altText.description'],
+] as const;
+
 // ============================================================================
 // COMPONENT
 // ============================================================================
@@ -119,17 +132,21 @@ export function TablePropertiesDialog({
   currentProps,
 }: TablePropertiesDialogProps): React.ReactElement | null {
   const { t } = useTranslation();
+  const id = useId();
   const [width, setWidth] = useState<number>(Number(currentProps?.width) || 0);
   const [widthType, setWidthType] = useState<string>(String(currentProps?.widthType || 'auto'));
   const [justification, setJustification] = useState<string>(
     String(currentProps?.justification || 'left')
   );
+  const shown = typeof currentProps?.indent === 'number' ? (currentProps as TableProperties) : null;
+  const [edits, setEdits] = useState<{ indent?: string; caption?: string; description?: string }>({});
 
   useEffect(() => {
     if (isOpen) {
       setWidth(Number(currentProps?.width) || 0);
       setWidthType(String(currentProps?.widthType || 'auto'));
       setJustification(String(currentProps?.justification || 'left'));
+      setEdits({});
     }
   }, [isOpen, currentProps]);
 
@@ -143,9 +160,24 @@ export function TablePropertiesDialog({
       props.widthType = widthType;
     }
     props.justification = justification as 'left' | 'center' | 'right';
-    onApply(props);
+    const details: TableProperties = {};
+    const indentText = edits.indent?.trim();
+    const indent = Math.round(Number(indentText));
+    if (indentText && Number.isFinite(indent) && indent !== shown?.indent && justification === 'left') {
+      details.indent = Math.max(-MAX_INDENT_TWIPS, Math.min(indent, MAX_INDENT_TWIPS));
+    }
+    for (const [key] of ALT_TEXT_FIELDS) {
+      const text = edits[key];
+      if (text !== undefined && text !== (shown?.[key] ?? '')) details[key] = text || null;
+    }
+    const tableChanged =
+      widthType !== String(currentProps?.widthType || 'auto') ||
+      (widthType !== 'auto' && width !== (Number(currentProps?.width) || 0)) ||
+      justification !== String(currentProps?.justification || 'left');
+    if (Object.keys(details).length === 0) onApply(props);
+    else onApply(tableChanged ? { ...props, ...details } : details);
     onClose();
-  }, [width, widthType, justification, onApply, onClose]);
+  }, [width, widthType, justification, edits, shown, currentProps, onApply, onClose]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -215,6 +247,50 @@ export function TablePropertiesDialog({
               <option value="right">{t('dialogs.tableProperties.alignOptions.right')}</option>
             </select>
           </div>
+
+          {shown && (
+            <>
+              <div style={rowStyle}>
+                <label htmlFor={`${id}-indent`} style={labelStyle}>{t('dialogs.tableProperties.indentFromLeft')}</label>
+                <input
+                  id={`${id}-indent`}
+                  type="number"
+                  style={inputStyle}
+                  min={-MAX_INDENT_TWIPS}
+                  max={MAX_INDENT_TWIPS}
+                  disabled={justification !== 'left'}
+                  value={edits.indent ?? shown.indent ?? ''}
+                  onChange={(e) => {
+                    const { value } = e.target;
+                    setEdits((current) => ({ ...current, indent: value }));
+                  }}
+                />
+                <span style={{ fontSize: 11, color: 'var(--doc-text-muted)' }}>
+                  {t('dialogs.tableProperties.units.twips')}
+                </span>
+              </div>
+              <fieldset style={{ ...bodyStyle, border: 0, margin: 0, padding: 0 }}>
+                <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
+                  {t('dialogs.imageProperties.altText')}
+                </legend>
+                {ALT_TEXT_FIELDS.map(([key, label]) => (
+                  <div key={key} style={rowStyle}>
+                    <label htmlFor={`${id}-${key}`} style={labelStyle}>{t(label)}</label>
+                    <input
+                      id={`${id}-${key}`}
+                      type="text"
+                      style={inputStyle}
+                      value={edits[key] ?? shown[key] ?? ''}
+                      onChange={(e) => {
+                        const { value } = e.target;
+                        setEdits((current) => ({ ...current, [key]: value }));
+                      }}
+                    />
+                  </div>
+                ))}
+              </fieldset>
+            </>
+          )}
         </div>
 
         <div style={footerStyle}>

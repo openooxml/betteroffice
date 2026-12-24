@@ -353,6 +353,11 @@
         "left": "Kiri",
         "center": "Tengah",
         "right": "Kanan"
+      },
+      "indentFromLeft": "Indentasi dari kiri",
+      "altText": {
+        "title": "Judul",
+        "description": "Deskripsi"
       }
     },
     "footnoteProperties": {

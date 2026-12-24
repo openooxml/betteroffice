@@ -110,6 +110,14 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const table = payload.tblPr;
+  const original = table?._originalFormatting as Record<string, unknown> | null | undefined;
+  const own = (key: string) => table?.[key] ?? original?.[key];
+  const indent = own('indent') as { value?: unknown; type?: unknown } | null | undefined;
+  const text = (key: string) => {
+    const value = own(key);
+    return typeof value === 'string' ? value : '';
+  };
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -120,6 +128,8 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     canSplitCell: true,
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
+    tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,
+    tableCaption: text('caption'), tableDescription: text('description'),
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),

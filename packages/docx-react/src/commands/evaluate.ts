@@ -642,6 +642,9 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.tableIndent === undefined ? {} : { tableIndent: table.tableIndent }),
+                  ...(table.tableCaption === undefined ? {} : { tableCaption: table.tableCaption }),
+                  ...(table.tableDescription === undefined ? {} : { tableDescription: table.tableDescription }),
                 }
               : null
             : undefined,

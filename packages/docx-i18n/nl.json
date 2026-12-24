@@ -353,6 +353,11 @@
         "left": "Links",
         "center": "Centreren",
         "right": "Rechts"
+      },
+      "indentFromLeft": "Inspringing van links",
+      "altText": {
+        "title": "Titel",
+        "description": "Beschrijving"
       }
     },
     "footnoteProperties": {

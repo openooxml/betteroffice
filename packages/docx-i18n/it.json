@@ -353,6 +353,11 @@
         "left": "Sinistra",
         "center": "Al centro",
         "right": "Destra"
+      },
+      "indentFromLeft": "Rientro da sinistra",
+      "altText": {
+        "title": "Titolo",
+        "description": "Descrizione"
       }
     },
     "footnoteProperties": {

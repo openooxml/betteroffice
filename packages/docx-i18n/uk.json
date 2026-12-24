@@ -353,6 +353,11 @@
         "left": "Ліворуч",
         "center": "По центру",
         "right": "Праворуч"
+      },
+      "indentFromLeft": "Відступ зліва",
+      "altText": {
+        "title": "Назва",
+        "description": "Опис"
       }
     },
     "footnoteProperties": {

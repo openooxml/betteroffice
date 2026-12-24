@@ -353,6 +353,11 @@
         "left": "Sol",
         "center": "Orta",
         "right": "Sağ"
+      },
+      "indentFromLeft": "Soldan girinti",
+      "altText": {
+        "title": "Başlık",
+        "description": "Açıklama"
       }
     },
     "footnoteProperties": {

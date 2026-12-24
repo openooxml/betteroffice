@@ -232,12 +232,18 @@ function validBorders(value: unknown): boolean {
   });
 }
 
+/** Word's largest table indent, 22 inches. */
+const MAX_TABLE_INDENT_TWIPS = 31680;
+
 function validTablePatch(value: unknown): boolean {
   if (!object(value)) return false;
   return fields(value, {
     width: nullable((entry) => number(entry) && (entry as number) >= 0 && Number.isInteger(entry as number)),
     widthType: nullable(oneOf('auto', 'dxa', 'pct', 'nil')),
     justification: nullable(oneOf('left', 'center', 'right')),
+    indent: nullable((entry) => Number.isSafeInteger(entry) && Math.abs(entry as number) <= MAX_TABLE_INDENT_TWIPS),
+    caption: nullable(string),
+    description: nullable(string),
   });
 }
 

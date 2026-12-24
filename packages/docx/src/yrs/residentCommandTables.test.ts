@@ -5,7 +5,9 @@ import {
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import type { YrsCellBorders } from './index';
+import { projectDocxEditState } from './residentCommandEditState';
 import { tableAnchors, type TablePayload } from './storyPlainText';
+import { unzipContainer } from '../wasm/opc';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const cell = (text: string, properties = '') => `<w:tc><w:tcPr>${properties}</w:tcPr>${paragraph(text)}</w:tc>`;
@@ -456,6 +458,54 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   expect(execute(arm, tableCommand(arm, 'setTableProperties', {
     op: 'patch', patch: { justification: 'right' }, suggesting: { name: 'W', date: '2026-01-01' },
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+}, TIMEOUT);
+
+test('table_indent_title_and_description_change_undo_and_survive_a_save', async () => {
+  const own = '<w:tblInd w:w="300" w:type="dxa"/><w:tblCaption w:val="Old"/><w:tblDescription w:val="Old text"/>';
+  for (const properties of ['', own]) {
+    const arm = await inCell('A', body.replace('<w:tblGrid>', `<w:tblPr><w:tblW w:w="4000" w:type="dxa"/>${properties}</w:tblPr><w:tblGrid>`));
+    const before = JSON.stringify(payload(arm));
+    const context = () => projectDocxEditState(arm.engine, arm.state).tableContext;
+    const set = (patch: Record<string, unknown>) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch }));
+    const saved = async () => {
+      const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+      return new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']).match(/<w:tblPr>.*?<\/w:tblPr>/s)![0];
+    };
+    expect(context()).toMatchObject(properties
+      ? { tableIndent: 300, tableCaption: 'Old', tableDescription: 'Old text' }
+      : { tableIndent: 0, tableCaption: '', tableDescription: '' });
+    expect(set({ indent: -227, caption: 'Orders & "plan"', description: 'By month' }).status).toBe('applied');
+    const changed = { tableIndent: -227, tableCaption: 'Orders & "plan"', tableDescription: 'By month' };
+    expect(context()).toMatchObject(changed);
+    const xml = await saved();
+    expect(xml).toMatch(/<w:tblInd (?=[^>]*w:w="-227")[^>]*w:type="dxa"/);
+    expect(xml).toContain('<w:tblCaption w:val="Orders &amp; &quot;plan&quot;"/>');
+    expect(xml).toContain('<w:tblDescription w:val="By month"/>');
+    expect(xml).toContain('<w:tblW w:w="4000" w:type="dxa"/>');
+    expect(undo(arm).status).toBe('applied');
+    expect(JSON.stringify(payload(arm))).toBe(before);
+    expect(redo(arm).status).toBe('applied');
+    expect(context()).toMatchObject(changed);
+    expect(set({ indent: null, caption: '', description: null }).status).toBe('applied');
+    expect(context()).toMatchObject({ tableIndent: 0, tableCaption: '', tableDescription: '' });
+    expect(await saved()).not.toMatch(/tblInd|tblCaption|tblDescription/);
+    for (const patch of [{ indent: 1.5 }, { indent: 31681 }, { indent: '5' }, { caption: 1 }, { description: true }]) {
+      expect(set(patch)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    }
+  }
+}, TIMEOUT);
+
+test('an_inserted_table_saves_its_indent_and_title', async () => {
+  const arm = await inCell();
+  const at = arm.engine.paragraphs('body')[0]!.paraId;
+  expect(execute(arm, tableCommand(arm, 'insertTable', { rows: 1, columns: 1, selection: selection(at, 6) })).status).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { indent: 400, caption: 'New' } })).status).toBe('applied');
+  const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const tables = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']).match(/<w:tbl>.*?<\/w:tbl>/gs)!;
+  expect(tables).toHaveLength(2);
+  expect(tables[0]).toMatch(/<w:tblInd (?=[^>]*w:w="400")/);
+  expect(tables[0]).toContain('<w:tblCaption w:val="New"/>');
+  expect(tables[1]).not.toMatch(/tblInd|tblCaption/);
 }, TIMEOUT);
 
 test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_mutation', async () => {

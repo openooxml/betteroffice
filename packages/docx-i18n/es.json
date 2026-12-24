@@ -353,6 +353,11 @@
         "left": "Izquierda",
         "center": "Centro",
         "right": "Derecha"
+      },
+      "indentFromLeft": "Sangría a la izquierda",
+      "altText": {
+        "title": "Título",
+        "description": "Descripción"
       }
     },
     "footnoteProperties": {

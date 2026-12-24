@@ -3090,8 +3090,9 @@ fn lower_table<T: ReadTxn>(
         .flatten()
         .map(|width| twips_to_pixels(*width))
         .collect();
-    let indent = original
-        .and_then(|value| value.get("indent"))
+    let indent = tbl_pr
+        .get("indent")
+        .or_else(|| original.and_then(|value| value.get("indent")))
         .and_then(any_map)
         .filter(|value| map_string(value, "type").as_deref() == Some("dxa"))
         .and_then(|value| map_number(value, "value"))

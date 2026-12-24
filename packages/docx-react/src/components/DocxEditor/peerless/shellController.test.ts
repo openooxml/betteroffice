@@ -1015,6 +1015,30 @@ test('table properties open waits for admitted input', async () => {
   binding.admission.dispose();
 });
 
+test('table properties show and change the indent, title and description', async () => {
+  const { controller, submit, read, viewStore } = tableFixture();
+  const at = { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } };
+  const current = viewStore.getSnapshot();
+  const table = { tableIndent: -200, tableCaption: 'Orders', tableDescription: '' };
+  viewStore.acceptWorkerState(current.identity, { ...current, epoch: 1, selection: at,
+    editState: { ...current.editState!, tableContext: { ...current.editState!.tableContext!, ...table } } });
+  expect(controller.commands.store.getState('tableAction').value).toMatchObject(table);
+  read.mockImplementation(async () => ({ status: 'ok', version: 'native', value: { version: 'native', paragraphs: [] } }));
+  const readAt = mock(async () => ({ status: 'ok', version: 'native',
+    value: { kind: 'table', properties: { width: null, widthType: 'auto', justification: 'left' } } }));
+  let captured: { initial: unknown; apply(props: unknown): Promise<unknown> } | undefined;
+  controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1,
+    openTableProperties: (initial: unknown, apply: (props: unknown) => Promise<unknown>) => { captured = { initial, apply }; } } as never);
+  expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
+  expect(captured!.initial).toEqual({ width: null, widthType: 'auto', justification: 'left', indent: -200, caption: 'Orders', description: '' });
+  const props = { indent: 300, caption: null, description: 'By month' };
+  expect(await captured!.apply(props)).toMatchObject({ ok: true });
+  expect((submit.mock.calls.at(-1) as unknown[])[0])
+    .toEqual({ kind: 'setTableProperties', payload: { op: 'patch', patch: props, expectVersion: 'native', selection: at } });
+  expect(await controller.commands.store.execute('tableAction', { type: 'tableProperties', props })).toMatchObject({ ok: true });
+  expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
+});
+
 test('table properties apply rejects changed origin', async () => {
   const { controller, binding, submit, read, viewStore } = tableFixture();
   const view = viewStore.getSnapshot();
