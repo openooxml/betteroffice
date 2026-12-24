@@ -834,6 +834,146 @@ fn legacy_autofit_column_widths(
         .collect()
 }
 
+/// The width a cell needs for a nested table: its own width plus its outer cell margins.
+pub(crate) fn nested_table_minimum(table: &TableBlock) -> Option<f64> {
+    if table.width_type.as_deref() != Some("dxa")
+        || table.floating.is_some()
+        || table.indent.unwrap_or_default() != 0.0
+    {
+        return None;
+    }
+    let width = resolve_table_width_px(table.width, Some("dxa"), 0.0)?;
+    let inset = table
+        .rows
+        .iter()
+        .map(|row| {
+            let left = row
+                .cells
+                .first()
+                .and_then(|cell| cell.padding.as_ref())
+                .map(|p| p.left)
+                .or(table.cell_margin_left)
+                .unwrap_or_default();
+            let right = row
+                .cells
+                .last()
+                .and_then(|cell| cell.padding.as_ref())
+                .map(|p| p.right)
+                .or(table.cell_margin_right)
+                .unwrap_or_default();
+            left.max(0.0) + right.max(0.0)
+        })
+        .fold(0.0, f64::max);
+    (width + inset).is_finite().then_some(width + inset)
+}
+
+pub(crate) fn has_absolute_nested_table(table: &TableBlock) -> bool {
+    table.width_type.as_deref() == Some("dxa")
+        && table.rows.iter().flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.blocks)
+            .any(|block| matches!(block, LayoutBlock::Table(inner) if nested_table_minimum(inner).is_some()))
+}
+
+fn simple_cell(cell: &TableCell) -> bool {
+    cell.col_span.unwrap_or(1.0) == 1.0
+        && cell.row_span.unwrap_or(1.0) == 1.0
+        && cell.grid_start.is_none()
+        && cell.no_wrap != Some(true)
+        && cell.text_direction.is_none()
+}
+
+fn wrapping_text(block: &LayoutBlock) -> bool {
+    matches!(block, LayoutBlock::Paragraph(p) if p.runs.iter().all(|run|
+        matches!(run, Run::Text(_) | Run::LineBreak(_))))
+}
+
+pub(crate) fn shrinkable_text_grid(table: &TableBlock) -> bool {
+    table
+        .layout_mode
+        .as_deref()
+        .or(table.table_layout.as_deref())
+        == Some("autofit")
+        && nested_table_minimum(table).is_some()
+        && table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| simple_cell(cell) && cell.blocks.iter().all(wrapping_text))
+}
+
+/// Column widths for a table whose cells hold tables with a width of their own: the width such a
+/// table asks for gives way before the text and pictures in the other cells do.
+fn fit_nested_columns(
+    table: &TableBlock,
+    minimums: &[f64],
+    target: f64,
+    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+) -> Option<Vec<f64>> {
+    if !has_absolute_nested_table(table) {
+        return None;
+    }
+    let mut floors = vec![0.0_f64; minimums.len()];
+    for (row_index, row) in table.rows.iter().enumerate() {
+        if row.cells.len() != floors.len() {
+            return None;
+        }
+        for (index, (floor, cell)) in floors.iter_mut().zip(&row.cells).enumerate() {
+            if !simple_cell(cell) {
+                return None;
+            }
+            let padding = cell.padding.as_ref()?;
+            let mut required = padding.left + padding.right;
+            if cell.blocks.iter().all(wrapping_text) {
+                let measured = content_widths
+                    .and_then(|rows| rows.get(row_index))
+                    .and_then(|cells| cells.get(index))
+                    .copied()
+                    .flatten();
+                if let Some(minimum) = cell.min_content_width.or(measured.map(|w| w.0)) {
+                    required = required.max(minimum);
+                }
+            }
+            for block in &cell.blocks {
+                match block {
+                    LayoutBlock::Table(inner) if shrinkable_text_grid(inner) => (),
+                    LayoutBlock::Image(image) if image.anchor.is_none() => {
+                        required = required.max(image.width + padding.left + padding.right);
+                    }
+                    block if wrapping_text(block) => (),
+                    _ => {
+                        let measured = content_widths
+                            .and_then(|rows| rows.get(row_index))
+                            .and_then(|cells| cells.get(index))
+                            .copied()
+                            .flatten();
+                        required = required.max(cell.min_content_width.or(measured.map(|w| w.0))?);
+                    }
+                }
+            }
+            *floor = floor.max(required);
+        }
+    }
+    let reserved: f64 = floors.iter().sum();
+    let flexible = minimums.iter().sum::<f64>() - reserved;
+    if target < reserved
+        || flexible <= 0.0
+        || minimums
+            .iter()
+            .zip(&floors)
+            .any(|(width, floor)| width < floor)
+    {
+        return None;
+    }
+    let share = (target - reserved) / flexible;
+    Some(
+        minimums
+            .iter()
+            .zip(floors)
+            .map(|(width, floor)| floor + (width - floor) * share)
+            .collect(),
+    )
+}
+
 fn autofit_column_widths(
     table_block: &TableBlock,
     content_width: f64,
@@ -872,6 +1012,9 @@ fn autofit_column_widths(
         })),
     );
     if target < min_total {
+        if let Some(widths) = fit_nested_columns(table_block, &minimums, target, content_widths) {
+            return Some(widths);
+        }
         let scale = target / min_total;
         let widths: Vec<f64> = minimums.into_iter().map(|width| width * scale).collect();
         for grid_cell in resolve_cell_grid(table_block) {
@@ -1622,6 +1765,32 @@ mod tests {
             "columnWidths": column_widths,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn nested_table_minimum_includes_only_its_outer_cell_margins() {
+        let mut table = table_with_column_widths(vec![30.0, 40.0, 30.0]);
+        table.width_type = Some("dxa".into());
+        table.width = Some(1500.0);
+        table.cell_margin_left = Some(2.0);
+        table.cell_margin_right = Some(4.0);
+        assert_eq!(nested_table_minimum(&table), Some(106.0));
+        for (index, cell) in table.rows[0].cells.iter_mut().enumerate() {
+            cell.padding = Some(crate::types::BoxEdges {
+                top: 4.0,
+                left: if index == 0 { 3.0 } else { 14.0 },
+                right: if index == 2 { 5.0 } else { 18.0 },
+                bottom: 4.0,
+            });
+        }
+        assert_eq!(nested_table_minimum(&table), Some(108.0));
+        table.rows[0].cells[0].padding.as_mut().unwrap().left = 0.0;
+        assert_eq!(nested_table_minimum(&table), Some(105.0));
+        table.indent = Some(10.0);
+        assert!(nested_table_minimum(&table).is_none());
+        table.indent = None;
+        table.width_type = Some("pct".into());
+        assert!(nested_table_minimum(&table).is_none());
     }
 
     #[test]
