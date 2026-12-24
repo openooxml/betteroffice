@@ -78,7 +78,7 @@ export function applyListToggle(
         attrs = first = engine.ensureListDefinition(story, paraId, kind);
       } else if (properties.numPr == null) attrs = first!;
       else {
-        const level = isOnList(properties) ? (properties.numPr as { ilvl?: unknown }).ilvl ?? 0 : undefined;
+        const level = isOnList(properties) ? (properties.numPr as { ilvl?: unknown }).ilvl ?? 0 : JSON.stringify(properties.numPr);
         attrs = joined.get(level) ?? engine.ensureListDefinition(story, paraId, kind, lead);
         joined.set(level, attrs);
       }
