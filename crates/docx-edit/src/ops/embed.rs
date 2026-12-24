@@ -331,7 +331,7 @@ impl EditingDoc {
         )?;
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        self.insert_embed_in(&mut txn, ctx, at, kind, payload)
+        self.insert_embed_in(&mut txn, ctx, at, kind, payload, None)
     }
 
     /// Puts an equation in place of `range`, in one transaction; as a suggestion it follows the
@@ -346,10 +346,10 @@ impl EditingDoc {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let mut at = Position::new(&range.story, range.start);
-        let mut revision_ids = Vec::new();
+        let mut revision_id = None;
         if range.start != range.end {
             let removed = self.delete_range_in(&mut txn, ctx, range)?;
-            revision_ids = removed.revision_ids;
+            revision_id = removed.revision_ids.into_iter().next();
             if let Some(removed) = removed.range {
                 let story = story_ref(&txn, &at.story)?;
                 at.index = global_of_loc(&story, &txn, &removed.end)?;
@@ -367,9 +367,7 @@ impl EditingDoc {
             ("ommlXml".to_owned(), Any::from(equation.omml())),
             ("plainText".to_owned(), Any::from(equation.plain_text())),
         ];
-        let mut receipt = self.insert_embed_in(&mut txn, ctx, at, "math", payload)?;
-        receipt.revision_ids.extend(revision_ids);
-        Ok(receipt)
+        self.insert_embed_in(&mut txn, ctx, at, "math", payload, revision_id)
     }
 
     fn insert_embed_in(
@@ -379,6 +377,7 @@ impl EditingDoc {
         mut at: Position,
         kind: &str,
         payload: Vec<(String, Any)>,
+        revision_id: Option<String>,
     ) -> OpResult<Receipt> {
         let story = story_ref(txn, &at.story)?;
         check_position(&story, txn, at.index)?;
@@ -394,7 +393,8 @@ impl EditingDoc {
                 chunk.start == at.index && matches!(chunk.kind, ChunkKind::Pilcrow(_))
             });
         let revision_id = ctx.is_suggesting().then(|| {
-            adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
+            revision_id
+                .or_else(|| adjacent_revision_id(&chunks, at.index, INS, &ctx.author))
                 .or_else(|| {
                     adjacent_paragraph_change_revision_id(&chunks, at.index, txn, &ctx.author)
                 })

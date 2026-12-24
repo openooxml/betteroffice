@@ -648,6 +648,69 @@ fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
     assert_eq!(equation["attributes"]["ins"]["author"], REVIEWER);
 }
 
+fn suggest_equation(session: &EditSessionCore, range: std::ops::Range<u32>) -> String {
+    let epsilon = key(session, "body", "Epsilon");
+    session
+        .insert_equation(
+            "body",
+            &epsilon,
+            range.start,
+            &epsilon,
+            range.end,
+            FRACTION,
+            Some(REVIEWER.to_owned()),
+            Some(DATE.to_owned()),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_suggested_equation_over_text_is_one_revision() {
+    for accept in [true, false] {
+        let session = open(&package(&body()));
+        let receipt: Value = serde_json::from_str(&suggest_equation(&session, 0..7)).unwrap();
+        let target = serde_json::json!({ "revisionId": receipt["revisionId"] }).to_string();
+        if accept {
+            session.accept_change(&target).unwrap();
+        } else {
+            session.reject_change(&target).unwrap();
+        }
+        let xml = document_xml(&save(&session).bytes);
+        assert!(
+            !xml.contains("<w:del ") && !xml.contains("<w:ins "),
+            "{xml}"
+        );
+        assert_eq!(xml.contains("Epsilon"), !accept, "{xml}");
+        assert_eq!(xml.contains("<m:f>"), accept, "{xml}");
+    }
+}
+
+#[test]
+fn an_equation_joins_a_saved_suggestion_in_its_paragraph() {
+    let session = open(&package(&body()));
+    suggest_equation(&session, 7..7);
+    let saved = save(&session).bytes;
+    let wrapper = format!(
+        r#"<w:ins w:id="1" w:author="{REVIEWER}" w:date="{DATE}">{}</w:ins>"#,
+        declared(FRACTION)
+    );
+    assert!(document_xml(&saved).contains(&wrapper));
+
+    let session = open(&saved);
+    let epsilon = key(&session, "body", "Epsilon");
+    let plain = "<m:oMath><m:r><m:t>new</m:t></m:r></m:oMath>";
+    insert_equation(&session, &epsilon, 0..0, plain);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(&wrapper), "{xml}");
+    assert!(xml.contains(&declared(plain)), "{xml}");
+
+    let session = open(&saved);
+    suggest_equation(&session, 3..3);
+    let saved = save(&session).bytes;
+    assert!(document_xml(&saved).contains(&wrapper));
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 2), ("<w:ins ", 1)]);
+}
+
 #[test]
 fn refuses_merging_fields_into_a_paragraph_without_them() {
     let fields = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;

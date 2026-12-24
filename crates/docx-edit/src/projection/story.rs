@@ -700,8 +700,8 @@ fn lower_items(
     Ok(content)
 }
 
-/// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
-/// a deletion inside an insertion is deferred.
+/// The wrapper type and info of a segment's insertion or deletion, when nothing else marks it; a
+/// deletion inside an insertion is deferred, and so is text that was tracked in the file.
 fn tracked_mark(
     context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
@@ -718,7 +718,10 @@ fn tracked_mark(
         _ => return None,
     };
     let stamp = item.attributes.get(key);
-    if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
+    if context.save_revision_ids.is_some()
+        && matches!(item.content, SegmentContent::Text(_))
+        && !markers_dispatch::is_session_revision(stamp)
+    {
         return None;
     }
     if key == "ins" && has_mark(item, "del") {
