@@ -1625,10 +1625,11 @@ function applyPreparedDocxCommand(
   switch (command.kind) {
     case 'setTabStops': {
       const { tabs } = command.payload;
-      if (prepared.cellRanges && tabs) {
-        const [caretParagraph] = paragraphTabStops(engine, [range]);
+      if (tabs && (prepared.cellRanges || range.start.paraId !== range.end.paraId)) {
+        const { focus } = selection;
+        const [shown] = paragraphTabStops(engine, [{ story: focus.story, start: focus, end: focus }]);
         for (const { at, tabs: own } of paragraphTabStops(engine, ranges)) {
-          const next = withTabStopChange(own, caretParagraph!.tabs, tabs);
+          const next = withTabStopChange(own, shown!.tabs, tabs);
           if (JSON.stringify(next) !== JSON.stringify(own)) engine.setParagraphAttrs(at, { tabs: next });
         }
       } else for (const target of ranges) engine.setParagraphAttrs(target, { tabs });
