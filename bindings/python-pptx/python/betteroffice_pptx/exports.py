@@ -16,6 +16,8 @@ PptxAnchor = Dict[str, Any]
 
 
 class PptxExportOptions(TypedDict, total=False):
+    """``maxBytes`` counts UTF-8 bytes of compact JSON or Markdown text, depending on the export."""
+
     includeHiddenSlides: bool
     includeHiddenShapes: bool
     includeNotes: bool

@@ -121,6 +121,7 @@ import { useDocumentLoader } from './DocxEditor/hooks/useDocumentLoader';
 import { useCompatibilityWarm, useYrsCoreSession } from './DocxEditor/hooks/useYrsCoreSession';
 import { useHostProposalRevisions, useSidebarProjection } from './DocxEditor/hooks/useHostProposalRevisions';
 import { countsForSidebarAutoOpen } from './DocxEditor/internals/sidebarAutoOpen';
+import { trackedChangeRevisionId } from './DocxEditor/internals/trackedChangeCardId';
 import {
   useDocxEnginePrewarm,
   useDocxEnginePrewarmOnBytes,
@@ -1619,6 +1620,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     handleImageFileChange,
   } = useFileIO({
     pagedEditorRef,
+    shared: !!collaboration,
     experimentalWorkerOpen: workerOpen,
     viewerSession,
     resolveImage: canvasRenderer.resolveImage,
@@ -2237,7 +2239,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       }
     }
     if (expandedSidebarItem.startsWith('tc-')) {
-      const revId = expandedSidebarItem.split('-')[1];
+      const revId = trackedChangeRevisionId(expandedSidebarItem);
       const tc = trackedChanges.find((c) => String(c.revisionId) === revId);
       if (!tc || (tc as { hfRid?: string }).hfRid) return null;
       const isDeletion = /deletion|deleted/i.test(tc.type);

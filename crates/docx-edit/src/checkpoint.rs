@@ -8,7 +8,8 @@ use crate::identity::SeenIds;
 use crate::provenance::{Provenance, state_digest};
 use crate::session_ids::SessionIds;
 use crate::{
-    EditError, EditResult, EditingDoc, MAX_UPDATE_BYTES, check_peer_update_size, deterministic,
+    EditError, EditResult, EditingDoc, MAX_UPDATE_BYTES, SavedRevisionIds, check_peer_update_size,
+    deterministic,
 };
 
 /// A replica's edits since a base state, with the identity allocation and edit provenance they
@@ -20,7 +21,7 @@ pub struct SessionCheckpoint {
     base_digest: [u8; 32],
     update: Vec<u8>,
     ids: BTreeMap<u64, Arc<SessionIds>>,
-    saved_revision_ids: Option<BTreeMap<u32, String>>,
+    saved_revision_ids: SavedRevisionIds,
     seen: Option<SeenIds>,
     provenance: Provenance,
 }
@@ -58,6 +59,10 @@ impl EditingDoc {
         ids.adopt(&self.ids);
         let mut clients = self.checkpoint_ids.lock().unwrap().clone();
         clients.insert(self.client_id, Arc::new(ids));
+        let mut saved_revision_ids = self.saved_revision_ids.lock().unwrap().clone();
+        saved_revision_ids.held_version = saved_revision_ids
+            .held_version
+            .filter(|version| *version == self.version());
         Ok(SessionCheckpoint {
             client_id: self.client_id,
             source_session: self.checkpoint_source_session(),
@@ -65,13 +70,7 @@ impl EditingDoc {
             base_digest: *base_digest,
             update,
             ids: clients,
-            saved_revision_ids: self
-                .saved_revision_ids
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|(version, _)| *version == self.version())
-                .map(|(_, ids)| ids.clone()),
+            saved_revision_ids,
             seen,
             provenance: self.provenance_checkpoint(),
         })
@@ -104,10 +103,15 @@ impl EditingDoc {
             self.reserve_seen(seen);
         }
         self.restore_provenance(checkpoint.provenance.clone());
-        *self.saved_revision_ids.lock().unwrap() = checkpoint
-            .saved_revision_ids
-            .clone()
-            .map(|ids| (self.version(), ids));
+        let mut saved = self.saved_revision_ids.lock().unwrap();
+        let previous = &checkpoint.saved_revision_ids;
+        for (&id, revision) in &previous.ledger {
+            let owner = saved.ledger.entry(id).or_insert_with(|| revision.clone());
+            if owner != revision {
+                *owner = None;
+            }
+        }
+        saved.held_version = previous.held_version.as_ref().map(|_| self.version());
         Ok(())
     }
 

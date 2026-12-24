@@ -71,7 +71,7 @@ Atoms:	*tabbed*\
 <!-- docx-unsupported: bofx:block -->
 
 <!-- docx-export:34 -->
-Shape <!-- docx-unsupported: wps:wsp -->Process arrow, equation <!-- docx-unsupported: m:oMath -->x=1, unread chart <!-- docx-unsupported: w:drawing -->end
+Shape <!-- docx-unsupported: wps:wsp -->Process arrow, equation $x=1$, unread chart <!-- docx-unsupported: w:drawing -->end
 
 <!-- docx-export:35 -->
 Moved to here

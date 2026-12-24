@@ -150,6 +150,7 @@ fn language_only_paragraph_with_run_revision_stays_patchable() {
             properties: Attrs::new(),
             inherit: InheritanceV1::default(),
         },
+        control_text: None,
         text_edits: vec![],
         run_edits: vec![RunEditV1 {
             from: 0,

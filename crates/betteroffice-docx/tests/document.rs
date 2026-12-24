@@ -60,6 +60,48 @@ fn opens_edits_saves_and_reopens_typed_structure() {
     assert_eq!(reopened.headers().len(), 1);
 }
 
+#[test]
+fn negative_revision_ids_survive_an_unrelated_edit() {
+    let document = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body><w:p w14:paraId="11111111"><w:ins w:id="-3" w:author="Editor" w:date="2025-01-01T00:00:00Z"><w:r><w:t>Inserted</w:t></w:r></w:ins></w:p><w:p w14:paraId="22222222"><w:del w:id="-7" w:author="Editor" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>Deleted</w:delText></w:r></w:del></w:p><w:p w14:paraId="33333333"><w:r><w:t>Third</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#;
+    let parts = vec![
+        (
+            "[Content_Types].xml".to_owned(),
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_vec(),
+        ),
+        (
+            "_rels/.rels".to_owned(),
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_vec(),
+        ),
+        ("word/document.xml".to_owned(), document.to_vec()),
+    ];
+    let source = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("33333333", "Third edited")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = String::from_utf8(
+        ooxml_opc::unzip_parts(&saved)
+            .unwrap()
+            .into_iter()
+            .find(|(name, _)| name == "word/document.xml")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    assert!(xml.contains(r#"<w:ins w:id="-3""#), "{xml}");
+    assert!(xml.contains(r#"<w:del w:id="-7""#), "{xml}");
+    assert!(xml.contains("Third edited"), "{xml}");
+    let reopened = Document::open(&saved).unwrap();
+    for (para_id, expected) in [("11111111", -3.0), ("22222222", -7.0)] {
+        let paragraph = reopened.paragraph(para_id).unwrap();
+        let [ParagraphContent::Tracked(change)] = paragraph.content.as_slice() else {
+            panic!("expected a tracked change in {para_id}");
+        };
+        assert_eq!(change.info.id, expected, "{para_id}");
+    }
+}
+
 fn assert_send_sync<T: Send + Sync>() {}
 
 /// `Document` backs language bindings (`#[pyclass]` requires `Send`), so this
@@ -332,6 +374,22 @@ fn an_absent_chart_part_writes_no_picture_in_any_story() {
 }
 
 const BAR_CHART: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+
+#[cfg(all(feature = "raster", feature = "fonts-latin"))]
+#[test]
+fn read_pages_reads_the_body_chart_once_without_header_or_note_values() {
+    let source = charted_story_docx(Some(BAR_CHART));
+    let document = Document::open(&source).unwrap();
+    let read = document.read_pages(0, None).unwrap();
+    assert!(read.pages[0].charts.is_empty());
+    let charts = &read.pages[1].charts;
+    assert_eq!(charts.len(), 1);
+    assert_eq!(charts[0].categories, ["Q1"]);
+    assert_eq!(charts[0].series.len(), 1);
+    assert_eq!(charts[0].series[0].name.as_deref(), Some("Sales"));
+    assert_eq!(charts[0].series[0].values, [Some(2.0)]);
+    assert_eq!(document.save().unwrap(), source);
+}
 
 /// The charted runs in `content`.
 fn chart_runs(content: &[BlockContent]) -> usize {

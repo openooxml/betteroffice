@@ -9,6 +9,10 @@ use std::cell::Cell;
 
 use serde::{Deserialize, Serialize};
 
+mod latex;
+#[doc(hidden)]
+pub use latex::{Equation, math_delimiter, math_neighbours, omml_to_latex};
+
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const SCRIPT_SCALE: f32 = 0.7;
 const SCRIPT_SCRIPT_SCALE: f32 = 0.58;
@@ -217,7 +221,12 @@ fn qualified_name(name: &str) -> (&str, &str) {
     name.split_once(':').unwrap_or(("", name))
 }
 
-fn namespace(prefix: &str, attrs: &[(&str, String)], stack: &[Xml<'_>]) -> Namespace {
+fn namespace(
+    prefix: &str,
+    attrs: &[(&str, String)],
+    stack: &[Xml<'_>],
+    math_prefix: Option<&str>,
+) -> Namespace {
     let uri = std::iter::once(attrs)
         .chain(stack.iter().rev().map(|node| node.attrs.as_slice()))
         .flatten()
@@ -242,6 +251,7 @@ fn namespace(prefix: &str, attrs: &[(&str, String)], stack: &[Xml<'_>]) -> Names
             Namespace::Compatibility
         }
         Some(_) => Namespace::Other,
+        None if Some(prefix) == math_prefix => Namespace::Math,
         None => match prefix {
             "m" => Namespace::Math,
             "w" => Namespace::Word,
@@ -328,7 +338,11 @@ const MAX_MATH_ATTR_BYTES: usize = 16 * 1024;
 const MAX_MATH_TEXT_BYTES: usize = 32 * 1024;
 const MAX_MATH_ITEMS: usize = 8 * MAX_MATH_NODES;
 
-fn parse_tag<'a>(body: &'a str, stack: &[Xml<'a>]) -> Option<(Xml<'a>, bool, &'a str)> {
+fn parse_tag<'a>(
+    body: &'a str,
+    stack: &[Xml<'a>],
+    math_prefix: Option<&str>,
+) -> Option<(Xml<'a>, bool, &'a str)> {
     let name_end = body.find(|c| xml_space(c) || matches!(c, '/' | '>'))?;
     let name = &body[..name_end];
     if !valid_name(name) {
@@ -368,12 +382,12 @@ fn parse_tag<'a>(body: &'a str, stack: &[Xml<'a>]) -> Option<(Xml<'a>, bool, &'a
         attrs.push((key, unescape(raw)?));
         tail = &value[close + 1..];
     };
-    let ns = namespace(qualified_name(name).0, &attrs, stack);
+    let ns = namespace(qualified_name(name).0, &attrs, stack, math_prefix);
     let val = attrs
         .iter()
         .position(|(key, _)| {
             key.split_once(':').is_some_and(|(prefix, local)| {
-                local == "val" && namespace(prefix, &attrs, stack) == Namespace::Math
+                local == "val" && namespace(prefix, &attrs, stack, math_prefix) == Namespace::Math
             })
         })
         .or_else(|| attrs.iter().position(|(key, _)| *key == "val"));
@@ -387,11 +401,12 @@ fn parse_tag<'a>(body: &'a str, stack: &[Xml<'a>]) -> Option<(Xml<'a>, bool, &'a
     Some((node, self_closing, rest))
 }
 
-fn parse_xml(src: &str) -> Option<Xml<'_>> {
+fn parse_xml(src: &str, infer_math_prefix: bool) -> Option<Xml<'_>> {
     if src.len() > MAX_MATH_BYTES || !src.chars().all(xml_char) {
         return None;
     }
     let mut stack = vec![Xml::default()];
+    let mut math_prefix = None;
     let mut nodes: usize = 0;
     let mut rest = src;
     while !rest.is_empty() {
@@ -414,7 +429,14 @@ fn parse_xml(src: &str) -> Option<Xml<'_>> {
                 return None;
             }
             nodes += 1;
-            let (node, self_closing, remainder) = parse_tag(body, &stack)?;
+            if infer_math_prefix && stack.len() == 1 {
+                let end = body.find(|c| xml_space(c) || matches!(c, '/' | '>'))?;
+                let (prefix, local) = qualified_name(&body[..end]);
+                if !prefix.is_empty() && matches!(local, "oMath" | "oMathPara") {
+                    math_prefix = Some(prefix);
+                }
+            }
+            let (node, self_closing, remainder) = parse_tag(body, &stack, math_prefix)?;
             if self_closing {
                 stack.last_mut()?.children.push(node);
             } else {
@@ -428,10 +450,8 @@ fn parse_xml(src: &str) -> Option<Xml<'_>> {
                 return None;
             }
             let node = stack.last_mut()?;
-            if node.math_name() == "t" {
+            if node.math_name() == "t" || node.word_text() {
                 node.text = unescape(raw)?;
-            } else if node.word_text() {
-                unescape(raw)?;
             } else if !raw.chars().all(xml_space) {
                 return None;
             }
@@ -979,7 +999,7 @@ impl Layouter {
     fn bar(&self, node: &Xml<'_>, ctx: Ctx) -> Option<Bx> {
         let size = self.size(ctx.style);
         let body = self.arg(node, "e", ctx)?;
-        let top = matches!(node.props_attr("barPr", "pos"), None | Some("top"));
+        let top = node.props_attr("barPr", "pos") == Some("top");
         let t = RULE * size;
         let (w, a, d) = (body.w, body.a, body.d);
         let mut out = Bx {
@@ -1113,7 +1133,7 @@ pub fn layout_omml(omml: &str, font_pt: f32, display: bool) -> Option<MathLayout
     if !font_pt.is_finite() || font_pt <= 0.0 || font_pt > MAX_MATH_FONT_PT {
         return None;
     }
-    let root = parse_xml(omml)?;
+    let root = parse_xml(omml, false)?;
     let layouter = Layouter {
         base: font_pt,
         remaining: Cell::new(MAX_MATH_ITEMS),
@@ -1320,13 +1340,15 @@ mod tests {
     #[test]
     fn uses_geometry_defaults_for_bars_flags_and_empty_rows() {
         let bar = |props: &str| format!("<m:bar>{props}<m:e>{}</m:e></m:bar>", run("x"));
-        let default = layout_omml(&bar(""), 12.0, false).unwrap();
-        let top = bar(r#"<m:barPr><m:pos m:val="top"/></m:barPr>"#);
-        assert_eq!(default, layout_omml(&top, 12.0, false).unwrap());
-        assert!(matches!(default.items[0], MathItem::Rule { y, h, .. } if y + h < 0.0));
         let bottom = bar(r#"<m:barPr><m:pos m:val="bot"/></m:barPr>"#);
         let bottom = layout_omml(&bottom, 12.0, false).unwrap();
         assert!(matches!(bottom.items[0], MathItem::Rule { y, .. } if y > 0.0));
+        for unset in ["", "<m:barPr/>"] {
+            assert_eq!(bottom, layout_omml(&bar(unset), 12.0, false).unwrap());
+        }
+        let top = bar(r#"<m:barPr><m:pos m:val="top"/></m:barPr>"#);
+        let top = layout_omml(&top, 12.0, false).unwrap();
+        assert!(matches!(top.items[0], MathItem::Rule { y, h, .. } if y + h < 0.0));
 
         for (attr, enabled) in [
             ("", true),

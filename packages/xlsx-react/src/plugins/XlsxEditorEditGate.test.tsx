@@ -24,6 +24,8 @@ import {
   type XlsxPluginError,
 } from '../index';
 import { MOUNTED } from '../__fixtures__/mounted';
+import { pasteCells } from '../__fixtures__/paste';
+import { isMacPlatform } from '../commands/descriptors';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -793,7 +795,12 @@ for (const editor of ['in-thread', 'peerless'] as const) {
 
     const nameBox = (book: Book) => (book.view.getByTestId('xlsx-name-box') as HTMLInputElement).value;
     const paste = async (book: Book) => {
-      fireEvent.keyDown(book.surface, { key: 'v', ctrlKey: true });
+      if (editor === 'peerless') {
+        const [item] = await navigator.clipboard.read();
+        const text = await (await item.getType('text/plain')).text();
+        const html = item.types.includes('text/html') ? await (await item.getType('text/html')).text() : undefined;
+        pasteCells(fireEvent, book.surface, text, html);
+      } else fireEvent.keyDown(book.surface, { key: 'v', ctrlKey: true });
       await book.settle();
     };
 
@@ -936,7 +943,9 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       const book = await mountGated(editor, { noCut: { beforeCellCommit: (commit) =>
         commit.source === 'cut' ? { action: 'refuse', message: 'No cut' } : { action: 'accept' } } });
       await book.select(2);
-      fireEvent.keyDown(book.surface, { key: 'v', ctrlKey: true });
+      fireEvent.keyDown(book.surface, {
+        key: 'v', shiftKey: editor === 'peerless', ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }),
+      });
       fireEvent.keyDown(book.surface, { key: 'x', ctrlKey: true });
       await act(async () => { release(); });
       await book.settle();
