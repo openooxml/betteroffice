@@ -61,13 +61,20 @@ export async function exportDocxStructured(
   return unwrap(wasm.exportDocxStructuredJson(bytes, JSON.stringify(options)));
 }
 
-/** {@link exportDocxStructured} rendered as Markdown with source anchors. */
+/**
+ * {@link exportDocxStructured} rendered as Markdown with source anchors.
+ * Only direct Markdown export includes the text of text boxes and the state
+ * of empty checkbox and drop-down fields and empty checkbox controls.
+ */
 export async function exportDocxMarkdown(
   bytes: Uint8Array,
-  options: DocxExportOptions
+  options: DocxExportOptions,
+  markdownOptions: DocxMarkdownOptions = {}
 ): Promise<DocxMarkdownContent> {
   const wasm = await edit();
-  return unwrap(wasm.exportDocxMarkdownJson(bytes, JSON.stringify(options)));
+  return unwrap(
+    wasm.exportDocxMarkdownJson(bytes, JSON.stringify(options), JSON.stringify(markdownOptions))
+  );
 }
 
 /**

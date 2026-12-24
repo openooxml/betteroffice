@@ -20,8 +20,12 @@ export declare class DocxExportError extends Error {
  * and an `Error` for bytes that are not a readable DOCX.
  */
 export declare function exportDocxStructured(bytes: Uint8Array, options: DocxExportOptions): Promise<DocxStructuredContent>;
-/** {@link exportDocxStructured} rendered as Markdown with source anchors. */
-export declare function exportDocxMarkdown(bytes: Uint8Array, options: DocxExportOptions): Promise<DocxMarkdownContent>;
+/**
+ * {@link exportDocxStructured} rendered as Markdown with source anchors.
+ * Only direct Markdown export includes the text of text boxes and the state
+ * of empty checkbox and drop-down fields and empty checkbox controls.
+ */
+export declare function exportDocxMarkdown(bytes: Uint8Array, options: DocxExportOptions, markdownOptions?: DocxMarkdownOptions): Promise<DocxMarkdownContent>;
 /**
  * Renders structured content (schema version 1) as Markdown.
  * Rendering an already exported structure prints hidden text; `exportDocxMarkdown` leaves it out.

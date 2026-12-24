@@ -70,7 +70,7 @@ fn text(block: &Block) -> String {
     inlines(block)
         .iter()
         .map(|inline| match &inline.content {
-            InlineKind::Text { text } => text.clone(),
+            InlineKind::Text { text, .. } => text.clone(),
             InlineKind::Tab => "\t".to_owned(),
             _ => "\u{FFFC}".to_owned(),
         })
@@ -328,7 +328,7 @@ fn revision_views_project_insertions_and_deletions() {
         inlines(block(&markup, "0000000F"))
             .iter()
             .map(|inline| {
-                let InlineKind::Text { text } = &inline.content else {
+                let InlineKind::Text { text, .. } = &inline.content else {
                     panic!("text only")
                 };
                 let Anchor::Range(range) = &inline.anchor else {
@@ -408,7 +408,7 @@ fn assert_ranges_agree(doc: &EditingDoc, content: &DocxStructuredContent) {
                     )
                     .unwrap();
                     match &inline.content {
-                        InlineKind::Text { text } => assert_eq!(&slice, text),
+                        InlineKind::Text { text, .. } => assert_eq!(&slice, text),
                         InlineKind::Tab => assert_eq!(slice, "\t"),
                         _ => {
                             assert_eq!(slice, "\u{FFFC}");
@@ -464,7 +464,7 @@ fn atoms_tabs_and_surrogates_follow_the_offset_contract() {
                 panic!("range anchors")
             };
             let label = match &inline.content {
-                InlineKind::Text { text } => text.clone(),
+                InlineKind::Text { text, .. } => text.clone(),
                 InlineKind::Tab => "<tab>".to_owned(),
                 InlineKind::Break { .. } => "<break>".to_owned(),
                 other => panic!("unexpected {other:?}"),
@@ -523,7 +523,7 @@ fn images_and_fields_report_metadata_and_cached_results() {
                     CachedResult::Inline { inlines } => inlines
                         .iter()
                         .map(|inline| match &inline.content {
-                            InlineKind::Text { text } => text.clone(),
+                            InlineKind::Text { text, .. } => text.clone(),
                             _ => String::new(),
                         })
                         .collect(),
@@ -619,6 +619,7 @@ fn unsupported_content_keeps_placeholders_and_source_provenance() {
             InlineKind::Unsupported {
                 element, alt_text, ..
             } => Some((element.clone(), alt_text.clone())),
+            InlineKind::Equation { latex, .. } => Some(("equation".to_owned(), latex.clone())),
             _ => None,
         })
         .collect();
@@ -626,7 +627,7 @@ fn unsupported_content_keeps_placeholders_and_source_provenance() {
         elements,
         [
             ("wps:wsp".to_owned(), Some("Process arrow".to_owned())),
-            ("m:oMath".to_owned(), Some("x=1".to_owned())),
+            ("equation".to_owned(), Some("x=1".to_owned())),
             ("w:drawing".to_owned(), None),
         ]
     );
@@ -635,7 +636,7 @@ fn unsupported_content_keeps_placeholders_and_source_provenance() {
         .iter()
         .filter(|diagnostic| diagnostic.code == DiagnosticCode::UnsupportedContent)
         .count();
-    assert_eq!(unsupported, 4);
+    assert_eq!(unsupported, 3);
 }
 
 #[test]
@@ -977,7 +978,7 @@ fn live_edits_appear_and_removed_content_does_not_return() {
         .iter()
         .map(|inline| {
             let label = match &inline.content {
-                InlineKind::Text { text } => text.clone(),
+                InlineKind::Text { text, .. } => text.clone(),
                 InlineKind::Unsupported { element, .. } => element.clone(),
                 _ => String::new(),
             };
@@ -1140,6 +1141,7 @@ fn markdown_carries_markers_anchors_and_its_own_budget() {
         &export(&bytes, &all(RevisionView::Markup)),
         &MarkdownOptions {
             max_bytes: Some(1_024),
+            ..Default::default()
         },
     )
     .unwrap();

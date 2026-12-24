@@ -1044,7 +1044,7 @@ function CommandPaste({ className }: { className?: string }) {
       return { ok: true, status: 'executed' };
     });
   };
-  const choice = (command: typeof paste | typeof plain, label: string, supported: boolean) => {
+  const choice = (command: typeof paste | typeof plain, label: string, supported: boolean, run = () => select(command)) => {
     const description = reasonOf(command.state) ?? (!supported
       ? t('pasteOptions.clipboardUnsupported')
       : denied ? t('pasteOptions.clipboardDenied') : undefined);
@@ -1058,7 +1058,7 @@ function CommandPaste({ className }: { className?: string }) {
       description,
       onSelect: () => {
         const active = document.activeElement;
-        void select(command).then(result => {
+        void run().then(result => {
           const current = document.activeElement;
           if (wrapper.current && (current === active || wrapper.current.contains(current))) {
             restoreFocusAfterPointer(store, result);
@@ -1069,7 +1069,15 @@ function CommandPaste({ className }: { className?: string }) {
   };
   const main = choice(paste, paste.label, canRead);
   const textOnly = choice(plain, t('pasteOptions.pasteTextOnly'), canReadText);
-  const entries = [main, textOnly];
+  const controller = docxCommandController(store);
+  const pasteMerged = controller?.pasteMerged;
+  const merged = pasteMerged && {
+    ...choice(paste, t('pasteOptions.merge'), canRead, () => controller.defer('paste', null, 'paste').complete(pasteMerged)),
+    id: 'pasteMerged',
+    shortcut: undefined,
+    ariaShortcut: undefined,
+  };
+  const entries = [main, ...(merged ? [merged] : []), textOnly];
   const disabled = main.disabled && textOnly.disabled;
   const description = disabled ? main.description : undefined;
   const menu = t('pasteOptions.menu');

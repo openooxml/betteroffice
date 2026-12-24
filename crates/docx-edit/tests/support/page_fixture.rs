@@ -300,6 +300,20 @@ pub fn with_body(body: &str) -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
+#[allow(dead_code)]
+pub fn without_notes(body: &str) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&with_body(body)).unwrap();
+    for (name, bytes) in &mut parts {
+        let root = match name.as_str() {
+            "word/footnotes.xml" => "footnotes",
+            "word/endnotes.xml" => "endnotes",
+            _ => continue,
+        };
+        *bytes = format!(r#"<w:{root} {NS}/>"#).into_bytes();
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
 /// `parts` with `settings` as the package's settings part.
 pub fn with_settings(mut parts: Vec<(String, Vec<u8>)>, settings: &str) -> Vec<(String, Vec<u8>)> {
     for (name, bytes) in &mut parts {

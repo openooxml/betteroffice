@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -153,6 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
+    change_media: RefCell<crate::deck::ChangeMedia>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -204,6 +206,9 @@ struct CaretAnchorJson {
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
+    replace_end: Option<u32>,
+    #[serde(default)]
+    color_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -536,6 +541,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
+                change_media: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -646,6 +652,13 @@ impl Document {
         json(self.session.snapshot().map_err(message_error)?)
     }
 
+    #[doc(hidden)]
+    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, EngineError> {
+        self.session
+            .change_snapshot_json(&mut self.change_media.borrow_mut(), publish)
+            .map_err(message_error)
+    }
+
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
         json(self.session.session_metadata().map_err(message_error)?)
     }
@@ -735,14 +748,21 @@ impl Document {
         .map_err(message_error)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> Result<String, EngineError> {
-        let options: PptxExportOptions = parse_args(options)?;
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> Result<String, EngineError> {
         export_outcome_json(
             &self
                 .session
-                .export_markdown(&options)
+                .export_markdown_with_options(&parse_args(options)?, &parse_args(markdown_options)?)
                 .map_err(message_error)?,
         )
         .map_err(message_error)
@@ -1402,6 +1422,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
+            change_media: RefCell::default(),
             update_observer: None,
             host,
         }
@@ -1412,6 +1433,19 @@ impl Document {
     }
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
+        if let Some(end) = args.replace_end {
+            return self
+                .session
+                .replace_input(
+                    &local_context(),
+                    &args.story_id,
+                    args.index..end,
+                    &args.text,
+                    &args.style,
+                    args.color_chosen,
+                )
+                .map_err(message_error);
+        }
         self.session
             .insert_text(
                 &local_context(),

@@ -7,13 +7,16 @@
 //! native facade uses for its current model). Bytes and packages seed a private session, so all
 //! three read the same editing stream and retained package context.
 
+mod forms;
 mod markdown;
 pub(crate) mod pages;
 pub(crate) mod source;
+mod symbols;
 mod walk;
 
 pub(crate) use walk::header_footer_index;
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::de::Error as _;
@@ -332,6 +335,9 @@ pub struct Inline {
 pub enum InlineKind {
     Text {
         text: String,
+        /// The text as a reader sees it, present only where a symbol font changes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
     },
     Tab,
     Break {
@@ -365,6 +371,13 @@ pub enum InlineKind {
     ContentControl {
         control: ControlMetadata,
         inlines: Vec<Inline>,
+    },
+    /// An equation as LaTeX, `None` when it cannot be read, and its letters without structure.
+    Equation {
+        latex: Option<String>,
+        text: String,
+        /// On a line of its own.
+        display: bool,
     },
     Unsupported {
         element: String,
@@ -507,6 +520,19 @@ impl ExportOptions {
 pub struct MarkdownOptions {
     #[serde(default)]
     pub max_bytes: Option<u32>,
+    /// Defaults to true. False omits numbered markers and leaves `anchors` empty; neighbouring
+    /// lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
+}
+
+impl MarkdownOptions {
+    fn for_export(&self, options: &ExportOptions) -> Self {
+        Self {
+            max_bytes: options.max_bytes.into_iter().chain(self.max_bytes).min(),
+            block_markers: self.block_markers,
+        }
+    }
 }
 
 /// Markdown rendered from structured content. Each `<!-- docx-export:N -->` marker precedes the
@@ -659,6 +685,11 @@ pub(crate) fn limit_exceeded(message: impl Into<String>) -> ExportFailure {
     }
 }
 
+/// The OOXML element of an equation.
+fn equation_element(display: bool) -> &'static str {
+    if display { "m:oMathPara" } else { "m:oMath" }
+}
+
 /// Validates a byte limit shared by exports and renderings.
 pub(crate) fn byte_limit(requested: Option<u32>) -> Result<usize, ExportFailure> {
     let limit = requested.unwrap_or(DEFAULT_MAX_BYTES);
@@ -684,6 +715,7 @@ pub(crate) fn validate_options(options: &ExportOptions) -> Result<(), ExportFail
 pub(crate) struct Resolved {
     pub view: RevisionView,
     pub markdown: bool,
+    pub form_state: bool,
     pub stories: Vec<StorySelection>,
     pub include_formatting: bool,
     pub max_blocks: usize,
@@ -714,6 +746,7 @@ impl Resolved {
         Ok(Self {
             view: options.revision_view,
             markdown: false,
+            form_state: false,
             stories,
             include_formatting: options.include_formatting.unwrap_or(true),
             max_blocks: max_blocks as usize,
@@ -722,12 +755,51 @@ impl Resolved {
         })
     }
 
-    fn for_markdown(options: &ExportOptions, omit_hidden: bool) -> Result<Self, ExportFailure> {
+    fn for_markdown(
+        options: &ExportOptions,
+        markdown: &MarkdownOptions,
+        omit_hidden: bool,
+    ) -> Result<Self, ExportFailure> {
         let mut resolved = Self::new(options)?;
+        byte_limit(markdown.max_bytes)?;
         resolved.markdown = omit_hidden;
-        resolved.text_limit = Some(resolved.max_bytes);
+        resolved.form_state = true;
+        resolved.text_limit = Some(byte_limit(markdown.for_export(options).max_bytes)?);
         resolved.max_bytes = MAX_BYTES_LIMIT as usize;
         Ok(resolved)
+    }
+}
+
+type TextBoxes = HashMap<String, Vec<Vec<Block>>>;
+
+pub(crate) struct Exported {
+    pub(crate) structure: DocxStructuredContent,
+    boxes: TextBoxes,
+    /// Inlines with a symbol whose character is unknown, read for Markdown only.
+    unknown_symbols: HashSet<String>,
+}
+
+impl Exported {
+    fn markdown(
+        &self,
+        options: &ExportOptions,
+        markdown: &MarkdownOptions,
+        omit_hidden: bool,
+    ) -> Result<MarkdownContent, ExportFailure> {
+        let mut rendered = markdown::render(
+            &self.structure,
+            &markdown.for_export(options),
+            Default::default(),
+            omit_hidden,
+            Some(self),
+        )?;
+        let own = self.structure.diagnostics.len();
+        let cut = |note: &Diagnostic| note.code == DiagnosticCode::Truncated;
+        if self.structure.truncated && rendered.diagnostics[own..].iter().any(cut) {
+            // Both stopped; the Markdown stopped first, so only its note holds.
+            rendered.diagnostics.remove(own - 1);
+        }
+        Ok(rendered)
     }
 }
 
@@ -747,14 +819,18 @@ impl EditingDoc {
         options: &ExportOptions,
         scope: AnchorScope,
     ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
-        self.export_resolved(Resolved::new(options), scope)
+        let read = self.export_resolved(Resolved::new(options), scope)?;
+        Ok(ExportRead {
+            version: read.version,
+            content: read.content.structure,
+        })
     }
 
     fn export_resolved(
         &self,
         options: Result<Resolved, ExportFailure>,
         scope: AnchorScope,
-    ) -> Result<ExportRead<DocxStructuredContent>, ExportRefusal> {
+    ) -> Result<ExportRead<Exported>, ExportRefusal> {
         let version = self.version();
         let refuse = |failure| ExportRefusal {
             version: version.clone(),
@@ -775,21 +851,33 @@ impl EditingDoc {
     /// [`EditingDoc::export_structured`] rendered as Markdown from that one read.
     /// Text hidden in Word is left out until the document is first changed; after that it is
     /// printed.
+    /// Only direct Markdown export includes the text of text boxes and the state
+    /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown(
         &self,
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
+        self.export_markdown_with_options(options, &MarkdownOptions::default())
+    }
+
+    /// [`EditingDoc::export_markdown`] with Markdown options. The smaller `max_bytes` applies.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &ExportOptions,
+        markdown: &MarkdownOptions,
+    ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
         let omit_hidden = self.unchanged_since_seeded();
         let read = self.export_resolved(
-            Resolved::for_markdown(options, omit_hidden),
+            Resolved::for_markdown(options, markdown, omit_hidden),
             AnchorScope::Session,
         )?;
-        let rendered = markdown_export(&read.content, options, omit_hidden).map_err(|failure| {
-            ExportRefusal {
+        let rendered = read
+            .content
+            .markdown(options, markdown, omit_hidden)
+            .map_err(|failure| ExportRefusal {
                 version: read.version.clone(),
                 failure,
-            }
-        })?;
+            })?;
         Ok(ExportRead {
             version: read.version,
             content: rendered,
@@ -802,39 +890,37 @@ pub fn export_docx_structured(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<DocxStructuredContent, ExportError> {
-    with_exported_docx(bytes, Resolved::new(options), std::convert::identity)
+    with_exported_docx(bytes, Resolved::new(options), |result| {
+        result.map(|doc| doc.structure)
+    })
 }
 
 /// [`export_docx_structured`] rendered as Markdown.
+/// Only direct Markdown export includes the text of text boxes and the state
+/// of empty checkbox and drop-down fields and empty checkbox controls.
 pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    with_exported_docx(bytes, Resolved::for_markdown(options, true), |content| {
-        Ok(markdown_export(&content?, options, true)?)
-    })
+    export_docx_markdown_with_options(bytes, options, &MarkdownOptions::default())
 }
 
-fn markdown_export(
-    content: &DocxStructuredContent,
+/// [`export_docx_markdown`] with Markdown options. The smaller `max_bytes` applies.
+pub fn export_docx_markdown_with_options(
+    bytes: &[u8],
     options: &ExportOptions,
-    omit_hidden: bool,
-) -> Result<MarkdownContent, ExportFailure> {
-    let mut rendered =
-        markdown::render(content, options.max_bytes, Default::default(), omit_hidden)?;
-    let own = content.diagnostics.len();
-    let cut = |note: &Diagnostic| note.code == DiagnosticCode::Truncated;
-    if content.truncated && rendered.diagnostics[own..].iter().any(cut) {
-        // Both stopped; the Markdown stopped first, so only its note holds.
-        rendered.diagnostics.remove(own - 1);
-    }
-    Ok(rendered)
+    markdown: &MarkdownOptions,
+) -> Result<MarkdownContent, ExportError> {
+    let resolved = Resolved::for_markdown(options, markdown, true);
+    with_exported_docx(bytes, resolved, |content| {
+        Ok(content?.markdown(options, markdown, true)?)
+    })
 }
 
 pub(crate) fn with_exported_docx<T>(
     bytes: &[u8],
     options: Result<Resolved, ExportFailure>,
-    finish: impl FnOnce(Result<DocxStructuredContent, ExportError>) -> T,
+    finish: impl FnOnce(Result<Exported, ExportError>) -> T,
 ) -> T {
     let resolved = match options {
         Ok(resolved) => resolved,
@@ -856,24 +942,28 @@ pub fn export_package_structured(
     parts: &[(String, Vec<u8>)],
     options: &ExportOptions,
 ) -> Result<DocxStructuredContent, ExportError> {
-    package_snapshot(envelope, parts, Resolved::new(options)?)
+    package_snapshot(envelope, parts, Resolved::new(options)?).map(|doc| doc.structure)
 }
 
+/// Only direct Markdown export includes the text of text boxes and the state
+/// of empty checkbox and drop-down fields and empty checkbox controls.
 #[doc(hidden)]
 pub fn export_package_markdown(
     envelope: docx_parse::S9WireEnvelope,
     parts: &[(String, Vec<u8>)],
     options: &ExportOptions,
+    markdown: &MarkdownOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    let content = package_snapshot(envelope, parts, Resolved::for_markdown(options, true)?)?;
-    Ok(markdown_export(&content, options, true)?)
+    let resolved = Resolved::for_markdown(options, markdown, true)?;
+    let content = package_snapshot(envelope, parts, resolved)?;
+    Ok(content.markdown(options, markdown, true)?)
 }
 
 fn package_snapshot(
     envelope: docx_parse::S9WireEnvelope,
     parts: &[(String, Vec<u8>)],
     resolved: Resolved,
-) -> Result<DocxStructuredContent, ExportError> {
+) -> Result<Exported, ExportError> {
     let parts = source::SourceParts::new(parts.to_vec());
     snapshot(envelope, Some(&parts), &resolved)
 }
@@ -885,7 +975,7 @@ fn snapshot(
     envelope: docx_parse::S9WireEnvelope,
     parts: Option<&source::SourceParts>,
     options: &Resolved,
-) -> Result<DocxStructuredContent, ExportError> {
+) -> Result<Exported, ExportError> {
     let doc = EditingDoc::new(SNAPSHOT_CLIENT_ID);
     crate::seed::seed_parsed_docx_with(&doc, envelope, parts).map_err(ExportError::Parse)?;
     Ok(walk::export(&doc, options, AnchorScope::Snapshot))

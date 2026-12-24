@@ -1631,6 +1631,9 @@ test('adds native lines and dashed/arrowed strokes with zero-axis resize, propos
         tailEnd: { type: 'triangle', width: 'med', length: 'lg' },
       },
     });
+    expect(() => source.addLine(slideId, {
+      from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, fromSide: 'right', toSide: 'left', detour: NaN,
+    })).toThrow('detour');
     const lineSnap = shapeSnapshotFrom(source, line.shapeId);
     expect([lineSnap.x, lineSnap.y, lineSnap.width, lineSnap.height, lineSnap.flipH, lineSnap.flipV])
       .toEqual([1_000_000, 1_500_000, 3_000_000, 0, true, false]);

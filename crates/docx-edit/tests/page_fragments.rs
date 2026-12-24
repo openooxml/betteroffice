@@ -91,6 +91,16 @@ fn text_range(fragment: &PageFragment) -> Option<(u32, u32, EditTextView)> {
     }
 }
 
+fn has_text(block: &Block, expected: &str) -> bool {
+    let BlockKind::Paragraph { paragraph } = &block.content else {
+        return false;
+    };
+    paragraph
+        .inlines
+        .iter()
+        .any(|inline| matches!(&inline.content, InlineKind::Text { text, .. } if text == expected))
+}
+
 fn body_paragraph<'a>(
     content: &'a DocxPagedStructuredContent<DocxLayoutMap>,
     para_id: &str,
@@ -929,6 +939,19 @@ fn markdown_page_markers_are_optional_and_checked() {
             .contains("<!-- docx-pages: 1=ii 2=iii 3=iv 6=C 7=4 -->")
     );
     assert_eq!(marked.anchors, plain.anchors);
+    let pages_only = render_docx_markdown_with_pages(
+        &paged.structured,
+        PageAnnotations::from(&paged.layout),
+        &PageMarkdownOptions {
+            page_markers: Some(true),
+            block_markers: Some(false),
+            ..PageMarkdownOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(pages_only.anchors.is_empty() && !pages_only.markdown.contains("docx-export:"));
+    let count = |markdown: &str| markdown.matches("<!-- docx-pages:").count();
+    assert_eq!(count(&pages_only.markdown), count(&marked.markdown));
     let placed: HashSet<_> = paged
         .layout
         .fragments
@@ -1127,7 +1150,7 @@ fn page_references_match_the_painted_pages() {
         })
         .flat_map(|paragraph| &paragraph.inlines)
         .filter_map(|inline| match &inline.content {
-            InlineKind::Text { text } => Some((inline.id.clone(), text.clone())),
+            InlineKind::Text { text, .. } => Some((inline.id.clone(), text.clone())),
             _ => None,
         })
         .collect();
@@ -1803,7 +1826,7 @@ fn merged_header_aliases_keep_their_cells_and_controls() {
             .values()
             .find(|block| {
                 matches!(&block.anchor, Anchor::Paragraph { story: owner, .. } if owner != "body")
-                    && matches!(&block.content, BlockKind::Paragraph { paragraph } if paragraph.inlines.iter().any(|inline| matches!(&inline.content, InlineKind::Text { text: shown } if shown == text)))
+                    && has_text(block, text)
             })
             .unwrap()
             .id
@@ -2078,9 +2101,7 @@ fn text_a_header_table_clips_has_no_page_fragments() {
     let line = |text: &str| {
         exported
             .values()
-            .find(|block| {
-                matches!(&block.content, BlockKind::Paragraph { paragraph } if paragraph.inlines.iter().any(|inline| matches!(&inline.content, InlineKind::Text { text: shown } if shown == text)))
-            })
+            .find(|block| has_text(block, text))
             .unwrap()
             .id
             .clone()

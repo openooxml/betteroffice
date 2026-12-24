@@ -10,6 +10,8 @@
 //! tree order, a group's descendants at the group's position, and table cells row by row. It is
 //! the authored order, not a visual or accessibility reading order inferred from geometry.
 
+#[cfg(test)]
+mod equation_tests;
 mod markdown;
 mod walk;
 
@@ -28,7 +30,7 @@ pub use markdown::render_pptx_markdown;
 pub const SCHEMA_VERSION: u8 = 1;
 /// Blocks an export returns when the options name no limit.
 pub const DEFAULT_MAX_BLOCKS: u32 = 10_000;
-/// Serialized bytes an export or rendering returns when the options name no limit.
+/// Default byte limit for compact JSON or Markdown text.
 pub const DEFAULT_MAX_BYTES: u32 = 8_388_608;
 /// The largest block limit an export accepts.
 pub const MAX_BLOCKS_LIMIT: u32 = 1_000_000;
@@ -169,6 +171,7 @@ pub enum ExportShapeKind {
     GraphicFrame,
     Group,
     /// A shape-tree element only the source holds, anchored by its source location.
+    /// Text around equations can appear here with read-only `sourcePart` anchors.
     Unknown,
 }
 
@@ -252,7 +255,7 @@ pub enum ExportList {
 }
 
 /// A run of one kind and formatting. Line breaks are one `\n` unit and fields cover their cached
-/// result; an unsupported inline is zero-width.
+/// result; equations and unsupported inlines are zero-width.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportRun {
@@ -273,16 +276,51 @@ pub struct ExportRun {
 pub enum ExportRunKind {
     Text {
         text: String,
+        /// The text as a reader sees it, present only where a symbol font changes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
     },
     LineBreak,
     /// A field's cached result; fields are never evaluated.
     Field {
         field_type: Option<String>,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_text: Option<String>,
+    },
+    /// An equation as LaTeX, `None` when LaTeX cannot say it, and its letters without structure.
+    Equation {
+        latex: Option<String>,
+        text: String,
+        /// On a line of its own.
+        display: bool,
     },
     Unsupported {
         element: String,
     },
+}
+
+impl ExportRunKind {
+    fn stored_text(&self) -> &str {
+        match self {
+            Self::Text { text, .. } | Self::Field { text, .. } => text,
+            Self::LineBreak => "\n",
+            Self::Equation { .. } | Self::Unsupported { .. } => "",
+        }
+    }
+
+    fn display_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { display_text, .. } | Self::Field { display_text, .. } => {
+                display_text.as_deref()
+            }
+            Self::LineBreak | Self::Equation { .. } | Self::Unsupported { .. } => None,
+        }
+    }
+
+    fn shown_text(&self) -> &str {
+        self.display_text().unwrap_or_else(|| self.stored_text())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -446,6 +484,7 @@ pub struct PptxExportOptions {
     pub include_formatting: Option<bool>,
     #[serde(default)]
     pub max_blocks: Option<u32>,
+    /// UTF-8 bytes of compact JSON for structured export or of Markdown text for Markdown export.
     #[serde(default)]
     pub max_bytes: Option<u32>,
 }
@@ -453,8 +492,23 @@ pub struct PptxExportOptions {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PptxMarkdownOptions {
+    /// UTF-8 bytes of Markdown text, including anchor markers.
     #[serde(default)]
     pub max_bytes: Option<u32>,
+    /// Defaults to true. False omits numbered markers and leaves `anchors` empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
+}
+
+impl PptxMarkdownOptions {
+    fn for_export(&self, options: &PptxExportOptions) -> Result<Self, ExportFailure> {
+        byte_limit(options.max_bytes)?;
+        byte_limit(self.max_bytes)?;
+        Ok(Self {
+            max_bytes: options.max_bytes.into_iter().chain(self.max_bytes).min(),
+            block_markers: self.block_markers,
+        })
+    }
 }
 
 /// Markdown rendered from structured content. Each `<!-- pptx-export:N -->` marker precedes the
@@ -588,7 +642,9 @@ fn byte_limit(requested: Option<u32>) -> Result<usize, ExportFailure> {
 pub(crate) struct Resolved {
     pub included: IncludedContent,
     pub max_blocks: usize,
-    pub max_bytes: usize,
+    max_json_bytes: usize,
+    max_text_bytes: Option<usize>,
+    block_markers: bool,
 }
 
 impl Resolved {
@@ -611,8 +667,24 @@ impl Resolved {
                 formatting: options.include_formatting.unwrap_or(true),
             },
             max_blocks: max_blocks as usize,
-            max_bytes: byte_limit(options.max_bytes)?,
+            max_json_bytes: byte_limit(options.max_bytes)?,
+            max_text_bytes: None,
+            block_markers: true,
         })
+    }
+
+    fn markdown(
+        options: &PptxExportOptions,
+        markdown: &PptxMarkdownOptions,
+    ) -> Result<Self, ExportFailure> {
+        let mut resolved = Self::new(&PptxExportOptions {
+            max_bytes: markdown.max_bytes,
+            ..options.clone()
+        })?;
+        resolved.max_text_bytes = Some(resolved.max_json_bytes);
+        resolved.max_json_bytes = MAX_BYTES_LIMIT as usize;
+        resolved.block_markers = markdown.block_markers.unwrap_or(true);
+        Ok(resolved)
     }
 }
 
@@ -624,8 +696,15 @@ impl DeckSession {
         &self,
         options: &PptxExportOptions,
     ) -> EditResult<PptxExportResult<PptxStructuredContent>> {
+        self.read_export(Resolved::new(options))
+    }
+
+    fn read_export(
+        &self,
+        resolved: Result<Resolved, ExportFailure>,
+    ) -> EditResult<PptxExportResult<PptxStructuredContent>> {
         let version = self.version();
-        let resolved = match Resolved::new(options) {
+        let resolved = match resolved {
             Ok(resolved) => resolved,
             Err(failure) => return Ok(Err(ExportRefusal { version, failure })),
         };
@@ -633,17 +712,32 @@ impl DeckSession {
         Ok(Ok(ExportRead { version, content }))
     }
 
-    /// [`DeckSession::export_structured`] rendered as Markdown from that one read.
+    /// Exports the committed deck as Markdown with anchors scoped to the version read.
     pub fn export_markdown(
         &self,
         options: &PptxExportOptions,
     ) -> EditResult<PptxExportResult<PptxMarkdownContent>> {
-        let read = match self.export_structured(options)? {
+        self.export_markdown_with_options(options, &PptxMarkdownOptions::default())
+    }
+
+    /// Exports Markdown using the smaller supplied byte limit.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &PptxExportOptions,
+        markdown_options: &PptxMarkdownOptions,
+    ) -> EditResult<PptxExportResult<PptxMarkdownContent>> {
+        let markdown_options = match markdown_options.for_export(options) {
+            Ok(options) => options,
+            Err(failure) => {
+                return Ok(Err(ExportRefusal {
+                    version: self.version(),
+                    failure,
+                }));
+            }
+        };
+        let read = match self.read_export(Resolved::markdown(options, &markdown_options))? {
             Ok(read) => read,
             Err(refusal) => return Ok(Err(refusal)),
-        };
-        let markdown_options = PptxMarkdownOptions {
-            max_bytes: options.max_bytes,
         };
         Ok(
             match render_pptx_markdown(&read.content, &markdown_options) {
@@ -662,13 +756,17 @@ impl DeckSession {
 
 /// The client id of the private session a bytes export opens; exports never reveal it.
 const SNAPSHOT_CLIENT_ID: u64 = 1;
+const EQUATION: &str = "a14:m";
 
 /// Exports PPTX bytes as a snapshot: anchors address the returned content only.
 pub fn export_pptx_structured(
     bytes: &[u8],
     options: &PptxExportOptions,
 ) -> Result<PptxStructuredContent, ExportError> {
-    let resolved = Resolved::new(options)?;
+    export_snapshot(bytes, Resolved::new(options)?)
+}
+
+fn export_snapshot(bytes: &[u8], resolved: Resolved) -> Result<PptxStructuredContent, ExportError> {
     let session = DeckSession::open(bytes, SNAPSHOT_CLIENT_ID)
         .map_err(|error| ExportError::Parse(error.to_string()))?;
     walk::export(&session, &resolved, AnchorScope::Snapshot)
@@ -709,16 +807,21 @@ fn tagged(ok: bool, mut value: serde_json::Value) -> Result<String, serde_json::
     serde_json::to_string(&value)
 }
 
-/// [`export_pptx_structured`] rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 pub fn export_pptx_markdown(
     bytes: &[u8],
     options: &PptxExportOptions,
 ) -> Result<PptxMarkdownContent, ExportError> {
-    let content = export_pptx_structured(bytes, options)?;
-    Ok(render_pptx_markdown(
-        &content,
-        &PptxMarkdownOptions {
-            max_bytes: options.max_bytes,
-        },
-    )?)
+    export_pptx_markdown_with_options(bytes, options, &PptxMarkdownOptions::default())
+}
+
+/// Exports PPTX bytes as Markdown using the smaller supplied byte limit.
+pub fn export_pptx_markdown_with_options(
+    bytes: &[u8],
+    options: &PptxExportOptions,
+    markdown_options: &PptxMarkdownOptions,
+) -> Result<PptxMarkdownContent, ExportError> {
+    let markdown_options = markdown_options.for_export(options)?;
+    let content = export_snapshot(bytes, Resolved::markdown(options, &markdown_options)?)?;
+    Ok(render_pptx_markdown(&content, &markdown_options)?)
 }
