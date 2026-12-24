@@ -92,47 +92,69 @@ pub(crate) fn seed_opaque_sequences(document: &EditingDoc, names: &[String], see
         return;
     }
     drop(txn);
-    let update = seed_marker(SEQUENCE_METADATA_CLIENT, OPAQUE_SEQUENCES, names);
+    let update = seed_marker(
+        SEQUENCE_METADATA_CLIENT,
+        crate::identity::SESSION,
+        OPAQUE_SEQUENCES,
+        names,
+    );
     document
         .apply_verbatim_v1(&update)
         .expect("a one-entry session update applies");
 }
 
 pub(crate) fn seed_cell_edge_spacing(document: &EditingDoc, spacing: Option<(&str, bool)>) {
+    let entry = spacing.map(|(style_id, inherited)| {
+        let value = HashMap::from([
+            ("styleId".to_owned(), Any::String(style_id.into())),
+            ("inherited".to_owned(), Any::Bool(inherited)),
+        ]);
+        let client = cell_spacing_client(style_id, inherited);
+        (client, Any::Map(value.into()))
+    });
+    seed_entry(
+        document,
+        crate::identity::SESSION,
+        CELL_EDGE_CONTEXTUAL_SPACING,
+        entry,
+    );
+}
+
+/// Writes `entry`, a value and the client id made from it, so that equal seeds of two peers
+/// merge into one. It replaces what an earlier seed wrote, and `None` removes that.
+pub(crate) fn seed_entry(
+    document: &EditingDoc,
+    root: &'static str,
+    key: &'static str,
+    entry: Option<(u64, Any)>,
+) {
     use yrs::updates::decoder::Decode;
 
     let mut txn = document.transact_for(&EditCtx::system(""));
-    let session = txn
-        .get_map(crate::identity::SESSION)
-        .expect("session root is declared by EditingDoc::new");
-    let key = CELL_EDGE_CONTEXTUAL_SPACING;
-    let previous = session.get(&txn, key);
-    let Some((style_id, inherited)) = spacing else {
+    let map = txn
+        .get_map(root)
+        .expect("seeded roots are declared by EditingDoc::new");
+    let previous = map.get(&txn, key);
+    let Some((client, value)) = entry else {
         if previous.is_some() {
-            session.remove(&mut txn, key);
+            map.remove(&mut txn, key);
         }
         return;
     };
-    let value = HashMap::from([
-        ("styleId".to_owned(), Any::String(style_id.into())),
-        ("inherited".to_owned(), Any::Bool(inherited)),
-    ]);
-    let value = Any::Map(value.into());
-    let client = cell_spacing_client(style_id, inherited);
-    if previous.is_some() || txn.before_state().get(&yrs::ClientID::new(client)) != 0 {
-        if previous != Some(Out::Any(value.clone())) {
-            session.insert(&mut txn, key, value);
-        }
-        return;
+    if previous.is_none() {
+        let update = seed_marker(client, root, key, value.clone());
+        txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
+            .expect("a one-entry update applies");
     }
-    let update = seed_marker(client, key, value);
-    txn.apply_update(yrs::Update::decode_v1(&update).unwrap())
-        .expect("a one-entry session update applies");
+    // A removed entry can still win over the one just applied.
+    if map.get(&txn, key) != Some(Out::Any(value.clone())) {
+        map.insert(&mut txn, key, value);
+    }
 }
 
-fn seed_marker(client: u64, key: &'static str, value: Any) -> Vec<u8> {
+fn seed_marker(client: u64, root: &'static str, key: &'static str, value: Any) -> Vec<u8> {
     let marker = yrs::Doc::with_client_id(client);
-    let root = marker.get_or_insert_map(crate::identity::SESSION);
+    let root = marker.get_or_insert_map(root);
     let mut marker_txn = marker.transact_mut();
     root.insert(&mut marker_txn, key, value);
     marker_txn.encode_update_v1()
@@ -2417,10 +2439,13 @@ pub(crate) fn package_styles(
         .filter(|xml| !xml.is_empty())
         .map(|xml| {
             docx_parse::parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget)
-                .map_err(failed)
-                .and_then(|styles| serde_json::to_value(styles).map_err(|error| error.to_string()))
         })
-        .transpose()?;
+        .transpose()
+        .map_err(failed)?
+        .or_else(|| docx_parse::s9::absent_styles_defaults(parts, None, &limits))
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     Ok((theme, definitions))
 }
 
@@ -8407,14 +8432,52 @@ pub(crate) fn parse_docx_with_parts(
 pub(crate) fn parse_docx_with_parts_scanned(
     bytes: &[u8],
 ) -> Result<(docx_parse::S9WireEnvelope, SourceParts, usize), docx_parse::ParseError> {
-    let (envelope, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+    parse_docx_leading_blocks(bytes, |_| None)
+        .map(|(envelope, parts, depth, _)| (envelope, parts, depth))
+}
+
+/// Where a body parsed in part ends.
+pub(crate) struct BodyEnd {
+    /// The id seeding gives the empty paragraph that stands for what follows.
+    pub(crate) para_id: String,
+    /// At most how many stream units the whole body takes.
+    pub(crate) units: usize,
+}
+
+/// Parses the body in part when `leading` names how many of its blocks to parse and up to which
+/// size.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_docx_leading_blocks(
+    bytes: &[u8],
+    leading: impl FnOnce(&[(String, Vec<u8>)]) -> Option<(usize, usize)>,
+) -> Result<
+    (
+        docx_parse::S9WireEnvelope,
+        SourceParts,
+        usize,
+        Option<BodyEnd>,
+    ),
+    docx_parse::ParseError,
+> {
+    let (envelope, parts, depth, leading) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
         bytes,
         docx_parse::S9ParseOptions::default(),
         &docx_parse::ParseLimits::default(),
+        leading,
     )?;
+    let end = leading.map(|(blocks, units)| {
+        let paragraphs = envelope.document.package.document.content[..blocks]
+            .iter()
+            .filter(|block| matches!(block, docx_parse::BlockContent::Paragraph(_)))
+            .count();
+        BodyEnd {
+            para_id: format!("body:p{paragraphs}"),
+            units,
+        }
+    });
     let mut parts = SourceParts::new(parts);
     parts.scanned_depth = Some(depth);
-    Ok((envelope, parts, depth))
+    Ok((envelope, parts, depth, end))
 }
 
 type SourceRoot = (String, SourceStoryKind, Option<String>);
@@ -8741,8 +8804,8 @@ fn seed_lowered(
     document
         .apply_raw_story_batches(deletes, &ctx)
         .map_err(|error| error.to_string())?;
-    if let Some(styles) = shape_styles.as_ref().filter(|_| seed_shape_styles) {
-        crate::shape_styles::seed(document, styles);
+    if seed_shape_styles {
+        crate::shape_styles::seed(document, shape_styles.as_ref());
     }
     let ranges = document
         .apply_raw_seed_batches(batches, &ctx)
@@ -10028,6 +10091,26 @@ mod tests {
             let merged = cell_spacing_entry(left.yrs_doc());
             assert!(merged == a || merged == b);
             assert_eq!(merged, cell_spacing_entry(right.yrs_doc()));
+        }
+    }
+
+    #[test]
+    fn a_removed_cell_spacing_decision_can_be_seeded_again() {
+        let spacings = [("N", false), ("N", true), ("Other", false), ("Other", true)];
+        for first in spacings {
+            for second in spacings {
+                let doc = EditingDoc::new(2);
+                seed_cell_edge_spacing(&doc, Some(first));
+                seed_cell_edge_spacing(&doc, None);
+                assert_eq!(cell_spacing_entry(doc.yrs_doc()), None);
+                seed_cell_edge_spacing(&doc, Some(second));
+                let fresh = EditingDoc::new(3);
+                seed_cell_edge_spacing(&fresh, Some(second));
+                assert_eq!(
+                    cell_spacing_entry(doc.yrs_doc()),
+                    cell_spacing_entry(fresh.yrs_doc())
+                );
+            }
         }
     }
 
@@ -15187,7 +15270,7 @@ mod shape_style_seed_tests {
         assert_eq!(payload["textBoxJson"], wire);
         let doc = EditingDoc::new(75376);
         let styles = crate::shape_styles::for_package(&content, &StyleResolver::default()).unwrap();
-        crate::shape_styles::seed(&doc, &styles);
+        crate::shape_styles::seed(&doc, Some(&styles));
         assert_eq!(payload["textBoxJson"], wire);
         assert!(doc.shape_style_resolver().is_some());
     }

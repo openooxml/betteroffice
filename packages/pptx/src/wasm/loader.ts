@@ -507,6 +507,18 @@ export function presentationDeleteTextJoiningParagraphs(
   })), true);
 }
 
+/** @internal */
+export function presentationReplaceText(
+  handle: PresentationHandle, storyId: string, start: number, end: number, text: string,
+  style?: TextStyle, colorChosen = false
+): TextReceipt {
+  const context = presentationContexts.get(handle);
+  if (!context || context.peer) throw new Error('Presentation text replacement is unavailable');
+  return context.jsonWasmCall(() => context.doc.insertTextJson(JSON.stringify({
+    storyId, index: start, replaceEnd: end, text, colorChosen, style,
+  })), true);
+}
+
 const metadataSymbol = Symbol.for('@betteroffice/pptx/presentation-metadata');
 
 export function presentationMetadata(handle: PresentationHandle): PresentationMetadata {
@@ -1216,6 +1228,9 @@ function openPresentationInternal(
       return jsonWasmCall(() => doc.addShapeJson(JSON.stringify({ slideId, draft })), true);
     },
     addLine(slideId, draft): ShapeReceipt {
+      if (draft.detour != null && !Number.isFinite(draft.detour)) {
+        throw new Error('connector detour must be a finite number');
+      }
       return jsonWasmCall(() => doc.addLineJson(JSON.stringify({ slideId, draft })), true);
     },
     addPicture(slideId, draft): ShapeReceipt {

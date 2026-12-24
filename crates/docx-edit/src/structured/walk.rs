@@ -45,6 +45,9 @@ const MAX_DIAGNOSTICS_PER_CODE: usize = 100;
 /// The client id of the private documents field results and comment bodies are read through.
 const SCRATCH_CLIENT_ID: u64 = 1;
 
+/// Stands for the id of text with a symbol whose character is unknown until its block is numbered.
+const UNKNOWN_SYMBOL: &str = "symbol";
+
 /// A lower bound of the serialized size of one inline beyond its text.
 const INLINE_OVERHEAD: usize = 48;
 
@@ -382,7 +385,9 @@ fn number_inlines(
                 ..
             } => number_blocks(blocks, &id, boxes, revisions, &enclosing()),
             _ => {
-                if !inline.id.is_empty() {
+                if inline.id == UNKNOWN_SYMBOL {
+                    boxes.unknown_symbols.insert(id.clone());
+                } else if !inline.id.is_empty() {
                     let inherited = [inline.revisions.as_slice(), wrappers, revisions].concat();
                     if boxes.attach(&inline.id, owner, &inherited) {
                         return false;
@@ -418,6 +423,9 @@ fn join(previous: Option<&mut Inline>, inline: &Inline, across_box: bool) -> Opt
         return None;
     }
     let extra = previous.join_text(inline)?;
+    if inline.id == UNKNOWN_SYMBOL {
+        previous.id.clone_from(&inline.id);
+    }
     if let (Anchor::Range(before), Anchor::Range(after)) = (&mut previous.anchor, &inline.anchor) {
         before.end = after.end.clone();
     }
@@ -686,6 +694,8 @@ struct Exporter<'a> {
     pending_counts: BTreeMap<DiagnosticCode, usize>,
     counts: BTreeMap<DiagnosticCode, usize>,
     stopped: bool,
+    body_end: Option<&'a BodyEnd>,
+    past_end: bool,
     excluded_revision: bool,
     styles_disagree_on_hidden: bool,
     show_hidden: bool,
@@ -710,12 +720,23 @@ struct Exporter<'a> {
     wrappers: usize,
 }
 
+/// The stream units or source bytes an export reads with `remaining` bytes to write.
+pub(super) fn capacity(remaining: usize) -> usize {
+    remaining.saturating_mul(PROJECTION_RATIO) + PROJECTION_SLACK
+}
+
 /// Exports `doc`. A walk that has to stop is repeated with room kept for the truncation
-/// diagnostic, so content that fits exactly is never truncated.
-pub(super) fn export(doc: &EditingDoc, options: &Resolved, scope: AnchorScope) -> Exported {
-    let content = walk(doc, options, scope, false);
+/// diagnostic, so content that fits exactly is never truncated. One that needs what follows
+/// `end`, where a body parsed in part ends, stops and says so.
+pub(super) fn export(
+    doc: &EditingDoc,
+    options: &Resolved,
+    scope: AnchorScope,
+    end: Option<&BodyEnd>,
+) -> Exported {
+    let content = walk(doc, options, scope, false, end);
     if content.structure.truncated && options.text_limit.is_none() {
-        walk(doc, options, scope, true)
+        walk(doc, options, scope, true, end)
     } else {
         content
     }
@@ -728,18 +749,18 @@ pub(super) fn has_stories(doc: &EditingDoc) -> bool {
         .is_some_and(|stories| crate::live_stories(&stories, &txn).next().is_some())
 }
 
-fn walk(doc: &EditingDoc, options: &Resolved, scope: AnchorScope, reserve: bool) -> Exported {
+fn walk(
+    doc: &EditingDoc,
+    options: &Resolved,
+    scope: AnchorScope,
+    reserve: bool,
+    end: Option<&BodyEnd>,
+) -> Exported {
     let source = doc.source_metadata();
-    walk_with(
-        doc,
-        Exporter::new(
-            options,
-            source.as_deref(),
-            doc.package_depth.get(),
-            scope,
-            reserve,
-        ),
-    )
+    let depth = doc.package_depth.get();
+    let mut exporter = Exporter::new(options, source.as_deref(), depth, scope, reserve);
+    exporter.body_end = end;
+    walk_with(doc, exporter)
 }
 
 fn walk_with(doc: &EditingDoc, mut exporter: Exporter<'_>) -> Exported {
@@ -812,6 +833,8 @@ impl<'a> Exporter<'a> {
             pending_counts: BTreeMap::new(),
             counts: BTreeMap::new(),
             stopped: false,
+            body_end: None,
+            past_end: false,
             excluded_revision: false,
             styles_disagree_on_hidden,
             show_hidden: styles_disagree_on_hidden,
@@ -934,17 +957,26 @@ impl<'a> Exporter<'a> {
         self.grow(0, leaf)
     }
 
-    fn text_inline(&mut self, text: &str, symbols: Option<Symbols>) -> Option<InlineKind> {
-        let display_text = symbols.and_then(|fonts| fonts.display_text(text));
+    /// The content of a text, and the id it has until its block is numbered.
+    fn text_inline(
+        &mut self,
+        text: &str,
+        symbols: Option<Symbols>,
+    ) -> Option<(String, InlineKind)> {
+        let (display_text, unknown) =
+            symbols.map_or((None, false), |fonts| fonts.display_text(text));
+        let id = if unknown && self.options.text_limit.is_some() {
+            UNKNOWN_SYMBOL
+        } else {
+            ""
+        };
         if let Some(shown) = &display_text
             && !self.grow(0, shown.len())
         {
             return None;
         }
-        Some(InlineKind::Text {
-            text: text.to_owned(),
-            display_text,
-        })
+        let text = text.to_owned();
+        Some((id.to_owned(), InlineKind::Text { text, display_text }))
     }
 
     /// Joins adjacent text of one attribution, looking past drawings replaced by quotes.
@@ -1185,6 +1217,8 @@ impl<'a> Exporter<'a> {
         Exported {
             structure: self.content,
             boxes: self.boxes.by_block,
+            unknown_symbols: self.boxes.unknown_symbols,
+            past_end: self.past_end,
         }
     }
 
@@ -1199,7 +1233,19 @@ impl<'a> Exporter<'a> {
         if let Some(limit) = self.options.text_limit {
             remaining = remaining.min(limit.saturating_sub(self.budget.text_bytes));
         }
-        remaining.saturating_mul(PROJECTION_RATIO) + PROJECTION_SLACK
+        capacity(remaining)
+    }
+
+    /// Whether the whole body may be too large to read at once: how its comments are located,
+    /// and what the export reads after that, then depends on where in it they lie.
+    fn comments_need_whole_body(&self) -> bool {
+        self.options.stories.contains(&StorySelection::Comments)
+            && !self.comment_ids.is_empty()
+            && self.body_end.is_some_and(|end| !self.fits(end.units))
+    }
+
+    fn pass_end(&mut self) {
+        (self.stopped, self.past_end) = (true, true);
     }
 
     /// Stops the export before reading content too large for the remaining budget.
@@ -1561,6 +1607,9 @@ impl<'a> Exporter<'a> {
             members.insert(StorySelection::Comments, comments.len());
         }
         if selected.contains(&StorySelection::Comments) {
+            if self.comments_need_whole_body() {
+                self.pass_end();
+            }
             planned.extend(comments);
         }
         for (category, count) in members {
@@ -2105,6 +2154,12 @@ impl<'a> Exporter<'a> {
         };
         let chunks = Arc::clone(&ctx.chunks);
         let accepted = Arc::clone(&ctx.accepted);
+        let end = self.body_end.filter(|_| root && story == "body");
+        if end.is_some() && self.comments_need_whole_body() {
+            self.pass_end();
+            return Vec::new();
+        }
+        let end = end.map(|end| paragraph_start(&chunks, &end.para_id, views.txn()));
         let mut output: Vec<Built> = Vec::new();
         let mut held: Option<Held> = None;
         let mut cursor = 0usize;
@@ -2112,6 +2167,10 @@ impl<'a> Exporter<'a> {
         for (index, paragraph) in accepted.paragraphs.iter().enumerate() {
             if self.stopped {
                 break;
+            }
+            if end.is_some_and(|end| paragraph.pilcrow >= end) {
+                self.pass_end();
+                return output;
             }
             while cursor < chunks.len() && chunks[cursor].start < paragraph.start {
                 cursor += 1;
@@ -2169,6 +2228,10 @@ impl<'a> Exporter<'a> {
                     _ => self.place(&ctx, &mut output, &mut held, root, built, None),
                 }
             }
+        }
+        if !self.stopped && end.is_some_and(|end| ctx.cut >= end) {
+            self.pass_end();
+            return output;
         }
         let tail = ctx
             .accepted
@@ -3450,12 +3513,12 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            let Some(content) = self.text_inline(segment, symbols) else {
+                            let Some((id, content)) = self.text_inline(segment, symbols) else {
                                 break;
                             };
                             let width = segment.encode_utf16().count() as u32;
                             let text = Inline {
-                                id: String::new(),
+                                id,
                                 anchor: range(raw, raw + width),
                                 marks: marks.clone(),
                                 link: link.clone(),
@@ -3687,6 +3750,31 @@ impl<'a> Exporter<'a> {
                 let control_id = control_id.unwrap_or_default();
                 return self.inline_control(ctx, payload, base, control_id, records, depth);
             }
+            "math" => {
+                let display = any_text(payload.get("display")).as_deref() == Some("block");
+                let original = self.view() == RevisionView::Original;
+                let equation = any_str(payload.get("ommlXml"))
+                    .filter(|omml| self.fits(omml.len()))
+                    .and_then(|omml| ooxml_text::math::omml_to_latex(omml, original));
+                let (latex, text) = match equation {
+                    Some(equation) => (equation.latex, equation.text),
+                    None => (None, any_text(payload.get("plainText")).unwrap_or_default()),
+                };
+                if latex.is_none() {
+                    let element = super::equation_element(display);
+                    self.note(
+                        DiagnosticCode::UnsupportedContent,
+                        Severity::Warning,
+                        Some(anchor.clone()),
+                        format!("An inline {element} is not represented in the export."),
+                    );
+                }
+                InlineKind::Equation {
+                    latex,
+                    text,
+                    display,
+                }
+            }
             _ => {
                 let (element, alt_text) = match kind {
                     "shape" => {
@@ -3709,14 +3797,6 @@ impl<'a> Exporter<'a> {
                         (if text_box { "wps:txbx" } else { "wps:wsp" }, alt)
                     }
                     "chart" => ("c:chart", any_text(payload.get("title"))),
-                    "math" => (
-                        if any_text(payload.get("display")).as_deref() == Some("block") {
-                            "m:oMathPara"
-                        } else {
-                            "m:oMath"
-                        },
-                        any_text(payload.get("plainText")).filter(|text| !text.is_empty()),
-                    ),
                     "horizontalRule" => ("v:rect", None),
                     other => (other, None),
                 };
@@ -3891,14 +3971,14 @@ impl<'a> Exporter<'a> {
             CachedResult::Inline {
                 inlines: if !display.is_empty()
                     && self.grow(0, display.len() + INLINE_OVERHEAD)
-                    && let Some(content) = self.text_inline(display, symbols)
+                    && let Some((id, content)) = self.text_inline(display, symbols)
                 {
                     let mut marks = base.marks.clone();
                     if hidden && !any_flag(attrs.as_ref().and_then(|attrs| attrs.get("hidden"))) {
                         marks = self.without_hidden(marks.unwrap_or_default());
                     }
                     vec![Inline {
-                        id: String::new(),
+                        id,
                         anchor: ctx.anchor(base.anchor.clone()),
                         marks,
                         link: base.link.clone(),
@@ -4167,10 +4247,15 @@ impl<'a> Exporter<'a> {
                             if segment.is_empty() {
                                 continue;
                             }
-                            let Some(content) = self.text_inline(segment, child.symbols) else {
+                            let Some((id, content)) = self.text_inline(segment, child.symbols)
+                            else {
                                 break;
                             };
-                            if !self.push_text(&mut inlines, 0, child.inline(content)) {
+                            let text = Inline {
+                                id,
+                                ..child.inline(content)
+                            };
+                            if !self.push_text(&mut inlines, 0, text) {
                                 break;
                             }
                         }
@@ -4298,6 +4383,19 @@ fn table_identity(payload: &Payload) -> Option<String> {
                 .and_then(|story| cell_table(&story).map(str::to_owned))
         })
     })
+}
+
+/// Where the empty paragraph `id` lies, or 0 when the story does not hold it.
+fn paragraph_start<T: ReadTxn>(chunks: &[Chunk], id: &str, txn: &T) -> u32 {
+    let holds = |chunk: &&Chunk| {
+        matches!(&chunk.kind, ChunkKind::Pilcrow(map)
+            if map_string(map, txn, crate::PARA_ID).as_deref() == Some(id))
+    };
+    chunks
+        .iter()
+        .rev()
+        .find(holds)
+        .map_or(0, |chunk| chunk.start)
 }
 
 /// The ids of the blocks of a story: its paragraphs, tables and block controls.
@@ -4903,7 +5001,7 @@ mod tests {
         let doc = EditingDoc::new(2);
         crate::seed_from_docx(&doc, &package(&body)).unwrap();
         let options = Resolved::new(&ExportOptions::new(RevisionView::Accepted)).unwrap();
-        let full = walk(&doc, &options, AnchorScope::Session, false);
+        let full = walk(&doc, &options, AnchorScope::Session, false, None);
         let full = &full.structure.stories[0].blocks;
         assert_eq!(full.len(), 2);
         let mut counts = Vec::new();
@@ -5001,6 +5099,68 @@ mod tests {
     }
 
     #[test]
+    fn an_export_that_needs_more_than_a_part_of_the_body_says_so() {
+        let bytes = package(
+            r#"<w:p><w:r><w:t>first</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:br w:type="page"/></w:r><w:ins w:id="8" w:author="Ann"><w:sdt><w:sdtContent><w:r><w:br w:type="page"/></w:r></w:sdtContent></w:sdt></w:ins></w:p><w:p w14:paraId="00000042"/><w:p/><w:p/>"#,
+        );
+        let options = ExportOptions {
+            max_blocks: Some(2),
+            ..ExportOptions::new(RevisionView::Accepted)
+        };
+        let options = Resolved::new(&options).unwrap();
+        let export = |blocks| {
+            let leading = |_: &[_]| Some((blocks, usize::MAX));
+            let (envelope, parts, _, end) =
+                crate::seed::parse_docx_leading_blocks(&bytes, leading).unwrap();
+            snapshot(envelope, Some(&parts), &options, end.as_ref()).unwrap()
+        };
+        let (whole, part) = (export(100), export(2));
+        assert!(!whole.past_end && !part.past_end && export(1).past_end);
+        assert!(part.structure.truncated);
+        assert_eq!(part.structure, whole.structure);
+    }
+
+    #[test]
+    fn a_large_body_with_comments_exports_the_same_and_is_parsed_once() {
+        let options = ExportOptions {
+            max_blocks: Some(1),
+            max_bytes: Some(20_000),
+            stories: Some(vec![StorySelection::Body, StorySelection::Comments]),
+            include_formatting: Some(false),
+            ..ExportOptions::new(RevisionView::Accepted)
+        };
+        let options = Resolved::new(&options).unwrap();
+        let mut unfinished = 0;
+        for size in (0..12)
+            .map(|step| 1_126_000 + step * 250)
+            .chain([1_000_000])
+        {
+            let body = format!(
+                r#"<w:p><w:r><w:t>text</w:t></w:r><w:del w:id="1" w:author="Ann"><w:r><w:delText>{}</w:delText></w:r></w:del></w:p><w:p/><w:p><w:commentRangeStart w:id="0"/><w:r><w:t>remark</w:t></w:r><w:commentRangeEnd w:id="0"/></w:p>"#,
+                "x".repeat(size)
+            );
+            let mut parts = ooxml_opc::unzip_parts(&package(&body)).unwrap();
+            let comments = r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0"><w:p/></w:comment></w:comments>"#;
+            parts.push((COMMENTS_PART.to_owned(), comments.into()));
+            let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+            let export = |blocks| {
+                let (envelope, parts, _, end) =
+                    crate::seed::parse_docx_leading_blocks(&bytes, |_| blocks).unwrap();
+                let export = snapshot(envelope, Some(&parts), &options, end.as_ref()).unwrap();
+                (export, end.is_some())
+            };
+            let whole = export(None).0.structure;
+            let (part, _) = export(Some((2, usize::MAX - 1)));
+            assert!(part.past_end || part.structure == whole, "{size}");
+            unfinished += usize::from(part.past_end);
+            let (chosen, in_part) = export(options.leading_blocks(&parts));
+            assert!(!chosen.past_end && chosen.structure == whole, "{size}");
+            assert_eq!(in_part, size == 1_000_000, "{size}");
+        }
+        assert!((1..12).contains(&unfinished), "{unfinished}");
+    }
+
+    #[test]
     fn markdown_stops_walking_after_the_text_alone_exceeds_the_limit() {
         let doc = EditingDoc::new(2);
         let paragraph = SeedParagraph {
@@ -5013,8 +5173,8 @@ mod tests {
             max_bytes: Some(1_024),
             ..ExportOptions::new(RevisionView::Accepted)
         };
-        let options = Resolved::for_markdown(&options, false).unwrap();
-        let content = export(&doc, &options, AnchorScope::Session);
+        let options = Resolved::for_markdown(&options, &Default::default(), false).unwrap();
+        let content = export(&doc, &options, AnchorScope::Session, None);
         assert!(content.structure.truncated);
         assert_eq!(content.structure.stories[0].blocks.len(), 5);
     }

@@ -2239,6 +2239,7 @@ pub(crate) fn parse_run_properties(element: Option<&XmlElement>) -> RunPropertie
     let Some(element) = element else {
         return RunProperties::default();
     };
+    let link = element.child("hlinkClick");
     RunProperties {
         font_size_pt: element
             .attribute("sz")
@@ -2279,18 +2280,26 @@ pub(crate) fn parse_run_properties(element: Option<&XmlElement>) -> RunPropertie
             .and_then(parse_color_container)
             .or_else(|| run_gradient_color(element.child("gradFill")?)),
         language: element.attribute("lang").map(str::to_owned),
-        hyperlink_relationship_id: element
-            .child("hlinkClick")
+        hyperlink_relationship_id: link
             .and_then(|value| {
                 value
                     .attribute("r:id")
                     .or_else(|| value.attribute_local("id"))
             })
             .map(str::to_owned),
-        hyperlink_action: element
-            .child("hlinkClick")
+        hyperlink_action: link
             .and_then(|value| value.attribute("action"))
             .map(str::to_owned),
+        hyperlink_text_color: link.map(|link| {
+            link.child("extLst").is_some_and(|list| {
+                list.child_elements()
+                    .filter_map(|extension| extension.child("hlinkClr"))
+                    .any(|color| color.attribute("val") == Some("tx"))
+            })
+        }),
+        underline_no_fill: element
+            .child("uFill")
+            .is_some_and(|fill| fill.child("noFill").is_some()),
         effects: parse_effects(element),
     }
 }

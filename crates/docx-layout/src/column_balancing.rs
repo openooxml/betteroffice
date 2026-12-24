@@ -36,6 +36,27 @@ use crate::types::{BlockExtent, ColumnLayout, LayoutBlock, MeasuredBlock};
 /// Tolerance for float drift between stacked heights and the placed pen.
 const BOUNDARY_SLACK_PX: f64 = 1e-6;
 
+pub(crate) fn section_has_own_page_break(measured: &[MeasuredBlock], index: usize) -> bool {
+    use crate::types::BlockId;
+
+    let Some([before @ .., page, section]) = measured.get(..=index) else {
+        return false;
+    };
+    let (LayoutBlock::PageBreak(_), LayoutBlock::SectionBreak(section)) =
+        (&page.block, &section.block)
+    else {
+        return false;
+    };
+    let mark = before.iter().rev().map(|entry| &entry.block).find(|block| {
+        !matches!(block, LayoutBlock::Reserved(note) if crate::endnote_flow::is_flowed(note))
+    });
+    let Some(LayoutBlock::Paragraph(mark)) = mark else {
+        return false;
+    };
+    matches!((&section.id, &mark.id), (BlockId::Str(section), BlockId::Str(id))
+        if section.strip_prefix("sect:") == Some(id.as_str()))
+}
+
 /// Page-flow operations required by column balancing.
 pub trait ColumnBalancePaginator {
     fn columns(&self) -> ColumnLayout;

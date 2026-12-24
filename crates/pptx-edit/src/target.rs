@@ -549,6 +549,15 @@ fn source_body<'p>(
         .slides
         .iter()
         .find(|source| Some(&source.part_path) == slide.source_part_path.as_ref())?;
+    slide_body(source, slide, shape, story_id)
+}
+
+pub(crate) fn slide_body<'p>(
+    source: &'p pptx_parse::Slide,
+    slide: &SlideSnapshot,
+    shape: &ShapeSnapshot,
+    story_id: &str,
+) -> Option<&'p TextBody> {
     let path = shape
         .id
         .strip_prefix(slide.id.as_str())?

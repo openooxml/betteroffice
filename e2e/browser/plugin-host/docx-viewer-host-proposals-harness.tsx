@@ -75,11 +75,11 @@ const probe = {
     return { id: first.proposal.id, pageIndex: first.anchor.pageIndex, result };
   },
   pageInked(pageIndex: number) {
-    const canvas = document.querySelector<HTMLCanvasElement>(`.canvas-page[data-page-index="${pageIndex}"] canvas`);
+    const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-page-index="${pageIndex}"]`);
     return !!canvas && canvas.width > 0 && inked(canvas);
   },
   firstPage() {
-    const canvas = document.querySelector<HTMLCanvasElement>('[data-docx-worker-editor] [data-page-index="0"] canvas');
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-docx-worker-editor] canvas[data-page-index="0"]');
     return canvas && canvas.width > 0 ? canvas.toDataURL() : null;
   },
 };
@@ -100,7 +100,7 @@ const inked = (canvas: HTMLCanvasElement) => {
 };
 const sample = () => {
   if (document.querySelector('[aria-label="Document preview"] canvas')) probe.timings.preview ??= elapsed();
-  const canvas = document.querySelector<HTMLCanvasElement>('[data-docx-worker-editor] [data-page-index="0"] canvas');
+  const canvas = document.querySelector<HTMLCanvasElement>('[data-docx-worker-editor] canvas[data-page-index="0"]');
   if (canvas && canvas.width > 0 && inked(canvas)) probe.timings.firstInk = elapsed();
   else requestAnimationFrame(sample);
 };

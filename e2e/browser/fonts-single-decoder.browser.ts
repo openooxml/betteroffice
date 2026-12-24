@@ -63,7 +63,7 @@ for (const format of ['docx', 'pptx'] as const) {
       name: `single-decoder.${format}`, mimeType: 'application/octet-stream',
       buffer: format === 'docx' ? await documentBytes() : await presentationBytes(),
     });
-    const canvas = format === 'docx' ? page.locator('.paged-editor__page canvas').first() : page.getByTestId('pptx-slide-canvas');
+    const canvas = format === 'docx' ? page.locator('canvas[data-page-index]').first() : page.getByTestId('pptx-slide-canvas');
     await expect(canvas).toBeVisible({ timeout: 45_000 });
     if (format === 'docx') {
       await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false', { timeout: 45_000 });

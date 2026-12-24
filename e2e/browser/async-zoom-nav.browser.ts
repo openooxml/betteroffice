@@ -196,7 +196,7 @@ async function ink(page: Page, clip: { x: number; y: number; width: number; heig
 
 async function paintedDocx(page: Page) {
   await expect.poll(async () => {
-    const clips = await page.locator('.canvas-page').evaluateAll((pages) => {
+    const clips = await page.locator('.canvas-page').evaluateAll((pages: HTMLElement[]) => {
       let scroller = pages[0]?.parentElement ?? null;
       while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
       if (!scroller) return [];
@@ -207,7 +207,7 @@ async function paintedDocx(page: Page) {
         const right = Math.min(box.right - 4, viewport.right);
         const top = Math.max(box.top + 4, viewport.top + 40);
         const bottom = Math.min(box.bottom - 4, viewport.bottom);
-        return { x: left, y: top, width: right - left, height: bottom - top, canvas: Boolean(page.querySelector('canvas')) };
+        return { x: left, y: top, width: right - left, height: bottom - top, canvas: Boolean(document.querySelector(`canvas[data-page-index="${page.dataset.pageIndex}"]`)) };
       }).filter((clip) => clip.width > 100 && clip.height > 250);
     });
     if (!clips.length || clips.some((clip) => !clip.canvas)) return false;

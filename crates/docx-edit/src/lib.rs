@@ -2417,6 +2417,14 @@ impl EditingDoc {
         }
     }
 
+    pub(crate) fn has_notes(&self) -> bool {
+        let revisions = self.story_revisions.lock().unwrap();
+        revisions
+            .live_projection_roots
+            .keys()
+            .any(|root| root.starts_with("fn:") || root.starts_with("en:"))
+    }
+
     /// The story revision of the last commit that changed `story_id` by more
     /// than inserting plain text, if any did.
     pub(crate) fn story_mark(&self, story_id: &str) -> Option<u64> {

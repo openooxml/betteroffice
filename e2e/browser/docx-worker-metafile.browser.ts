@@ -61,7 +61,7 @@ async function open(page: Page) {
   for (const picture of pictures) zip.file(`word/${picture.target}`, picture.bytes(picture.color));
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'metafiles.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  const canvas = page.locator('.paged-editor__page canvas').first();
+  const canvas = page.locator('canvas[data-page-index]').first();
   await expect(canvas).toBeVisible({ timeout: 60000 });
   return canvas;
 }
