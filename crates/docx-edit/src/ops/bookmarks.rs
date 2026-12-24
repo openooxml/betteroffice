@@ -157,15 +157,6 @@ impl Carry {
             }
             _ => Self::scan(story, txn, lo, hi)?,
         };
-        Self::from_paragraphs(story, txn, base, paragraphs)
-    }
-
-    fn from_paragraphs(
-        story: &TextRef,
-        txn: &impl ReadTxn,
-        base: u32,
-        paragraphs: Vec<Paragraph>,
-    ) -> Option<Self> {
         let mut carry = Self {
             story: story.clone(),
             base,

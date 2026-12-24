@@ -1066,35 +1066,29 @@ test('consecutive spans keep intervening text outside both fields', async () => 
   }
 }, 30_000);
 
-test('editing both sides of a TOC entry keeps the PAGEREF result after the label', async () => {
+test('editing a TOC entry twice keeps the PAGEREF result after the label', async () => {
   const source = body('TA');
   for (const fullWrite of [false, true]) {
-    for (const [label, page] of [['ENTRYONE', 'PAGEONE'], ['ENTRYTWO', 'PAGETWO']] as const) {
+    for (const label of ['ENTRYONE', 'ENTRYTWO']) {
       const xml = await editAndSave(source, session => {
-        insertInText(session, label, 1, ' LONGER LABEL ');
-        insertInText(session, page, 1, ' NEW PAGE ');
+        insertInText(session, label, 1, ' LONGER ');
+        insertInText(session, label[0] + ' LONGER ', 8, 'LABEL ');
       }, fullWrite);
-      const expected = source.replace(label, label[0] + ' LONGER LABEL ' + label.slice(1))
-        .replace(page, page[0] + ' NEW PAGE ' + page.slice(1));
+      const expected = source.replace(label, label[0] + ' LONGER LABEL ' + label.slice(1));
       expect(inspect(xml)).toEqual(inspect(expected));
     }
   }
 }, 30_000);
 
 test('editing numbered first and last TOC entries keeps their PAGEREF instructions', async () => {
-  const entries = [['ENTRYONE', 'PAGEONE'], ['ENTRYTHREE', 'PAGETHREE']] as const;
   const tab = '<w:r><w:tab/></w:r>';
   const source = body('TA')
     .replace(textRun('ENTRYONE'), textRun('1') + tab + textRun('ENTRYONE'))
     .replace(textRun('ENTRYTHREE'), textRun('3') + tab + textRun('ENTRYTHREE'));
   for (const fullWrite of [false, true]) {
-    for (const [label, page] of entries) {
-      const xml = await editAndSave(source, session => {
-        insertInText(session, label, 1, ' LONGER TITLE ');
-        insertInText(session, page, 1, ' NEW PAGE ');
-      }, fullWrite);
-      const expected = source.replace(label, label[0] + ' LONGER TITLE ' + label.slice(1))
-        .replace(page, page[0] + ' NEW PAGE ' + page.slice(1));
+    for (const label of ['ENTRYONE', 'ENTRYTHREE']) {
+      const xml = await editAndSave(source, session => insertInText(session, label, 1, ' LONGER TITLE '), fullWrite);
+      const expected = source.replace(label, label[0] + ' LONGER TITLE ' + label.slice(1));
       expect(inspect(xml)).toEqual(inspect(expected));
       const link = [...xml.matchAll(/<w:hyperlink\b[^>]*>([\s\S]*?)<\/w:hyperlink>/g)]
         .find(([, content]) => content?.includes('LONGER TITLE'))?.[1] ?? '';
@@ -1118,11 +1112,8 @@ test('a PAGEREF separator can share the source run with its page text', async ()
     '<w:r><w:fldChar w:fldCharType="separate"/><w:t>PAGEONE</w:t></w:r>',
   );
   for (const fullWrite of [false, true]) {
-    const xml = await editAndSave(source, session => {
-      insertInText(session, 'ENTRYONE', 1, ' EDIT ');
-      insertInText(session, 'PAGEONE', 1, ' EDIT ');
-    }, fullWrite);
-    const expected = source.replace('ENTRYONE', 'E EDIT NTRYONE').replace('PAGEONE', 'P EDIT AGEONE');
+    const xml = await editAndSave(source, session => insertInText(session, 'ENTRYONE', 1, ' EDIT '), fullWrite);
+    const expected = source.replace('ENTRYONE', 'E EDIT NTRYONE');
     expect(inspect(xml)).toEqual(inspect(expected));
   }
 }, 30_000);
@@ -1281,38 +1272,38 @@ const R5_MOVE_SAVES = [
 const R5_MOVE_CASES = ([
   [WORD_TOC_SHAPES[0], {
     split_start: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=5 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=0 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=3 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
     },
   }],
   [WORD_TOC_SHAPES[1], {
     split_start: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=4 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=4 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=0 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
     },
   }],
   [WORD_TOC_SHAPES[2], {
     split_start: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=2 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=5 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=0 after=outside markers=-',
-      full_write: 'begins=2 ends=2 instr=changed pageref=1/3 endpara=3 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
     },
   }],
 ] as const).flatMap(([[shape, build], summaries]) =>
   R5_MOVE_EDITS.flatMap(([edit, action]) =>
     R5_MOVE_SAVES.map(([route, save]) => [
-      `The TOC keeps only its first page reference after ${action} and editing the second title, as on main (${shape}, ${save})`,
+      `The TOC keeps every page reference after ${action} and editing the second title (${shape}, ${save})`,
       `r5_${edit}_edit_second_${shape.slice(0, 2).toLowerCase()}_${route}`,
       build,
       edit,
@@ -1346,7 +1337,7 @@ test.each(R5_MOVE_CASES)('%s', async (_title, caseName, build, edit, route, pinn
 const LINKED_TITLE_CASES = ['text separator', 'added tab'] as const;
 
 test.each(LINKED_TITLE_CASES.map(kind => [kind] as const))(
-  'a linked title edit drops its page reference (%s)',
+  'a linked title edit keeps its page reference (%s)',
   async kind => {
     const tab = '<w:r><w:tab/></w:r>';
     const source = kind === 'text separator' ? body('TA').replace(tab, textRun('...')) : body('TA');
@@ -1356,15 +1347,11 @@ test.each(LINKED_TITLE_CASES.map(kind => [kind] as const))(
       ? textRun('E') + tab + textRun('NTRYONE')
       : textRun('EEDITNTRYONE'));
     const { actual, expected: original, summary } = reportSpanningSave(
-      xml, expected, `linked_title_loses_pageref_with_${kind.replace(' ', '_')}`,
+      xml, expected, `linked_title_keeps_pageref_with_${kind.replace(' ', '_')}`,
     );
     expect(actual.unpaired).toBe(0);
-    expect(actual.story).toEqual({
-      ...original.story,
-      fields: original.story.fields.filter((_, index) => index !== 1),
-      instructions: original.story.instructions.filter((_, index) => index !== 1),
-    });
-    expect(summary).toBe('begins=3 ends=3 instr=changed pageref=2/3 endpara=2 after=outside markers=-');
+    expect(actual.story).toEqual(original.story);
+    expect(summary).toBe('begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-');
   },
   30_000,
 );

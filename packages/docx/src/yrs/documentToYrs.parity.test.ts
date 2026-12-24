@@ -489,6 +489,36 @@ describe('DOCX engine seeding', () => {
     }
   });
 
+  it.each([
+    ['as Word writes it', ['12'], (code: string, result: string) =>
+      `<w:r><w:rPr><w:noProof/><w:webHidden/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>${code}<w:r><w:rPr><w:webHidden/></w:rPr></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:b/><w:color w:val="FF0000"/><w:sz w:val="21"/></w:rPr>${result}</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`],
+    ['in one run', ['12'], (code: string, result: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin" w:fldLock="true" w:dirty="true"/>${code.replace(/<\/?w:r>/g, '')}<w:fldChar w:fldCharType="separate"/>${result}<w:fldChar w:fldCharType="end"/></w:r>`],
+    ['with a hidden result', ['12'], (code: string, result: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r>${code}<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:vanish/></w:rPr>${result}</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`],
+    ['with a tab in its result', [], (code: string, result: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r>${code}<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r>${result}<w:tab/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`],
+    ['with a bookmark in it', [], (code: string, result: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r>${code}<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:bookmarkStart w:id="4" w:name="In"/><w:r>${result}</w:r><w:bookmarkEnd w:id="4"/><w:r><w:fldChar w:fldCharType="end"/></w:r>`],
+  ])('seeds a linked page reference %s as the same unit', async (_shape, shown, reference) => {
+    const code = '<w:r><w:instrText xml:space="preserve"> PAGEREF Top \\h </w:instrText></w:r>';
+    const link = `<w:hyperlink w:anchor="Top"><w:r><w:t>Top</w:t></w:r><w:r><w:tab/></w:r>${reference(code, '<w:t>12</w:t>')}<w:r><w:t> ff.</w:t></w:r></w:hyperlink>`;
+    const contents = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>';
+    const { engine, projected, hydrated, sessions } = await seedSequenceSessions(sequencePackage(
+      `<w:p>${link}</w:p><w:p>${contents}${link}</w:p><w:p>${link}</w:p><w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`
+    ));
+    try {
+      const numbers = engine.storySegments('body').flatMap((segment) =>
+        segment.kind === 'embed' && segment.payload.fieldType === 'PAGEREF' ? [segment.payload.displayText] : []);
+      expect(numbers).toEqual([...shown, ...shown, ...shown]);
+      expectEquivalentStories(engine, projected);
+      expectEquivalentStories(engine, hydrated);
+      expect(seedClocks(engine)).toEqual(seedClocks(projected));
+    } finally {
+      for (const session of sessions) session.destroy();
+    }
+  });
+
   it('omits hyperlink result runs owned by a simple field', async () => {
     const link = `<w:hyperlink w:anchor="top">${textRunXml('Link', true)}</w:hyperlink>`;
     const owner = `<w:fldSimple w:instr="QUOTE">${textRunXml('Before ')}${link}${quoteFieldXml(textRunXml('Nested'))}${textRunXml(' After')}</w:fldSimple>`;

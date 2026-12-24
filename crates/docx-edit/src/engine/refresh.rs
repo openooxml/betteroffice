@@ -74,14 +74,10 @@ impl EngineSession {
         if self.doc_epoch() != epoch {
             return Err("unsettled");
         }
-        let changed = if changes.is_empty() {
-            0
-        } else {
-            self.doc
-                .write_page_numbers(&changes)
-                .map_err(|_| "unsettled")?
-        };
-        Ok((changed, refs.skipped))
+        if changes.is_empty() {
+            return Ok((0, refs.skipped));
+        }
+        Ok((self.doc.write_page_numbers(&changes), refs.skipped))
     }
 
     fn contents_request(&self) -> Option<Value> {

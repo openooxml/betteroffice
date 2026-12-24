@@ -333,7 +333,6 @@ fn insertion_attrs<T: ReadTxn>(
 fn stamped_attrs(formatting: Vec<(String, Any)>, ins: Option<Any>) -> Attrs {
     let mut attrs: Attrs = formatting
         .into_iter()
-        .filter(|(key, _)| key != crate::page_numbers::MARK)
         .map(|(key, value)| (Arc::from(key.as_str()), value))
         .collect();
     attrs.insert(Arc::from(INS), ins.unwrap_or(Any::Null));
@@ -1170,9 +1169,7 @@ impl EditingDoc {
         let formatting = chunks
             .iter()
             .find(|chunk| {
-                matches!(chunk.kind, ChunkKind::Text(_))
-                    && chunk.end() > range.start
-                    && chunk.start < range.end
+                chunk.is_run_text(txn) && chunk.end() > range.start && chunk.start < range.end
             })
             .map(|chunk| {
                 chunk

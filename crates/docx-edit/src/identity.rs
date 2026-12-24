@@ -42,6 +42,7 @@ use yrs::{
 
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
+use crate::page_references::{Shown, holds_unit};
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
     map_string, pilcrows, story_ref,
@@ -4714,7 +4715,6 @@ impl EditingDoc {
                 .map(|(story, state)| (story.clone(), (state.fingerprint, state.comments.clone())))
                 .collect::<BTreeMap<_, _>>()
         };
-        let mut page_numbers = self.page_numbers.has_marks().then(HashMap::new);
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
                 continue;
@@ -4802,12 +4802,27 @@ impl EditingDoc {
                             metadata.prepare_patch_table_styles(story, &source);
                         }
                         let paragraph = || source_paragraph(ordinal);
-                        let numbers = page_numbers.as_mut().and_then(|stories| {
-                            stories
-                                .entry(live_story)
-                                .or_insert_with(|| crate::page_numbers::ranges(&txn, live_story))
-                                .get(key)
+                        let Some(seeded) = was.segments.as_deref() else {
+                            unavailable();
+                            continue;
+                        };
+                        let Some(live) = now
+                            .segments
+                            .as_deref()
+                            .or_else(|| was.same_projection(now).then_some(seeded))
+                        else {
+                            unavailable();
+                            continue;
+                        };
+                        let shown = (holds_unit(seeded) || holds_unit(live))
+                            .then(|| (Shown::new(seeded), Shown::new(live)));
+                        let (seeded, live) = shown.as_ref().map_or((seeded, live), |(was, now)| {
+                            (was.segments.as_slice(), now.segments.as_slice())
                         });
+                        let markers = shown.as_ref().map(|(seeded, live)| {
+                            (seeded.markers(&was.markers), live.markers(&now.markers))
+                        });
+                        let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
                         let context = crate::paragraph_patch_plan::PatchContext {
                             ordinal,
                             package_depth: self.package_depth.get(),
@@ -4821,23 +4836,13 @@ impl EditingDoc {
                                     .strip_prefix(cell.as_str())
                                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
                             }),
-                            seeded_markers: &was.markers,
-                            live_markers: &now.markers,
-                            page_numbers: numbers.map(Vec::as_slice).unwrap_or_default(),
-                        };
-                        let Some(seeded) = was.segments.as_deref() else {
-                            unavailable();
-                            continue;
-                        };
-                        let Some(live) = now
-                            .segments
-                            .as_deref()
-                            .or_else(|| was.same_projection(now).then_some(seeded))
-                        else {
-                            unavailable();
-                            continue;
+                            seeded_markers: markers.as_ref().map_or(&was.markers, |(was, _)| was),
+                            live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
+                            page_numbers: numbers.as_deref().unwrap_or_default(),
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
+                            let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
+                            let proof = proven.as_ref().unwrap_or(proof);
                             crate::paragraph_patch_plan::diff_recorded_paragraph(
                                 seeded,
                                 live,

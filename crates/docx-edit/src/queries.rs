@@ -905,7 +905,7 @@ impl EditingDoc {
             };
             let txn = self.yrs_doc().transact();
             let story = story_ref(&txn, story_id)?;
-            let indexed = crate::ops::IndexedStory::new(self, segments, Arc::clone(&index));
+            let indexed = crate::ops::IndexedStory::new(segments, Arc::clone(&index));
             let snapshot;
             let read;
             let chunks: &[Chunk] = match indexed.snapshot_window(&txn, lo, hi, false) {

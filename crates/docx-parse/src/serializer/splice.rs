@@ -922,24 +922,34 @@ pub(crate) fn reported_anywhere(name: &str) -> bool {
     STRUCTURE.contains(&name) || REPORTED_ONLY.contains(&name)
 }
 
-/// The [`STRUCTURE`] elements `written` holds fewer of than `source`.
+/// The [`STRUCTURE`] elements `written` holds fewer of than `source`, with a simple field that
+/// left the field opened in front of it.
 pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str> {
     let counts = |xml: &str| {
         let mut counts = [0u32; STRUCTURE.len()];
+        let (mut simple, mut ahead) = (0u32, None);
         for tag in tags(xml).unwrap_or_default() {
-            if !tag.end
-                && let Some(index) = STRUCTURE.iter().position(|name| *name == tag.name)
-            {
+            if tag.end {
+                continue;
+            }
+            match tag.name {
+                "w:fldSimple" => simple += 1,
+                "w:fldChar" => _ = ahead.get_or_insert(simple),
+                _ => {}
+            }
+            if let Some(index) = STRUCTURE.iter().position(|name| *name == tag.name) {
                 counts[index] += 1;
             }
         }
-        counts
+        (counts, ahead.unwrap_or_default())
     };
-    let (before, after) = (counts(source), counts(written));
+    let ((before, ahead), (after, ahead_after)) = (counts(source), counts(written));
     STRUCTURE
         .iter()
         .enumerate()
-        .filter(|(index, _)| after[*index] < before[*index])
+        .filter(|(index, name)| {
+            after[*index] < before[*index] || (**name == "w:fldSimple" && ahead < ahead_after)
+        })
         .map(|(_, name)| *name)
         .collect()
 }
@@ -5760,6 +5770,20 @@ mod tests {
             &revision("del", 1, &styled_reference("footnote")),
             &revision("del", 1, &format!("{}{text}", bare_reference("footnote"))),
         );
+    }
+
+    #[test]
+    fn format_edit_keeps_the_source_when_a_simple_field_leaves_the_field_opened_before_it() {
+        let open = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
+        let line = "<w:ins w:id=\"1\" w:author=\"A\"><w:fldSimple w:instr=\"PAGE\"/></w:ins>";
+        let dropped = format_edit(
+            &format!("<w:p>{open}{line}</w:p>"),
+            &format!("<w:p>{line}{open}</w:p>"),
+        );
+        assert_eq!(dropped.unwrap_err(), ["w:fldSimple"]);
+        let source = format!("<w:p>{HEAD}{line}{open}</w:p>");
+        let written = format!("<w:p>{BOLD_HEAD}{line}{open}</w:p>");
+        assert_eq!(format_edit(&source, &written).unwrap(), written);
     }
 
     #[test]

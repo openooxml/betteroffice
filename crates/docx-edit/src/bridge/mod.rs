@@ -793,7 +793,7 @@ fn lower_story_with_preview<T: ReadTxn>(
     let result = (|| {
         let story = story_ref(txn, story_id)?;
         let comments = std::rc::Rc::new(resolve_comment_intervals(txn, story_id, env)?);
-        let chunks = crate::page_numbers::visible(&story, txn);
+        let chunks = story.diff(txn, YChange::identity);
         let share_chunks = !local.blocked && !local.legacy;
         let (owned_chunks, shared_chunks) = if story_id == "body" && share_chunks {
             (
@@ -1045,6 +1045,7 @@ fn walk_story_chunks<T: ReadTxn>(
     let mut paragraph_chunk_start = 0;
     let mut paragraph_at_unit_start = at_unit_boundary;
     let mut paragraph_has_hyperlink_size = false;
+    let mut linked_numbers = Vec::new();
     let mut paragraph_has_toc_field = false;
     let mut cell_paragraph: Option<Option<cell_text::CellParagraph>> = None;
     for (chunk_index, diff) in chunks.iter().enumerate() {
@@ -1052,6 +1053,7 @@ fn walk_story_chunks<T: ReadTxn>(
             paragraph_chunk_start = chunk_index;
             paragraph_at_unit_start = at_unit_boundary;
             paragraph_has_hyperlink_size = false;
+            linked_numbers.clear();
             paragraph_has_toc_field = false;
             cell_paragraph = None;
         }
@@ -1088,21 +1090,27 @@ fn walk_story_chunks<T: ReadTxn>(
             _ => 0,
         };
         local.observe(&mut plain, diff, txn, story_id, chunk_index, width);
+        let linked_number = match &diff.insert {
+            Out::YMap(field) if field.contains_key(txn, crate::seed::LINK_RUNS) => {
+                shared_map_string(field, txn, "displayText")
+            }
+            _ => None,
+        };
+        let styled = local
+            .cell_text
+            .as_ref()
+            .filter(|cell| cell.story == story_id && (width > 0 || linked_number.is_some()))
+            .and_then(|cell| {
+                cell_paragraph
+                    .get_or_insert_with(|| {
+                        next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
+                    })
+                    .as_ref()?
+                    .run_attrs(cell, attributes)
+            });
         match &diff.insert {
             Out::Any(Any::String(text)) => {
                 let text = text.as_ref();
-                let styled = local
-                    .cell_text
-                    .as_ref()
-                    .filter(|cell| cell.story == story_id)
-                    .and_then(|cell| {
-                        cell_paragraph
-                            .get_or_insert_with(|| {
-                                next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
-                            })
-                            .as_ref()?
-                            .run_attrs(cell, attributes)
-                    });
                 paragraph_has_hyperlink_size |= push_text_chunks(
                     &mut paragraph_runs,
                     text,
@@ -1159,7 +1167,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     )
                 {
                     for run in &mut paragraph_runs {
-                        run.hyperlink_size_inherited = run.inherited_hyperlink.2 && !run.atom;
+                        run.hyperlink_size_inherited = run.inherited_hyperlink.2
+                            && (!run.atom || linked_numbers.contains(&run.story_start));
                     }
                 }
                 let reserved = env.reservations.paragraph(story_id, &para_id);
@@ -1640,18 +1649,7 @@ fn walk_story_chunks<T: ReadTxn>(
                 } else {
                     formatting.endnote_ref_id = Some(id);
                 }
-                let mut comment_ids: Vec<f64> = comments
-                    .iter()
-                    .filter(|interval| {
-                        interval.start <= story_index && story_index + 1 <= interval.end
-                    })
-                    .map(|interval| interval.id)
-                    .collect();
-                comment_ids.sort_by(f64::total_cmp);
-                comment_ids.dedup_by(|a, b| a.total_cmp(b).is_eq());
-                if !comment_ids.is_empty() {
-                    formatting.comment_ids = Some(comment_ids);
-                }
+                formatting.comment_ids = comment_ids_over(comments, story_index, story_index + 1);
                 paragraph_runs.push(RawRun {
                     kind: RawRunKind::Text(note_ref_label(id)),
                     formatting,
@@ -1660,6 +1658,30 @@ fn walk_story_chunks<T: ReadTxn>(
                     pm_start: paragraph_pm_units,
                     pm_end: paragraph_pm_units + 1,
                     inherited_hyperlink: inherited_hyperlink_style(attributes, env),
+                    hyperlink_size_inherited: false,
+                    inline_sdt_widget: None,
+                    atom: true,
+                    revision_hidden: env.revision_hidden(attributes),
+                });
+                story_index += 1;
+                paragraph_pm_units += 1;
+                at_block_boundary = false;
+            }
+            Out::YMap(_) if linked_number.is_some() => {
+                let attributes = styled.as_ref().or(attributes);
+                let mut formatting = lower_run_formatting(attributes, env);
+                formatting.comment_ids = comment_ids_over(comments, story_index, story_index + 1);
+                let inherited_hyperlink = inherited_hyperlink_style(attributes, env);
+                paragraph_has_hyperlink_size |= inherited_hyperlink.2;
+                linked_numbers.push(story_index);
+                paragraph_runs.push(RawRun {
+                    kind: RawRunKind::Text(linked_number.unwrap_or_default()),
+                    formatting,
+                    story_start: story_index,
+                    story_end: story_index + 1,
+                    pm_start: paragraph_pm_units,
+                    pm_end: paragraph_pm_units + 1,
+                    inherited_hyperlink,
                     hyperlink_size_inherited: false,
                     inline_sdt_widget: None,
                     atom: true,
@@ -4211,6 +4233,27 @@ fn lower_inline_sdt_values(
                     });
                 }
             }
+            "field"
+                if payload.is_some_and(|payload| payload.contains_key(crate::seed::LINK_RUNS)) =>
+            {
+                runs.push(RawRun {
+                    kind: RawRunKind::Text(
+                        payload
+                            .and_then(|payload| map_string(payload, "displayText"))
+                            .unwrap_or_default(),
+                    ),
+                    formatting,
+                    story_start: story_index,
+                    story_end: story_index + 1,
+                    pm_start: child_pm_start,
+                    pm_end: child_pm_start + 1,
+                    inherited_hyperlink: inherited_hyperlink_style(Some(&attrs), env),
+                    hyperlink_size_inherited: false,
+                    inline_sdt_widget: widget.clone(),
+                    atom: true,
+                    revision_hidden: env.revision_hidden(Some(&attrs)),
+                });
+            }
             "field" => {
                 let field_type = payload
                     .and_then(|payload| map_string(payload, "fieldType"))
@@ -4801,6 +4844,18 @@ fn resolve_comment_intervals<T: ReadTxn>(
     })
 }
 
+/// The comments whose range holds the story units `start..end`.
+fn comment_ids_over(comments: &[CommentInterval], start: u32, end: u32) -> Option<Vec<f64>> {
+    let mut ids: Vec<f64> = comments
+        .iter()
+        .filter(|interval| interval.start <= start && end <= interval.end)
+        .map(|interval| interval.id)
+        .collect();
+    ids.sort_by(f64::total_cmp);
+    ids.dedup_by(|a, b| a.total_cmp(b).is_eq());
+    (!ids.is_empty()).then_some(ids)
+}
+
 /// Splits one formatted text chunk into runs. Cuts land at every comment
 /// interval boundary inside the chunk, so a run's comment set is uniform, and
 /// around each tab, which becomes a run of its own.
@@ -4848,16 +4903,7 @@ fn push_text_chunks(
             _ => RawRunKind::Text(value),
         };
         let mut formatting = lower_run_formatting(attributes, env);
-        let mut comment_ids: Vec<f64> = comments
-            .iter()
-            .filter(|interval| interval.start <= start && end <= interval.end)
-            .map(|interval| interval.id)
-            .collect();
-        comment_ids.sort_by(f64::total_cmp);
-        comment_ids.dedup_by(|a, b| a.total_cmp(b).is_eq());
-        if !comment_ids.is_empty() {
-            formatting.comment_ids = Some(comment_ids);
-        }
+        formatting.comment_ids = comment_ids_over(comments, start, end);
         runs.push(RawRun {
             kind,
             formatting,

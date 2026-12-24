@@ -1030,8 +1030,7 @@ struct SavedRevisionIds {
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
-    page_numbers: Arc<page_numbers::State>,
-    publications: page_numbers::Publications,
+    page_numbers: Arc<page_numbers::Fields>,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     joined_seed_clients: OnceCell<BTreeMap<u64, u32>>,
@@ -1182,7 +1181,6 @@ impl EditingDoc {
         Self {
             doc,
             page_numbers: Arc::default(),
-            publications: page_numbers::Publications::default(),
             package_depth: Cell::new(0),
             client_id,
             joined_seed_clients: OnceCell::new(),
@@ -1651,7 +1649,7 @@ impl EditingDoc {
         self.formatted_story_indexes_in(story_id, &txn)
             .ok()
             .and_then(|(segments, paragraphs)| {
-                ops::IndexedStory::new(self, segments, paragraphs)
+                ops::IndexedStory::new(segments, paragraphs)
                     .snapshot_window(&txn, start, end, false)
             })
             .unwrap_or_else(|| ops::snapshot_range(&story, &txn, start, end))
@@ -2583,7 +2581,8 @@ impl EditingDoc {
             Err(error) => return Err(error),
         };
         Ok(StorySegmentCursor::Diffs(
-            page_numbers::visible(&story, txn)
+            story
+                .diff(txn, YChange::identity)
                 .into_iter()
                 .map(PendingSegment::new)
                 .collect::<Vec<_>>()
@@ -2698,8 +2697,7 @@ impl EditingDoc {
 
     /// Applies a peer's update, refusing one over [`MAX_UPDATE_BYTES`].
     pub fn apply_update_v1(&self, bytes: &[u8]) -> EditResult<()> {
-        let update = self.decode_remote_update_v1(bytes)?;
-        self.integrate_v1(update, UpdateOrigin::Remote, bytes)
+        self.integrate_update(self.decode_remote_update_v1(bytes)?, UpdateOrigin::Remote)
     }
 
     /// Applies one sync's ordered updates in a single remote transaction, so identity and
@@ -2720,11 +2718,7 @@ impl EditingDoc {
                 self.own_clock(),
             )?;
         }
-        let mut marked = false;
-        for chunk in chunks {
-            marked |= self.page_numbers.observe_v1(chunk.as_ref());
-        }
-        self.integrate_updates(updates, UpdateOrigin::Remote, marked)
+        self.integrate_updates(updates, UpdateOrigin::Remote)
     }
 
     /// Loads a whole document state, which the peer update cap does not cover.
@@ -2733,47 +2727,29 @@ impl EditingDoc {
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         self.save_story_states.lock().unwrap().clear();
         self.clear_edit_provenance();
-        let marked = self.page_numbers.observe_v1(bytes);
-        self.integrate_updates_inner(vec![update], UpdateOrigin::Remote, marked)
+        self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)
     }
 
     /// Applies an update, then repairs any paragraph identities it duplicated.
-    #[cfg(test)]
     pub(crate) fn integrate_update(&self, update: Update, origin: UpdateOrigin) -> EditResult<()> {
-        self.integrate_updates(vec![update], origin, true)
-    }
-
-    pub(crate) fn integrate_v1(
-        &self,
-        update: Update,
-        origin: UpdateOrigin,
-        bytes: &[u8],
-    ) -> EditResult<()> {
-        self.integrate_updates(vec![update], origin, self.page_numbers.observe_v1(bytes))
+        self.integrate_updates(vec![update], origin)
     }
 
     /// Applies updates in order in one transaction, then repairs any paragraph identities
     /// they duplicated.
-    fn integrate_updates(
-        &self,
-        updates: Vec<Update>,
-        origin: UpdateOrigin,
-        marked: bool,
-    ) -> EditResult<()> {
+    fn integrate_updates(&self, updates: Vec<Update>, origin: UpdateOrigin) -> EditResult<()> {
         let _watch = self.watch_provenance(provenance::WatchKind::Unpaired);
-        self.integrate_updates_inner(updates, origin, marked)
+        self.integrate_updates_inner(updates, origin)
     }
 
     fn integrate_updates_inner(
         &self,
         updates: Vec<Update>,
         origin: UpdateOrigin,
-        marked: bool,
     ) -> EditResult<()> {
         let _host_edit = matches!(origin, UpdateOrigin::Host)
             .then(|| batch::HostEditGuard::new(&self.host_edit_depth));
         let watch = identity::IdentityWatch::new(self.yrs_doc());
-        let numbers = self.page_numbers.watch(&self.doc, Some(marked));
         let reanchored = comment_references::CommentWatch::new(self);
         let own_clock = self.own_clock();
         let result = match origin {
@@ -2803,7 +2779,6 @@ impl EditingDoc {
             drop(watch);
             self.repair_paragraph_identities();
         }
-        numbers.repair(&self.doc, &self.page_numbers);
         let reanchored = reanchored.take();
         if !reanchored.is_empty() {
             let mut txn = self.transact_for(&EditCtx::system(""));
@@ -2812,14 +2787,13 @@ impl EditingDoc {
         Ok(())
     }
 
-    /// Subscribes `callback(update, remote)` to committed updates. A pop that may restore page
-    /// numbers publishes its repairs with the pop. Remote formatting cleanup follows the remote
-    /// update as a local delete-only update.
-    pub fn observe_update_v1<F>(&self, callback: F) -> Result<Subscription, TransactionAcqError>
+    /// Subscribes `callback(update, remote)` to every committed transaction; `remote` is true when
+    /// it had no local origin. A remote update whose integration also deleted formatting it did
+    /// not carry is followed by a local delete-only update with those deletions, for peers.
+    pub fn observe_update_v1<F>(&self, mut callback: F) -> Result<Subscription, TransactionAcqError>
     where
         F: FnMut(&[u8], bool) + 'static,
     {
-        let mut callback = self.publications.clone().subscriber(callback);
         let remote_deletions = self.remote_deletions.clone();
         self.doc.observe_update_v1(move |txn, event| {
             let remote = txn.origin().is_none();
@@ -2838,7 +2812,6 @@ impl EditingDoc {
         let update = Update::decode_v1(bytes)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         let _watch = self.watch_provenance(provenance::WatchKind::Recorded);
-        self.page_numbers.observe_v1(bytes);
         let own_clock = self.own_clock();
         self.doc
             .transact_mut()
@@ -2880,14 +2853,14 @@ impl EditingDoc {
     pub fn apply_local_update_v1(&self, bytes: &[u8]) -> EditResult<()> {
         let update = Update::decode_v1(bytes)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
-        self.integrate_v1(update, UpdateOrigin::Local, bytes)
+        self.integrate_update(update, UpdateOrigin::Local)
     }
 
     /// Integrates another replica's host batch outside local undo history.
     pub fn apply_host_update_v1(&self, bytes: &[u8]) -> EditResult<()> {
         let update = Update::decode_v1(bytes)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
-        self.integrate_v1(update, UpdateOrigin::Host, bytes)
+        self.integrate_update(update, UpdateOrigin::Host)
     }
 
     fn next_id<T: ReadTxn>(&self, txn: &T) -> String {

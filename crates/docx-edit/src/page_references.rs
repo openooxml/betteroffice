@@ -3,14 +3,17 @@ use std::sync::{Arc, Weak};
 
 use docx_layout::types::{BlockId, Layout, MeasuredBlock};
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
+use yrs::{Hook, MapRef};
 
+use crate::EditingDoc;
 use crate::identity::{ParagraphRef, SourceIndex, SourceStoryKind};
 use crate::ops::utf16_len;
-use crate::{EditingDoc, StoryRange};
 
 mod fields;
+mod shown;
 
 pub(crate) use fields::field_update;
+pub(crate) use shown::{Shown, holds_unit};
 
 impl EditingDoc {
     pub(crate) fn number_copy(&self) -> Option<Self> {
@@ -84,16 +87,6 @@ impl Contents {
 struct Position {
     paragraph: u32,
     offset: u32,
-    tabs: usize,
-    after_tab: bool,
-    references: u32,
-}
-
-struct Entry {
-    paragraph: u32,
-    text_tabs: Option<usize>,
-    bookmark: String,
-    cached: String,
 }
 
 fn reference(instruction: &str) -> Option<String> {
@@ -113,9 +106,10 @@ struct Field {
     code: String,
     locked: bool,
     first: u32,
+    offset: u32,
     toc: bool,
     result: bool,
-    entry: Option<Entry>,
+    shown: bool,
 }
 
 #[derive(Default)]
@@ -125,9 +119,11 @@ struct Scan {
     seen: HashMap<String, u32>,
     repeated: HashSet<String>,
     refused: HashSet<String>,
-    /// Marks name the paragraph, so lines with several page references are skipped.
-    entries: HashMap<u32, Entry>,
+    /// How many page references that are not locked each paragraph shows.
+    references: HashMap<u32, usize>,
     contents: HashSet<u32>,
+    /// Paragraphs in a locked contents field.
+    locked: HashSet<u32>,
     stack: Vec<Field>,
     pos: Position,
 }
@@ -160,58 +156,55 @@ impl Scan {
         Some(scan)
     }
 
+    fn references(&self, ordinal: u32) -> usize {
+        self.references.get(&ordinal).copied().unwrap_or_default()
+    }
+
+    /// Whether the numbers of a paragraph are updated with its contents.
+    fn updates(&self, ordinal: u32) -> bool {
+        self.contents.contains(&ordinal) && !self.locked.contains(&ordinal)
+    }
+
     fn begin(&mut self, node: &XmlElement) {
         self.stack.push(Field {
             first: self.pos.paragraph,
+            offset: self.pos.offset,
             locked: node.has_flag(Some("w"), "fldLock"),
             ..Field::default()
         });
     }
 
     fn separate(&mut self) {
-        let Some((field, outer)) = self.stack.split_last_mut() else {
+        let Some(field) = self.stack.last_mut() else {
             return;
         };
         field.result = true;
-        let kind = docx_parse::parse_field_type(&field.code);
-        field.toc = kind == "TOC";
+        field.toc = docx_parse::parse_field_type(&field.code) == "TOC";
         if field.toc {
-            self.contents.extend(field.first..=self.pos.paragraph);
-        } else if kind == "PAGEREF" {
-            self.pos.references += 1;
-            if field.locked
-                || !outer.iter().any(|parent| parent.toc)
-                || outer.iter().any(|parent| parent.toc && parent.locked)
-            {
-                return;
+            let paragraphs = field.first..=self.pos.paragraph;
+            if field.locked {
+                self.locked.extend(paragraphs.clone());
             }
-            let Some(bookmark) = reference(&field.code) else {
-                return;
-            };
-            field.entry = Some(Entry {
-                paragraph: self.pos.paragraph,
-                text_tabs: self.pos.after_tab.then_some(self.pos.tabs),
-                bookmark,
-                cached: String::new(),
-            });
+            self.contents.extend(paragraphs);
         }
     }
 
-    fn end(&mut self) {
+    fn end(&mut self, linked: bool) {
         let Some(field) = self.stack.pop() else {
             return;
         };
-        if !field.result && docx_parse::parse_field_type(&field.code) == "PAGEREF" {
-            self.pos.references += 1;
-        }
-        if let Some(mut entry) = field.entry
-            && !entry.cached.is_empty()
-            && entry.paragraph == self.pos.paragraph
+        if field.shown
+            && let Some(outer) = self.stack.last_mut()
         {
-            if entry.cached.contains('\t') {
-                entry.text_tabs = None;
-            }
-            self.entries.insert(self.pos.paragraph, entry);
+            outer.shown |= outer.result;
+        }
+        let reference = docx_parse::parse_field_type(&field.code) == "PAGEREF";
+        if reference && field.shown && !field.locked {
+            *self.references.entry(self.pos.paragraph).or_default() += 1;
+        }
+        // The text such a field shows is one unit of the story.
+        if (reference || !linked) && !field.toc && field.first == self.pos.paragraph {
+            self.pos.offset = field.offset + 1;
         }
     }
 
@@ -234,11 +227,9 @@ impl Scan {
 
     fn advance(&mut self, text: &str) {
         if !text.is_empty() {
-            if let Some(entry) = self.entries.get_mut(&self.pos.paragraph) {
-                entry.text_tabs = None;
+            if let Some(field) = self.stack.last_mut() {
+                field.shown |= field.result;
             }
-            self.pos.tabs += text.matches('\t').count();
-            self.pos.after_tab = text.ends_with('\t');
             self.pos.offset += utf16_len(text);
         }
     }
@@ -269,10 +260,10 @@ impl Scan {
             if self.stack.iter().any(|f| f.toc) {
                 self.contents.insert(ordinal);
             }
-            self.children(node, true, false);
-            if self.pos.references > 1 {
-                self.entries.remove(&ordinal);
+            if self.stack.iter().any(|f| f.toc && f.locked) {
+                self.locked.insert(ordinal);
             }
+            self.children(node, true, false);
             return;
         }
         if !in_paragraph {
@@ -280,13 +271,8 @@ impl Scan {
             return;
         }
         if name == "fldChar" && node.attribute(Some("w"), "fldCharType") == Some("end") {
-            self.end();
+            self.end(linked);
             return;
-        }
-        if !matches!(name, "r" | "rPr" | "t")
-            && let Some(field) = self.stack.last_mut()
-        {
-            field.entry = None;
         }
         match name {
             "pPr" | "rPr" => {}
@@ -308,14 +294,10 @@ impl Scan {
                     .to_owned();
                 self.separate();
                 self.children(node, true, linked);
-                self.end();
+                self.end(linked);
             }
             "t" | "delText" => {
-                let text = node.text_content();
-                self.advance(&text);
-                if let Some(entry) = self.stack.last_mut().and_then(|f| f.entry.as_mut()) {
-                    entry.cached.push_str(&text);
-                }
+                self.advance(&node.text_content());
             }
             "tab" => self.advance("\t"),
             "softHyphen" => self.advance("\u{ad}"),
@@ -358,9 +340,9 @@ struct Target {
     offset: u32,
 }
 
+/// A page reference and the text its field shows around the number.
 struct Number {
-    range: StoryRange,
-    field: bool,
+    field: Hook<MapRef>,
     prefix: String,
     suffix: String,
     shown: String,
@@ -368,11 +350,13 @@ struct Number {
 
 pub(crate) struct References {
     numbers: Vec<(Number, Target)>,
-    /// Lines with an entry whose number stays as it is.
+    /// Contents lines with a number that stays as it is.
     pub(crate) skipped: Vec<String>,
 }
 
 type Labels = Vec<String>;
+/// Fields and the text each is to show.
+type Changes = Vec<(Hook<MapRef>, String)>;
 
 impl References {
     #[cfg(test)]
@@ -445,35 +429,24 @@ impl References {
         labels
     }
 
-    fn changes(&self, from: &[String], to: &[String]) -> Vec<(StoryRange, String)> {
-        let mut changes = Vec::new();
-        let mut story = "";
-        let mut shift = 0_i64;
-        for (((entry, _), old), new) in self.numbers.iter().zip(from).zip(to) {
-            if story != entry.range.story {
-                story = &entry.range.story;
-                shift = 0;
-            }
-            if old != new {
-                let at = (i64::from(entry.range.start) + shift) as u32;
-                let len = if entry.field { 1 } else { utf16_len(old) };
-                changes.push((
-                    StoryRange::new(story, at, at + len),
-                    format!("{}{}{}", entry.prefix, new, entry.suffix),
-                ));
-            }
-            if !entry.field {
-                shift += i64::from(utf16_len(old)) - i64::from(utf16_len(&entry.shown));
-            }
-        }
-        changes
+    fn changes(&self, from: &[String], to: &[String]) -> Changes {
+        self.numbers
+            .iter()
+            .zip(from)
+            .zip(to)
+            .filter(|((_, old), new)| old != new)
+            .map(|(((number, _), _), new)| {
+                let value = format!("{}{new}{}", number.prefix, number.suffix);
+                (number.field.clone(), value)
+            })
+            .collect()
     }
 
     pub(crate) fn settle(
         &self,
         copy: &EditingDoc,
         mut layout: impl FnMut(&Self, &[String]) -> Option<Labels>,
-    ) -> Option<Vec<(StoryRange, String)>> {
+    ) -> Option<Changes> {
         let initial: Labels = self
             .numbers
             .iter()
@@ -493,7 +466,7 @@ impl References {
                 return None;
             }
             let changes = self.changes(current, &next);
-            if copy.write_page_numbers(&changes).ok()? != changes.len() {
+            if copy.write_page_numbers(&changes) != changes.len() {
                 return None;
             }
             history.push(next);
@@ -517,6 +490,13 @@ mod tests {
         assert_eq!(scan.links[&2], [("Outside".to_owned(), 0)]);
         assert_eq!(scan.links.len(), 2);
         assert!(scan.refused.contains("Trailing") && scan.refused.contains("Box"));
+        let scan = Scan::read(br#"<w:document><w:body><w:p><w:hyperlink><w:r><w:t>Two</w:t></w:r>
+            <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGEREF Gold</w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>123</w:t></w:r>
+            <w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkStart w:name="Silver"/>
+            </w:hyperlink></w:p></w:body></w:document>"#).unwrap();
+        assert_eq!(scan.links[&0], [("Silver".to_owned(), 4)]);
+        assert_eq!(scan.references(0), 1);
         assert!(reference(r" PAGEREF Silver \p ").is_none());
         assert!(reference(r" PAGEREF Silver \* ROMAN ").is_none());
         assert!(reference(r" PAGEREF Silver \h ").is_some());

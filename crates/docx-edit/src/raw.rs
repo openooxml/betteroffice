@@ -539,12 +539,6 @@ fn apply_raw_ops_to_story(
     let mut run = InsertRun::new(deterministic);
     for mut op in ops {
         ooxml_opc::progress::tick();
-        if let RawOp::Insert { attrs, .. }
-        | RawOp::InsertEmbed { attrs, .. }
-        | RawOp::Format { attrs, .. } = &mut op
-        {
-            attrs.remove(crate::page_numbers::MARK);
-        }
         if let RawOp::InsertEmbed { kind, payload, .. } = &mut op
             && kind == PILCROW_KIND
         {

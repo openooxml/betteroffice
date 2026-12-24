@@ -3,14 +3,26 @@ use std::ops::Range;
 
 use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
-use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, TextRef, Transact};
+use yrs::{Any, Map, MapRef, Out, ReadTxn, SharedRef, Text, Transact};
 
-use super::{
-    EditingDoc, Entry, Number, References, Scan, StoryRange, Target, reference, utf16_len,
-};
+use super::{EditingDoc, Number, References, Scan, Target, reference};
 use crate::{KIND_KEY, PARA_ID, is_pilcrow, map_string, out_len, story_text};
 
-type Line<'a> = (String, u32, u32, &'a MapRef, &'a [Diff<YChange>]);
+/// A paragraph of a story: its id, how many units it holds, its mark and its runs.
+type Line<'a> = (String, u32, &'a MapRef, &'a [Diff<YChange>]);
+
+/// What one line shows, how many page references it holds and those that can be updated.
+struct Shown {
+    text: String,
+    references: usize,
+    numbers: Vec<(Number, String)>,
+}
+
+/// A paragraph of the file with the paragraphs that were added behind it.
+struct Group {
+    source: Option<u32>,
+    lines: Vec<Shown>,
+}
 
 pub(super) fn read(
     doc: &EditingDoc,
@@ -19,8 +31,7 @@ pub(super) fn read(
 ) -> References {
     let mut targets = HashMap::<String, Option<Target>>::new();
     let mut latest = HashMap::new();
-    let mut pending = Vec::new();
-    let mut skipped = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     let txn = doc.doc.transact();
     for (story, ids) in paragraphs {
         let Some(text) = story_text(&txn, story) else {
@@ -37,7 +48,7 @@ pub(super) fn read(
             };
             if is_pilcrow(map, &txn) {
                 if let Some(id) = map_string(map, &txn, PARA_ID) {
-                    lines.push((id, start, end - start, map, &diffs[first..i]));
+                    lines.push((id, end - start, map, &diffs[first..i]));
                 }
             } else if end != start
                 || !map_string(map, &txn, KIND_KEY)
@@ -48,7 +59,8 @@ pub(super) fn read(
             start = at;
             first = i + 1;
         }
-        for (i, (id, base, len, map, runs)) in lines.iter().enumerate() {
+        let begin = groups.len();
+        for (i, (id, len, map, runs)) in lines.iter().enumerate() {
             let source = ids.get(id);
             let mut record = |name: &str, paragraph: &str, offset| {
                 if scan.repeated.contains(name) {
@@ -77,12 +89,11 @@ pub(super) fn read(
                         })
                     });
             };
-            let last_bookmark = bookmarks(map, &txn, |name, offset| record(name, id, offset));
-            let Some(ordinal) = source else { continue };
-            if let Some(links) = scan.links.get(ordinal) {
+            bookmarks(map, &txn, |name, offset| record(name, id, offset));
+            if let Some(links) = source.and_then(|ordinal| scan.links.get(ordinal)) {
                 for (name, offset) in links {
                     let (mut target, mut width, mut at) = (id, *len, *offset);
-                    for (next, _, len, _, _) in &lines[i + 1..] {
+                    for (next, len, _, _) in &lines[i + 1..] {
                         if at < width || ids.contains_key(next) {
                             break;
                         }
@@ -93,70 +104,81 @@ pub(super) fn read(
                     record(name, target, at.min(width));
                 }
             }
-            let Some(entry) = scan.entries.get(ordinal).filter(|_| *len > 0) else {
-                continue;
-            };
-            let number = locate(story, &text, id, *base, runs, &txn, entry).filter(|number| {
-                number.field
-                    || last_bookmark <= number.range.start - *base && !broken(&lines[i + 1..], ids)
-            });
-            match number {
-                Some(number) => pending.push((number, &entry.bookmark, shown(runs, &txn))),
-                None => skipped.push(shown(runs, &txn)),
+            if source.is_some() || groups.len() == begin {
+                groups.push(Group {
+                    source: source.copied(),
+                    lines: Vec::new(),
+                });
             }
+            groups.last_mut().unwrap().lines.push(shown(runs, &txn));
         }
     }
     let mut numbers = Vec::new();
-    for (number, name, line) in pending {
-        let target = targets.get(name).cloned().flatten();
-        match target.filter(|_| !scan.refused.contains(name)) {
-            Some(target) => numbers.push((number, target)),
-            None => skipped.push(line),
+    let mut skipped = Vec::new();
+    for Group { source, lines } in groups {
+        let held: usize = lines.iter().map(|line| line.references).sum();
+        let had = source.map_or(0, |ordinal| scan.references(ordinal));
+        // More page references than the file has here came out of the contents.
+        if held <= had && !source.is_some_and(|ordinal| scan.updates(ordinal)) {
+            continue;
+        }
+        for line in lines {
+            let mut stays = if line.references == 0 {
+                held < had && !line.text.is_empty()
+            } else {
+                line.numbers.len() < line.references
+            };
+            for (number, name) in line.numbers {
+                let target = targets.get(&name).cloned().flatten();
+                match target.filter(|_| !scan.refused.contains(&name)) {
+                    Some(target) => numbers.push((number, target)),
+                    None => stays = true,
+                }
+            }
+            if stays {
+                skipped.push(line.text);
+            }
         }
     }
     References { numbers, skipped }
 }
 
-fn shown(runs: &[Diff<YChange>], txn: &impl ReadTxn) -> String {
-    let text = |diff: &Diff<YChange>| match &diff.insert {
-        Out::Any(Any::String(text)) => Some(text.to_string()),
-        Out::YMap(map) => map_string(map, txn, "displayText"),
-        _ => None,
+fn shown(runs: &[Diff<YChange>], txn: &impl ReadTxn) -> Shown {
+    let mut line = Shown {
+        text: String::new(),
+        references: 0,
+        numbers: Vec::new(),
     };
-    runs.iter().filter_map(text).collect()
+    for diff in runs {
+        match &diff.insert {
+            Out::Any(Any::String(text)) => line.text.push_str(text),
+            Out::YMap(map) => {
+                let display = map_string(map, txn, "displayText").unwrap_or_default();
+                if let Some(number) = embedded(map, txn, &display) {
+                    let suggested = diff.attributes.as_ref().is_some_and(|attrs| {
+                        attrs.contains_key(crate::INS) || attrs.contains_key(crate::DEL)
+                    });
+                    line.references += 1;
+                    line.numbers.extend(number.filter(|_| !suggested));
+                }
+                line.text.push_str(&display);
+            }
+            _ => {}
+        }
+    }
+    line
 }
 
-/// The bookmark that the link of a run names.
-fn target(diff: &Diff<YChange>) -> Option<&str> {
-    let Any::Map(link) = diff.attributes.as_ref()?.get(crate::format::HYPERLINK)? else {
-        return None;
-    };
-    let Any::String(href) = link.get("href")? else {
-        return None;
-    };
-    href.strip_prefix('#')
-}
-
-/// Text in new lines behind an entry may be the rest of its number.
-fn broken(lines: &[Line<'_>], ids: &HashMap<String, u32>) -> bool {
-    lines
-        .iter()
-        .take_while(|(id, ..)| !ids.contains_key(id))
-        .any(|(_, _, len, ..)| *len > 0)
-}
-
-fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)) -> u32 {
+fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)) {
     let Some(Out::Any(Any::Array(entries))) = map.get(txn, "bookmarks") else {
-        return 0;
+        return;
     };
-    let mut last = 0;
     for entry in entries.iter() {
         let Any::Map(entry) = entry else { continue };
         let offset = entry
             .get("offset")
             .and_then(|n| u32::try_from(n.clone()).ok())
             .unwrap_or_default();
-        last = last.max(offset);
         let Some(Any::String(name)) = entry.get("name") else {
             continue;
         };
@@ -166,96 +188,6 @@ fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)
             _ => {}
         }
     }
-    last
-}
-
-/// Deleting a line leaves its paragraph id, and so its entry, to the next one. The line itself has
-/// to name the heading: a field by its own bookmark, text by the only link target of the line.
-fn locate(
-    story: &str,
-    text: &TextRef,
-    id: &str,
-    start: u32,
-    runs: &[Diff<YChange>],
-    txn: &impl ReadTxn,
-    entry: &Entry,
-) -> Option<Number> {
-    let mut field = None;
-    let mut tabs = 0;
-    let mut at = start;
-    let mut span = start..start;
-    let mut shown = String::new();
-    let mut marked = true;
-    let mut blocked = false;
-    let mut proven = false;
-    for diff in runs {
-        let from = at;
-        at += out_len(&diff.insert);
-        let pending = diff
-            .attributes
-            .as_ref()
-            .is_some_and(|a| a.contains_key(crate::INS) || a.contains_key(crate::DEL));
-        if let Out::Any(Any::String(value)) = &diff.insert {
-            if let Some(name) = target(diff) {
-                proven = true;
-                blocked |= name != entry.bookmark;
-            }
-            let mut parts = value.rsplit('\t');
-            let tail = parts.next()?;
-            tabs += parts.count();
-            if entry.text_tabs != Some(tabs) || tail.is_empty() {
-                continue;
-            }
-            let first = at - utf16_len(tail);
-            if shown.is_empty() {
-                span.start = first;
-            } else if span.end != first {
-                blocked = true;
-            }
-            span.end = at;
-            shown.push_str(tail);
-            blocked |= pending;
-            marked = marked
-                && crate::page_numbers::number(diff).is_some_and(|n| {
-                    n.entry == id && (first..at).all(|i| n.contains(text, txn, i))
-                });
-            continue;
-        }
-        if let Out::YMap(map) = &diff.insert
-            && map_string(map, txn, KIND_KEY).as_deref() == Some("field")
-        {
-            let display = map_string(map, txn, "displayText").unwrap_or_default();
-            let range = StoryRange::new(story, from, at);
-            if let Some(number) = embedded(map, txn, entry, range, &display) {
-                if pending || field.is_some() {
-                    return None;
-                }
-                field = Some(number);
-            }
-            if display.is_empty() && map.contains_key(txn, "resultProjection") {
-                continue;
-            }
-        }
-        blocked |= entry.text_tabs == Some(tabs);
-    }
-    if field.is_some() {
-        return field;
-    }
-    if blocked
-        || !proven
-        || entry.text_tabs != Some(tabs)
-        || shown.is_empty()
-        || !(shown == entry.cached || marked || shown.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    Some(Number {
-        range: StoryRange::new(story, span.start, span.end),
-        field: false,
-        prefix: String::new(),
-        suffix: String::new(),
-        shown,
-    })
 }
 
 fn pageref<'a>(data: &'a mut Value, display: &str) -> Option<(&'a mut Value, Range<usize>)> {
@@ -293,32 +225,41 @@ fn pageref<'a>(data: &'a mut Value, display: &str) -> Option<(&'a mut Value, Ran
     Some((&mut inline[index], at..at + shown.len()))
 }
 
-fn embedded(
-    map: &MapRef,
-    txn: &impl ReadTxn,
-    entry: &Entry,
-    range: StoryRange,
-    display: &str,
-) -> Option<Number> {
-    let mut data: Value = serde_json::from_str(&map_string(map, txn, "fieldData")?).ok()?;
-    let (instruction, label) = match data["fieldType"].as_str()? {
-        "PAGEREF" => (map_string(map, txn, "instruction")?, 0..display.len()),
-        "TOC" => {
-            let (field, label) = pageref(&mut data, display)?;
-            (field["instruction"].as_str()?.to_owned(), label)
-        }
-        _ => return None,
-    };
-    if reference(&instruction)? != entry.bookmark {
+/// The page reference a field shows, if it shows one that is not locked: the number with the
+/// bookmark it names, or `None` inside for one that cannot be updated.
+fn embedded(map: &MapRef, txn: &impl ReadTxn, display: &str) -> Option<Option<(Number, String)>> {
+    let kind = map_string(map, txn, "fieldType")?;
+    if display.is_empty() || !matches!(kind.as_str(), "PAGEREF" | "TOC") {
         return None;
     }
-    Some(Number {
-        range,
-        field: true,
-        prefix: display[..label.start].to_owned(),
-        suffix: display[label.end..].to_owned(),
-        shown: display[label].to_owned(),
-    })
+    let mut data: Value = serde_json::from_str(&map_string(map, txn, "fieldData")?).ok()?;
+    if data["fldLock"] == true {
+        return None;
+    }
+    let (instruction, label) = if kind == "PAGEREF" {
+        (map_string(map, txn, "instruction"), 0..display.len())
+    } else {
+        let inline = data.pointer("/structuredResult/inline")?.as_array()?;
+        inline
+            .iter()
+            .find(|child| child["fieldType"] == "PAGEREF" && child["fldLock"] != true)?;
+        let Some((field, label)) = pageref(&mut data, display) else {
+            return Some(None);
+        };
+        (field["instruction"].as_str().map(str::to_owned), label)
+    };
+    let number = instruction
+        .and_then(|instruction| reference(&instruction))
+        .map(|bookmark| {
+            let number = Number {
+                field: map.hook(),
+                prefix: display[..label.start].to_owned(),
+                suffix: display[label.end..].to_owned(),
+                shown: display[label].to_owned(),
+            };
+            (number, bookmark)
+        });
+    Some(number)
 }
 
 fn replace_runs(runs: &mut Value, value: &str) {

@@ -4368,6 +4368,105 @@ fn has_tracked_control(value: &Value, control: bool, revision: bool) -> bool {
     false
 }
 
+/// The source runs of a page reference in a hyperlink, on its field embed.
+pub(crate) const LINK_RUNS: &str = "linkRuns";
+
+/// The page reference whose runs start `children` of a hyperlink: as a field, the index of the run
+/// its result shows, and how many runs it takes. One whose result is more than text of one look
+/// stays text.
+pub(crate) fn linked_page_reference(children: &[Value]) -> Option<(Value, usize, usize)> {
+    let mut code = String::new();
+    let mut flags = (false, false);
+    let mut result: Vec<usize> = Vec::new();
+    let mut stage = "";
+    for (index, run) in children.iter().enumerate() {
+        if string(field(Some(run), "type")) != Some("run")
+            || ["propertyChanges", crate::format::DIRECTION_SCOPES]
+                .iter()
+                .any(|key| !array(field(Some(run), key)).is_empty())
+        {
+            return None;
+        }
+        for content in array(field(Some(run), "content")) {
+            let text = string(field(Some(content), "text")).unwrap_or_default();
+            let kind = string(field(Some(content), "type")).unwrap_or_default();
+            match (stage, kind, string(field(Some(content), "charType"))) {
+                ("", "fieldChar", Some("begin")) if field(Some(content), "formData").is_none() => {
+                    stage = "begin";
+                    flags = (
+                        truthy(field(Some(content), "fldLock")),
+                        truthy(field(Some(content), "dirty")),
+                    );
+                }
+                ("begin", "instrText", _) => code.push_str(text),
+                ("begin", "fieldChar", Some("separate")) => stage = "separate",
+                ("separate", "text", _) if !text.is_empty() => {
+                    if result.last() != Some(&index) {
+                        result.push(index);
+                    }
+                }
+                ("separate", "fieldChar", Some("end")) => stage = "end",
+                _ => return None,
+            }
+        }
+        match stage {
+            "" => return None,
+            "end" => {
+                let shown = *result.first()?;
+                let formatting = field(Some(&children[shown]), "formatting");
+                if docx_parse::parse_field_type(&code) != "PAGEREF"
+                    || result
+                        .iter()
+                        .any(|&run| field(Some(&children[run]), "formatting") != formatting)
+                {
+                    return None;
+                }
+                let text: String = result
+                    .iter()
+                    .flat_map(|&run| cached_run_texts(&children[run]))
+                    .collect();
+                let mut run = json!({
+                    "type": "run",
+                    "content": [{"type": "text", "text": text}],
+                });
+                if let Some(formatting) = formatting {
+                    run["formatting"] = formatting.clone();
+                }
+                let mut reference = json!({
+                    "type": "complexField",
+                    "instruction": code.trim(),
+                    "fieldType": "PAGEREF",
+                    "fieldCode": [],
+                    "fieldResult": [run],
+                    "fieldTree": {"version": 1, "displayMode": "result"},
+                });
+                for (key, set) in [("fldLock", flags.0), ("dirty", flags.1)] {
+                    if set {
+                        reference[key] = Value::Bool(true);
+                    }
+                }
+                return Some((reference, shown, index + 1));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The `displayText` and `fieldData` of the page reference with these [`LINK_RUNS`].
+pub(crate) fn linked_page_reference_text(runs: &str) -> Option<[String; 2]> {
+    let children: Vec<Value> = serde_json::from_str(runs).ok()?;
+    let (reference, ..) = linked_page_reference(&children)?;
+    Some([linked_page_reference_shows(&reference), js_json(&reference)])
+}
+
+fn linked_page_reference_shows(reference: &Value) -> String {
+    array(field(Some(reference), "fieldResult"))
+        .iter()
+        .flat_map(cached_run_texts)
+        .collect()
+}
+
 fn hyperlink_to_units(
     hyperlink: &Value,
     style_formatting: Option<&Value>,
@@ -4378,9 +4477,32 @@ fn hyperlink_to_units(
 ) -> Vec<InlineUnit> {
     let mut units = Vec::new();
     let link = hyperlink_mark(hyperlink);
-    let children =
-        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children"));
-    for child in array(children) {
+    let children = array(
+        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children")),
+    );
+    let mut index = 0;
+    while let Some(child) = children.get(index) {
+        if let Some((reference, shown, runs)) = linked_page_reference(&children[index..]) {
+            let (mut payload, _) = field_payload(&reference, style_formatting, styles, source);
+            payload.insert(
+                "displayText".to_owned(),
+                Value::String(linked_page_reference_shows(&reference)),
+            );
+            payload.insert("hasCachedResult".to_owned(), Value::Bool(true));
+            payload.insert(
+                LINK_RUNS.to_owned(),
+                Value::String(source_json(&json!(children[index..index + runs]), source)),
+            );
+            let marks: Vec<Mark> = run_marks(&children[index + shown], style_formatting, styles)
+                .into_iter()
+                .chain(extra_marks.iter().cloned())
+                .chain(std::iter::once(link.clone()))
+                .collect();
+            units.push(embed_unit("field", payload, &marks, 1));
+            index += runs;
+            continue;
+        }
+        index += 1;
         match string(field(Some(child), "type")).unwrap_or_default() {
             "run" => {
                 let marks: Vec<Mark> = extra_marks
@@ -5451,10 +5573,17 @@ fn control_break_offsets(
             "run" => offset = run(child, offset, &mut offsets),
             "hyperlink" => {
                 let mut at = offset;
-                for inner in array(field(Some(child), "children")) {
-                    if string(field(Some(inner), "type")) == Some("run") {
-                        at = run(inner, at, &mut offsets);
+                let mut inner = array(field(Some(child), "children"));
+                while let Some((first, rest)) = inner.split_first() {
+                    if let Some((_, _, runs)) = linked_page_reference(inner) {
+                        at += 1;
+                        inner = &inner[runs..];
+                        continue;
                     }
+                    if string(field(Some(first), "type")) == Some("run") {
+                        at = run(first, at, &mut offsets);
+                    }
+                    inner = rest;
                 }
                 offset += units_width(&hyperlink_to_units(
                     child,

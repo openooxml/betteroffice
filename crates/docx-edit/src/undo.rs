@@ -20,7 +20,7 @@ use yrs::{
 };
 
 use crate::identity::{IdentityRepair, IdentityWatch};
-use crate::page_numbers;
+use crate::page_numbers::{Fields, restore_source};
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{COMMENTS, EditingDoc, STORIES};
 
@@ -38,7 +38,7 @@ struct AnchorHistory(
     Arc<Mutex<AnchorBoundaries>>,
     Arc<Mutex<StoryVisibility>>,
     Arc<Mutex<Option<HashSet<String>>>>,
-    page_numbers::History,
+    Fields,
 );
 
 #[derive(Default)]
@@ -59,7 +59,8 @@ pub enum UndoCaptureMode {
 
 struct CaptureClock {
     source: Arc<dyn Clock>,
-    numbers: Arc<page_numbers::State>,
+    /// The fields of the page number update being written.
+    update: Arc<Fields>,
     state: Mutex<CaptureClockState>,
 }
 
@@ -69,11 +70,11 @@ struct CaptureClockState {
     last_source: u64,
     input: Option<(u64, u64)>,
     last_input: Option<u64>,
-    after_refresh: bool,
+    after_update: bool,
 }
 
 impl CaptureClock {
-    fn new(source: Arc<dyn Clock>, numbers: Arc<page_numbers::State>) -> Self {
+    fn new(source: Arc<dyn Clock>, update: Arc<Fields>) -> Self {
         Self {
             state: Mutex::new(CaptureClockState {
                 mode: UndoCaptureMode::Auto,
@@ -81,10 +82,10 @@ impl CaptureClock {
                 last_source: source.now(),
                 input: None,
                 last_input: None,
-                after_refresh: false,
+                after_update: false,
             }),
             source,
-            numbers,
+            update,
         }
     }
 
@@ -106,16 +107,17 @@ impl Clock for CaptureClock {
         let mut state = self.state.lock().unwrap();
         let now = self.source.now();
         // Yrs has no runtime timeout setter; its clock controls capture policy.
-        let refresh = self.numbers.writing();
+        let update = !self.update.is_empty();
         let elapsed = match state.mode {
-            _ if refresh || state.after_refresh => UNDO_CAPTURE_TIMEOUT_MS + 1,
+            // A page number update is a step of its own.
+            _ if update || state.after_update => UNDO_CAPTURE_TIMEOUT_MS + 1,
             UndoCaptureMode::Auto => match (state.input, state.last_input) {
                 (Some((first, _)), Some(previous)) => first.saturating_sub(previous),
                 _ => now.saturating_sub(state.last_source),
             },
             UndoCaptureMode::Manual => 0,
         };
-        state.after_refresh = refresh;
+        state.after_update = update;
         state.last_source = now;
         state.last_input = state.input.map(|(_, last)| last);
         state.ticks = state.ticks.saturating_add(elapsed);
@@ -136,7 +138,6 @@ pub struct DocUndoManager {
     _removals: Subscription,
     _history: [Subscription; 2],
     clock: Arc<CaptureClock>,
-    publications: page_numbers::Publications,
 }
 
 /// System clock on native targets. `wasm32-unknown-unknown` has no ambient clock, so the fallback
@@ -299,9 +300,9 @@ impl DocUndoManager {
         };
         let added = {
             let state = Arc::clone(&anchor_state);
-            let numbers = Arc::clone(&clock.numbers);
+            let update = Arc::clone(&clock.update);
             inner.observe_item_added(move |txn, event| {
-                numbers.capture(&event.meta().3);
+                event.meta().3.copy(&update);
                 remember_history_boundaries(txn, event, &state);
             })
         };
@@ -320,7 +321,6 @@ impl DocUndoManager {
             _removals: removals,
             _history: [added, updated],
             clock,
-            publications: doc.publications.clone(),
             inner,
             changed_stories,
             _popped: popped,
@@ -349,32 +349,14 @@ impl DocUndoManager {
     }
 
     pub fn redo(&mut self) -> bool {
-        loop {
-            let applied = self.pop(false);
-            if applied || !self.can_redo() {
-                return applied;
-            }
-        }
+        self.pop(false)
     }
 
     fn pop(&mut self, undoing: bool) -> bool {
         lock(&self.changed_stories).clear();
-        let stack = if undoing {
-            self.inner.undo_stack()
-        } else {
-            self.inner.redo_stack()
-        };
-        let has_refresh = stack.iter().rev().any(|item| item.meta().3.is_refresh());
-        let _publication = has_refresh.then(|| self.publications.hold());
-        let refresh = page_numbers::Pop::default();
-        if has_refresh {
-            let steps = stack.iter().map(|item| &item.meta().3);
-            refresh.before(&self.doc.transact(), steps);
-        }
         let tables = Arc::new(Mutex::new(Vec::new()));
         let restored_stories = Arc::new(Mutex::new(HashSet::new()));
         let restored = {
-            let refresh = refresh.clone();
             let tables = Arc::clone(&tables);
             let restored_stories = Arc::clone(&restored_stories);
             stories_root(&self.doc.transact()).observe_deep(move |txn, events| {
@@ -409,9 +391,6 @@ impl DocUndoManager {
                             }
                         }
                         Event::Text(event) => {
-                            if has_refresh {
-                                refresh.observe(event.path().front(), event.delta(txn));
-                            }
                             for delta in event.delta(txn) {
                                 if let Delta::Inserted(Out::YMap(map), _) = delta {
                                     collect_table_stories(
@@ -433,24 +412,24 @@ impl DocUndoManager {
         };
         let visibility = Arc::new(Mutex::new(Vec::new()));
         let protected_stories = Arc::new(Mutex::new(None));
+        let update = Arc::new(Fields::default());
         let popped = {
-            let refresh = refresh.clone();
+            let update = Arc::clone(&update);
             let visibility = Arc::clone(&visibility);
             let protected_stories = Arc::clone(&protected_stories);
             self.inner.observe_item_popped(move |_, event| {
-                refresh.popped(&event.meta().3);
+                update.copy(&event.meta().3);
                 *visibility.lock().unwrap() = event.meta().1.lock().unwrap().clone();
                 *protected_stories.lock().unwrap() = event.meta().2.lock().unwrap().clone();
             })
         };
         let identities = IdentityWatch::new(&self.doc);
-        let numbers = self.clock.numbers.watch(&self.doc, None);
         let provenance = crate::provenance::Watch::new(
             &self.doc,
             &self.provenance,
             crate::provenance::WatchKind::History,
         );
-        let mut applied = if undoing {
+        let applied = if undoing {
             self.inner.undo_blocking()
         } else {
             self.inner.redo_blocking()
@@ -458,11 +437,14 @@ impl DocUndoManager {
         drop((restored, popped, provenance));
         if applied {
             let mut txn = self.doc.transact_mut_with("system");
-            applied = refresh.finish(&mut txn, &self.clock.numbers, undoing);
+            update.restore(&mut txn, undoing);
             let removed = txn
                 .get_map(crate::REMOVED_STORIES)
                 .expect("removed stories root is declared");
             let tables = tables.lock().unwrap();
+            for map in tables.iter() {
+                restore_source(map, &mut txn);
+            }
             let live_tables: Vec<_> = if tables.is_empty() {
                 Vec::new()
             } else {
@@ -528,19 +510,19 @@ impl DocUndoManager {
             if let Some(item) = stack.last() {
                 *item.meta().1.lock().unwrap() = inverse.into_iter().collect();
                 *item.meta().2.lock().unwrap() = Some(protected_stories);
-                refresh.carry(&item.meta().3);
+                item.meta().3.copy(&update);
             }
             {
                 let mut changed = lock(&self.changed_stories);
                 changed.sort();
                 changed.dedup();
             }
-            self.restore_history(identities, numbers);
+            self.restore_history(identities);
         }
         applied
     }
 
-    fn restore_history(&self, identities: IdentityWatch, numbers: page_numbers::Watch) {
+    fn restore_history(&self, identities: IdentityWatch) {
         let changed = identities.changed();
         drop(identities);
         if changed {
@@ -552,7 +534,6 @@ impl DocUndoManager {
             changed.sort();
             changed.dedup();
         }
-        numbers.repair(&self.doc, &self.clock.numbers);
         self.restore_anchor_boundaries();
     }
 

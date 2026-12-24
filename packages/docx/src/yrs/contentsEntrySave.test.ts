@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { unzipContainer } from '../wasm/opc';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
-import { createYrsSession, saveYrsDocx } from './index';
+import { createYrsSession, saveYrsDocx, type YrsAuthor, type YrsSession } from './index';
 import { TIMEOUT, closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
 
 afterEach(closeCommandEngines);
@@ -16,11 +16,11 @@ const simple = (name: string, value: string) => `<w:fldSimple w:instr=" PAGEREF 
 const outline = (xml: string) =>
   xml.match(/ TOC | PAGEREF \w+ |fldCharType="\w+"|<\/?w:fldSimple|<\/?w:hyperlink|<w:tab\/>|<w:b\/>|<w:bookmark(?:Start|End)|w:name="\w+"|<\/w:p>|[^<>]+(?=<\/w:t>)/g);
 
-async function savedXml(bytes: Uint8Array, state: Uint8Array) {
+async function savedXml(bytes: Uint8Array, change: (session: YrsSession) => void) {
   const session = await createYrsSession();
   try {
     session.openDocx(bytes, false);
-    session.loadState(state);
+    change(session);
     const saved = await saveYrsDocx(session, { updateModifiedDate: false });
     return new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
   } finally {
@@ -40,25 +40,73 @@ test.each([
   const bytes = makeDocx(entries('99') + headings);
   const { resident } = await openCommandEngine([], { bytes });
   expect(resident.refreshPageNumbers()).toEqual({ ok: true, changed: names.length });
-  const xml = await savedXml(bytes, resident.encodeState());
+  const xml = await savedXml(bytes, session => session.loadState(resident.encodeState()));
   expect(outline(xml)).toEqual(outline(entries('1') + headings));
 }, TIMEOUT);
 
 test.each([
   ['range', run('Z')], ['point', ''],
-] as const)('a bookmark %s stays after a one-line contents field on refresh and typing', async (_kind, text) => {
-  const body = (title: string) =>
-    `<w:p>${open('TOC \\h')}<w:hyperlink w:anchor="Only">${run(title)}<w:r><w:tab/></w:r>${complex('Only', '99')}</w:hyperlink>${character('end')}` +
+] as const)('a bookmark %s stays after a one-line contents field on typing, refresh and undo', async (_kind, text) => {
+  const body = (title: string, page: string) =>
+    `<w:p>${open('TOC \\h')}<w:hyperlink w:anchor="Only">${run(title)}<w:r><w:tab/></w:r>${complex('Only', page)}</w:hyperlink>${character('end')}` +
     `<w:bookmarkStart w:id="1" w:name="Zed"/>${text}<w:bookmarkEnd w:id="1"/></w:p>` +
     `<w:p><w:bookmarkStart w:id="0" w:name="Only"/>${run('Only')}<w:bookmarkEnd w:id="0"/></w:p>`;
-  const bytes = makeDocx(body('Only'));
+  const bytes = makeDocx(body('Only', '99'));
   const { engine } = await openCommandEngine([], { bytes });
-  const before = engine.encodeState();
-  expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 0, skipped: ['Only\t99'] });
-  const refreshed = engine.encodeState();
-  expect(refreshed).toEqual(before);
-  expect(outline(await savedXml(bytes, refreshed))).toEqual(outline(body('Only')));
+  const saves = async (title: string, page: string) =>
+    expect(outline(await savedXml(bytes, session => session.loadState(engine.encodeState())))?.join('')).toEqual(outline(body(title, page))?.join(''));
+  engine.beginUndoCapture();
   engine.insertText({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 2 }, 'X');
-  const xml = await savedXml(bytes, engine.encodeState());
-  expect(outline(xml)?.join('')).toEqual(outline(body('OnXly'))?.join(''));
+  await saves('OnXly', '99');
+  expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 1 });
+  await saves('OnXly', '1');
+  engine.undo();
+  await saves('OnXly', '99');
+}, TIMEOUT);
+
+/** The text, tab and page number of the second line. */
+function secondLine(session: YrsSession) {
+  const { paraId } = session.paragraphs('body')[1]!;
+  return { story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 'Middle'.length + 2 } };
+}
+
+test('a contents line in a tracked insertion keeps its page reference without its link', async () => {
+  const line = (name: string, link: (content: string) => string) =>
+    `<w:p>${name === 'First' ? open('TOC \\h') : ''}<w:ins w:id="7" w:author="A">${link(`${run(name)}<w:r><w:tab/></w:r>${complex(name, '99')}`)}</w:ins>` +
+    `${name === 'Last' ? character('end') : ''}</w:p>`;
+  const linked = (name: string) => line(name, content => `<w:hyperlink w:anchor="${name}">${content}</w:hyperlink>`);
+  const bytes = makeDocx(linked('First') + linked('Middle') + linked('Last'));
+  const xml = await savedXml(bytes, session => session.setHyperlink(secondLine(session), null));
+  expect(outline(xml)).toEqual(outline(linked('First') + line('Middle', content => content) + linked('Last')));
+}, TIMEOUT);
+
+test('a suggested deletion of a contents line writes its page number as deleted text', async () => {
+  const line = (name: string) => `<w:p><w:hyperlink w:anchor="${name}">${run(name)}<w:r><w:tab/></w:r>${complex(name, '99')}</w:hyperlink></w:p>`;
+  const bytes = makeDocx(line('First') + line('Middle'));
+  const author: YrsAuthor = { name: 'A', date: '2026-01-01T00:00:00Z' };
+  const xml = await savedXml(bytes, session => session.deleteRange(secondLine(session), author));
+  const deleted = xml.slice(xml.indexOf('<w:del '));
+  expect([...deleted.matchAll(/<w:delText[^>]*>([^<]*)/g)].map(match => match[1]).join('')).toBe('Middle99');
+  expect(deleted).not.toMatch(/<w:t[ >]|<w:fldChar|<w:instrText/);
+}, TIMEOUT);
+
+test.each([
+  ['the contents', 7], ['a part of the text behind it', 9], ['all text behind it', 11],
+] as const)('a comment from a one-line contents to the end of %s stays there, saved and opened again', async (_name, end) => {
+  const bytes = makeDocx(
+    `<w:p>${open('TOC \\h')}<w:hyperlink w:anchor="Only">${run('Only')}<w:r><w:tab/></w:r>${complex('Only', '99')}</w:hyperlink>${character('end')}${run('tail')}</w:p>`);
+  const session = await createYrsSession();
+  const reopened = await createYrsSession();
+  try {
+    session.openDocx(bytes, false);
+    const { paraId } = session.paragraphs('body')[0]!;
+    session.addComment([{ story: 'body', start: { paraId, offset: 1 }, end: { paraId, offset: end } }], 'A', '2026-01-01T00:00:00Z', []);
+    reopened.openDocx((await saveYrsDocx(session, { updateModifiedDate: false })).bytes, false);
+    for (const opened of [session, reopened]) {
+      expect(opened.listComments().map(comment => opened.resolveComment(comment.id))).toEqual([[{ story: 'body', start: 1, end }]]);
+    }
+  } finally {
+    session.destroy();
+    reopened.destroy();
+  }
 }, TIMEOUT);

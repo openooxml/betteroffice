@@ -100,8 +100,8 @@ test('refreshPageNumbers renumbers contents entries as one undo step and then ch
   const arm = await openCommandEngine([], { bodyXml });
   expect(arm.engine.isInContents('body', arm.engine.paragraphs('body')[0]!.paraId)).toBe(true);
   expect(arm.engine.isInContents('body', arm.engine.paragraphs('body')[2]!.paraId)).toBe(false);
-  const numbers = () => [texts(arm)[0]!.split('\t')[1], arm.engine.storySegments('body').flatMap((segment) =>
-    segment.kind === 'embed' && segment.embedKind === 'field' ? [segment.payload.displayText] : []).at(-1)];
+  const numbers = () => arm.engine.storySegments('body').flatMap((segment) =>
+    segment.kind === 'embed' && segment.payload.fieldType === 'PAGEREF' ? [segment.payload.displayText] : []);
   expect(numbers()).toEqual(['99', '98']);
   const refreshCommand = command(arm, 'refreshPageNumbers', {});
   const refreshed = execute(arm, refreshCommand);
