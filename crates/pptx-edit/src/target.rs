@@ -722,6 +722,14 @@ impl<'a> Deck<'a> {
         crate::paragraph::inherited_strikes(self.package, view.slide, view.shape, view.story)
     }
 
+    pub fn slide_hidden(&self, slide: &SlideSnapshot) -> Option<bool> {
+        crate::paragraph::slide_hidden(
+            self.package,
+            slide.source_part_path.as_deref(),
+            slide.hidden_edit,
+        )
+    }
+
     pub fn slide(
         &self,
         slide_id: &str,

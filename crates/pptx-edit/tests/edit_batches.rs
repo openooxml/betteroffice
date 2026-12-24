@@ -901,6 +901,17 @@ fn hidden_batches_apply_once_and_undo() {
     assert!(edit(&session, json!([step(true)])).unwrap().applied);
     assert_eq!(read(&session).slides[0].hidden, Some(true));
     assert!(!edit(&session, json!([step(true)])).unwrap().applied);
+    let notes = json!({"op": "setSlideNotes", "target": {"slideId": slide}, "text": "New notes"});
+    let outcome = edit(&session, json!([step(true), notes])).unwrap();
+    assert_eq!(
+        outcome
+            .receipts
+            .iter()
+            .map(|receipt| receipt.changed)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(session.undo());
     assert!(session.undo());
     assert_eq!(read(&session).slides[0].hidden, Some(false));
     assert_eq!(

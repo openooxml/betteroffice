@@ -1384,7 +1384,8 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
         EditStep::SetSlideHidden { target, hidden } => {
             let requested = EditTarget::Slide(target.clone());
             let slide = deck.slide(&target.slide_id, &requested)?;
-            let effect = (slide.hidden != Some(*hidden)).then_some(Effect::Hidden(*hidden));
+            let effect =
+                (deck.slide_hidden(slide) != Some(*hidden)).then_some(Effect::Hidden(*hidden));
             Ok(Planned::property(
                 index,
                 requested,

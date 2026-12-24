@@ -2035,6 +2035,30 @@ fn slide_property_variants_preview_accept_reject_and_undo() {
 }
 
 #[test]
+fn a_visibility_proposal_goes_stale_on_visibility_alone() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 553).unwrap();
+    let human = EditCtx::local("human");
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let edit = slide_property_edit("setSlideHidden", &slide, "");
+    let proposal = session.propose(request(vec![edit.clone()])).unwrap();
+    session
+        .set_slide_notes(&human, &slide, "New notes")
+        .unwrap();
+    session.accept_proposal(&proposal.id, false).unwrap();
+    assert_eq!(
+        session.snapshot().unwrap().slides[0].hidden_edit,
+        Some(true)
+    );
+
+    let proposal = session.propose(request(vec![edit])).unwrap();
+    session.set_slide_hidden(&human, &slide, false).unwrap();
+    assert!(matches!(
+        session.accept_proposal(&proposal.id, false),
+        Err(ProposalError::Stale(targets)) if targets == [slide]
+    ));
+}
+
+#[test]
 fn slide_property_refs_and_background_clear_are_atomic() {
     let session = DeckSession::open(SLIDE_PROPS_DECK, 551).unwrap();
     let before = session.snapshot().unwrap();

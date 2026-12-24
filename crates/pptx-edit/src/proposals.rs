@@ -1675,6 +1675,7 @@ fn stale_targets(
                 | ProposalEdit::AddPicture { .. }
                 | ProposalEdit::SetSlideLayout { .. }
                 | ProposalEdit::SetSlideBackground { .. }
+                | ProposalEdit::SetSlideHidden { .. }
         ) {
             continue;
         }
@@ -1706,6 +1707,14 @@ fn stale_targets(
                 if let Some(before) = original(slide_id)
                     && live(slide_id).map(|slide| effective_background(package, slide))
                         != Some(effective_background(package, before))
+                {
+                    stale.insert(slide_id.clone());
+                }
+                continue;
+            }
+            ProposalEdit::SetSlideHidden { slide_id, .. } => {
+                if let Some(before) = original(slide_id)
+                    && live(slide_id).map(|slide| slide.hidden_edit) != Some(before.hidden_edit)
                 {
                     stale.insert(slide_id.clone());
                 }
