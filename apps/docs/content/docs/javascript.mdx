@@ -218,6 +218,18 @@ document and selection they opened with. At narrow widths, groups move into an
 accessible More menu that keeps every built-in choice; wrap other host content
 in `ToolbarOverflow` to give it an entry there.
 
+`insertFootnote` adds a footnote after the selection and puts the caret in the
+empty note; `removeFootnote` removes the one the caret is in or whose number it
+touches. Only the worker-based editor runs them, outside suggesting mode:
+
+```ts
+await ref.commands.execute("insertFootnote", null);
+await ref.commands.execute("removeFootnote", null);
+```
+
+Footnotes are numbered in document order, and saving leaves out a note whose
+number was deleted from the text.
+
 ## Host DOCX editor plugins
 
 Host-owned tools install through the `plugins` prop. A plugin created with

@@ -417,17 +417,19 @@ describe.each(PATHS)('$name', (path) => {
 
     for (const decision of ['accept', 'reject'] as const) {
       const removes = (decision === 'accept') === (shape.revision === 'deletion');
-      it(`${decision}s the revision, then ${removes ? 'drops the reference and keeps the note body' : 'saves a live reference'}`, async () => {
+      const dropsNote = removes && path.name === 'worker engine';
+      const outcome = dropsNote ? 'the note' : 'keeps the note body';
+      it(`${decision}s the revision, then ${removes ? `drops the reference and ${outcome}` : 'saves a live reference'}`, async () => {
         const saved = await path.open(source(), (session) => resolveEach(session, decision));
         const first = bodyParagraphs(saved)[0] ?? '';
         expect(plainText(first)).toBe('Head  tail');
         expect(first).not.toMatch(/<w:(?:del|ins)\b/);
         if (removes) expect(first).not.toContain(`<w:${shape.note}Reference`);
         else expect(first).toMatch(liveReferencePattern(shape.note));
-        expect(plainText(savedNote(saved, shape.note))).toBe(` ${shape.note} body`);
+        expect(plainText(savedNote(saved, shape.note))).toBe(dropsNote ? '' : ` ${shape.note} body`);
       });
 
-      it(`${decision}s the revision of a reopened edited save, then saves ${removes ? 'no reference and keeps the note body' : 'a bare live reference'}`, async () => {
+      it(`${decision}s the revision of a reopened edited save, then saves ${removes ? `no reference and ${dropsNote ? 'no note' : outcome}` : 'a bare live reference'}`, async () => {
         const edited = await path.open(source(), (session) => typeInto(session, 0));
         const saved = await path.open(edited, (session) => resolveEach(session, decision));
         const first = bodyParagraphs(saved)[0] ?? '';
@@ -435,7 +437,7 @@ describe.each(PATHS)('$name', (path) => {
         expect(first).not.toMatch(/<w:(?:del|ins)\b/);
         if (removes) expect(first).not.toContain(`<w:${shape.note}Reference`);
         else expect(savedReferenceRun(first, shape.note)).toBe(bareRun(shape.note, 1));
-        expect(plainText(savedNote(saved, shape.note))).toBe(` ${shape.note} body`);
+        expect(plainText(savedNote(saved, shape.note))).toBe(dropsNote ? '' : ` ${shape.note} body`);
       });
     }
 

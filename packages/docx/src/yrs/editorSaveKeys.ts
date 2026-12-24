@@ -1,5 +1,6 @@
 import type { Comment } from '../types/content';
 import type { Document, Endnote, Footnote } from '../types/document';
+import { stableStringify } from './yrsToDocument';
 
 /** @internal */
 export function editorSaveKeys(
@@ -33,6 +34,21 @@ export function editorSaveKeys(
     comments: stringify(saved),
     commentIds: saved.map((comment) => comment.id),
   };
+}
+
+/** Whether `document` has the metadata of `opened` apart from footnotes added since. @internal */
+export function addsOnlyFootnotes(document: Document, opened: string): boolean {
+  const { footnotes, relationships } = JSON.parse(opened) as { footnotes: { id: number }[]; relationships: [string, unknown][] };
+  const { package: pkg } = document;
+  const ids = new Set(footnotes.map((note) => note.id));
+  const related = new Set(relationships.map(([id]) => id));
+  if (!pkg.footnotes?.some((note) => !ids.has(note.id))) return false;
+  const added = editorSaveKeys({ ...document, package: {
+    ...pkg,
+    footnotes: pkg.footnotes.filter((note) => ids.has(note.id)),
+    relationships: new Map([...(pkg.relationships ?? [])].filter(([id, { type }]) => related.has(id) || !type.endsWith('/footnotes'))),
+  } }).metadata;
+  return stableStringify(JSON.parse(added)) === stableStringify(JSON.parse(opened));
 }
 
 /** @internal */

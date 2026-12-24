@@ -829,6 +829,8 @@
     "removeRepeatingItem": "आइटम हटाएं"
   },
   "commands": {
+    "insertFootnote": "फ़ुटनोट डालें",
+    "removeFootnote": "फ़ुटनोट हटाएँ",
     "paragraphStyle": "पैराग्राफ़ शैली",
     "fontFamily": "फ़ॉन्ट",
     "imageWrap": "टेक्स्ट रैपिंग",

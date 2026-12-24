@@ -45,6 +45,7 @@ export function testEnvironment(
     canOpen: true,
     canReportIssue: true,
     bodyStory: true,
+    footnotes: true,
     pendingInput: false,
     canUndo: true,
     canRedo: true,

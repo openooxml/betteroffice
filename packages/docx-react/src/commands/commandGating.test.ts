@@ -155,6 +155,17 @@ describe('command gate', () => {
     }
   });
 
+  test('footnotes are added in the body and removed anywhere the editor can', () => {
+    for (const id of ['insertFootnote', 'removeFootnote'] as const) {
+      const gate = (overrides: Partial<DocxCommandEnvironment> = {}) => codeOf(id, testEnvironment(overrides));
+      expect(gate()).toBeNull();
+      expect(gate({ bodyStory: false })).toBe(id === 'insertFootnote' ? 'unsupported-story' : null);
+      expect(gate({ footnotes: undefined })).toBe('unsupported-command');
+      expect(gate({ mode: 'suggesting' })).toBe('suggesting-unsupported');
+      expect(gate({ readOnly: true })).toBe('read-only');
+    }
+  });
+
   test('table actions keep their specific reasons in every mode', () => {
     const modes: [string, Partial<DocxCommandEnvironment>][] = [
       ['editing', {}],

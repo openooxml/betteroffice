@@ -829,6 +829,8 @@
     "removeRepeatingItem": "Xóa mục"
   },
   "commands": {
+    "insertFootnote": "Chèn cước chú",
+    "removeFootnote": "Xóa cước chú",
     "paragraphStyle": "Kiểu đoạn văn",
     "fontFamily": "Phông chữ",
     "imageWrap": "Bao quanh văn bản",

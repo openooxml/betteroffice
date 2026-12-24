@@ -420,9 +420,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     return result;
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
-  /** What `save` writes, without references to new headers and footers whose part is gone. Later saves start from what `save` wrote. */
-  const withoutMissingReferences = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
-    const saved = await save();
+  const savedNotes = new Set<string>();
+  /** What `save` writes, without references to new headers and footers whose part is gone, and without notes whose reference is. Later saves start from what `save` wrote. */
+  const withoutMissingReferences = async (record: ResidentSaveRecord, save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    const written = await save();
+    const saved = record.base ? (await import('./noteSave')).withoutUnreferencedNotes(written, record.base, partBase?.originalBuffer, savedNotes) : written;
     if (!partBase) return saved;
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
@@ -1163,7 +1165,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const { saveEditorDocument } = await import('./editorSave');
       const facade = parsedFacade;
       const base = record.base ?? partBase;
-      return withoutMissingReferences(async () => {
+      return withoutMissingReferences(record, async () => {
         const { document, pending, revision } = await projectParsedDocument(facade, base, host);
         const saved = await saveEditorDocument(facade, document, comments, record);
         document.originalBuffer = saved;
@@ -1249,7 +1251,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     save: async (source, hostJson, host, comments, record, stories, yieldSave) => {
       const { saveResidentDocument } = await import('./residentSave');
       if (yieldSave) await yieldSave();
-      return withoutMissingReferences(() => saveResidentDocument(
+      return withoutMissingReferences(record, () => saveResidentDocument(
         session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
       ));
     },

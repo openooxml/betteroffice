@@ -829,6 +829,8 @@
     "removeRepeatingItem": "移除項目"
   },
   "commands": {
+    "insertFootnote": "插入註腳",
+    "removeFootnote": "移除註腳",
     "paragraphStyle": "段落樣式",
     "fontFamily": "字型",
     "imageWrap": "文繞圖",

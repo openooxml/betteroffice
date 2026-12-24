@@ -829,6 +829,8 @@
     "removeRepeatingItem": "إزالة عنصر"
   },
   "commands": {
+    "insertFootnote": "إدراج حاشية سفلية",
+    "removeFootnote": "إزالة الحاشية السفلية",
     "paragraphStyle": "نمط الفقرة",
     "fontFamily": "الخط",
     "imageWrap": "التفاف النص",
