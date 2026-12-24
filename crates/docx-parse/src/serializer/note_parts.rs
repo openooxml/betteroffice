@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 
 use super::section_patch::{Node, apply, expanded, insert_child, nodes};
-use super::xml_writer::js_number;
+use super::xml_writer::{escape_xml, js_number};
 use crate::notes::Note;
+use crate::paragraph_identity::unescaped;
 use crate::relationships::relationship_types;
 
 pub(super) struct NoteKind {
     pub(super) path: &'static str,
-    pub(super) target: &'static str,
     pub(super) relationship: &'static str,
     pub(super) content_type: &'static str,
     element: &'static str,
@@ -46,7 +46,6 @@ const AFTER_ENDNOTE_SETTINGS: [&str; 19] = [
 
 pub(super) const FOOTNOTES: NoteKind = NoteKind {
     path: "word/footnotes.xml",
-    target: "footnotes.xml",
     relationship: relationship_types::FOOTNOTES,
     content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
     element: "footnote",
@@ -58,7 +57,6 @@ pub(super) const FOOTNOTES: NoteKind = NoteKind {
 
 pub(super) const ENDNOTES: NoteKind = NoteKind {
     path: "word/endnotes.xml",
-    target: "endnotes.xml",
     relationship: relationship_types::ENDNOTES,
     content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml",
     element: "endnote",
@@ -196,55 +194,73 @@ pub(super) fn styles_with_note_styles(
             .attributes
             .iter()
             .find(|(key, _)| expanded(key, &node.bindings, true) == (word, name))
-            .map(|(_, range)| &xml[range.clone()])
+            .and_then(|(_, range)| unescaped(xml, range.clone()))
     };
     let styles = || {
         parsed
             .iter()
             .filter(|node| child_name(node, word) == Some("style"))
     };
-    let label = format!("{} text", kind.element);
-    let number = format!("{} reference", kind.element);
-    let lacks = |id: &str, name: &str| {
-        used(id)
-            && !styles().any(|node| attribute(node, "styleId") == Some(id))
-            && !parsed.iter().any(|node| {
+    let is_family = |node: &Node<'_>, family: &str| {
+        attribute(node, "type").as_deref().unwrap_or("paragraph") == family
+    };
+    let named = |name: &str| {
+        parsed
+            .iter()
+            .find(|node| {
                 node.parent
-                    .is_some_and(|parent| parsed[parent].parent == Some(0))
+                    .is_some_and(|parent| child_name(&parsed[parent], word) == Some("style"))
                     && expanded(node.tag.name, &node.bindings, false) == (word, "name")
                     && attribute(node, "val").is_some_and(|value| value.eq_ignore_ascii_case(name))
             })
+            .map(|node| &parsed[node.parent.unwrap_or_default()])
     };
-    let based_on = |family: &str| {
-        styles()
-            .find(|node| {
-                attribute(node, "type") == Some(family)
-                    && matches!(attribute(node, "default"), Some("1" | "true" | "on"))
-            })
-            .and_then(|node| attribute(node, "styleId"))
-            .map(|id| format!("<w:basedOn w:val=\"{id}\"/>"))
-            .unwrap_or_default()
+    let default = |family: &str| {
+        styles().find(|node| {
+            is_family(node, family)
+                && matches!(
+                    attribute(node, "default").as_deref(),
+                    Some("1" | "true" | "on")
+                )
+        })
     };
     let scope = if root.bindings.get("w").map(String::as_str) == Some(word) {
         String::new()
     } else {
         format!(" xmlns:w=\"{word}\"")
     };
-    let mut added = String::new();
-    if lacks(kind.text_style, &label) {
-        added.push_str(&format!(
-            "<w:style{scope} w:type=\"paragraph\" w:styleId=\"{}\"><w:name w:val=\"{label}\"/>{}<w:uiPriority w:val=\"99\"/><w:semiHidden/><w:unhideWhenUsed/><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr></w:style>",
-            kind.text_style,
-            based_on("paragraph"),
-        ));
-    }
-    if lacks(kind.reference_style, &number) {
-        added.push_str(&format!(
-            "<w:style{scope} w:type=\"character\" w:styleId=\"{}\"><w:name w:val=\"{number}\"/>{}<w:uiPriority w:val=\"99\"/><w:semiHidden/><w:unhideWhenUsed/><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>",
-            kind.reference_style,
-            based_on("character"),
-        ));
-    }
+    // A style that has the name under another id keeps it and becomes the base of the added one.
+    let definition = |id: &str, family: &str, name: &str, formatting: &str| {
+        if !used(id) || styles().any(|node| attribute(node, "styleId").as_deref() == Some(id)) {
+            return String::new();
+        }
+        let namesake = named(name);
+        let same = namesake.filter(|node| is_family(node, family));
+        let (custom, name) = match namesake {
+            Some(_) => (" w:customStyle=\"1\"", id),
+            None => ("", name),
+        };
+        let formatting = if same.is_some() { "" } else { formatting };
+        let base = same
+            .or_else(|| default(family))
+            .and_then(|node| attribute(node, "styleId"))
+            .map(|base| format!("<w:basedOn w:val=\"{}\"/>", escape_xml(&base)))
+            .unwrap_or_default();
+        format!(
+            "<w:style{scope} w:type=\"{family}\"{custom} w:styleId=\"{id}\"><w:name w:val=\"{name}\"/>{base}<w:uiPriority w:val=\"99\"/><w:semiHidden/><w:unhideWhenUsed/>{formatting}</w:style>"
+        )
+    };
+    let added = definition(
+        kind.text_style,
+        "paragraph",
+        &format!("{} text", kind.element),
+        "<w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/></w:pPr><w:rPr><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>",
+    ) + &definition(
+        kind.reference_style,
+        "character",
+        &format!("{} reference", kind.element),
+        "<w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>",
+    );
     if added.is_empty() {
         return None;
     }
