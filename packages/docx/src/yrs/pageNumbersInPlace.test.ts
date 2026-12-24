@@ -272,6 +272,21 @@ test('an update keeps another field of the first line when its body is written w
   expect(xml.match(/<w:fldSimple w:instr=" DATE ">[^]*?<\/w:fldSimple>/)?.[0]).toContain('TODAY');
 }, TIMEOUT);
 
+test('a locked reference in the first line keeps its runs when its body is written whole', async () => {
+  const held = `<w:fldSimple w:instr=" PAGEREF One \\h " w:fldLock="true">${run('9')}${run('8', '<w:vanish/>')}</w:fldSimple>`;
+  const both: Line = (name, value) => linked(name, run(name), simple(name, value) + (name === 'One' ? held : ''));
+  const file = makeDocx(contents(both, '98') + names.map(heading).join('') + '<w:p><w:r><w:t> loose</w:t></w:r></w:p>' + `<w:p>${run('Tail')}</w:p>`);
+  const state = (await refreshed(file, 3)).encodeState();
+  const xml = await opened(file, state, async session => {
+    session.insertText({ story: 'body', paraId: paragraph(session, -1), offset: 1 }, 'X');
+    return bodyOf(await save(session));
+  });
+  expect(xml).toContain('TXail');
+  expect(xml.match(/<w:t>1<\/w:t>/g)).toHaveLength(3);
+  const locked = xml.match(/<w:fldSimple [^>]*w:fldLock[^]*?<\/w:fldSimple>/)?.[0] ?? '';
+  expect(locked.match(/<w:r>[^]*?<\/w:r>/g)?.map(part => [part.includes('w:vanish'), textOf(part)])).toEqual([[false, '9'], [true, '8']]);
+}, TIMEOUT);
+
 test('a locked reference beside one to the same page keeps its number', async () => {
   const locked = (name: string, value: string) => field(name, run(value)).replace('"begin"', '"begin" w:fldLock="true"');
   // A digit in the run of the separator is missing in the text that is read.

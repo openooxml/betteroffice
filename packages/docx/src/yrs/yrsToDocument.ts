@@ -1522,10 +1522,11 @@ function withPageNumbers(items: InlineItem[], live: readonly EmbedItem[]): Inlin
   });
 }
 
-/** `children` as they were read, with their page references showing `numbers`. */
-function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: readonly T[], numbers: readonly string[]): T[] {
+/** `children` as they were read, with their page references showing `numbers`; one without a number stays as it is. */
+function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: readonly T[], numbers: readonly (string | undefined)[]): T[] {
   let next = 0;
   let end = 0;
+  let number: string | undefined;
   let text = '';
   const run = (source: Run): Run => ({
     ...source,
@@ -1541,16 +1542,19 @@ function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: r
     const reference = index < end ? undefined : linkedPageReference(runs, index);
     if (reference) {
       end = index + reference.runs;
-      text = numbers[next++] ?? '';
+      number = numbers[next++];
+      text = number ?? '';
     }
-    if (index < end) return child.type === 'run' ? run(child) as T : child;
+    if (index < end) return child.type === 'run' && number !== undefined ? run(child) as T : child;
     if (child.type === 'hyperlink') {
       if (!child.structuredChildren) return { ...child, children: renumbered(child.children, numbers) };
       const structuredChildren = renumbered(child.structuredChildren, numbers);
       return { ...child, children: structuredChildren.filter(isPlainLinkChild), structuredChildren };
     }
     if (child.type !== 'simpleField' || child.fieldType !== 'PAGEREF') return child;
-    text = numbers[next++] ?? '';
+    number = numbers[next++];
+    if (number === undefined) return child;
+    text = number;
     const content = child.content.map((entry) => entry.type === 'run' ? run(entry) : entry);
     const inline = content as FieldInlineContent[];
     return {
@@ -1624,7 +1628,9 @@ function restoreProjectedFieldResults(
       const original = index < 0 ? stored.structuredCode?.inline?.[-index - 1] : stored.structuredResult?.inline?.[index];
       const references = current.filter(isPageReference);
       if (original && signature === projectionSignature(withPageNumbers(child.items as InlineItem[], references))) {
-        const numbers = references.map(({ payload }) => asString(payload.displayText) ?? '');
+        const seeded = (child.items as InlineItem[]).filter(isPageReference);
+        const numbers = references.map(({ payload: { displayText } }, at) =>
+          displayText === seeded[at]?.payload.displayText ? undefined : asString(displayText) ?? '');
         replacements.set(index, renumbered([original], numbers));
         continue;
       }
