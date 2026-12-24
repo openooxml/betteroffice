@@ -94,6 +94,21 @@ for (const clipboard of ['available', 'missing'] as const) {
   });
 }
 
+test('docx: comments and the editing mode stay in the toolbar of a 1280 px window', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page);
+  const input = await focusDocument(page);
+  await input.press('ControlOrMeta+End');
+  const rail = page.getByTestId('formatting-bar');
+  await expect(rail.getByRole('button', { name: 'Toggle comments sidebar' })).toBeVisible();
+  await expect(rail.locator('[data-toolbar-items] > :last-child')).not.toHaveAttribute('aria-hidden', 'true');
+  await expect(rail.locator('[role="group"][aria-label="Script"]')).toHaveAttribute('aria-hidden', 'true');
+  await rail.getByTestId('toolbar-more').click();
+  const menu = page.getByRole('menu', { name: 'More actions' });
+  await expect(menu.locator('[data-label="Superscript"]')).toBeVisible();
+  await expect(menu.locator('[data-label="Editing mode"]')).toHaveCount(0);
+});
+
 test('docx: a narrow toolbar keeps every control in a keyboard menu inside the viewport', async ({
   page,
 }) => {
