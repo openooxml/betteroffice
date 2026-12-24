@@ -1,7 +1,6 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
 import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import type {
-  DocxCellFormat,
   DocxCommandIntent,
   DocxCommandSelection,
   DocxWorkerCommandEngine,
@@ -168,11 +167,8 @@ function expandedRangeAnchorCount(
   at: YrsCellLoc,
   range: YrsTableRange
 ): number {
-  return rangeAnchors(liveAnchors(engine, at) ?? [], range).length;
-}
-
-/** The cells `range` covers, grown to hold every merged cell it touches. */
-function rangeAnchors(anchors: readonly TableCellAnchor[], range: YrsTableRange): TableCellAnchor[] {
+  const anchors = liveAnchors(engine, at);
+  if (!anchors) return 0;
   let top = Math.min(range.anchor.row, range.head.row);
   let bottom = Math.max(range.anchor.row, range.head.row) + 1;
   let left = Math.min(range.anchor.column, range.head.column);
@@ -195,7 +191,7 @@ function rangeAnchors(anchors: readonly TableCellAnchor[], range: YrsTableRange)
   }
   return anchors.filter((anchor) =>
     anchor.row >= top && anchor.row + anchor.rowspan <= bottom &&
-    anchor.column >= left && anchor.column + anchor.colspan <= right);
+    anchor.column >= left && anchor.column + anchor.colspan <= right).length;
 }
 
 function liveAnchor(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {
@@ -249,37 +245,6 @@ function caretInCellStory(
   }
   const paragraph = engine.geometryReader.paragraphSpans(story)[0];
   return paragraph ? { story, paraId: paragraph.paraId, offset: 0 } : null;
-}
-
-const MARGIN_SIDES = ['top', 'right', 'bottom', 'left'] as const;
-
-function formatCells(
-  engine: DocxWorkerCommandEngine,
-  { focused, range }: DocxTableCommandTarget,
-  { margins, ...shared }: DocxCellFormat
-): void {
-  if (!margins) {
-    engine.setCellTextFormat(range, shared);
-    return;
-  }
-  const payload = engine.tablePayload(focused.story, focused.tableIndex) as TablePayload | null;
-  if (!payload) throw new Error('Prepared cells lost their table');
-  const properties = new Map(payload.rows.flatMap((row) => row.cells.map((cell) => [cell.story, cell.tcPr] as const)));
-  const cells = rangeAnchors(tableAnchors(payload).anchors, range).map((anchor) => {
-    const own = properties.get(anchor.story)?.margins as DocxCellFormat['margins'] | null | undefined;
-    const merged = Object.fromEntries(MARGIN_SIDES.flatMap((side) => {
-      const value = margins[side] ?? own?.[side];
-      return value == null ? [] : [[side, value]];
-    }));
-    return { at: { ...focused, row: anchor.row, column: anchor.column }, merged };
-  });
-  const [first] = cells;
-  // One write for the whole range when it can be: each write rewrites the table.
-  if (first && cells.every(({ merged }) => JSON.stringify(merged) === JSON.stringify(first.merged))) {
-    engine.setCellTextFormat(range, { ...shared, margins: first.merged });
-    return;
-  }
-  for (const { at, merged } of cells) engine.setCellTextFormat({ anchor: at, head: at }, { ...shared, margins: merged });
 }
 
 /** Runs inside the caller's discrete undo group. */
@@ -349,7 +314,7 @@ export function applyTableCommand(
     case 'setTableProperties':
       if (command.payload.op === 'cells') {
         if (command.payload.table) engine.setTableProperties(target.table, command.payload.table);
-        formatCells(engine, target, command.payload.patch);
+        engine.setCellTextFormat(target.range, command.payload.patch as Readonly<Record<string, unknown>>);
       } else engine.setTableProperties(target.table, command.payload.patch);
       break;
   }

@@ -1431,7 +1431,8 @@ export interface YrsSession extends CollaborationReplica {
   setCellShading(range: YrsTableRange, color: string | null): YrsTableReceipt;
   /**
    * Merges an OOXML-shaped patch into selected cells' `tcPr`. JSON `null`
-   * clears a property; merge/split-owned span keys are rejected.
+   * clears a property; merge/split-owned span keys are rejected. The sides of
+   * `margins` merge into each cell's own, and a `null` side is removed.
    */
   setCellTextFormat(
     range: YrsTableRange,

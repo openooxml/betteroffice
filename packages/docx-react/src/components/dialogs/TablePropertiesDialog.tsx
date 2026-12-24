@@ -157,7 +157,7 @@ export function TablePropertiesDialog({
     const cellMargins = Object.fromEntries(MARGIN_SIDES.flatMap((side) => {
       const text = margins[side]?.trim();
       const value = Math.round(Number(text));
-      return !text || !(value >= 0) || value === shownMargins?.[side] ? [] : [[side, Math.min(value, MAX_CELL_MARGIN_TWIPS)]];
+      return !text || !(value >= 0) ? [] : [[side, Math.min(value, MAX_CELL_MARGIN_TWIPS)]];
     }));
     const tableChanged =
       widthType !== String(currentProps?.widthType || 'auto') ||
@@ -166,7 +166,7 @@ export function TablePropertiesDialog({
     if (Object.keys(cellMargins).length === 0) onApply(props);
     else onApply(tableChanged ? { ...props, cellMargins } : { cellMargins });
     onClose();
-  }, [width, widthType, justification, margins, shownMargins, currentProps, onApply, onClose]);
+  }, [width, widthType, justification, margins, currentProps, onApply, onClose]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

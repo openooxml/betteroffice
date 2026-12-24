@@ -25,6 +25,17 @@ test('applies only the changed cell margins and leaves the table alone', () => {
   expect(onApply).toHaveBeenLastCalledWith({ ...table, justification: 'right', cellMargins: { left: 200 } });
 });
 
+test('sends an entered margin that equals the one of the focused cell', () => {
+  const onApply = mock(() => {});
+  const currentProps = { ...table, cellMargins: { top: 0 } };
+  const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={() => {}} />);
+  const top = view.getByLabelText('Top');
+  fireEvent.change(top, { target: { value: '5' } });
+  fireEvent.change(top, { target: { value: '0' } });
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply).toHaveBeenCalledWith({ cellMargins: { top: 0 } });
+});
+
 test('shows no cell margins where the editor does not report them', () => {
   const onApply = mock(() => {});
   const view = render(<TablePropertiesDialog isOpen currentProps={table} onApply={onApply} onClose={() => {}} />);

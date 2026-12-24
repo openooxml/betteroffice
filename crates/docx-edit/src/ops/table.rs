@@ -357,24 +357,34 @@ fn merge_cell_borders<'a>(
     cell: &mut CellData,
     edges: impl IntoIterator<Item = (&'a str, &'a Option<Any>)>,
 ) {
+    merge_cell_sides(cell, "borders", edges);
+}
+
+/// Merges sides into the map under `key` of a cell's `tcPr`; `None` removes a
+/// side, and a map left empty is removed.
+fn merge_cell_sides<'a>(
+    cell: &mut CellData,
+    key: &str,
+    sides: impl IntoIterator<Item = (&'a str, &'a Option<Any>)>,
+) {
     let mut merged = cell
         .tc_pr
-        .get("borders")
+        .get(key)
         .and_then(|value| match value {
             Any::Map(map) => Some(map.as_ref().clone()),
             _ => None,
         })
         .unwrap_or_default();
-    for (edge, value) in edges {
+    for (side, value) in sides {
         match value {
-            Some(value) => merged.insert(edge.to_owned(), value.clone()),
-            None => merged.remove(edge),
+            Some(value) => merged.insert(side.to_owned(), value.clone()),
+            None => merged.remove(side),
         };
     }
     if merged.is_empty() {
-        cell.tc_pr.remove("borders");
+        cell.tc_pr.remove(key);
     } else {
-        cell.tc_pr.insert("borders".to_owned(), to_any_map(merged));
+        cell.tc_pr.insert(key.to_owned(), to_any_map(merged));
     }
 }
 
@@ -2997,8 +3007,10 @@ impl EditingDoc {
     }
 
     /// Generic cell-format passthrough. Keys are merged into `tcPr`; a JSON
-    /// `null` removes a key. This covers vertical alignment, margins, text
-    /// direction, no-wrap, and future independently-authored cell properties.
+    /// `null` removes a key. A `margins` object merges its sides into the
+    /// cell's own, and a `null` side removes that side. This covers vertical
+    /// alignment, margins, text direction, no-wrap, and future
+    /// independently-authored cell properties.
     pub fn set_cell_text_format(
         &self,
         ctx: &EditCtx,
@@ -3017,11 +3029,27 @@ impl EditingDoc {
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let selected = selected_anchors(&data, range)?;
+        let margins: Vec<(&str, Option<Any>)> = match patch.get("margins") {
+            Some(Any::Map(sides)) => sides
+                .iter()
+                .map(|(side, value)| {
+                    let keep = !matches!(value, Any::Null | Any::Undefined);
+                    (side.as_str(), keep.then(|| value.clone()))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         for anchor in selected {
             let cell = &mut data.rows[anchor.row].cells[anchor.cell_index];
             for (key, value) in patch {
                 if matches!(value, Any::Null | Any::Undefined) {
                     cell.tc_pr.remove(key);
+                } else if key == "margins" && matches!(value, Any::Map(_)) {
+                    merge_cell_sides(
+                        cell,
+                        key,
+                        margins.iter().map(|(side, value)| (*side, value)),
+                    );
                 } else {
                     cell.tc_pr.insert(key.clone(), value.clone());
                 }
@@ -4377,6 +4405,33 @@ mod tests {
             .filter(|attribute| attribute["name"] == "w14:paraId")
             .count();
         assert_eq!(para_ids, 1);
+    }
+
+    #[test]
+    fn cell_margins_merge_side_by_side_in_every_selected_cell() {
+        let doc = seed_table();
+        let set = |range: &TableRange, margins: &str| {
+            let patch = HashMap::from([("margins".to_owned(), Any::from_json(margins).unwrap())]);
+            doc.set_cell_text_format(&direct(), range, &patch).unwrap();
+        };
+        let margins = |row: usize, column: usize| {
+            let txn = doc.yrs_doc().transact();
+            let (_, table, _) = table_at(&txn, &cell(row as u32, column as u32).table()).unwrap();
+            let data = read_table(&table, &txn).unwrap();
+            data.rows[row].cells[column].tc_pr.get("margins").cloned()
+        };
+        let json = |text: &str| Some(Any::from_json(text).unwrap());
+        set(&TableRange::cell(cell(0, 0)), r#"{"left":300}"#);
+        let row = TableRange {
+            anchor: cell(0, 0),
+            head: cell(0, 1),
+        };
+        set(&row, r#"{"top":200}"#);
+        assert_eq!(margins(0, 0), json(r#"{"left":300,"top":200}"#));
+        assert_eq!(margins(0, 1), json(r#"{"top":200}"#));
+        set(&row, r#"{"top":null}"#);
+        assert_eq!(margins(0, 0), json(r#"{"left":300}"#));
+        assert_eq!(margins(0, 1), None);
     }
 
     #[test]
