@@ -136,6 +136,28 @@ fn a_quoted_list_is_a_typed_one() {
 }
 
 #[test]
+fn only_a_date_rule_takes_digits_for_a_mistyped_date() {
+    use DataValidationOperator::Equal;
+    use DataValidationType::{Date, Decimal, TextLength, Time, Whole};
+    for (kind, formula) in [
+        (Decimal, "=100/2/5"),
+        (Whole, "20-5-3"),
+        (TextLength, "100/2/5"),
+        (Time, "1/24/60"),
+    ] {
+        let mut wb = book();
+        assert_eq!(
+            round_trip(&mut wb, &add("A1", compare(kind, Equal, &[formula]))),
+            [("A1".into(), Some(formula.trim_start_matches('=').into()))]
+        );
+    }
+    for formula in ["2026-01-31", "31/1/2026"] {
+        let refused = refusal(compare(Date, Equal, &[formula]));
+        assert!(refused.contains("not a date"), "{refused}");
+    }
+}
+
+#[test]
 fn rules_excel_would_not_take_are_refused_whole() {
     use DataValidationOperator::{Between, Equal};
     use DataValidationType::{Any, Custom, Date, Decimal, List, TextLength, Time, Whole};

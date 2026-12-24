@@ -107,6 +107,22 @@ fn a_prefixed_or_empty_element_takes_a_rule() {
     );
     let saved = edited(&empty, &[edit("B1", Some(typed(&["a"])))]);
     assert_eq!(covered(&saved), pairs(&[("B1", "a")]));
+    for (from, to) in [
+        (
+            r#"<x:dataValidations xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" disablePrompts="1" count="0" xr:uid="{1}"/>"#,
+            r#"<x:dataValidations xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" disablePrompts="1" count="1" xr:uid="{1}"><x:dataValidation "#,
+        ),
+        (
+            r#"<dataValidations yWindow='/>' />"#,
+            r#"<dataValidations yWindow='/>' ><dataValidation "#,
+        ),
+    ] {
+        let empty =
+            format!("{SHEET}</worksheet>").replace("<pageMargins", &format!("{from}<pageMargins"));
+        let saved = edited(&empty, &[edit("B1", Some(typed(&["a"])))]);
+        assert!(saved.contains(to), "{saved}");
+        assert_eq!(covered(&saved), pairs(&[("B1", "a")]));
+    }
     let bare = r#"<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData/></x:worksheet>"#;
     let saved = edited(bare, &[edit("B1", Some(typed(&["a"])))]);
     assert_eq!(covered(&saved), pairs(&[("B1", "a")]));

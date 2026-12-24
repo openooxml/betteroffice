@@ -610,19 +610,15 @@ impl<'s> Fragment<'s> {
             } else {
                 String::new()
             };
-            if group.content_end == group.span.end {
-                let name = format!("{}{ELEMENT}", group.prefix);
-                let count = left[index];
-                edits.push((
-                    group.span.clone(),
-                    format!("<{name} count=\"{count}\">{rules}</{name}>"),
-                ));
-                continue;
-            }
             if let Some(count) = &group.count {
                 edits.push((count.clone(), left[index].to_string()));
             }
-            if !rules.is_empty() {
+            if group.content_end == group.span.end {
+                edits.push((
+                    group.span.end - "/>".len()..group.span.end,
+                    format!(">{rules}</{}{ELEMENT}>", group.prefix),
+                ));
+            } else if !rules.is_empty() {
                 edits.push((group.content_end..group.content_end, rules));
             }
         }

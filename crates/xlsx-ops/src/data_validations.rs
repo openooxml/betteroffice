@@ -308,7 +308,7 @@ fn check_bound(
         parts.clone().count() == 3
             && parts.all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
     };
-    if separated('-') || separated('/') {
+    if kind == DataValidationType::Date && (separated('-') || separated('/')) {
         return Err(invalid(format!(
             "{formula} is a calculation, not a date; write it as DATE(year,month,day)"
         )));
