@@ -1468,7 +1468,7 @@ function addToHyperlink(
   if (item.kind === 'text') child = createTextRun(item.text, item.attributes, format);
   else if (item.embedKind === 'break') {
     child = { type: 'run', content: [{ type: 'break' }] };
-  } else if (item.embedKind === 'tab') child = { type: 'run', content: [{ type: 'tab' }] };
+  } else if (item.embedKind === 'tab') child = tabRun(item.attributes, format);
   else if (item.embedKind === 'horizontalRule') {
     child = horizontalRuleRun(item.payload, item.attributes, format);
   } else if (item.embedKind === 'image') child = imageRunFromPayload(item.payload);

@@ -95,6 +95,15 @@ test('a contents line in a tracked insertion keeps its page number without its l
   }
 }, TIMEOUT);
 
+test('a contents line written again keeps the look of its tab', async () => {
+  const tab = '<w:r><w:rPr><w:b/></w:rPr><w:tab/></w:r>';
+  const bytes = makeDocx(`<w:p><w:hyperlink w:anchor="Only">${run('Only', true)}${tab}${complex('Only', '99')}</w:hyperlink></w:p>`);
+  const xml = await savedXml(bytes, session =>
+    session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 'Only'.length + 2 }, 'x'));
+  expect(xml).toContain(tab);
+  expect(xml.replace(/<[^>]*>/g, '')).toEndWith('Only PAGEREF Only \\h 99x');
+}, TIMEOUT);
+
 test('a suggested deletion of a contents line writes its page number as deleted text', async () => {
   const line = (name: string) => `<w:p><w:hyperlink w:anchor="${name}">${run(name)}<w:r><w:tab/></w:r>${complex(name, '99')}</w:hyperlink></w:p>`;
   const bytes = makeDocx(line('First') + line('Middle'));
