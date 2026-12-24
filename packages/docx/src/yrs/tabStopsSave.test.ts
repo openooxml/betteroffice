@@ -143,7 +143,7 @@ describe.each(Object.keys(SAVES))('tab stops in the save of the %s', (route) => 
 
   for (const kind of Object.keys(PARAGRAPHS) as Kind[]) {
     const { stops } = PARAGRAPHS[kind];
-    for (const edit of (kind === 'stops of its own' ? Object.keys(EDITS) : ['add']) as Edit[]) {
+    for (const edit of (stops.length ? Object.keys(EDITS) : ['add']) as Edit[]) {
       it(`${edit} in a paragraph with ${kind}`, async () => {
         const wanted: TabStop[] = EDITS[edit](stops);
         const saved = await save(fixture(kind), (engine) => {
@@ -165,4 +165,27 @@ describe.each(Object.keys(SAVES))('tab stops in the save of the %s', (route) => 
       expect(firstParagraph(saved)).toBe(firstParagraph(source));
     }, TIMEOUT);
   }
+
+  it('a removed stop of the style stays removed after reopening and saving again', async () => {
+    const kind = 'a style with stops';
+    const once = await save(fixture(kind), (engine) => setStops(engine, [STYLE[1]!]));
+    const center = await save(once, (engine) => {
+      const at = { paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 };
+      engine.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' });
+    });
+    expect(savedStops(center, kind)).toEqual([STYLE[1]!]);
+    const shown = (engine: Engine) => engine.paragraphs('body')[0]!.properties.tabs as TabStop[];
+    const more = await save(center, (engine) => setStops(engine, [...shown(engine), tab(4320)]));
+    expect(savedStops(more, kind)).toEqual([STYLE[1]!, tab(4320)]);
+    const unmarked = await save(more, (engine) => setStops(engine, shown(engine).filter(({ alignment }) => alignment !== 'clear')));
+    expect(savedStops(unmarked, kind)).toEqual([STYLE[1]!, tab(4320)]);
+  }, TIMEOUT);
+
+  it('two edits in a row keep the removed stop of the style removed', async () => {
+    const saved = await save(fixture('a style with stops'), (engine) => {
+      setStops(engine, [STYLE[1]!]);
+      setStops(engine, [STYLE[1]!, tab(4320)]);
+    });
+    expect(savedStops(saved, 'a style with stops')).toEqual([STYLE[1]!, tab(4320)]);
+  }, TIMEOUT);
 });

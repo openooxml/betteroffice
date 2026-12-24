@@ -824,6 +824,9 @@ impl EditingDoc {
                 }
             }
             apply_para_delta(&mut txn, &target.map, delta);
+            if delta.tabs != Patch::Keep {
+                self.clear_style_tab_stops(&mut txn, target, &previous);
+            }
             let current = paragraph_formatting(&target.map, &txn);
             if previous != current {
                 identity::promote(self, &mut txn, &target.map);
@@ -862,11 +865,7 @@ impl EditingDoc {
             let mut stops = read_tab_stops(&target.map, &txn);
             stops.retain(|existing| existing_pos(existing) != Some(stop.pos));
             stops.push(stop.to_any());
-            stops.sort_by(|a, b| {
-                existing_pos(a)
-                    .unwrap_or(f64::MAX)
-                    .total_cmp(&existing_pos(b).unwrap_or(f64::MAX))
-            });
+            sort_tab_stops(&mut stops);
             target
                 .map
                 .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
@@ -886,6 +885,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let targets = resolve_selector(&txn, selector)?;
         for target in &targets {
+            let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
             stops.retain(|existing| existing_pos(existing) != Some(pos));
             if stops.is_empty() {
@@ -896,8 +896,59 @@ impl EditingDoc {
                     .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
             }
             sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
+            self.clear_style_tab_stops(&mut txn, target, &previous);
         }
         Ok(Receipt::default())
+    }
+
+    /// Saves each tab stop of the paragraph's style that `previous` had and the paragraph no
+    /// longer has as cleared: without that entry the style brings the stop back.
+    fn clear_style_tab_stops(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        target: &TargetPara,
+        previous: &HashMap<String, Any>,
+    ) {
+        let Some(Out::Any(Any::Map(original))) = target.map.get(txn, "_originalFormatting") else {
+            return;
+        };
+        let mut stops = read_tab_stops(&target.map, txn);
+        let mut gone = tab_stop_positions(previous.get(TABS));
+        if let Some(Any::Map(saved)) = previous.get("_originalFormatting") {
+            gone.extend(tab_stop_positions(saved.get(TABS)));
+        }
+        gone.retain(|pos| !stops.iter().any(|stop| existing_pos(stop) == Some(*pos)));
+        let Some(source) = self.source_metadata().filter(|_| !gone.is_empty()) else {
+            return;
+        };
+        let style = match target.map.get(txn, "pStyle") {
+            Some(Out::Any(Any::String(style))) => Some(style),
+            _ => None,
+        };
+        let styled = source
+            .story_styles(&target.story_id)
+            .paragraph_defaults(style.as_deref(), None)
+            .remove(TABS)
+            .and_then(|tabs| crate::seed::any_from_value(tabs).ok());
+        let mut cleared = tab_stop_positions(styled.as_ref());
+        cleared.retain(|pos| gone.contains(pos));
+        if cleared.is_empty() {
+            return;
+        }
+        stops.extend(cleared.into_iter().map(|pos| {
+            TabStop {
+                pos,
+                alignment: "clear".to_owned(),
+                leader: None,
+            }
+            .to_any()
+        }));
+        sort_tab_stops(&mut stops);
+        let mut original = (*original).clone();
+        original.insert(TABS.to_owned(), Any::Array(Arc::from(stops)));
+        target
+            .map
+            .insert(txn, "_originalFormatting", Any::Map(Arc::new(original)));
     }
 
     /// Increases `indentLeft` by `step` twips, defaulting to
@@ -2640,6 +2691,21 @@ fn read_tab_stops<T: ReadTxn>(map: &MapRef, txn: &T) -> Vec<Any> {
                 Any::Map(Arc::new(values))
             })
             .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn sort_tab_stops(stops: &mut [Any]) {
+    stops.sort_by(|a, b| {
+        existing_pos(a)
+            .unwrap_or(f64::MAX)
+            .total_cmp(&existing_pos(b).unwrap_or(f64::MAX))
+    });
+}
+
+fn tab_stop_positions(tabs: Option<&Any>) -> Vec<f64> {
+    match tabs {
+        Some(Any::Array(stops)) => stops.iter().filter_map(existing_pos).collect(),
         _ => Vec::new(),
     }
 }
