@@ -255,6 +255,15 @@ fn undo_gives_back_the_original_bytes() {
 }
 
 #[test]
+fn a_save_plan_keeps_the_segments_of_changed_paragraphs_only() {
+    let doc = seed(&linked(&["8", "9"]));
+    type_at(&doc, line_start(&doc, 1), "x");
+    assert_eq!(doc.segments_kept_by_a_save_plan(), (0, false, 1));
+    assert_eq!(write(&doc, &["8", "7"]), 1);
+    assert_eq!(doc.segments_kept_by_a_save_plan(), (1, false, 2));
+}
+
+#[test]
 fn concurrent_updates_keep_one_number_and_save_as_patches() {
     let source = seed(&linked(&["9"; 3]));
     let segments = |doc: &EditingDoc| {

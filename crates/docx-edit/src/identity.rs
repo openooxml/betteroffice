@@ -1321,6 +1321,28 @@ struct SaveSeeds<'a> {
 }
 
 #[cfg(test)]
+impl EditingDoc {
+    /// Plans a save over story states that hold every segment, and says how many body paragraphs
+    /// have a new page number, whether the cache still waits to drop the segments it does not
+    /// need, and how many paragraphs keep theirs.
+    pub(crate) fn segments_kept_by_a_save_plan(&self) -> (usize, bool, usize) {
+        self.save_story_states.lock().unwrap().clear();
+        story_states(self);
+        let mut numbers = None;
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0, Some(&mut numbers));
+        let cache = self.save_story_states.lock().unwrap();
+        let body = &cache.entries["body"];
+        let kept = body
+            .state
+            .units
+            .iter()
+            .filter(|unit| unit.segments.is_some());
+        let numbers = numbers.map_or(0, |numbers| numbers.paragraphs.len());
+        (numbers, body.pending_trim, kept.count())
+    }
+}
+
+#[cfg(test)]
 fn story_states(doc: &EditingDoc) -> HashMap<String, Arc<StoryState>> {
     let txn = doc.yrs_doc().transact();
     story_states_in(doc, &txn, None)
@@ -5051,6 +5073,9 @@ impl EditingDoc {
         }
         crate::sort::sort_by(&mut plan.touched_parts, &|left, right| left.0.cmp(&right.0));
         drop(live_units);
+        drop(states_units);
+        drop(states);
+        drop(live);
         if self
             .source_index()
             .is_some_and(|current| Arc::ptr_eq(&source, &current))
