@@ -451,7 +451,8 @@ fn write_deck(
                                 Some(source),
                                 layout_part_path.as_deref(),
                             );
-                            patch_slide(
+                            let original_root = root.clone();
+                            let detached = patch_slide(
                                 &mut root,
                                 shapes,
                                 background.as_ref(),
@@ -461,7 +462,13 @@ fn write_deck(
                                 &mut sink,
                                 &mut budget,
                             )?;
-                            sink.store(&part_path, serialize_xml(&root));
+                            let xml = if detached {
+                                crate::slide_splice::splice_slide(bytes, &original_root, &root)
+                                    .unwrap_or_else(|| serialize_xml(&root))
+                            } else {
+                                serialize_xml(&root)
+                            };
+                            sink.store(&part_path, xml);
                         }
                         SlideWrite::Add {
                             name,
@@ -1770,7 +1777,12 @@ impl Prefixes {
 
 // --- slide patching ---------------------------------------------------------
 
-/// Resolves source ordinals with the original parser filter.
+struct ShapeIds {
+    next: Option<u32>,
+    removed: HashSet<u32>,
+}
+
+/// Returns whether a connector was detached.
 #[allow(clippy::too_many_arguments)]
 fn patch_slide(
     root: &mut XmlElement,
@@ -1781,7 +1793,7 @@ fn patch_slide(
     elements: ShapeElements,
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
-) -> Result<(), PptxError> {
+) -> Result<bool, PptxError> {
     let prefixes = Prefixes::from_root(root);
     if let Some(background) = background {
         let common = root
@@ -1789,7 +1801,10 @@ fn patch_slide(
             .ok_or_else(|| write_error(part, "slide has no common slide data"))?;
         patch_background(common, background, &prefixes, part)?;
     }
-    let mut next_shape_id = max_shape_id(root).checked_add(1);
+    let mut ids = ShapeIds {
+        next: max_shape_id(root).checked_add(1),
+        removed: HashSet::new(),
+    };
     let tree = root
         .child_mut("cSld")
         .and_then(|common| common.child_mut("spTree"))
@@ -1797,14 +1812,67 @@ fn patch_slide(
     patch_shape_children(
         tree,
         shapes,
-        &mut next_shape_id,
+        &mut ids,
         theme,
         &prefixes,
         part,
         elements,
         sink,
         budget,
-    )
+    )?;
+    Ok(detach_connectors(tree, ids.removed))
+}
+
+fn visit_drawings(element: &mut XmlElement, visit: &mut dyn FnMut(&mut XmlElement)) {
+    if ShapeElements::WithConnectors.contains(element.local_name()) {
+        visit(element);
+    }
+    if matches!(
+        element.local_name(),
+        "spTree" | "grpSp" | "AlternateContent" | "Choice" | "Fallback"
+    ) {
+        for node in &mut element.children {
+            if let XmlNode::Element(child) = node {
+                visit_drawings(child, visit);
+            }
+        }
+    }
+}
+
+fn drawing_id(shape: &mut XmlElement) -> Option<u32> {
+    non_visual_mut(shape)?
+        .child("cNvPr")?
+        .attribute("id")?
+        .parse()
+        .ok()
+}
+
+fn detach_connectors(tree: &mut XmlElement, mut removed: HashSet<u32>) -> bool {
+    if removed.is_empty() {
+        return false;
+    }
+    visit_drawings(tree, &mut |shape| {
+        if let Some(id) = drawing_id(shape) {
+            removed.remove(&id);
+        }
+    });
+    let mut detached = false;
+    visit_drawings(tree, &mut |shape| {
+        if shape.local_name() == "cxnSp"
+            && let Some(nv) = shape.child_mut("nvCxnSpPr")
+            && let Some(props) = nv.child_mut("cNvCxnSpPr")
+        {
+            let before = props.children.len();
+            props.children.retain(|node| {
+                !matches!(node, XmlNode::Element(end)
+                    if matches!(end.local_name(), "stCxn" | "endCxn")
+                    && end.attribute("id").and_then(|id| id.parse::<u32>().ok())
+                        .is_some_and(|id| removed.contains(&id)))
+            });
+            detached |= props.children.len() != before;
+        }
+    });
+    detached
 }
 
 /// Inserts, replaces or removes the slide's `p:bg` declaration.
@@ -1872,7 +1940,7 @@ struct ShapeSlot {
 fn patch_shape_children(
     parent: &mut XmlElement,
     writes: &[ShapeWrite],
-    next_shape_id: &mut Option<u32>,
+    ids: &mut ShapeIds,
     theme: Option<&Theme>,
     prefixes: &Prefixes,
     part: &str,
@@ -1903,7 +1971,19 @@ fn patch_shape_children(
     }
     let mut shape_positions = vec![false; slots.len()];
     let mut nested: BTreeMap<usize, (usize, Vec<Vec<usize>>)> = BTreeMap::new();
+    let mut last_removed_host = None;
     for (slot, kept) in shape_slots.iter().zip(&kept) {
+        if !kept
+            && last_removed_host != Some(slot.position)
+            && let Some(XmlNode::Element(host)) = &mut slots[slot.position]
+        {
+            last_removed_host = Some(slot.position);
+            visit_drawings(host, &mut |drawing| {
+                if let Some(id) = drawing_id(drawing) {
+                    ids.removed.insert(id);
+                }
+            });
+        }
         if slot.path.is_empty() {
             shape_positions[slot.position] = true;
             continue;
@@ -1978,7 +2058,7 @@ fn patch_shape_children(
                     patch_shape(
                         element,
                         patch,
-                        next_shape_id,
+                        ids,
                         theme,
                         prefixes,
                         part,
@@ -1997,7 +2077,7 @@ fn patch_shape_children(
                 }
                 children.push(XmlNode::Element(add_shape_element(
                     add,
-                    next_shape_id,
+                    &mut ids.next,
                     prefixes,
                     part,
                     sink,
@@ -2176,8 +2256,7 @@ fn single_drawing(node: &mut XmlNode) -> Option<(u32, &mut XmlElement)> {
     {
         return None;
     }
-    let common = non_visual_mut(shape)?.child("cNvPr")?;
-    let id = common.attribute("id")?.parse().ok()?;
+    let id = drawing_id(shape)?;
     Some((id, shape))
 }
 
@@ -2306,7 +2385,7 @@ fn patch_shape_properties(
 fn patch_shape(
     element: &mut XmlElement,
     patch: &ShapePatch,
-    next_shape_id: &mut Option<u32>,
+    ids: &mut ShapeIds,
     theme: Option<&Theme>,
     prefixes: &Prefixes,
     part: &str,
@@ -2359,7 +2438,7 @@ fn patch_shape(
         patch_shape_children(
             element,
             &patch.children,
-            next_shape_id,
+            ids,
             theme,
             prefixes,
             part,
