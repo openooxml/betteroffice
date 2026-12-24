@@ -45,6 +45,9 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const DEFAULT_MAX_BLOCKS: u32 = 10_000;
 /// Serialized bytes an export or rendering returns when the options name no limit.
 pub const DEFAULT_MAX_BYTES: u32 = 8_388_608;
+/// Room for what an export writes before the body, so that a body is not parsed in part when its
+/// comments then need all of it.
+const NOTES_BYTES: usize = 1 << 16;
 /// The largest block limit an export accepts.
 pub const MAX_BLOCKS_LIMIT: u32 = 1_000_000;
 /// The largest byte limit an export or rendering accepts.
@@ -777,7 +780,8 @@ impl Resolved {
         let comments = |(path, _): &(String, _)| path.eq_ignore_ascii_case(source::COMMENTS_PART);
         let located =
             self.stories.contains(&StorySelection::Comments) && parts.iter().any(comments);
-        let bytes = self.text_limit.unwrap_or(usize::MAX).min(self.max_bytes);
+        let bytes = self.max_bytes.saturating_sub(NOTES_BYTES);
+        let bytes = self.text_limit.unwrap_or(usize::MAX).min(bytes);
         let size = if located {
             walk::capacity(bytes)
         } else {

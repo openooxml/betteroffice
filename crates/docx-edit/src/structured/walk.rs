@@ -5121,6 +5121,46 @@ mod tests {
     }
 
     #[test]
+    fn a_large_body_with_comments_exports_the_same_and_is_parsed_once() {
+        let options = ExportOptions {
+            max_blocks: Some(1),
+            max_bytes: Some(20_000),
+            stories: Some(vec![StorySelection::Body, StorySelection::Comments]),
+            include_formatting: Some(false),
+            ..ExportOptions::new(RevisionView::Accepted)
+        };
+        let options = Resolved::new(&options).unwrap();
+        let mut unfinished = 0;
+        for size in (0..12)
+            .map(|step| 1_126_000 + step * 250)
+            .chain([1_000_000])
+        {
+            let body = format!(
+                r#"<w:p><w:r><w:t>text</w:t></w:r><w:del w:id="1" w:author="Ann"><w:r><w:delText>{}</w:delText></w:r></w:del></w:p><w:p/><w:p><w:commentRangeStart w:id="0"/><w:r><w:t>remark</w:t></w:r><w:commentRangeEnd w:id="0"/></w:p>"#,
+                "x".repeat(size)
+            );
+            let mut parts = ooxml_opc::unzip_parts(&package(&body)).unwrap();
+            let comments = r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0"><w:p/></w:comment></w:comments>"#;
+            parts.push((COMMENTS_PART.to_owned(), comments.into()));
+            let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+            let export = |blocks| {
+                let (envelope, parts, _, end) =
+                    crate::seed::parse_docx_leading_blocks(&bytes, |_| blocks).unwrap();
+                let export = snapshot(envelope, Some(&parts), &options, end.as_ref()).unwrap();
+                (export, end.is_some())
+            };
+            let whole = export(None).0.structure;
+            let (part, _) = export(Some((2, usize::MAX - 1)));
+            assert!(part.past_end || part.structure == whole, "{size}");
+            unfinished += usize::from(part.past_end);
+            let (chosen, in_part) = export(options.leading_blocks(&parts));
+            assert!(!chosen.past_end && chosen.structure == whole, "{size}");
+            assert_eq!(in_part, size == 1_000_000, "{size}");
+        }
+        assert!((1..12).contains(&unfinished), "{unfinished}");
+    }
+
+    #[test]
     fn markdown_stops_walking_after_the_text_alone_exceeds_the_limit() {
         let doc = EditingDoc::new(2);
         let paragraph = SeedParagraph {

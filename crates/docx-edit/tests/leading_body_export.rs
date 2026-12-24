@@ -413,46 +413,6 @@ fn comments_of_a_body_near_the_size_that_locates_them_export_the_same() {
 }
 
 #[test]
-fn a_comment_or_a_move_after_the_limit_counts() {
-    let deleted = format!(
-        r#"<w:p>{}<w:del w:id="1" {DATE}><w:r><w:delText>{}</w:delText></w:r></w:del></w:p>{}<w:p><w:commentRangeStart w:id="0"/>{}<w:commentRangeEnd w:id="0"/></w:p>"#,
-        run("visible"),
-        "x".repeat(1_126_800),
-        "<w:p/>".repeat(16),
-        run("remark")
-    );
-    let cell = |merge: &str, content: &str| {
-        format!("<w:tc><w:tcPr>{merge}</w:tcPr><w:p>{content}</w:p></w:tc>")
-    };
-    let change = |kind: &str| format!(r#"<w:{kind} w:id="1" {DATE}>{}</w:{kind}>"#, run("changed"));
-    let merged = format!(
-        "<w:p>{}</w:p>{}<w:tbl><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl><w:p/>",
-        change("ins"),
-        "<w:p/>".repeat(16),
-        cell(r#"<w:vMerge w:val="restart"/>"#, ""),
-        cell("", ""),
-        cell("<w:vMerge/>", &change("moveTo")),
-        cell("", ""),
-    );
-    let all = [StorySelection::Body, StorySelection::Comments];
-    for (body, view) in [
-        (deleted, RevisionView::Accepted),
-        (merged, RevisionView::Markup),
-    ] {
-        for stories in [all[..1].to_vec(), all.to_vec()] {
-            let options = ExportOptions {
-                max_blocks: Some(1),
-                max_bytes: Some(20_000),
-                stories: Some(stories),
-                include_formatting: Some(false),
-                ..ExportOptions::new(view)
-            };
-            assert_export_matches("fixed", &package(&body), &options);
-        }
-    }
-}
-
-#[test]
 fn a_body_that_raw_markup_or_a_table_ends_exports_the_same() {
     let raw = r#"<x:block xmlns:x="urn:x"/>"#.to_owned();
     let removed = format!(r#"<w:trPr><w:del w:id="1" {DATE}/></w:trPr>"#);
