@@ -3039,6 +3039,17 @@ fn keeps_body_source(
     let mut ids = BTreeMap::new();
     let gains_paragraphs = saved_paragraphs.len() + written.removed.len()
         > original_paragraphs.len() + written.inserted.len();
+    // A shape in a new paragraph brings the paragraphs of its text along.
+    let take_inserted = |saved_order: &mut std::slice::Iter<'_, ParagraphOccurrence>| {
+        let paragraph = saved_order.next()?;
+        if gains_paragraphs {
+            let (holds, _) = nested_paragraphs(saved, &saved_paragraphs, paragraph)?;
+            if holds > 0 {
+                saved_order.nth(holds - 1)?;
+            }
+        }
+        Some(paragraph.ordinal)
+    };
     let mut skipped_until = 0;
     for paragraph in &original_paragraphs {
         if paragraph.tag.start < skipped_until {
@@ -3049,7 +3060,7 @@ fn keeps_body_source(
             .next_if(|anchor| **anchor == SpliceAnchor::Before(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
         if !written.removed.contains(&ordinal) {
             let saved_paragraph = saved_order.next()?;
@@ -3081,7 +3092,7 @@ fn keeps_body_source(
             .next_if(|anchor| **anchor == SpliceAnchor::After(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
     }
     if saved_order.next().is_some() || anchors.next().is_some() {

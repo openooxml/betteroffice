@@ -628,6 +628,69 @@ fn a_suggested_shape_saves_as_an_insertion_after_the_deleted_text() {
 }
 
 #[test]
+fn a_suggested_shape_over_text_is_one_revision() {
+    for accept in [true, false] {
+        let session = open(&package(&body()));
+        let receipt = insert_shape(&session, "Epsilon", 0, 7, RECTANGLE, Some(REVIEWER)).unwrap();
+        let receipt: Value = serde_json::from_str(&receipt).unwrap();
+        let target = serde_json::json!({ "revisionId": receipt["revisionId"] }).to_string();
+        if accept {
+            session.accept_change(&target).unwrap();
+        } else {
+            session.reject_change(&target).unwrap();
+        }
+        let xml = document_xml(&save(&session).bytes);
+        assert!(
+            !xml.contains("<w:del ") && !xml.contains("<w:ins "),
+            "{xml}"
+        );
+        assert_eq!(xml.contains("Epsilon"), !accept, "{xml}");
+        assert_eq!(xml.contains("Label"), accept, "{xml}");
+    }
+}
+
+#[test]
+fn a_text_box_in_a_new_paragraph_saves() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    for at in [7, 0] {
+        session
+            .split_paragraph("body", &epsilon, at, None, None)
+            .unwrap();
+    }
+    let source = document_xml(&package(&body()));
+    let text_box = r#"{"preset":"textBox","width":914400,"height":914400,"text":"First"}"#;
+    for prefix in ["Epsilon", " plain"] {
+        insert_shape(&session, prefix, 0, 0, text_box, None).unwrap();
+    }
+    let xml = document_xml(&save(&session).bytes);
+    assert_eq!(xml.matches("<wps:txbx>").count(), 2, "{xml}");
+    let head = &source[..source.find(r#"<w:p w14:paraId="1A000005""#).unwrap()];
+    assert!(xml.starts_with(head) && xml.contains(UNTOUCHED), "{xml}");
+}
+
+#[test]
+fn a_shape_whose_source_cannot_be_read_back_is_refused() {
+    let choice = &ALTERNATE[ALTERNATE.find("<mc:Choice").unwrap()..];
+    let choice = &choice[..choice.find("<mc:Fallback>").unwrap()];
+    let twice = ALTERNATE.replace(choice, &format!("{choice}{choice}"));
+    let unnumbered = twice.replace(r#"id="7" name="Box""#, r#"name="Box""#);
+    for shape in [twice, unnumbered] {
+        let source = package(&body().replace(ALTERNATE, &shape));
+        let session = open(&source);
+        let beta = key(&session, "body", "Beta");
+        let error = session
+            .set_shape_at("body", &beta, 18, r#"{"width":1828800}"#)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid shape: the file holds it in a form that cannot be changed"
+        );
+        assert_eq!(save(&session).bytes, source);
+    }
+}
+
+#[test]
 fn a_shape_from_the_file_changes_in_one_step() {
     let source = package(&body());
     let session = open(&source);

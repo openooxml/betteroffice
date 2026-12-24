@@ -248,9 +248,9 @@ impl EditSessionCore {
         let shape = self.shape_value(&at)?;
         let refuse = |reason: &str| EngineError::message(format!("invalid shape: {reason}"));
         let mut source = None;
-        // A shape that was read from a file has an ID; a new one has none yet.
+        // A shape that was read from a file has an ID and a name; a new one has neither yet.
         if shape.pointer("/drawingModel/shapeSource").is_none()
-            && shape.get("id").is_some_and(Value::is_string)
+            && (shape["id"].is_string() || shape["name"].is_string())
         {
             let index = doc
                 .source_index()
@@ -262,9 +262,11 @@ impl EditSessionCore {
                 .para_at(at.index)
                 .map(|para| para.para_id.to_string())
                 .unwrap_or_default();
-            source = index
-                .shape_source(&at.story, &key, &model)
-                .map_err(refuse)?;
+            source = Some(
+                index
+                    .shape_source(&at.story, &key, &model)
+                    .map_err(refuse)?,
+            );
         }
         let Some(changed) =
             change_shape(&shape, source.as_deref(), &change).map_err(EngineError::message)?

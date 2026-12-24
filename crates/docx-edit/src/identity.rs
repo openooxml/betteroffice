@@ -721,13 +721,13 @@ impl SourceIndex {
     }
 
     /// The XML the package holds for `shape`, looked for in the paragraph `key` first, then in its
-    /// story's part, then anywhere. `Ok(None)` when the package never held the shape.
+    /// story's part, then anywhere. Refused when it is not found in a form that can be changed.
     pub(crate) fn shape_source(
         &self,
         story: &str,
         key: &str,
         shape: &docx_parse::shape::Shape,
-    ) -> Result<Option<String>, &'static str> {
+    ) -> Result<String, &'static str> {
         use docx_parse::serializer::shape_edit::find_shape_sources;
 
         let root = crate::structured::source::story_root(story);
@@ -761,7 +761,7 @@ impl SourceIndex {
         if let Some(((part, ordinal), _)) = self.view_of(key)
             && let Some(source) = search(part, Some(ordinal))?
         {
-            return Ok(Some(source));
+            return Ok(source);
         }
         for part in own
             .into_iter()
@@ -771,13 +771,14 @@ impl SourceIndex {
                 if Some(part) != own && source.contains(" r:") {
                     return Err("it uses a picture or link of another part");
                 }
-                return Ok(Some(source));
+                return Ok(source);
             }
         }
-        if differs {
-            return Err("the file holds it in another form");
-        }
-        Ok(None)
+        Err(if differs {
+            "the file holds it in another form"
+        } else {
+            "the file holds it in a form that cannot be changed"
+        })
     }
 
     pub(crate) fn run_size_source(&self, key: &str, story: &str) -> Option<Arc<ParagraphSizes>> {

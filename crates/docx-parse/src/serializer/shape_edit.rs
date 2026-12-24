@@ -1229,8 +1229,19 @@ impl Drawing {
         }
     }
 
+    /// Removes from a `v:stroke` what it sets over the attributes of its shape.
+    fn drop_stroke_attrs(&mut self, names: &[&str]) -> Edit {
+        for name in names {
+            if let Some(stroke) = self.first(self.vml()?, &["v:stroke"]) {
+                self.set_attr(stroke, name, None)?;
+            }
+        }
+        Ok(())
+    }
+
     fn vml_outline(&mut self, before: Option<&ShapeOutline>, after: Option<&ShapeOutline>) -> Edit {
         let shape = self.vml()?;
+        self.drop_stroke_attrs(&["on"])?;
         let Some(outline) = after else {
             self.set_attr(shape, "strokecolor", None)?;
             return self.set_attr(shape, "stroked", Some("f"));
@@ -1239,6 +1250,7 @@ impl Drawing {
         // A theme color is never new here, and the older copy already has its value.
         if let Some(hex) = vml_color(outline.color.as_ref()) {
             self.set_attr(shape, "strokecolor", Some(&hex))?;
+            self.drop_stroke_attrs(&["color", "opacity"])?;
         }
         if let Some(width) = outline
             .width
@@ -1246,6 +1258,7 @@ impl Drawing {
         {
             let weight = format!("{}pt", js_number(points(width)));
             self.set_attr(shape, "strokeweight", Some(&weight))?;
+            self.drop_stroke_attrs(&["weight"])?;
         }
         let dash = outline.style.as_deref().filter(|dash| *dash != "solid");
         let end = |end: &Option<LineEnd>| {
@@ -1643,6 +1656,45 @@ mod tests {
         }
         assert!(changed(SHAPE, &read.to_string()).unwrap().is_none());
         assert!(changed(SHAPE, "{}").unwrap().is_none());
+    }
+
+    #[test]
+    fn an_older_stroke_does_not_override_the_new_outline() {
+        let stroke = |attributes: &str| {
+            SHAPE.replace(
+                "<v:textbox>",
+                &format!("<v:stroke{attributes}/><v:textbox>"),
+            )
+        };
+        let own = stroke(
+            r#" on="f" color="red" opacity=".5" weight="3pt" miterlimit="4" joinstyle="miter""#,
+        );
+        let change = r#"{"outline":{"color":"00B050","width":25400}}"#;
+        let (_, xml) = changed(&own, change).unwrap().unwrap();
+        assert!(
+            xml.contains(r#"<v:stroke miterlimit="4" joinstyle="miter"/>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r##"strokecolor="#00b050" strokeweight="2pt""##),
+            "{xml}"
+        );
+
+        let (_, xml) = changed(&own, r#"{"outline":{"dash":"dash"}}"#)
+            .unwrap()
+            .unwrap();
+        assert!(
+            xml.contains(r#"color="red" opacity=".5" weight="3pt""#),
+            "{xml}"
+        );
+
+        let (_, xml) = changed(&stroke(r#" on="t" color="red""#), r#"{"outline":null}"#)
+            .unwrap()
+            .unwrap();
+        assert!(
+            xml.contains(r#"stroked="f""#) && !xml.contains(r#"on="t""#),
+            "{xml}"
+        );
     }
 
     #[test]
