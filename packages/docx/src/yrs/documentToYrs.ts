@@ -1269,7 +1269,7 @@ function trackedToUnits(
       opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
-    } else if (inControl || child.type === 'inlineSdt' || hasTrackedControlContent(child)) {
+    } else if (inControl || child.type === 'inlineSdt' || child.type === 'simpleField' || child.type === 'complexField' || hasTrackedControlContent(child)) {
       const nested = inlineContainerUnits(child, styleFormatting, styleResolver, opaqueSequences, inControl);
       const attrs = marksToYrsAttrs([mark]);
       units.push(...nested.map((unit) => ({
@@ -1765,7 +1765,7 @@ function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphTok
       item.type === 'moveFrom' ||
       item.type === 'moveTo'
     ) {
-      for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
+      inlineTokens(item.content.filter(child => child.type === 'run' || child.type === 'simpleField' || child.type === 'complexField') as ParagraphContent[], tokens);
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
 }

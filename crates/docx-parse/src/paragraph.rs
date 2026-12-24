@@ -602,7 +602,7 @@ fn parse_paragraph_contents(
         let scopes = [scopes, inner.as_slice()].concat();
         let normalized;
         let child = if tracked_context == TrackedContext::Deletion
-            && (in_control || matches!(child.local_name(), "r" | "sdt"))
+            && (in_control || matches!(child.local_name(), "r" | "sdt" | "fldSimple"))
         {
             normalized = normalize_deletion_element(child);
             &normalized
@@ -785,9 +785,16 @@ fn parse_paragraph_contents(
                 let content = if in_control {
                     filter_field_inline(content, true)
                 } else {
+                    let closed = closes_its_fields(child);
                     content
                         .into_iter()
                         .filter_map(|content| match content {
+                            ParagraphContent::Inline(node @ InlineNode::SimpleField(_)) => {
+                                Some(node)
+                            }
+                            ParagraphContent::Inline(node @ InlineNode::ComplexField(_)) => {
+                                closed.then_some(node)
+                            }
                             ParagraphContent::Inline(
                                 node @ (InlineNode::Run(_)
                                 | InlineNode::Hyperlink(_)
@@ -1191,6 +1198,23 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
             _ => None,
         })
         .collect()
+}
+
+/// Whether every complex field that opens in `element` also ends there.
+fn closes_its_fields(element: &XmlElement) -> bool {
+    fn open(element: &XmlElement) -> i32 {
+        let own = match element.attribute(Some("w"), "fldCharType") {
+            Some("begin") => 1,
+            Some("end") => -1,
+            _ => 0,
+        };
+        let children = element.children.iter().map(|node| match node {
+            XmlNode::Element(child) => open(child),
+            _ => 0,
+        });
+        own + children.sum::<i32>()
+    }
+    open(element) == 0
 }
 
 fn holds_field(element: &XmlElement) -> bool {

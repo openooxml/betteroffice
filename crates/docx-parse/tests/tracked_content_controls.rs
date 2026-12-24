@@ -158,7 +158,7 @@ fn tracked_control_children_preserve_fields_and_math() {
 }
 
 #[test]
-fn deleted_links_write_deleted_text_and_simple_fields_are_dropped() {
+fn deleted_links_and_simple_fields_write_deleted_text() {
     let content = format!(
         "{}{}{}",
         run("Deleted", true),
@@ -168,9 +168,10 @@ fn deleted_links_write_deleted_text_and_simple_fields_are_dropped() {
     let original = package(&tracked("del", &content));
     let model = parse(&original);
     let children = model[0]["content"][0]["content"].as_array().unwrap();
-    assert_eq!(children.len(), 2);
+    assert_eq!(children.len(), 3);
     assert_eq!(children[0]["type"], "run");
     assert_eq!(children[1]["type"], "hyperlink");
+    assert_eq!(children[2]["type"], "simpleField");
     let saved = repack(&original, model);
     let xml = ooxml_opc::unzip_parts(&saved)
         .unwrap()
@@ -183,7 +184,9 @@ fn deleted_links_write_deleted_text_and_simple_fields_are_dropped() {
     assert!(xml.contains(
         r#"<w:hyperlink w:anchor="target"><w:r><w:delText>Linked</w:delText></w:r></w:hyperlink>"#
     ));
-    assert!(!xml.contains("<w:fldSimple"));
+    assert!(xml.contains(
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:delText>Field</w:delText></w:r></w:fldSimple>"#
+    ));
 }
 
 fn repacked_document(original: &[u8]) -> (serde_json::Value, String) {
@@ -286,4 +289,48 @@ fn a_text_box_in_a_deleted_link_keeps_its_live_text() {
     let xml = String::from_utf8(xml).unwrap();
     assert!(!xml.contains("<w:delText>Boxed"), "{xml}");
     assert!(xml.contains("Boxed"), "{xml}");
+}
+
+#[test]
+fn a_field_in_a_revision_round_trips() {
+    for (tag, kind) in REVISIONS {
+        let deleted = matches!(tag, "del" | "moveFrom");
+        let code = if deleted { "delInstrText" } else { "instrText" };
+        let char = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let result = run("7", deleted);
+        let simple = format!(r#"<w:fldSimple w:instr="PAGE">{result}</w:fldSimple>"#);
+        let complex = format!(
+            "{}<w:r><w:{code}>PAGE</w:{code}></w:r>{}{result}{}",
+            char("begin"),
+            char("separate"),
+            char("end")
+        );
+        for (field, name) in [(simple, "simpleField"), (complex, "complexField")] {
+            let original = package(&tracked(tag, &field));
+            let model = parse(&original);
+            assert_eq!(model[0]["content"][0]["type"], kind);
+            assert_eq!(model[0]["content"][0]["content"][0]["type"], name);
+            assert_eq!(model[0]["content"][0]["content"][0]["instruction"], "PAGE");
+            let saved = ooxml_opc::unzip_parts(&repack(&original, model)).unwrap();
+            let (_, xml) = saved
+                .iter()
+                .find(|(path, _)| path == "word/document.xml")
+                .unwrap();
+            let xml = std::str::from_utf8(xml).unwrap();
+            assert!(xml.contains(&format!("{field}</w:{tag}>")), "{xml}");
+        }
+    }
+}
+
+#[test]
+fn a_field_that_ends_outside_its_revision_keeps_only_its_text() {
+    let open = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let close = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let model = parse(&package(&format!(
+        "{}{}",
+        tracked("ins", open),
+        tracked("ins", &format!("{}{close}", run("7", false)))
+    )));
+    assert_eq!(model[0]["content"][0]["content"], json!([]));
+    assert_eq!(model[0]["content"][1]["content"][0]["type"], "run");
 }

@@ -1448,6 +1448,12 @@ fn serialize_tracked_change(
                     upcoming.look_ahead(index, context);
                     serialize_inline_node(item, context)?
                 }
+                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => {
+                    context.deletion = deletion;
+                    let result = serialize_inline_node(item, context);
+                    context.deletion = false;
+                    result?
+                }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
                 InlineNode::Hyperlink(link) => {
                     context.deletion = element == "w:del" && holds_only_text(link);

@@ -33,7 +33,6 @@ const t = (value: string) => run(`<w:t xml:space="preserve">${value}</w:t>`);
 const dt = (value: string) => run(`<w:delText xml:space="preserve">${value}</w:delText>`);
 const BREAK = run('<w:br/>');
 const COMMENT_REFERENCE = run('<w:commentReference w:id="5"/>');
-const SIMPLE_FIELD = `<w:fldSimple w:instr=" PAGE ">${t('1')}</w:fldSimple>`;
 const MATH = '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>';
 const COMMENTED = '<w:commentRangeStart w:id="5"/><w:r><w:t>noted</w:t></w:r><w:commentRangeEnd w:id="5"/>';
 
@@ -294,13 +293,105 @@ describe('a line break and a comment reference inside a tracked change', () => {
     }
   });
 
-  it('a field and an equation inside a tracked insertion are not yet kept after typing elsewhere in the paragraph', async () => {
-    const source = paragraph(tracked(INS, `${t('left')}${SIMPLE_FIELD}${MATH}${t('right')}`));
+  it('an equation inside a tracked insertion is not yet kept after typing elsewhere in the paragraph', async () => {
+    const source = paragraph(tracked(INS, `${t('left')}${MATH}${t('right')}`));
     const xml = part(await typedAndSaved(docx(source), 'X'), 'word/document.xml');
     expect(render(body(xml))).toBe('XHeadleftright tail');
     expect(trackedContent(xml, INS).content).toBe('leftright');
-    expect(count(xml, /<w:fldSimple\b/g)).toBe(0);
     expect(count(xml, /<m:oMath\b/g)).toBe(0);
+  });
+});
+
+describe('a field inside a tracked change', () => {
+  const char = (type: string) => run(`<w:fldChar w:fldCharType="${type}"/>`);
+  const complex = (deleted: boolean, result = '7') => {
+    const code = deleted ? 'delInstrText' : 'instrText';
+    return `${char('begin')}${run(`<w:${code} xml:space="preserve"> NUMPAGES </w:${code}>`)}${char('separate')}${(deleted ? dt : t)(result)}${char('end')}`;
+  };
+  const simple = (deleted: boolean) => `<w:fldSimple w:instr=" PAGE ">${(deleted ? dt : t)('7')}</w:fldSimple>`;
+  const codes = (xml: string) => [...xml.matchAll(/<w:(?:instrText|delInstrText)\b[^>]*>[^<]*|w:instr="[^"]*"|w:fldCharType="\w+"/g)]
+    .map(([code]) => code.replace(' xml:space="preserve"', ''));
+
+  for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const [name, field] of [['PAGE', simple], ['NUMPAGES', complex]] as const) {
+    const deleted = change.kind === 'deletion', text = textFor(change);
+    const inner = `${text('left')}${field(deleted)}${text('right')}`;
+    for (const [mode, suggesting] of MODES) {
+      it(`${name} stays in w:${change.tag} ${mode}`, async () => {
+        let bytes = docx(paragraph(tracked(change, inner)));
+        for (const typed of ['X', 'Y']) {
+          bytes = await typedAndSaved(bytes, typed, suggesting);
+          const xml = part(bytes, 'word/document.xml');
+          const wrapper = trackedContent(xml, change);
+          expect(wrapper.content).toBe('left7right');
+          expect(codes(wrapper.raw)).toEqual(codes(inner));
+          expect(codes(xml)).toEqual(codes(inner));
+          expect(count(wrapper.raw, deleted ? /<w:t\b/g : /<w:delText\b/g)).toBe(0);
+        }
+      });
+    }
+  }
+
+  for (const change of [INS, DEL]) for (const resolution of ['accept', 'reject'] as const) {
+    it(`${resolution} of w:${change.tag} ${(change === INS) === (resolution === 'accept') ? 'keeps' : 'removes'} the field`, async () => {
+      for (const field of [simple, complex]) {
+        const text = textFor(change);
+        const saved = await resolvedAndSaved(docx(paragraph(tracked(change, `${text('left')}${field(change === DEL)}`))), change, resolution);
+        const xml = part(saved, 'word/document.xml');
+        const kept = (change === INS) === (resolution === 'accept');
+        expect(render(body(xml))).toBe(kept ? 'Headleft7 tail' : 'Head tail');
+        expect(codes(xml)).toEqual(kept ? codes(field(false)) : []);
+        expect(count(xml, /<w:(?:ins|del|delText|delInstrText)\b/g)).toBe(0);
+      }
+    });
+  }
+
+  it('comes back when accepting its deletion is undone, and goes again on redo', async () => {
+    for (const field of [simple, complex]) {
+      const session = await opened(docx(paragraph(tracked(DEL, field(true)))));
+      const saved = async () => codes(part(await save(session), 'word/document.xml'));
+      session.beginUndoCapture();
+      session.acceptChange({ revisionId: session.listRevisions()[0]!.revisionId });
+      expect(await saved()).toEqual([]);
+      expect(session.undo()).toBe(true);
+      expect(await saved()).toEqual(codes(field(true)));
+      expect(session.redo()).toBe(true);
+      expect(await saved()).toEqual([]);
+    }
+  });
+
+  it('is kept when a suggestion deletes the text around it', async () => {
+    for (const field of [simple, complex]) {
+      const session = await opened(docx(paragraph(field(false))));
+      const { paraId } = session.paragraphs('body')[0]!;
+      session.deleteRange({ story: 'body', start: { paraId, offset: 2 }, end: { paraId, offset: 7 } }, SUGGESTER);
+      const xml = part(await save(session), 'word/document.xml');
+      const deleted = [...xml.matchAll(/<w:del\b[^>]*>([\s\S]*?)<\/w:del>/g)].map(([, content]) => content).join('');
+      expect(render(deleted)).toBe('ad7 t');
+      expect(codes(deleted)).toEqual(codes(field(true)));
+      expect(codes(xml)).toEqual(codes(field(true)));
+    }
+  });
+
+  it('keeps only its text when its parts sit in separate insertions', async () => {
+    const parts = [`${char('begin')}${run('<w:instrText> PAGE </w:instrText>')}${char('separate')}`, `${t('7')}${char('end')}`];
+    const xml = part(await typedAndSaved(docx(paragraph(parts.map(inner => tracked(INS, inner)).join(''))), 'X'), 'word/document.xml');
+    expect(render(body(xml))).toBe('XHead7 tail');
+    expect(codes(xml)).toEqual([]);
+    expect(count(xml, /<w:fldChar\b/g)).toBe(0);
+  });
+
+  it('both seeders read the same field', async () => {
+    for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const field of [simple, complex]) {
+      const bytes = docx(paragraph(tracked(change, field(change.kind === 'deletion'))));
+      const engine = await createYrsSession({ clientId: (clientId += 1) });
+      const projected = await createYrsSession({ clientId: (clientId += 1) });
+      sessions.push(engine, projected);
+      engine.seedFromDocx(bytes);
+      documentToYrs(projected, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
+      const read = (session: YrsSession) => session.storySegments('body').filter(segment => segment.kind === 'embed');
+      expect(read(engine)).toHaveLength(1);
+      expect(read(projected)).toEqual(read(engine));
+    }
   });
 });
 
