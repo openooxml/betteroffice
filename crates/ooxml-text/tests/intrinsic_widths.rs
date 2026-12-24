@@ -28,6 +28,7 @@ fn measured_widths(runs: serde_json::Value, attrs: serde_json::Value) -> ((f32, 
         floating_zones: None,
         paragraph_y_offset: None,
         authoritative_shaping: input.authoritative_shaping,
+        in_table_cell: false,
     };
     let intrinsic = measure_intrinsic_widths(&store, &request).unwrap();
     let measured = measure_paragraph(&store, &input).unwrap();
@@ -70,6 +71,19 @@ fn a_word_across_run_boundaries_stays_unbreakable() {
     .1;
     assert!((minimum - a - b).abs() < 0.001);
     assert_eq!(minimum, maximum);
+}
+
+#[test]
+fn digit_hyphen_breaks_require_one_run() {
+    for (left, right) in [("1998-", "09"), ("1998", "-09")] {
+        let (minimum, maximum) = widths(
+            json!([{"kind": "text", "text": left}, {"kind": "text", "text": right}]),
+            json!({}),
+        );
+        assert_eq!(minimum, maximum, "{left:?} | {right:?}");
+    }
+    let (minimum, maximum) = widths(json!([{"kind": "text", "text": "1998-09"}]), json!({}));
+    assert!(minimum < maximum);
 }
 
 #[test]

@@ -1,4 +1,5 @@
-import { createDisplayListQueries, effectiveZoom, loadRustDisplayListQueryEngine, type DisplayListQueries, type DisplayListRect } from '@betteroffice/docx/layout/render';
+import { paragraphDelta, paragraphScroll, type ParagraphScroll } from '../internals/paragraphScroll';
+import { createDisplayListQueries, effectiveZoom, loadRustDisplayListQueryEngine, type DisplayListQueries, type DisplayListRect, type RustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
 import { createRenderedDomContext, type DisplayListPageProjector } from '@betteroffice/docx/plugin-api/RenderedDomContext';
 import { anchorFailure, type DocxReservationsPayload, type ProposalGeometryTarget } from '@betteroffice/docx/yrs';
 import { hiddenBoundary, visibleViewport, overlayProjector, pageBuilt, pageRectOf, placeDrawing, placeRepeated, placeReservation, registerReservationReader, SELECTION_ANCHOR_WAIT_MS, toOverlayRect, unbuiltPagesOf } from '../../../plugins/geometry';
@@ -25,11 +26,23 @@ export function workerReadRefusal(controller: Pick<ReturnType<typeof createPeerl
 
 /** Reservation boxes answer from the frame carrying their owner's set. */
 export function createWorkerPluginGeometry(controller: ReturnType<typeof createPeerlessShellController>, pages: () => HTMLElement | null, layer: () => HTMLElement | null, changed: () => void,
-  navigate?: (target: { story: string; paraId: string }, focus: boolean, expectVersion: string) => Promise<boolean>, reservations: () => DocxReservationsPayload | null = () => null, viewport?: (layer: HTMLElement) => DocxPluginRect, beforeRead?: () => void) {
+  navigate?: (target: { story: string; paraId: string }, focus: boolean, expectVersion: string, alignment?: ParagraphScroll) => Promise<boolean>, reservations: () => DocxReservationsPayload | null = () => null, viewport?: (layer: HTMLElement) => DocxPluginRect, beforeRead?: () => void) {
   type Read = Exclude<DocxGeometryTarget, { kind: 'proposal' | 'reservation' | 'selection' }>;
   type ReadAll = (targets: readonly DocxGeometryTarget[], retry: boolean, owner?: string, deadline?: number) => Promise<DocxAnchorGeometryResult[]>;
-  let current: { frame: PeerlessFrameGeometry; version: number; pixelRatio: number; layout: DocxPluginLayout; geometry: DocxPluginGeometry; queries: DisplayListQueries; reservations: DocxReservationsPayload | null;
-    readAll: ReadAll } | null = null;
+  interface BuiltGeometry {
+    frame: PeerlessFrameGeometry;
+    version: number;
+    pixelRatio: number;
+    layout: DocxPluginLayout;
+    geometry: DocxPluginGeometry;
+    queries: DisplayListQueries;
+    native: RustDisplayListQueryEngine;
+    reservations: DocxReservationsPayload | null;
+    readAll: ReadAll;
+    hold?: { live: boolean };
+  }
+  let current: BuiltGeometry | null = null;
+  let holdQueries: { frame: PeerlessFrameGeometry; queries: DisplayListQueries } | null = null;
   let repaint: { frame: PeerlessFrameGeometry; next: PeerlessFrameGeometry; same: boolean } | null = null;
   let displaySelection: DocxPluginSelection['displayRange'] = null;
   let selectionRead: { key: string; mapped?: ProposalGeometryTarget; focus?: ProposalGeometryTarget; read: Promise<boolean>; failed: boolean } | null = null;
@@ -168,9 +181,14 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
     entry.requested.set(key, entry.batch.read);
     return entry.batch.read;
   };
+  const disposeHoldQueries = () => {
+    holdQueries?.queries.dispose();
+    holdQueries = null;
+  };
   const clear = () => {
     generation++;
     const hadGeometry = !!current || !!answers;
+    disposeHoldQueries();
     current?.queries.dispose(); current = null; answers = null; displaySelection = null; selectionRead = null; repaint = null;
     if (hadGeometry) publish();
   };
@@ -190,10 +208,30 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       await requestSelection();
       return;
     }
-    const native = await loadRustDisplayListQueryEngine();
-    if (request !== generation || controller.getSnapshot().view?.geometry !== frame) return;
-    const review = controller.describedReview() ?? await controller.review();
-    if (request !== generation || controller.getSnapshot().view?.geometry !== frame) return;
+    const previous = current;
+    const hold: BuiltGeometry['hold'] = previous && previous.frame !== frame ? (previous.hold = { live: true }) : undefined;
+    try {
+      const native = await loadRustDisplayListQueryEngine();
+      if (request !== generation || controller.getSnapshot().view?.geometry !== frame) return;
+      const review = controller.describedReview() ?? await controller.review();
+      if (request !== generation || controller.getSnapshot().view?.geometry !== frame) return;
+      const built = build(view, frame, container, overlay, zoom, native, review);
+      current?.queries.dispose();
+      disposeHoldQueries();
+      current = built;
+    } finally {
+      if (hold && current === previous && previous?.hold === hold) {
+        hold.live = false;
+        disposeHoldQueries();
+        publish();
+      }
+    }
+    displaySelection = null;
+    publish();
+    await requestSelection();
+  };
+  const build = (view: PeerlessViewSnapshot, frame: PeerlessFrameGeometry, container: HTMLElement, overlay: HTMLElement, zoom: number,
+    native: RustDisplayListQueryEngine, review: Awaited<ReturnType<typeof controller.review>>): BuiltGeometry => {
     const queries = createDisplayListQueries({ pages: frame.pages.map(page => page.displayPage!).filter(Boolean) }, native);
     const layout: DocxPluginLayout = { id: `${view.identity.session}:${view.version}:${frame.frameEpoch}`, version: review.version, previewVersion: review.previewVersion,
       reservationsVersion: frame.reservations?.version ?? null, zoom, pageCount: frame.pages.length };
@@ -239,16 +277,56 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
           pageRect: toLayer(bounds), ...(unbuiltPages.length ? { unbuiltPages } : {}) };
       },
     });
+    const holdReservation = (owner: string, id: string, measured: ReturnType<typeof measure>): DocxAnchorGeometryResult => {
+      const snapshot = controller.getSnapshot();
+      const view = snapshot.view;
+      const next = view?.geometry;
+      const source = current;
+      if (snapshot.status !== 'ready' || !view || !next || !pages() || !layer() || !sameView(view.identity, frame.identity) || next === frame ||
+        workerDocumentVersion(view) !== frame.documentVersion || (next.documentVersion !== undefined && next.documentVersion !== frame.documentVersion) ||
+        controller.ref.getZoom() !== layout.zoom || source?.layout !== layout || globalThis.devicePixelRatio !== source.pixelRatio ||
+        next.reservations?.key !== frame.reservations?.key || next.reservations?.version !== frame.reservations?.version ||
+        source.hold?.live === false) return unavailable();
+      const reported = reviewVersionOf(view);
+      if (reported.version !== layout.version || reported.previewVersion !== layout.previewVersion) return unavailable();
+      const result = placeReservation(repeatedOf(measured), owner, id);
+      if (!result.ok) return unavailable();
+      if (holdQueries?.frame !== next) {
+        disposeHoldQueries();
+        const pages = next.pages.map(({ displayPage, bounds: { width, height } }, pageIndex) =>
+          displayPage ?? { pageIndex, width, height, primitives: [], unbuilt: true });
+        holdQueries = { frame: next, queries: createDisplayListQueries({ pages }, source.native) };
+      }
+      const nextQueries = holdQueries.queries;
+      const held = placeReservation({
+        queries: nextQueries, unavailable,
+        complete: () => !next.layoutProvisional,
+        pending: pageIndex => !pageBuilt(nextQueries, pageIndex),
+        respond(rects) {
+          const samePages = rects.length === result.rects.length && rects.every(({ pageIndex }, index) => {
+            const before = frame.pages[pageIndex];
+            const after = next.pages[pageIndex];
+            return pageIndex === result.rects[index]!.pageIndex && !!before && !!after && before.page.pageId === after.page.pageId &&
+              before.bounds.x === after.bounds.x && before.bounds.y === after.bounds.y &&
+              before.bounds.width === after.bounds.width && before.bounds.height === after.bounds.height;
+          });
+          return samePages ? result : unavailable();
+        },
+      }, owner, id);
+      return held.ok ? held : unavailable();
+    };
     /** `owner`'s reservation `id` as this frame lays it out: its boxes, or the anchor a `hide` leaves a boundary at. */
     const reserved = (owner: string, id: string, measured: ReturnType<typeof measure>): { result: DocxAnchorGeometryResult } | { hide: Read } => {
-      if (!shown()) return { result: unavailable() };
+      const visible = shown();
       const sent = reservations();
       const item = sent?.sets.find(set => set.owner === owner)?.items.find(entry => entry.id === id);
+      if (!visible && (!item || item.kind === 'hide')) return { result: unavailable() };
       if (sent?.key !== undefined && !item) return { result: anchorFailure('missing-target', 'The reservation did not resolve') };
       if (sent ? sent.key === undefined || (frame.reservations?.key !== sent.key && !sameReservationOwner(laidReservations ? { payload: laidReservations } : null, { payload: sent }, owner))
         : frame.reservations !== undefined) return { result: unavailable() };
       if (!item) return { result: anchorFailure('missing-target', 'The reservation did not resolve') };
-      return item.kind === 'hide' ? { hide: item.anchor } : { result: placeReservation(repeatedOf(measured), owner, id) };
+      return item.kind === 'hide' ? { hide: item.anchor }
+        : { result: visible ? placeReservation(repeatedOf(measured), owner, id) : holdReservation(owner, id, measured) };
     };
     const answer = (target: DocxGeometryTarget, request: boolean, measured = measure(), owner?: string, hide = false): DocxAnchorGeometryResult => {
       beforeRead?.();
@@ -366,12 +444,11 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       get: (owner, id) => answer({ kind: 'reservation', id }, true, measure(), owner),
       read: (owner, targets) => readAll(targets, true, owner),
     });
-    current?.queries.dispose();
-    current = { frame, version: view.version, pixelRatio: globalThis.devicePixelRatio, layout, geometry, queries, reservations: laidReservations, readAll }; displaySelection = null; publish();
-    await requestSelection();
+    return { frame, version: view.version, pixelRatio: globalThis.devicePixelRatio, layout, geometry, queries, native, reservations: laidReservations, readAll };
   };
   const navigation: DocxPluginNavigation = {
     async scrollToParagraph(target, options) {
+      const alignment = paragraphScroll(options);
       const identity = controller.getSnapshot().view?.identity;
       const check = () => {
         const snapshot = controller.getSnapshot();
@@ -387,7 +464,8 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       check();
       if (typeof resolved === 'string') return { ok: false, failure: { code: resolved === 'ambiguous-target' ? 'ambiguous-target' : resolved === 'unsupported' ? 'unsupported' : 'missing-target', message: resolved } };
       if (navigate) {
-        const revealed = await navigate(target, options.focus === true, token.version);
+        const revealed = alignment ? await navigate(target, options.focus === true, token.version, alignment)
+          : await navigate(target, options.focus === true, token.version);
         check();
         if (!revealed) return { ok: false, failure: { code: 'layout-unavailable', message: 'The paragraph could not be presented' } };
         if (options.focus) controller.ref.focus();
@@ -407,7 +485,8 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       const scroller = container.closest<HTMLElement>('.docx-editor__scroll-container');
       if (!scroller) return { ok: false, failure: { code: 'layout-unavailable', message: 'The scroll container is unavailable' } };
       check();
-      scroller.scrollTop += container.getBoundingClientRect().top - scroller.getBoundingClientRect().top + (page.bounds.y + rect.y) * source.layout.zoom - 24;
+      const top = container.getBoundingClientRect().top - scroller.getBoundingClientRect().top + (page.bounds.y + rect.y) * source.layout.zoom;
+      scroller.scrollTop += alignment ? paragraphDelta(top, rect.height * source.layout.zoom, scroller.clientHeight, alignment) : top - 24;
       if (options.focus) controller.ref.focus();
       return { ok: true };
     },
@@ -440,6 +519,6 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       for (const listener of listeners) listener();
     },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    dispose() { generation++; current?.queries.dispose(); current = null; displaySelection = null; selectionRead = null; answers = null; repaint = null; listeners.clear(); },
+    dispose() { generation++; disposeHoldQueries(); current?.queries.dispose(); current = null; displaySelection = null; selectionRead = null; answers = null; repaint = null; listeners.clear(); },
   };
 }

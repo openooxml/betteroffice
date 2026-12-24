@@ -57,6 +57,27 @@ export function createFramePresentation(
   let stalled = false;
   let reported = false;
 
+  const visualViewport = typeof window === 'undefined' ? undefined : window.visualViewport;
+  let geometryForImageRendering = options.viewStore.getSnapshot().geometry;
+  function updateImageRendering(): void {
+    if (disposed) return;
+    const { geometry } = options.viewStore.getSnapshot();
+    geometryForImageRendering = geometry;
+    const rasterScale = !visualViewport || visualViewport.scale === 1 ? geometry?.rasterScale : undefined;
+    for (const [canvas, { page }] of authoritative) {
+      const bounds = rasterScale ? geometry?.pages.find((item) => item.page.pageId === page.pageId)?.bounds : undefined;
+      if (rasterScale && bounds && canvas.width / rasterScale === bounds.width && canvas.height / rasterScale === bounds.height) {
+        canvas.style?.setProperty('image-rendering', 'pixelated');
+      } else {
+        canvas.style?.removeProperty('image-rendering');
+      }
+    }
+  }
+  const unsubscribeGeometry = options.viewStore.subscribe(() => {
+    if (options.viewStore.getSnapshot().geometry !== geometryForImageRendering) updateImageRendering();
+  });
+  visualViewport?.addEventListener('resize', updateImageRendering);
+
   function rearm(): void {
     requests = FULL_FRAME_REQUESTS;
     stalled = false;
@@ -107,7 +128,10 @@ export function createFramePresentation(
     if (next) {
       retainBitmap(next.bitmap, owner);
       authoritative.set(canvas, next);
-    } else authoritative.delete(canvas);
+    } else {
+      authoritative.delete(canvas);
+      canvas.style?.removeProperty('image-rendering');
+    }
     if (previous && ![...authoritative.values()].some(({ bitmap }) => bitmap === previous.bitmap)) {
       releaseBitmap(previous.bitmap, owner);
     }
@@ -244,6 +268,7 @@ export function createFramePresentation(
       options.echoPainter.disable('reconcile');
       for (const [canvas, { bitmap }] of authoritative) repaint(canvas, bitmap.width, bitmap.height, bitmap);
     }
+    updateImageRendering();
     coverage = frame.coversThroughSeq;
     revision = frame.revision;
     rearm();
@@ -269,6 +294,8 @@ export function createFramePresentation(
     },
     dispose() {
       disposed = true;
+      unsubscribeGeometry();
+      visualViewport?.removeEventListener('resize', updateImageRendering);
       for (const canvas of authoritative.keys()) setBackup(canvas);
     },
   };

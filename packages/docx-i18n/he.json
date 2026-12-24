@@ -543,6 +543,10 @@
     "tableDeleted": "טבלה שנמחקה"
   },
   "pasteOptions": {
+    "menu": "אפשרויות הדבקה",
+    "pasteTextOnly": "הדבק טקסט בלבד",
+    "clipboardUnsupported": "דפדפן זה אינו יכול לקרוא את תוכן הלוח.",
+    "clipboardDenied": "הרשאת הקריאה מהלוח נדחתה.",
     "button": "אפשרויות הדבקה (Ctrl)",
     "keepSource": "שמור על עיצוב המקור",
     "merge": "מזג עיצוב",

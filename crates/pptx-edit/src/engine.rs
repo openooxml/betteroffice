@@ -1,9 +1,9 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use ooxml_edit::{NoDetail, StaleProposal};
 use serde::{Deserialize, Serialize};
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
@@ -12,9 +12,9 @@ use yrs::{StickyIndex, Subscription};
 use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
     CaretAnchor, CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditRequest, FindRequest,
-    MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft, ShapeReceipt,
-    ShapeRect, ShapeStroke, SlideReceipt, TextReceipt, TextStyle, TextStylePatch, TransformReceipt,
-    UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft,
+    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TextReceipt, TextStyle, TextStylePatch,
+    TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -154,6 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
+    change_media: RefCell<crate::deck::ChangeMedia>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -205,6 +206,9 @@ struct CaretAnchorJson {
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
+    replace_end: Option<u32>,
+    #[serde(default)]
+    color_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -358,6 +362,13 @@ struct AddTextBoxArgs {
 struct AddShapeArgs {
     slide_id: String,
     draft: PresetShapeDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddLineArgs {
+    slide_id: String,
+    draft: LineDraft,
 }
 
 #[derive(Deserialize)]
@@ -530,6 +541,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
+                change_media: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -640,6 +652,13 @@ impl Document {
         json(self.session.snapshot().map_err(message_error)?)
     }
 
+    #[doc(hidden)]
+    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, EngineError> {
+        self.session
+            .change_snapshot_json(&mut self.change_media.borrow_mut(), publish)
+            .map_err(message_error)
+    }
+
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
         json(self.session.session_metadata().map_err(message_error)?)
     }
@@ -729,14 +748,21 @@ impl Document {
         .map_err(message_error)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> Result<String, EngineError> {
-        let options: PptxExportOptions = parse_args(options)?;
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> Result<String, EngineError> {
         export_outcome_json(
             &self
                 .session
-                .export_markdown(&options)
+                .export_markdown_with_options(&parse_args(options)?, &parse_args(markdown_options)?)
                 .map_err(message_error)?,
         )
         .map_err(message_error)
@@ -1169,6 +1195,15 @@ impl Document {
         )
     }
 
+    pub fn add_line_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: AddLineArgs = parse_args(args)?;
+        json(
+            self.session
+                .add_line(&local_context(), &args.slide_id, &args.draft)
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn add_picture_json(&self, args: &str) -> Result<String, EngineError> {
         let args: AddPictureArgs = parse_args(args)?;
         let media_bytes = base64::engine::general_purpose::STANDARD
@@ -1387,6 +1422,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
+            change_media: RefCell::default(),
             update_observer: None,
             host,
         }
@@ -1397,6 +1433,19 @@ impl Document {
     }
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
+        if let Some(end) = args.replace_end {
+            return self
+                .session
+                .replace_input(
+                    &local_context(),
+                    &args.story_id,
+                    args.index..end,
+                    &args.text,
+                    &args.style,
+                    args.color_chosen,
+                )
+                .map_err(message_error);
+        }
         self.session
             .insert_text(
                 &local_context(),
@@ -1518,8 +1567,12 @@ fn peer_error(error: crate::peer::PeerError) -> EngineError {
 
 fn proposal_error(error: crate::ProposalError) -> EngineError {
     match error {
-        crate::ProposalError::Stale(targets) => json(StaleProposal::new(NoDetail {}, targets))
-            .map_or_else(|error| error, EngineError::message),
+        crate::ProposalError::Stale(targets) => EngineError::message(
+            serde_json::json!({
+                "code": "staleProposal", "targets": targets,
+            })
+            .to_string(),
+        ),
         crate::ProposalError::PictureMediaTooLarge { total_bytes, limit_bytes } => EngineError::message(
             serde_json::json!({
                 "code": "proposalPictureMediaTooLarge", "totalBytes": total_bytes, "limitBytes": limit_bytes,
@@ -1578,6 +1631,37 @@ mod tests {
         ] {
             assert!(matches!(result, Err(error) if error.message.contains("unknown field `lIns`")));
         }
+    }
+
+    #[test]
+    fn shape_json_adds_anchored_text_and_ignores_unknown_fields() {
+        let document = Document::open_collaborative(DECK, 92.0, TEST_HOST).unwrap();
+        let slide_id = &document.session().slide_ids().unwrap()[0];
+        let add = |anchor: &str| {
+            let draft = json!({
+                "name": "Card",
+                "geometry": "roundRect",
+                "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                "text": "Node",
+                "style": {"bold": true, "fontSizePt": 14},
+                "textAnchor": anchor,
+                "unknownField": true,
+            });
+            document.add_shape_json(&json!({"slideId": slide_id, "draft": draft}).to_string())
+        };
+        assert!(matches!(
+            add("middle"),
+            Err(error) if error.message.contains("unknown variant `middle`")
+        ));
+        let receipt = envelope(&add("ctr").unwrap());
+        let snapshot = document.session().snapshot().unwrap();
+        let shape = snapshot.slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == receipt["shapeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.text_stories[0].plain_text(), "Node");
     }
 
     #[test]

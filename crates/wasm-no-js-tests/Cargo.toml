@@ -1,0 +1,22 @@
+[package]
+name = "betteroffice-wasm-no-js-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = false
+description = "Tests opening, editing and saving DOCX, PPTX and XLSX on bare WebAssembly."
+
+[lib]
+doc = false
+
+[dev-dependencies]
+betteroffice-docx = { path = "../betteroffice-docx", default-features = false }
+betteroffice-pptx = { path = "../betteroffice-pptx", default-features = false }
+betteroffice-xlsx.workspace = true
+docx-edit.workspace = true
+ooxml-opc.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"

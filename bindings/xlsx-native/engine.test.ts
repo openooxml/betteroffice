@@ -47,6 +47,8 @@ type EngineDocument = {
   drainUpdateEvent(): Uint8Array;
   undoJson(): string;
   readCellsJson(request: string): string;
+  readSheetLayoutJson(sheet: number, request: string): string;
+  applyOpsJson(transactionJson: string): string;
   calculationStatusJson(): string;
   documentVersion(): string;
   clearUpdateObservation(): void;
@@ -186,6 +188,30 @@ describe('xlsx native engine parity', () => {
       }
       expect(pngFontOutcomeFailures(results)).toEqual([]);
     });
+
+    test('draws a selected WOFF2 face as its TrueType source and names a broken one', async () => {
+      const entry = await import('./dist/index.js') as typeof import('../../packages/xlsx/src/index');
+      await entry.initWasm();
+      const woff2 = new Uint8Array(readFileSync(new URL('../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+      const ttf = new Uint8Array(readFileSync(new URL(`../../${PNG_FONT_FACES.regular}`, import.meta.url)));
+      const workbook = entry.openWorkbook(await pngFontsWorkbook());
+      try {
+        const render = async (bytes: Uint8Array) => Buffer.from(await workbook.renderPng(PNG_FONT_TARGET, { fonts: [{ family: 'Calibri', bytes }] }));
+        const fromTtf = await render(ttf);
+        expect((await render(woff2)).equals(fromTtf)).toBe(true);
+        await expect(render(woff2.slice(0, 64))).rejects.toMatchObject({
+          name: 'PngExportError',
+          code: 'font-unavailable',
+          message: 'unsupported font face codec: woff2',
+        });
+        const reason = new DOMException('unsupported font face codec: woff2', 'AbortError');
+        const signal = AbortSignal.abort(reason);
+        await expect(workbook.renderPng(PNG_FONT_TARGET, { fonts: [{ family: 'Calibri', bytes: woff2 }], signal }))
+          .rejects.toBe(reason);
+      } finally {
+        workbook.dispose();
+      }
+    });
   });
 
   test('the package renders installed CJK and Devanagari faces without fetching', async () => {
@@ -278,6 +304,14 @@ describe('xlsx native engine parity', () => {
       expect(error).toBeInstanceOf(Error);
       expect(error).toMatchObject({ name: 'Error', message: entry.message });
     }
+  });
+
+  test('native decodes WOFF2 to the reference font and wasm names it an unsupported codec', () => {
+    const bytes = new Uint8Array(readFileSync(new URL('../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.woff2', import.meta.url)));
+    expect(() => wasmDecodeFontFace(bytes, 'woff2')).toThrow(new Error('unsupported font face codec: woff2'));
+    const decoded = native.decodeFontFace(bytes, 'woff2');
+    expect(createHash('sha256').update(decoded.font).digest('hex')).toBe('82f68c00d05d85acb6393df3a6ced1b89cd44bb879b505b69eff507236209cd0');
+    expect(() => native.decodeFontFace(bytes, 'woff2', null, 64)).toThrow();
   });
 
   test('native byte results are plain Uint8Arrays and drained slices are independent', () => {
@@ -612,6 +646,37 @@ describe('xlsx native engine parity', () => {
       expect(withoutVersion(nativeResult.readCells)).toBe(withoutVersion(wasmResult.readCells));
       expect(withoutVersion(nativeResult.exported)).toBe(withoutVersion(wasmResult.exported));
       expect(new Uint8Array(nativeResult.saved)).toEqual(new Uint8Array(wasmResult.saved));
+    } finally {
+      wasmDoc.free();
+      nativeDoc.free();
+    }
+  });
+
+  test('sheet layout reads the same on both engines', () => {
+    const wasmDoc = WasmDocument.open(new Uint8Array(fixture)) as EngineDocument;
+    const nativeDoc = native.XlsxDocument.open(new Uint8Array(fixture)) as EngineDocument;
+    const ops = JSON.stringify({ ops: [
+      { type: 'setColWidth', sheet: 0, col: 1, width: 20 },
+      { type: 'setColWidth', sheet: 0, col: 2, width: 14 },
+      { type: 'setColVisibility', sheet: 0, col: 2, hidden: true },
+      { type: 'setRowHeight', sheet: 0, row: 3, height: 30 },
+    ] });
+    const requests: Array<[number, string]> = [
+      [0, JSON.stringify({ columns: 'B:D', rows: '3:4' })],
+      [0, JSON.stringify({ columns: 'C' })],
+      [0, JSON.stringify({ rows: 'A1' })],
+      [0, JSON.stringify({ columns: 'A:XFD', rows: '1:83617' })],
+      [99, JSON.stringify({ columns: 'A' })],
+    ];
+    try {
+      wasmDoc.applyOpsJson(ops);
+      nativeDoc.applyOpsJson(ops);
+      const layouts = requests.map(([sheet, request]) => nativeDoc.readSheetLayoutJson(sheet, request));
+      expect(layouts).toEqual(requests.map(([sheet, request]) => wasmDoc.readSheetLayoutJson(sheet, request)));
+      expect(JSON.parse(layouts[1])).toEqual({ ok: true, columns: [{ index: 2, width: 14, hidden: true }], rows: [] });
+      expect(JSON.parse(layouts[0]).rows[1]).toEqual({ index: 3, height: 30, hidden: false });
+      for (const refused of layouts.slice(2)) expect(JSON.parse(refused)).toEqual({ ok: false, columns: [], rows: [] });
+      expect(() => nativeDoc.readSheetLayoutJson(0, '{"cols":"A"}')).toThrow();
     } finally {
       wasmDoc.free();
       nativeDoc.free();

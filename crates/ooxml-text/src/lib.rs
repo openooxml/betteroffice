@@ -74,13 +74,17 @@ pub use auto_space::{AUTO_SPACE_EM, AutoSpace};
 #[cfg(feature = "base-latin")]
 pub use base_latin::face as base_latin_face;
 pub const BASE_LATIN_FAMILY: &str = "BetterOffice Base Latin";
+/// Horizontal slant applied to upright fallback faces when italic is requested.
+pub const SYNTHETIC_ITALIC_SHEAR: f32 = 0.21;
 pub use bidi::{
     BaseDirection, BidiParagraph, BidiRun, bidi_paragraphs, level_is_rtl, visual_order_for_levels,
 };
 pub use caps::{
     BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, uppercase_for_language,
 };
-pub use echo::{EchoGlyphSet, echo_glyph_set};
+pub use echo::{
+    EchoGlyphSet, echo_glyph_set, echo_glyph_set_extending, echo_glyph_set_with_language,
+};
 pub use embolden::embolden_glyph_outline;
 pub use font_store::{
     FontError, FontId, FontMetrics, FontStore, OutlineUpdateError, RequestedLineMetrics,

@@ -1,4 +1,4 @@
-import { bentConnectorHit, containsBentConnector } from '../../../shared/bentConnectorHit';
+import { connectorHit, containsConnector } from '../../../shared/bentConnectorHit';
 import type {
   DeckSnapshot,
   ShapeRect,
@@ -119,14 +119,38 @@ export function gestureOwnsPointer<T extends { pointerId: number }>(
   return gesture?.pointerId === pointerId;
 }
 
+const CONNECTOR_GEOMETRIES = new Set<string>([
+  'line',
+  'straightConnector1',
+  'bentConnector2',
+  'bentConnector3',
+  'bentConnector4',
+  'bentConnector5',
+  'curvedConnector2',
+  'curvedConnector3',
+  'curvedConnector4',
+  'curvedConnector5',
+]);
+
+function isConnectorGeometry(geometry: string | null | undefined): boolean {
+  return typeof geometry === 'string' && CONNECTOR_GEOMETRIES.has(geometry);
+}
+
+function hasValidShapeSize(width: number, height: number, allowZeroAxis = false): boolean {
+  return allowZeroAxis
+    ? width >= 0 && height >= 0 && (width > 0 || height > 0)
+    : width > 0 && height > 0;
+}
+
 /** The rectangle the shape is drawn at: its own, or the one it inherits from
  *  the layout or master while it has none. */
 export function effectiveShapeRect(shape: ShapeSnapshot): ShapeRect | null {
-  if (shape.width > 0 && shape.height > 0) {
+  const allowZeroAxis = isConnectorGeometry(shape.geometry);
+  if (hasValidShapeSize(shape.width, shape.height, allowZeroAxis)) {
     return { x: shape.x, y: shape.y, width: shape.width, height: shape.height };
   }
   const inherited = shape.inherited;
-  if (!inherited || inherited.width <= 0 || inherited.height <= 0) return null;
+  if (!inherited || !hasValidShapeSize(inherited.width, inherited.height, allowZeroAxis)) return null;
   return {
     x: inherited.x,
     y: inherited.y,
@@ -290,8 +314,8 @@ export function farEdge(origin: number, extent: number): number {
  *  also answers where its glyphs spill past the frame, as the engine's `hit_rect` does. */
 function hitPoint(primitive: SlidePrimitive, point: SlidePoint): SlidePoint | null {
   const local = localPoint(primitive, point);
-  const connector = primitive.kind === 'shape' ? bentConnectorHit(primitive) : undefined;
-  if (connector) return containsBentConnector(connector, local) ? local : null;
+  const connector = primitive.kind === 'shape' ? connectorHit(primitive) : undefined;
+  if (connector) return containsConnector(connector, local) ? local : null;
   if (withinRect(primitive, local)) return local;
   return primitive.kind === 'textBox' && primitive.overflow &&
     withinRect(overflowRect(primitive), local)
@@ -421,7 +445,55 @@ export function resizedBounds(
   minimum: number,
   aspectRatioLocked = false
 ): FrameBounds {
-  return resizedShapeRect(bounds, handle, delta, minimum, aspectRatioLocked);
+  const zeroWidth = bounds.width === 0 && bounds.height > 0;
+  const zeroHeight = bounds.height === 0 && bounds.width > 0;
+  if (!zeroWidth && !zeroHeight) {
+    return resizedShapeRect(bounds, handle, delta, minimum, aspectRatioLocked);
+  }
+  let { x, y, width, height } = bounds;
+  if (handle.includes('w')) {
+    if (zeroWidth) {
+      if (delta.x < 0) {
+        const dx = Math.min(delta.x, -minimum);
+        x += dx;
+        width -= dx;
+      }
+    } else {
+      const dx = Math.min(delta.x, width - minimum);
+      x += dx;
+      width -= dx;
+    }
+  } else if (handle.includes('e')) {
+    if (zeroWidth) {
+      if (delta.x > 0) {
+        width = Math.max(minimum, delta.x);
+      }
+    } else {
+      width = Math.max(minimum, width + delta.x);
+    }
+  }
+  if (handle.startsWith('n')) {
+    if (zeroHeight) {
+      if (delta.y < 0) {
+        const dy = Math.min(delta.y, -minimum);
+        y += dy;
+        height -= dy;
+      }
+    } else {
+      const dy = Math.min(delta.y, height - minimum);
+      y += dy;
+      height -= dy;
+    }
+  } else if (handle.startsWith('s')) {
+    if (zeroHeight) {
+      if (delta.y > 0) {
+        height = Math.max(minimum, delta.y);
+      }
+    } else {
+      height = Math.max(minimum, height + delta.y);
+    }
+  }
+  return { x, y, width, height };
 }
 
 /** The delta a resize commits. The release event's own position wins, so a

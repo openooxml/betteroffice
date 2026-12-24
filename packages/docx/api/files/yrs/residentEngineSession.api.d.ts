@@ -96,6 +96,10 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     repeatControlAt(at: ResidentControlPosition, remove: boolean): boolean;
     setControlValue(at: ResidentControlPosition, value: import('./index').YrsContentControlValue): void;
     partDocument(): Document;
+    /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
+    inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
+    /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
+    storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
     partStory(relationshipId: string): string;
     partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
@@ -118,8 +122,18 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     mediaDataUrl(token: string): string | null;
     /** The pictures whose display copy is SVG, which a worker cannot decode. */
     svgMedia?(): DocxSvgMedia[];
-    /** @internal Typing echo model of one font at one shaping size; see `echo_glyph_set_json`. */
-    echoGlyphSetJson(fontId: number, size: number, kern: boolean, alphabet: string): string;
+    /**
+     * @internal Typing echo model of one font at one shaping size, shaped with `language`; see
+     * `echo_glyph_set_json`. With `known`, its pairs are only those with a character of
+     * `alphabet` from `known` on, for a caller holding the pairs of the first `known`.
+     */
+    echoGlyphSetJson(fontId: number, size: number, kern: boolean, alphabet: string, language?: string, known?: number): string;
+    /**
+     * @internal The faces the typing echo needs for the line `[lineStart, lineEnd)` of the paragraph
+     * whose text run holds display position `position`; see `echo_faces_json`. Undefined before a
+     * region pass or where no text run holds `position`.
+     */
+    echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
     /** @internal */
     proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
     /** @internal */
@@ -170,6 +184,14 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
         mediaTokens?: boolean;
         initialUpdate?: Uint8Array;
     }): void;
+    readDocument(record: ResidentSaveRecord, source: {
+        bytes: ArrayBuffer;
+        hostJson: string;
+    } | null, projection: {
+        host?: Document;
+        comments?: Comment[];
+        commentIds?: ReadonlyMap<number, string>;
+    }): Promise<Document>;
     saveDocument(host: Document | undefined, comments: Comment[], record: ResidentSaveRecord): Promise<ArrayBuffer>;
     /** Caches save seed states while unchanged, within a paragraph and inflated package budget. */
     primeSaveSeedStates(maxParagraphs: number, maxInflatedBytes: number): boolean;

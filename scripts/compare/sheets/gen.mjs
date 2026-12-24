@@ -4,7 +4,7 @@
 // M = running total of L (the chain), N1:N10 = SUMIFS over the whole L/A ranges.
 // `bun gen.mjs <outDir> w100k,r1m,...` writes <name>.xlsx (for bo-xlsx) and <name>.json (IWorkbookData for univer-sheets)
 // and prints the sha256 of both.
-import { deflateRawSync } from 'node:zlib';
+import { deflateRawSync, deflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -14,6 +14,7 @@ export const SHAPES = {
   r100k: { rows: 100_000, data: 8 }, r300k: { rows: 300_000, data: 8 }, r1m: { rows: 1_000_000, data: 8 },
   wide50k: { rows: 50_000, data: 198 },
   dense100k: { rows: 100_000, data: 8, dense: true },
+  wmedia: { rows: 4_000, data: 10, media: true },
 };
 export const WORKBOOKS = Object.fromEntries(Object.entries(SHAPES).map(([name, s]) => [name, s.rows]));
 export const SUMIFS_AT = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => k * 100);
@@ -24,6 +25,7 @@ export const colName = (c) => { let s = ''; for (c += 1; c; c = Math.floor((c - 
 export function layout(name) {
   const s = SHAPES[name];
   if (!s) throw new Error(`unknown workbook ${name}`);
+  if (s.media) return { ...s, sumCol: null, chainCol: null, sumifsCol: null, cols: s.data };
   if (s.dense) return { ...s, sumCol: 8, chainCol: 12, sumifsCol: 13, cols: 14 };
   return { ...s, sumCol: s.data, chainCol: s.data + 1, sumifsCol: null, cols: s.data + 2 };
 }
@@ -101,6 +103,26 @@ function sumifsCells(L, r, sumifs) {
 
 const xmlEscape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+function mediaSheet(L, head, ns, rel) {
+  const rows = [], merges = [];
+  const inline = (at, v) => `<c r="${at}" t="inlineStr"><is><t>${xmlEscape(v)}</t></is></c>`;
+  for (let r = 0; r < L.rows; r++) {
+    const n = r + 1;
+    let cells = '';
+    if (r % 20 === 0) {
+      merges.push(`<mergeCell ref="A${n}:J${n + 1}"/>`);
+      cells = inline(`A${n}`, `Section ${r / 20 + 1}`);
+    } else if (r % 20 !== 1) {
+      for (let c = 0; c < L.cols; c++) {
+        const at = `${colName(c)}${n}`, v = value(r, c);
+        cells += typeof v === 'number' ? `<c r="${at}"><v>${v}</v></c>` : inline(at, v);
+      }
+    }
+    rows.push(`<row r="${n}">${cells}</row>`);
+  }
+  return `${head}<worksheet xmlns="${ns}" xmlns:r="${rel}"><dimension ref="A1:J${L.rows}"/><sheetFormatPr defaultRowHeight="18.75" customHeight="1"/><cols><col min="1" max="6" width="14" customWidth="1"/><col min="7" max="10" width="11.5" customWidth="1"/></cols><sheetData>${rows.join('')}</sheetData><mergeCells count="${merges.length}">${merges.join('')}</mergeCells><drawing r:id="rId1"/></worksheet>`;
+}
+
 function sheetXml(name, sumifs) {
   const L = layout(name);
   const strings = [];
@@ -142,6 +164,51 @@ function crc32(bytes) {
   return (c ^ -1) >>> 0;
 }
 
+function pngChunk(type, data) {
+  const chunk = Buffer.alloc(data.length + 12);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4);
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+  return chunk;
+}
+
+function stripePng([red, green, blue]) {
+  const width = 320, height = 200, stride = width * 3 + 1;
+  const pixels = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0, i = y * stride + 1; x < width; x++, i += 3) {
+      const shade = 12 * (Math.floor((x + y) / 32) % 4);
+      pixels[i] = red + shade;
+      pixels[i + 1] = green + shade;
+      pixels[i + 2] = blue + shade;
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; header[9] = 2;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(pixels)), pngChunk('IEND', Buffer.alloc(0))]);
+}
+
+function mediaParts(rows, head, rel) {
+  const colors = [[32, 83, 161], [118, 46, 124], [30, 117, 91], [165, 81, 27]];
+  const marker = (tag, col, row) => `<xdr:${tag}><xdr:col>${col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:${tag}>`;
+  const relationships = (entries) => `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${entries.map(([kind, target], i) => `<Relationship Id="rId${i + 1}" Type="${rel}/${kind}" Target="${target}"/>`).join('')}</Relationships>`;
+  const anchors = [];
+  for (let row = 3, id = 1; row + 8 <= rows; row += 25, id++) {
+    const image = (id - 1) % colors.length + 1;
+    anchors.push(`<xdr:twoCellAnchor>${marker('from', 6, row)}${marker('to', 10, row + 8)}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id}" name="Picture ${id}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId${image}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`);
+  }
+  return [
+    ['xl/worksheets/_rels/sheet1.xml.rels', relationships([['drawing', '../drawings/drawing1.xml']])],
+    ['xl/drawings/drawing1.xml', `${head}<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${rel}">${anchors.join('')}</xdr:wsDr>`],
+    ['xl/drawings/_rels/drawing1.xml.rels', relationships(colors.map((_, i) => ['image', `../media/image${i + 1}.png`]))],
+    ...colors.map((color, i) => [`xl/media/image${i + 1}.png`, stripePng(color)]),
+  ];
+}
+
 function zip(files) {
   const chunks = [];
   const central = [];
@@ -171,19 +238,23 @@ function zip(files) {
   return Buffer.concat([...chunks, ...central, end]);
 }
 
-export function xlsx(name, sumifs = expected(name).sumifs) {
-  const { sheet, strings } = sheetXml(name, sumifs);
+export function xlsx(name, sumifs) {
+  const L = layout(name);
   const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  const { sheet, strings } = L.media ? { sheet: mediaSheet(L, head, ns, rel), strings: [] }
+    : sheetXml(name, sumifs === undefined ? expected(name).sumifs : sumifs);
+  const mediaTypes = L.media ? '<Default Extension="png" ContentType="image/png"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' : '';
   return zip([
-    ['[Content_Types].xml', `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>`],
+    ['[Content_Types].xml', `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${mediaTypes}<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>`],
     ['_rels/.rels', `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
     ['xl/workbook.xml', `${head}<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><calcPr calcId="191029"/></workbook>`],
     ['xl/_rels/workbook.xml.rels', `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/><Relationship Id="rId3" Type="${rel}/sharedStrings" Target="sharedStrings.xml"/></Relationships>`],
     ['xl/styles.xml', `${head}<styleSheet xmlns="${ns}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
     ['xl/sharedStrings.xml', `${head}<sst xmlns="${ns}" count="${strings.length}" uniqueCount="${strings.length}">${strings.map((s) => `<si><t>${xmlEscape(s)}</t></si>`).join('')}</sst>`],
     ['xl/worksheets/sheet1.xml', sheet],
+    ...(L.media ? mediaParts(L.rows, head, rel) : []),
   ]);
 }
 
@@ -191,8 +262,10 @@ export function xlsx(name, sumifs = expected(name).sumifs) {
  * Univer IWorkbookData with the same cells (cached values plus `f` formulas; t: 1 string, 2 number), streamed to `path`
  * because the big shapes exceed a comfortable single string. Returns the byte count and sha256.
  */
-export function writeSnapshot(name, path, sumifs = expected(name).sumifs) {
+export function writeSnapshot(name, path, sumifs) {
   const L = layout(name);
+  if (L.media) throw new Error('wmedia has no Univer JSON snapshot');
+  if (sumifs === undefined) sumifs = expected(name).sumifs;
   const fd = openSync(path, 'w');
   const sha = createHash('sha256');
   let bytes = 0, buffer = [], pending = 0;
@@ -226,11 +299,16 @@ if (import.meta.main ?? process.argv[1]?.endsWith('gen.mjs')) {
   const manifest = {};
   for (const name of list.split(',')) {
     const L = layout(name);
-    const want = expected(name);
-    const bytes = xlsx(name, want.sumifs);
+    const want = L.media ? null : expected(name);
+    const bytes = xlsx(name, want?.sumifs);
     writeFileSync(resolve(outDir, `${name}.xlsx`), bytes);
     const xlsxSha = createHash('sha256').update(bytes).digest('hex');
     console.log(`sha256 ${name}.xlsx ${xlsxSha}`);
+    if (L.media) {
+      manifest[name] = { rows: L.rows, cols: L.cols, cells: L.rows * L.cols, xlsxBytes: bytes.length, xlsxSha };
+      console.log(`gen ${name} rows=${L.rows} cols=${L.cols} xlsx=${bytes.length}`);
+      continue;
+    }
     const json = writeSnapshot(name, resolve(outDir, `${name}.json`), want.sumifs);
     console.log(`sha256 ${name}.json ${json.sha256}`);
     manifest[name] = { rows: L.rows, cols: L.cols, cells: L.rows * L.cols, xlsxBytes: bytes.length, xlsxSha, jsonBytes: json.bytes, jsonSha: json.sha256,

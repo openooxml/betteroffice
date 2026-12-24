@@ -4,16 +4,20 @@
 pub use betteroffice_fonts as fonts;
 #[cfg(feature = "fonts")]
 pub use fonts::OpenOptions;
+pub use fonts::{FontNeed, FontPolicy, SubstitutionReason};
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
 mod authority;
-mod compare;
 mod conditional;
+#[cfg(feature = "raster")]
+mod embedded_report;
 mod error;
 mod fill;
 #[cfg(all(feature = "fonts", feature = "raster"))]
 mod font;
+#[cfg(feature = "fonts")]
+mod fonts_used;
 mod move_range;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -28,14 +32,12 @@ pub mod fuzzing {
     pub use crate::workbook::recovery::decode as recovery_decode;
 }
 
-pub use compare::{CompareDiagnostic, CompareLimits, CompareOptions, XlsxCompare, compare_xlsx};
 #[doc(hidden)]
 pub use conditional::{
     CONDITIONAL_FRAME_BUDGET, CONDITIONAL_FRAME_MS, CONDITIONAL_RESULT_CAP, ConditionalStats,
     FrameClock,
 };
 pub use error::Error;
-pub use ooxml_edit::{AcceptOptions, Attribution};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
@@ -58,9 +60,9 @@ pub use structured::{
 pub use types::{
     CalculationOptions, CalculationResult, CellAddress, CellEdit, CellInput, EditProfile,
     EditStage, HistoryState, MutationResult, NumberFormatKind, PngFontFace, PngTarget,
-    ProposalAcceptance, ProposalEditInput, ProposalRequest, RenderOptions, RenderedPng,
-    SaveWarning, SaveWarningCode, SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell,
-    UpdateEvent, UpdateOrigin,
+    ProposalAcceptance, ProposalEditInput, ProposalPreview, ProposalRequest, ProposedCellChange,
+    RecalculatedCell, RenderOptions, RenderedPng, SaveWarning, SaveWarningCode,
+    SelectionFormatting, SheetInfo, TextSearchMatch, UnevaluatedCell, UpdateEvent, UpdateOrigin,
 };
 #[doc(hidden)]
 pub use workbook::PeerHydration;
@@ -78,6 +80,8 @@ pub use workbook::reads::{
     DefinedNamesResult, UnevaluatedStatus,
 };
 pub use workbook::selection::{SelectionData, SelectionDirection, SelectionRegion};
+#[doc(hidden)]
+pub use workbook::state::WorkbookState;
 pub use workbook::target::{
     CellPosition, CellRead, CellTarget, CellsRead, FindMatch, FindOutcome, FindRequest,
     ProtectedSheets, RangeAddress, RangeRead, RangeTarget, ReadCalculation, ReadOutcome,
@@ -97,6 +101,8 @@ pub use xlsx_parse::{
 
 pub use xlsx_calc::set_progress_hook;
 pub use xlsx_model::addr::AddrError;
+#[doc(hidden)]
+pub use xlsx_model::numfmt::{DateConventions, FormatConventions, NumberSeparators};
 pub use xlsx_model::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Cell, CellRange, CellRef,
     CellValue, ChartAnchor, ChartRef, ChartRefKind, ColId, ColStyle, Color, ConditionalFormatRule,

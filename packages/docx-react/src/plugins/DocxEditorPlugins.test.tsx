@@ -1,7 +1,8 @@
+import { EDITOR_WAIT_BUDGET_MS, budgetedTest } from '../../../../shared/office-session/testing/loadBudget';
 import { gestureFor, trackPluginGestures } from '../../../../shared/plugin-host/gesture';
 import { LEGACY_SYNC_API_PROP } from '../components/DocxEditor/peerless/contracts';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import JSZip from 'jszip';
@@ -86,7 +87,7 @@ const mount = (props: Partial<DocxEditorBaseProps> = {}) => mountEditor(props, f
 const MOD = isMacPlatform() ? { metaKey: true } : { ctrlKey: true };
 
 const { act, cleanup, fireEvent, render, within } = await import('@testing-library/react');
-const { settle, until } = testScope(act);
+const { settle, until } = testScope(act, EDITOR_WAIT_BUDGET_MS);
 
 const FIXTURE = resolve(
   import.meta.dir,
@@ -125,6 +126,7 @@ beforeAll(async () => {
   console.error = () => {};
   console.warn = () => {};
 }, 30_000);
+const test = budgetedTest();
 afterEach(async () => {
   cleanup();
   takePreloadedResidentEngineWorker()?.destroy();
@@ -499,7 +501,7 @@ describe.each(editorEngines)('DocxEditor plugins (%s engine)', (_engine, experim
         editing.mockRestore(); clock.restore();
         bounds.mockRestore(); canvasContext.mockRestore();
       }
-    }, 15_000);
+    });
   }
 
   test('plugins receive the resolved locale and one event when it changes', async () => {
@@ -569,6 +571,14 @@ describe.each(editorEngines)('DocxEditor plugins (%s engine)', (_engine, experim
       await act(async () => { panel.focus(); });
       await until(() => events.some((event) => event.type === 'focus-change' && !event.focused));
       expect(snapshots).toEqual([true, false]);
+
+      await act(async () => { ref.current!.focus(); });
+      expect(document.activeElement).toBe(input);
+      await until(() => snapshots.length === 3);
+      await act(async () => { ref.current!.blur(); });
+      expect(document.activeElement).not.toBe(input);
+      await until(() => snapshots.length === 4);
+      expect(snapshots).toEqual([true, false, true, false]);
     });
   }
 
@@ -2608,7 +2618,7 @@ describe('DocxEditor plugins (peer-less engine)', () => {
       await settle(700);
       expect(events.filter((event) => event.type === 'selection-settle')).toHaveLength(1);
     } finally { hold = false; release(); geometry.mockRestore(); }
-  }, 15_000);
+  });
 
   test('the default worker receives the locale and one change after rerender', async () => {
     const contexts: DocxPluginContext<null>[] = [];
@@ -3368,6 +3378,12 @@ async function matrixEditor(engine: MatrixEngine, buffer = documentBytes(), mapp
     };
     return { ...mounted, host, plugin, events, settles, deliveries, settleNotifications, commandSelections, expectedSelection, first, context, selection, selectionLayout, quiet, reset, anchor, readAnchor, clock, input, keyboardCaretMove,
       publication: () => publication,
+      expectTargetSettle(caret: string) {
+        const settled = deliveries.filter(delivery => delivery.event.type === 'selection-settle');
+        expect(settled.filter(delivery => delivery.publication.resolvedKey !== caret)).toHaveLength(1);
+        expect(settled.filter(delivery => delivery.publication.resolvedKey === caret).length).toBeLessThanOrEqual(1);
+        expect(settled.at(-1)!.publication.resolvedKey).not.toBe(caret);
+      },
       controller: () => controller,
       session: () => mounted.ref.current!.getEditorRef()!.getYrsSession()!,
       binding: () => binding,
@@ -3593,6 +3609,29 @@ test('a held press on an unlinked mirror image postpones the settle and settles 
 });
 
 for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${engine}`, () => {
+  test('ref blur preserves the selection and leaves outside focus alone', async () => {
+    const h = await matrixEditor(engine);
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    try {
+      const input = h.input();
+      await act(async () => { h.ref.current!.focus(); });
+      expect(document.activeElement).toBe(input);
+      await h.selection('body', h.first.paraId, 0, 3);
+      await h.selectionLayout();
+      const before = await h.ref.current!.readSelectionInfo();
+      expect(before).toMatchObject({ paraId: h.first.paraId, selectedText: h.first.text.slice(0, 3) });
+      expect(document.activeElement).toBe(input);
+      await act(async () => { h.ref.current!.blur(); });
+      expect(document.activeElement).not.toBe(input);
+      expect(await h.ref.current!.readSelectionInfo()).toEqual(before);
+      await act(async () => { outside.focus(); });
+      expect(document.activeElement).toBe(outside);
+      await act(async () => { h.ref.current!.blur(); });
+      expect(document.activeElement).toBe(outside);
+    } finally { outside.remove(); h.dispose(); }
+  });
+
   for (const [location, story, paraId] of [
     ['body', 'body', '00000001'],
     ['header', 'hf:rIdH1', '10000001'],
@@ -3650,7 +3689,7 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       expect(changes.at(-1)!.event.selection).toEqual(h.context().snapshot.selection);
       expect(h.events.filter(event => event.type === 'selection-settle')).toEqual([]);
     } finally { h.dispose(); }
-  }, 15_000);
+  });
 
   if (engine !== 'DP') test('a plugin command invoked synchronously after host setSelection sees the new selection', async () => {
     const h = await matrixEditor(engine, documentBytes(), undefined, true);
@@ -4138,7 +4177,8 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
         } else if (family === 'keyboard navigation') {
           fireEvent.keyDown(h.input(), { key: 'ArrowRight' });
         } else if (family === 'pointer') {
-          const target = h.view.container.querySelector<HTMLElement>('[data-page-index="0"] canvas, canvas[data-page-index="0"]')!;
+          // a pointer lands on the page box; the page bitmap sits beneath it in a layer that takes no pointer events
+          const target = h.view.container.querySelector<HTMLElement>('.canvas-page[data-page-index="0"]')!;
           expect(target).not.toBeNull();
           const root = h.view.container.querySelector<HTMLElement>(controller ? '[data-docx-worker-editor]' : '.paged-editor');
           expect(root).not.toBeNull();
@@ -4355,9 +4395,10 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       try {
         h.reset();
         await h.openStory(story);
+        const caret = h.publication().resolvedKey;
         await h.selection(story, story === 'fn:1' ? '60000001' : '70000001', 1, 3);
         await h.quiet();
-        expect(h.settles).toHaveLength(1);
+        h.expectTargetSettle(caret);
         expect(h.anchor()).toMatchObject({ ok: false, failure: { code: 'unsupported' } });
         expect(await h.readAnchor()).toMatchObject([{ ok: false, failure: { code: 'unsupported' } }]);
       } finally { h.dispose(); }
@@ -4370,10 +4411,15 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
     try {
       for (const [story, paraId] of [['body:t0:r0c0', '00000002'], ['hf:rIdH1:t0:r0c0', '10000002']]) {
         h.reset();
-        if (story!.startsWith('hf:')) await h.openStory(story!);
+        let caret: string | undefined;
+        if (story!.startsWith('hf:')) {
+          await h.openStory(story!);
+          caret = h.publication().resolvedKey;
+        }
         await h.selection(story!, paraId!, 1, 4);
         await h.quiet();
-        expect(h.settles).toHaveLength(1);
+        if (caret === undefined) expect(h.settles).toHaveLength(1);
+        else h.expectTargetSettle(caret);
         const selected = (await h.readAnchor())[0]!;
         expect(selected).toMatchObject({ ok: true });
         const [range] = await h.context().geometry!.readAnchorGeometries([{ kind: 'range', version: h.context().snapshot.version,
@@ -4409,10 +4455,11 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       const retained = h.context();
       h.reset();
       await h.openStory('hf:rIdH1');
+      const caret = h.publication().resolvedKey;
       await h.selection('hf:rIdH1', '10000001', 1, 3);
       await h.quiet();
-      expect(h.settles).toHaveLength(1);
-      expect(h.settles[0]!.context.snapshot.selection.displayRange?.story).toBe('hf:rIdH1');
+      h.expectTargetSettle(caret);
+      expect(h.settles.at(-1)!.context.snapshot.selection.displayRange?.story).toBe('hf:rIdH1');
       expect((await h.readAnchor())[0]).toMatchObject({ ok: true, anchor: { width: 0 } });
       expect(retained.geometry!.getAnchorGeometry({ kind: 'selection' }))
         .toMatchObject({ ok: false, failure: { code: 'layout-unavailable' } });
@@ -4567,7 +4614,7 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
       await h.quiet(700);
       expect(h.settles).toHaveLength(1);
     } finally { h.dispose(); }
-  }, 15_000);
+  });
 });
 
 

@@ -1,8 +1,10 @@
-import { engines, loadCanvas } from '#agents-engines';
+import { loadCanvas } from '#agents-engines';
+import { engineFor } from './handle-engine';
 import { imageSize } from 'image-size';
 import { createFontProvider } from '@betteroffice/fonts';
 import type { YrsSession } from '@betteroffice/docx/yrs';
 import type { ResidentFontRequirement } from '@betteroffice/docx/layout';
+import { GlyphCache } from '../../../shared/glyphCache';
 import { cleanupGuard } from './cleanup';
 import { DocumentToolError, type DocumentRenderer } from './types';
 
@@ -36,7 +38,7 @@ export const renderDocxPage: DocumentRenderer = async (session, pageNumber) => {
 
 /** Lays out a private copy, so a caller's session keeps its layout and display state. */
 async function layoutDocxPage(original: YrsSession) {
-  const { module } = await engines.load('docx');
+  const { module } = await engineFor(original, 'docx');
   const sourceDocument = original.materializeDocx();
   if (!sourceDocument) throw new DocumentToolError('UNSUPPORTED', 'Rendering requires a session opened from DOCX bytes.');
   const session = await module.yrs.createYrsSession();
@@ -73,7 +75,7 @@ const renderDocxPageCanvas: DocumentRenderer = async (original, pageNumber) => {
   const { createCanvas, loadImage, Path2D } = await loadCanvas();
   const prepared = await layoutDocxPage(original);
   const { session, module, document, measurement, notesConverged } = prepared;
-  const { openPagedDisplay, drawDisplayPage, GlyphCache } = module.render;
+  const { openPagedDisplay, drawDisplayPage } = module.render;
   const release = cleanupGuard(prepared.dispose);
   try {
     const display = openPagedDisplay(session, measurement.fontChains);

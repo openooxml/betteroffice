@@ -109,6 +109,10 @@ pub struct PageMarkdownOptions {
     pub max_bytes: Option<u32>,
     #[serde(default)]
     pub page_markers: Option<bool>,
+    /// Defaults to true. False omits numbered markers and leaves `anchors` empty; neighbouring
+    /// lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
 }
 
 /// The revision view pages are laid out in.
@@ -817,6 +821,7 @@ pub(crate) fn build_layout_map(
         placed_nodes: HashSet::new(),
         wrapped: HashSet::new(),
         laid_out_roots: HashSet::new(),
+        header_only: false,
     };
     let selected: HashSet<StorySelection> = content.included_stories.iter().copied().collect();
     let mut pages = Vec::with_capacity(placements.pages.len());
@@ -1453,6 +1458,9 @@ struct Mapper<'a, 't, T: ReadTxn> {
     wrapped: HashSet<(String, String)>,
     /// Exported stories laid out on some page.
     laid_out_roots: HashSet<String>,
+    /// This region shows no exported row of the cut table that ends the export but its
+    /// repeated header, whose text is not listed again.
+    header_only: bool,
 }
 
 impl<'a, 't, T: ReadTxn> Mapper<'a, 't, T> {
@@ -1466,8 +1474,12 @@ impl<'a, 't, T: ReadTxn> Mapper<'a, 't, T> {
             }
             return;
         };
+        self.header_only = false;
         for item in items {
             match item {
+                PlacedItem::Paragraph(paragraph)
+                    if self.header_only && paragraph.repeated_header => {}
+                PlacedItem::Table(table) if self.header_only && table.repeated_header => {}
                 PlacedItem::Paragraph(paragraph) => self.paragraph(occurrence, &map, paragraph),
                 PlacedItem::Table(table) => self.table(occurrence, &map, table),
                 PlacedItem::Block(block) => self.drawing(occurrence, &map, block),
@@ -2012,11 +2024,17 @@ impl<'a, 't, T: ReadTxn> Mapper<'a, 't, T> {
             }
             return;
         };
-        self.wrap(occurrence, &node.controls, placed.repeated_header);
-        let rows = placed
+        let last = self.content.stories.last().and_then(|s| s.blocks.last());
+        let cut = self.content.truncated && last.is_some_and(|block| block.id == node.id);
+        let kept = |index: usize| {
+            let row = placed.block.rows.get(index);
+            let source = row.map(|row| row.source_row.map_or(index, |row| row as usize));
+            !cut || source.is_some_and(|source| source < node.rows)
+        };
+        let rows: Vec<_> = placed
             .rows
             .iter()
-            .filter(|row| row.row_index < node.rows)
+            .filter(|row| kept(row.row_index))
             .map(|row| FragmentRow {
                 row_index: row.row_index as u32,
                 continued_from_previous: row.continued_from_previous,
@@ -2024,6 +2042,15 @@ impl<'a, 't, T: ReadTxn> Mapper<'a, 't, T> {
                 repeated_header: row.repeated_header,
             })
             .collect();
+        let mut continued_on_next = placed.continued_on_next;
+        if cut {
+            let Some(row) = rows.iter().rev().find(|row| !row.repeated_header) else {
+                self.header_only = true;
+                return;
+            };
+            continued_on_next &= row.continued_on_next || kept(row.row_index as usize + 1);
+        }
+        self.wrap(occurrence, &node.controls, placed.repeated_header);
         let geometry = match placed.frame {
             Some(frame) => Geometry::Frame(frame),
             None => Geometry::Ranges(
@@ -2043,7 +2070,7 @@ impl<'a, 't, T: ReadTxn> Mapper<'a, 't, T> {
             node.id.clone(),
             node.anchor.clone(),
             FragmentSlice::Table { rows },
-            Some((placed.continued_from_previous, placed.continued_on_next)),
+            Some((placed.continued_from_previous, continued_on_next)),
             placed.repeated_header,
             geometry,
         );

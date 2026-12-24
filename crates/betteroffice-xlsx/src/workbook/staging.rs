@@ -1,12 +1,14 @@
 //! The prepared commit every staged mutation shares: the model change and the authority change
 //! are both staged off the live state, and only then is either adopted.
 
+use std::collections::{BTreeSet, HashSet};
+
 use xlsx_model::{CellRef, SheetId, Workbook as WorkbookModel};
 use xlsx_ops::{Op, OpError};
 
 use super::{
     DeferredChange, PreservedStateHistory, StagedApply, Workbook, WorkbookMode, authority_error,
-    retain_array_formulas, retain_formula_caches, validate_collaboration_size,
+    reached_sheets, retain_array_formulas, retain_formula_caches, validate_collaboration_size,
     validate_collaboration_state,
 };
 use crate::Result;
@@ -40,6 +42,7 @@ enum PreparedAuthority {
 }
 
 impl PreparedCommit {
+    /// Whether the ops rewrote formulas or names that refer to a table.
     pub(super) fn table_references_rewritten(&self) -> bool {
         self.inverse.iter().any(|op| {
             matches!(
@@ -62,6 +65,30 @@ impl PreparedCommit {
             })
             .flatten()
             .map(|(sheet, at, _)| (*sheet, *at))
+    }
+
+    pub(super) fn sheets_changed_by_rename(&self) -> BTreeSet<SheetId> {
+        let mut sheets = reached_sheets(&self.inverse);
+        for op in &self.inverse {
+            let Op::SetDefinedNames { defined_names } = op else {
+                continue;
+            };
+            let current: HashSet<_> = self
+                .model
+                .defined_names
+                .iter()
+                .map(|name| (name.local_sheet, name.name.as_str(), name.formula.as_str()))
+                .collect();
+            sheets.extend(defined_names.iter().filter_map(|name| {
+                let key = (name.local_sheet, name.name.as_str(), name.formula.as_str());
+                if current.contains(&key) {
+                    None
+                } else {
+                    name.local_sheet
+                }
+            }));
+        }
+        sheets
     }
 
     pub(super) fn update(&self) -> Option<&[u8]> {
@@ -210,25 +237,7 @@ impl Workbook {
             }
             _ => None,
         };
-        let alternate_preview = self.needs_alternate_preview();
-        if alternate_preview {
-            let mut preserved = self.preserved.clone();
-            for op in &ops {
-                match *op {
-                    Op::AddSheet { index, .. } => preserved.insert(index),
-                    Op::RemoveSheet { index } => preserved.remove(index),
-                    Op::MoveSheet { from, to } => preserved.move_sheet(from, to),
-                    Op::InsertRows { sheet, .. }
-                    | Op::DeleteRows { sheet, .. }
-                    | Op::InsertCols { sheet, .. }
-                    | Op::DeleteCols { sheet, .. }
-                    | Op::MoveRows { sheet, .. }
-                    | Op::MoveCols { sheet, .. } => preserved.shift(sheet, op),
-                    _ => {}
-                }
-            }
-            self.validate_alternate_preview(&model, &preserved)?;
-        }
+        let alternate_preview = self.validate_prepared_alternate_preview(&model, &ops)?;
         let recorded = history == CommitHistory::Separate;
         let hidden_sizes = match &mut authority {
             PreparedAuthority::Staged(authority) => std::mem::take(&mut authority.hidden_sizes),
@@ -303,6 +312,7 @@ impl Workbook {
                 after: self.preserved.clone(),
                 proposals_before,
                 proposals_after: None,
+                active_sheet: None,
             });
             self.preserved_redo.clear();
         }

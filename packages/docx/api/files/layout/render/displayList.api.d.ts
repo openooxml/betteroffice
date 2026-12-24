@@ -450,6 +450,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
     glyphs: PositionedGlyph[];
     /** Regular face painted heavier when a requested bold face is unavailable. */
     syntheticBold?: boolean;
+    /** Upright fallback face sheared when a requested italic face is unavailable. */
+    syntheticItalic?: boolean;
     echo?: {
         x: number;
         right: number;
@@ -460,6 +462,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
         position?: number;
         scale?: number;
         canEmpty?: boolean;
+        /** East Asian auto-spacing the paragraph turns off: bit 1 against Latin letters, bit 2 against digits. */
+        autoSpaceOff?: number;
         /** Unstretched width of a line that justification stretches to `right`. */
         stretch?: number;
         /** Width a centered line centers in from `x`. */

@@ -1,9 +1,10 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
+import { PICTURE_FRAME_RESERVE_BYTES, pictureFitsCollaborationFrame } from '../../../../shared/collaboration-limits';
 import { MAX_UPDATE_BYTES, createResidentDocxCommandHooks } from './residentCommandActions';
 import { createResidentCollaboration, readResidentPresence } from './residentCollaboration';
 import { createYrsSession } from './index';
 import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
-import { MAX_COLLABORATION_FRAME_BYTES } from '../collaboration/protocol';
+import { MAX_COLLABORATION_FRAME_BYTES, encodeUpdate } from '../collaboration/protocol';
 import type { DocxCommandEnvelope, DocxCommandHooksEnvironment, DocxCommandInitRequest } from './residentCommandProtocol';
 import { TIMEOUT, closeCommandEngines, command, context, openCommandEngine, selection, texts } from './residentCommandTestSupport';
 
@@ -59,6 +60,32 @@ test('local updates drain in order, remote merges do not echo and duplicates are
     expect(await a.run('applyRemoteUpdate', { update: pushed.updates[0]!.slice(0) })).toMatchObject({ status: 'noop' });
     expect(texts(a.arm)).toEqual(texts(b.arm));
   } finally { a.buffer.dispose(); b.buffer.dispose(); }
+}, TIMEOUT);
+
+test('Insert and Paste emit one encodable update per maximum-size picture', async () => {
+  const { buffer, run } = await replica();
+  try {
+    const limit = MAX_COLLABORATION_FRAME_BYTES - PICTURE_FRAME_RESERVE_BYTES;
+    const src = 'data:image/x-png;base64,'.padEnd(limit, 'A');
+    const image = { src, alt: 'picture.png', width: 612, height: 408, wrapType: 'inline', displayMode: 'inline',
+      distTop: 0, distBottom: 0, distLeft: 0, distRight: 0 };
+    expect(pictureFitsCollaborationFrame(src.length)).toBe(true);
+    expect(pictureFitsCollaborationFrame(src.length + 1)).toBe(false);
+    const checkUpdates = (count: number) => {
+      const updates = buffer.drain()?.updates ?? [];
+      expect(updates).toHaveLength(count);
+      for (const update of updates) {
+        expect(update.byteLength).toBeGreaterThanOrEqual(src.length);
+        const frame = encodeUpdate(new Uint8Array(update), MAX_COLLABORATION_FRAME_BYTES);
+        expect(frame.byteLength).toBeLessThanOrEqual(MAX_COLLABORATION_FRAME_BYTES);
+      }
+    };
+    expect(await run('insertImage', { image })).toMatchObject({ status: 'applied' });
+    checkUpdates(1);
+    const fragment = { paragraphs: [{ text: '', inlines: [{ image }, { image }] }] };
+    expect(await run('pasteFragment', { fragment })).toMatchObject({ status: 'applied' });
+    checkUpdates(2);
+  } finally { buffer.dispose(); }
 }, TIMEOUT);
 
 test('a poisoned replica drains queued edits and merge inferences without reading the clock', async () => {

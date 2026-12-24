@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
+from compare import Pages, compare as compare_public
 from private_ssim import align, compare
 
 
@@ -51,6 +52,24 @@ class PrivateSsimTests(unittest.TestCase):
             report = self.score(reference, actual)
             self.assertEqual(report['penalized_ssim'], 0.0 if size[0] == 34 else 1.0)
             self.assertIsNotNone(report['pages'][0]['size_note'])
+
+    def test_public_scoring_matches_private_scoring_on_mixed_page_sizes(self):
+        reference_sizes = [(32, 48), (48, 32), (32, 48), (48, 32)]
+        actual_sizes = [(32, 48), (47, 33), (32, 50), (46, 32)]
+        lines = [['alpha beta gamma delta epsilon']] * len(reference_sizes)
+        reference = self.pages('reference', lines)
+        actual = self.pages('actual', lines)
+        for directory, sizes in [(reference, reference_sizes), (actual, actual_sizes)]:
+            for index, size in enumerate(sizes, 1):
+                image = Image.new('RGB', size, 'white')
+                ImageDraw.Draw(image).rectangle((4, 4, 12, 12), fill='black')
+                image.save(directory / f'page_{index:04d}.png')
+        private = self.score(reference, actual)
+        public = compare_public(Pages(reference, 150), Pages(actual, 150), self.root / 'public', gallery=False)
+        self.assertEqual([row['ssim'] for row in private['pages']], [1.0, 1.0, 0.0, 0.0])
+        self.assertEqual([row['ssim'] for row in public['pages']], [row['ssim'] for row in private['pages']])
+        for key in ['common_page_ssim', 'penalized_ssim']:
+            self.assertEqual(public[key], private[key])
 
     def test_alignment_distinguishes_page_index_and_break_agreement(self):
         a, b, c = ['alpha beta gamma delta epsilon', 'zeta eta theta iota kappa', 'lambda mu nu xi omicron']

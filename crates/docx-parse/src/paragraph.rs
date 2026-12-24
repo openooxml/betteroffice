@@ -15,7 +15,7 @@ use crate::inline::{
     StructuredFieldContent, StructuredFieldTree, absorb_beyond_field_nesting,
     check_container_beyond_field_nesting, field_depth_error, field_run_source, has_bookmark_id,
     keep_field_run, parse_bookmark_end, parse_bookmark_start, parse_field_type, parse_hyperlink,
-    parse_run, parse_sdt_properties, run_content_length, scope_copy_bytes,
+    parse_run, parse_sdt_properties, raw_text_inline, run_content_length, scope_copy_bytes,
 };
 use crate::media::MediaMap;
 use crate::numbering::{ListRendering, NumberingMap, compute_list_rendering};
@@ -428,7 +428,7 @@ pub(crate) fn parse_paragraph_with_story_context(
             depth,
             false,
             false,
-            context.watermark_claimed_separately,
+            context,
             &[],
         )
     })?;
@@ -545,7 +545,7 @@ pub(crate) fn parse_tracked_change_info(element: &XmlElement) -> TrackedChangeIn
     let parsed = element
         .attribute(Some("w"), "id")
         .and_then(parse_javascript_integer_prefix)
-        .filter(|id| id.fract() == 0.0 && *id >= 0.0)
+        .filter(|id| id.fract() == 0.0 && *id >= crate::MIN_TRACKED_CHANGE_ID)
         .unwrap_or(0.0);
     let author = element
         .attribute(Some("w"), "author")
@@ -581,7 +581,7 @@ fn parse_paragraph_contents(
     depth: usize,
     deletion: bool,
     in_control: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<Vec<ParagraphContent>, ParseError> {
     budget.check_inline_depth(depth, part)?;
@@ -606,10 +606,29 @@ fn parse_paragraph_contents(
         {
             normalized = normalize_deletion_element(child);
             &normalized
+        } else if tracked_context == TrackedContext::Deletion
+            && child.local_name() == "hyperlink"
+            && !holds_field(child)
+        {
+            let mut link = child.clone();
+            normalize_deleted_link(&mut link);
+            normalized = link;
+            &normalized
         } else {
             child
         };
         check_container_beyond_field_nesting(beyond_nesting, child, part)?;
+        if element.name == "w:p"
+            && fields.is_empty()
+            && scopes.is_empty()
+            && let Some(raw) = raw_text_inline(child, budget, context.in_header_footer)
+        {
+            if child.name == "w:r" {
+                runs.push(None);
+            }
+            output.push(ParagraphContent::Inline(InlineNode::RawXml(Box::new(raw))));
+            continue;
+        }
         match child.local_name() {
             "r" => {
                 let source = if element.matches_name("w", "p")
@@ -630,7 +649,7 @@ fn parse_paragraph_contents(
                     budget,
                     drawing.as_deref_mut(),
                     in_control || !element.matches_name("w", "p"),
-                    watermark_claimed_separately,
+                    context.watermark_claimed_separately,
                 )?;
                 run.direction_scopes = scopes;
                 let before = output.len();
@@ -662,7 +681,7 @@ fn parse_paragraph_contents(
                     drawing.as_deref_mut(),
                     depth + 1,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?;
                 if let Some(active) = fields.last_mut() {
@@ -705,7 +724,7 @@ fn parse_paragraph_contents(
                     drawing.as_deref_mut(),
                     depth + 1,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?;
                 if let Some(active) = fields.last_mut() {
@@ -730,7 +749,7 @@ fn parse_paragraph_contents(
                         depth + 1,
                         tracked_context == TrackedContext::Deletion,
                         true,
-                        watermark_claimed_separately,
+                        context,
                         &scopes,
                     )?;
                     output.push(ParagraphContent::Inline(InlineNode::InlineSdt(Box::new(
@@ -760,7 +779,7 @@ fn parse_paragraph_contents(
                     depth + 1,
                     is_deletion,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?;
                 let content = if in_control {
@@ -934,7 +953,7 @@ fn parse_simple_field_composed(
     drawing: Option<&mut ComposedDrawingContext<'_>>,
     depth: usize,
     in_control: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<SimpleField, ParseError> {
     let instruction = element
@@ -954,7 +973,7 @@ fn parse_simple_field_composed(
             depth,
             false,
             in_control,
-            watermark_claimed_separately,
+            context,
             scopes,
         )?,
         false,
@@ -1005,7 +1024,7 @@ fn parse_hyperlink_composed(
     mut drawing: Option<&mut ComposedDrawingContext<'_>>,
     depth: usize,
     in_control: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<Hyperlink, ParseError> {
     budget.check_inline_depth(depth, part)?;
@@ -1037,7 +1056,7 @@ fn parse_hyperlink_composed(
                     budget,
                     drawing.as_deref_mut(),
                     true,
-                    watermark_claimed_separately,
+                    context.watermark_claimed_separately,
                 )?;
                 run.direction_scopes = scopes;
                 Some(InlineNode::Run(run))
@@ -1059,7 +1078,7 @@ fn parse_hyperlink_composed(
                     drawing.as_deref_mut(),
                     depth + 1,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?,
             ))),
@@ -1074,7 +1093,7 @@ fn parse_hyperlink_composed(
                 drawing.as_deref_mut(),
                 depth + 1,
                 false,
-                watermark_claimed_separately,
+                context,
                 &scopes,
             )?
             .map(|sdt| InlineNode::InlineSdt(Box::new(sdt))),
@@ -1117,7 +1136,7 @@ fn parse_inline_sdt_composed(
     drawing: Option<&mut ComposedDrawingContext<'_>>,
     depth: usize,
     property_theme: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<Option<InlineSdt>, ParseError> {
     let Some(container) = element.child("w", "sdtContent") else {
@@ -1136,7 +1155,7 @@ fn parse_inline_sdt_composed(
             depth,
             false,
             true,
-            watermark_claimed_separately,
+            context,
             scopes,
         )?,
         true,
@@ -1172,6 +1191,30 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
             _ => None,
         })
         .collect()
+}
+
+fn holds_field(element: &XmlElement) -> bool {
+    matches!(
+        element.local_name(),
+        "fldSimple" | "fldChar" | "instrText" | "delInstrText"
+    ) || element
+        .children
+        .iter()
+        .any(|node| matches!(node, XmlNode::Element(child) if holds_field(child)))
+}
+
+/// Normalizes the runs and controls of a deleted link; children the model keeps as raw XML,
+/// such as a nested revision or link, stay as they are.
+fn normalize_deleted_link(link: &mut XmlElement) {
+    for node in &mut link.children {
+        if let XmlNode::Element(child) = node {
+            match child.local_name() {
+                "r" | "sdt" => *child = normalize_deletion_element(child),
+                "smartTag" | "customXml" | "dir" | "bdo" => normalize_deleted_link(child),
+                _ => {}
+            }
+        }
+    }
 }
 
 pub(crate) fn normalize_deletion_element(element: &XmlElement) -> XmlElement {

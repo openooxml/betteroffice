@@ -220,7 +220,8 @@ impl EditSessionCore {
                 )
                 .map_err(EngineError::message);
             };
-            if selection.story != "body" {
+            // the body and its table cells: their paragraphs take the body's display positions
+            if !crate::engine::body_or_body_cell_story(&selection.story) {
                 None
             } else {
                 let doc = self.engine.doc();
@@ -268,6 +269,7 @@ impl EditSessionCore {
     /// in that paragraph. The caller must then run the full layout path.
     pub fn apply_input(&self, text: &str, expected_frame_epoch: f64) -> EngineResult<Vec<u8>> {
         let _fonts = self.fonts.enter();
+        let text = &*crate::ops::text::edit_text(text);
         if text.is_empty() || text.contains(['\r', '\n']) {
             return Err(EngineError::message(
                 "apply_input requires non-empty paragraph-break-free text",
@@ -318,6 +320,7 @@ impl EditSessionCore {
         expected_frame_epoch: f64,
     ) -> EngineResult<Vec<u8>> {
         let _fonts = self.fonts.enter();
+        let text = &*crate::ops::text::edit_text(text);
         if text.is_empty() || text.contains(['\r', '\n']) {
             return Err(EngineError::message(
                 "apply_input requires non-empty paragraph-break-free text",

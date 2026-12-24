@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { DisplayPage } from '../layout/render/displayList';
 import { createDisplayListQueries } from '../layout/render/displayListQueries';
 import { loadRustDisplayListQueryEngine, type RustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
-import { GlyphCache } from '../layout/render/glyphCache';
+import { GlyphCache } from '../../../../shared/glyphCache';
 import type { DocxCommandEnvelope, DocxCommandFrame, DocxCommandIntent, DocxFrameReservations,
   DocxCommandHooks, DocxCommandInitRequest } from './residentCommandProtocol';
 import { registerCommandFonts } from './residentCommandFonts';
@@ -174,6 +174,9 @@ function commandFrames(options: { cell?: boolean; range?: boolean; splitEnd?: bo
       return { bytes, delta, caret: engine.residentCaretSnapshot() };
     },
     readCellSelection, readDocxSelectionFocus: () => null, readResidentCellSelectionRects,
+    // no stored marks: typing takes the caret's own formatting
+    storedMarksChangeTyping: () => false,
+    rememberTyped() {}, recentTyped: new Set<string>(),
     projectCommandEchoContext: () => undefined,
     commandEchoGlyphs: () => ({ provider: () => undefined, unsent: () => [], sent() {} }),
     readResidentRangeHighlights: async () => ({ rects: [[{ pageIndex: caretPage, x: offsetDelta, y: 0, width: 10, height: 20 }]] }),

@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { checkCrates, checkNpm, checkPlan, missingHeldNatives, nativeReleaseVersions, repositoryScan, unaskedMajors, siblingReferences, verifyPublished } from './check-publish-targets.mjs';
+import { checkCrates, checkNpm, checkPlan, missingHeldNatives, NATIVE_PROCESSING_WAIT_MS, nativeReleaseVersions, repositoryScan, unaskedMajors, siblingReferences, verifyPublished } from './check-publish-targets.mjs';
 import { releaseNotes, releaseTag } from './held-npm-packages.mjs';
 import { platformPackageVersions } from './native-bindings.mjs';
 import { publishedCrates, publishedPackageVersions, workspaceEntries } from './published-packages.mjs';
 import { RUST_PUBLISH_CRATES } from './rust-crates.mjs';
+import { scratchDirectory } from './test-scratch';
 
 const script = fileURLToPath(new URL('./check-publish-targets.mjs', import.meta.url));
 const releaseWorkflow = fileURLToPath(new URL('../.github/workflows/release.yml', import.meta.url));
@@ -17,6 +18,7 @@ const releaseSource = readFileSync(releaseWorkflow, 'utf8');
 const release = Bun.YAML.parse(releaseSource) as any;
 const packages = publishedPackageVersions();
 const agents = packages.find(({ name }) => name === '@betteroffice/agents')!;
+const cliPackage = packages.find(({ name }) => name === '@betteroffice/cli')!;
 const repository = repositoryScan(packages);
 const workspaceVersions = new Map(workspaceEntries().map(({ manifest }) => [manifest.name, manifest.version]));
 const platforms = platformPackageVersions();
@@ -125,14 +127,15 @@ const SPAWN_BUDGET_MS = 30_000;
 
 // Bun.spawnSync would block the loop this fake registry answers on.
 async function guard(
-  mode: string,
+  mode: string | string[],
   respond: RegistryResponder,
   env: object = {}
 ) {
   const { server, origin } = registry(respond);
   try {
     const started = performance.now();
-    const child = Bun.spawn(['node', script, mode], {
+    const args = typeof mode === 'string' ? [script, mode] : mode;
+    const child = Bun.spawn([Bun.which('node')!, ...args], {
       stdout: 'pipe',
       stderr: 'pipe',
       env: {
@@ -173,16 +176,16 @@ function flaky(respond: (name: string, call: number) => Response | Promise<Respo
 }
 
 function published(name: string) {
-  return versions(workspaceVersions.get(name)!);
+  return versions(workspaceVersions.get(name) ?? platformVersions.get(name)!);
 }
 
 const FULL_SCAN_BUDGET_MS = 30_000;
 const natives = nativeReleaseVersions();
 
-/** npm has only 0.0.0 of every release package and native root, and the current version of everything else. */
+/** npm has only a placeholder prerelease of every release package and native root, and the current version of everything else. */
 function older(name: string) {
   return packages.some((entry) => entry.name === name) || natives.some((entry) => entry.name === name)
-    ? versions('0.0.0') : published(name);
+    ? versions('0.0.0-placeholder') : published(name);
 }
 
 describe('npm publish targets', () => {
@@ -413,7 +416,7 @@ describe('workspace dependency versions', () => {
     const result = await check('--npm', older, repository);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
-    expect(result.held).toEqual([agents]);
+    expect(result.held).toEqual([agents, cliPackage]);
   });
 
   test('fails when agents would publish before its new native versions', async () => {
@@ -438,7 +441,7 @@ describe('workspace dependency versions', () => {
     try {
       const skipped = await check('--npm', older, repository);
       expect(skipped.status).toBe(0);
-      expect(skipped.held).toEqual([agents]);
+      expect(skipped.held).toEqual([agents, cliPackage]);
     } finally {
       if (prior === undefined) delete process.env.RELEASE_SKIP_NATIVE;
       else process.env.RELEASE_SKIP_NATIVE = prior;
@@ -486,34 +489,96 @@ describe('workspace dependency versions', () => {
     expect(result.stderr).toContain(`${releaseTag(agents)} depends on ${native.name}@0.0.0, but the native manifest version ${native.version} does not satisfy that range`);
   });
 
-  test('rejects a held package that depends on another held package', async () => {
+  test('holds the dependents of a held package after it, at any depth', async () => {
     const native = natives[0]!;
     const result = await check('--npm', () => versions('0.0.0'), {
-      packages: [fonts, latin], natives: [native], later: [], platforms: [],
+      packages: [intl, fonts, latin], natives: [native], later: [], platforms: [],
       workspaces: workspaceFixture([
-        { ...fonts, dependencies: { [native.name]: 'workspace:*', [latin.name]: '^0.0.0' } },
+        { ...intl, dependencies: { [fonts.name]: 'workspace:^' } },
+        { ...fonts, dependencies: { [latin.name]: 'workspace:^' } },
         { ...latin, dependencies: { [native.name]: 'workspace:*' } },
         native
       ])
     });
-    expect(result.status).toBe(1);
-    expect(result.held).toEqual([fonts, latin]);
-    expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${latin.name}@^0.0.0, which is also held`);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([latin, fonts, intl]);
   });
 
-  test('fails when an immediate publish would depend on a held workspace version', async () => {
+  test('checks a held dependency outside the held range against npm', async () => {
+    const native = natives[0]!;
+    for (const [range, status] of [['^0.0.0', 0], ['^0.0.5', 1]] as const) {
+      const result = await check('--npm', () => versions('0.0.0'), {
+        packages: [fonts, latin], natives: [native], later: [], platforms: [],
+        workspaces: workspaceFixture([
+          { ...fonts, dependencies: { [native.name]: 'workspace:*', [latin.name]: range } },
+          { ...latin, dependencies: { [native.name]: 'workspace:*' } },
+          native
+        ])
+      });
+      expect(result.status).toBe(status);
+      expect(result.held).toEqual([fonts, latin]);
+      if (status) expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${latin.name}@^0.0.5, which is neither in this release nor on npm`);
+    }
+  });
+
+  test('leaves a dependent immediate when npm already has a version in its range', async () => {
     const native = natives[0]!;
     const result = await check('--npm', () => versions('0.0.0'), {
       packages: [agents, fonts], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...agents, dependencies: { [native.name]: 'workspace:*', [fonts.name]: 'workspace:*' } },
+        { ...fonts, dependencies: { [agents.name]: '>=0.0.0' } },
+        native
+      ])
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents]);
+  });
+
+  test('rejects held packages that need each other', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', () => versions('0.0.0'), {
+      packages: [fonts, intl], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...fonts, dependencies: { [native.name]: 'workspace:*', [intl.name]: 'workspace:*' } },
+        { ...intl, dependencies: { [fonts.name]: 'workspace:*' } },
+        native
+      ])
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('need each other');
+  });
+
+  test('leaves a dependent immediate when its range excludes the held version', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', (name) => name === agents.name ? versions('0.0.0', '0.0.1') : versions('0.0.0'), {
+      packages: [agents, fonts], natives: [native], later: [], platforms: [],
+      workspaces: workspaceFixture([
+        { ...agents, dependencies: { [native.name]: 'workspace:*' } },
+        { ...fonts, dependencies: { [agents.name]: '0.0.1' } },
+        native
+      ])
+    });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents]);
+  });
+
+  test('holds a package that would otherwise publish before the held version it depends on', async () => {
+    const native = natives[0]!;
+    const result = await check('--npm', () => versions('0.0.0'), {
+      packages: [fonts, agents], natives: [native], later: [], platforms: [],
       workspaces: workspaceFixture([
         { ...agents, dependencies: { [native.name]: 'workspace:*' } },
         { ...fonts, dependencies: { [agents.name]: 'workspace:*' } },
         native
       ])
     });
-    expect(result.status).toBe(1);
-    expect(result.held).toEqual([agents]);
-    expect(result.stderr).toContain(`${releaseTag(fonts)} depends on ${releaseTag(agents)}`);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual([agents, fonts]);
   });
 
   test('the full repository scan holds the same packages as the precomputed scan', async () => {
@@ -789,6 +854,39 @@ describe('published npm and CDN targets', () => {
 });
 
 describe('publishing held npm packages', () => {
+  const root = natives[0]!;
+  const local = platforms.filter(({ name }) => name.startsWith(`${root.name}-`));
+  const platform = local[0]!;
+  const unlisted = local[1]!;
+  const rootPath = `${root.name}/${root.version}`;
+  const platformPath = `${platform.name}/${platform.version}`;
+  const manifest = { optionalDependencies: { [platform.name]: platform.version } };
+  const document = (name: string) => Response.json(name === rootPath ? manifest : {});
+
+  async function recheck(respond: RegistryResponder, options = {}) {
+    const { server, origin } = registry(respond);
+    try {
+      return await missingHeldNatives([agents], { registry: origin, ...options });
+    } finally {
+      server.stop(true);
+    }
+  }
+
+  test.each([
+    ['holds agents and cli when only a platform version is missing', platform.name],
+    ['neither holds nor waits for a checkout platform omitted by the published root', unlisted.name]
+  ])('%s', async (_title, outdated) => {
+    const result = await check('--npm', (name) => {
+      if (name === root.name) return Response.json({ versions: { [root.version]: manifest } });
+      return [agents.name, cliPackage.name, outdated].includes(name) ? versions('0.0.0') : published(name);
+    }, repository);
+    expect(result.status).toBe(0);
+    expect(result.held).toEqual(outdated === platform.name ? [agents, cliPackage] : []);
+    const response = flaky((name) => name.startsWith(`${outdated}/`) ? notFound() : document(name));
+    expect(await recheck(response.respond, { wait: true, maxWaitMs: 500 })).toEqual(outdated === platform.name ? [platform] : []);
+    expect(response.calls.has(`${unlisted.name}/${unlisted.version}`)).toBe(false);
+  });
+
   test('rechecks only the required native versions and rejects an older version', async () => {
     const missing = natives[0]!;
     const requested: string[] = [];
@@ -804,10 +902,11 @@ describe('publishing held npm packages', () => {
     }
   });
 
-  test('waits for a native version that has just been published', async () => {
-    const native = natives[0]!;
-    const path = `${native.name}/${native.version}`;
-    const response = flaky((name, call) => name === path && call === 1 ? notFound() : Response.json({}));
+  test.each([
+    ['a native version that has just been published', rootPath],
+    ['a late platform version', platformPath]
+  ])('waits for %s', async (_title, path) => {
+    const response = flaky((name, call) => name === path && call === 1 ? notFound() : document(name));
     const { server, origin } = registry(response.respond);
     try {
       expect(await missingHeldNatives([agents], { registry: origin, wait: true, maxWaitMs: 2_000 })).toEqual([]);
@@ -815,6 +914,51 @@ describe('publishing held npm packages', () => {
     } finally {
       server.stop(true);
     }
+  });
+
+  test('reports a missing platform version and resumes on rerun', async () => {
+    let visible = false;
+    const run = () => recheck((name) => name === platformPath && !visible ? notFound() : document(name), { wait: true, maxWaitMs: 500 });
+    expect(await run()).toEqual([platform]);
+    visible = true;
+    expect(await run()).toEqual([]);
+  });
+
+  test('ignores platforms of unused native roots', async () => {
+    const workspaces = workspaceFixture([{ ...agents, dependencies: { [root.name]: 'workspace:^' } }, ...natives]);
+    expect(await recheck((name) => name.startsWith(root.name) ? document(name) : notFound(), { workspaces, natives })).toEqual([]);
+  });
+
+  test.each([
+    ['skips held uploads when a platform is missing and native publishing was skipped', 'skipped'],
+    ['rejects before any held lookup or upload when a platform times out after native success', 'success']
+  ])('%s', async (_title, nativeResult) => {
+    const directory = mkdtempSync(join(tmpdir(), 'held-npm-'));
+    fixtureDirectories.push(directory);
+    const marker = join(directory, 'npm-called');
+    writeFileSync(join(directory, 'npm'), '#!/bin/sh\n: > "$MARKER"\n', { mode: 0o755 });
+    const response = flaky((name) => name === platformPath ? notFound() : document(name));
+    const skipped = nativeResult === 'skipped';
+    const publisher = fileURLToPath(new URL('./held-npm-packages.mjs', import.meta.url));
+    const result = await guard(skipped ? [publisher, '--publish', directory] : ['--input-type=module', '-e', `
+      import { publishHeld } from '${new URL('./held-npm-packages.mjs', import.meta.url)}';
+      import { workspaceEntries } from '${new URL('./published-packages.mjs', import.meta.url)}';
+      await publishHeld(JSON.parse(process.env.HELD_NPM_PACKAGES), workspaceEntries(), process.env.PATH, { maxWaitMs: 1_000 });
+    `], response.respond, {
+      PATH: directory, MARKER: marker, NATIVE_NPM_RESULT: nativeResult, HELD_NPM_PACKAGES: JSON.stringify([agents, cliPackage])
+    });
+    expect(result.status).toBe(skipped ? 0 : 1);
+    expect(skipped ? result.stdout : result.stderr).toContain(`Held packages are waiting for npm: ${releaseTag(platform)}.`);
+    if (skipped) expect(response.calls.get(platformPath)).toBe(1);
+    else expect(response.calls.get(platformPath)).toBeGreaterThan(1);
+    expect(response.calls.has(agents.name)).toBe(false);
+    expect(response.calls.has(cliPackage.name)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  }, SPAWN_BUDGET_MS);
+
+  test('leaves at least ten minutes after the native wait in held-npm', () => {
+    expect(NATIVE_PROCESSING_WAIT_MS).toBe(30 * 60_000);
+    expect(release.jobs['held-npm']['timeout-minutes'] * 60_000).toBeGreaterThanOrEqual(NATIVE_PROCESSING_WAIT_MS + 10 * 60_000);
   });
 
   test('uses the scoped package name and full version for the tag and release title', () => {
@@ -874,7 +1018,7 @@ describe('release wiring', () => {
 
   test('rehearsals and refs that fail the main comparison use a separate concurrency group per ref', () => {
     expect(release.concurrency).toEqual({
-      group: "${{ github.ref == 'refs/heads/main' && inputs.rehearse != true && 'release' || format('release-rehearsal-{0}', github.ref) }}",
+      group: "${{ (github.event_name == 'schedule' || inputs.canary == true) && format('release-canary-{0}', github.run_id) || (github.ref == 'refs/heads/main' && inputs.rehearse != true && 'release' || format('release-rehearsal-{0}', github.ref)) }}",
       'cancel-in-progress': false
     });
     expect(release.on.workflow_dispatch.inputs.rehearse).toEqual({
@@ -886,12 +1030,12 @@ describe('release wiring', () => {
 
   test('plans before the gate without installing workspace dependencies', () => {
     const plan = release.jobs.plan;
-    expect(plan.if).toBe("github.ref == 'refs/heads/main' || inputs.rehearse == true");
+    expect(plan.if).toBe("github.event_name != 'schedule' && inputs.canary != true && (github.ref == 'refs/heads/main' || inputs.rehearse == true)");
     expect(plan['runs-on']).toBe('ubuntu-latest');
     expect(plan['timeout-minutes']).toBe(20);
     expect(plan.permissions).toEqual({ contents: 'read' });
     expect(plan.steps[1].uses).toBe('actions/checkout@v7.0.1');
-    expect(plan.steps[2]).toEqual({ uses: 'actions/setup-node@v7.1.0', with: { 'node-version': '24' } });
+    expect(plan.steps[2]).toEqual({ uses: 'actions/setup-node@v7.2.0', with: { 'node-version': '24' } });
     expect(plan.steps.slice(3).map((step: any) => step.id ?? step.name)).toEqual([
       'pending', 'Note skipped tests', 'bindings'
     ]);
@@ -942,20 +1086,21 @@ describe('release wiring', () => {
     if (status !== 0) expect(result.stdout).toContain('::error::');
   });
 
-  test('release requires a successful plan and accepts a failed or cancelled build only after a successful retry', () => {
+  test('release requires a successful plan and accepts an unsuccessful build only after a successful retry', () => {
     const job = release.jobs.release;
     expect(job.needs).toEqual([
       'plan', 'test', 'native-build', 'native-build-retry', 'python-build', 'python-build-retry'
     ]);
     expect(job.if).toBe([
       "${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.rehearse != true &&",
+      "github.event_name != 'schedule' && inputs.canary != true &&",
       "needs.plan.result == 'success' &&",
       "(needs.test.result == 'success' || needs.test.result == 'skipped') &&",
       "(needs.native-build.result == 'success' ||",
-      "((needs.native-build.result == 'failure' || needs.native-build.result == 'cancelled') && needs.native-build-retry.result == 'success') ||",
+      "needs.native-build-retry.result == 'success' ||",
       "needs.native-build.result == 'skipped') &&",
       "(needs.python-build.result == 'success' ||",
-      "((needs.python-build.result == 'failure' || needs.python-build.result == 'cancelled') && needs.python-build-retry.result == 'success') ||",
+      "needs.python-build-retry.result == 'success' ||",
       "needs.python-build.result == 'skipped') }}"
     ].join(' '));
     for (const id of ['python-bindings', 'python-pypi', 'native-npm', 'held-npm', 'wopi-image']) {
@@ -963,8 +1108,83 @@ describe('release wiring', () => {
     }
   });
 
+  describe('build results and publishing', () => {
+    const results = ['success', 'failure', 'cancelled', 'abandoned', 'skipped', 'some-future-result'];
+    const families = [
+      { name: 'native', build: 'native-build', retry: 'native-build-retry', publisher: 'native-npm' },
+      { name: 'python', build: 'python-build', retry: 'python-build-retry', publisher: 'python-bindings' }
+    ];
+    const pairs = families.flatMap((family) =>
+      results.flatMap((build) => results.map((retry) => ({ ...family, buildResult: build, retryResult: retry })))
+    );
+
+    // Evaluates the subset of the expression syntax that these conditions use, and throws on anything else.
+    function runs(id: string, values: Record<string, unknown>, cancelled = false) {
+      const tokens = /\s+|'[^']*'|&&|\|\||==|!=|!|\(|\)|cancelled\(\)|true\b|[a-z_][\w-]*(?:\.[\w-]+)+/giy;
+      const source = release.jobs[id].if.replace(/^\$\{\{|\}\}$/g, '');
+      let script = '';
+      for (let end = 0; end < source.length; end = tokens.lastIndex) {
+        tokens.lastIndex = end;
+        const token = tokens.exec(source)?.[0];
+        if (token === undefined) throw new Error(`${id}: cannot read the condition at: ${source.slice(end)}`);
+        if (token === '==' || token === '!=') script += `${token}=`;
+        else if (token === 'cancelled()') script += String(cancelled);
+        else if (token.includes('.') && !token.startsWith("'")) {
+          if (!(token in values)) throw new Error(`${id}: no value for ${token}`);
+          script += JSON.stringify(values[token]);
+        } else script += token;
+      }
+      // GitHub compares strings without regard to case.
+      return Boolean(new Function(`return (${script.toLowerCase()});`)());
+    }
+
+    function state(overrides: Record<string, unknown> = {}) {
+      return {
+        'github.ref': 'refs/heads/main',
+        'github.event_name': 'push',
+        'inputs.rehearse': null,
+        'inputs.canary': null,
+        'needs.plan.result': 'success',
+        'needs.plan.outputs.native': '["docx"]',
+        'needs.plan.outputs.python': '["docx"]',
+        'needs.plan.outputs.skip_native': 'false',
+        'needs.plan.outputs.skip_python': 'false',
+        'needs.test.result': 'success',
+        'needs.release.result': 'success',
+        'needs.release.outputs.publishing': 'true',
+        'needs.native-build.result': 'success',
+        'needs.native-build-retry.result': 'skipped',
+        'needs.python-build.result': 'success',
+        'needs.python-build-retry.result': 'skipped',
+        ...overrides
+      };
+    }
+
+    test.each(families.flatMap((family) => results.map((result) => ({ ...family, result }))))(
+      'the $name retry after a build that ended as $result',
+      ({ build, retry, result }) => {
+        const values = state({ [`needs.${build}.result`]: result });
+        expect(runs(retry, values)).toBe(result !== 'success' && result !== 'skipped');
+        expect(runs(retry, values, true)).toBe(false);
+      }
+    );
+
+    test.each(pairs)(
+      'publishing after a $name build that ended as $buildResult and a retry that ended as $retryResult',
+      ({ name, build, retry, publisher, buildResult, retryResult }) => {
+        const values = state({ [`needs.${build}.result`]: buildResult, [`needs.${retry}.result`]: retryResult });
+        const built = buildResult === 'success' || retryResult === 'success';
+        expect(runs('release', values)).toBe(built || buildResult === 'skipped');
+        expect(runs(publisher, values)).toBe(built);
+        expect(runs(publisher, { ...values, [`needs.plan.outputs.${name}`]: '[]' })).toBe(built || buildResult === 'skipped');
+        expect(runs('release', values, true)).toBe(false);
+        expect(runs(publisher, values, true)).toBe(false);
+      }
+    );
+  });
+
   test('rehearsals cannot reach a job that publishes or dispatches', () => {
-    const publishCommand = /\b(?:(?:npm|bun|changeset|cargo)\s+publish\b|gh\s+workflow\s+run\b|gh\s+api\b[^\n;]*\bdispatches\b|dispatch-publishers\.sh\b|gh\s+release\s+create\b|git\s+push\b|publish:crates\b|held-npm-packages\.mjs\b|twine\b|docker\s+push\b|pypi\/)/i;
+    const publishCommand = /\b(?:(?:npm|bun|changeset|cargo)\s+publish\b|canary-release\.mjs\s+publish\b|gh\s+workflow\s+run\b|gh\s+api\b[^\n;]*\bdispatches\b|dispatch-publishers\.sh\b|gh\s+release\s+create\b|git\s+push\b|publish:crates\b|held-npm-packages\.mjs\b|twine\b|docker\s+push\b|pypi\/)/i;
     const publishAction = /^(?:changesets\/action@|pypa\/gh-action-pypi-publish@|docker\/build-push-action@|softprops\/action-gh-release@|pypi\/)/i;
     const distFiles = ['native-dist.yml', 'python-dist.yml'];
 
@@ -1006,9 +1226,12 @@ describe('release wiring', () => {
     }
 
     const publishing = Object.keys(release.jobs).filter((id) => canPublish(release.jobs[id])).sort();
-    expect(publishing).toEqual(['held-npm', 'native-npm', 'python-pypi', 'release', 'wopi-image']);
+    expect(publishing).toEqual(['canary-publish', 'held-npm', 'native-npm', 'python-pypi', 'release', 'wopi-image']);
     for (const id of publishing) {
-      if (id === 'release') {
+      if (id === 'canary-publish') {
+        expect(release.jobs[id].needs).toBe('canary');
+        expect(release.jobs.canary.if).toContain("github.ref == 'refs/heads/main'");
+      } else if (id === 'release') {
         expect(release.jobs[id].if).toContain("github.ref == 'refs/heads/main'");
         expect(release.jobs[id].if).toContain('inputs.rehearse != true');
       } else {
@@ -1017,7 +1240,7 @@ describe('release wiring', () => {
     }
 
     const gates = Object.keys(release.jobs).filter((id) => !publishing.includes(id) && !requiresRelease(id)).sort();
-    expect(gates).toEqual(['native-build', 'native-build-retry', 'plan', 'python-build', 'python-build-retry', 'test']);
+    expect(gates).toEqual(['canary', 'native-build', 'native-build-retry', 'plan', 'python-build', 'python-build-retry', 'test']);
     for (const id of gates) {
       expect(release.jobs[id].secrets, id).toBeUndefined();
       const job = release.jobs[id];
@@ -1121,15 +1344,29 @@ describe('release wiring', () => {
     });
 
     test.each(['full', 'shallow'])('compares the release SHA with current main in a %s checkout', (checkout) => {
-      const directory = mkdtempSync(join(tmpdir(), 'publisher-files-'));
+      const gitDeadline = performance.now() + SPAWN_BUDGET_MS - 5_000;
+      const directory = scratchDirectory('publisher-files-');
       fixtureDirectories.push(directory);
       const origin = join(directory, 'origin');
       const repo = join(directory, 'release');
       const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file' };
 
+      function run(cwd: string, file: string, args: string[], environment: NodeJS.ProcessEnv = env) {
+        const command = `${file} ${args.join(' ')}`;
+        const timeout = Math.min(SPAWN_BUDGET_MS / 2, Math.floor(gitDeadline - performance.now()));
+        if (timeout <= 0) throw new Error(`No time left to run ${command}`);
+        const result = spawnSync(file, args, { cwd, env: environment, encoding: 'utf8', timeout });
+        const error: NodeJS.ErrnoException | undefined = result.error;
+        if (error?.code === 'ETIMEDOUT') throw new Error(`${command} timed out after ${timeout} ms`);
+        return result;
+      }
+
       function git(cwd: string, ...args: string[]) {
-        const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
-        expect(result.status, result.stderr).toBe(0);
+        const result = run(cwd, 'git', args);
+        if (result.status !== 0) {
+          const reason = result.signal ? `signal ${result.signal}` : result.error?.message ?? `status ${result.status}`;
+          throw new Error(`git ${args.join(' ')} failed with ${reason}: ${result.stderr}`);
+        }
         return result.stdout.trim();
       }
 
@@ -1163,7 +1400,7 @@ describe('release wiring', () => {
         git(directory, 'clone', remote, repo);
       }
       expect(git(repo, 'rev-parse', '--is-shallow-repository')).toBe(String(checkout === 'shallow'));
-      const check = () => spawnSync('bash', [guard], { cwd: repo, env: { ...env, GITHUB_SHA: sha }, encoding: 'utf8' });
+      const check = () => run(repo, 'bash', [guard], { ...env, GITHUB_SHA: sha });
 
       const identical = check();
       expect(identical.status, identical.stderr).toBe(0);
@@ -1187,7 +1424,7 @@ describe('release wiring', () => {
         expect(movedHead.status).toBe(1);
         expect(movedHead.stdout + movedHead.stderr).toContain(`::error::Publisher file differs from main: ${publisher}`);
       }
-    });
+    }, SPAWN_BUDGET_MS);
   });
 
   test('each guard runs only on its publish path', () => {
@@ -1296,6 +1533,7 @@ describe('the npm publish set', () => {
   test('is every non-private workspace, so no new package escapes the guard', () => {
     const names = packages.map((entry) => entry.name);
     expect(names).toContain('@betteroffice/fonts');
+    expect(names).toContain('@betteroffice/cli');
     expect(names).not.toContain('@betteroffice/rust-crates');
     expect(names).not.toContain('@betteroffice/collaboration-relay');
   });
@@ -1385,7 +1623,7 @@ describe('the mode argument', () => {
     try {
       const precomputed = await check('--npm', older, repository);
       expect(cli.status).toBe(0);
-      expect(readFileSync(output, 'utf8')).toBe(`held=${JSON.stringify([agents])}\n`);
+      expect(readFileSync(output, 'utf8')).toBe(`held=${JSON.stringify([agents, cliPackage])}\n`);
       expect([cli.status, cli.stdout.trimEnd(), cli.stderr.trimEnd()])
         .toEqual([precomputed.status, precomputed.stdout, precomputed.stderr]);
     } finally {
@@ -1508,14 +1746,14 @@ describe('npm fallback token', () => {
     expect(held.env.NODE_AUTH_TOKEN).toBe(fallback);
     const upload = nativePublish.jobs.publish.steps.find((step: any) => step.name === 'Publish packages');
     expect(upload.env).toEqual({ NODE_AUTH_TOKEN: fallback, NPM_CONFIG_PROVENANCE: 'true' });
-    expect(upload.if).toBe('${{ !inputs.dry_run }}');
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
   });
 
   test('each note sees only whether the secret is set, prints a fixed line, and runs right before publishing', () => {
     const jobs: Array<[any, string, string | undefined]> = [
       [release.jobs.release, 'Release PR or publish', "needs.plan.outputs.publishing == 'true'"],
       [release.jobs['held-npm'], 'Publish held packages and create releases', undefined],
-      [nativePublish.jobs.publish, 'Publish packages', '${{ !inputs.dry_run }}']
+      [nativePublish.jobs.publish, 'Publish packages', "${{ inputs.canary_version == '' && !inputs.dry_run }}"]
     ];
     for (const [job, publish, gate] of jobs) {
       const jobNames = job.steps.map((step: any) => step.name);

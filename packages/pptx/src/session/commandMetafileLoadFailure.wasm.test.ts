@@ -39,7 +39,7 @@ async function deckWithMetafile(): Promise<Uint8Array> {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
-test.skipIf(engineKind === 'native')('command frames bound retries when the metafile WASM returns 404', async () => {
+test.skipIf(engineKind === 'native')('metafile WASM 404 bounds frame retries and leaves the picture blank in worker PNG', async () => {
   await initWasm(await readFile(new URL('../wasm/generated/pptx_wasm_lean_bg.wasm', import.meta.url)));
   const bytes = await deckWithMetafile();
   const pair = createInProcessPair();
@@ -54,6 +54,17 @@ test.skipIf(engineKind === 'native')('command frames bound retries when the meta
     return new Response(null, { status: 404 });
   }) as typeof fetch);
 
+  const scope = globalThis as Record<string, unknown>;
+  const canvas = scope.OffscreenCanvas;
+  const image = scope.Image;
+  let paintedPictures = 0;
+  scope.Image = undefined;
+  scope.OffscreenCanvas = class {
+    getContext() {
+      return new Proxy({}, { get: (_, key) => key === 'drawImage' ? () => { paintedPictures++; } : () => {} });
+    }
+    convertToBlob() { return Promise.resolve(new Blob([Uint8Array.of(137, 80, 78, 71)])); }
+  };
   let client: PresentationCommandClient | undefined;
   try {
     client = await createPresentationCommandClient(bytes, {
@@ -66,12 +77,16 @@ test.skipIf(engineKind === 'native')('command frames bound retries when the meta
     }
     expect(attempts, 'Expected at least one converter WASM fetch').toBeGreaterThan(0);
     expect(attempts, `Converter WASM fetched ${attempts} times during open and 50 frame requests`).toBeLessThanOrEqual(3);
+    await expect(client.renderPng!({ slide: slideId })).resolves.toEqual(Uint8Array.of(137, 80, 78, 71));
+    expect(paintedPictures).toBe(0);
   } finally {
     try {
       await client?.dispose();
     } finally {
       pair.client.close();
       fetchSpy.mockRestore();
+      scope.OffscreenCanvas = canvas;
+      scope.Image = image;
     }
   }
 }, 10_000);

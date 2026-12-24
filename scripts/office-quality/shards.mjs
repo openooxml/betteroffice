@@ -6,7 +6,7 @@ export const JOB_TIMEOUT_MINUTES = 90;
 export const SHARD_BUDGET_SECONDS = 60 * 60;
 
 export const SHARD_COST = {
-  'docx-benchmark': { sample: 10, page: 0.6 },
+  'docx-benchmark': { sample: 10, page: 0.75 },
   'pptx-benchmark': { sample: 6, page: 1.5 },
   'xlsx-fidelity': { sample: 1, page: 1.5 },
   'xlsx-benchmark': { sample: 4, cell: 0.005 },

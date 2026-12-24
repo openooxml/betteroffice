@@ -60,9 +60,13 @@ export function validPartTarget(value: unknown): value is DocxPartTarget {
     (p.noteId === undefined || Number.isSafeInteger(p.noteId) && Number(p.noteId) > 0);
 }
 
+function findSection(document: Document, section: string) {
+  return section === 'final' ? undefined
+    : document.package.document.sections?.find(entry => entry.id === section || entry.properties.sectionId === section);
+}
+
 function properties(document: Document, section: string): SectionProperties | null {
-  return section === 'final' ? resolvedFinalSectionProperties(document.package.document) ?? {}
-    : document.package.document.sections?.find(entry => entry.id === section || entry.properties.sectionId === section)?.properties ?? null;
+  return section === 'final' ? resolvedFinalSectionProperties(document.package.document) ?? {} : findSection(document, section)?.properties ?? null;
 }
 
 function partVariant(engine: ResidentEngineSession, target: DocxPartTarget, properties: SectionProperties): HeaderFooterType | null {
@@ -85,11 +89,26 @@ export function resolvePart(engine: ResidentEngineSession, target: DocxPartTarge
   }
   const variant = partVariant(engine, target, props);
   if (!variant) return null;
-  const refs = target.kind === 'header' ? props.headerReferences : props.footerReferences;
-  const ref = refs?.find(ref => ref.type === variant);
-  if (!ref) return null;
-  const story = engine.partStory(ref.rId);
-  return engine.geometryReader.hasStory(story) ? { ...target, variant, story } : null;
+  const key = target.kind === 'header' ? 'headerReferences' : 'footerReferences';
+  const missing = new Set<string>();
+  const find = (current: SectionProperties) => {
+    for (const ref of current[key] ?? []) {
+      if (ref.type !== variant || missing.has(ref.rId)) continue;
+      const story = engine.partStory(ref.rId);
+      if (engine.geometryReader.hasStory(story)) return { ...target, variant, story };
+      missing.add(ref.rId);
+    }
+  };
+  const section = findSection(document, target.section)?.id;
+  const own = find(props) ?? (section === undefined ? undefined : find(engine.inheritedReferences(section)));
+  if (own) return own;
+  if (!props[key]?.some(ref => ref.type === variant)) return null;
+  const sections = document.package.document.sections ?? [];
+  for (let i = sections.findIndex(entry => entry.properties === props) - 1; i >= 0; i--) {
+    const inherited = find(sections[i]!.properties);
+    if (inherited) return inherited;
+  }
+  return null;
 }
 
 export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPartTarget): Document | null {
@@ -110,7 +129,8 @@ export function ensurePartDocument(engine: ResidentEngineSession, target: DocxPa
       [key]: [...notes.filter(note => note.id !== target.noteId), { type: target.kind, id: target.noteId, noteType: 'normal', content: [] }] } };
   }
   const variant = partVariant(engine, target, props);
-  if (!variant) return null;
+  const section = findSection(document, target.section)?.id;
+  if (!variant || section !== undefined && !engine.storesAddedReferences(section)) return null;
   const id = `rIdPart${crypto.randomUUID().replaceAll('-', '')}`;
   const name = target.kind === 'header' ? 'headers' : 'footers';
   const refKey = target.kind === 'header' ? 'headerReferences' : 'footerReferences';

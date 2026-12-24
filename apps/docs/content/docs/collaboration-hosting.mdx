@@ -1,0 +1,208 @@
+---
+title: Hosting collaboration for your own documents
+description: Give runtime documents one canonical opening state, wire presence per format, and decide who saves
+---
+
+The [collaboration guide](./collaboration) shows how to connect an editor to a transport. This page
+covers the part that only appears once your own application hosts the documents: the files are
+uploads, not build artifacts, so the shared starting state has to be produced at runtime, and the
+application has to decide which peer writes the file back.
+
+The [Node relay example](https://github.com/openooxml/betteroffice/tree/main/examples/node-relay)
+has two dependency-free files. `server.mjs` serves the HTTP endpoints and `relay.mjs` handles the
+WebSocket rooms and their opening state.
+
+## A room needs exactly one opening state
+
+With DOCX, replicas seeded independently from the same file can create separate Yrs identities
+for the same story. A merge can converge by keeping one copy of the story, so an edit made to the
+other copy can be lost. XLSX, PPTX, and VSDX bootstrap shared identities for imports of the same
+file. Use **one opening state per room** for every format so all peers start from the same
+snapshot. Pass the same bytes as `initialUpdate` to every editor joining that room.
+
+Build-time seeds are one way to create that snapshot, as the demo does with
+[`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts).
+For uploads, this page proposes a host-side claim and publish handshake. The Node example
+implements it. The BetterOffice packages and `apps/relay` leave this handshake to the host.
+
+1. The application asks the example relay for the room's opening state with `GET /room/:id/opening`.
+2. If the room has no opening state or active claim, the relay hands out a **claim** with a short
+   time limit. Once it expires, another request can claim the room.
+3. That visitor opens the document with `initialUpdate` omitted, encodes the replica it is handed,
+   and publishes the bytes with `POST /room/:id/opening`, using the `x-claim-token` and
+   `Content-Length` headers.
+4. Once published, `GET /room/:id/opening` returns `{ seed, generation }`. Decode the base64 seed
+   and pass those bytes as `initialUpdate`. The publisher can reuse its replica if the returned
+   seed matches the bytes it published. All peers connect to `/room/:id?generation=<value>` with
+   the opaque generation returned for that seed.
+5. The example drops the opening state as soon as the last peer leaves. A published seed expires
+   after 30 seconds if nobody connects. The next visitor builds it from the saved file.
+   `apps/relay` keeps its retained updates until its room expires.
+
+A visitor that arrives while a claim is active **waits** and asks again for the room's opening state.
+If the relay rejects a stale token on publish, ask again and use the accepted opening state or a new
+claim. If the generation is missing or stale, or the room has no opening state, the example closes
+the socket with code `1013` and a reason asking the visitor to refetch. Use the newly returned seed
+and generation when reconnecting.
+
+## Encoding the opening state
+
+An in-thread replica returns a `Uint8Array` directly, including when DOCX uses its in-thread route.
+For the DOCX worker route and the XLSX worker adapter, the synchronous encoder throws. Call
+`replica.async.encodeStateAsUpdate()` on those adapters. The async PPTX editor hands `onReplica`
+a replica whose `encodeStateAsUpdate()` returns a promise directly.
+
+```ts
+import type {
+  AsyncReplicaAdapter as DocxAsyncAdapter,
+  CollaborationReplica as DocxReplica,
+} from "@betteroffice/docx/collaboration";
+import type {
+  AsyncReplicaAdapter as XlsxAsyncAdapter,
+  CollaborationReplica as XlsxReplica,
+} from "@betteroffice/xlsx/collaboration";
+import type {
+  AsyncCollaborationReplica as PptxAsyncReplica,
+  CollaborationReplica as PptxReplica,
+} from "@betteroffice/pptx/collaboration";
+
+type OpeningReplica =
+  | DocxReplica
+  | DocxAsyncAdapter
+  | XlsxReplica
+  | XlsxAsyncAdapter
+  | PptxReplica
+  | PptxAsyncReplica;
+
+async function fullState(replica: OpeningReplica): Promise<Uint8Array> {
+  const source = "async" in replica ? replica.async : replica;
+  return await source.encodeStateAsUpdate();
+}
+```
+
+Call the helper with the replica for the current claim. Omitting the remote state vector encodes
+the whole state for the seed. For VSDX from source, call `encodeStateAsUpdate()` on its replica.
+
+## Presence is spelled differently per package
+
+The provider carries awareness such as names, colours, and carets. Each editor's collaboration type
+specifies the option that accepts it, so TypeScript can catch a misspelled key.
+
+| Format | Collaboration option | Notes |
+| --- | --- | --- |
+| DOCX | `presence` | `CollaborationPresence` subscribes with `onPeers`. The editor also accepts `user` for this peer's own label. |
+| XLSX | `provider` | `CollaborationAwareness` subscribes with `onAwareness`. |
+| PPTX | `presence` | `PptxPresence` subscribes with `onPresence`. The provider's `user` option takes `name` and optional `color`. |
+| VSDX (from source) | `presence` | `VsdxPresence` exposes `onPresence` for host subscriptions. `VsdxPresenceUser` requires both `name` and `color`. |
+
+Build the provider inside a stable `onReplica` callback and keep it in React state. This DOCX hook
+takes the host's transport and user details. Keep the transport stable for the current room and
+pass the hook's result to `DocxEditor` as `collaboration`. For XLSX, use its provider and pass
+that state as `provider`.
+
+```tsx
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  CollaborationProvider,
+  type CollaborationReplica,
+  type CollaborationTransport,
+  type CollaborationUser,
+} from "@betteroffice/docx/collaboration";
+import type { DocxEditorCollaborationOptions } from "@betteroffice/docx-react";
+
+function useDocxCollaboration(
+  clientId: number,
+  initialUpdate: Uint8Array | undefined,
+  transport: CollaborationTransport,
+  user: CollaborationUser,
+): DocxEditorCollaborationOptions {
+  const [provider, setProvider] = useState<CollaborationProvider | null>(null);
+  const providerRef = useRef<CollaborationProvider | null>(null);
+
+  const teardown = useCallback(() => {
+    providerRef.current?.destroy();
+    providerRef.current = null;
+  }, []);
+
+  useEffect(() => teardown, [teardown]);
+
+  const { name, color } = user;
+  const onReplica = useCallback((replica: CollaborationReplica | null) => {
+    teardown();
+    const next = replica
+      ? new CollaborationProvider(replica, transport, { user: { name, color } })
+      : null;
+    providerRef.current = next;
+    setProvider(next);
+    next?.connect();
+  }, [transport, name, color, teardown]);
+
+  return { clientId, initialUpdate, onReplica, presence: provider ?? undefined };
+}
+```
+
+## Know when a sync reply was applied
+
+`onStatus` reports `{ status, synced }`. `synced` means the provider applied a sync reply. Edits can
+still be in flight or arrive concurrently, so a client needs separate coordination before saving a
+whole file.
+
+With a forward-only relay that holds no document updates, such as the Node example, a lone peer has
+no one to answer its sync request. In that case you can proceed to save coordination once the relay
+reports exactly one connected peer, including yourself. The peer count starts unknown. With
+`apps/relay` and WOPI, wait for the sync reply even when alone. `apps/relay` replays retained
+updates and WOPI answers from its server replica.
+
+```ts
+import type { CollaborationStatusChange } from "@betteroffice/docx/collaboration";
+
+function readyToCoordinateSave(
+  { status, synced }: CollaborationStatusChange,
+  peerCount: number | null,
+  relayOnlyForwardsUpdates: boolean,
+): boolean {
+  return status === "connected" &&
+    (synced || (relayOnlyForwardsUpdates && peerCount === 1));
+}
+```
+
+Recompute this when either `onStatus` or the relay's peer count changes. Reset the count to `null`
+when the connection closes.
+
+## Who writes the file
+
+Choose one owner for writing the file.
+
+**Client-side save.** Have the host designate one saver and coordinate which edits must reach that
+replica before it takes the snapshot. Write the file only if the stored version still matches the
+expected version, and handle a conflict if it changed. The Node example leaves file saves to the host.
+
+**Server-side replica.** WOPI holds the replica on the server and applies updates before
+broadcasting them. A client requests a save with a JSON barrier. The server waits until it has applied
+updates through that barrier, then saves from its replica. The final flush can fail, and a crash
+without the optional journal can lose unsaved edits. See the [WOPI guide](./wopi).
+
+Persist the Office file and its backups separately from the updates the relay retains.
+
+## Limits to honour
+
+- `apps/relay` enforces a 16 MiB collaboration frame cap, including messages sent in fragments.
+  Both relays check the awareness envelope, including its length, and treat the payload contents
+  as opaque. Both cap awareness payloads at 32 KiB per frame, with a burst of 30 frames per
+  connection and a refill of 30 per second. These limits include frames that also carry document
+  updates.
+- Run XLSX peers on the same BetterOffice version line for compatibility. The engine checks workbook
+  schemas. Structural edits such as row and column inserts or sheet renames and moves are refused
+  while collaborating. See [XLSX limits](./collaboration#xlsx-limits).
+
+## Before production
+
+Authenticate callers, check request origins, and authorize room access on both the WebSocket upgrade
+and the opening-state endpoints. Connect the example's `authorize` hook to your application's
+identity and room permissions. Serve the socket over `wss` and the endpoints over `https`. Cap
+connections per user and per room, cap the number of rooms, and expire idle rooms.
+
+The example relay checks the claim token and size, then stores the opening-state bytes without
+validating their contents. Validate those bytes against the room's document before accepting them.
+If live rooms must survive a restart, persist the opening state and retain and checkpoint updates
+as `apps/relay` does for its update log.

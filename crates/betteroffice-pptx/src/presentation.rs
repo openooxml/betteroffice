@@ -5,19 +5,22 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::{FontManager, LastResortOffice};
+use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 
 use pptx_edit::structured::{
-    PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxStructuredContent,
+    PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMarkdownOptions,
+    PptxStructuredContent,
 };
 use pptx_edit::{
     CaretAnchor, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession,
     DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
-    FindOutcome, FindRequest, HistoryReceipt, PictureDraft, PresetShapeDraft, ReadOutcome,
-    ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeReceipt,
-    ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch,
-    TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
+    FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
+    ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
+    ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
+    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
+    ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -27,7 +30,7 @@ use pptx_render::{RenderError, RenderedSlide, SlideRenderer};
 
 #[cfg(feature = "fonts")]
 use crate::OpenOptions;
-use crate::Result;
+use crate::{Error, Result};
 
 const STANDALONE_CLIENT_ID: u64 = 1;
 #[cfg(feature = "fonts")]
@@ -53,7 +56,7 @@ fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> 
 }
 
 pub struct Presentation {
-    pub(crate) session: DeckSession,
+    pub(super) session: DeckSession,
     renderer: Mutex<SlideRenderer>,
     #[cfg(feature = "fonts")]
     font_manager: FontManager,
@@ -89,14 +92,18 @@ impl Presentation {
     }
 
     pub fn render_proposal(&self, id: &str, slide_index: usize) -> Result<RenderedSlide> {
+        self.render_proposal_with_fonts(id, slide_index, FontPolicy::Fallback)
+    }
+
+    /// [`Self::render_proposal`] under `policy`.
+    pub fn render_proposal_with_fonts(
+        &self,
+        id: &str,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
-        let scope = slide_scope(&preview, slide_index)?;
-        #[cfg(feature = "fonts")]
-        self.prepare_fonts(preview.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
-            .renderer()
-            .layout_scoped_slide(preview.package(), &scope)?;
-        self.with_fonts(rendered)
+        Ok(self.render_session_slide(&preview, slide_index, policy)?.0)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -157,14 +164,14 @@ impl Presentation {
         Ok(self.session.accept_proposal(id, force)?)
     }
 
-    /// Accepts with options; with attribution, each changed shape gets a comment by the
-    /// proposal's agent at the given date, in the deck's [`Self::comment_flavor`].
-    pub fn accept_proposal_with(
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn accept_proposal_commented(
         &self,
         id: &str,
-        options: &crate::AcceptOptions,
+        comments: impl FnOnce(&[crate::ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
     ) -> Result<crate::ProposalAcceptance> {
-        Ok(self.session.accept_proposal_with(id, options)?)
+        Ok(self.session.accept_proposal_commented(id, comments)?)
     }
 
     pub fn reject_proposal(&self, id: &str) -> bool {
@@ -382,6 +389,14 @@ impl Presentation {
                         request.italic,
                         &bytes,
                     )?;
+                    if !face.family.eq_ignore_ascii_case(request.family.trim()) {
+                        renderer.register_stand_in(
+                            &request.family,
+                            &face.family,
+                            request.bold,
+                            request.italic,
+                        );
+                    }
                 } else if !renderer.has_fallback_font(&face.family, face.bold, face.italic) {
                     renderer.register_fallback_font(
                         &face.family,
@@ -488,12 +503,23 @@ impl Presentation {
         Ok(self.session.export_structured(options)?)
     }
 
-    /// [`Presentation::export_structured`] rendered as Markdown from the same read.
+    /// Exports the committed deck as Markdown with versioned anchors.
     pub fn export_markdown(
         &self,
         options: &PptxExportOptions,
     ) -> Result<PptxExportResult<PptxMarkdownContent>> {
         Ok(self.session.export_markdown(options)?)
+    }
+
+    /// Exports Markdown using the smaller supplied byte limit.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &PptxExportOptions,
+        markdown_options: &PptxMarkdownOptions,
+    ) -> Result<PptxExportResult<PptxMarkdownContent>> {
+        Ok(self
+            .session
+            .export_markdown_with_options(options, markdown_options)?)
     }
 
     /// Runs every check of [`Presentation::apply_edits`] without changing anything.
@@ -504,6 +530,26 @@ impl Presentation {
     /// Applies every step or none against `expect_version`, as one transaction.
     pub fn apply_edits(&self, request: &EditRequest) -> Result<EditOutcome> {
         Ok(self.session.apply_edits(request)?)
+    }
+
+    /// A private copy of the editing session at the current state, with its own version.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork_session(&self) -> Result<DeckSession> {
+        Ok(self.session.fork()?)
+    }
+
+    /// Puts a copy of `earlier`, a fork of this deck's session, in place of the current session.
+    /// Fonts stay; observers of updates stay with the session that is left.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn replace_session(&mut self, earlier: &DeckSession) -> Result<()> {
+        let next = earlier.fork()?;
+        next.reserve_ids(&self.session);
+        self.session = next;
+        Ok(())
     }
 
     /// Slide ids in deck order, without serializing a full [`DeckSnapshot`].
@@ -532,6 +578,18 @@ impl Presentation {
         Ok(self
             .session
             .insert_slide(context, index, layout_part_path)?)
+    }
+
+    /// Inserts a slide and instantiates its layout's editable text placeholders.
+    pub fn insert_slide_with_placeholders(
+        &self,
+        context: &EditCtx,
+        index: u32,
+        layout_part_path: Option<&str>,
+    ) -> Result<SlideReceipt> {
+        Ok(self
+            .session
+            .insert_slide_with_placeholders(context, index, layout_part_path)?)
     }
 
     pub fn delete_slide(&self, context: &EditCtx, slide_id: &str) -> Result<SlideReceipt> {
@@ -604,6 +662,16 @@ impl Presentation {
         draft: &PresetShapeDraft,
     ) -> Result<ShapeReceipt> {
         Ok(self.session.add_shape(context, slide_id, draft)?)
+    }
+
+    /// Adds a straight, bent, or curved connector line between two slide coordinates in EMU.
+    pub fn add_line(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &LineDraft,
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.add_line(context, slide_id, draft)?)
     }
 
     /// Adds a picture from image bytes.
@@ -1118,7 +1186,11 @@ impl Presentation {
         self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
         Ok(self
             .renderer()
-            .layout_scoped_slide(self.session.package(), &scope)?
+            .layout_scoped_slide_with_links(
+                self.session.package(),
+                &scope,
+                &self.session.slide_links(&scope.slide)?,
+            )?
             .hit_test(x, y))
     }
 
@@ -1131,20 +1203,92 @@ impl Presentation {
         &self.caches
     }
 
+    /// Lays out one slide; with no registered font it draws the built-in
+    /// face where one is available. See [`Self::render_slide_with_fonts`].
     pub fn render_slide(&self, slide_index: usize) -> Result<RenderedSlide> {
-        let scope = slide_scope(&self.session, slide_index)?;
-        #[cfg(feature = "fonts")]
-        self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
-        let rendered = self
+        self.render_slide_with_fonts(slide_index, FontPolicy::Fallback)
+    }
+
+    /// [`Self::render_slide`] under `policy`; `Strict` fails with `NoFont`
+    /// instead of drawing the built-in face.
+    pub fn render_slide_with_fonts(
+        &self,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<RenderedSlide> {
+        let (rendered, _) = self.render_slide_with_renderer(slide_index, policy)?;
+        Ok(rendered)
+    }
+
+    /// Every family the deck's text asks for, with the scripts it uses, so a
+    /// host can register faces before rendering.
+    pub fn fonts_used(&self) -> Result<Vec<betteroffice_fonts::FontNeed>> {
+        let scopes = (0..self.slide_ids()?.len())
+            .map(|index| slide_scope(&self.session, index))
+            .collect::<Result<Vec<_>>>()?;
+        let requests = self
             .renderer()
-            .layout_scoped_slide(self.session.package(), &scope)?;
-        self.with_fonts(rendered)
+            .requested_font_faces_with_scripts(self.session.package(), &scopes)?;
+        Ok(betteroffice_fonts::FontNeed::merge(
+            requests
+                .into_iter()
+                .map(|request| (request.family, request.scripts)),
+        ))
+    }
+
+    pub(super) fn render_slide_with_renderer(
+        &self,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        self.render_session_slide(&self.session, slide_index, policy)
+    }
+
+    pub(super) fn render_session_slide(
+        &self,
+        session: &DeckSession,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        let scope = slide_scope(session, slide_index)?;
+        self.render_scoped_slide_with_fonts(session, &scope, policy)
+    }
+
+    fn render_scoped_slide_with_fonts(
+        &self,
+        session: &DeckSession,
+        scope: &SlideScope,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        let package = session.package();
+        let marks = session.slide_links(&scope.slide)?;
+        #[cfg(feature = "fonts")]
+        self.prepare_fonts(package, std::slice::from_ref(scope))?;
+        let rendered = {
+            let renderer = self.renderer();
+            renderer
+                .layout_scoped_slide_with_links(package, scope, &marks)
+                .map_err(Error::from)
+                .and_then(|rendered| Self::with_fonts(&renderer, rendered))
+        };
+        match rendered {
+            Err(error @ Error::Render(RenderError::NoFont)) if policy == FontPolicy::Fallback => {
+                #[cfg(feature = "raster")]
+                if let Some(fallback) = crate::render::backstop_renderer()? {
+                    let rendered =
+                        fallback.layout_scoped_slide_with_links(package, scope, &marks)?;
+                    return Ok((rendered, Some(fallback)));
+                }
+                Err(error)
+            }
+            rendered => Ok((rendered?, None)),
+        }
     }
 
     /// Native hosts draw text from the registered faces' outlines, so a slide
     /// with text needs one; the layout's fontless fallback is for browser hosts.
-    fn with_fonts(&self, rendered: RenderedSlide) -> Result<RenderedSlide> {
-        if rendered.display_list.has_glyphs() && self.renderer().fonts().font_count() == 0 {
+    fn with_fonts(renderer: &SlideRenderer, rendered: RenderedSlide) -> Result<RenderedSlide> {
+        if rendered.display_list.has_glyphs() && renderer.fonts().font_count() == 0 {
             return Err(RenderError::NoFont.into());
         }
         Ok(rendered)
@@ -1155,14 +1299,30 @@ impl Presentation {
     /// The container is rebuilt, so the output is not byte-identical to the
     /// source even without edits.
     pub fn save(&self) -> Result<Vec<u8>> {
+        self.save_session(&self.session)
+    }
+
+    /// The bytes [`Self::save`] would write after accepting a pending proposal.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_proposal(&self, id: &str) -> Result<Vec<u8>> {
+        self.save_session(&self.session.proposal_preview_session(id)?)
+    }
+
+    /// The bytes [`Self::save`] would write for `session`, a fork of this deck's.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
         #[cfg(feature = "fonts")]
         {
-            let scopes = (0..self.slide_ids()?.len())
-                .map(|index| slide_scope(&self.session, index))
+            let scopes = (0..session.slide_ids()?.len())
+                .map(|index| slide_scope(session, index))
                 .collect::<Result<Vec<_>>>()?;
-            self.prepare_fonts(self.session.package(), &scopes)?;
+            self.prepare_fonts(session.package(), &scopes)?;
         }
-        Ok(self.renderer().save(&self.session)?)
+        Ok(self.renderer().save(session)?)
     }
 
     pub fn encode_state_vector_v1(&self) -> Vec<u8> {
@@ -1255,7 +1415,7 @@ pub fn export_pptx_structured(
     )?)
 }
 
-/// [`export_pptx_structured`] rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 pub fn export_pptx_markdown(
     bytes: &[u8],
     options: &PptxExportOptions,
@@ -1263,12 +1423,51 @@ pub fn export_pptx_markdown(
     Ok(pptx_edit::structured::export_pptx_markdown(bytes, options)?)
 }
 
+/// Exports PPTX bytes as Markdown using the smaller supplied byte limit.
+pub fn export_pptx_markdown_with_options(
+    bytes: &[u8],
+    options: &PptxExportOptions,
+    markdown_options: &PptxMarkdownOptions,
+) -> Result<PptxMarkdownContent> {
+    Ok(pptx_edit::structured::export_pptx_markdown_with_options(
+        bytes,
+        options,
+        markdown_options,
+    )?)
+}
+
 /// Renders structured content as Markdown.
 pub fn render_pptx_markdown(
     content: &PptxStructuredContent,
-    options: &pptx_edit::structured::PptxMarkdownOptions,
+    options: &PptxMarkdownOptions,
 ) -> Result<PptxMarkdownContent> {
     Ok(pptx_edit::structured::render_pptx_markdown(
         content, options,
     )?)
+}
+
+/// The stand-in faces a rendered slide drew, with bundled metric-compatible
+/// faces reported as such.
+pub fn font_substitutions(rendered: &RenderedSlide) -> Vec<FontSubstitution> {
+    rendered
+        .font_substitutions
+        .iter()
+        .map(|entry| {
+            #[cfg(feature = "fonts")]
+            let metric = betteroffice_fonts::resolve_metric_compat_family(&entry.requested_family)
+                .is_some_and(|family| family.eq_ignore_ascii_case(&entry.selected_family));
+            #[cfg(not(feature = "fonts"))]
+            let metric = false;
+            FontSubstitution {
+                requested: entry.requested_family.clone(),
+                used: entry.selected_family.clone(),
+                reason: if metric {
+                    SubstitutionReason::MetricCompatible
+                } else {
+                    SubstitutionReason::Fallback
+                },
+                runs: entry.runs,
+            }
+        })
+        .collect()
 }

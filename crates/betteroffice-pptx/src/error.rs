@@ -13,11 +13,6 @@ pub enum Error {
     Export(pptx_edit::structured::ExportError),
     /// The raster backend refused a surface or could not paint a primitive.
     Raster(String),
-    /// A comparison refused before changing anything, with the shared failure code.
-    Refused {
-        code: pptx_edit::EditFailureCode,
-        message: String,
-    },
 }
 
 impl fmt::Display for Error {
@@ -31,7 +26,6 @@ impl fmt::Display for Error {
             Self::Render(error) => error.fmt(formatter),
             Self::Export(error) => error.fmt(formatter),
             Self::Raster(message) => formatter.write_str(message),
-            Self::Refused { message, .. } => formatter.write_str(message),
         }
     }
 }
@@ -46,7 +40,7 @@ impl std::error::Error for Error {
             Self::Proposal(error) => Some(error),
             Self::Render(error) => Some(error),
             Self::Export(error) => Some(error),
-            Self::Raster(_) | Self::Refused { .. } => None,
+            Self::Raster(_) => None,
         }
     }
 }

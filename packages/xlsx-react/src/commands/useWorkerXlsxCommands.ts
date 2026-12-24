@@ -27,12 +27,13 @@ import type {
   XlsxCommandResult,
 } from './types';
 
-export interface WorkerXlsxEditorBridge extends Omit<XlsxEditorBridge, 'handle' | 'coordinator' | 'exportPng' | 'refuse'> {
+export interface WorkerXlsxEditorBridge extends Omit<XlsxEditorBridge, 'handle' | 'coordinator' | 'exportPng' | 'apply' | 'refuse'> {
   peer(): WorkbookHandle | null;
   editPeer(): WorkbookEditPeer | null;
   coordinator: WorkerInputCoordinator;
   preview(): Promise<void>;
   recovering?(): boolean;
+  apply(result: EditResult): void;
   refuse?(reason: { message: string }): void;
 }
 
@@ -172,7 +173,7 @@ export function createWorkerXlsxCommandBinding(
         ? view.proposals.map((proposal) => ({ id: proposal.id, label: proposal.agentId }))
         : null,
       proposalsPanelOpen: view.proposalsPanelOpen,
-      fontFamilies: DEFAULT_FONT_FAMILIES,
+      fontFamilies: current.fontFamilies ?? DEFAULT_FONT_FAMILIES,
       fontSizes: DEFAULT_FONT_SIZES,
       translate: current.translate,
     };

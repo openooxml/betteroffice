@@ -2756,28 +2756,26 @@ fn transform(
         },
         // two cell ends are one span: clipping them apart would strand the
         // near one on `#REF!` while the far one still named a live cell
-        Expr::RangeJoin { start, end } => match joined_cells(start, end, matches_target) {
-            Some((sheet, span)) => match remap_span(span, op) {
-                Remapped::Unchanged => expr.clone(),
-                Remapped::Moved(span) => {
-                    *changed = true;
-                    Expr::RangeJoin {
-                        start: Box::new(Expr::Ref {
-                            sheet: sheet.clone(),
-                            cell: span.start,
-                        }),
-                        end: Box::new(Expr::Ref {
-                            sheet,
-                            cell: span.end,
-                        }),
+        Expr::RangeJoin { start, end } => match (joined_cell(start), joined_cell(end)) {
+            (Some((sheet, first, left)), Some((other, last, right)))
+                if sheet == other && matches_target(sheet) =>
+            {
+                match remap_span(CellRange::new(first, last), op) {
+                    Remapped::Unchanged => expr.clone(),
+                    Remapped::Moved(span) => {
+                        *changed = true;
+                        Expr::RangeJoin {
+                            start: grouped_cell(sheet, span.start, left),
+                            end: grouped_cell(sheet, span.end, right),
+                        }
+                    }
+                    Remapped::Deleted => {
+                        *changed = true;
+                        Expr::Error(ErrorValue::Ref)
                     }
                 }
-                Remapped::Deleted => {
-                    *changed = true;
-                    Expr::Error(ErrorValue::Ref)
-                }
-            },
-            None => Expr::RangeJoin {
+            }
+            _ => Expr::RangeJoin {
                 start: Box::new(transform(start, op, matches_target, changed)),
                 end: Box::new(transform(end, op, matches_target, changed)),
             },
@@ -2837,24 +2835,34 @@ fn remap_cell(cell: CellRef, op: &Op) -> Remapped<CellRef> {
     }
 }
 
-/// remap a range: inserts shift both corners; deletes clip the span, collapsing
-/// to `#REF!` only when the whole span is deleted.
-/// a join whose two ends are plain cells on the sheet being edited, which a
-/// structural edit moves as one span rather than as two references.
-fn joined_cells(
-    start: &Expr,
-    end: &Expr,
-    matches_target: &dyn Fn(&Option<String>) -> bool,
-) -> Option<(Option<String>, CellRange)> {
-    let (Expr::Ref { sheet: a, cell: s }, Expr::Ref { sheet: b, cell: e }) = (start, end) else {
-        return None;
-    };
-    if a != b || !matches_target(a) {
-        return None;
+fn joined_cell(mut expr: &Expr) -> Option<(&Option<String>, CellRef, usize)> {
+    let mut groups = 0;
+    while let Expr::FuncCall { name, args, .. } = expr
+        && name.is_empty()
+        && let [inner] = args.as_slice()
+    {
+        groups += 1;
+        expr = inner;
     }
-    Some((a.clone(), CellRange::new(*s, *e)))
+    match expr {
+        Expr::Ref { sheet, cell } => Some((sheet, *cell, groups)),
+        _ => None,
+    }
 }
 
+fn grouped_cell(sheet: &Option<String>, cell: CellRef, groups: usize) -> Box<Expr> {
+    let mut expr = Expr::Ref {
+        sheet: sheet.clone(),
+        cell,
+    };
+    for _ in 0..groups {
+        expr = Expr::func_call("", vec![expr]);
+    }
+    Box::new(expr)
+}
+
+/// remap a range: inserts shift both corners; deletes clip the span, collapsing
+/// to `#REF!` only when the whole span is deleted.
 fn remap_span(range: CellRange, op: &Op) -> Remapped<CellRange> {
     match *op {
         Op::DeleteRows { at, count, .. } => clip_span(range, Axis::Row, at, count),
@@ -3176,6 +3184,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Old".into()],
             style: Vec::new(),
+            created: None,
         });
         workbook.defined_names = vec![defined("Input", "SUM(A:N (A1:B2,C1:D2))+Amt[Old]")];
         crate::apply(&mut workbook, &Op::RemoveSheet { index: 0 }).unwrap();
@@ -3310,6 +3319,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Amt".into()],
             style: Vec::new(),
+            created: None,
         });
         set_formula(&mut workbook, report, "B1", source);
         workbook.defined_names = vec![defined("Span", source)];
@@ -3469,6 +3479,7 @@ mod tests {
             totals_rows: 0,
             columns: vec!["Amt".into()],
             style: Vec::new(),
+            created: None,
         });
         set_formula(
             &mut workbook,
@@ -3586,6 +3597,23 @@ mod tests {
             formula(&workbook, SheetId(0), "D1").as_deref(),
             Some("SUM(A1:B3)")
         );
+    }
+
+    #[test]
+    fn deleting_rows_keeps_groups_and_clips_grouped_range_ends() {
+        let sheet = SheetId(0);
+        for (source, expected) in [
+            ("((A2-B2))", "((A1-B1))"),
+            ("(A1:B3)", "(A1:B2)"),
+            ("((A1)):(B4)", "((A1)):(B3)"),
+            ("(A1:B1)", "(#REF!)"),
+            ("((A1),(B2))", "((#REF!),(B1))"),
+        ] {
+            let mut workbook = wb(&["Data"]);
+            set_formula(&mut workbook, sheet, "D5", source);
+            remap_formulas(&mut workbook, &delete_rows(0, 0, 1)).unwrap();
+            assert_eq!(formula(&workbook, sheet, "D5").as_deref(), Some(expected));
+        }
     }
 
     /// Moving one column of a joined range past the other swaps the corners;
@@ -3945,6 +3973,20 @@ mod tests {
                 "sheet {target}"
             );
         }
+    }
+
+    #[test]
+    fn deleting_columns_keeps_groups_in_proposals() {
+        let op = Op::DeleteCols {
+            sheet: SheetId(0),
+            at: 0,
+            count: 1,
+        };
+        let names = ["Data".to_owned()];
+        assert_eq!(
+            remap_proposal_formula("((B1-C1))", SheetId(0), &names, &op).as_deref(),
+            Some("((A1-B1))")
+        );
     }
 
     #[test]
@@ -4606,6 +4648,18 @@ mod tests {
         assert_eq!(workbook.defined_names[1].formula, "Other!$A$5");
         assert_eq!(workbook.defined_names[2].formula, "$A$7");
         assert!(matches!(inverse, Some(Op::SetDefinedNames { .. })));
+    }
+
+    #[test]
+    fn defined_names_keep_groups_around_expressions_and_unions() {
+        let mut workbook = wb(&["Data"]);
+        workbook.defined_names = vec![
+            defined("Delta", "=(Data!A1-Data!B1)"),
+            defined("Areas", "((Data!A1:B2,Data!D1))"),
+        ];
+        remap_defined_names(&mut workbook, &insert_rows(0, 0, 1)).unwrap();
+        assert_eq!(workbook.defined_names[0].formula, "=(Data!A2-Data!B2)");
+        assert_eq!(workbook.defined_names[1].formula, "((Data!A2:B3,Data!D2))");
     }
 
     #[test]
@@ -5331,9 +5385,11 @@ mod tests {
             tooltip: None,
             display: None,
         };
-        wb.sheets[0]
-            .hyperlinks
-            .extend([link("#Target!A3#2"), link("Target!A3!B4")]);
+        wb.sheets[0].hyperlinks.extend([
+            link("#Target!A3#2"),
+            link("Target!A3!B4"),
+            link("#((Target!A3))#2"),
+        ]);
 
         remap_hyperlink_locations(
             &mut wb,
@@ -5351,6 +5407,10 @@ mod tests {
         assert_eq!(
             wb.sheets[0].hyperlinks[1].location.as_deref(),
             Some("Target!A3!B4")
+        );
+        assert_eq!(
+            wb.sheets[0].hyperlinks[2].location.as_deref(),
+            Some("#((Target!A5))#2")
         );
     }
 

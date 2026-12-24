@@ -1,14 +1,17 @@
 import type {
   CollaborationReplica, DeckSnapshot, HitTestResult, PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult,
-  PptxFontFace, PptxPresence, PptxReadRequest, PptxReadResult, PptxValidationResult, PresentationHandle,
+  PptxPresence, PptxReadRequest, PptxReadResult, PptxValidationResult, PresentationHandle,
 } from '@betteroffice/pptx';
+import type { FontDefinition, FontLoading, FontSource } from '@betteroffice/fonts/options';
 import type { Translations } from '@betteroffice/pptx-i18n';
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type JSX, type MouseEvent, type ReactNode } from 'react';
 import { LocaleProvider, useTranslation } from './i18n';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
 import type { PptxCommandId, PptxCommandStore } from './commands/types';
 import type { PptxShortcuts } from './commands/shortcuts';
 import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
 import { shouldSlicePresentationFonts } from '../../../shared/office-session/render/pptxSlicedFonts';
+import { missingWorkerRenderCapabilities } from '../../../shared/office-session/render/workerCapabilities';
 import type { PptxEditorPluginProps, PptxPlugin } from './plugins/types';
 import type { PptxWorkerEditorProps } from './worker/PptxWorkerEditor';
 import type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -17,7 +20,11 @@ import { LEGACY_SYNC_API } from './runtimeOptions';
 import { warnPptxEngine } from './engineWarnings';
 import { PeerlessPptxEditorLoader } from './PeerlessPptxEditorLoader';
 import { PresentationFailure } from './components/PresentationFailure';
-import type { PptxBundledFont, ResolvedFontProps } from './bundledFonts';
+import type { ResolvedFontProps } from './bundledFonts';
+import { useFontRoute, type FontOptionsOpen, type LegacyFont } from './fontOptionsRoute';
+import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
+import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
+import type { FontOptionsFaceLoader } from './fontOptionsProvider';
 
 export const pptxBundledFontsLoader = {
   load: () => {
@@ -25,6 +32,7 @@ export const pptxBundledFontsLoader = {
     return import('./bundledFonts');
   },
 };
+export const pptxFontOptionsLoader = { load: () => import('./FontOptionsHost') };
 type BundledFontsModule = Awaited<ReturnType<typeof pptxBundledFontsLoader.load>>;
 type BundledFontsChunk = { module?: BundledFontsModule; error?: Error };
 
@@ -89,6 +97,9 @@ export interface PptxTextSelectionTarget {
   start: number;
   end: number;
 }
+
+/** Where a followed link leads; `slide` is 1-based. */
+export type PptxLink = { kind: 'url'; href: string } | { kind: 'slide'; slide: number };
 
 export type PptxPointPosition = HitTestResult & { slide: number; slideId: string };
 
@@ -168,8 +179,10 @@ export interface PptxEditorCollaborationOptions {
 
 export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   file?: Uint8Array;
-  /** Font faces; equivalent inline arrays do not reopen the presentation. */
-  fonts: ReadonlyArray<PptxFontFace | PptxBundledFont>;
+  /** Font faces. Use FontDefinition entries in place of deprecated byte faces and bundled descriptors. */
+  fonts?: readonly (FontDefinition | LegacyFont)[];
+  /** The font menu's families; absent, the menu lists the default families. */
+  fontFamilies?: readonly string[];
   clientId?: number;
   /** Uses the deprecated in-thread engine when set. */
   collaboration?: PptxEditorCollaborationOptions;
@@ -191,6 +204,8 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   onSaveRequest?: () => boolean | void | Promise<boolean | void>;
   /** Blocks user edits; navigation and selection remain available. */
   readOnly?: boolean;
+  /** Whether users can select text and shapes while `readOnly`; defaults to true. */
+  readOnlySelection?: boolean;
   /**
    * Replaces the toolbar: omit it for the default controls, pass `null` for
    * none, or pass chrome composed from the toolbar parts, which also renders
@@ -200,6 +215,10 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   toolbar?: ReactNode;
   /** Shows the toolbar region; defaults to true. */
   showToolbar?: boolean;
+  /** Shows the slide panel; defaults to true, and it still appears while a proposal is previewed. */
+  showSlidePanel?: boolean;
+  /** Shows the speaker notes field; defaults to true. Read-only slides without notes never show it. */
+  showNotes?: boolean;
   /**
    * Hides the built-in commands wherever the built-in controls render, including a host replacement that renders the built-in toolbar; a host that wants everything does not pass it. Shortcuts still run them.
    * @experimental
@@ -218,11 +237,11 @@ export interface PptxInThreadEditorProps extends PptxEditorPluginProps {
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
-/** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use PptxAsyncEditorProps. */
 export type PptxWorkerViewerProps = Omit<
   PptxInThreadEditorProps, 'onReady' | 'readOnly' | 'experimentalWorkerOpen' | 'collaboration' | 'plugins' | 'onChange'
 > & {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
   collaboration?: undefined;
   plugins?: readonly [];
@@ -239,8 +258,29 @@ export interface PptxDocumentChange {
 }
 
 export interface PptxAsyncPresentationProps {
+  fontSource?: FontSource;
+  fontLoading?: FontLoading;
   /** Receives the version after a committed edit changes the presentation. */
   onDocumentChange?: (change: PptxDocumentChange) => void;
+  /**
+   * Saves the deck after the host's quiet period, through the editor's own
+   * `save()`: `onSave` receives the bytes and nothing is downloaded, and
+   * `onSaveRequest` does not run. Omitted, the editor behaves as before; `true`
+   * takes the defaults and an object chooses them. `false` pauses: changes stay
+   * dirty and are saved once it is truthy again. Unmounting drops unsaved
+   * changes; call `save()` first to keep them. Autosave runs on the default
+   * worker editor only, never saves while read-only or without `onSave`, and
+   * stays off during collaboration. The library stores no preference and
+   * renders no chrome: host chrome reads `onSaveState`.
+   */
+  autosave?: boolean | AutosavePolicy;
+  /**
+   * Called before a link in slide text is followed; `event.preventDefault()` keeps the editor from
+   * opening it. Runs on the default worker editor only.
+   */
+  onLinkClick?: (link: PptxLink, event: MouseEvent<HTMLElement>) => void;
+  /** Receives every autosave transition, for host chrome such as a status chip. */
+  onSaveState?: (state: AutosaveState, info: AutosaveInfo) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */
   downloadOnSave?: boolean;
   /** Initial zoom scale, clamped to 0.1 to 5; omit to fit the slide. */
@@ -253,8 +293,16 @@ export interface PptxAsyncPresentationProps {
    * Loads bundled faces before the first paint for document families that
    * `fonts` does not supply; supplied families keep the app's faces. Pass
    * false to fetch no default fonts. Defaults to true.
+   * @deprecated Use fontSource instead.
    */
   defaultFonts?: boolean;
+  /**
+   * Called when text needs a face that `fonts` does not supply. The bytes are used for that family,
+   * before bundled or remote faces; null falls back to them. Not called when `defaultFonts`
+   * is false; changing the function does not reopen.
+   * @deprecated Use a fontSource provider instead.
+   */
+  loadFontFace?: (request: FontFaceRequest) => Promise<ArrayBuffer | null>;
   /**
    * Loads bundled Chinese, Japanese and Korean faces in slices as text needs them.
    * On by default in Chromium and Firefox with worker rendering. Pass false to load whole faces.
@@ -266,7 +314,7 @@ export interface PptxAsyncPresentationProps {
 export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
   'file' | 'onReady' | 'collaboration' | 'experimentalWorkerOpen'> & PptxAsyncPresentationProps & {
   file?: Uint8Array | ArrayBuffer;
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]?: false;
   /** @deprecated False selects the in-thread engine. */
   experimentalWorkerOpen?: boolean;
@@ -274,11 +322,16 @@ export type PptxAsyncEditorProps = Omit<PptxInThreadEditorProps,
   onReady?: (api: PptxAsyncEditorApi) => void | (() => void);
 };
 
-export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & { file?: Uint8Array };
+type FontSessionOptions = FontPolicyOption & {
+  loadHostFontFace?: FontOptionsFaceLoader;
+  warnFontFaces?: (error?: Error) => void;
+  reportMissingFontPack?: (error: Error) => void;
+};
+export type PptxAsyncEditorInternalProps = ResolvedFontProps<Omit<PptxAsyncEditorProps, 'file'>> & FontSessionOptions & { file?: Uint8Array };
 
-/** @deprecated Removed in 0.7.0. Use PptxAsyncEditorProps. */
+/** @deprecated Available through 0.x, planned for removal in 1.0.0. Use PptxAsyncEditorProps. */
 export type PptxLegacyEditorProps = PptxInThreadEditorProps & {
-  /** @deprecated Removed in 0.7.0. Omit for the async editor. */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Omit for the async editor. */
   [LEGACY_SYNC_API]: true;
 };
 
@@ -300,6 +353,10 @@ type GeneralEditorSessionProps = Omit<PptxLegacyEditorProps, 'experimentalWorker
 
 export type PptxEditorProps = PptxAsyncEditorProps | GeneralEditorSessionProps;
 
+type PptxEditorRuntimeProps =
+  PptxAsyncEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps | WorkerSessionProps |
+  CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps;
+
 export function PptxEditor(props: PptxAsyncEditorProps): JSX.Element;
 export function PptxEditor(props: PptxLegacyEditorProps): JSX.Element;
 export function PptxEditor(props: CollaborationSessionProps): JSX.Element;
@@ -309,26 +366,51 @@ export function PptxEditor(props: WorkerEditorSessionProps & { plugins: readonly
 export function PptxEditor(props: PptxWorkerViewerProps): JSX.Element;
 export function PptxEditor(props: WorkerSessionProps): JSX.Element;
 export function PptxEditor(props: PptxEditorProps): JSX.Element;
-export function PptxEditor(props:
-  PptxAsyncEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps | WorkerSessionProps |
-  CollaborationSessionProps | PptxLegacyEditorProps | GeneralEditorSessionProps): JSX.Element {
-  const legacy = props[LEGACY_SYNC_API] === true;
-  const descriptors = props.fonts.some((font) => 'face' in font);
-  const experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
-    shouldSlicePresentationFonts((props as PptxAsyncEditorProps).experimentalSlicedFonts);
-  const editorProps = { ...props, experimentalSlicedFonts };
+export function PptxEditor(props: PptxEditorRuntimeProps): JSX.Element {
   return (
     <LocaleProvider i18n={props.i18n}>
-      {descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
-        <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
-      ) : (
-        <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps>} />
-      )}
+      <PptxEditorInner editorProps={props} />
     </LocaleProvider>
   );
 }
 
-function PptxAsyncEditorRoot(props: ResolvedFontProps<PptxAsyncEditorProps>) {
+function PptxEditorInner({ editorProps: props }: { editorProps: PptxEditorRuntimeProps }) {
+  const legacy = props[LEGACY_SYNC_API] === true;
+  const { host, legacy: fontProps, warned } = useFontRoute(props, !legacy && props.experimentalWorkerOpen !== false,
+    pptxFontOptionsLoader.load);
+  return host ? <FontOptionsEditor open={host} editorProps={props as PptxAsyncEditorProps} warned={warned} />
+    : PptxEditorRoute((fontProps ? { ...props, ...fontProps } : props) as LegacyRouteProps, legacy);
+}
+
+function FontOptionsEditor({ open, editorProps, warned }: {
+  open: FontOptionsOpen; editorProps: PptxAsyncEditorProps; warned: { current: boolean };
+}) {
+  const [Host] = useState(() => lazy(() => pptxFontOptionsLoader.load().then(
+    (module) => ({ default: module.FontOptionsHost }),
+    (cause: unknown) => { throw new PptxWorkerEditorChunkLoadError(cause); })));
+  const fallback = <PptxEditorFallback {...editorProps} />;
+  return <PeerlessEditorBoundary {...editorProps}>
+    <Suspense fallback={fallback}>
+      <Host open={open} editorProps={editorProps} warned={warned} render={PptxEditorRoute} Failure={PeerlessEditorError} fallback={fallback} />
+    </Suspense>
+  </PeerlessEditorBoundary>;
+}
+
+type LegacyRouteProps = PptxEditorProps & FontSessionOptions & { fonts: readonly LegacyFont[] };
+
+function PptxEditorRoute(props: LegacyRouteProps, legacy: boolean,
+  experimentalSlicedFonts = !legacy && props.experimentalWorkerOpen !== false &&
+    shouldSlicePresentationFonts((props as PptxAsyncEditorProps).experimentalSlicedFonts)) {
+  const descriptors = props.fonts.some((font) => 'face' in font);
+  const editorProps = { ...props, experimentalSlicedFonts };
+  return descriptors ? <PptxBundledFontsEditor {...editorProps} legacy={legacy} /> : legacy ? (
+    <PptxLegacySessionLoader editorProps={props as ResolvedFontProps<GeneralEditorSessionProps>} />
+  ) : (
+    <PptxAsyncEditorRoot {...editorProps as ResolvedFontProps<PptxAsyncEditorProps> & FontSessionOptions} />
+  );
+}
+
+function PptxAsyncEditorRoot(props: ResolvedFontProps<PptxAsyncEditorProps> & FontSessionOptions) {
   const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
   return <PptxAsyncEditorSession {...props} file={file} />;
 }
@@ -348,8 +430,7 @@ function ChunkError({ error }: { error: Error }): never {
   throw error;
 }
 
-function PptxBundledFontsEditor({ legacy, ...props }: (PptxEditorProps | WorkerEditorSessionProps | PptxWorkerViewerProps |
-  WorkerSessionProps | CollaborationSessionProps | PptxLegacyEditorProps) & { legacy: boolean }) {
+function PptxBundledFontsEditor({ legacy, ...props }: LegacyRouteProps & { legacy: boolean }) {
   const chunk = useBundledFontsChunk();
   const file = useMemo(() => props.file instanceof ArrayBuffer ? new Uint8Array(props.file) : props.file, [props.file]);
   const fallback = <PptxEditorFallback {...props} file={file} />;
@@ -380,9 +461,12 @@ function PptxInThreadSessionLoader({ fallback, editorProps }: { fallback: ReactN
 function PptxAsyncEditorSession(props: PptxAsyncEditorInternalProps) {
   const inThread = props.experimentalWorkerOpen === false;
   const identity = useMemo(() => ({}), [props.file, inThread]);
-  const start = () => ({ identity, reason: inThread ? 'deprecated' as const
-    : typeof Worker !== 'function' ? 'no-worker' as const
-    : typeof OffscreenCanvas !== 'function' ? 'no-offscreen-canvas' as const : undefined });
+  const start = () => {
+    if (inThread) return { identity, reason: 'deprecated' as const };
+    const [missing] = missingWorkerRenderCapabilities(['Worker', 'OffscreenCanvas'], { firstOnly: true });
+    return { identity, reason: missing === 'Worker' ? 'no-worker' as const
+      : missing === 'OffscreenCanvas' ? 'no-offscreen-canvas' as const : undefined };
+  };
   const [choice, setChoice] = useState(start);
   const engine = choice.identity === identity ? choice : start();
   if (choice !== engine) setChoice(engine);

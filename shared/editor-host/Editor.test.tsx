@@ -75,6 +75,9 @@ mock.module("@betteroffice/xlsx-react", () => ({
           focus() {},
           whenHydrated: () => hydrateWorkbook(),
           version: flushWorkbookInput,
+          mediaBytes: async () => undefined,
+          recalculate: async () => ({ limitedCells: [], unevaluatedCells: [] }),
+          readProposals: async () => ({ ok: true, version: await flushWorkbookInput(), proposals: [] }),
           collaboration: { encodeStateVector: async () => Uint8Array.of(8) },
           commands: { execute: () => workbookSave(workbookProps) },
         } as unknown as XlsxAsyncEditorApi);
@@ -316,7 +319,7 @@ test.each([false, true])("xlsx Action_Save commits deferred text through version
   const captureSaveBarrier = mock(() => barrier);
   const connection = spyOn(wopiTransport, "createWopiTransport").mockReturnValue({
     connect() {}, disconnect() {}, send: () => true, onEvent: () => () => {},
-    hasPendingResync: () => false, hasUnacknowledgedUpdates: () => false, noteLocalUpdate() {},
+    hasPendingResync: () => false, hasUnacknowledgedUpdates: () => false, hasStopped: () => false, noteLocalUpdate() {},
     captureSaveBarrier,
   });
   const api = new SessionApi("xlsx-handle", async (input, init) => {

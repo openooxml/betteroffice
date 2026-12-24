@@ -734,8 +734,12 @@ function propertyChanges(changes: unknown[]): unknown[] {
     const value = asObject(change);
     const info = asObject(value?.info);
     const id = info?.revisionId ?? info?.id;
-    if (!value || typeof id !== 'string' || Number.isFinite(Number(id))) return change;
-    return { ...value, info: trackedInfo(info) };
+    if (!value || typeof id !== 'string') return change;
+    // A change that joined one from the file holds that id's exact text; any other text is a session's own id.
+    const number = Number(id);
+    const fromFile = Number.isSafeInteger(number) && String(number) === id;
+    const written = trackedInfo(info, false, fromFile ? number : fnv53(id))!;
+    return { ...value, info: markRevisionInfo(written, !fromFile) };
   });
 }
 
@@ -2445,11 +2449,11 @@ function restoreNestedOrdinals(content: ParagraphContent[], base: readonly Parag
   });
 }
 
-const KEPT_WORD_INLINE = /^\s*<w:/;
+const KEPT_WORD_INLINE = /^\s*<(?:w:|mc:AlternateContent(?=[\s/>]))/;
 
 const EMPTY_INLINE = /^\s*<[^\s/>]+(?:[^>"']|"[^"]*"|'[^']*')*?\/>\s*$/;
 
-/** The story units a base paragraph's raw inline seeded as: one for a kept `w:` element holding content. */
+/** The story units a base paragraph's raw inline seeded as. */
 function baseRawInlineUnits(raw: RawXml): number {
   return KEPT_WORD_INLINE.test(raw.xml) && !EMPTY_INLINE.test(raw.xml) ? 1 : 0;
 }
@@ -3037,8 +3041,10 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     };
     const ins = trackedInfo(attrs.trIns, true);
     const del = trackedInfo(attrs.trDel, true);
-    if (ins) row.structuralChange = { type: 'tableRowInsertion', info: ins };
-    else if (del) row.structuralChange = { type: 'tableRowDeletion', info: del };
+    if (ins) {
+      row.structuralChange = { type: 'tableRowInsertion', info: ins };
+      if (del) row.structuralDeletion = del;
+    } else if (del) row.structuralChange = { type: 'tableRowDeletion', info: del };
     if (Array.isArray(attrs.trPrChange) && attrs.trPrChange.length > 0) {
       row.propertyChanges = attrs.trPrChange;
     }

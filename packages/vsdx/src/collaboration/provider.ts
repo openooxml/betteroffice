@@ -1,3 +1,4 @@
+import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, createErrorNormalizer } from '../../../../shared/collaboration-errors';
 import {
   decodeAwarenessUpdate,
   decodeMessages,
@@ -8,6 +9,8 @@ import {
   encodeSyncStep1,
   encodeSyncStep2,
   encodeUpdate,
+  ProtocolError,
+  type DecodedProtocolMessage,
 } from './protocol';
 import {
   MAX_AWARENESS_STRING_LENGTH,
@@ -19,7 +22,6 @@ import {
 } from './presence';
 import {
   CollaborationError,
-  type CollaborationErrorCode,
   type CollaborationErrorListener,
   type CollaborationProviderOptions,
   type CollaborationReplica,
@@ -34,8 +36,38 @@ import {
   type VsdxPresenceState,
   type VsdxPresenceUser,
 } from './types';
+import type { AsyncDiagramSession } from '../session/protocol';
 
 const DEFAULT_MAX_PENDING_BYTES = 16 * 1024 * 1024;
+const asyncAdapters = new WeakMap<CollaborationReplica, AsyncReplica>();
+
+type AsyncReplica = Pick<AsyncDiagramSession,
+  'clientId' | 'encodeStateVector' | 'encodeStateAsUpdate' | 'encodeDiff' | 'onUpdate' | 'onResync' | 'failure' | 'onFailure'> & {
+  applyUpdate(update: Uint8Array): Promise<unknown>;
+};
+type ReplicaTurn = (current: () => boolean) => void | Promise<void>;
+type AsyncMessage = Exclude<DecodedProtocolMessage, { type: 'auth' }>;
+
+export function createAsyncCollaborationProvider(
+  replica: AsyncReplica,
+  transport: CollaborationTransport,
+  options?: CollaborationProviderOptions,
+): CollaborationProvider {
+  const adapter: AsyncReplica = {
+    clientId: replica.clientId,
+    get failure() { return replica.failure; },
+    onFailure: (listener) => replica.onFailure(listener),
+    encodeStateVector: () => replica.encodeStateVector(),
+    encodeStateAsUpdate: (vector) => replica.encodeStateAsUpdate(vector),
+    encodeDiff: (vector) => replica.encodeDiff(vector),
+    applyUpdate: (update) => replica.applyUpdate(update),
+    onUpdate: (listener) => replica.onUpdate(listener),
+    onResync: (listener) => replica.onResync(listener),
+  };
+  const marked = adapter as unknown as CollaborationReplica;
+  asyncAdapters.set(marked, adapter);
+  return new CollaborationProvider(marked, transport, options);
+}
 
 function validateLimit(name: string, value: number, allowZero: boolean): number {
   if (!Number.isSafeInteger(value) || value < (allowZero ? 0 : 1)) {
@@ -44,19 +76,14 @@ function validateLimit(name: string, value: number, allowZero: boolean): number 
   return value;
 }
 
-function errorMessage(cause: unknown): string {
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === 'string' && cause) return cause;
-  return 'Unknown error';
-}
+const normalizeError = createErrorNormalizer(CollaborationError);
 
-function normalizeError(
-  code: CollaborationErrorCode,
-  context: string,
-  cause: unknown
-): CollaborationError {
-  if (cause instanceof CollaborationError) return cause;
-  return new CollaborationError(code, `${context}: ${errorMessage(cause)}`, cause);
+function encodeReplicaState(update: Uint8Array, maxFrameBytes: number, context: string): Uint8Array {
+  try {
+    return encodeSyncStep2(update, maxFrameBytes);
+  } catch (cause) {
+    throw normalizeError('replica', context, cause, DOCUMENT_TOO_LARGE);
+  }
 }
 
 function requireBytes(value: unknown, operation: string): Uint8Array {
@@ -104,6 +131,7 @@ function encodableCursor(cursor: VsdxPresenceCursor): boolean {
 
 export class CollaborationProvider {
   private readonly replica: CollaborationReplica;
+  private readonly asyncReplica?: AsyncReplica;
   private readonly transport: CollaborationTransport;
   private readonly maxFrameBytes: number;
   private readonly maxMessagesPerFrame: number;
@@ -117,6 +145,7 @@ export class CollaborationProvider {
   private readonly pendingFrames: Uint8Array[] = [];
   private unsubscribeReplica: () => void;
   private unsubscribeResync: () => void = () => {};
+  private unsubscribeFailure?: () => void;
   private unsubscribeTransport: () => void = () => {};
   private hasTransportSubscription = false;
   private connectionStatus: CollaborationStatus = 'disconnected';
@@ -136,6 +165,12 @@ export class CollaborationProvider {
   private cursorTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly replicaQueue = new Set<{ run: ReplicaTurn; bytes: number }>();
+  private replicaQueueBytes = 0;
+  private replicaGeneration = 0;
+  private replicaRunning = false;
+  private handshakeComplete = false;
+  private pendingHandshakeFrame?: Uint8Array;
 
   constructor(
     replica: CollaborationReplica,
@@ -143,6 +178,7 @@ export class CollaborationProvider {
     options: CollaborationProviderOptions = {}
   ) {
     this.replica = replica;
+    this.asyncReplica = asyncAdapters.get(replica);
     this.transport = transport;
     this.localClientId = requireClientId(replica.clientId);
     this.localUser = presenceUser(this.localClientId, options.user);
@@ -168,6 +204,9 @@ export class CollaborationProvider {
         if (origin === 'local') this.forwardLocalUpdate(update);
       });
       this.unsubscribeResync = replica.onResync?.(() => this.resyncReplica()) ?? (() => {});
+      this.unsubscribeFailure = this.asyncReplica?.onFailure((cause) => {
+        this.failConnection(this.epoch, normalizeError('replica', 'Replica worker failed', cause));
+      });
     } catch (cause) {
       throw normalizeError('replica', 'Failed to observe replica updates', cause);
     }
@@ -214,6 +253,11 @@ export class CollaborationProvider {
     const attempt = ++this.connectAttempt;
     this.setStatus('connecting', false);
     if (!this.isCurrent(token)) return;
+    const failure = this.asyncReplica?.failure;
+    if (failure) {
+      this.failConnection(token, normalizeError('replica', 'Replica worker failed', failure));
+      return;
+    }
 
     if (!this.hasTransportSubscription) {
       let unsubscribe: () => void;
@@ -280,6 +324,7 @@ export class CollaborationProvider {
     this.stopPresenceTimers();
     this.wantsConnection = false;
     this.isOpen = false;
+    if (this.asyncReplica) this.invalidateReplicaTurns();
     this.epoch += 1;
     this.connectAttempt += 1;
     const unsubscribe = this.takeTransportSubscription();
@@ -305,6 +350,7 @@ export class CollaborationProvider {
     this.isDestroyed = true;
     this.wantsConnection = false;
     this.isOpen = false;
+    if (this.asyncReplica) this.invalidateReplicaTurns();
     this.epoch += 1;
     this.connectAttempt += 1;
     const unsubscribe = this.takeTransportSubscription();
@@ -325,6 +371,8 @@ export class CollaborationProvider {
       this.report(normalizeError('replica', 'Failed to unsubscribe from replica resync', cause));
     }
     this.unsubscribeResync = () => {};
+    this.unsubscribeFailure?.();
+    this.unsubscribeFailure = undefined;
     this.statusListeners.clear();
     this.errorListeners.clear();
     this.presenceListeners.clear();
@@ -361,11 +409,51 @@ export class CollaborationProvider {
     return !this.isDestroyed && this.wantsConnection && token === this.epoch;
   }
 
+  private invalidateReplicaTurns(): void {
+    this.replicaGeneration += 1;
+    this.replicaQueue.clear();
+    this.replicaQueueBytes = 0;
+    this.replicaRunning = false;
+    this.handshakeComplete = false;
+  }
+
+  private queueReplicaTurn(token: number, run: ReplicaTurn, bytes = 0): void {
+    if (bytes > this.maxPendingBytes - this.replicaQueueBytes) {
+      this.failConnection(token, new CollaborationError(
+        'backpressure', `Pending replica data exceeds ${this.maxPendingBytes} bytes`
+      ));
+      return;
+    }
+    this.replicaQueue.add({ run, bytes });
+    this.replicaQueueBytes += bytes;
+    if (this.replicaRunning) return;
+    this.replicaRunning = true;
+    const generation = this.replicaGeneration;
+    void Promise.resolve().then(() => this.drainReplicaTurns(token, generation));
+  }
+
+  private async drainReplicaTurns(token: number, generation: number): Promise<void> {
+    const current = () => this.isCurrent(token) && this.isOpen && generation === this.replicaGeneration;
+    for (const turn of this.replicaQueue) {
+      if (!current()) return;
+      this.replicaQueue.delete(turn);
+      this.replicaQueueBytes -= turn.bytes;
+      try {
+        await turn.run(current);
+      } catch (cause) {
+        if (current()) this.failConnection(token, normalizeError('replica', 'Replica operation failed', cause));
+        return;
+      }
+    }
+    if (current()) this.replicaRunning = false;
+  }
+
   private failConnection(token: number, error: CollaborationError): void {
     if (!this.isCurrent(token)) return;
 
     this.wantsConnection = false;
     this.isOpen = false;
+    if (this.asyncReplica) this.invalidateReplicaTurns();
     this.epoch += 1;
     this.connectAttempt += 1;
     this.stopPresenceTimers();
@@ -416,13 +504,17 @@ export class CollaborationProvider {
 
     switch (event.type) {
       case 'open':
-        this.handleOpen(token);
+        if (this.asyncReplica) this.handleAsyncOpen(token, this.asyncReplica);
+        else this.handleOpen(token);
         break;
       case 'message':
-        if (this.isOpen) this.handleMessage(token, event.data);
+        if (!this.isOpen) break;
+        if (this.asyncReplica) this.handleAsyncMessage(token, this.asyncReplica, event.data);
+        else this.handleMessage(token, event.data);
         break;
       case 'close':
         this.isOpen = false;
+        if (this.asyncReplica) this.invalidateReplicaTurns();
         this.connectAttempt += 1;
         this.stopPresenceTimers();
         this.clearPending();
@@ -471,11 +563,12 @@ export class CollaborationProvider {
       return;
     }
     if (!this.isCurrent(token) || !this.isOpen) return;
+    const context = 'Failed to publish replica state';
     try {
       const update = requireBytes(this.replica.encodeStateAsUpdate(), 'encodeStateAsUpdate');
-      this.sendFrame(encodeSyncStep2(update, this.maxFrameBytes));
+      this.sendFrame(encodeReplicaState(update, this.maxFrameBytes, context));
     } catch (cause) {
-      this.failConnection(token, normalizeError('replica', 'Failed to publish replica state', cause));
+      this.failConnection(token, normalizeError('replica', context, cause));
       return;
     }
     if (!this.isCurrent(token) || !this.isOpen) return;
@@ -487,6 +580,97 @@ export class CollaborationProvider {
     } catch (cause) {
       this.report(normalizeError('protocol', 'Failed to encode awareness query', cause));
     }
+  }
+
+  private handleAsyncOpen(token: number, replica: AsyncReplica): void {
+    if (this.isOpen) return;
+    this.isOpen = true;
+    this.clearPending();
+    this.queueReplicaTurn(token, async (current) => {
+      const stateVector = requireBytes(await replica.encodeStateVector(), 'encodeStateVector');
+      if (!current()) return;
+      try {
+        this.sendFrame(encodeSyncStep1(stateVector, this.maxFrameBytes));
+      } catch (cause) {
+        this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep1', cause));
+        return;
+      }
+      if (!current()) return;
+      const update = requireBytes(await replica.encodeStateAsUpdate(), 'encodeStateAsUpdate');
+      if (!current()) return;
+      this.sendFrame(encodeReplicaState(update, this.maxFrameBytes, 'Replica operation failed'));
+      if (!current()) return;
+      this.pendingHandshakeFrame = this.pendingFrames[this.pendingFrames.length - 1];
+      this.handshakeComplete = true;
+      this.startPresenceTimers();
+      this.broadcastLocalPresence(false);
+      if (!current()) return;
+      try {
+        this.sendFrame(encodeQueryAwareness(this.maxFrameBytes));
+      } catch (cause) {
+        this.report(normalizeError('protocol', 'Failed to encode awareness query', cause));
+      }
+    });
+    this.setStatus('connected', false);
+  }
+
+  private handleAsyncMessage(token: number, replica: AsyncReplica, data: Uint8Array): void {
+    let messages: AsyncMessage[];
+    try {
+      if (!(data instanceof Uint8Array)) throw new ProtocolError('Frame must be a Uint8Array');
+      if (data.byteLength > this.maxFrameBytes) {
+        throw new ProtocolError(`Frame exceeds ${this.maxFrameBytes} bytes`);
+      }
+      const frame = new Uint8Array(data);
+      messages = decodeMessages(frame, this.maxFrameBytes, this.maxMessagesPerFrame).map<AsyncMessage>((message) => {
+        if (message.type === 'auth') {
+          throw new CollaborationError(
+            'protocol',
+            message.reason ? `Authentication denied: ${message.reason}` : 'Authentication denied'
+          );
+        }
+        return message;
+      });
+    } catch (cause) {
+      this.failConnection(token, normalizeError('protocol', 'Invalid collaboration frame', cause));
+      return;
+    }
+
+    this.queueReplicaTurn(token, async (current) => {
+      for (const message of messages) {
+        if (!current()) return;
+        switch (message.type) {
+          case 'sync-step-1': {
+            const update = requireBytes(await replica.encodeDiff(message.stateVector), 'encodeDiff');
+            if (!current()) return;
+            try {
+              this.sendFrame(encodeSyncStep2(update, this.maxFrameBytes));
+            } catch (cause) {
+              this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause, DOCUMENT_TOO_LARGE));
+            }
+            break;
+          }
+          case 'sync-step-2':
+          case 'update':
+            await replica.applyUpdate(message.update);
+            if (message.type === 'sync-step-2' && current()) this.setStatus('connected', true);
+            break;
+          case 'awareness': {
+            try {
+              const entries = decodeAwarenessUpdate(message.update, this.maxMessagesPerFrame);
+              if (this.remotePresence.apply(entries, Date.now())) this.emitPresence();
+              this.schedulePresenceExpiry();
+            } catch (cause) {
+              this.report(normalizeError('protocol', 'Invalid awareness update', cause));
+            }
+            break;
+          }
+          case 'query-awareness':
+            this.broadcastLocalPresence(false);
+            break;
+        }
+      }
+    }, data.byteLength);
   }
 
   private handleMessage(token: number, data: Uint8Array): void {
@@ -560,7 +744,7 @@ export class CollaborationProvider {
     try {
       this.sendFrame(encodeSyncStep2(update, this.maxFrameBytes));
     } catch (cause) {
-      this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause));
+      this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause, DOCUMENT_TOO_LARGE));
     }
   }
 
@@ -590,23 +774,39 @@ export class CollaborationProvider {
     }
 
     try {
-      this.sendFrame(encodeUpdate(ownedUpdate, this.maxFrameBytes));
+      const frame = encodeUpdate(ownedUpdate, this.maxFrameBytes);
+      if (this.asyncReplica) this.queueReplicaTurn(token, () => this.sendFrame(frame), frame.byteLength);
+      else this.sendFrame(frame);
     } catch (cause) {
-      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause));
+      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause, CHANGE_TOO_LARGE));
     }
   }
 
   private resyncReplica(): void {
     if (this.isDestroyed || !this.isOpen || !this.wantsConnection) return;
     const token = this.epoch;
+    const replica = this.asyncReplica;
+    if (replica) {
+      this.queueReplicaTurn(token, async (current) => {
+        const update = requireBytes(await replica.encodeStateAsUpdate(), 'encodeStateAsUpdate');
+        if (!current()) return;
+        const vector = requireBytes(await replica.encodeStateVector(), 'encodeStateVector');
+        if (!current()) return;
+        if (!this.pendingHandshakeFrame) this.clearPending();
+        this.sendFrame(encodeReplicaState(update, this.maxFrameBytes, 'Replica operation failed'));
+        if (current()) this.sendFrame(encodeSyncStep1(vector, this.maxFrameBytes));
+      });
+      return;
+    }
     this.clearPending();
+    const context = 'Failed to resync replica';
     try {
       const update = requireBytes(this.replica.encodeStateAsUpdate(), 'encodeStateAsUpdate');
       const vector = requireBytes(this.replica.encodeStateVector(), 'encodeStateVector');
-      this.sendFrame(encodeSyncStep2(update, this.maxFrameBytes));
+      this.sendFrame(encodeReplicaState(update, this.maxFrameBytes, context));
       this.sendFrame(encodeSyncStep1(vector, this.maxFrameBytes));
     } catch (cause) {
-      this.failConnection(token, normalizeError('replica', 'Failed to resync replica', cause));
+      this.failConnection(token, normalizeError('replica', context, cause));
     }
   }
 
@@ -629,6 +829,7 @@ export class CollaborationProvider {
 
   private broadcastLocalPresence(leaving: boolean): void {
     if (!this.isOpen || this.isDestroyed || !this.wantsConnection) return;
+    if (this.asyncReplica && (!this.handshakeComplete || (leaving && this.pendingHandshakeFrame))) return;
     if (this.localClock >= Number.MAX_SAFE_INTEGER) {
       if (!this.reportedClockExhaustion) {
         this.reportedClockExhaustion = true;
@@ -784,6 +985,7 @@ export class CollaborationProvider {
         if (!this.isOpen || this.pendingFrames[0] !== frame) return;
         this.pendingFrames.shift();
         this.queuedBytes -= frame.byteLength;
+        if (frame === this.pendingHandshakeFrame) this.pendingHandshakeFrame = undefined;
       }
     } finally {
       this.isFlushing = false;
@@ -793,6 +995,7 @@ export class CollaborationProvider {
   private clearPending(): void {
     this.pendingFrames.length = 0;
     this.queuedBytes = 0;
+    this.pendingHandshakeFrame = undefined;
   }
 
   private setStatus(status: CollaborationStatus, synced: boolean): void {

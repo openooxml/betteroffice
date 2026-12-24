@@ -1,18 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
-pub use ooxml_edit::{AcceptOptions, Attribution};
-use ooxml_edit::{MAX_PENDING_PROPOSALS, MAX_PROPOSAL_EDITS, ProposalIds, change_note};
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
+use crate::save::{EastAsianFonts, collect_run_data};
 use crate::staging::Adoption;
 use crate::{
-    CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, PictureDraft, PresetShapeDraft,
-    ShapeDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke, TableColumnWidth,
-    TableInsertPosition, TextParagraphDraft, TextStyle, TextStylePatch,
+    CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
+    PresetShapeDraft, ShapeDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke,
+    TableColumnWidth, TableInsertPosition, TextParagraphDraft, TextStyle, TextStylePatch,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -31,6 +32,12 @@ pub enum ProposalEdit {
         reference: Option<String>,
         slide_id: String,
         draft: PresetShapeDraft,
+    },
+    AddLine {
+        #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        slide_id: String,
+        draft: LineDraft,
     },
     AddPicture {
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
@@ -263,6 +270,20 @@ impl ProposalChange {
             .clone()
             .unwrap_or_else(|| self.slide_id.clone())
     }
+
+    /// Marks a change of only the East Asian face, which snapshots leave out.
+    pub(crate) fn mark_changed_face(&mut self, changed: impl Fn(&str) -> bool) {
+        if self.kind.is_none()
+            && self.before == self.after
+            && self
+                .after
+                .iter()
+                .flat_map(|shape| &shape.text_stories)
+                .any(|story| changed(&story.id))
+        {
+            self.kind = Some(ProposalChangeKind::Content);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -316,9 +337,9 @@ pub type ProposalResult<T> = Result<T, ProposalError>;
 
 #[derive(Default)]
 pub(crate) struct ProposalStore {
-    ids: ProposalIds,
+    next_id: u64,
     pending: Vec<Proposal>,
-    baselines: HashMap<String, ProposalBaseline>,
+    baselines: HashMap<String, Arc<ProposalBaseline>>,
     /// Memoized previews of pending proposals, keyed on proposal id and the
     /// doc's epoch; a preview is a pure function of the proposal's edits and
     /// the doc state.
@@ -338,12 +359,22 @@ struct ProposalBaseline {
 }
 
 impl ProposalStore {
+    /// The same proposals for a copy of the deck, whose previews are its own.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            next_id: self.next_id,
+            pending: self.pending.clone(),
+            baselines: self.baselines.clone(),
+            previews: HashMap::new(),
+        }
+    }
+
     pub(crate) fn counters(&self) -> (u64, usize) {
-        (self.ids.last(), self.pending.len())
+        (self.next_id, self.pending.len())
     }
 
     pub(crate) fn adopt_counter(&mut self, counter: u64) {
-        self.ids = ProposalIds::after(counter);
+        self.next_id = counter;
     }
 }
 
@@ -359,28 +390,33 @@ impl DeckSession {
     pub fn propose(&self, request: ProposalRequest) -> ProposalResult<Proposal> {
         if request.agent_id.trim().is_empty()
             || request.edits.is_empty()
-            || request.edits.len() > MAX_PROPOSAL_EDITS
+            || request.edits.len() > 256
         {
-            return Err(ProposalError::Invalid(format!(
-                "an agent and 1 to {MAX_PROPOSAL_EDITS} edits are required"
-            )));
+            return Err(ProposalError::Invalid(
+                "an agent and 1 to 256 edits are required".into(),
+            ));
         }
-        if self.proposals.borrow().pending.len() >= MAX_PENDING_PROPOSALS {
-            return Err(ProposalError::Invalid(format!(
-                "{MAX_PENDING_PROPOSALS} proposals are already pending"
-            )));
+        if self.proposals.borrow().pending.len() >= 64 {
+            return Err(ProposalError::Invalid(
+                "64 proposals are already pending".into(),
+            ));
         }
         let before = self.snapshot()?;
         let ProposalStage {
+            session,
             snapshot,
             refs,
             resolved,
-            ..
         } = self.preview_edits(&request.edits, false)?;
-        let changes = changes_for(&before, &snapshot, &resolved)?;
+        let faces = changed_faces(
+            &collect_run_data(self, &before)?.0,
+            &collect_run_data(&session, &snapshot)?.0,
+        );
+        let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         let mut store = self.proposals.borrow_mut();
+        store.next_id += 1;
         let proposal = Proposal {
-            id: store.ids.allocate(),
+            id: format!("p{}", store.next_id),
             agent_id: request.agent_id,
             note: request.note,
             edits: request.edits,
@@ -390,10 +426,10 @@ impl DeckSession {
         };
         store.baselines.insert(
             proposal.id.clone(),
-            ProposalBaseline {
+            Arc::new(ProposalBaseline {
                 snapshot: before,
                 edits: resolved,
-            },
+            }),
         );
         store.pending.push(proposal.clone());
         let epoch = self.epoch();
@@ -408,19 +444,6 @@ impl DeckSession {
             ),
         );
         Ok(proposal)
-    }
-
-    /// Whether [`Self::propose`] would accept `request`, without storing it or using an id.
-    pub fn check_proposal(&self, request: &ProposalRequest) -> ProposalResult<()> {
-        if request.agent_id.trim().is_empty()
-            || request.edits.is_empty()
-            || request.edits.len() > MAX_PROPOSAL_EDITS
-        {
-            return Err(ProposalError::Invalid(format!(
-                "an agent and 1 to {MAX_PROPOSAL_EDITS} edits are required"
-            )));
-        }
-        self.preview_edits(&request.edits, false).map(|_| ())
     }
 
     pub fn proposals(&self) -> ProposalResult<Vec<Proposal>> {
@@ -449,13 +472,17 @@ impl DeckSession {
         self.proposals.borrow_mut().previews.remove(id);
         let before = self.snapshot()?;
         let ProposalStage {
+            session,
             snapshot,
             refs,
             resolved,
-            ..
         } = self.preview_edits(&proposal.edits, true)?;
         proposal.stale_targets = self.proposal_stale_targets(&before, &proposal);
-        proposal.changes = changes_for(&before, &snapshot, &resolved)?;
+        let faces = changed_faces(
+            &collect_run_data(self, &before)?.0,
+            &collect_run_data(&session, &snapshot)?.0,
+        );
+        proposal.changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         proposal.refs = refs;
         let preview = ProposalPreview { proposal, snapshot };
         if let Some(pending) = self
@@ -475,6 +502,7 @@ impl DeckSession {
                         | ProposalEdit::MoveSlide { .. }
                         | ProposalEdit::AddTextBox { .. }
                         | ProposalEdit::AddShape { .. }
+                        | ProposalEdit::AddLine { .. }
                         | ProposalEdit::AddPicture { .. }
                         | ProposalEdit::RemoveShape { .. }
                         | ProposalEdit::ReorderShape { .. }
@@ -500,28 +528,23 @@ impl DeckSession {
     }
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> ProposalResult<ProposalAcceptance> {
-        self.accept_proposal_with(
-            id,
-            &AcceptOptions {
-                force,
-                attribution: None,
-            },
-        )
+        let (outcome, snapshot) = self.accept_proposal_inner(id, force, |_, _| Vec::new())?;
+        Ok(ProposalAcceptance {
+            proposal_id: outcome.proposal_id,
+            applied: outcome.applied,
+            snapshot,
+        })
     }
 
-    /// Accepts with options. With attribution, every changed shape (or slide, for slide-level
-    /// changes) on a slide that remains gets one comment by the proposal's agent at the given
-    /// date, in the deck's comment flavor, applied in the same step as the edits.
-    pub fn accept_proposal_with(
+    /// For betteroffice-agents, no promise. Accepts a proposal that is not stale and adds the
+    /// comments its changes ask for in the same step.
+    #[doc(hidden)]
+    pub fn accept_proposal_commented(
         &self,
         id: &str,
-        options: &AcceptOptions,
+        comments: impl FnOnce(&[ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
     ) -> ProposalResult<ProposalAcceptance> {
-        if let Some(attribution) = &options.attribution {
-            attribution.validate().map_err(ProposalError::Invalid)?;
-        }
-        let (outcome, snapshot) =
-            self.accept_proposal_inner(id, options.force, options.attribution.as_ref())?;
+        let (outcome, snapshot) = self.accept_proposal_inner(id, false, comments)?;
         Ok(ProposalAcceptance {
             proposal_id: outcome.proposal_id,
             applied: outcome.applied,
@@ -534,7 +557,7 @@ impl DeckSession {
         id: &str,
         force: bool,
     ) -> ProposalResult<CompactProposalAcceptance> {
-        self.accept_proposal_inner(id, force, None)
+        self.accept_proposal_inner(id, force, |_, _| Vec::new())
             .map(|(outcome, _)| outcome)
     }
 
@@ -542,7 +565,7 @@ impl DeckSession {
         &self,
         id: &str,
         force: bool,
-        attribution: Option<&Attribution>,
+        comments: impl FnOnce(&[ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
     ) -> ProposalResult<(CompactProposalAcceptance, DeckSnapshot)> {
         let proposal = self.pending_proposal(id)?;
         let before = self.snapshot()?;
@@ -552,46 +575,56 @@ impl DeckSession {
         }
         let ProposalStage {
             session: preview,
-            snapshot,
+            mut snapshot,
             resolved,
             ..
         } = self.preview_edits(&proposal.edits, force)?;
-        let applied = before != snapshot;
-        let mut accepted = None;
+        let old = collect_run_data(self, &before)?;
+        let new = collect_run_data(&preview, &snapshot)?;
+        let faces = changed_faces(&old.0, &new.0);
+        let applied = before != snapshot || old != new;
+        let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         if applied {
-            if let Some(attribution) = attribution {
-                let changes = changes_for(&before, &snapshot, &resolved)?;
-                attribute(
-                    &preview,
-                    &snapshot,
-                    &proposal.agent_id,
-                    attribution,
-                    &changes,
+            let comments = comments(&changes, &snapshot);
+            for comment in &comments {
+                preview.add_comment(
+                    &EditCtx::local("proposal"),
+                    &comment.slide_id,
+                    &comment.author,
+                    &comment.initials,
+                    &comment.text,
+                    comment.created.as_deref().unwrap_or_default(),
+                    comment.x_emu,
+                    comment.y_emu,
                 )?;
-                accepted = Some(preview.validated_snapshot()?);
+            }
+            if !comments.is_empty() {
+                snapshot = preview.validated_snapshot()?;
             }
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
-            let isolated = proposal.edits.iter().any(|edit| {
-                matches!(
-                    edit,
-                    ProposalEdit::InsertSlide { .. }
-                        | ProposalEdit::DuplicateSlide { .. }
-                        | ProposalEdit::DeleteSlide { .. }
-                        | ProposalEdit::MoveSlide { .. }
-                        | ProposalEdit::AddTextBox { .. }
-                        | ProposalEdit::AddShape { .. }
-                        | ProposalEdit::AddPicture { .. }
-                        | ProposalEdit::RemoveShape { .. }
-                        | ProposalEdit::ReorderShape { .. }
-                        | ProposalEdit::SetStoryParagraphs { .. }
-                        | ProposalEdit::SetSlideLayout { .. }
-                        | ProposalEdit::SetSlideBackground { .. }
-                        | ProposalEdit::InsertTableRow { .. }
-                        | ProposalEdit::DeleteTableRow { .. }
-                        | ProposalEdit::InsertTableColumn { .. }
-                        | ProposalEdit::DeleteTableColumn { .. }
-                )
-            });
+            let isolated = !comments.is_empty()
+                || proposal.edits.iter().any(|edit| {
+                    matches!(
+                        edit,
+                        ProposalEdit::InsertSlide { .. }
+                            | ProposalEdit::DuplicateSlide { .. }
+                            | ProposalEdit::DeleteSlide { .. }
+                            | ProposalEdit::MoveSlide { .. }
+                            | ProposalEdit::AddTextBox { .. }
+                            | ProposalEdit::AddShape { .. }
+                            | ProposalEdit::AddLine { .. }
+                            | ProposalEdit::AddPicture { .. }
+                            | ProposalEdit::RemoveShape { .. }
+                            | ProposalEdit::ReorderShape { .. }
+                            | ProposalEdit::SetStoryParagraphs { .. }
+                            | ProposalEdit::SetSlideLayout { .. }
+                            | ProposalEdit::SetSlideBackground { .. }
+                            | ProposalEdit::InsertTableRow { .. }
+                            | ProposalEdit::DeleteTableRow { .. }
+                            | ProposalEdit::InsertTableColumn { .. }
+                            | ProposalEdit::DeleteTableColumn { .. }
+                    )
+                });
             if isolated {
                 self.add_undo_barrier();
             }
@@ -602,7 +635,7 @@ impl DeckSession {
             adopted?;
         }
         self.reject_proposal(id);
-        let changed_targets = changes_for(&before, &snapshot, &resolved)?
+        let changed_targets = changes
             .iter()
             .filter(|change| {
                 change.kind.is_some()
@@ -619,8 +652,31 @@ impl DeckSession {
                 applied,
                 changed_targets,
             },
-            accepted.unwrap_or(snapshot),
+            snapshot,
         ))
+    }
+
+    /// Applies one edit to this session itself, as accepting a proposal of it does, without a look
+    /// at the whole deck. `@` references are not known here.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn apply_proposal_edit(&self, edit: &ProposalEdit) -> ProposalResult<()> {
+        match edit {
+            ProposalEdit::AddTextBox { .. }
+            | ProposalEdit::AddShape { .. }
+            | ProposalEdit::AddLine { .. }
+            | ProposalEdit::AddPicture { .. }
+            | ProposalEdit::RemoveShape { .. }
+            | ProposalEdit::InsertSlide { .. }
+            | ProposalEdit::DuplicateSlide { .. }
+            | ProposalEdit::DeleteSlide { .. }
+            | ProposalEdit::MoveSlide { .. } => {
+                apply_structural_edit(self, edit, false)?;
+            }
+            _ => apply_edit(self, edit)?,
+        }
+        Ok(())
     }
 
     pub fn reject_proposal(&self, id: &str) -> bool {
@@ -733,6 +789,7 @@ impl DeckSession {
                 | ProposalEdit::DuplicateSlide { reference, .. }
                 | ProposalEdit::AddTextBox { reference, .. }
                 | ProposalEdit::AddShape { reference, .. }
+                | ProposalEdit::AddLine { reference, .. }
                 | ProposalEdit::AddPicture { reference, .. } => reference.as_ref(),
                 _ => None,
             };
@@ -762,104 +819,6 @@ impl DeckSession {
             resolved,
         })
     }
-}
-
-fn initials(agent: &str) -> String {
-    let initials: String = agent
-        .split(|c: char| !c.is_alphanumeric())
-        .filter_map(|word| word.chars().next())
-        .take(3)
-        .flat_map(char::to_uppercase)
-        .collect();
-    if initials.is_empty() {
-        agent.chars().take(1).collect()
-    } else {
-        initials
-    }
-}
-
-fn points(emu: i64) -> String {
-    let points = emu as f64 / 12_700.0;
-    let rounded = (points * 10.0).round() / 10.0;
-    format!("{rounded}")
-}
-
-fn attribution_note(change: &ProposalChange) -> String {
-    let name = change
-        .after
-        .as_ref()
-        .or(change.before.as_ref())
-        .map_or("slide", |shape| shape.name.as_str());
-    match change.kind {
-        Some(ProposalChangeKind::Inserted) => return format!("Added {name}"),
-        Some(ProposalChangeKind::Deleted) => return format!("Removed {name}"),
-        Some(ProposalChangeKind::Moved) => return "Moved slide".to_owned(),
-        _ => {}
-    }
-    let mut notes = Vec::new();
-    if change.old_text != change.new_text {
-        notes.push(change_note(&change.old_text, &change.new_text));
-    }
-    if let (Some(old), Some(new)) = (&change.before, &change.after) {
-        if (old.x, old.y) != (new.x, new.y) {
-            notes.push(format!(
-                "Moved from ({}, {}) to ({}, {}) pt",
-                points(old.x),
-                points(old.y),
-                points(new.x),
-                points(new.y)
-            ));
-        }
-        if (old.width, old.height) != (new.width, new.height) {
-            notes.push(format!(
-                "Resized from {} × {} to {} × {} pt",
-                points(old.width),
-                points(old.height),
-                points(new.width),
-                points(new.height)
-            ));
-        }
-    }
-    if notes.is_empty() {
-        format!("Changed {name}")
-    } else {
-        notes.join("; ")
-    }
-}
-
-/// Adds one comment per changed target that `after` still holds a slide for.
-fn attribute(
-    session: &DeckSession,
-    after: &DeckSnapshot,
-    agent: &str,
-    attribution: &Attribution,
-    changes: &[ProposalChange],
-) -> ProposalResult<()> {
-    let context = EditCtx::local(agent);
-    let initials = initials(agent);
-    for change in changes.iter().filter(|change| {
-        change.kind.is_some() || change.before != change.after || change.old_text != change.new_text
-    }) {
-        if !after.slides.iter().any(|slide| slide.id == change.slide_id) {
-            continue;
-        }
-        let (x, y) = change
-            .after
-            .as_ref()
-            .or(change.before.as_ref())
-            .map_or((0, 0), |shape| (shape.x, shape.y));
-        session.add_comment(
-            &context,
-            &change.slide_id,
-            agent,
-            &initials,
-            &attribution_note(change),
-            &attribution.date,
-            x,
-            y,
-        )?;
-    }
-    Ok(())
 }
 
 fn resolve_edit(
@@ -911,6 +870,7 @@ fn resolve_edit(
         | ProposalEdit::SetSlideBackground { slide_id, .. }
         | ProposalEdit::AddTextBox { slide_id, .. }
         | ProposalEdit::AddShape { slide_id, .. }
+        | ProposalEdit::AddLine { slide_id, .. }
         | ProposalEdit::AddPicture { slide_id, .. } => resolve(slide_id)?,
         ProposalEdit::SetShapeRect {
             slide_id, shape_id, ..
@@ -1008,6 +968,9 @@ fn apply_structural_edit(
         ProposalEdit::AddShape {
             slide_id, draft, ..
         } => Ok(Some(session.add_shape(&context, slide_id, draft)?.shape_id)),
+        ProposalEdit::AddLine {
+            slide_id, draft, ..
+        } => Ok(Some(session.add_line(&context, slide_id, draft)?.shape_id)),
         ProposalEdit::AddPicture {
             slide_id, draft, ..
         } => Ok(Some(
@@ -1150,6 +1113,7 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         }
         ProposalEdit::AddTextBox { .. }
         | ProposalEdit::AddShape { .. }
+        | ProposalEdit::AddLine { .. }
         | ProposalEdit::AddPicture { .. }
         | ProposalEdit::RemoveShape { .. }
         | ProposalEdit::InsertSlide { .. }
@@ -1354,6 +1318,7 @@ fn target(
         } => Ok((slide_id.clone(), Some(shape_id.clone()))),
         ProposalEdit::AddTextBox { slide_id, .. }
         | ProposalEdit::AddShape { slide_id, .. }
+        | ProposalEdit::AddLine { slide_id, .. }
         | ProposalEdit::AddPicture { slide_id, .. }
         | ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
@@ -1397,10 +1362,20 @@ fn capture(
     }
 }
 
+/// Stories whose East Asian faces differ on the stage; snapshots leave those out.
+fn changed_faces(old: &EastAsianFonts, new: &EastAsianFonts) -> BTreeSet<String> {
+    let stories = old.keys().chain(new.keys());
+    stories
+        .filter(|story| old.get(*story) != new.get(*story))
+        .cloned()
+        .collect()
+}
+
 fn changes_for(
     before: &DeckSnapshot,
     after: &DeckSnapshot,
     edits: &[ProposalEdit],
+    faces: &BTreeSet<String>,
 ) -> Result<Vec<ProposalChange>, EditError> {
     let mut changes = BTreeMap::new();
     for edit in edits {
@@ -1408,6 +1383,7 @@ fn changes_for(
             edit,
             ProposalEdit::AddTextBox { .. }
                 | ProposalEdit::AddShape { .. }
+                | ProposalEdit::AddLine { .. }
                 | ProposalEdit::AddPicture { .. }
                 | ProposalEdit::InsertSlide { .. }
                 | ProposalEdit::DuplicateSlide { .. }
@@ -1466,6 +1442,7 @@ fn changes_for(
         .filter_map(|edit| match edit {
             ProposalEdit::AddTextBox { slide_id, .. }
             | ProposalEdit::AddShape { slide_id, .. }
+            | ProposalEdit::AddLine { slide_id, .. }
             | ProposalEdit::AddPicture { slide_id, .. } => Some(slide_id),
             _ => None,
         })
@@ -1546,6 +1523,9 @@ fn changes_for(
                 change.kind = Some(ProposalChangeKind::Content);
             }
         }
+    }
+    for change in changes.values_mut() {
+        change.mark_changed_face(|story| faces.contains(story));
     }
     Ok(changes.into_values().collect())
 }
@@ -1680,6 +1660,7 @@ fn stale_targets(
             edit,
             ProposalEdit::AddTextBox { .. }
                 | ProposalEdit::AddShape { .. }
+                | ProposalEdit::AddLine { .. }
                 | ProposalEdit::AddPicture { .. }
                 | ProposalEdit::SetSlideLayout { .. }
                 | ProposalEdit::SetSlideBackground { .. }
@@ -1731,6 +1712,7 @@ fn stale_targets(
             ProposalEdit::SetSlideLayout { slide_id, .. } => (Some(slide_id.as_str()), None, true),
             ProposalEdit::AddTextBox { slide_id, .. }
             | ProposalEdit::AddShape { slide_id, .. }
+            | ProposalEdit::AddLine { slide_id, .. }
             | ProposalEdit::AddPicture { slide_id, .. } => (Some(slide_id.as_str()), None, false),
             ProposalEdit::MoveSlide {
                 slide_id,
@@ -1756,7 +1738,10 @@ fn stale_targets(
 
 #[cfg(test)]
 mod tests {
-    use crate::{DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest};
+    use crate::{
+        DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest, ProposalStripStatus,
+        TextStyle, TextStylePatch,
+    };
 
     const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 
@@ -1773,6 +1758,51 @@ mod tests {
             slide_id: slide_id.into(),
             text: text.into(),
         })
+    }
+
+    #[test]
+    fn a_changed_east_asian_face_names_its_shape() {
+        let session = DeckSession::open(DECK, 98).unwrap();
+        let slide = session.snapshot().unwrap().slides[0].clone();
+        let shape = slide
+            .shapes
+            .iter()
+            .find(|shape| !shape.text_stories.is_empty())
+            .unwrap();
+        let story_id = shape.text_stories[0].id.clone();
+        let style = TextStyle {
+            font_family: Some("Arial".into()),
+            ..Default::default()
+        };
+        for (index, text) in [(0, "A"), (1, "中文")] {
+            session
+                .insert_text(&EditCtx::local("human"), &story_id, index, text, &style)
+                .unwrap();
+        }
+        let format = ProposalEdit::FormatText {
+            story_id,
+            start: 0,
+            end: 3,
+            patch: TextStylePatch {
+                font_family: style.font_family,
+                ..Default::default()
+            },
+        };
+        let before = session.snapshot().unwrap();
+        let proposal = session.propose(request(format)).unwrap();
+        let strip = session.proposal_slide_strip(&proposal.id).unwrap();
+        assert_eq!(strip[0].status, ProposalStripStatus::Changed);
+        let whole = session.preview_proposal(&proposal.id).unwrap();
+        let one = session
+            .preview_proposal_diff_slide(&proposal.id, 0)
+            .unwrap();
+        assert_eq!(one.proposal.changes, whole.proposal.changes);
+        let accepted = session
+            .accept_proposal_compact(&proposal.id, false)
+            .unwrap();
+        assert!(accepted.applied);
+        assert_eq!(session.snapshot().unwrap(), before);
+        assert_eq!(accepted.changed_targets, [shape.id.as_str()]);
     }
 
     #[test]

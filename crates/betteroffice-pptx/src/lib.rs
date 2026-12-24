@@ -4,21 +4,21 @@
 pub use betteroffice_fonts as fonts;
 #[cfg(feature = "fonts")]
 pub use fonts::OpenOptions;
+pub use fonts::{FontNeed, FontPolicy, SubstitutionReason};
 #[cfg(not(feature = "fonts"))]
 pub use open_options::OpenOptions;
 
-mod compare;
 mod error;
 mod presentation;
 #[cfg(feature = "raster")]
 mod render;
 mod types;
 
-pub use compare::{CompareDiagnostic, CompareLimits, CompareOptions, PptxCompare, compare_pptx};
 pub use error::Error;
 pub use pptx_edit::engine::{parse_pptx_json, parse_pptx_json_without_media};
 pub use presentation::{
-    Presentation, export_pptx_markdown, export_pptx_structured, render_pptx_markdown,
+    Presentation, export_pptx_markdown, export_pptx_markdown_with_options, export_pptx_structured,
+    font_substitutions, render_pptx_markdown,
 };
 #[cfg(feature = "raster")]
 pub use render::{

@@ -15,6 +15,10 @@ export {
 } from './progressive';
 
 type Faces = Map<string, Promise<ProgressiveFontFace>>;
+const missingFontPackKey = Symbol.for('betteroffice.fonts.on-missing-pack');
+const missingFontPack = (globalThis as {
+  [missingFontPackKey]?: WeakMap<object, (error: Error) => void>;
+})[missingFontPackKey] ??= new WeakMap();
 type ScopedSliceLocation = SliceLocation & { reportCdnFailure?: FontCdnReporter };
 const faceCaches = () => ({ faces: new Map<string, Promise<ProgressiveFontFace>>(), engines: new WeakMap<FontDecoder, Faces>() });
 const shared = faceCaches();
@@ -28,9 +32,14 @@ const scoped = new WeakMap<FontCdnReporter, ReturnType<typeof faceCaches>>();
  */
 export function openSlicedFace(location: SliceLocation): Promise<ProgressiveFontFace>;
 export function openSlicedFace(location: ScopedSliceLocation): Promise<ProgressiveFontFace> {
-  return location.prepareUrls
+  const pending = location.prepareUrls
     ? location.prepareUrls().then((assets) => openWithUrls({ ...location, ...assets }))
     : openWithUrls(location);
+  const onMissingFontPack = missingFontPack.get(location);
+  return onMissingFontPack ? pending.catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'MissingFontPack') onMissingFontPack(error);
+    throw error;
+  }) : pending;
 }
 
 function openWithUrls(location: ScopedSliceLocation): Promise<ProgressiveFontFace> {
@@ -53,6 +62,7 @@ function openWithUrls(location: ScopedSliceLocation): Promise<ProgressiveFontFac
       const indexUrl = await url(ref.index);
       const transportTimeout = requestTimeoutMs ? requestTimeoutMs(indexUrl) : timeoutMs;
       const transport = {
+        base,
         read: async (file: string) => {
           const asset = file === ref.index ? indexUrl : await url(file);
           return readFontAsset(file, asset, requestTimeoutMs ? requestTimeoutMs(asset) : timeoutMs);

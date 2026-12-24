@@ -40,13 +40,14 @@ interface DraftControllerOptions {
   generation(): number;
   identity(): string;
   valueRevision?(): string;
+  formatConventions?(): InputDraft['formatConventions'];
   navigation(): number;
   selection(): Selection | null;
   sheet(): number;
   target(sheet: number, row: number, col: number): XlsxRangeTarget;
   resolveSheet(sheetId: string): number | undefined;
   editable(): boolean;
-  prefill(sheet: number, cell: CellAddr): Promise<string>;
+  prefill(sheet: number, cell: InputDraft): Promise<string>;
   select(sheet: number, cell: CellAddr, move?: Direction): void;
   selectionTarget(): WorkbookCommandSelection | undefined;
   dependency(): PeerlessWorkerCommandOptions['after'];
@@ -73,6 +74,7 @@ export class WorkerDraftController {
   private trailing: { source: InputDraft['source']; input: HTMLInputElement; value: string;
     prefill?: boolean; data?: string; replay?: CellInputState } | null = null;
   private conversionEnter = false;
+  private heldSeparators: { value: InputDraft['formatConventions'] } | null = null;
   private disposed = false;
   private loading: CellPrefill | null = null;
   private cellSelection: { revision: number; anchor: number; focus: number } | null = null;
@@ -94,7 +96,7 @@ export class WorkerDraftController {
   get focusedCellIdentity(): string {
     const cell = this.options.selection()?.anchor;
     return JSON.stringify([this.options.identity(), this.options.navigation(), this.options.sheet(),
-      cell?.row, cell?.col, this.options.valueRevision?.()]);
+      cell?.row, cell?.col, this.options.valueRevision?.(), this.separators()]);
   }
   isComposing(source: InputDraft['source']): boolean { return this.composing?.source === source; }
   get ownsFocus(): boolean { return this.draft !== null || this.snapshot.cell !== null || this.composing !== null; }
@@ -111,14 +113,28 @@ export class WorkerDraftController {
     this.coordinator?.setDraft(draft);
   }
 
+  private separators(): InputDraft['formatConventions'] {
+    return this.heldSeparators ? this.heldSeparators.value : this.options.formatConventions?.();
+  }
+
+  private defer(task: () => void, pendingOnly?: boolean): boolean {
+    const held = { value: this.separators() };
+    return this.options.defer?.(() => {
+      const previous = this.heldSeparators;
+      this.heldSeparators = held;
+      try { task(); } finally { this.heldSeparators = previous; }
+    }, pendingOnly) ?? false;
+  }
+
   private create(source: InputDraft['source'], cell: CellAddr, value: string, modified = true): WorkerNativeDraft {
-    return { generation: this.options.generation(), sheet: this.options.sheet(), ...cell, source, value,
+    const formatConventions = this.separators();
+    return { ...formatConventions && { formatConventions }, generation: this.options.generation(), sheet: this.options.sheet(), row: cell.row, col: cell.col, source, value,
       revision: ++this.revision, modified, after: this.options.dependency(),
       target: this.options.target(this.options.sheet(), cell.row, cell.col) };
   }
 
   open(seed?: string): void {
-    if (this.options.defer?.(() => this.open(seed))) return;
+    if (this.defer(() => this.open(seed))) return;
     const selected = this.options.selection();
     if (!this.coordinator || !this.options.editable() || !selected || this.composing || this.snapshot.cell) return;
     this.commit('formula');
@@ -313,7 +329,7 @@ export class WorkerDraftController {
   }
 
   change(source: InputDraft['source'], value: string, input: HTMLInputElement | null): void {
-    if (this.options.defer?.(() => this.change(source, value, input))) return;
+    if (this.defer(() => this.change(source, value, input))) return;
     if (!this.options.editable() || !this.coordinator) return;
     if (this.trailing?.source === source && this.trailing.input === input && this.trailing.value === value) {
       if (this.trailing.replay && this.draft?.value === this.trailing.replay.value) this.writeCellSelection(this.draft, this.trailing.replay);
@@ -418,7 +434,7 @@ export class WorkerDraftController {
   };
 
   start(source: InputDraft['source']): void {
-    if (this.options.defer?.(() => this.start(source))) return;
+    if (this.defer(() => this.start(source))) return;
     if (!this.options.editable() || this.composing) return;
     if (source === 'cell') this.captureCellSelection();
     const selected = this.options.selection();

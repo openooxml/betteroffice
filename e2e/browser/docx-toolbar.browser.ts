@@ -55,7 +55,7 @@ async function focusDocument(page: Page) {
   await expect.poll(caret).not.toBe('0px,0px');
   const home = await caret();
   await page
-    .locator('.canvas-page canvas, .paged-editor__page canvas')
+    .locator('.canvas-page')
     .first()
     .click({ position: { x: 150, y: 150 } });
   await expect.poll(caret).not.toBe(home);
@@ -63,6 +63,51 @@ async function focusDocument(page: Page) {
   await expect.poll(caret).toBe(home);
   return input;
 }
+
+for (const clipboard of ['available', 'missing'] as const) {
+  test(`docx: the default toolbar starts with Paste, clipboard ${clipboard}`, async ({ page }) => {
+    await page.addInitScript((clipboard) => {
+      const value = { read: async () => [], readText: async () => '' };
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard === 'missing' ? undefined : value });
+      Object.defineProperty(navigator, 'permissions', { configurable: true, value: undefined });
+    }, clipboard);
+    await open(page);
+    await focusDocument(page);
+    const groups = page.getByTestId('formatting-bar').locator('[data-toolbar-items] > [role="group"]');
+    await expect(groups.nth(0)).toHaveAttribute('aria-label', 'Clipboard');
+    await expect(groups.nth(1)).toHaveAttribute('aria-label', 'History');
+    const paste = groups.nth(0).getByRole('button', { name: 'Paste', exact: true });
+    const options = groups.nth(0).getByRole('button', { name: 'Paste options', exact: true });
+    await expect(options).toBeVisible();
+    if (clipboard === 'missing') {
+      await expect(paste).toHaveAttribute('aria-disabled', 'true');
+      await expect(paste).toHaveAccessibleDescription('This browser cannot read the clipboard.');
+      await paste.hover();
+      const tooltip = page.getByText(/^Paste .+: This browser cannot read the clipboard\.$/);
+      await expect(tooltip).toBeVisible();
+      expect((await tooltip.boundingBox())!.x).toBeGreaterThanOrEqual(0);
+      return;
+    }
+    await expect(paste).toBeEnabled();
+    await options.click();
+    await expect(page.getByRole('menu', { name: 'Paste options' }).getByRole('menuitem')).toHaveCount(3);
+  });
+}
+
+test('docx: comments and the editing mode stay in the toolbar of a 1280 px window', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page);
+  const input = await focusDocument(page);
+  await input.press('ControlOrMeta+End');
+  const rail = page.getByTestId('formatting-bar');
+  await expect(rail.getByRole('button', { name: 'Toggle comments sidebar' })).toBeVisible();
+  await expect(rail.locator('[data-toolbar-items] > :last-child')).not.toHaveAttribute('aria-hidden', 'true');
+  await expect(rail.locator('[role="group"][aria-label="Script"]')).toHaveAttribute('aria-hidden', 'true');
+  await rail.getByTestId('toolbar-more').click();
+  const menu = page.getByRole('menu', { name: 'More actions' });
+  await expect(menu.locator('[data-label="Superscript"]')).toBeVisible();
+  await expect(menu.locator('[data-label="Editing mode"]')).toHaveCount(0);
+});
 
 test('docx: a narrow toolbar keeps every control in a keyboard menu inside the viewport', async ({
   page,
@@ -152,6 +197,7 @@ async function lengthenStrings(page: Page, strings: Strings) {
 }
 
 const DEFAULT_TOOLBAR: [group: string | null, controls: string[]][] = [
+  ['dialogs.keyboardShortcuts.categories.clipboard', ['contextMenu.paste']],
   [
     'formattingBar.groups.history',
     ['formattingBar.undo', 'formattingBar.redo'],

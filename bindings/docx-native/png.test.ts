@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'bun:test';
+import { exportDocxStructuredWithPages } from '@betteroffice/docx-native';
+import { createYrsSession } from '@betteroffice/docx-native/yrs';
 import type { DecorationPrimitive, DisplayList, GlyphRunPrimitive } from '../../packages/docx/src/layout/render/displayList';
 import { expectPngRule, expectPngTracking, pngPixels } from '../raster-pixels';
 
@@ -236,6 +238,80 @@ test('native docx PNG uses display list font chains for text primitives', () => 
   } finally {
     session.free();
   }
+});
+
+const syntheticFace = (suffix: 'ttf' | 'woff2') => new Uint8Array(readFileSync(new URL(
+  `../../crates/betteroffice-fonts/tests/fixtures/Synthetic-Regular.${suffix}`, import.meta.url,
+)));
+
+const structuredFont = (key: string, data: Uint8Array) => ({ key, data: Buffer.from(data).toString('base64') });
+
+function syntheticTextDocx(): Uint8Array {
+  const parts = raw.unzip_docx(fixture) as Record<string, Uint8Array>;
+  parts['word/document.xml'] = encoder.encode(new TextDecoder().decode(parts['word/document.xml'])
+    .replace('Engine text', 'ABC CBA'));
+  return raw.rezip_docx(parts);
+}
+
+test('native renderPng accepts a WOFF2 host face', async () => {
+  const session = await createYrsSession({ clientId: 415 });
+  try {
+    session.openDocx(syntheticTextDocx(), true);
+    const render = (bytes: Uint8Array) => session.renderPng({ page: 0 }, {
+      fonts: [{ family: 'Calibri', bytes }],
+      fontProvider: { resolve: () => undefined },
+    });
+    const woff2 = syntheticFace('woff2');
+    const reference = await render(syntheticFace('ttf'));
+    expect(pngPixels(reference).some((value, index) => index % 4 < 3 && value < 200)).toBe(true);
+    expect(await render(woff2)).toEqual(reference);
+    await expect(render(woff2.subarray(0, 64))).rejects.toMatchObject({
+      name: 'PngExportError',
+      code: 'font-unavailable',
+      message: 'missing font chain for `calibri|0|0`',
+    });
+  } finally {
+    session.destroy();
+  }
+});
+
+test('native structured export accepts a WOFF2 layout face', async () => {
+  const bytes = syntheticTextDocx();
+  const ttf = syntheticFace('ttf');
+  const woff2 = syntheticFace('woff2');
+  const snapshot = (face: Uint8Array) => exportDocxStructuredWithPages(
+    bytes,
+    { revisionView: 'accepted', includeGeometry: true },
+    {
+      fonts: [structuredFont('first', ttf), structuredFont('host', face), structuredFont('last', ttf)],
+      defaultChain: ['host'],
+    },
+  );
+  const reference = await snapshot(ttf);
+  const result = await snapshot(woff2);
+  expect(reference.layout.fragments.some((fragment) => fragment.geometry !== null)).toBe(true);
+  expect(result.structured).toEqual(reference.structured);
+  expect(result.layout.pages).toEqual(reference.layout.pages);
+  expect(result.layout.fragments).toEqual(reference.layout.fragments);
+  expect(await snapshot(woff2.subarray(0, 64)).catch((error: unknown) => error))
+    .toBe('font 1: font parse error: Invalid sfnt version 0x774F4632');
+});
+
+test('native structured export accepts repeated WOFF2 faces and preserves rejection indexes', async () => {
+  const bytes = syntheticTextDocx();
+  const woff2 = syntheticFace('woff2');
+  const faces = Array.from({ length: 64 }, (_, index) => structuredFont(`face-${index}`, woff2));
+  const snapshot = (fonts: typeof faces) => exportDocxStructuredWithPages(
+    bytes,
+    { revisionView: 'accepted', includeGeometry: true },
+    { fonts, defaultChain: ['face-63'] },
+  );
+  const result = await snapshot(faces);
+  expect(result.layout.fragments.some((fragment) => fragment.geometry !== null)).toBe(true);
+  const first = structuredFont('first', syntheticFace('ttf'));
+  const corrupt = structuredFont('corrupt', woff2.subarray(0, 64));
+  expect(await snapshot([first, corrupt, ...faces]).catch((error: unknown) => error))
+    .toBe('font 1: font parse error: Invalid sfnt version 0x774F4632');
 });
 
 const smartArtParts = (drawingRels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>') => ({

@@ -8,6 +8,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+#[path = "../../docx-edit/tests/support/page_end.rs"]
+mod page_end;
+
 use betteroffice_docx::{
     BlockContent, Document, Error, ParseLimits, PngTarget, RenderOptions, RenderedPage,
     get_paragraph_text,
@@ -50,6 +53,36 @@ fn with_fonts(mut document: Document) -> Document {
 
 fn open(bytes: &[u8]) -> Document {
     with_fonts(Document::open(bytes).unwrap())
+}
+
+#[test]
+fn final_empty_paragraph_across_layout_routes() {
+    for (bytes, input, pages) in page_end::cases() {
+        let document = open(&bytes);
+        let mut input: betteroffice_docx::LayoutInput = serde_json::from_value(input).unwrap();
+        let result = document.layout(input.clone()).unwrap();
+        assert_eq!(result.layout.pages.len(), pages);
+        input.options.document_has_notes = Some(pages == 1);
+        let overridden = document.layout(input).unwrap();
+        assert_eq!(
+            overridden.layout.pages.len(),
+            if pages == 1 { 2 } else { 1 }
+        );
+        let rendered = assert_renders_as_saved(&document, "empty paragraph", true);
+        assert_eq!(rendered, pages);
+        #[cfg(feature = "pdf")]
+        {
+            let pdf = document
+                .export_pdf(&betteroffice_docx::PdfOptions::default())
+                .unwrap();
+            let count = format!("/Count {pages}");
+            assert!(
+                pdf.bytes
+                    .windows(count.len())
+                    .any(|bytes| bytes == count.as_bytes())
+            );
+        }
+    }
 }
 
 fn paragraph_limits(max_paragraphs: usize) -> ParseLimits {
@@ -521,7 +554,10 @@ fn an_invalid_scale_fails_as_the_saved_render_does() {
     let document = open(&one_page_per_paragraph_docx(3, ""));
     let target = PngTarget { page: 0 };
     for scale in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let options = RenderOptions { scale };
+        let options = RenderOptions {
+            scale,
+            ..Default::default()
+        };
         let saved = document.render_png_saved(target, &options).unwrap_err();
         assert!(
             matches!(saved, Error::Render(_)),

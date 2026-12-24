@@ -36,6 +36,48 @@ them with the variable set each time:
 `DOCX_PEERLESS_HARNESS=1 bunx playwright test --config e2e/browser/playwright.config.ts --grep @harness`.
 CI runs them in the third browser shard.
 
+### Network profile
+
+The network profile test opens the same DOCX twice in the desktop app served by
+`vite preview` from `apps/desktop`. The cold open starts in a fresh browser context.
+The warm open uses a new page in that context, sharing its HTTP cache and loading
+modules in a fresh page. The test logs a summary for each open and attaches both
+profiles as `network-profile.json`, including wire bytes by category, cache hits,
+revalidations answered without a body (HTTP 304), opaque and unknown requests,
+duplicate transfers, shared runtimes, and uncompressed assets.
+
+By default the test records both profiles and only checks that both editors open.
+Set `BETTEROFFICE_PERF_CONTRACT=1` to require that the warm open reuses at least
+one cached response, from the cache or revalidated without a body. Both wire byte
+totals are reported for reference. The contract also fails on duplicate transfers
+or shared runtimes loaded through multiple URLs within a single page or worker,
+large uncompressed assets, a full Resource Timing buffer, or a worker timeline
+that could not be read. Under `vite preview` the contract currently fails: the
+WebAssembly is served uncompressed.
+
+Worker timelines are snapshots taken after the page timeline settles. Requests
+from workers that have already ended and worker requests that start after the
+snapshot are missing. A worker read that times out or fails sets
+`workersIncomplete` in the profile.
+
+Run the reducer unit tests with `bun test e2e/network-profile.test.ts`.
+
+`e2e/browser/baseline.json` defines the merge gate. Its eight named ids cover
+the core loop (open, edit, save, reload) for DOCX, XLSX and PPTX and PNG export
+for all four formats. The native-pixel fidelity checks stay in the
+`render-parity` job. To run just the manifest and verify every id passed, run
+both commands below.
+
+```bash
+BETTEROFFICE_BROWSER_BASELINE=1 bunx playwright test --config e2e/browser/playwright.config.ts
+bun e2e/browser/baseline.ts
+```
+
+`baseline.ts` reads the Playwright JSON report and exits non-zero when a
+manifest id has no passing test, so a renamed or deleted test fails the gate.
+CI runs the manifest in the first browser shard after that shard's own tests.
+The other sharded browser tests form the regression tier.
+
 CI splits both browser configs into shards by measured time per file
 (`e2e/browser/shard-weights.json`), set with `BETTEROFFICE_BROWSER_SHARD=1/3`.
 After the suite changes a lot, refresh the weights from a CI run's

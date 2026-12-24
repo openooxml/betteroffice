@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import * as Y from 'yjs';
-import { MAX_AWARENESS_PAYLOAD_BYTES } from '../../../shared/collaboration-limits';
+import { MAX_AWARENESS_PAYLOAD_BYTES, ROOM_FULL_REASON } from '../../../shared/collaboration-limits';
 import { decodeMessages, encodeSyncStep1, encodeSyncStep2, encodeUpdate } from '../../../packages/docx/src/collaboration/protocol';
 import { documentFrame, rehydrate } from './fixtures';
 import { updateKey } from '../src/persistence';
+import { RetainedUpdateLog, RoomCapacityError } from '../src/retention';
 
 mock.module('cloudflare:workers', () => ({
   DurableObject: class {
@@ -212,6 +213,19 @@ describe('CollaborationRoom awareness limits', () => {
 });
 
 describe('CollaborationRoom', () => {
+  test('closes only the sender with the shared reason when the room is full', async () => {
+    const h = createRoom();
+    await h.initialization;
+    spyOn(RetainedUpdateLog.prototype, 'retain').mockImplementationOnce(() => { throw new RoomCapacityError(); });
+    send(h, documentFrame());
+    await flush(h);
+    expect(ROOM_FULL_REASON).toBe('Room checkpoint limit reached');
+    expect(h.sender.close.mock.calls).toEqual([[1009, ROOM_FULL_REASON]]);
+    expect(h.peer.close).not.toHaveBeenCalled();
+    expect(h.peer.send).not.toHaveBeenCalled();
+    expect(h.rows.size).toBe(0);
+  });
+
   test('persists document updates before broadcasting and skips awareness', async () => {
     const h = createRoom();
     await h.initialization;

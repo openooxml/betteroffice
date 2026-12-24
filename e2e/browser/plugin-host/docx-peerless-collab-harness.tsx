@@ -6,13 +6,19 @@ import { CollaborationProvider, type AsyncReplicaAdapter, type CollaborationRepl
 import { setGoogleFontsEnabled } from '@betteroffice/docx/utils';
 import type { DocxPeerlessCollaborationProbe } from './docx-peerless-collab-probe';
 import fontUrl from '../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf?url';
+import koreanFontUrl from '../../../crates/ooxml-text/tests/fonts/NotoSansKR-Subset.otf?url';
 import '@betteroffice/docx-react/styles.css';
 
 const query = new URLSearchParams(location.search);
 const mixed = query.has('mixed');
 const pinned = !query.has('unpinned');
 setGoogleFontsEnabled(false);
-const fonts = { resolve: () => async () => (await fetch(fontUrl)).arrayBuffer() };
+const loadKorean = async () => (await fetch(koreanFontUrl)).arrayBuffer();
+const fonts = {
+  resolve: (family: string) => query.has('korean') && family.toLowerCase() === 'noto sans kr'
+    ? loadKorean : async () => (await fetch(fontUrl)).arrayBuffer(),
+  resolveScriptFallback: (script: string) => query.has('korean') && script === 'cjk-kr' ? loadKorean : undefined,
+};
 
 async function syntheticDocument(text: string) {
   const zip = new JSZip();

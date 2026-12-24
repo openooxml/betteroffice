@@ -1,6 +1,6 @@
 {
   "name": "@betteroffice/docx-react",
-  "version": "0.6.1",
+  "version": "0.7.1",
   "description": "Word-faithful React DOCX editor and viewer: full OOXML fidelity, real-time human + AI agent collaboration.",
   "main": "./dist/index.mjs",
   "module": "./dist/index.mjs",
@@ -51,6 +51,7 @@
   "dependencies": {
     "@betteroffice/docx": "workspace:*",
     "@betteroffice/docx-i18n": "workspace:*",
+    "@betteroffice/fonts": "workspace:^",
     "@radix-ui/react-select": "^2.2.6",
     "clsx": "^2.1.0",
     "sonner": "^2.0.7"

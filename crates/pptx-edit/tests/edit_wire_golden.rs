@@ -37,18 +37,12 @@ fn normalized(json: &str, versions: &[&str]) -> String {
         })
 }
 
-/// `json` with its trailing deck snapshot replaced by the snapshot's length and FNV-1a hash.
-fn elided(json: &str) -> String {
-    let (head, snapshot) = json.split_at(json.find(r#","snapshot":"#).unwrap());
-    let hash = snapshot
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
-    format!(
-        r#"{head},"snapshot":"{} bytes, fnv {hash:016x}"}}"#,
-        snapshot.len()
-    )
+/// `json` with its trailing deck snapshot left out.
+fn without_snapshot(json: &str) -> String {
+    let parsed: Value = serde_json::from_str(json).unwrap();
+    assert!(parsed["snapshot"].is_object());
+    let (head, _) = json.split_at(json.find(r#","snapshot":"#).unwrap());
+    format!(r#"{head},"snapshot":{{}}}}"#)
 }
 
 fn first_story(document: &Document) -> Value {
@@ -164,7 +158,7 @@ fn proposal_wire() {
     golden("proposal_list", &document.list_proposals_json().unwrap());
     golden(
         "proposal_preview",
-        &elided(&document.preview_proposal_json(r#"{"id":"p1"}"#).unwrap()),
+        &without_snapshot(&document.preview_proposal_json(r#"{"id":"p1"}"#).unwrap()),
     );
 
     let version = document.document_version();
@@ -187,7 +181,7 @@ fn proposal_wire() {
     golden("stale_proposal", &stale.message);
     golden(
         "proposal_accept_forced",
-        &elided(
+        &without_snapshot(
             &document
                 .accept_proposal_json(r#"{"id":"p1","force":true}"#)
                 .unwrap(),

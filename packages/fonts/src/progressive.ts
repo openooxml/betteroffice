@@ -115,6 +115,8 @@ export interface SliceSource {
   /** Absolute URL of the index, skeleton, core and every chunk by manifest path. */
   urls: Record<string, string>;
   implicitCdnFiles?: string[];
+  /** @internal Reject redirects when the worker refetches these files. */
+  rejectRedirects?: true;
   /** The fetch timeout of the realm that opened the face. */
   timeoutMs?: number;
 }
@@ -127,7 +129,8 @@ export function sliceSourceOf(face: ProgressiveFontFace): Promise<SliceSource> |
   const entry = opened.get(face);
   const url = entry?.[2].url;
   if (!entry || !url) return undefined;
-  const [ref, index, { timeoutMs }] = entry;
+  const [ref, index, transport] = entry;
+  const { timeoutMs, base } = transport as SliceTransport & { base?: unknown };
   let source = sources.get(face);
   if (source === undefined) {
     source = (async () => {
@@ -140,6 +143,7 @@ export function sliceSourceOf(face: ProgressiveFontFace): Promise<SliceSource> |
       return {
         ref, urls,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        ...(typeof base === 'string' && base.endsWith('#redirect-error') ? { rejectRedirects: true as const } : {}),
         ...(implicitCdnFiles.length === 0 ? {} : { implicitCdnFiles }),
       };
     })();

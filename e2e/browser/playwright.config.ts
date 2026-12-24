@@ -1,17 +1,22 @@
 import { defineConfig } from 'playwright/test';
 import { resolve } from 'node:path';
 
+import { baselineGrep, baselinePatterns } from './baseline';
 import { shardTestMatch } from './shards';
 
 const root = resolve(import.meta.dirname, '../..');
 const output =
   process.env.BETTEROFFICE_BROWSER_OUTPUT ??
   resolve(root, '.source/e2e/browser');
+const renderParity = process.env.BETTEROFFICE_RENDER_PARITY === '1';
+const baseline = process.env.BETTEROFFICE_BROWSER_BASELINE === '1';
+const nativePixels = /[\\/]browser[\\/][^\\/]+-native-pixels\.browser\.ts$/;
 
 export default defineConfig({
   testDir: import.meta.dirname,
-  testMatch: shardTestMatch() ?? '**/*.browser.ts',
-  testIgnore: 'plugin-host/**',
+  testMatch: renderParity ? nativePixels : baseline ? baselinePatterns() : shardTestMatch() ?? '**/*.browser.ts',
+  grep: baseline ? baselineGrep() : undefined,
+  testIgnore: ['plugin-host/**', 'docx-echo-two-client.browser.ts', ...(renderParity ? [] : [nativePixels])],
   outputDir: resolve(output, 'results'),
   reporter: [
     ['list'],

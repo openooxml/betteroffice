@@ -19,6 +19,8 @@ describe('async editor commands', () => {
     ['readCellsSync', 'readCells(request)'], ['editCell', 'applyEdits(request)'],
     ['selectCells', 'plugin.navigation.selectCells'],
     ['undo', 'commands.execute("undo", null)'], ['redo', 'commands.execute("redo", null)'],
+    ['flush', 'version()'], ['flushPendingInput', 'version()'],
+    ['refreshProposals', 'commands.getState("proposalAccept") for the automatically refreshed list'],
   ]) {
     it(`directs legacy ${member} access to ${alternative}`, () => {
       const api = createAsyncEditorApi(apiSession(), createXlsxCommandController().store, () => bridge);

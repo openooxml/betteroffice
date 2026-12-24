@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   createFontLoadScope,
-  type FontDefinition,
+  type FontDefinition as LegacyFontDefinition,
   type FontLoadScope,
 } from '@betteroffice/docx/utils';
+import type { FontDefinition } from '@betteroffice/fonts/options';
 import { setHostedFontFamilies } from './hostedFonts';
+
+export function stringSourceFonts(fonts: ReadonlyArray<FontDefinition | LegacyFontDefinition> | undefined): readonly LegacyFontDefinition[] | undefined {
+  return fonts?.filter((font): font is LegacyFontDefinition => 'src' in font && typeof font.src === 'string');
+}
 
 /**
  * The editor instance's font load scope: its loads notify only its own
@@ -12,7 +17,7 @@ import { setHostedFontFamilies } from './hostedFonts';
  * remount revives the scope its cleanup disposed before the effects declared
  * after this hook, such as document loads, run again.
  */
-export function useFontLoadScope(fonts?: ReadonlyArray<FontDefinition>): FontLoadScope {
+export function useFontLoadScope(fonts?: ReadonlyArray<LegacyFontDefinition>): FontLoadScope {
   const [scope] = useState(createFontLoadScope);
   setHostedFontFamilies(scope, fonts);
   useEffect(() => {
@@ -40,7 +45,7 @@ export function useFontLoadScope(fonts?: ReadonlyArray<FontDefinition>): FontLoa
  * loads still do.
  */
 export function useFontLifecycle(
-  fonts: ReadonlyArray<FontDefinition> | undefined,
+  fonts: ReadonlyArray<LegacyFontDefinition> | undefined,
   onFontsLoadedCallback: (() => void) | undefined,
   onError: ((error: Error) => void) | undefined,
   scope: FontLoadScope

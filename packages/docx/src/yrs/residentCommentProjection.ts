@@ -12,6 +12,7 @@ export interface ResidentCommentProjection {
   comments: Comment[];
   ids: Record<string, number>;
   sessionIds: Map<number, string>;
+  bodyOf(id: number): unknown;
 }
 
 function commentContent(body: unknown, fallback: Comment['content']): Comment['content'] {
@@ -89,7 +90,10 @@ export function projectResidentComments(engine: ResidentEngineSession, aliases: 
     if (!sourceIds.has(id)) comments.push({ id, author: comment.author, date: comment.date || undefined,
       content: commentContent(comment.body, []), done: comment.done, parentId: parentOf(comment) });
   }
-  return { comments, ids, sessionIds: new Map(native.map(comment => [numbers.get(comment.id)!, comment.id])) };
+  return {
+    comments, ids, sessionIds: new Map(native.map(comment => [numbers.get(comment.id)!, comment.id])),
+    bodyOf: id => held.get(id)?.body,
+  };
 }
 
 interface CommentInsertionRefusal {

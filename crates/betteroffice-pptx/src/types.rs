@@ -9,12 +9,6 @@ pub use pptx_edit::structured::{
     snapshot_outcome_json,
 };
 pub use pptx_edit::{
-    AcceptOptions, Attribution, Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind,
-    ProposalEdit, ProposalError, ProposalPreview, ProposalRequest, ProposalResult,
-    ProposalShapeChange, ProposalShapeChangeKind, ProposalShapeOrder, ProposalStripEntry,
-    ProposalStripStatus, ProposalTextChange, ProposalTextChangeKind,
-};
-pub use pptx_edit::{
     BackgroundGuard, DocumentVersion, EditApplication, EditFailure, EditFailureCode, EditHistory,
     EditOutcome, EditPreview, EditReceipt, EditRefusal, EditRequest, EditSource, EditStep,
     EditTarget, EditValidation, FillGuard, FindMatch, FindOutcome, FindRequest, FindResponse,
@@ -25,16 +19,23 @@ pub use pptx_edit::{
 };
 pub use pptx_edit::{
     CaretAnchor, ColorValue, CommandParagraphSource, CommandReadResponse, CommandStorySource,
-    CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx, EditError, EditOrigin,
-    GradientFill, GradientStop as ModelGradientStop, HeaderFooterSettings, HistoryReceipt,
-    InheritedGeometry, ParagraphSnapshot, PictureDraft, PresetShapeDraft, ShapeAdjustReceipt,
-    ShapeDraft, ShapeFill, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect, ShapeSnapshot,
-    ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt, SlideDateText,
-    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot,
-    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode,
-    TextInsets, TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch,
-    TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
-    UpdateSubscription,
+    CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide, DeckSnapshot, EditCtx,
+    EditError, EditOrigin, GradientFill, GradientStop as ModelGradientStop, HeaderFooterSettings,
+    HistoryReceipt, InheritedGeometry, LineDraft, LineEnd, ParagraphSnapshot, PatternFill,
+    PictureDraft, PresetShapeDraft, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideDateText, SlideHeaderFooter,
+    SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot, StorySnapshot,
+    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode, TextInsets,
+    TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch, TextStyle,
+    TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
+    UpdateOrigin, UpdateSubscription,
+};
+pub use pptx_edit::{
+    Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind, ProposalEdit, ProposalError,
+    ProposalPreview, ProposalRequest, ProposalResult, ProposalShapeChange, ProposalShapeChangeKind,
+    ProposalShapeOrder, ProposalStripEntry, ProposalStripStatus, ProposalTextChange,
+    ProposalTextChangeKind,
 };
 pub use pptx_parse::{
     BlipEffect, Bullet, Comment, CommentAuthor, GraphicFrame, GraphicFrameData, GroupShape,

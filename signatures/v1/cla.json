@@ -149,6 +149,96 @@
       "id": 34345860,
       "signed_at": "2026-11-29T13:13:08Z",
       "pull_request_no": 2891
+    },
+    {
+      "name": "Joakim-T",
+      "id": 9702419,
+      "signed_at": "2026-12-02T18:12:11Z",
+      "pull_request_no": 3003
+    },
+    {
+      "name": "RuneStone0",
+      "id": 6630442,
+      "signed_at": "2026-12-05T19:57:08Z",
+      "pull_request_no": 3029
+    },
+    {
+      "name": "discordwell",
+      "id": 2106325,
+      "signed_at": "2026-12-06T10:03:16Z",
+      "pull_request_no": 3052
+    },
+    {
+      "name": "morki",
+      "id": 3584190,
+      "signed_at": "2026-12-10T10:04:18Z",
+      "pull_request_no": 3172
+    },
+    {
+      "name": "Just-Hammad",
+      "id": 142727701,
+      "signed_at": "2026-12-12T16:58:23Z",
+      "pull_request_no": 3180
+    },
+    {
+      "name": "rmorgans",
+      "id": 2200240,
+      "signed_at": "2026-12-16T06:43:14Z",
+      "pull_request_no": 3310
+    },
+    {
+      "name": "BjoernRave",
+      "id": 36173920,
+      "signed_at": "2026-12-17T14:38:39Z",
+      "pull_request_no": 3379
+    },
+    {
+      "name": "ben-ward",
+      "id": 396847,
+      "signed_at": "2026-12-17T21:06:53Z",
+      "pull_request_no": 3387
+    },
+    {
+      "name": "yipoai",
+      "id": 38052736,
+      "signed_at": "2026-12-18T03:53:45Z",
+      "pull_request_no": 3371
+    },
+    {
+      "name": "KrzysiekMazurkiewicz",
+      "id": 78723511,
+      "signed_at": "2026-12-18T06:59:53Z",
+      "pull_request_no": 3393
+    },
+    {
+      "name": "leonvisvim",
+      "id": 186526726,
+      "signed_at": "2026-12-21T05:52:47Z",
+      "pull_request_no": 3467
+    },
+    {
+      "name": "svbuh",
+      "id": 36266435,
+      "signed_at": "2026-12-21T18:40:17Z",
+      "pull_request_no": 3484
+    },
+    {
+      "name": "emmapereira",
+      "id": 47674911,
+      "signed_at": "2026-12-23T14:20:26Z",
+      "pull_request_no": 3543
+    },
+    {
+      "name": "arvinxx",
+      "id": 28616219,
+      "signed_at": "2026-12-23T15:09:39Z",
+      "pull_request_no": 3539
+    },
+    {
+      "name": "joshvanvliet",
+      "id": 155964554,
+      "signed_at": "2026-12-24T00:55:41Z",
+      "pull_request_no": 3561
     }
   ]
 }

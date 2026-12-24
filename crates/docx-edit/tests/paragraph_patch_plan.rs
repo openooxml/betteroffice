@@ -372,7 +372,8 @@ fn save_planned_bytes(
             "paragraphs": paragraphs, "changed": part.changed,
             "inserted": inserted, "removed": part.removed,
             "paragraphPatches": part.paragraph_patches,
-            "legacyParagraphs": part.legacy_paragraphs
+            "legacyParagraphs": part.legacy_paragraphs,
+            "tablePatches": part.table_patches
         }));
     }
     save_with_paragraph_ids(
@@ -556,6 +557,67 @@ fn insert_into_empty_paragraph_uses_pilcrow() {
     doc.insert_text(&ctx(), Position::new("body", 0), "x", FormatPolicy::Inherit)
         .unwrap();
     assert_eq!(patch(&doc).text_edits[0].donor, DonorV1::Pilcrow);
+}
+
+#[test]
+fn turning_off_bold_keeps_no_proof_when_saving_a_cell_border_change() {
+    let style = concat!(
+        r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/>"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    let styles = format!("<w:styles {NS}>{style}</w:styles>");
+    let body = concat!(
+        r#"<w:p w14:paraId="00000001"><w:pPr><w:pStyle w:val="Answer"/>"#,
+        "<w:rPr><w:noProof/><w:b/></w:rPr></w:pPr></w:p>",
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/>"#,
+        r#"</w:tcBorders></w:tcPr><w:p w14:paraId="00000003"><w:r><w:t>Cell</w:t></w:r>"#,
+        "</w:p></w:tc></w:tr></w:tbl>",
+    );
+    let bytes = package_body_with_styles(body, Some(&styles));
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    let request = serde_json::from_value(json!({
+        "expectVersion": doc.version().as_str(),
+        "steps": [{
+            "op": "insertText",
+            "target": { "kind": "paragraph", "story": "body", "paraId": "00000001" },
+            "at": "end",
+            "runs": [{ "text": "שלום", "marks": { "bold": false } }],
+        }],
+    }))
+    .unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+    let range = TableRange::cell(CellLoc::new("body", 0, 0, 0));
+    let borders = json!({"top": {"style": "double", "size": 8}});
+    let sides = serde_json::from_value(borders.clone()).unwrap();
+    doc.set_cell_borders(&ctx(), &range, &sides).unwrap();
+
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.paragraph_patches.len(), 1);
+    assert_eq!(part.table_patches.len(), 1);
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |document| {
+            document["content"][0]["content"] = json!([{
+                "type": "run", "formatting": {"bold": false},
+                "content": [{"type": "text", "text": "שלום"}]
+            }]);
+            let cell = &mut document["content"][1]["rows"][0]["cells"][0];
+            cell["formatting"]["borders"] = borders;
+        })
+    });
+    let run = r#"<w:r><w:rPr><w:noProof/><w:b w:val="0"/></w:rPr><w:t>שלום</w:t></w:r>"#;
+    let expected = saved_document_xml(&bytes)
+        .replacen("</w:p>", &format!("{run}</w:p>"), 1)
+        .replacen(
+            r#"<w:top w:val="single" w:sz="4"/>"#,
+            r#"<w:top w:val="double" w:sz="8"/>"#,
+            1,
+        );
+    assert_eq!(saved_document_xml(&saved), expected);
 }
 
 #[test]
@@ -905,11 +967,113 @@ fn assert_font_slots(
 }
 
 #[test]
+fn font_pick_changes_the_layout_family_of_selected_arabic_text() {
+    let doc = open(
+        r#"<w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Noto Sans Arabic"/><w:rtl/></w:rPr><w:t>سلام</w:t></w:r>"#,
+    );
+    let check_layout = |expected: &str| {
+        let blocks =
+            docx_edit::bridge::yrs_doc_to_layout_blocks(&doc, "body", &Default::default()).unwrap();
+        let docx_layout::types::LayoutBlock::Paragraph(paragraph) = &blocks[0] else {
+            panic!("paragraph")
+        };
+        let docx_layout::types::Run::Text(run) = &paragraph.runs[0] else {
+            panic!("text")
+        };
+        assert_eq!(run.text, "سلام");
+        assert_eq!(run.fmt.font_family.as_deref(), Some(expected));
+    };
+    check_layout("Noto Sans Arabic");
+    format(
+        &doc,
+        0,
+        4,
+        InlineFormatDelta {
+            font_family: Patch::Set(FontFamilyPatch {
+                ascii: "Noto Naskh Arabic".to_owned(),
+                h_ansi: Some("Noto Naskh Arabic".to_owned()),
+            }),
+            ..Default::default()
+        },
+    );
+    check_layout("Noto Naskh Arabic");
+}
+
+#[test]
+fn batch_font_pick_across_latin_and_arabic_or_east_asian_runs() {
+    let extra = r#" w:cs="Arial" w:cstheme="minorBidi""#;
+    for (text, east_asia, cs, theme) in [
+        ("سلام", "SimSun", "Georgia", None),
+        ("中文", "Georgia", "Arial", Some("minorBidi")),
+    ] {
+        let bytes = package(&format!(
+            "{}{}",
+            font_run("abc", "Calibri", extra),
+            font_run(text, "Verdana", extra),
+        ));
+        let session = font_session(&bytes);
+        let request = json!({
+            "expectVersion": session.version(),
+            "steps": [{
+                "op": "formatText",
+                "target": {"kind": "paragraph", "story": "body", "paraId": "00000001"},
+                "set": {"fontFamily": "Georgia"}
+            }]
+        });
+        let result: serde_json::Value =
+            serde_json::from_str(&session.apply_edits_json(&request.to_string()).unwrap()).unwrap();
+        assert_eq!(result["applied"], true, "{result}");
+        let runs = saved_run_fonts(&save_font_edit(&session, &bytes, 0), 0);
+        assert_font_slots(
+            &runs,
+            &[("abc", "Georgia", "SimSun"), (text, "Georgia", east_asia)],
+        );
+        assert_eq!(runs[0].1.attribute(Some("w"), "cs"), Some("Arial"));
+        assert_eq!(runs[0].1.attribute(Some("w"), "cstheme"), Some("minorBidi"));
+        assert_eq!(runs[1].1.attribute(Some("w"), "cs"), Some(cs));
+        assert_eq!(runs[1].1.attribute(Some("w"), "cstheme"), theme);
+    }
+}
+
+#[test]
+fn partial_font_pick_updates_both_selected_script_slots() {
+    let bytes = package(&font_run("a中س", "Calibri", r#" w:cs="Arial""#));
+    let saved = save_font_pick(&bytes, 0, 1, 3, FONT_PICK);
+    let runs = saved_run_fonts(&saved, 0);
+    assert_font_slots(
+        &runs,
+        &[
+            ("a", "Calibri", "SimSun"),
+            ("中س", "Microsoft YaHei", "Microsoft YaHei"),
+        ],
+    );
+    assert_eq!(runs[0].1.attribute(Some("w"), "cs"), Some("Arial"));
+    assert_eq!(
+        runs[1].1.attribute(Some("w"), "cs"),
+        Some("Microsoft YaHei")
+    );
+
+    let saved = save_font_pick(&bytes, 0, 0, 2, FONT_PICK);
+    let runs = saved_run_fonts(&saved, 0);
+    assert_font_slots(
+        &runs,
+        &[
+            ("a中", "Microsoft YaHei", "Microsoft YaHei"),
+            ("س", "Calibri", "SimSun"),
+        ],
+    );
+    for (_, fonts) in runs {
+        assert_eq!(fonts.attribute(Some("w"), "cs"), Some("Arial"));
+    }
+}
+
+#[test]
 fn explicit_font_updates_the_east_asian_run_font() {
-    let bytes = package(&font_run("中文字体", "Calibri", ""));
+    let bytes = package(&font_run("中文字体", "Calibri", r#" w:cs="Arial""#));
     let saved = save_font_pick(&bytes, 0, 0, 4, FONT_PICK);
     let runs = saved_run_fonts(&saved, 0);
     assert_font_slots(&runs, &[("中文字体", "Microsoft YaHei", "Microsoft YaHei")]);
+    assert_eq!(runs[0].1.attribute(Some("w"), "cs"), Some("Arial"));
 }
 
 #[test]
@@ -1008,6 +1172,7 @@ fn font_pick_uses_live_run_font_slot_flags() {
     for (text, complex_script, east_asia) in [
         ("café", false, "Georgia"),
         ("“Hello”", false, "Georgia"),
+        ("abc", true, "SimSun"),
         ("中𠮷", true, "SimSun"),
     ] {
         let doc = open(&font_run(text, "Calibri", ""));
@@ -1054,6 +1219,9 @@ fn font_pick_uses_live_run_font_slot_flags() {
         };
         assert_eq!(fonts["ascii"], Any::from("Georgia"));
         assert_eq!(fonts["eastAsia"], Any::from(east_asia));
+        if complex_script {
+            assert_eq!(fonts["cs"], Any::from("Georgia"));
+        }
         assert_eq!(fonts["hint"], Any::from("eastAsia"));
     }
 }
@@ -1526,6 +1694,15 @@ const RESTYLE_NEIGHBOURS: [&str; 3] = [
 ];
 
 fn restyle_source(content: &str, a: &str, b: &str) -> (EditingDoc, Vec<u8>, StyleResolver) {
+    restyle_source_with_defaults(content, a, b, "")
+}
+
+fn restyle_source_with_defaults(
+    content: &str,
+    a: &str,
+    b: &str,
+    defaults: &str,
+) -> (EditingDoc, Vec<u8>, StyleResolver) {
     let mut parts = ooxml_opc::unzip_parts(&package(content)).unwrap();
     for (name, bytes) in &mut parts {
         if name == "word/document.xml" {
@@ -1537,7 +1714,7 @@ fn restyle_source(content: &str, a: &str, b: &str) -> (EditingDoc, Vec<u8>, Styl
             .into_bytes();
         } else if name == "word/styles.xml" {
             *bytes = format!(
-                "<w:styles {NS}><w:style w:type=\"paragraph\" w:default=\"1\" \
+                "<w:styles {NS}>{defaults}<w:style w:type=\"paragraph\" w:default=\"1\" \
                  w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>\
                  <w:style w:type=\"paragraph\" w:styleId=\"A\">\
                  <w:name w:val=\"A\"/>{a}</w:style>\
@@ -2057,6 +2234,12 @@ fn plain_restyle_saves_style_properties_as_inherited() {
 
 #[test]
 fn plain_restyle_adds_and_removes_inherited_property_objects() {
+    for defaults in ["<w:docDefaults><w:pPrDefault/></w:docDefaults>", ""] {
+        check_inherited_property_objects(defaults);
+    }
+}
+
+fn check_inherited_property_objects(defaults: &str) {
     let bordered = concat!(
         "<w:pPr><w:keepNext/>",
         "<w:pBdr><w:top w:val=\"single\" w:sz=\"4\"/>",
@@ -2073,7 +2256,7 @@ fn plain_restyle_adds_and_removes_inherited_property_objects() {
         (bordered, top_only),
         (top_only, bordered),
     ] {
-        let (doc, bytes, styles) = restyle_source(content, previous, next);
+        let (doc, bytes, styles) = restyle_source_with_defaults(content, previous, next, defaults);
         doc.restyle_paragraphs(
             &ctx(),
             &ParaSelector::One("00000001".to_owned()),
@@ -2145,14 +2328,15 @@ fn plain_restyle_adds_and_removes_inherited_property_objects() {
         let original = serde_json::to_value(properties.get("_originalFormatting")).unwrap();
         assert_eq!(original, json!({"styleId": "B"}));
         if next.is_empty() {
-            for key in [
-                "borders",
-                "spaceBefore",
-                "spaceAfter",
-                "indentLeft",
-                "keepNext",
-            ] {
+            for key in ["borders", "spaceBefore", "indentLeft", "keepNext"] {
                 assert!(!properties.contains_key(key), "{key}");
+            }
+            if defaults.is_empty() {
+                assert_eq!(properties.get("spaceAfter"), Some(&Any::Number(160.0)));
+                assert_eq!(properties.get("lineSpacing"), Some(&Any::Number(278.0)));
+                assert_eq!(properties.get("lineSpacingRule"), Some(&Any::from("auto")));
+            } else {
+                assert!(!properties.contains_key("spaceAfter"));
             }
         } else {
             let borders = serde_json::to_value(properties.get("borders")).unwrap();
@@ -3710,11 +3894,233 @@ fn concrete_paragraph_property_change_still_patches() {
     );
 }
 
+fn plain_text_control(id: &str, content: &str) -> String {
+    format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="{id}"/><w:text/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"#
+    )
+}
+
+fn fill_control(doc: &EditingDoc, id: &str, value: &str) {
+    let request: EditRequest = serde_json::from_value(json!({"expectVersion": doc.version().as_str(), "steps": [{"op":"setContentControlText","target":{"kind":"ooxmlId","ooxmlId":id},"text":value}]})).unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn text_before_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("x")));
+    let doc = open(&content);
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn text_after_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", plain_text_control("1", &text("old")), text("abc"));
+    let doc = open(&content);
+    replace(&doc, 2, 3, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn filling_one_of_two_controls_with_text_outside_changed_is_legacy() {
+    let content = format!(
+        "{}{}{}",
+        text("abc"),
+        plain_text_control("1", &text("one")),
+        plain_text_control("2", &text("two"))
+    );
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn text_outside_a_plain_control_with_two_runs_is_legacy() {
+    let runs = format!("{}{}", text("x"), text("y"));
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &runs));
+    let doc = open(&content);
+    replace(&doc, 1, 2, "X");
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_run_property_change_outside_an_untouched_plain_control_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("x")));
+    let doc = open(&content);
+    format(
+        &doc,
+        1,
+        2,
+        InlineFormatDelta {
+            bold: Patch::Set(true),
+            ..Default::default()
+        },
+    );
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_pure_plain_control_fill_is_planned_with_the_control_text() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    let plan = patch(&doc);
+    assert_eq!(plan.control_text.as_deref(), Some("new"));
+    assert!(plan.text_edits.is_empty());
+}
+
+#[test]
+fn a_plain_control_fill_with_an_alignment_change_is_legacy() {
+    let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+    let doc = open(&content);
+    fill_control(&doc, "1", "new");
+    let key = doc.paragraphs("body").unwrap()[0].para_id.clone();
+    doc.set_paragraph_attrs(
+        &ctx(),
+        &ParaSelector::One(key),
+        &ParaAttrDelta {
+            alignment: Patch::Set("right".to_owned()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+}
+
+#[test]
+fn a_plain_control_fill_with_non_plain_text_is_legacy() {
+    for value in ["a\u{2011}b", "a\u{ad}b", "a\u{f0a7}b"] {
+        let content = format!("{}{}", text("abc"), plain_text_control("1", &text("old")));
+        let doc = open(&content);
+        fill_control(&doc, "1", value);
+        assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "sdt:");
+    }
+}
+
+fn marked_control_doc(bookmark: bool) -> (EditingDoc, Vec<u8>, String) {
+    let second = r#"<w:p w14:paraId="00000002"><w:r w:rsidR="12345678"><w:rPr><w:b/></w:rPr><w:t>keep</w:t></w:r></w:p>"#
+        .to_owned();
+    let first = format!(
+        r#"<w:p w14:paraId="00000001">{}{}</w:p>"#,
+        text("abc"),
+        plain_text_control("1", &text("old"))
+    );
+    let bytes = package_body_with_styles(&format!("{first}{second}"), None);
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    fill_control(&doc, "1", "new");
+    if bookmark {
+        let mark = Any::Map(Arc::new(std::collections::HashMap::from([
+            ("id".to_owned(), Any::Number(7.0)),
+            ("kind".to_owned(), Any::from("start")),
+            ("name".to_owned(), Any::from("Boundary")),
+            ("offset".to_owned(), Any::Number(0.0)),
+        ])));
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::SetEmbedAttr {
+                index: 4,
+                key: "bookmarks".to_owned(),
+                value: Any::Array(vec![mark].into()),
+            }],
+            &ctx(),
+        )
+        .unwrap();
+    } else {
+        doc.add_comment(
+            &[StoryRange::new("body", 0, 3)],
+            "Ada",
+            "2026-10-21T00:00:00Z",
+            Any::from("note"),
+        )
+        .unwrap();
+    }
+    (doc, bytes, second)
+}
+
+fn assert_marked_fill_is_legacy_and_keeps_other_paragraphs(bookmark: bool) {
+    let (doc, bytes, second) = marked_control_doc(bookmark);
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.changed, vec![0]);
+    assert!(part.paragraph_patches.is_empty());
+    assert_eq!(part.legacy_paragraphs.len(), 1);
+    assert_eq!(
+        part.legacy_paragraphs[0].code,
+        PatchErrorCode::UnsupportedStructure
+    );
+    assert!(part.legacy_paragraphs[0].detail.starts_with("sdt:"));
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |_| {})
+    });
+    assert!(saved_document_xml(&saved).contains(&second));
+}
+
+#[test]
+fn a_plain_control_fill_with_a_comment_added_is_legacy_and_keeps_other_paragraphs() {
+    assert_marked_fill_is_legacy_and_keeps_other_paragraphs(false);
+}
+
+#[test]
+fn a_plain_control_fill_with_a_bookmark_added_is_legacy_and_keeps_other_paragraphs() {
+    assert_marked_fill_is_legacy_and_keeps_other_paragraphs(true);
+}
+
+#[test]
+fn a_control_with_two_text_elements_saves_with_a_table_patch() {
+    let control = plain_text_control("1", "<w:r><w:t>o</w:t><w:t>ld</w:t></w:r>");
+    let first = format!(r#"<w:p w14:paraId="00000001">{control}</w:p>"#);
+    let table = concat!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/>"#,
+        r#"</w:tcBorders></w:tcPr><w:p w14:paraId="00000003"><w:r><w:t>Cell</w:t></w:r>"#,
+        "</w:p></w:tc></w:tr></w:tbl>",
+    );
+    let bytes = package_body_with_styles(&format!("{first}{table}"), None);
+    let doc = EditingDoc::new(71);
+    seed_from_docx(&doc, &bytes).unwrap();
+    fill_control(&doc, "1", "new");
+    let borders = json!({"top": {"style": "double", "size": 8}});
+    let sides = serde_json::from_value(borders.clone()).unwrap();
+    doc.set_cell_borders(
+        &ctx(),
+        &TableRange::cell(CellLoc::new("body", 0, 0, 0)),
+        &sides,
+    )
+    .unwrap();
+    let plan = doc.paragraph_save_plan();
+    let part = body_plan(&plan);
+    assert_eq!(part.paragraph_patches.len(), 1);
+    assert_eq!(part.table_patches.len(), 1);
+    let (saved, _) = save_planned_bytes(&plan, Some(part), &bytes, |source| {
+        save_document(source, |document| {
+            document["content"][0]["content"][0]["content"][0]["content"] =
+                json!([{"type": "text", "text": "new"}]);
+            document["content"][1]["rows"][0]["cells"][0]["formatting"]["borders"] =
+                borders.clone();
+        })
+    });
+    let xml = saved_document_xml(&saved);
+    let (_, rest) = xml.split_once("<w:sdtContent>").unwrap();
+    let (control, _) = rest.split_once("</w:sdtContent>").unwrap();
+    assert!(xml.contains(r#"<w:top w:val="double" w:sz="8"/>"#), "{xml}");
+    assert!(control.contains(">new<"), "{control}");
+    assert!(!control.contains(">o<"), "{control}");
+    assert!(!control.contains(">ld<"), "{control}");
+}
+
 #[test]
 fn unsupported_source_structures_have_typed_reason_prefixes() {
     for (content, prefix) in [
         (
-            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
+            "sdt:",
+        ),
+        (
+            r#"<w:sdt><w:sdtPr><w:id w:val="1"/><w:lock w:val="contentLocked"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"#,
             "sdt:",
         ),
         (
@@ -5114,4 +5520,24 @@ fn bootstrap_sidecar_rejects_state_from_another_moment_or_document() {
             bootstrap_body_plan(&source, &state, &metadata, &sidecar, false)
         );
     }
+}
+
+#[test]
+fn filling_inline_text_keeps_run_properties_and_bookmark_edges() {
+    let source = concat!(
+        r#"<w:bookmarkStart w:id="1" w:name="box"/><w:sdt><w:sdtPr><w:id w:val="21"/><w:tag w:val="name"/><w:text/></w:sdtPr><w:sdtContent>"#,
+        r#"<w:r w:rsidR="00AA0002" w:rsidRPr="00AA0003"><w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" w:hAnsi="MS Gothic" w:hint="eastAsia"/><w:bCs/><w:noProof/><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/><w:lang w:val="en-AU"/></w:rPr><w:t>old</w:t></w:r>"#,
+        r#"</w:sdtContent></w:sdt><w:bookmarkEnd w:id="1"/><w:proofErr w:type="spellStart"/><w:r w:rsidR="00AA0004"><w:rPr><w:noProof/></w:rPr><w:t xml:space="preserve"> Yess</w:t></w:r><w:proofErr w:type="spellEnd"/>"#
+    );
+    let doc = open(source);
+    let request: EditRequest = serde_json::from_value(json!({"expectVersion": doc.version().as_str(), "steps": [{"op":"setContentControlText","target":{"kind":"ooxmlId","ooxmlId":"21"},"text":"new"}]})).unwrap();
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+    let (saved, warnings) = save_recorded_paragraph(&doc, source);
+    assert_eq!(
+        saved,
+        document_xml(source).replace(">old<", ">new<"),
+        "{warnings:?}"
+    );
 }

@@ -37,7 +37,7 @@ use crate::caps::{
     BROWSER_SMALL_CAPS_ADVANCE_SCALE, WORD_SMALL_CAPS_ADVANCE_SCALE, uppercase_for_language,
 };
 use crate::font_store::{FontId, FontStore, covered_character};
-use crate::line_break::break_opportunities;
+use crate::line_break::word_break_opportunities;
 use crate::scripts::is_joining_or_indic;
 use crate::shape::{
     ShapeContext, ShapeDirection, ShapeFeature, is_nonspacing_mark, shape_in_context,
@@ -46,7 +46,7 @@ use crate::shape::{
 use crate::word_metrics::{kern_enabled, kern_features};
 
 use super::font_slots::{FontSlot, char_slot};
-use super::input::{FontChains, MeasureRequest, RunIn, validate_pt_size};
+use super::input::{DefaultsIn, FontChains, MeasureRequest, RunIn, validate_pt_size};
 use super::packed_glyphs::MeasuredGlyph;
 use super::{MAX_RUN_TEXT_BYTES, MeasureError, needs_glyph, pt_to_px, symbol_character};
 
@@ -54,6 +54,36 @@ use super::{MAX_RUN_TEXT_BYTES, MeasureError, needs_glyph, pt_to_px, symbol_char
 /// rebuilt per character instead, so keeping them can never cost more memory
 /// than resolving them did. Not a limit on input: nothing is refused.
 const MAX_KEPT_CHAIN_IDS: usize = 64;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TextContent {
+    pub(super) only_plain_spaces: bool,
+    pub(super) has_nbsp: bool,
+    pub(super) has_other_whitespace: bool,
+    pub(super) has_visible_text: bool,
+}
+
+impl TextContent {
+    pub(super) fn from_chars(chars: impl Iterator<Item = char>) -> Self {
+        let mut content = Self {
+            only_plain_spaces: true,
+            has_nbsp: false,
+            has_other_whitespace: false,
+            has_visible_text: false,
+        };
+        for ch in chars {
+            content.only_plain_spaces &= ch == ' ';
+            match ch {
+                ' ' => {}
+                '\u{a0}' | '\u{2007}' | '\u{202f}' => content.has_nbsp = true,
+                ch if ch.is_whitespace() => content.has_other_whitespace = true,
+                ch if needs_glyph(ch) => content.has_visible_text = true,
+                _ => {}
+            }
+        }
+        content
+    }
+}
 
 /// One indivisible shaped cluster of a run. A cluster may cover several
 /// source characters (ligature or combining sequence), so every downstream
@@ -69,6 +99,7 @@ pub(super) struct CharAdv {
     pub is_space: bool,
     /// ASCII space or U+3000: trailing instances ignore wrap fit, never justify-compressed.
     pub is_fit_space: bool,
+    pub(super) content: TextContent,
     pub level: u8,
     pub logical_order: u32,
     pub font_size_pt: f32,
@@ -988,6 +1019,64 @@ pub(super) fn measure_plain_text(
     Ok(width)
 }
 
+/// The faces measurement gives each character of `text` typed alone into `run`, as it
+/// resolves a run's characters: the face the character shapes with, the face its line metrics
+/// come from (the head of its `w:rFonts` slot's chain), and whether that slot is the East Asian
+/// one (which shapes with the run's East Asian language). `None` for a run measurement
+/// transforms as a whole (caps, small caps, `w:cs`), and per character for one in the
+/// complex-script slot, a combining mark, or one no face of its chain takes.
+pub fn run_character_faces(
+    store: &FontStore,
+    font_chains: FontChains<'_>,
+    defaults: &DefaultsIn,
+    run: &RunIn,
+    text: &str,
+) -> Option<Vec<Option<(FontId, FontId, bool)>>> {
+    if run.all_caps || run.small_caps || run.complex_script {
+        return None;
+    }
+    let east_asia_hint =
+        run.font_slots.as_ref().and_then(|s| s.hint.as_deref()) == Some("eastAsia");
+    let mut chains: [Option<Option<(Vec<FontId>, FontResolver)>>; 4] = [None, None, None, None];
+    let mut faces = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        // a character typed alone follows no slot it could keep
+        let slot = char_slot(ch, false, east_asia_hint, FontSlot::HAnsi);
+        if slot == FontSlot::Cs || crate::shape::is_nonspacing_mark(ch) {
+            faces.push(None);
+            continue;
+        }
+        let family = family_for_slot(run, slot, &defaults.font_family);
+        let entry = chains[slot.index()].get_or_insert_with(|| {
+            let resolved = match font_chains.chain_for(family, run.bold, run.italic) {
+                // as measurement: text can reach a script slot after its fonts were collected
+                Err(_) if slot == FontSlot::EastAsia => {
+                    let base = family_for_slot(run, FontSlot::HAnsi, &defaults.font_family);
+                    font_chains
+                        .chain_for(base, run.bold, run.italic)
+                        .or_else(|_| font_chains.chain_for(base, false, false))
+                        .ok()?
+                }
+                resolved => resolved.ok()?,
+            };
+            validate_chain(store, &resolved).ok()?;
+            let resolver = styled_font_resolver(
+                font_chains.coverage_only(&resolved),
+                font_chains.symbols_shape(),
+                run.bold,
+                run.italic,
+            );
+            Some((resolved, resolver))
+        });
+        faces.push(entry.as_ref().and_then(|(chain, resolver)| {
+            resolver
+                .resolve(store, chain, ch, family, false)
+                .map(|font| (font, chain[0], slot == FontSlot::EastAsia))
+        }));
+    }
+    Some(faces)
+}
+
 fn family_for_slot<'a>(run: &'a RunIn, slot: FontSlot, fallback: &'a str) -> &'a str {
     let slots = run.font_slots.as_ref();
     let selected = match slot {
@@ -1063,9 +1152,14 @@ fn scan_base_latin_coverage(store: &FontStore, input: &MeasureRequest<'_>) {
             let characters = if caps {
                 uppercase_for_language(ch, language_for_slot(run, slot))
             } else {
-                vec![ch]
+                Vec::new()
             };
-            for character in characters {
+            let characters: &[char] = if caps {
+                &characters
+            } else {
+                std::slice::from_ref(&ch)
+            };
+            for &character in characters {
                 let Some(index) = crate::font_store::base_latin_character_index(character) else {
                     continue;
                 };
@@ -1144,7 +1238,8 @@ fn prepare_text_run(
     // are resolved before shaping; this lets one OOXML run legitimately use
     // Latin, East Asian and complex-script faces without splitting its source
     // positions or losing cross-character shaping inside a same-style slice.
-    struct PlanChar {
+    struct PlanChar<'a> {
+        source: char,
         source_index: usize,
         utf16_offset: u32,
         utf16_len: u32,
@@ -1158,13 +1253,43 @@ fn prepare_text_run(
         advance_scale: f32,
         /// UBA embedding level (odd = RTL) — segmentation only.
         level: u8,
-        language: Option<String>,
+        /// Borrows the tag resolved for this font slot for the life of the plan
+        /// instead of owning a copy per character.
+        language: Option<&'a str>,
         features: Vec<ShapeFeature>,
     }
     enum ShapedChars {
         One(char),
         // w:caps expansions like ß → SS
         Many(Vec<char>),
+    }
+
+    impl ShapedChars {
+        /// A one-character expansion is a plain character: space checks
+        /// match `One` only.
+        fn from_chars(chars: Vec<char>) -> Self {
+            match chars.as_slice() {
+                [ch] => Self::One(*ch),
+                _ => Self::Many(chars),
+            }
+        }
+
+        /// The character a resolved font is asked to cover. Multi-char
+        /// expansions are resolved by their first character, which is what the
+        /// font chain had to cover before this plan existed.
+        fn first(&self) -> char {
+            match self {
+                Self::One(ch) => *ch,
+                Self::Many(chars) => chars[0],
+            }
+        }
+
+        fn as_mut_slice(&mut self) -> &mut [char] {
+            match self {
+                Self::One(ch) => std::slice::from_mut(ch),
+                Self::Many(chars) => chars.as_mut_slice(),
+            }
+        }
     }
 
     fn supports_smcp(store: &FontStore, font: FontId, ch: char, size_px: f32, level: u8) -> bool {
@@ -1191,7 +1316,7 @@ fn prepare_text_run(
         owned_levels = char_levels(text, base_direction(run.rtl, input));
         &owned_levels
     };
-    let mut plan: Vec<PlanChar> = Vec::new();
+    let mut plan: Vec<PlanChar<'_>> = Vec::new();
     let mut utf16_offset: u32 = 0;
     let mut previous_slot = FontSlot::HAnsi;
     let east_asia_hint =
@@ -1210,11 +1335,14 @@ fn prepare_text_run(
         let slot = char_slot(ch, run.complex_script, east_asia_hint, previous_slot);
         previous_slot = slot;
         let language = language_for_slot(run, slot);
-        let (mut shaped, mut advance_scale): (Vec<char>, f32) = if run.all_caps {
-            (uppercase_for_language(ch, language), 1.0)
+        let (mut shaped, mut advance_scale): (ShapedChars, f32) = if run.all_caps {
+            (
+                ShapedChars::from_chars(uppercase_for_language(ch, language)),
+                1.0,
+            )
         } else if run.small_caps && ch.is_lowercase() {
             (
-                uppercase_for_language(ch, language),
+                ShapedChars::from_chars(uppercase_for_language(ch, language)),
                 if input.authoritative_shaping {
                     WORD_SMALL_CAPS_ADVANCE_SCALE
                 } else {
@@ -1222,7 +1350,7 @@ fn prepare_text_run(
                 },
             )
         } else {
-            (vec![ch], 1.0)
+            (ShapedChars::One(ch), 1.0)
         };
         let complex = slot == FontSlot::Cs;
         let bold = if complex {
@@ -1276,7 +1404,7 @@ fn prepare_text_run(
         }
         let chain = slot_chains[index].as_deref().unwrap_or(&oversized);
         let resolve = slot_resolvers[index].expect("slot resolver");
-        let first = shaped[0];
+        let first = shaped.first();
         let Some(mut font) = resolve.resolve(store, chain, first, family, true) else {
             return Err(MeasureError::Unsupported("uncovered character".to_string()));
         };
@@ -1305,7 +1433,7 @@ fn prepare_text_run(
             // A real small-cap glyph is already designed at the correct
             // advance/ink size. Only synthesize uppercase at 0.8 when the
             // selected face has no smcp substitution.
-            shaped = vec![ch];
+            shaped = ShapedChars::One(ch);
             advance_scale = 1.0;
             font = original_font;
             features.push(ShapeFeature {
@@ -1313,25 +1441,25 @@ fn prepare_text_run(
                 value: 1,
             });
         }
-        for ch in shaped.iter_mut().filter(|ch| **ch == '\u{2011}') {
+        for ch in shaped
+            .as_mut_slice()
+            .iter_mut()
+            .filter(|ch| **ch == '\u{2011}')
+        {
             *ch = covered_character(store, font, *ch)
                 .map_err(|e| MeasureError::Invalid(format!("glyph coverage failed: {e}")))?
                 .unwrap_or(*ch);
         }
-        let first = shaped[0];
         // Chars a resolved font doesn't cover (e.g. a rare char in a multi-char
         // uppercase expansion) shape as that font's `.notdef` — a real box-glyph
         // advance — rather than routing the block to browser measurement.
         let utf16_len = ch.len_utf16() as u32;
         plan.push(PlanChar {
+            source: ch,
             source_index: char_index,
             utf16_offset,
             utf16_len,
-            shaped: if shaped.len() == 1 {
-                ShapedChars::One(first)
-            } else {
-                ShapedChars::Many(shaped)
-            },
+            shaped,
             font,
             metrics_font: chain[0],
             font_size_pt,
@@ -1339,7 +1467,7 @@ fn prepare_text_run(
             baseline_shift_px,
             advance_scale,
             level: levels[char_index],
-            language: language.map(str::to_owned),
+            language,
             features,
         });
         utf16_offset += utf16_len;
@@ -1393,7 +1521,7 @@ fn prepare_text_run(
             pt_to_px(first_plan.font_size_pt),
             &first_plan.features,
             shape_direction(seg_level),
-            first_plan.language.as_deref(),
+            first_plan.language,
             ShapeContext {
                 before: if seg_start == 0 { context.before } else { "" },
                 after: if seg_end == plan.len() {
@@ -1464,6 +1592,7 @@ fn prepare_text_run(
                         ShapedChars::One(' ') | ShapedChars::One('\u{3000}')
                     )
                 }),
+                content: TextContent::from_chars(plan[start..end].iter().map(|item| item.source)),
                 level: pc.level,
                 logical_order: pc.source_index as u32,
                 font_size_pt: pc.line_font_size_pt,
@@ -1484,7 +1613,7 @@ fn prepare_text_run(
     let mut breaks: Vec<usize> = Vec::new();
     if !text.is_empty() {
         let first_cluster = first_cluster_by_char(&chars, byte_offsets.len());
-        for bo in break_opportunities(text) {
+        for bo in word_break_opportunities(text) {
             if bo.byte_index == 0 || bo.byte_index >= text.len() {
                 continue;
             }
@@ -1504,10 +1633,15 @@ fn prepare_text_run(
                 .font_family
                 .as_deref()
                 .unwrap_or(&input.defaults.font_family);
-            input
+            let own = input
                 .chain_for(family, run.bold, run.italic)
-                .map(|chain| chain[0])
-                .unwrap_or(FontId(0))
+                .map(|chain| chain[0]);
+            if !own.as_ref().is_ok_and(|id| store.metrics(*id).is_ok())
+                && let Some(font) = input.empty_run_fallback(store)
+            {
+                return font;
+            }
+            own.unwrap_or(FontId(0))
         },
         |c| c.metrics_font,
     );
@@ -1650,6 +1784,7 @@ mod tests {
                     advance: 1.0,
                     is_space: false,
                     is_fit_space: false,
+                    content: TextContent::from_chars("x".chars()),
                     level: 0,
                     logical_order: rng.below(char_count + 5) as u32,
                     font_size_pt: 11.0,

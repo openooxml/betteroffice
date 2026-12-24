@@ -84,6 +84,17 @@ test('refusals and exceptions are cached', async () => {
   expect(convert).toHaveBeenCalledTimes(1);
 });
 
+test('cached conversion traps are rethrown with their original identity', async () => {
+  const trap = new WebAssembly.RuntimeError('metafile engine trapped');
+  const convert = mock(() => { throw trap; });
+  const converter = createMetafileSvg(async () => moduleFor(convert));
+  await converter.start();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await Promise.resolve().then(() => converter.convert('picture', bytes)).catch((error: unknown) => error)).toBe(trap);
+  }
+  expect(convert).toHaveBeenCalledTimes(1);
+});
+
 test('oversized sources do not reach the converter', async () => {
   const convert = mock(() => undefined);
   const converter = createMetafileSvg(async () => moduleFor(convert));

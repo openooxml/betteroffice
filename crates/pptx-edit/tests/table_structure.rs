@@ -89,7 +89,7 @@ fn insert_column_width_modes_preserve_position_and_refit_copy() {
         let (grid, cx) = match width {
             TableColumnWidth::Copy => (vec![1_000_000, 2_000_000, 2_000_000, 3_000_000], 8_000_000),
             TableColumnWidth::Split => {
-                (vec![1_000_000, 1_000_000, 1_000_000, 3_000_000], 9_000_000)
+                (vec![1_000_000, 1_000_000, 1_000_000, 3_000_000], 6_000_000)
             }
         };
         let reopened = DeckSession::open(&deck.save().unwrap(), 502).unwrap();
@@ -783,17 +783,17 @@ fn row_and_column_edits_keep_grown_frame_size_by_delta() {
     };
     deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::After, &[])
         .unwrap();
-    assert_eq!(size(&deck), (7_000_000, 2_400_000));
+    assert_eq!(size(&deck), (6_000_000, 2_400_000));
     deck.delete_table_row(&ctx, &slide, &shape, 0).unwrap();
     deck.delete_table_row(&ctx, &slide, &shape, 0).unwrap();
-    assert_eq!(size(&deck), (7_000_000, 1_600_000));
+    assert_eq!(size(&deck), (6_000_000, 1_600_000));
     deck.insert_table_column(&ctx, &slide, &shape, 1, TableInsertPosition::After, &[])
         .unwrap();
-    assert_eq!(size(&deck), (7_000_000, 1_600_000));
+    assert_eq!(size(&deck), (6_000_000, 1_600_000));
     deck.delete_table_column(&ctx, &slide, &shape, 3).unwrap();
-    assert_eq!(size(&deck), (4_000_000, 1_600_000));
+    assert_eq!(size(&deck), (3_000_000, 1_600_000));
     let reopened = DeckSession::open(&deck.save().unwrap(), 99).unwrap();
-    assert_eq!(size(&reopened), (4_000_000, 1_600_000));
+    assert_eq!(size(&reopened), (3_000_000, 1_600_000));
 }
 
 #[test]
@@ -1057,4 +1057,259 @@ fn table_edit_checks_change_nothing_and_refuse_like_the_edit() {
         merged.check_table_edit(TableEdit::DeleteRow, &slide, &shape, 0, after, &[]),
         Err(EditError::InvalidTable(_))
     ));
+}
+
+#[test]
+fn splitting_a_cell_paragraph_after_a_row_insert_keeps_its_properties_on_both_halves() {
+    let deck = DeckSession::open(&source(false), 58).unwrap();
+    let (slide, shape) = target(&deck);
+    let ctx = EditCtx::local("test");
+    deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::Before, &[])
+        .unwrap();
+    let margins = |bytes: &[u8]| {
+        let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+        let (_, slide) = parts
+            .iter()
+            .find(|(name, _)| name == "ppt/slides/slide1.xml")
+            .unwrap();
+        String::from_utf8(slide.clone())
+            .unwrap()
+            .matches(r#"marL="3000""#)
+            .count()
+    };
+    let before = margins(&deck.save().unwrap());
+    // The first original cell, now in the second row, under a new public story id.
+    let story = deck.snapshot().unwrap().slides[0].shapes[0].text_stories[3].clone();
+    assert_eq!(story.plain_text(), "R0C0");
+
+    deck.insert_paragraph_break(&ctx, &story.id, 2).unwrap();
+
+    assert_eq!(margins(&deck.save().unwrap()), before + 1);
+}
+
+#[test]
+fn splitting_a_joined_cell_paragraph_uses_the_first_source_margin() {
+    let mut parts = ooxml_opc::unzip_parts(&source(false)).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "ppt/slides/slide1.xml")
+        .unwrap();
+    *xml = String::from_utf8(xml.clone())
+        .unwrap()
+        .replacen(
+            "</a:p>",
+            r#"</a:p><a:p><a:pPr marL="6000"/><a:r><a:t>Second</a:t></a:r></a:p>"#,
+            1,
+        )
+        .into_bytes();
+    let deck = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 109).unwrap();
+    let (slide, shape) = target(&deck);
+    let ctx = EditCtx::local("test");
+    deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::Before, &[])
+        .unwrap();
+    let story = deck.snapshot().unwrap().slides[0].shapes[0].text_stories[3].clone();
+    assert_eq!(story.plain_text(), "R0C0\nSecond");
+    deck.delete_paragraph_break(&ctx, &story.id, 4).unwrap();
+    deck.insert_paragraph_break(&ctx, &story.id, 6).unwrap();
+    let split = deck.story(&story.id).unwrap();
+    assert_eq!(split.plain_text(), "R0C0Se\ncond");
+    let trailing = &split.paragraphs[1];
+    assert_eq!(trailing.id, story.paragraphs[1].id);
+    assert!(trailing.preserved_xml.is_none());
+    assert_eq!(trailing.source_paragraphs[0].id, story.paragraphs[0].id);
+    assert!(trailing.source_paragraphs[0].xml.is_none());
+
+    deck.insert_paragraph_break(&ctx, &story.id, 10).unwrap();
+
+    let reopened = DeckSession::open(&deck.save().unwrap(), 110).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let table = table(&reopened);
+    assert_eq!(
+        snapshot.slides[0].shapes[0].text_stories[3].plain_text(),
+        "R0C0Se\ncon\nd"
+    );
+    assert_eq!(
+        table.rows[1].cells[0].text.paragraphs[1]
+            .properties
+            .margin_left,
+        Some(3000)
+    );
+}
+
+#[test]
+fn splitting_a_joined_cell_paragraph_on_a_duplicate_skips_the_absorbed_margin() {
+    let mut parts = ooxml_opc::unzip_parts(&source(false)).unwrap();
+    let (_, xml) = parts
+        .iter_mut()
+        .find(|(name, _)| name == "ppt/slides/slide1.xml")
+        .unwrap();
+    *xml = String::from_utf8(xml.clone())
+        .unwrap()
+        .replacen(
+            "</a:p>",
+            r#"</a:p><a:p><a:pPr marL="6000"/><a:r><a:t>Second</a:t></a:r></a:p>"#,
+            1,
+        )
+        .into_bytes();
+    let deck = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 111).unwrap();
+    let (slide, shape) = target(&deck);
+    let ctx = EditCtx::local("test");
+    deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::Before, &[])
+        .unwrap();
+    let story = deck.snapshot().unwrap().slides[0].shapes[0].text_stories[3]
+        .id
+        .clone();
+    deck.delete_paragraph_break(&ctx, &story, 4).unwrap();
+    deck.insert_paragraph_break(&ctx, &story, 6).unwrap();
+    deck.duplicate_slide(&ctx, &slide, 1).unwrap();
+    let snapshot = deck.snapshot().unwrap();
+    let copied_story = &snapshot.slides[1].shapes[0].text_stories[3];
+    assert_eq!(copied_story.plain_text(), "R0C0Se\ncond");
+
+    deck.insert_paragraph_break(&ctx, &copied_story.id, 9)
+        .unwrap();
+
+    let reopened = DeckSession::open(&deck.save().unwrap(), 112).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let copied_shape = &snapshot.slides[1].shapes[0];
+    assert_eq!(copied_shape.text_stories[3].plain_text(), "R0C0Se\nco\nnd");
+    let Some(GraphicFrameData::Table(table)) = &copied_shape.graphic else {
+        panic!("table")
+    };
+    assert_ne!(
+        table.rows[1].cells[0].text.paragraphs[1]
+            .properties
+            .margin_left,
+        Some(6000)
+    );
+}
+
+fn grid_attributes(deck: &[u8]) -> (String, Vec<i64>) {
+    let parts = ooxml_opc::unzip_parts(deck).unwrap();
+    let (_, xml) = parts
+        .iter()
+        .find(|(name, _)| name == "ppt/slides/slide1.xml")
+        .unwrap();
+    let xml = String::from_utf8(xml.clone()).unwrap();
+    let value = |from: &str, name: &str| {
+        let from = &from[from.find(&format!("{name}=\"")).unwrap() + name.len() + 2..];
+        from[..from.find('"').unwrap()].to_owned()
+    };
+    let extent = value(&xml[xml.find("<a:ext ").unwrap()..], "cx");
+    let columns = xml
+        .split("<a:gridCol ")
+        .skip(1)
+        .map(|column| value(column, "w").parse().unwrap())
+        .collect();
+    (extent, columns)
+}
+
+#[test]
+fn a_table_opens_at_its_grid_width() {
+    for frame in [1, 3_000_000, 6_000_000, 9_000_000] {
+        let deck = DeckSession::open(&source_sized(false, frame, 1_200_000), 520).unwrap();
+        let shape = deck.snapshot().unwrap().slides[0].shapes[0].clone();
+        assert_eq!(shape.width, 6_000_000, "frame {frame}");
+        assert_eq!(
+            grid_attributes(&deck.save().unwrap()),
+            (frame.to_string(), vec![1_000_000, 2_000_000, 3_000_000]),
+            "an unedited table is written back as it was"
+        );
+    }
+}
+
+#[test]
+fn a_resized_table_is_saved_with_its_columns_resized() {
+    let ctx = EditCtx::local("test");
+    for (frame, width, columns) in [
+        (6_000_000, 9_000_000, vec![1_500_000, 3_000_000, 4_500_000]),
+        (6_000_000, 6, vec![1, 2, 3]),
+        (6_000_000, 4, vec![1, 1, 2]),
+        (3_000_000, 1_500_000, vec![250_000, 500_000, 750_000]),
+    ] {
+        let deck = DeckSession::open(&source_sized(false, frame, 1_200_000), 521).unwrap();
+        let (slide, shape) = target(&deck);
+        deck.resize_shape(&ctx, &slide, &shape, width, 1_200_000)
+            .unwrap();
+        let saved = deck.save().unwrap();
+        assert_eq!(grid_attributes(&saved), (width.to_string(), columns));
+        let reopened = DeckSession::open(&saved, 522).unwrap();
+        assert_eq!(
+            reopened.snapshot().unwrap().slides[0].shapes[0].width,
+            width
+        );
+    }
+}
+
+#[test]
+fn structural_edits_keep_the_widths_of_a_grid_that_disagrees_with_its_frame() {
+    let ctx = EditCtx::local("test");
+    for frame in [3_000_000, 9_000_000] {
+        let deck = DeckSession::open(&source_sized(false, frame, 1_200_000), 524).unwrap();
+        let (slide, shape) = target(&deck);
+        deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::After, &[])
+            .unwrap();
+        deck.delete_table_column(&ctx, &slide, &shape, 1).unwrap();
+        assert_eq!(
+            deck.snapshot().unwrap().slides[0].shapes[0].width,
+            4_000_000
+        );
+        assert_eq!(
+            grid_attributes(&deck.save().unwrap()),
+            ("4000000".to_owned(), vec![1_000_000, 3_000_000])
+        );
+    }
+}
+
+#[test]
+fn a_column_inserted_after_a_resize_is_saved_at_the_resized_width() {
+    let ctx = EditCtx::local("test");
+    let deck = DeckSession::open(&source(false), 523).unwrap();
+    let (slide, shape) = target(&deck);
+    deck.resize_shape(&ctx, &slide, &shape, 9_000_000, 1_200_000)
+        .unwrap();
+    deck.insert_table_column(&ctx, &slide, &shape, 1, TableInsertPosition::After, &[])
+        .unwrap();
+    let width = deck.snapshot().unwrap().slides[0].shapes[0].width;
+    let (extent, columns) = grid_attributes(&deck.save().unwrap());
+    assert_eq!(extent, width.to_string());
+    assert_eq!(columns.len(), 4);
+    assert_eq!(columns.iter().sum::<i64>(), width);
+}
+
+#[test]
+fn a_column_deleted_before_a_resize_to_the_first_width_is_saved_at_that_width() {
+    let ctx = EditCtx::local("test");
+    let deck = DeckSession::open(&source(false), 525).unwrap();
+    let (slide, shape) = target(&deck);
+    deck.delete_table_column(&ctx, &slide, &shape, 2).unwrap();
+    deck.resize_shape(&ctx, &slide, &shape, 6_000_000, 1_200_000)
+        .unwrap();
+    assert_eq!(
+        grid_attributes(&deck.save().unwrap()),
+        ("6000000".to_owned(), vec![2_000_000, 4_000_000])
+    );
+}
+
+/// Sessions stored by older versions hold the file's own frame width.
+#[test]
+fn a_session_holding_the_frame_width_is_saved_with_its_columns_as_they_were() {
+    let ctx = EditCtx::local("test");
+    for frame in [3_000_000, 9_000_000] {
+        let source = source_sized(false, frame, 1_200_000);
+        let deck = DeckSession::open(&source, 526).unwrap();
+        let (slide, shape) = target(&deck);
+        deck.resize_shape(&ctx, &slide, &shape, frame, 1_200_000)
+            .unwrap();
+        assert_eq!(
+            ooxml_opc::unzip_parts(&deck.save().unwrap()).unwrap(),
+            ooxml_opc::unzip_parts(&source).unwrap()
+        );
+        deck.insert_table_row(&ctx, &slide, &shape, 0, TableInsertPosition::After, &[])
+            .unwrap();
+        assert_eq!(
+            grid_attributes(&deck.save().unwrap()),
+            (frame.to_string(), vec![1_000_000, 2_000_000, 3_000_000])
+        );
+    }
 }

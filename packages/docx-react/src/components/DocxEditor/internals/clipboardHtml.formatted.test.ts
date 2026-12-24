@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import { MAX_PASTE_FORMATTED_RUNS, validClipboardFragment } from '@betteroffice/docx/yrs';
 import { mergeFormattingFragment } from '../pasteOptions/clipboardFragmentTransforms';
 import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFragment } from '../pasteOptions/pasteText';
@@ -181,45 +181,49 @@ function fastestPair(first: string, second: string): [number, number] {
   return [Math.max(a, 1), Math.max(b, 1)];
 }
 
-function parseMsPerCall(html: string): number {
-  const start = performance.now();
-  let iterations = 0;
-  let elapsed: number;
-  do {
+/** Adds up how far regular expressions get in their texts while `html` is parsed; a failed match counts to the end. */
+function scannedCharacters(html: string): number {
+  const exec = RegExp.prototype.exec;
+  let scanned = 0;
+  RegExp.prototype.exec = function (value) {
+    const from = this.global ? this.lastIndex : 0;
+    const match = exec.call(this, value);
+    scanned += (match ? match.index + match[0].length : String(value).length) - from;
+    return match;
+  };
+  try {
     parseClipboardHtml(html, formatted);
-    iterations++;
-    elapsed = performance.now() - start;
-  } while (elapsed < 10);
-  return elapsed / iterations;
-}
-
-function fastestPerCall(first: string, second: string): [number, number] {
-  let a = Infinity;
-  let b = Infinity;
-  for (let round = 0; round < 5; round++) {
-    a = Math.min(a, parseMsPerCall(first));
-    b = Math.min(b, parseMsPerCall(second));
+  } finally {
+    RegExp.prototype.exec = exec;
   }
-  return [a, b];
+  return scanned;
 }
 
 function growth(html: (size: number) => string, size: number): number {
-  const [small, large] = fastestPair(html(size), html(size * 4));
-  const ratio = large / small;
-  console.log(`PARSE_GROWTH size=${size} ratio=${ratio.toFixed(2)}`);
-  return ratio;
+  return scannedCharacters(html(size * 4)) / scannedCharacters(html(size));
+}
+
+/** How many times as long as a trivial paste `html` takes, each at least 1 ms. Only this shows backtracking inside one match. */
+function slowdown(html: string): number {
+  const [trivial, hostile] = fastestPair('<b>x</b>', html);
+  return hostile / trivial;
 }
 
 test('hostile styles and run counts stay linear', () => {
   const shorthand = (spaces: number) => '<p><b style="font:12px' + ' '.repeat(spaces) + 'Arial\nBlack">x</b></p>';
+  expect(growth(shorthand, 37_500)).toBeLessThan(5);
+  expect(slowdown(shorthand(150_000))).toBeLessThan(1_000);
   expect(parseClipboardHtml(shorthand(150_000), formatted)?.paragraphs.map(p => p.text)).toEqual(['x']);
-  expect(growth(shorthand, 37_500)).toBeLessThan(10);
-  const fonts = (count: number) => '<style>b{font-family:' + 'serif,'.repeat(count / 5) + 'Arial}</style>' + '<b>x</b>'.repeat(count);
+
+  const fonts = (count: number, elements = count) => '<style>b{font-family:' + 'serif,'.repeat(count / 5) + 'Arial}</style>'
+    + '<b>x</b>'.repeat(elements);
+  expect(growth(fonts, 1_000)).toBeLessThan(5);
+  expect(slowdown(fonts(150_000, 1))).toBeLessThan(1_000);
   expect(parseClipboardHtml(fonts(150_000), formatted)?.paragraphs.map(p => p.text)).toEqual(['x'.repeat(150_000)]);
-  expect(growth(fonts, 37_500)).toBeLessThan(10);
+
   const runs = (count: number) => '<p>' + '<b>x</b>y'.repeat(count) + '</p>';
+  expect(growth(runs, 3_000)).toBeLessThan(5);
   expect(parseClipboardHtml(runs(210_000), formatted)).toBeNull();
-  expect(growth(runs, 52_500)).toBeLessThan(10);
 }, 120_000);
 
 test('a line break that opens a paragraph is a blank line', () => {
@@ -227,13 +231,26 @@ test('a line break that opens a paragraph is a blank line', () => {
 });
 
 test('the paragraph budget counts blank lines', () => {
-  const html = (count: number) => '<pre><b>A' + '\n'.repeat(count) + 'B</b></pre>';
-  expect(parseClipboardHtml(html(MAX_FORMATTED_HTML_PARAGRAPHS), formatted)).toBeNull();
-  imported(html(MAX_FORMATTED_HTML_PARAGRAPHS - 1), ['A', ...Array(MAX_FORMATTED_HTML_PARAGRAPHS - 2).fill(''), 'B']);
-  expect(parseClipboardHtml(html(1_900_000), formatted)).toBeNull();
-  const [blank, control] = fastestPerCall(html(1_900_000), '<pre><b>A' + 'x'.repeat(1_900_000) + 'B</b></pre>');
-  console.log(`PARSE_VS_CONTROL ratio=${(blank / control).toFixed(2)} blank=${blank.toFixed(2)}ms control=${control.toFixed(2)}ms`);
-  expect(blank / control).toBeLessThan(5);
+  const text = (count: number) => 'A' + '\n'.repeat(count) + 'B';
+  const html = (content: string) => `<pre><b>${content}</b></pre>`;
+  const limit = MAX_FORMATTED_HTML_PARAGRAPHS;
+  expect(parseClipboardHtml(html(text(limit)), formatted)).toBeNull();
+  imported(html(text(limit - 1)), ['A', ...Array(limit - 2).fill(''), 'B']);
+
+  const input = text(1_900_000);
+  const exec = RegExp.prototype.exec;
+  let breaks = 0;
+  const scan = spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, value: string) {
+    const match = exec.call(this, value);
+    if (typeof value === 'string' && value.length === input.length && match?.[0] === '\n') breaks++;
+    return match;
+  });
+  try {
+    expect(parseClipboardHtml(html(input), formatted)).toBeNull();
+  } finally {
+    scan.mockRestore();
+  }
+  expect(breaks).toBe(limit + 2);
 }, 120_000);
 
 test('a table and the text after it count as one paragraph of the budget', () => {

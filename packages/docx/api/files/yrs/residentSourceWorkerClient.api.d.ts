@@ -115,6 +115,7 @@ export declare class DocxSourceWorkerClient extends ResidentEngineWorkerClient {
         peerMetadata?: ArrayBuffer;
         peerMetadataReason?: string;
         saved?: ArrayBuffer;
+        saveReport?: Pick<import("./saveYrsDocx").DocxSavedDocument, "keptUnchanged" | "structureDropped">;
         revisionCount?: number;
         proposals?: import("./proposals").DocxProposalRegistryState;
         version?: string;

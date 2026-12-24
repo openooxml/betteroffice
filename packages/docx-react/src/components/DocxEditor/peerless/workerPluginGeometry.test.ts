@@ -1029,6 +1029,240 @@ test('a hidden reservation answers the boundary its hidden text leaves, read wit
 const span = (version: string, paraId: string, from: number, to: number) =>
   ({ kind: 'range', version, range: { story: 'body', start: at(paraId, from), end: at(paraId, to), view: 'accepted' } }) as const;
 
+async function builtReservationGeometry(initialChipPage = 0) {
+  const h = proposalHost();
+  const store = h.binding.viewStore;
+  const version = h.snapshot().version;
+  const chip = { id: 'chip', kind: 'inline' as const, width: 40, height: 20, anchor: span(version, '00000004', 7, 7) };
+  let sent = { version, key: '1', sets: [{ owner: 'probe', items: [chip] }] };
+  const pageBounds = { x: 0, y: 0, width: 300, height: 500 };
+  const pages = document.createElement('div');
+  pages.getBoundingClientRect = () => bounds(0, 0, pageBounds.width, 2 * pageBounds.height + PAGE_GAP);
+  const host = document.createElement('div');
+  host.setAttribute('data-docx-pages-host', '');
+  host.getBoundingClientRect = pages.getBoundingClientRect;
+  pages.appendChild(host);
+  const layer = document.createElement('div');
+  layer.getBoundingClientRect = pages.getBoundingClientRect;
+  const present = (x: number, chipPage: number | null = 0, documentVersion?: string, pageIds = ['1', '2']) => {
+    const frame = store.getSnapshot().geometry!;
+    const { owner, items } = sent.sets[0]!;
+    store.installFrameGeometry({ ...frame, documentVersion: documentVersion ?? frame.documentVersion,
+      frameEpoch: frame.frameEpoch + 1, layoutEpoch: 1, layoutRevision: frame.layoutRevision + 1,
+      reservations: { version: sent.version, key: sent.key },
+      pages: pageIds.map((pageId, pageIndex) => {
+        const y = pageIndex * (pageBounds.height + PAGE_GAP);
+        return { page: { pageId, pageIndex }, bounds: { ...pageBounds, y },
+          transform: [1, 0, 0, 1, 0, y] as const,
+          displayPage: { pageIndex, width: pageBounds.width, height: pageBounds.height, primitives: [],
+            reservations: pageIndex === chipPage ? items.map(({ id, width, height }) => ({ owner, id, x, y: 40, width, height })) : [] } };
+      }),
+    });
+  };
+  const presentCaret = () => {
+    const frame = store.getSnapshot().geometry!;
+    store.installFrameGeometry({ ...frame, frameEpoch: frame.frameEpoch + 1, caret: { x: 10, y: 20, width: 1, height: 12 } });
+  };
+  const setItems = (items: (typeof chip)[]) => { sent = { ...sent, key: '2', sets: [{ owner: 'probe', items }] }; };
+  const engine = {} as Awaited<ReturnType<typeof display.loadRustDisplayListQueryEngine>>;
+  const held = Promise.withResolvers<typeof engine>();
+  const load = spyOn(display, 'loadRustDisplayListQueryEngine').mockResolvedValueOnce(engine).mockReturnValueOnce(held.promise);
+  const create = spyOn(display, 'createDisplayListQueries').mockImplementation(displayList => ({
+    displayList, pageBounds: (pageIndex: number) => ({ pageIndex, ...pageBounds }), dispose() {},
+  }) as unknown as display.DisplayListQueries);
+  let container: HTMLElement | null = pages;
+  const removeContainer = () => { container = null; };
+  const changed = mock(() => {});
+  const plugin = createWorkerPluginGeometry(h.controller, () => container, () => layer, changed, undefined, () => sent);
+  const read = () => scopePluginGeometry(plugin.geometry()!, 'probe').getAnchorGeometry(reservation('chip'));
+  const dispose = () => { plugin.dispose(); load.mockRestore(); create.mockRestore(); h.controller.dispose(); };
+  try {
+    present(30, initialChipPage);
+    await plugin.update();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return { chip, version, present, presentCaret, setItems, engine, held, load, create, changed, removeContainer, plugin, read, dispose };
+}
+
+async function reservationRelayout(change: 'unchanged' | 'removed' | 'moved') {
+  const { chip, version, present, setItems, engine, held, load, create, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    const before = ok(read()).rects;
+    expect(before).toEqual([{ pageIndex: 0, x: 30, y: 40, width: 40, height: 20 }]);
+
+    if (change === 'removed') setItems([]);
+    if (change === 'moved') setItems([{ ...chip, anchor: span(version, '00000004', 8, 8) }]);
+    present(50);
+    const updating = plugin.update();
+    let during: DocxAnchorGeometryResult;
+    try {
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(create).toHaveBeenCalledTimes(1);
+      during = read();
+    } finally {
+      held.resolve(engine);
+      await updating;
+    }
+    return { before, during, after: read() };
+  } finally { dispose(); }
+}
+
+test('an unchanged reservation keeps its boxes through a relayout until new geometry arrives', async () => {
+  const { before, during, after } = await reservationRelayout('unchanged');
+  expect(ok(after).rects).toEqual([{ pageIndex: 0, x: 50, y: 40, width: 40, height: 20 }]);
+  expect(during).toMatchObject({ ok: true, rects: before });
+});
+
+test('a removed reservation drops at once on relayout', async () => {
+  const { during } = await reservationRelayout('removed');
+  expect(during.ok).toBe(false);
+});
+
+test('a changed reservation (moved range or new reservation version) drops at once on relayout', async () => {
+  const { during } = await reservationRelayout('moved');
+  expect(during.ok).toBe(false);
+});
+
+const unavailableReservation = { ok: false, failure: { code: 'layout-unavailable' } };
+
+test.each([
+  ['moves from page 1 to page 2', 1],
+  ['disappears from the new frame', null],
+] as const)('a reservation with an unchanged set drops before rebuild when it %s', async (_change, chipPage) => {
+  const { present, engine, held, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    const before = ok(read());
+    present(50);
+    const samePage = read();
+    present(60, chipPage);
+    const beforeRebuild = read();
+    const updating = plugin.update();
+    const duringRebuild = read();
+    held.resolve(engine);
+    await updating;
+    expect([samePage, beforeRebuild, duringRebuild]).toMatchObject([before, unavailableReservation, unavailableReservation]);
+  } finally { dispose(); }
+});
+
+test('a reservation drops when an inserted page moves its page to a new index', async () => {
+  const { present, engine, held, plugin, read, dispose } = await builtReservationGeometry(1);
+  try {
+    expect(ok(read()).anchor.pageIndex).toBe(1);
+    present(50, 2, undefined, ['1', 'inserted', '2']);
+    const updating = plugin.update();
+    const during = read();
+    held.resolve(engine);
+    await updating;
+    expect(during).toMatchObject(unavailableReservation);
+  } finally { dispose(); }
+});
+
+test('a rejected rebuild ends the hold even after a caret-only frame of that layout arrives', async () => {
+  const { present, presentCaret, held, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    const before = ok(read());
+    present(50);
+    const updating = plugin.update();
+    const during = read();
+    held.reject(new Error('query engine failed'));
+    await expect(updating).rejects.toThrow('query engine failed');
+    const abandoned = read();
+    presentCaret();
+    expect([during, abandoned, read()]).toMatchObject([before, unavailableReservation, unavailableReservation]);
+  } finally { dispose(); }
+});
+
+test('a changed document version hides the reservation immediately and the active hold publishes once when it ends', async () => {
+  const { present, engine, held, changed, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    const before = ok(read());
+    changed.mockClear();
+    present(50);
+    const updating = plugin.update();
+    const during = read();
+    present(60, 0, 'native-edited');
+    const superseded = read();
+    expect(changed).not.toHaveBeenCalled();
+    held.resolve(engine);
+    await updating;
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect([during, superseded, read()]).toMatchObject([before, unavailableReservation, unavailableReservation]);
+  } finally { dispose(); }
+});
+
+test('a rebuild leaves its successor’s hold in place and publishes only when the successor installs', async () => {
+  const { present, engine, held, load, changed, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    const before = ok(read());
+    changed.mockClear();
+    present(50);
+    const first = plugin.update();
+    const during = read();
+    present(60);
+    const superseded = read();
+    const replacement = Promise.withResolvers<typeof engine>();
+    load.mockReturnValueOnce(replacement.promise);
+    const second = plugin.update();
+    held.resolve(engine);
+    await first;
+    const afterAbandonment = read();
+    const abandonedPublishes = changed.mock.calls.length;
+    replacement.resolve(engine);
+    await second;
+    expect(abandonedPublishes).toBe(0);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect([during, superseded, afterAbandonment]).toEqual([before, before, before]);
+    expect(ok(read()).rects).toEqual([{ pageIndex: 0, x: 60, y: 40, width: 40, height: 20 }]);
+  } finally { dispose(); }
+});
+
+test('a rebuild that settles after disposal does not publish', async () => {
+  const { present, engine, held, changed, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    present(50);
+    const updating = plugin.update();
+    ok(read());
+    plugin.dispose();
+    changed.mockClear();
+    held.resolve(engine);
+    await updating;
+    expect(changed).not.toHaveBeenCalled();
+  } finally { dispose(); }
+});
+
+test('ending a hold after a rejected rebuild disposes its cached queries', async () => {
+  const { present, held, create, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    present(50);
+    const updating = plugin.update();
+    ok(read());
+    const heldQueries = create.mock.results[1];
+    if (heldQueries?.type !== 'return') throw new Error('Expected queries for the held frame');
+    const disposeQueries = spyOn(heldQueries.value, 'dispose');
+    held.reject(new Error('query engine failed'));
+    await expect(updating).rejects.toThrow('query engine failed');
+    expect(disposeQueries).toHaveBeenCalledTimes(1);
+  } finally { dispose(); }
+});
+
+test('a missing pages container makes the held reservation unavailable', async () => {
+  const { present, engine, held, removeContainer, plugin, read, dispose } = await builtReservationGeometry();
+  try {
+    const before = ok(read());
+    present(50);
+    const updating = plugin.update();
+    const during = read();
+    removeContainer();
+    await plugin.update();
+    const missing = read();
+    held.resolve(engine);
+    await updating;
+    expect([during, missing]).toMatchObject([before, unavailableReservation]);
+  } finally { dispose(); }
+});
+
 /** `sets` laid out with the fixture as one sent set, their paragraph anchors naming each session's `sessionId`. */
 async function setShell(sets: (version: string, sessionId: string) => DocxReservationsPayload['sets'], prepare?: (main: YrsSession) => void) {
   const laid = await laidOut(undefined, undefined, (main) => ({ version: 'v', sets: sets('v', main.paragraphIdentities().sessionId) }), prepare);

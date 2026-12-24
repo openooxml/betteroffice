@@ -42,6 +42,8 @@ All props below are optional. Omit the document source to show the placeholder.
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Own the UI save workflow before serialization. |
 | `downloadOnSave` | `boolean` | Also download UI saves; defaults to `true`. |
 | `onDocumentChange` | `(change: DocxDocumentChange) => void` | Receive the document version after a committed change. |
+| `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
+| `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
 | `onError` | `(error: Error, info?: DocxErrorInfo) => void` | Receive errors; recoverable reports include `recoverable: true`. |
 | `collaboration` | `DocxEditorCollaborationOptions` | Configure the shared replica. |
 | `showToolbar` | `boolean` | Show built-in or supplied chrome; defaults to `true`. |
@@ -49,6 +51,7 @@ All props below are optional. Omit the document source to show the placeholder.
 | `showRuler` | `boolean` | Show the ruler; defaults to `false`. |
 | `showZoomControl` | `boolean` | Show zoom controls; defaults to `true`. |
 | `showHiddenText` | `boolean` | Include hidden text in layout; defaults to `false`. |
+| `trackedChanges.appearance` | `'default' \| 'word'` | Set to `'word'` for Word’s All Markup view with author colors, underlined insertions, struck deletions, and margin change bars. Defaults to `'default'`. |
 | `previewFirstPage` | `boolean` | Paint a display-only first page while the document opens; off by default and ignored with collaboration. |
 | `onFirstPagePainted` | `() => void` | Called once per document when its first pages paint. |
 | `onReady` | `(api: DocxEditorRef) => void` | Worker editor: called once per document after its first page has painted, on a later turn, with the api the ref exposes, and never after the editor has unmounted or the file has changed. |
@@ -59,8 +62,8 @@ All props below are optional. Omit the document source to show the placeholder.
 | `memoryBudget` | `DocxMemoryBudget` | Memory pressure thresholds and an optional worker allocation limit. |
 | `onMemoryPressure` | `(pressure: DocxMemoryPressure) => void` | Receive memory pressure level changes. |
 
-Deprecated: `legacySyncApi` keeps the synchronous API and is removed in 0.7.0;
-omit it to use the default async editor.
+Omit `legacySyncApi` to use the default async editor. This deprecated prop enables
+the synchronous API. It stays available through 0.x and is planned for removal in 1.0.0.
 
 `onChange` receives a full `Document` and works only with `legacySyncApi`. The default worker editor
 refuses it, shows an error in place of the document, and reports the error through `onError`. Use
@@ -78,7 +81,7 @@ Queued work that cannot run is refused with the exported `DocxCommandAdmissionEr
 
 Use `readPositionAtPoint(clientX, clientY)` for a versioned text target at viewport coordinates.
 Use `scrollToParagraph(paraId)` for async paragraph navigation. Both support the default worker
-runtime.
+runtime. There, a paragraph inside a header, footer, footnote or endnote returns `false`.
 
 `getPositionAtPoint` and `scrollToParaId` throw `DocxSyncApiError` on the default editor; use
 `readPositionAtPoint` and `scrollToParagraph`.
@@ -91,6 +94,20 @@ UI requests share one workflow, and errors reach `onError`.
 
 Calling `save()` inside that callback exports directly without invoking `onSaveRequest` again.
 `onSave` receives the exported buffer; `downloadOnSave={false}` disables the additional UI download.
+
+## Autosave
+
+`autosave` runs the same export after the host's quiet period: `idleMs` after the last change and at
+the latest `maxMs` after the first unsaved one (`autosave={true}` takes 2000 and 60000). It calls the
+ref's `save()`, so `onSave` receives the bytes and nothing downloads, and it does not run
+`onSaveRequest`; `autosave={false}` pauses and keeps changes pending. `onSaveState` reports `idle`, `dirty`,
+`saving`, `saved` and `error`, with `{ at, bytes?, version?, error?, failures? }`; render the chip
+yourself, keep the preference yourself. One save runs at a time, a failure retries with backoff up to
+`maxRetries`, and unmounting drops unsaved changes, so call `save()` first to keep them.
+
+Autosave runs on the default worker editor only, stays off during collaboration and while read-only, and needs `onSave`.
+
+`saved` means the bytes reached `onSave` (the upload is the host's), and a manual `save()` does not clear `dirty`. Edits made while `autosave` was absent are not picked up when it is turned on.
 
 ## Loading and accessibility
 

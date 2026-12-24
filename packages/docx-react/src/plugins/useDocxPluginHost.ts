@@ -7,13 +7,9 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import {
-  createT,
-  deepMerge,
-  en,
-  type LocaleStrings,
-  type Translations,
-} from '@betteroffice/docx-i18n';
+import { createT, deepMerge } from '@betteroffice/docx-i18n/runtime';
+import { en } from '@betteroffice/docx-i18n/en';
+import type { LocaleStrings, Translations } from '@betteroffice/docx-i18n';
 import {
   effectiveZoom,
   resolveDisplayPageClientRect,
@@ -442,7 +438,8 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
       restartOnTyping: false,
       isEditorTarget: (target) => {
         if (target instanceof Element && latest.current.canvasHostRef.current?.contains(target) &&
-          target.closest('canvas[data-page-index], .canvas-page-mirror .layout-run-image')) return true;
+          (target.matches('.canvas-page') ||
+            target.closest('canvas[data-page-index], .canvas-page-mirror .layout-run-image'))) return true;
         const id = latest.current.focusRoot?.()?.getAttribute('data-docx-input');
         return !!id && target instanceof Element && target.id === id;
       },
@@ -540,13 +537,14 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
     host.previewVersion
   );
   const previewKey = currentPreviewKey(options.session);
+  const publishedZoom = dom && dom.queries === options.queries ? dom.context.zoom : options.zoom;
   const layout = useMemo(
     () =>
-      pluginLayout(options.queries, managed ? version : null, options.zoom, {
+      pluginLayout(options.queries, managed ? version : null, publishedZoom, {
         key: previewKey,
         previewVersion,
       }),
-    [managed, options.queries, options.zoom, version, previewKey, previewVersion]
+    [managed, options.queries, publishedZoom, version, previewKey, previewVersion]
   );
   const layoutStable = useRef<DocxPluginLayout | null>(null);
   if (
@@ -600,7 +598,10 @@ export function useDocxPluginHost(options: UseDocxPluginHostOptions): DocxPlugin
         host.layoutId() === currentLayout.id &&
         host.previewVersion() === currentLayout.previewVersion &&
         latest.current.zoom === currentLayout.zoom &&
-        domRef.current === dom &&
+        domRef.current?.queries === dom.queries &&
+        domRef.current?.context.zoom === dom.context.zoom &&
+        domRef.current?.context.pagesContainer === dom.context.pagesContainer &&
+        layer.isConnected &&
         dom.context.pagesContainer.isConnected,
       (hit) =>
         resolvePointPosition(

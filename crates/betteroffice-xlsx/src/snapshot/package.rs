@@ -24,6 +24,7 @@ pub(crate) enum PackageSlot {
         sheet_alternates: Vec<SheetAlternates>,
         unchecked_calculation_origins: HashSet<usize>,
         implicit_default_style: bool,
+        annotations: OnceLock<bool>,
     },
 }
 
@@ -43,6 +44,7 @@ impl PackageSlot {
             sheet_alternates,
             unchecked_calculation_origins: HashSet::new(),
             implicit_default_style: styles.cell_xfs.first() == Some(&Xf::default()),
+            annotations: OnceLock::new(),
         }
     }
 
@@ -107,11 +109,10 @@ impl PackageSlot {
             return true;
         };
         let rels = xlsx_parse::relationship_part_of(path);
-        let rels = rels.trim_start_matches('/');
         let inflate = |keep: &dyn Fn(&str) -> bool| {
             ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, keep)
         };
-        let Ok(mut parts) = inflate(&|name| name.trim_start_matches('/') == rels) else {
+        let Ok(mut parts) = inflate(&|name| same_part(name, &rels)) else {
             return true;
         };
         let Some((_, rels_bytes)) = parts.first() else {
@@ -123,16 +124,53 @@ impl PackageSlot {
         if targets.is_empty() {
             return false;
         }
-        match inflate(&|name| {
-            let name = name.trim_start_matches('/');
-            targets
-                .iter()
-                .any(|target| target.trim_start_matches('/') == name)
-        }) {
+        match inflate(&|name| targets.iter().any(|target| same_part(name, target))) {
             Ok(drawings) => parts.extend(drawings),
             Err(_) => return true,
         }
         xlsx_parse::sheet_drawings_may_move(&parts, path)
+    }
+
+    /// Whether a row or column edit may have to move or refuse a comment or data validation. A
+    /// deferred package answers once without being rebuilt, from its worksheets and their
+    /// relationship parts, since a validation on any sheet may read the edited one. Anything it
+    /// cannot inflate answers yes, which rebuilds the package and lets the full check decide.
+    pub(crate) fn may_hold_annotations(&self) -> bool {
+        let Self::Deferred {
+            source,
+            facts,
+            rebuilt,
+            annotations,
+            ..
+        } = self
+        else {
+            return true;
+        };
+        if rebuilt.get().is_some() {
+            return true;
+        }
+        *annotations.get_or_init(|| {
+            let facts = PackageFactsView::from_facts(facts);
+            let wanted = (0..facts.source_sheet_count())
+                .filter_map(|sheet| facts.source_sheet_part(sheet))
+                .flat_map(|path| [path.to_owned(), xlsx_parse::relationship_part_of(path)])
+                .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
+                .collect::<HashSet<_>>();
+            let Ok(parts) = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+                wanted.contains(&name.trim_start_matches('/').to_ascii_lowercase())
+            }) else {
+                return true;
+            };
+            let holds = |bytes: &[u8], needle: &[u8]| {
+                bytes.windows(needle.len()).any(|window| window == needle)
+            };
+            parts.iter().any(|(_, bytes)| {
+                holds(bytes, b"dataValidation")
+                    || holds(bytes, b"comments")
+                    || holds(bytes, b"threadedComment")
+                    || holds(bytes, b"vmlDrawing")
+            })
+        })
     }
 
     /// The pictures source sheet `sheet` draws. A deferred package inflates only the sheet's
@@ -155,10 +193,7 @@ impl PackageSlot {
         };
         let inflate = |names: &[String]| {
             ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                let name = name.trim_start_matches('/');
-                names
-                    .iter()
-                    .any(|wanted| wanted.trim_start_matches('/') == name)
+                names.iter().any(|wanted| same_part(name, wanted))
             })
             .unwrap_or_default()
         };
@@ -191,15 +226,12 @@ impl PackageSlot {
                 source, rebuilt, ..
             } => match rebuilt.get() {
                 Some(Ok(package)) => package.part_bytes(path).map(<[u8]>::to_vec),
-                _ => {
-                    let path = path.trim_start_matches('/');
-                    ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                        name.trim_start_matches('/') == path
-                    })
-                    .ok()?
-                    .pop()
-                    .map(|(_, bytes)| bytes)
-                }
+                _ => ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
+                    same_part(name, path)
+                })
+                .ok()?
+                .pop()
+                .map(|(_, bytes)| bytes),
             },
         }
     }
@@ -359,6 +391,12 @@ impl PackageSlot {
     }
 }
 
+/// Whether two names are one package part: ASCII case does not tell parts apart.
+pub(crate) fn same_part(left: &str, right: &str) -> bool {
+    left.trim_start_matches('/')
+        .eq_ignore_ascii_case(right.trim_start_matches('/'))
+}
+
 fn load_sheet_alternates(
     source: &SourceContainer,
     sheet: usize,
@@ -366,31 +404,30 @@ fn load_sheet_alternates(
     implicit_default_style: bool,
 ) -> std::result::Result<Option<Box<AlternateContentSources>>, xlsx_parse::ParseError> {
     let path = path.trim_start_matches('/');
-    let mut worksheet = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-        name.trim_start_matches('/') == path
-    })
-    .map_err(xlsx_parse::ParseError::Malformed)?
-    .pop();
+    let mut worksheet =
+        ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| same_part(name, path))
+            .map_err(xlsx_parse::ParseError::Malformed)?
+            .pop();
     let (_, bytes) = worksheet
         .as_ref()
         .ok_or_else(|| xlsx_parse::ParseError::MissingPart(path.to_owned()))?;
     if !xlsx_parse::worksheet_has_alternate_content(bytes)? {
         return Ok(None);
     }
-    let mut loaded = HashSet::from([path.to_owned()]);
+    let mut loaded = HashSet::from([path.to_ascii_lowercase()]);
     let mut remaining = ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES - bytes.len() as u64;
     let sources =
         AlternateContentSources::from_source(&[(sheet, path)], implicit_default_style, |paths| {
             let paths = paths
                 .into_iter()
-                .map(|path| path.trim_start_matches('/').to_owned())
+                .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
                 .filter(|path| loaded.insert(path.clone()))
                 .collect::<HashSet<_>>();
             let mut parts = if paths.is_empty() {
                 Vec::new()
             } else {
                 ooxml_opc::unzip_parts_where(source.as_bytes(), remaining, |name| {
-                    paths.contains(name.trim_start_matches('/'))
+                    paths.contains(&name.trim_start_matches('/').to_ascii_lowercase())
                 })
                 .map_err(xlsx_parse::ParseError::Malformed)?
             };
@@ -735,6 +772,53 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
         assert!(workbook.source_package_is_unmaterialized_for_test());
         workbook.save().unwrap();
         assert!(!workbook.source_package_is_unmaterialized_for_test());
+    }
+
+    /// A validation on another sheet reads the edited one, so a deferred package rebuilds for a
+    /// row insert and saves what a present one saves.
+    #[test]
+    fn deferred_row_insert_moves_a_validation_another_sheet_reads() {
+        let mut parts = ooxml_opc::unzip_parts(&source(false, false)).unwrap();
+        let other = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/worksheets/sheet2.xml")
+            .unwrap();
+        other.1 = String::from_utf8(std::mem::take(&mut other.1))
+            .unwrap()
+            .replace(
+                "</worksheet>",
+                r#"<dataValidations count="1"><dataValidation type="list" sqref="A1"><formula1>Data!$A$1:$A$3</formula1></dataValidation></dataValidations></worksheet>"#,
+            )
+            .into_bytes();
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let mut present = Workbook::open(&bytes).unwrap();
+        let mut deferred = Workbook::open(&bytes).unwrap();
+        deferred.defer_source_package_for_test().unwrap();
+        for workbook in [&mut present, &mut deferred] {
+            workbook
+                .apply_ops(
+                    vec![Op::InsertRows {
+                        sheet: SheetId(0),
+                        at: 1,
+                        count: 1,
+                    }],
+                    CalculationOptions::default(),
+                )
+                .unwrap();
+        }
+        assert!(!deferred.source_package_is_unmaterialized_for_test());
+        let saved = present.save().unwrap();
+        assert_eq!(deferred.save().unwrap(), saved);
+        let other = ooxml_opc::unzip_parts(&saved)
+            .unwrap()
+            .into_iter()
+            .find(|(path, _)| path == "xl/worksheets/sheet2.xml")
+            .unwrap();
+        assert!(
+            String::from_utf8(other.1)
+                .unwrap()
+                .contains("<formula1>Data!$A$1:$A$4</formula1>")
+        );
     }
 
     #[test]

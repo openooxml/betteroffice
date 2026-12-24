@@ -35,6 +35,7 @@ export declare class EditSession {
   reset_frame_base(): void
   build_display_list_json(input: string): string
   renderPngTarget(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array
+  exportPdf(displayListJson: string, optionsJson: string): PdfExportReport
   renderPngTargetReport(displayListJson: string, targetJson: string, optionsJson: string): PngTargetReport
   build_display_list_frame(input: string, expectedFrameEpoch: number): Uint8Array
   set_display_window(start: number, end: number): void
@@ -68,7 +69,8 @@ export declare class EditSession {
   display_range_rects_region_json(region: string, partId: string, from: number, to: number): string
   display_range_rects_batch(region: string, partId: string, ranges: Float64Array): Float64Array
   outline_glyph_json(fontId: number, glyphId: number, syntheticBold?: boolean | undefined | null): string
-  echo_glyph_set_json(fontId: number, size: number, kern: boolean, alphabet: string): string
+  echo_faces_json(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined
+  echo_glyph_set_json(fontId: number, size: number, kern: boolean, alphabet: string, language?: string | undefined | null, known?: number | undefined | null): string
   accept_change(targetJson: string): string
   add_comment(rangesJson: string, author: string, date: string, bodyJson: string): string
   add_undo_boundary(): void
@@ -120,7 +122,7 @@ export declare class EditSession {
   encode_sticky_position(story: string, paraId: string, offset: number): Uint8Array
   encoded_selection(): string
   end_shared_reads(): void
-  export_markdown_json(options: string): string
+  export_markdown_json(options: string, markdownOptions?: string | undefined | null): string
   export_snapshot_with_private_fonts_json(fonts: Uint8Array, fontLengths: Uint32Array, request: string, options: string): string
   export_structured_json(options: string): string
   export_structured_with_pages_json(options: string, currentRequest?: string | undefined | null): string
@@ -131,6 +133,8 @@ export declare class EditSession {
   format_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, deltaJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   format_text_target_json(targetJson: string, deltaJson: string): string
   geometry_position_outline_json(root: string): string
+  /** @internal */
+  has_live_comment_anchor(commentId: string): boolean
   has_pending_update(): boolean
   has_story(story: string): boolean
   header_footer_aliases_json(): string
@@ -313,7 +317,7 @@ export declare function decodeFontFace(bytes: Uint8Array, codec: string, dict?: 
 
 export declare function decodeTiffPng(data: Uint8Array): Uint8Array
 
-export declare function export_docx_markdown_json(bytes: Uint8Array, options: string): string
+export declare function export_docx_markdown_json(bytes: Uint8Array, options: string, markdownOptions?: string | undefined | null): string
 
 export declare function export_docx_structured_json(bytes: Uint8Array, options: string): string
 
@@ -366,6 +370,17 @@ export declare function parse_docx_s8(data: Uint8Array): string
 export declare function parse_docx_s9(data: Uint8Array, optionsJson: string): string
 
 export declare function parse_relationships_xml(xml: Uint8Array, partPath: string): string
+
+export interface PdfExportReport {
+  bytes: Buffer
+  warnings: Array<PdfWarningReport>
+}
+
+export interface PdfWarningReport {
+  page: number | null
+  kind: string
+  name: string | null
+}
 
 export interface PngPictureReport {
   id: string

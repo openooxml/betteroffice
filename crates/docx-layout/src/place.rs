@@ -38,8 +38,8 @@ use crate::keep_together::{
     KeepRun, paragraph_can_split, paragraph_is_unbreakable, paragraph_min_leading_slice,
     paragraph_min_trailing_slice, paragraph_widow_control,
 };
-use crate::line_fit::{slice_fit_height, trailing_leading};
-use crate::page_flow::{PageFlowGeometry, Paginator};
+use crate::line_fit::{page_break_paragraph, page_break_tail, slice_fit_height, trailing_leading};
+use crate::page_flow::{PageFlowGeometry, Paginator, exclude_bands, normalize_page_float_bands};
 use crate::paragraph_spacing::{
     apply_contextual_spacing_measured, get_spacing_after, get_spacing_before,
 };
@@ -48,10 +48,10 @@ use crate::resolve_lines::{ResolvedLine, ResolvedSegment, resolve_line_segments_
 use crate::section_breaks::resolve_page_margins;
 use crate::types::{
     BlockExtent, BlockId, ChartBlock, ChartExtent, ChartFragment, Fragment, ImageBlock,
-    ImageExtent, ImageFragment, ImageRunPosition, Input, Layout, LayoutBlock, MeasuredBlock,
-    ParagraphBlock, ParagraphExtent, ParagraphFragment, ReservedBlock, ReservedFragment, Run,
-    SectionBreakType, ShapeBlock, ShapeExtent, ShapeFragment, Size, TextBoxBlock, TextBoxExtent,
-    TextBoxFragment,
+    ImageExtent, ImageFragment, ImageRunPosition, Input, Layout, LayoutBlock, MeasuredBlock, Page,
+    PageFloatBand, ParagraphBlock, ParagraphExtent, ParagraphFragment, ReservedBlock,
+    ReservedFragment, Run, SectionBreakType, ShapeBlock, ShapeExtent, ShapeFragment, Size,
+    TextBoxBlock, TextBoxExtent, TextBoxFragment,
 };
 use crate::utf16_index::RunTexts;
 
@@ -185,6 +185,14 @@ fn follows_authored_break(preceding: &[MeasuredBlock]) -> bool {
                     | LayoutBlock::SectionBreak(_)
             )
         })
+}
+
+fn allows_page_break_fit(paginator: &mut Paginator) -> bool {
+    let idx = paginator.get_current();
+    paginator.pages[paginator.state(idx).page_index]
+        .footnote_reserved_height
+        .is_none()
+        && paginator.allows_trailing_leading()
 }
 
 /// Whether a paragraph leaves the page only because its first line has no room.
@@ -596,6 +604,8 @@ fn origin_paginator(
             .unwrap_or_else(default_columns),
         options.footnote_reserved_heights.clone(),
     )?;
+    paginator.has_note_refs = plan.has_note_refs;
+    paginator.document_has_notes = options.document_has_notes;
     if let Some(indices) = &plan.region_section_indices {
         paginator.set_region_section_indices(indices.clone());
     }
@@ -703,6 +713,7 @@ fn layout_document_recording_columns(
         paginator.get_current();
     }
 
+    finalize_body_lines(&mut paginator.pages, measured);
     let page_count = paginator.pages.len();
     if let Some(widths) = column_widths {
         *widths = paginator.fragment_column_widths.take().unwrap_or_default();
@@ -762,6 +773,27 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
     next_fingerprints: &[F],
     dirty_index: usize,
 ) -> Result<IncrementalLayout, LayoutError> {
+    layout_document_incremental_with_display_reuse(
+        input,
+        previous_layout,
+        previous_checkpoints,
+        previous_fingerprints,
+        next_fingerprints,
+        dirty_index,
+        false,
+    )
+}
+
+#[doc(hidden)]
+pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
+    input: &mut Input,
+    previous_layout: &mut Layout,
+    previous_checkpoints: &[LayoutCheckpoint],
+    previous_fingerprints: &[F],
+    next_fingerprints: &[F],
+    dirty_index: usize,
+    reuse_display: bool,
+) -> Result<IncrementalLayout, LayoutError> {
     input.clamp_column_counts();
     let options = &input.options;
     let page_size = options.page_size.clone().unwrap_or(DEFAULT_PAGE_SIZE);
@@ -800,6 +832,35 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
     let restart = restart_index(&plan.keep_with_next, dirty_index);
+    let preceding_empty = |index: usize| {
+        let mut i = index.checked_sub(1)?;
+        if matches!(input.measured.get(i)?.block, LayoutBlock::PageBreak(_)) {
+            i = i.checked_sub(1)?;
+        }
+        matches!(&input.measured[i].block, LayoutBlock::Paragraph(p) if p.runs.is_empty())
+            .then_some(i)
+    };
+    let restart = preceding_empty(dirty_index).map_or(restart, |index| {
+        restart.min(restart_index(&plan.keep_with_next, index))
+    });
+    let follows_section_mark = |index: usize| {
+        let block = |index: usize| input.measured.get(index).map(|measured| &measured.block);
+        index.checked_sub(1).is_some_and(|mark| {
+            block(mark).is_some_and(|paragraph| {
+                crate::measure_blocks::is_section_break_mark(
+                    paragraph,
+                    mark.checked_sub(1).and_then(block),
+                    block(index),
+                )
+            })
+        })
+    };
+    // The section type decides where the mark ahead of its opening break sits.
+    let restart = if follows_section_mark(dirty_index) {
+        restart.min(restart_index(&plan.keep_with_next, dirty_index - 1))
+    } else {
+        restart
+    };
     // Balancing weighs all of a section's content, so an edit anywhere in a
     // section whose columns balance resumes before the section opens them.
     let dirty_section = plan
@@ -809,6 +870,24 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
         restart.min(section_start(&plan, dirty_section))
     } else {
         restart
+    };
+    let has_reservations = options
+        .footnote_reserved_heights
+        .as_ref()
+        .is_some_and(|map| !map.is_empty());
+    let previous_checkpoints = if previous_checkpoints.first().is_some_and(|checkpoint| {
+        let flow = &checkpoint.flow;
+        let had_reservations = flow
+            .footnote_reserved_heights
+            .as_ref()
+            .is_some_and(|map| !map.is_empty());
+        flow.has_note_refs != plan.has_note_refs
+            || had_reservations != has_reservations
+            || flow.document_has_notes != options.document_has_notes
+    }) {
+        &[]
+    } else {
+        previous_checkpoints
     };
     // Without a resumable checkpoint ahead of the change, placement starts
     // afresh at the document's origin, still converging with the retained layout.
@@ -827,24 +906,20 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
                 .map(|(index, _)| index)
                 .collect()
         });
-    // A block's placement can depend on the block before it (a section mark on
-    // the page break ahead of it), so the block after each changed one is dirty
-    // too. With a changed block count no retained suffix lines up at all.
+    // Section marks depend on the previous block. Empty paragraphs can depend
+    // on the block after their page break.
     let dirty: Option<Vec<usize>> = changed.as_ref().map(|changed| {
-        changed
-            .iter()
-            .flat_map(|&index| [index, index + 1])
-            .filter(|&index| index < next_fingerprints.len())
-            .fold(Vec::new(), |mut dirty, index| {
-                if dirty.last() != Some(&index) {
-                    dirty.push(index);
-                }
-                dirty
-            })
+        let mut dirty = Vec::new();
+        for &index in changed {
+            let start = dirty.last().map_or(0, |&last| last + 1);
+            dirty.extend(preceding_empty(index).filter(|&i| i >= start));
+            dirty.extend(index.max(start)..(index + 2).min(next_fingerprints.len()));
+        }
+        dirty
     });
     // Clean stretches between dirty blocks are skipped only where a page start
     // alone decides what follows: one column throughout, no reserved note space,
-    // and no later section break that changed.
+    // no later section break that changed and none that ends on a section mark.
     let skippable = dirty.as_ref().is_some_and(|dirty| !dirty.is_empty())
         && plan
             .section_configs
@@ -856,15 +931,16 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
                     .as_ref()
                     .is_none_or(|columns| columns.count <= 1.0)
             })
-        && options
-            .footnote_reserved_heights
-            .as_ref()
-            .is_none_or(|heights| heights.is_empty())
+        && !has_reservations
         && !changed
             .iter()
             .flatten()
             .skip(1)
-            .any(|&index| matches!(input.measured[index].block, LayoutBlock::SectionBreak(_)));
+            .any(|&index| matches!(input.measured[index].block, LayoutBlock::SectionBreak(_)))
+        && !changed
+            .iter()
+            .flatten()
+            .any(|&index| follows_section_mark(index));
 
     // Place each dirty stretch in turn without touching the retained pages, so
     // a failure leaves the caller's layout as it was.
@@ -963,6 +1039,7 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
             }
             _ => None,
         };
+        finalize_body_lines(&mut paginator.pages, &input.measured[block_index..]);
         segments.push((page_index, paginator.pages, placement.converged));
         match next {
             Some(resume) => start = Some(resume),
@@ -970,6 +1047,27 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
         }
     }
 
+    // A segment's trailing pages that came out as their retained pages do once
+    // their positions move, and hold only clean blocks, are those retained pages
+    // and reported as retained: a page start inside a split block offers no
+    // checkpoint, so placement only meets the retained layout past it.
+    let settled: Vec<Vec<crate::types::Page>> = segments
+        .iter()
+        .map(
+            |(_, placed, converged)| match (dirty.as_deref(), converged) {
+                (
+                    Some(dirty),
+                    Some(Convergence::Skip { previous, .. } | Convergence::Suffix { previous, .. }),
+                ) if reuse_display && !has_reservations => settled_trailing_pages(
+                    placed,
+                    &previous_layout.pages[..previous.page_index.min(previous_layout.pages.len())],
+                    &input.measured,
+                    dirty,
+                ),
+                _ => Vec::new(),
+            },
+        )
+        .collect();
     let mut retained = std::mem::take(&mut previous_layout.pages)
         .into_iter()
         .enumerate()
@@ -989,11 +1087,13 @@ pub fn layout_document_incremental_ranges<F: PartialEq>(
     take_retained(0, resume_page, &mut pages);
     let mut rebuilt_page_ranges = Vec::with_capacity(segments.len());
     let mut reused_ranges = Vec::new();
-    for (start_page, mut placed, converged) in segments {
+    for ((start_page, mut placed, converged), mut settled) in segments.into_iter().zip(settled) {
         debug_assert_eq!(pages.len(), start_page);
         let rebuilt_start = pages.len();
+        placed.truncate(placed.len() - settled.len());
         pages.append(&mut placed);
         rebuilt_page_ranges.push(rebuilt_start..pages.len());
+        pages.append(&mut settled);
         let reused_start = pages.len();
         let first_block = match &converged {
             Some(Convergence::Skip { previous, .. } | Convergence::Suffix { previous, .. }) => {
@@ -1170,6 +1270,7 @@ fn place<F: PartialEq>(
     }
 
     let mut keep_run: Option<KeepRun<'_>> = None;
+    let mut restricted_keep_run: Option<KeepRun<'_>> = None;
     let mut hoisted_run: Option<HoistedRun> = None;
     for (i, mb) in measured.iter().enumerate().skip(start_index) {
         crate::progress::tick();
@@ -1216,10 +1317,12 @@ fn place<F: PartialEq>(
         }
 
         let mut keep_with_next_after = None;
+        let keep_group = plan.keep_with_next.groups_by_head.range(..=i).next_back();
         if !section_mark
-            && let Some((_, whole_group)) =
-                plan.keep_with_next.groups_by_head.range(..=i).next_back()
+            && let Some((_, whole_group)) = keep_group
             && i <= whole_group.tail_index
+            && let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) =
+                (&mb.block, &mb.measure)
         {
             let state_idx = paginator.get_current();
             let page_content_height =
@@ -1229,31 +1332,37 @@ fn place<F: PartialEq>(
             // with the run, so a table follower keeps its whole first row there
             let split_first_row = !paginator.has_float_bands();
             let every_cell_starts = split_first_row && !paginator.next_page_may_be_shorter();
-            let droppable = can_drop_lead_skip(paginator);
-            let fresh_top = at_fresh_page_top(paginator, page_index_offset);
-            let (lead_skip, fresh_lead_skip) = match (&mb.block, &mb.measure) {
-                (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure))
-                    if droppable && !paragraph_can_split(block, measure) =>
-                {
-                    let kept = paginator
-                        .leading_spacing(get_spacing_before(block))
-                        .max(paginator.state(state_idx).deferred_spacing);
-                    (
-                        if fresh_top {
-                            removable_lead_skip(&measured[..i], block, measure, kept)
-                        } else {
-                            0.0
-                        },
-                        removable_lead_skip(&measured[..i], block, measure, 0.0),
-                    )
-                }
-                _ => (0.0, 0.0),
+            let can_split = paragraph_can_split(block, measure);
+            let (lead_skip, fresh_lead_skip) = if !can_split && can_drop_lead_skip(paginator) {
+                let kept = paginator
+                    .leading_spacing(get_spacing_before(block))
+                    .max(paginator.state(state_idx).deferred_spacing);
+                (
+                    if at_fresh_page_top(paginator, page_index_offset) {
+                        removable_lead_skip(&measured[..i], block, measure, kept)
+                    } else {
+                        0.0
+                    },
+                    removable_lead_skip(&measured[..i], block, measure, 0.0),
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            let end = whole_group.follower.unwrap_or(whole_group.tail_index);
+            // A splittable paragraph may end on a later page with note space,
+            // so its keep must always reserve the full break line.
+            let (keep_run, measured) = if page_break_paragraph(measured, end).is_none()
+                || (!can_split && allows_page_break_fit(paginator))
+            {
+                (&mut keep_run, measured)
+            } else {
+                (&mut restricted_keep_run, &measured[..=end])
             };
             if keep_run
                 .as_ref()
                 .is_none_or(|run| run.head_index() != whole_group.head_index)
             {
-                keep_run = Some(KeepRun::new(whole_group, measured)?);
+                *keep_run = Some(KeepRun::new(whole_group, measured)?);
             }
             let run = keep_run.as_mut().unwrap();
             run.starting_at(i);
@@ -1267,14 +1376,11 @@ fn place<F: PartialEq>(
                 lead_skip,
                 fresh_lead_skip,
             );
-            if let (LayoutBlock::Paragraph(block), BlockExtent::Paragraph(measure)) =
-                (&mb.block, &mb.measure)
-                && let Some((group_height, fresh_page_height, group_trailing)) = heights
-            {
+            if let Some((group_height, fresh_page_height, group_trailing)) = heights {
                 let leading = paginator
                     .leading_spacing(get_spacing_before(block))
                     .max(paginator.state(state_idx).deferred_spacing);
-                if paragraph_can_split(block, measure) && fresh_page_height <= page_content_height {
+                if can_split && fresh_page_height <= page_content_height {
                     keep_with_next_after = Some((
                         (group_height + lead_skip
                             - leading
@@ -1283,7 +1389,7 @@ fn place<F: PartialEq>(
                         group_trailing,
                     ));
                 }
-                let must_advance = !paragraph_can_split(block, measure)
+                let must_advance = !can_split
                     && hooks::keep_with_next_group_must_advance_from(
                         group_height,
                         fresh_page_height,
@@ -1317,6 +1423,19 @@ fn place<F: PartialEq>(
             }
         }
 
+        let paragraph = page_break_paragraph(measured, i);
+        let break_fit = paragraph
+            .filter(|_| !section_mark && allows_page_break_fit(paginator))
+            .map(|(block, line)| {
+                let tail = page_break_tail(paragraph);
+                let mut before = get_spacing_before(block);
+                let available = paginator.get_available_height();
+                if paginator.leading_spacing(before) + line.line_height - tail > available {
+                    // Round inward so adding the line back cannot push it over the edge.
+                    before = (available + tail - line.line_height - 1e-6).max(0.0);
+                }
+                (before, tail)
+            });
         let anchors_follow = !section_mark
             && page_before_keep.is_some_and(|page| {
                 let state_idx = paginator.get_current();
@@ -1335,11 +1454,38 @@ fn place<F: PartialEq>(
                 } else {
                     stale_lead_skip(&measured[..i], block, measure, paginator, page_index_offset)
                 };
+                let before_page_break = matches!(
+                    measured.get(i + 1).map(|mb| &mb.block),
+                    Some(LayoutBlock::PageBreak(_))
+                );
+                let fit = if !before_page_break
+                    && !section_mark
+                    && block.runs.is_empty()
+                    && paginator.document_has_notes == Some(false)
+                    && let [line] = measure.lines.as_slice()
+                    && line.synthetic_fallback != Some(true)
+                    && line.float_skip_before.is_none()
+                    && block.attrs.as_ref().is_none_or(|attrs| {
+                        attrs.has_source_content != Some(true)
+                            && attrs.keep_next != Some(true)
+                            && attrs.doc_grid_pitch_px.is_none()
+                    })
+                    && plan.section_configs[section_idx]
+                        .columns
+                        .as_ref()
+                        .is_none_or(|columns| columns.count <= 1.0)
+                {
+                    let tail = page_break_tail(Some((block, line)));
+                    Some((get_spacing_before(block), tail))
+                } else {
+                    break_fit
+                };
                 layout_paragraph(
                     block,
                     measure,
                     paginator,
                     section_mark,
+                    fit,
                     lead_skip,
                     keep_with_next_after,
                 )?;
@@ -1355,7 +1501,13 @@ fn place<F: PartialEq>(
                     let content_width = paginator.get_content_width();
                     hooks::layout_floating_table(block, measure, paginator, content_width)?;
                 } else {
-                    hooks::layout_table(block, measure, paginator)?;
+                    let kept = keep_group.is_some_and(|(_, group)| group.follower == Some(i))
+                        || matches!(
+                            measured[..i].last().map(|mb| &mb.block),
+                            Some(LayoutBlock::Table(previous))
+                                if previous.rows.last().is_some_and(hooks::row_keeps_next)
+                        );
+                    hooks::layout_table_with_position(block, measure, paginator, None, kept)?;
                 }
             }
 
@@ -1480,6 +1632,7 @@ fn place<F: PartialEq>(
                         .map_or(1.0, |c| c.count)
                         > 1.0
                     && !section_ends_with_next_column(plan, section_idx + 1)
+                    && !crate::column_balancing::section_has_own_page_break(measured, i)
                 {
                     hooks::balance_terminal_continuous_text_columns_with_marks(
                         measured,
@@ -1569,6 +1722,118 @@ fn place<F: PartialEq>(
     })
 }
 
+/// The trailing run of `placed`'s pages, never its first, that each hold only
+/// blocks outside `dirty` and are, as placement gives them, the retained page
+/// at their place before the convergence point once refreshed as a retained
+/// page is: those refreshed retained pages, in page order.
+fn settled_trailing_pages(
+    placed: &[crate::types::Page],
+    retained_before_convergence: &[crate::types::Page],
+    measured: &[MeasuredBlock],
+    dirty: &[usize],
+) -> Vec<crate::types::Page> {
+    let pages = placed.get(1..).unwrap_or_default();
+    let mut settled: Vec<_> = pages
+        .iter()
+        .zip(first_blocks(pages, measured))
+        .rev()
+        .zip(retained_before_convergence.iter().rev())
+        .map_while(|((next, start), retained)| {
+            settled_as_retained(next, start?, retained, measured, dirty)
+        })
+        .collect();
+    settled.reverse();
+    settled
+}
+
+/// The index in `measured` of the block of each page's first fragment. Pages hold blocks in
+/// document order, so each page's search starts at the block the page before it starts with and
+/// the pages share one scan; a block before that, which an out-of-order fragment could name, is
+/// looked for behind it.
+fn first_blocks(pages: &[crate::types::Page], measured: &[MeasuredBlock]) -> Vec<Option<usize>> {
+    let mut from = 0;
+    pages
+        .iter()
+        .map(|page| {
+            let (id, _) = fragment_source(page.fragments.first()?);
+            let named = |block: &MeasuredBlock| block.block.block_id() == Some(id);
+            let found = measured[from..]
+                .iter()
+                .position(named)
+                .map(|index| from + index)
+                .or_else(|| measured[..from].iter().position(named))?;
+            from = from.max(found);
+            Some(found)
+        })
+        .collect()
+}
+
+/// `retained` refreshed from its blocks as a retained page after convergence
+/// is, when `next`, placed afresh, holds only blocks outside `dirty` and is
+/// that page as placement gives it, so its display is the retained one moved.
+/// `start` is the index in `measured` of the block of `next`'s first fragment.
+fn settled_as_retained(
+    next: &crate::types::Page,
+    start: usize,
+    retained: &crate::types::Page,
+    measured: &[MeasuredBlock],
+    dirty: &[usize],
+) -> Option<crate::types::Page> {
+    if next.fragments.len() != retained.fragments.len() {
+        return None;
+    }
+    let walk = || ReusedBlocks {
+        next: start,
+        current: Some(start),
+    };
+    let (mut next_blocks, mut retained_blocks) = (walk(), walk());
+    let mut refreshed = retained.clone();
+    for (fragment, retained) in next.fragments.iter().zip(&mut refreshed.fragments) {
+        let block = next_blocks.block(fragment, measured)?;
+        let clean = next_blocks
+            .current
+            .is_some_and(|index| dirty.binary_search(&index).is_err());
+        if !clean
+            || !retained_blocks
+                .block(retained, measured)
+                .is_some_and(|retained| std::ptr::eq(retained, block))
+        {
+            return None;
+        }
+        refresh_reused_fragment(retained, block, true);
+    }
+    let shape_offsets_match =
+        next.fragments
+            .iter()
+            .zip(&refreshed.fragments)
+            .all(|pair| match pair {
+                (Fragment::Shape(next), Fragment::Shape(refreshed)) => {
+                    next.wrap_offset_x == refreshed.wrap_offset_x
+                }
+                _ => true,
+            });
+    // What placement gives a page; the section, region and note stamps that
+    // later passes add are a function of the page index and these.
+    let matches = shape_offsets_match
+        && next.number == refreshed.number
+        && next.float_bands == refreshed.float_bands
+        && next.unobstructed_lines == refreshed.unobstructed_lines
+        && next.opening_fragment_geometry == refreshed.opening_fragment_geometry
+        && next.margins == refreshed.margins
+        && next.body_margins == refreshed.body_margins
+        && next.body_anchor_margins == refreshed.body_anchor_margins
+        && next.size == refreshed.size
+        && next.orientation == refreshed.orientation
+        && next.region_section_index == refreshed.region_section_index
+        && next.footnote_reserved_height == refreshed.footnote_reserved_height
+        && next.columns == refreshed.columns
+        && next.parity_filler == refreshed.parity_filler
+        && serde_json::to_vec(&next.fragments).is_ok_and(|encoded| {
+            serde_json::to_vec(&refreshed.fragments).is_ok_and(|other| other == encoded)
+        });
+    matches.then_some(refreshed)
+}
+
 fn block_id_key(id: &crate::types::BlockId) -> String {
     serde_json::to_string(id).expect("block ids always serialize")
 }
@@ -1617,6 +1882,336 @@ impl ReusedBlocks {
         self.current = Some(index);
         self.next = index + 1;
         Some(&measured[index])
+    }
+}
+
+/// Rechecks placed lines against final bands, including later body anchors.
+fn finalize_body_lines(pages: &mut [Page], measured: &[MeasuredBlock]) {
+    let mut walk = ReusedBlocks {
+        next: 0,
+        current: None,
+    };
+    let mut image_source = None;
+    let mut images = Vec::new();
+    for page in pages {
+        let mut bands = Vec::new();
+        let mut paragraphs = Vec::with_capacity(page.unobstructed_lines.len());
+        let mut last_paragraph = None;
+        for (index, fragment) in page.fragments.iter().enumerate() {
+            let source = walk.block(fragment, measured);
+            if let Fragment::Paragraph(p) = fragment {
+                let Some(MeasuredBlock {
+                    block: LayoutBlock::Paragraph(block),
+                    measure: BlockExtent::Paragraph(extent),
+                }) = source
+                else {
+                    page.unobstructed_lines.remove(&p.line_key());
+                    continue;
+                };
+                paragraphs.push((p, extent));
+                if image_source != walk.current {
+                    image_source = walk.current;
+                    images.clear();
+                    images.extend(block.runs.iter().enumerate().filter_map(
+                        |(run, item)| match item {
+                            Run::Image(image) if image_wraps_body(image) => Some((run, image)),
+                            _ => None,
+                        },
+                    ));
+                }
+                if last_paragraph != walk.current && !images.is_empty() {
+                    if images.iter().any(|(_, image)| {
+                        image
+                            .inline_shape
+                            .as_ref()
+                            .is_some_and(|shape| !shape.children.is_empty())
+                    }) {
+                        page.unobstructed_lines.clear();
+                    } else {
+                        paragraph_wrap_bands(page, index, extent, &images, &mut bands);
+                    }
+                }
+                last_paragraph = walk.current;
+                continue;
+            }
+            let block = source.map(|s| &s.block);
+            if let Some(band) = fragment_wrap_band(page, fragment, block) {
+                if matches!(block, Some(LayoutBlock::Shape(shape)) if !shape.children.is_empty()) {
+                    page.unobstructed_lines.clear();
+                }
+                bands.push(band);
+            }
+        }
+        let bands = normalize_page_float_bands(bands);
+        for (p, extent) in paragraphs {
+            let key = p.line_key();
+            let Some(lines) = extent.lines.get(p.from_line..p.to_line) else {
+                page.unobstructed_lines.remove(&key);
+                continue;
+            };
+            if let Some(marks) = page.unobstructed_lines.get_mut(&key) {
+                exclude_bands(marks, p.y, lines, &page.float_bands);
+                exclude_bands(marks, p.y, lines, &bands);
+            }
+        }
+    }
+}
+
+fn wraps_body(wrap: Option<&str>) -> bool {
+    !matches!(
+        wrap,
+        Some(
+            "none"
+                | "wrapNone"
+                | "behind"
+                | "behindDoc"
+                | "behindText"
+                | "inFront"
+                | "inFrontOfText"
+        )
+    )
+}
+
+fn image_wraps_body(image: &crate::types::ImageRun) -> bool {
+    let wrap = image.wrap_type.as_deref();
+    (image.position.is_some()
+        || image.display_mode.as_deref() == Some("float")
+        || matches!(image.css_float.as_deref(), Some("left" | "right"))
+        || wrap.is_some_and(|w| w != "inline"))
+        && wraps_body(wrap)
+}
+
+fn rotation_bounds(bounds: Option<&serde_json::Value>) -> (Option<f64>, Option<f64>) {
+    let Some(bounds) = bounds else {
+        return (None, None);
+    };
+    if bounds.is_array() {
+        (bounds[0].as_f64(), bounds[1].as_f64())
+    } else {
+        (bounds["width"].as_f64(), bounds["height"].as_f64())
+    }
+}
+
+fn rotated_band_height(width: f64, height: f64, rotation: f64, bound: Option<f64>) -> f64 {
+    bound.unwrap_or_else(|| {
+        if rotation % 360.0 == 0.0 {
+            height
+        } else {
+            width.hypot(height)
+        }
+    })
+}
+
+fn shape_stroke_width(shape: &ShapeBlock) -> f64 {
+    shape
+        .stroke
+        .as_ref()
+        .and_then(|stroke| stroke["width"].as_f64())
+        .unwrap_or_default()
+}
+
+fn body_wrap_band(
+    y: f64,
+    height: f64,
+    band_height: f64,
+    stroke_width: f64,
+    above: f64,
+    below: f64,
+) -> PageFloatBand {
+    let band_height = band_height.max(stroke_width).max(4.0 / 3.0);
+    let top = y + (height - band_height) / 2.0;
+    PageFloatBand {
+        top: top - above,
+        bottom: top + band_height + below,
+        odd_page: None,
+    }
+}
+
+fn fragment_wrap_band(
+    page: &Page,
+    fragment: &Fragment,
+    source: Option<&LayoutBlock>,
+) -> Option<PageFloatBand> {
+    let (x, mut y, width, height, flag) = match fragment {
+        Fragment::Shape(f) => (f.x, f.y, f.width, f.height, f.is_anchored),
+        Fragment::Chart(f) => (f.x, f.y, f.width, f.height, f.is_anchored),
+        Fragment::Image(f) => (f.x, f.y, f.width, f.height, f.is_anchored),
+        Fragment::TextBox(f) => (f.x, f.y, f.width, f.height, f.is_floating),
+        Fragment::Table(f) => (f.x, f.y, f.width, f.height, f.is_floating),
+        Fragment::Paragraph(_) | Fragment::Reserved(_) => return None,
+    };
+    let mut above = 0.0;
+    let mut below = 0.0;
+    let mut floating = flag == Some(true);
+    let mut band_height = height;
+    let mut stroke_width = 0.0;
+    let (position, wrap) = match source {
+        Some(LayoutBlock::Shape(shape)) => {
+            stroke_width = shape_stroke_width(shape);
+            if let Some(gap) = &shape.wrap_distances {
+                above = gap.top;
+                below = gap.bottom;
+            }
+            if let Some(transform) = &shape.transform {
+                band_height = rotated_band_height(
+                    width,
+                    height,
+                    transform["rotation"].as_f64().unwrap_or_default(),
+                    rotation_bounds(transform.get("rotationBounds")).1,
+                );
+            }
+            (shape.position.as_ref(), shape.wrap_type.as_deref())
+        }
+        Some(LayoutBlock::Chart(chart)) => (chart.position.as_ref(), chart.wrap_type.as_deref()),
+        Some(LayoutBlock::TextBox(text)) => {
+            stroke_width = text.outline_width.unwrap_or_default();
+            above = text.dist_top.unwrap_or_default();
+            below = text.dist_bottom.unwrap_or_default();
+            floating |= is_floating_text_box_block(text);
+            (text.position.as_ref(), text.wrap_type.as_deref())
+        }
+        Some(LayoutBlock::Image(image)) => {
+            let anchor = image.anchor.as_ref()?;
+            stroke_width = image
+                .outline
+                .as_ref()
+                .and_then(|o| o.width)
+                .unwrap_or_default();
+            floating |= anchor.is_anchored == Some(true);
+            band_height = rotated_band_height(
+                width,
+                height,
+                image.rotation_deg.unwrap_or_else(|| {
+                    crate::display_list::rotation_degrees(image.transform.as_deref())
+                }),
+                rotation_bounds(image.rotation_bounds.as_ref()).1,
+            );
+            (anchor.position.as_ref(), anchor.wrap_type.as_deref())
+        }
+        Some(LayoutBlock::Table(crate::types::TableBlock {
+            floating: Some(pos),
+            ..
+        })) => {
+            above = pos.top_from_text.unwrap_or_default();
+            below = pos.bottom_from_text.unwrap_or_default();
+            floating = true;
+            (None, None)
+        }
+        _ => (None, None),
+    };
+    if !wraps_body(wrap) || (!floating && position.is_none()) {
+        return None;
+    }
+    if flag != Some(true) && position.is_some() {
+        let margins = page.body_anchor_margins.as_ref().unwrap_or(&page.margins);
+        let frame = crate::anchor::AnchorFrame {
+            page_width: page.size.w,
+            page_height: page.size.h,
+            margin_left: margins.left,
+            margin_right: margins.right,
+            margin_top: margins.top,
+            margin_bottom: margins.bottom,
+            flow_x: x,
+            flow_y: y,
+            flow_width: page.size.w - margins.left - margins.right,
+            flow_height: page.size.h - margins.bottom - y,
+            odd_page: page.number % 2 == 1,
+        };
+        y = crate::anchor::resolve_position(position, width, height, &frame).1;
+    }
+    Some(body_wrap_band(
+        y,
+        height,
+        band_height,
+        stroke_width,
+        above,
+        below,
+    ))
+}
+
+fn paragraph_wrap_bands(
+    page: &Page,
+    first: usize,
+    extent: &ParagraphExtent,
+    images: &[(usize, &crate::types::ImageRun)],
+    bands: &mut Vec<PageFloatBand>,
+) {
+    let Fragment::Paragraph(opening) = &page.fragments[first] else {
+        return;
+    };
+    let margins = page.body_anchor_margins.as_ref().unwrap_or(&page.margins);
+    let mut fragments = page.fragments[first..]
+        .iter()
+        .map_while(|fragment| match fragment {
+            Fragment::Paragraph(p) if p.block_id == opening.block_id => Some(p),
+            _ => None,
+        })
+        .filter_map(|p| {
+            let lines = extent.lines.get(p.from_line..p.to_line)?;
+            Some((p, lines.first()?.head_run, lines.last()?.tail_run))
+        })
+        .peekable();
+    for &(run, image) in images {
+        while fragments.peek().is_some_and(|&(_, _, end)| end < run) {
+            fragments.next();
+        }
+        let owner = fragments
+            .peek()
+            .filter(|&&(_, start, _)| start <= run)
+            .map(|&(p, _, _)| p)
+            .unwrap_or(opening);
+        let geom = crate::display_list::PageFloatGeom {
+            horizontal_frame: owner.horizontal_frame,
+            page_width: page.size.w,
+            page_height: page.size.h,
+            margin_left: margins.left,
+            margin_top: margins.top,
+            content_width: page.size.w - margins.left - margins.right,
+            content_height: page.size.h - margins.top - margins.bottom,
+        };
+        let (bound_width, bound_height) = rotation_bounds(image.rotation_bounds.as_ref());
+        let height = bound_height.unwrap_or(image.height);
+        let (_, y) = crate::display_list::resolve_anchored_position(
+            image.position.as_ref(),
+            image.css_float.as_deref(),
+            bound_width.unwrap_or(image.width),
+            height,
+            owner.y - geom.margin_top,
+            &geom,
+        );
+        let y = crate::display_list::clamp_wrapped_float_y(
+            geom.margin_top + y,
+            height,
+            image.wrap_type.as_deref(),
+            geom.page_height,
+        );
+        let band_height = rotated_band_height(
+            image.width,
+            image.height,
+            image.rotation_deg.unwrap_or_else(|| {
+                crate::display_list::rotation_degrees(image.transform.as_deref())
+            }),
+            bound_height,
+        );
+        let stroke_width = image
+            .outline
+            .as_ref()
+            .and_then(|o| o.width)
+            .unwrap_or_default()
+            .max(
+                image
+                    .inline_shape
+                    .as_deref()
+                    .map_or(0.0, shape_stroke_width),
+            );
+        bands.push(body_wrap_band(
+            y,
+            height,
+            band_height,
+            stroke_width,
+            image.dist_top.unwrap_or_default(),
+            image.dist_bottom.unwrap_or_default(),
+        ));
     }
 }
 
@@ -1904,6 +2499,7 @@ fn layout_paragraph(
     measure: &ParagraphExtent,
     paginator: &mut Paginator,
     section_mark: bool,
+    break_fit: Option<(f64, f64)>,
     dropped_lead_skip: f64,
     keep_with_next_after: Option<(f64, f64)>,
 ) -> Result<(), LayoutError> {
@@ -1952,7 +2548,10 @@ fn layout_paragraph(
         return Ok(());
     }
 
-    let space_before = get_spacing_before(block);
+    let space_before = break_fit.map_or_else(|| get_spacing_before(block), |(before, _)| before);
+    let line_tail = |line: &crate::types::TypesetRow| {
+        break_fit.map_or_else(|| trailing_leading(block, line), |(_, tail)| tail)
+    };
     let space_after = get_spacing_after(block);
     let paragraph_height = lines.iter().fold(0.0, |sum, line| {
         sum + line.line_height + line.float_skip_before.unwrap_or(0.0)
@@ -1966,7 +2565,7 @@ fn layout_paragraph(
             .leading_spacing(space_before)
             .max(state.deferred_spacing)
             + paragraph_height;
-        let trailing = trailing_leading(block, lines.last().unwrap());
+        let trailing = line_tail(lines.last().unwrap());
         let capacity = paginator.get_column_capacity_with_trailing(trailing);
         let allowance = if paginator.allows_trailing_leading() {
             trailing
@@ -1996,7 +2595,7 @@ fn layout_paragraph(
                     lines[current_line_index].line_height
                         + lines[current_line_index].float_skip_before.unwrap_or(0.0),
                 ),
-                trailing_leading(block, &lines[current_line_index]),
+                line_tail(&lines[current_line_index]),
             );
         }
         let state_idx = paginator.get_current();
@@ -2035,7 +2634,7 @@ fn layout_paragraph(
             let total_with_line = lines_height + line_height;
 
             let trailing = if paginator.allows_trailing_leading() {
-                trailing_leading(block, line)
+                line_tail(line)
             } else {
                 0.0
             };
@@ -2055,7 +2654,7 @@ fn layout_paragraph(
         let mut pushed_keep = false;
         if widow_control && remaining_after > 0 {
             if current_line_index == 0 && fitting_lines == 1 {
-                let trailing = trailing_leading(block, &lines[1]);
+                let trailing = line_tail(&lines[1]);
                 let capacity = paginator.get_column_capacity_with_trailing(trailing);
                 let first_two_height =
                     slice_fit_height(block, &lines[..2]) + trailing - dropped_lead_skip;
@@ -2187,16 +2786,20 @@ fn layout_paragraph(
             lines_height,
             effective_space_before,
             effective_space_after,
-            trailing_leading(block, &lines[current_line_index + fitting_lines - 1]),
+            line_tail(&lines[current_line_index + fitting_lines - 1]),
+            &lines[current_line_index..current_line_index + fitting_lines],
         );
         if paint_skip > 0.0 {
             // Painting still reads the measured skip; only its origin compensates.
-            paginator
+            let page = paginator
                 .pages
                 .last_mut()
-                .and_then(|page| page.fragments.last_mut())
-                .expect("a paragraph was just added")
-                .shift_y(-paint_skip);
+                .expect("a paragraph was just added");
+            let fragment = page.fragments.last_mut().unwrap();
+            fragment.shift_y(-paint_skip);
+            if let Fragment::Paragraph(p) = fragment {
+                page.unobstructed_lines.remove(&p.line_key());
+            }
         }
 
         current_line_index += fitting_lines;
@@ -2215,7 +2818,7 @@ fn layout_paragraph(
             paginator.ensure_fits_with_trailing(
                 lines[current_line_index].line_height
                     + lines[current_line_index].float_skip_before.unwrap_or(0.0),
-                trailing_leading(block, &lines[current_line_index]),
+                line_tail(&lines[current_line_index]),
             );
         }
     }
@@ -2822,6 +3425,118 @@ mod pagination_rule_tests {
         Some(incremental.placed_blocks)
     }
 
+    fn layout_without_notes(blocks: Vec<serde_json::Value>) -> Layout {
+        let mut value = input(blocks);
+        value.options.document_has_notes = Some(false);
+        layout_document(&mut value).unwrap()
+    }
+
+    fn empty_mark(id: u32, size: f64, multiple: f64) -> serde_json::Value {
+        let font = size * 13.798828125 / 12.0;
+        let attrs = json!({
+            "defaultFontSize": size,
+            "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": multiple}
+        });
+        let mut mark = paragraph(id, 1, font * multiple, attrs);
+        mark["block"]["runs"] = json!([]);
+        let row = &mut mark["measure"]["lines"][0];
+        *row = line(font);
+        row["lineHeight"] = json!(font * multiple);
+        row["tailChar"] = json!(0);
+        mark
+    }
+
+    #[test]
+    fn empty_marks_fit_the_font_box_before_text_and_tables() {
+        for size in [10.0, 12.0, 16.0, 20.0] {
+            let mark = empty_mark(1, size, 1.15);
+            let row = &mark["measure"]["lines"][0];
+            let font = row["ascent"].as_f64().unwrap() + row["descent"].as_f64().unwrap();
+            for room in [font - 0.5, font + 0.5, font * 1.15 - 0.5, font * 1.15 + 0.5] {
+                for follower in [
+                    paragraph(2, 1, 14.0, json!({})),
+                    two_column_keep_table(&[(false, false)]),
+                ] {
+                    let result = layout_without_notes(vec![
+                        paragraph(0, 1, 100.0 - room, json!({})),
+                        mark.clone(),
+                        follower,
+                    ]);
+                    let page = usize::from(room < font);
+                    assert_eq!(paragraph_slices(&result, 1.0), [(page, 0, 1)]);
+                    assert_eq!(result.pages.len(), 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_empty_mark_spends_its_full_height_before_the_next() {
+        for (multiple, room, first_page) in [
+            (1.0, 14.3, vec![0, 1]),
+            (1.0, 13.3, vec![0]),
+            (1.15, 14.3, vec![0, 1]),
+            (1.15, 29.0, vec![0, 1]),
+            (1.15, 30.2, vec![0, 1, 2]),
+        ] {
+            let mut blocks = vec![paragraph(0, 1, 100.0 - room, json!({}))];
+            blocks.extend((1..=3).map(|id| empty_mark(id, 12.0, multiple)));
+            assert_eq!(
+                page_paragraphs(&layout_without_notes(blocks))[0],
+                first_page
+            );
+        }
+    }
+
+    #[test]
+    fn empty_marks_charge_before_spacing_but_defer_after_spacing() {
+        for (before, after, room, page) in [
+            (0, 8, 14.3, 0),
+            (0, 8, 13.3, 1),
+            (8, 0, 14.3, 1),
+            (8, 0, 22.3, 0),
+        ] {
+            let mut mark = empty_mark(1, 12.0, 1.15);
+            let attrs = &mut mark["block"]["attrs"];
+            attrs["spacingExplicit"] = json!({"before": true, "after": true});
+            attrs["spacing"]["before"] = json!(before);
+            attrs["spacing"]["after"] = json!(after);
+            let lead = paragraph(0, 1, 100.0 - room, json!({}));
+            let result = layout_without_notes(vec![lead, mark]);
+            assert_eq!(paragraph_slices(&result, 1.0), [(page, 0, 1)]);
+        }
+    }
+
+    #[test]
+    fn single_fixed_minimum_and_nonempty_lines_keep_their_fragments() {
+        let mut text = empty_mark(1, 12.0, 1.15);
+        text["block"]["runs"] = json!([{"kind": "text", "text": "x"}]);
+        text["measure"]["lines"][0]["tailChar"] = json!(1);
+        let fixed = |rule: &str| {
+            let mut mark = empty_mark(1, 12.0, 1.0);
+            mark["block"]["attrs"]["spacing"] = json!({
+                "lineRule": rule, "lineUnit": "px", "line": 18
+            });
+            mark["measure"]["lines"][0]["lineHeight"] = json!(18);
+            mark["measure"]["totalHeight"] = json!(18);
+            mark
+        };
+        for (block, threshold) in [
+            (empty_mark(1, 12.0, 1.0), 13.8),
+            (text, 13.8),
+            (fixed("exact"), 18.0),
+            (fixed("atLeast"), 18.0),
+        ] {
+            for (delta, page) in [(-0.5, 1), (0.5, 0)] {
+                let lead = paragraph(0, 1, 100.0 - threshold - delta, json!({}));
+                let blocks = vec![lead, block.clone()];
+                let result = layout_without_notes(blocks.clone());
+                assert_eq!(paragraph_slices(&result, 1.0), [(page, 0, 1)]);
+                assert_eq!(page_fragments(&result), page_fragments(&layout(blocks)));
+            }
+        }
+    }
+
     fn section_mark_fixture(ineligible: bool) -> Vec<serde_json::Value> {
         let mut page_break = json!({"kind": "pageBreak", "id": "break"});
         if ineligible {
@@ -3010,6 +3725,324 @@ mod pagination_rule_tests {
                 section_mark_fixture(after),
             );
         }
+    }
+
+    #[test]
+    fn a_section_type_change_repaginates_the_mark_ahead_of_the_section() {
+        let blocks = |keep: bool, kind: &str| {
+            let mut blocks = vec![paragraph(0, 5, 20.0, json!({}))];
+            if keep {
+                blocks.push(paragraph(1, 1, 20.0, json!({})));
+                blocks.push(paragraph(2, 4, 20.0, json!({"keepNext": true})));
+            } else {
+                blocks.push(paragraph(1, 5, 20.0, json!({})));
+            }
+            blocks.push(json!({
+                "block": {"kind": "paragraph", "id": 3, "runs": [],
+                          "attrs": {"spacing": {"before": 20},
+                                    "spacingExplicit": {"before": true}}},
+                "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0},
+            }));
+            blocks.push(margined_section_break("a", "nextPage", Some((10, 10))));
+            blocks.push(paragraph(4, 2, 20.0, json!({})));
+            blocks.push(margined_section_break("b", kind, Some((10, 10))));
+            blocks.extend((5..9).map(|id| paragraph(id, 5, 20.0, json!({}))));
+            blocks
+        };
+        let kinds = ["nextPage", "oddPage", "evenPage", "continuous"];
+        for keep in [false, true] {
+            for before in kinds {
+                for after in kinds.into_iter().filter(|after| *after != before) {
+                    incremental_matches_full(
+                        &format!("{before} to {after}, keep {keep}"),
+                        blocks(keep, before),
+                        blocks(keep, after),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_section_type_change_repaginates_the_mark_that_ends_the_section() {
+        let kinds = ["nextPage", "oddPage", "evenPage", "continuous"];
+        let blocks = |kind: &str, next: &str| {
+            vec![
+                paragraph(0, 5, 20.0, json!({})),
+                paragraph(1, 5, 20.0, json!({})),
+                margined_section_break("a", "nextPage", Some((10, 10))),
+                paragraph(2, 4, 20.0, json!({})),
+                paragraph(3, 1, 20.0, json!({"keepNext": true})),
+                paragraph(4, 3, 20.0, json!({"keepNext": true})),
+                json!({
+                    "block": {"kind": "paragraph", "id": 5, "runs": [],
+                              "attrs": {"spacing": {"before": 40},
+                                        "spacingExplicit": {"before": true}}},
+                    "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0},
+                }),
+                margined_section_break("b", kind, Some((10, 10))),
+                paragraph(6, 2, 20.0, json!({})),
+                margined_section_break("c", next, Some((10, 10))),
+                paragraph(7, 5, 20.0, json!({})),
+                paragraph(8, 5, 20.0, json!({})),
+            ]
+        };
+        for next in kinds {
+            for before in kinds {
+                for after in kinds.into_iter().filter(|after| *after != before) {
+                    incremental_matches_full(
+                        &format!("{before} to {after}, then {next}"),
+                        blocks(before, next),
+                        blocks(after, next),
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edits_around_a_page_break_match_full_pagination() {
+        let mut seed = 937_u32;
+        let mut draw = |limit: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % limit
+        };
+        for case in 0..40 {
+            let mut blocks: Vec<_> = (100..105)
+                .map(|id| paragraph(id, 1, 80.0, json!({"pageBreakBefore": id > 100})))
+                .collect();
+            let filler = blocks.len();
+            let height = 66.0 + f64::from(draw(7));
+            blocks.push(paragraph(10, 1, height, json!({"pageBreakBefore": true})));
+            blocks.push(paragraph(
+                11,
+                1,
+                10.0,
+                json!({"keepNext": draw(2) == 1, "spacing": {"after": draw(4)}}),
+            ));
+            let empty = blocks.len();
+            let line_height = if draw(3) == 0 { 20.0 } else { 30.0 };
+            let mut mark = anchor_lines(
+                json!([led_line(line_height)]),
+                json!({"keepNext": draw(2) == 1, "spacing": {"before": draw(2) * 12},
+                       "spacingExplicit": {"before": true}}),
+            );
+            mark["block"]["runs"] = json!([]);
+            mark["measure"]["lines"][0]["tailChar"] = json!(0);
+            blocks.push(mark);
+            let breaks = if case % 4 == 0 { 2 + draw(2) } else { 1 };
+            for id in 0..breaks {
+                blocks.push(json!({
+                    "block": {"kind": "pageBreak", "id": format!("break-{id}")},
+                    "measure": {"kind": "pageBreak"}
+                }));
+            }
+            let follower = blocks.len();
+            let leading_break = draw(2) == 1;
+            blocks.push(paragraph(
+                13,
+                1,
+                10.0,
+                json!({"pageBreakBeforeRun": leading_break}),
+            ));
+            blocks.push(paragraph(14, 1, 40.0, json!({})));
+
+            let check = |edit: &str, before, after| {
+                incremental_matches_full(&format!("case {case}, {edit}"), before, after);
+            };
+            let mut edited = blocks.clone();
+            edited[follower]["block"]["attrs"]["pageBreakBeforeRun"] = json!(!leading_break);
+            check("toggle follower", blocks.clone(), edited.clone());
+            edited[0]["block"]["attrs"]["alignment"] = json!("center");
+            check("two separate edits", blocks.clone(), edited);
+            let mut edited = blocks.clone();
+            edited[follower] = two_column_keep_table(&[(false, false)]);
+            check("table follower", blocks.clone(), edited);
+            let mut edited = blocks.clone();
+            edited[empty]["block"]["attrs"]["hasSourceContent"] = json!(true);
+            check("change empty paragraph", blocks.clone(), edited);
+            let mut edited = blocks.clone();
+            edited[filler] = paragraph(10, 1, height + 5.0, json!({"pageBreakBefore": true}));
+            check("resize filler", blocks.clone(), edited);
+            let mut edited = blocks.clone();
+            edited[empty + 1] = paragraph(15, 1, 10.0, json!({}));
+            check("replace break", blocks.clone(), edited.clone());
+            check("restore break", edited, blocks.clone());
+            let mut edited = blocks.clone();
+            edited.insert(follower, paragraph(16, 1, 10.0, json!({})));
+            check("insert follower", blocks.clone(), edited.clone());
+            check("remove follower", edited, blocks);
+        }
+    }
+
+    #[test]
+    fn successive_empty_paragraph_edits_match_fresh_pagination() {
+        let mut changed_pages = 0;
+        for seed in 0..320_u32 {
+            let mut state = seed + 937;
+            let mut draw = |limit: usize| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as usize % limit
+            };
+            let make_input = |blocks, notes| {
+                let mut value = input(blocks);
+                value.options.document_has_notes = notes;
+                if seed % 5 == 0 {
+                    value.options.columns = Some(crate::types::ColumnLayout {
+                        count: 2.0,
+                        gap: 20.0,
+                        ..default_columns()
+                    });
+                }
+                value
+            };
+            let table = |id| {
+                let mut block = two_column_keep_table(&[(false, false)]);
+                block["block"]["id"] = json!(id);
+                block
+            };
+            let sizes = [10.0, 12.0, 16.0, 20.0];
+            let multiples = [1.0, 1.15, 1.5, 2.0];
+            let page_break = |id: &str| {
+                json!({
+                    "block": {"kind": "pageBreak", "id": id},
+                    "measure": {"kind": "pageBreak"}
+                })
+            };
+            let mut blocks = Vec::new();
+            for i in 0..6 + draw(15) {
+                let id = 100 + i as u32;
+                blocks.push(match i {
+                    0 => paragraph(id, 1, 76.0 + draw(10) as f64, json!({})),
+                    1 => empty_mark(id, 12.0, multiples[1 + draw(3)]),
+                    2 => table(id),
+                    3 => page_break("break"),
+                    4 if seed % 3 == 0 => section_break("section", None),
+                    _ if draw(3) == 0 => {
+                        let mut mark = empty_mark(id, sizes[draw(4)], multiples[draw(4)]);
+                        let attrs = &mut mark["block"]["attrs"];
+                        attrs["spacingExplicit"] = json!({"before": true, "after": true});
+                        attrs["spacing"]["before"] = json!(draw(10));
+                        attrs["spacing"]["after"] = json!(draw(10));
+                        mark
+                    }
+                    _ => paragraph(id, 1, 10.0 + draw(85) as f64, json!({})),
+                });
+            }
+            let edit_break = seed % 8 == 0 && blocks.len() < 20;
+            if edit_break {
+                blocks.swap(2, 3);
+            }
+            let mut notes = Some(false);
+            let mut initial = make_input(blocks.clone(), notes);
+            let mut keys = layout_fingerprints(&initial);
+            let mut retained = layout_document_checkpointed(&mut initial).unwrap();
+            let control = layout_document(&mut make_input(blocks.clone(), None)).unwrap();
+            changed_pages += page_fragments(&retained.layout)
+                .into_iter()
+                .zip(page_fragments(&control))
+                .filter(|(left, right)| left != right)
+                .count();
+
+            for step in 0..6 {
+                let marks: Vec<_> = (0..blocks.len())
+                    .filter(|&i| blocks[i]["block"]["runs"] == json!([]))
+                    .collect();
+                let index = marks.get(draw(marks.len().max(1))).copied();
+                let id = 200 + step;
+                let edit = match step {
+                    0 if edit_break => 9,
+                    1 if edit_break => 10,
+                    _ => draw(9),
+                };
+                match (edit, index) {
+                    (9, _) => blocks.insert(3, page_break("second")),
+                    (10, _) => {
+                        blocks.remove(3);
+                    }
+                    (1, Some(i)) if blocks.len() > 6 => {
+                        blocks.remove(i);
+                    }
+                    (2 | 3, Some(i)) => {
+                        let attrs = &mut blocks[i]["block"]["attrs"];
+                        let (key, choices) = if edit == 2 {
+                            (&mut attrs["defaultFontSize"], sizes)
+                        } else {
+                            (&mut attrs["spacing"]["line"], multiples)
+                        };
+                        let old = choices.iter().position(|v| *key == *v).unwrap();
+                        *key = json!(choices[(old + 1 + draw(3)) % 4]);
+                        let size = attrs["defaultFontSize"].as_f64().unwrap();
+                        let multiple = attrs["spacing"]["line"].as_f64().unwrap();
+                        blocks[i]["measure"] = empty_mark(0, size, multiple)["measure"].take();
+                    }
+                    (4, Some(i))
+                        if matches!(
+                            blocks.get(i + 1).and_then(|b| b["block"]["kind"].as_str()),
+                            Some("paragraph" | "table")
+                        ) =>
+                    {
+                        blocks[i + 1] = if blocks[i + 1]["block"]["kind"] == "table" {
+                            paragraph(id, 1, 10.0 + draw(80) as f64, json!({}))
+                        } else {
+                            table(id)
+                        };
+                    }
+                    (5, Some(i)) => {
+                        let flag = &mut blocks[i]["block"]["attrs"]["pageBreakBefore"];
+                        *flag = json!(*flag != true);
+                    }
+                    (6, _) if blocks.len() > 6 => {
+                        blocks.pop();
+                    }
+                    (7, _) if blocks.len() < 20 => {
+                        blocks.push(paragraph(id, 1, 10.0 + draw(80) as f64, json!({})));
+                    }
+                    (8, _) => {
+                        notes = match notes {
+                            Some(false) => [None, Some(true)][draw(2)],
+                            _ => Some(false),
+                        };
+                    }
+                    _ if blocks.len() < 20 => blocks.insert(
+                        draw(blocks.len() + 1),
+                        empty_mark(id, sizes[draw(4)], multiples[draw(4)]),
+                    ),
+                    _ => {
+                        blocks.pop();
+                    }
+                }
+                let mut next = make_input(blocks.clone(), notes);
+                let next_keys = layout_fingerprints(&next);
+                let dirty = keys
+                    .iter()
+                    .zip(&next_keys)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(keys.len().min(next_keys.len()));
+                let full = layout_document_checkpointed(&mut next.clone()).unwrap();
+                retained = layout_document_incremental(
+                    &mut next,
+                    &mut retained.layout,
+                    &retained.checkpoints,
+                    &keys,
+                    &next_keys,
+                    if edit == 8 && step % 2 == 0 { 0 } else { dirty },
+                )
+                .unwrap();
+                let label = format!("seed {seed}, step {step}, edit {edit}");
+                if edit == 8 {
+                    assert_eq!(retained.placed_blocks, blocks.len(), "{label}");
+                }
+                assert_eq!(
+                    serde_json::to_value(&retained.layout).unwrap(),
+                    serde_json::to_value(&full.layout).unwrap(),
+                    "{label}"
+                );
+                assert_eq!(retained.checkpoints, full.checkpoints, "{label}");
+                keys = next_keys;
+            }
+        }
+        assert!(changed_pages > 100, "{changed_pages} changed pages");
     }
 
     #[test]
@@ -3699,6 +4732,1351 @@ mod pagination_rule_tests {
         assert!(result.pages.len() <= 4);
     }
 
+    fn single_column_table(id: u32, rows: Vec<Vec<serde_json::Value>>) -> serde_json::Value {
+        let mut blocks = Vec::new();
+        let mut measures = Vec::new();
+        let mut total = 0.0;
+        for (index, cell) in rows.into_iter().enumerate() {
+            let height: f64 = cell
+                .iter()
+                .map(|item| item["measure"]["totalHeight"].as_f64().unwrap())
+                .sum();
+            total += height;
+            blocks.push(json!({
+                "id": format!("{id}-row-{index}"), "cells": [{
+                    "id": format!("{id}-cell-{index}"),
+                    "blocks": cell.iter().map(|item| &item["block"]).collect::<Vec<_>>()
+                }]
+            }));
+            measures.push(json!({
+                "height": height, "cells": [{
+                    "width": 100, "height": height,
+                    "blocks": cell.iter().map(|item| &item["measure"]).collect::<Vec<_>>()
+                }]
+            }));
+        }
+        json!({
+            "block": {"kind": "table", "id": id, "columnWidths": [100], "rows": blocks},
+            "measure": {"kind": "table", "columnWidths": [100], "totalWidth": 100,
+                "totalHeight": total, "rows": measures}
+        })
+    }
+
+    fn row_with_shared_line_breaks(columns: u32) -> serde_json::Value {
+        let cells: Vec<_> = (0..columns)
+            .map(|i| {
+                json!({"id": format!("cell-{i}"), "blocks": [{
+                    "kind": "paragraph", "id": 5 + i, "attrs": {"widowControl": false},
+                    "runs": [{"kind": "text", "text": "abcdef"}]
+                }]})
+            })
+            .collect();
+        let lines: Vec<_> = (0..6)
+            .map(|i| {
+                let mut measured = line(20.0);
+                measured["headChar"] = json!(i);
+                measured["tailChar"] = json!(i + 1);
+                measured
+            })
+            .collect();
+        let extent = json!({"width": 100, "height": 120, "blocks": [{
+            "kind": "paragraph", "lines": lines, "totalHeight": 120
+        }]});
+        let widths = vec![100; cells.len()];
+        json!({
+            "block": {"kind": "table", "id": 3, "columnWidths": widths, "rows": [{
+                "id": 4, "heightRule": "atLeast", "height": 70, "cells": cells
+            }]},
+            "measure": {"kind": "table", "columnWidths": widths,
+                "totalWidth": 100 * columns, "totalHeight": 120,
+                "rows": [{"height": 120, "cells": vec![extent; cells.len()]}]}
+        })
+    }
+
+    #[test]
+    fn split_row_starts_where_its_minimum_height_fits() {
+        for (minimum, first_lines) in [(70.0, 0), (41.0, 0), (40.0, 2), (39.0, 2), (0.0, 2)] {
+            let mut table = single_column_table(
+                2,
+                vec![vec![paragraph(3, 4, 20.0, json!({"widowControl": false}))]],
+            );
+            table["block"]["rows"][0]["height"] = json!(minimum);
+            table["block"]["rows"][0]["heightRule"] = json!("atLeast");
+            let placed = layout(vec![paragraph(1, 1, 60.0, json!({})), table]);
+            assert_eq!(placed.pages.len(), 2);
+            let start = placed.pages[0].fragments.iter().find_map(|f| match f {
+                Fragment::Table(part) => Some(part.height),
+                _ => None,
+            });
+            assert_eq!(start.unwrap_or(0.0), f64::from(first_lines) * 20.0);
+            let [Fragment::Table(last)] = placed.pages[1].fragments.as_slice() else {
+                panic!("expected table on the second page")
+            };
+            assert_eq!(last.height, 80.0 - f64::from(first_lines) * 20.0);
+        }
+    }
+
+    #[test]
+    fn row_splits_when_its_minimum_height_fills_the_page_exactly() {
+        let above = 1206.0 / 15.0;
+        let minimum = 294.0 / 15.0;
+        let place = |height: f64| {
+            let mut table = single_column_table(
+                1,
+                vec![
+                    vec![paragraph(2, 1, above, json!({}))],
+                    vec![paragraph(3, 4, 15.0, json!({"widowControl": false}))],
+                    vec![paragraph(4, 1, 50.0, json!({}))],
+                ],
+            );
+            let rows = &mut table["block"]["rows"];
+            for (index, exact) in [(0, above), (2, 50.0)] {
+                rows[index]["heightRule"] = json!("exact");
+                rows[index]["height"] = json!(exact);
+            }
+            rows[1]["heightRule"] = json!("atLeast");
+            rows[1]["height"] = json!(height);
+            layout(vec![table])
+        };
+        for delta in [-0.01, 0.0, 1e-6, 5e-4] {
+            let split = place(minimum + delta);
+            assert_eq!(split.pages.len(), 2, "delta = {delta}");
+            assert_eq!(table_fragment_rows(&split), vec![(0, 0, 2), (1, 1, 3)]);
+            let parts = table_parts(&split);
+            assert_eq!(parts[0].clip_bottom, Some(15.0));
+            assert_eq!((parts[1].clip_top, parts[1].height), (Some(15.0), 95.0));
+        }
+
+        for delta in [2e-3, 0.01, 1.0 / 15.0, 1.0] {
+            let moved = place(minimum + delta);
+            assert_eq!(moved.pages.len(), 3, "delta = {delta}");
+            assert_eq!(
+                table_fragment_rows(&moved),
+                vec![(0, 0, 1), (1, 1, 2), (2, 2, 3)]
+            );
+            let middle = table_parts(&moved)[1];
+            assert_eq!(
+                (middle.height, middle.clip_top, middle.clip_bottom),
+                (60.0, None, None)
+            );
+        }
+    }
+
+    #[test]
+    fn row_that_fits_exactly_below_text_lines_starts_on_the_page() {
+        let line_height = f64::from((220.0_f64 / 15.0) as f32);
+        let minimum = 294.0 / 15.0;
+        for count in [10, 60] {
+            let lines = vec![line_height; count];
+            let text_height: f64 = lines.iter().sum();
+            let exact_text = count as f64 * 220.0 / 15.0;
+            let excess = text_height - exact_text;
+            assert!(excess > 1e-6 && excess < 1e-3);
+            let place = |height: f64| {
+                let mut table = single_column_table(
+                    1,
+                    vec![
+                        vec![paragraph_with_line_heights(2, &lines, json!({}))],
+                        vec![paragraph(3, 4, 15.0, json!({"widowControl": false}))],
+                        vec![paragraph(4, 1, 50.0, json!({}))],
+                    ],
+                );
+                let rows = &mut table["block"]["rows"];
+                rows[2]["heightRule"] = json!("exact");
+                rows[2]["height"] = json!(50.0);
+                rows[1]["heightRule"] = json!("atLeast");
+                rows[1]["height"] = json!(height);
+                let mut document = input(vec![table]);
+                document.options.page_size.as_mut().unwrap().h = exact_text + minimum + 20.0;
+                layout_document(&mut document).unwrap()
+            };
+            let split = place(minimum);
+            assert_eq!(split.pages.len(), 2, "count = {count}");
+            assert_eq!(table_fragment_rows(&split), vec![(0, 0, 2), (1, 1, 3)]);
+            let parts = table_parts(&split);
+            assert_eq!(parts[0].clip_bottom, Some(15.0));
+            assert_eq!((parts[1].clip_top, parts[1].height), (Some(15.0), 95.0));
+            let moved = place(minimum + 1.0 / 15.0);
+            assert_eq!(moved.pages.len(), 2, "count = {count}");
+            assert_eq!(table_fragment_rows(&moved), vec![(0, 0, 1), (1, 1, 3)]);
+            let parts = table_parts(&moved);
+            assert_eq!(parts[1].height, 110.0);
+            assert_eq!((parts[1].clip_top, parts[1].clip_bottom), (None, None));
+        }
+    }
+
+    #[test]
+    fn known_limit_empty_row_alone_above_a_moved_row() {
+        let mut empty = paragraph(2, 1, 60.0, json!({}));
+        empty["block"]["runs"] = json!([]);
+        empty["measure"]["lines"][0]["tailChar"] = json!(0);
+        empty["measure"]["lines"][0]["width"] = json!(0);
+        let mut table = single_column_table(
+            1,
+            vec![
+                vec![empty],
+                vec![paragraph(3, 4, 20.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][0]["heightRule"] = json!("exact");
+        table["block"]["rows"][0]["height"] = json!(60);
+        table["block"]["rows"][1]["height"] = json!(70);
+        let placed = layout(vec![table.clone()]);
+        assert_eq!(placed.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 1), (1, 1, 2)]);
+        let parts = table_parts(&placed);
+        assert_eq!((parts[0].height, parts[1].height), (60.0, 80.0));
+        table["block"]["rows"][1]["cantSplit"] = json!(true);
+        assert_eq!(
+            serde_json::to_value(placed).unwrap(),
+            serde_json::to_value(layout(vec![table])).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_row_without_a_height_rule_still_splits_between_columns() {
+        let mut table = single_column_table(
+            2,
+            vec![vec![paragraph(3, 4, 20.0, json!({"widowControl": false}))]],
+        );
+        table["block"]["rows"][0]["height"] = json!(41);
+        let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
+        document.options.page_size.as_mut().unwrap().w = 240.0;
+        document.options.columns = serde_json::from_value(json!({"count": 2, "gap": 20})).unwrap();
+        let placed = layout_document(&mut document).unwrap();
+        assert_eq!(placed.pages.len(), 1);
+        let [
+            Fragment::Paragraph(_),
+            Fragment::Table(first),
+            Fragment::Table(last),
+        ] = placed.pages[0].fragments.as_slice()
+        else {
+            panic!("expected the row to span both columns")
+        };
+        assert_eq!((first.x, first.y, first.height), (10.0, 70.0, 40.0));
+        assert_eq!((last.x, last.y, last.height), (130.0, 10.0, 40.0));
+    }
+
+    fn row_with_minimum(id: u32, heights: &[f64], minimum: u32) -> serde_json::Value {
+        let cell = paragraph_with_line_heights(id + 1, heights, json!({"widowControl": false}));
+        let mut table = single_column_table(id, vec![vec![cell]]);
+        table["block"]["rows"][0]["height"] = json!(minimum);
+        table
+    }
+
+    fn table_parts(layout: &Layout) -> Vec<&crate::types::TableFragment> {
+        layout
+            .pages
+            .iter()
+            .flat_map(|page| &page.fragments)
+            .filter_map(|fragment| match fragment {
+                Fragment::Table(part) => Some(part),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn body_heights(document: &mut Input, first: u32, even: u32, other: u32) {
+        let height = first.max(even).max(other);
+        let margins = |body| json!({"top": 0, "right": 0, "bottom": height - body, "left": 0});
+        let variants = json!([{"first": margins(first), "even": margins(even)}]);
+        document.options.page_size.as_mut().unwrap().h = f64::from(height);
+        document.options.margins = serde_json::from_value(margins(other)).unwrap();
+        document.options.section_page_margins = serde_json::from_value(variants).unwrap();
+    }
+
+    #[test]
+    fn balanced_columns_use_the_split_inside_a_middle_row() {
+        let mut table = single_column_table(
+            1,
+            vec![
+                vec![paragraph(2, 1, 100.0, json!({"widowControl": false}))],
+                vec![paragraph(3, 1, 60.0, json!({"widowControl": false}))],
+                vec![paragraph(4, 3, 20.0, json!({"widowControl": false}))],
+                vec![paragraph(5, 4, 20.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][2]["height"] = json!(50);
+        let mut document = input(vec![table]);
+        document.options.page_size = Some(crate::types::Size { w: 360.0, h: 220.0 });
+        document.options.columns = serde_json::from_value(json!({"count": 3, "gap": 20})).unwrap();
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 1);
+        assert_eq!(
+            table_fragment_rows(&result),
+            vec![(0, 0, 1), (0, 1, 3), (0, 2, 4)]
+        );
+        let parts = table_parts(&result);
+        assert!(parts.iter().all(|part| part.height == 100.0));
+        assert_eq!(parts[1].clip_bottom, Some(40.0));
+        assert_eq!(parts[2].clip_top, Some(40.0));
+    }
+
+    #[test]
+    fn oversized_cant_split_row_starts_mid_page_at_a_shared_line_break() {
+        let mut table = two_column_keep_table(&[(false, false), (false, false)]);
+        let row = &mut table["block"]["rows"][1];
+        row["cantSplit"] = json!(true);
+        row["heightRule"] = json!("atLeast");
+        row["height"] = json!(90);
+        row["cells"][1]["blocks"][0]["attrs"]["keepLines"] = json!(true);
+        table["measure"]["totalHeight"] = json!(140);
+        let extent = &mut table["measure"]["rows"][1];
+        extent["height"] = json!(120);
+        for (index, count, height) in [(0, 6, 20.0), (1, 4, 30.0)] {
+            let cell = &mut extent["cells"][index];
+            cell["height"] = json!(120);
+            cell["blocks"][0]["totalHeight"] = json!(120);
+            cell["blocks"][0]["lines"] = json!(vec![line(height); count]);
+        }
+        let result = layout(vec![paragraph(1, 1, 10.0, json!({})), table]);
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 2), (1, 1, 2)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].y, parts[0].height), (20.0, 80.0));
+        assert_eq!(parts[0].clip_bottom, Some(60.0));
+        assert_eq!((parts[1].clip_top, parts[1].height), (Some(60.0), 60.0));
+        assert!(parts.iter().all(|part| part.cell_clips.is_none()));
+    }
+
+    #[test]
+    fn oversized_row_splits_before_a_short_third_page() {
+        let mut document = input(vec![
+            paragraph(1, 1, 60.0, json!({})),
+            row_with_minimum(2, &[40.0, 20.0, 80.0], 70),
+        ]);
+        body_heights(&mut document, 100, 100, 40);
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[1].height), (40.0, 100.0));
+    }
+
+    #[test]
+    fn a_suppressed_header_still_counts_toward_the_next_pages_room() {
+        let mut table = single_column_table(
+            1,
+            vec![
+                vec![paragraph(2, 1, 40.0, json!({}))],
+                vec![paragraph(3, 1, 60.0, json!({}))],
+                vec![paragraph(4, 1, 70.0, json!({}))],
+                vec![paragraph(5, 4, 20.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][0]["isHeader"] = json!(true);
+        table["block"]["rows"][3]["height"] = json!(70);
+        let result = layout(vec![table]);
+        assert_eq!(result.pages.len(), 3);
+        let parts = table_parts(&result);
+        assert_eq!(parts[1].header_row_count, None);
+        assert_eq!((parts[1].height, parts[1].clip_bottom), (90.0, Some(20.0)));
+        assert_eq!(parts[2].header_row_count, Some(1.0));
+        assert_eq!((parts[2].height, parts[2].clip_top), (100.0, Some(20.0)));
+    }
+
+    #[test]
+    fn oversized_row_uses_the_gap_above_a_float_after_deferred_spacing() {
+        let mut document = input(vec![
+            paragraph(1, 1, 50.0, json!({"spacing": {"after": 20}})),
+            row_with_minimum(2, &[20.0; 6], 70),
+        ]);
+        body_heights(&mut document, 100, 200, 200);
+        document.options.section_page_float_bands =
+            Some(serde_json::from_value(json!([{"even": [{"top": 80, "bottom": 100}]}])).unwrap());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(
+            table_fragment_rows(&result),
+            vec![(0, 0, 1), (1, 0, 1), (1, 0, 1)]
+        );
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].y, parts[0].height), (70.0, 20.0));
+        assert_eq!((parts[1].y, parts[1].height), (0.0, 80.0));
+        assert_eq!((parts[2].y, parts[2].height), (100.0, 20.0));
+    }
+
+    #[test]
+    fn row_finishes_above_a_float_with_just_one_repeated_header() {
+        let mut table = single_column_table(
+            2,
+            vec![
+                vec![paragraph(3, 1, 20.0, json!({}))],
+                vec![paragraph(4, 1, 20.0, json!({}))],
+                vec![paragraph(5, 2, 20.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][0]["isHeader"] = json!(true);
+        table["block"]["rows"][2]["height"] = json!(30);
+        let mut document = input(vec![paragraph(1, 1, 40.0, json!({})), table]);
+        body_heights(&mut document, 100, 160, 160);
+        document.options.section_page_float_bands =
+            Some(serde_json::from_value(json!([{"even": [{"top": 40, "bottom": 60}]}])).unwrap());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 3), (1, 2, 3)]);
+        let parts = table_parts(&result);
+        assert_eq!(parts[1].header_row_count, Some(1.0));
+        assert_eq!((parts[1].y, parts[1].height), (0.0, 40.0));
+    }
+
+    #[test]
+    fn full_width_vertical_merges_with_unit_spans_keep_their_first_slice() {
+        for (target, lines, above) in [(0, 6, 40.0), (0, 4, 40.0), (1, 4, 20.0)] {
+            let rows = (0..2)
+                .map(|index| {
+                    let count = if index == target { lines } else { 1 };
+                    vec![paragraph(
+                        3 + index as u32,
+                        count,
+                        20.0,
+                        json!({"widowControl": false}),
+                    )]
+                })
+                .collect();
+            let mut table = single_column_table(2, rows);
+            for index in 0..2 {
+                table["block"]["rows"][index]["cells"][0]["rowSpan"] = json!(1);
+                table["measure"]["rows"][index]["cells"][0]["rowSpan"] = json!(1);
+            }
+            table["block"]["rows"][1]["cells"][0]["mergeContinuation"] = json!(true);
+            table["block"]["rows"][target]["height"] = json!(70);
+            let result = layout(vec![paragraph(1, 1, above, json!({})), table]);
+            assert_eq!(result.pages.len(), 2);
+            let parts = table_parts(&result);
+            assert_eq!(parts[0].clip_bottom, Some(60.0));
+            assert_eq!(parts[1].clip_top, Some(60.0));
+        }
+    }
+
+    #[test]
+    fn an_empty_zero_height_row_keeps_visible_body_text_with_the_heading() {
+        let mut table = single_column_table(
+            2,
+            vec![
+                vec![paragraph(3, 1, 20.0, json!({}))],
+                vec![],
+                vec![paragraph(4, 4, 20.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][0]["isHeader"] = json!(true);
+        table["block"]["rows"][2]["height"] = json!(70);
+        let result = layout(vec![
+            paragraph(1, 1, 40.0, json!({"keepNext": true})),
+            table,
+        ]);
+        assert_eq!(paragraph_slices(&result, 1.0), vec![(0, 0, 1)]);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 3), (1, 2, 3)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[0].clip_bottom), (60.0, Some(40.0)));
+    }
+
+    #[test]
+    fn shorter_note_page_preserves_the_first_row_slice() {
+        for lines in [4, 5] {
+            let table = row_with_minimum(2, &vec![20.0; lines], 70);
+            let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
+            document.options.footnote_reserved_heights = Some([("2".into(), 40.0)].into());
+            let result = layout_document(&mut document).unwrap();
+            assert_eq!(result.pages.len(), 2);
+            let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+                panic!("expected the rest of the row on page two")
+            };
+            assert_eq!(last.clip_top, Some(40.0));
+            assert_eq!(last.height, (lines - 2) as f64 * 20.0);
+        }
+    }
+
+    #[test]
+    fn tall_first_line_stays_above_a_shorter_page() {
+        let table = row_with_minimum(2, &[60.0, 40.0], 70);
+        let mut document = input(vec![paragraph(1, 1, 40.0, json!({})), table]);
+        document.options.footnote_reserved_heights = Some([("2".into(), 60.0)].into());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected only the second line on page two")
+        };
+        assert_eq!((last.clip_top, last.height), (Some(60.0), 40.0));
+    }
+
+    #[test]
+    fn adjacent_tables_honor_the_last_rows_keep_next() {
+        for above in [0.0, 40.0] {
+            let mut blocks = Vec::new();
+            if above > 0.0 {
+                blocks.push(paragraph(1, 1, above, json!({})));
+            }
+            blocks.push(single_column_table(
+                2,
+                vec![vec![paragraph(
+                    3,
+                    1,
+                    60.0 - above,
+                    json!({"keepNext": true}),
+                )]],
+            ));
+            blocks.push(row_with_minimum(4, &[20.0; 4], 70));
+            let result = layout(blocks);
+            assert_eq!(
+                table_fragment_rows(&result),
+                vec![(0, 0, 1), (0, 0, 1), (1, 0, 1)]
+            );
+            let Some(Fragment::Table(first)) = result.pages[0].fragments.last() else {
+                panic!("expected the second table to start on page one")
+            };
+            assert_eq!(first.clip_bottom, Some(40.0));
+        }
+    }
+
+    #[test]
+    fn continuous_columns_use_both_short_columns() {
+        let mut document = input(vec![
+            paragraph(1, 1, 50.0, json!({})),
+            margined_section_break("section", "continuous", None),
+            row_with_shared_line_breaks(1),
+        ]);
+        continuous_body(&mut document);
+        document.options.page_size.as_mut().unwrap().w = 240.0;
+        document.options.columns = serde_json::from_value(json!({"count": 2, "gap": 20})).unwrap();
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let [
+            Fragment::Paragraph(_),
+            Fragment::Table(a),
+            Fragment::Table(b),
+        ] = result.pages[0].fragments.as_slice()
+        else {
+            panic!("expected two lines in each short column")
+        };
+        assert_eq!((a.x, a.y, a.height), (10.0, 60.0, 40.0));
+        assert_eq!((b.x, b.y, b.height), (130.0, 60.0, 40.0));
+        let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected two remaining lines")
+        };
+        assert_eq!((last.clip_top, last.height), (Some(80.0), 40.0));
+    }
+
+    #[test]
+    fn next_page_band_preserves_room_before_the_float() {
+        let mut document = input(vec![
+            paragraph(1, 1, 150.0, json!({"spacing": {"after": 20}})),
+            row_with_minimum(2, &[20.0; 4], 70),
+            paragraph(4, 1, 80.0, json!({})),
+        ]);
+        document.options.page_size.as_mut().unwrap().h = 220.0;
+        document.options.section_page_float_bands =
+            Some(serde_json::from_value(json!([{"even": [{"top": 90, "bottom": 110}]}])).unwrap());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let [Fragment::Table(last), Fragment::Paragraph(below)] =
+            result.pages[1].fragments.as_slice()
+        else {
+            panic!("expected the row above the float and paragraph below")
+        };
+        assert_eq!((last.y, last.height, below.y), (10.0, 60.0, 110.0));
+    }
+
+    #[test]
+    fn shorter_even_page_keeps_the_following_paragraph_on_page_three() {
+        let mut document = input(vec![
+            paragraph(1, 1, 60.0, json!({})),
+            row_with_shared_line_breaks(1),
+            paragraph(6, 1, 50.0, json!({"keepLines": true})),
+        ]);
+        document.options.section_page_float_bands =
+            Some(serde_json::from_value(json!([{"even": [{"top": 70, "bottom": 110}]}])).unwrap());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 3);
+        assert_eq!(paragraph_slices(&result, 6.0), vec![(2, 0, 1)]);
+    }
+
+    #[test]
+    fn a_row_taller_than_a_page_splits_even_when_its_minimum_fits_a_page() {
+        for minimum in [100, 101] {
+            let mut table = row_with_shared_line_breaks(1);
+            table["block"]["rows"][0]["height"] = json!(minimum);
+            let placed = layout(vec![paragraph(1, 1, 60.0, json!({})), table]);
+            assert_eq!(placed.pages.len(), 2);
+            assert_eq!(table_fragment_rows(&placed)[0].0, 0);
+            let [Fragment::Table(last)] = placed.pages[1].fragments.as_slice() else {
+                panic!("expected the rest of the row")
+            };
+            assert_eq!((last.clip_top, last.height), (Some(40.0), 80.0));
+        }
+    }
+
+    #[test]
+    fn row_minimum_includes_cell_padding_and_borders_when_splitting() {
+        for (minimum, border, moves) in [(40, 0, true), (35, 0, false), (35, 2, true)] {
+            let mut table = single_column_table(
+                2,
+                vec![vec![paragraph(3, 4, 20.0, json!({"widowControl": false}))]],
+            );
+            let row = &mut table["block"]["rows"][0];
+            row["heightRule"] = json!("atLeast");
+            row["height"] = json!(minimum);
+            row["cells"][0]["padding"] = json!({"top": 5, "bottom": 5, "left": 0, "right": 0});
+            row["cells"][0]["borders"] = json!({"bottom": {"width": border}});
+            table["measure"]["totalHeight"] = json!(90 + border);
+            table["measure"]["rows"][0]["height"] = json!(90 + border);
+            table["measure"]["rows"][0]["cells"][0]["height"] = json!(90);
+            let placed = layout(vec![paragraph(1, 1, 55.0, json!({})), table]);
+            let [Fragment::Table(last)] = placed.pages[1].fragments.as_slice() else {
+                panic!("expected a table on page two")
+            };
+            if moves {
+                assert_eq!(table_fragment_rows(&placed), vec![(1, 0, 1)]);
+                assert_eq!((last.height, last.clip_top), (f64::from(90 + border), None));
+            } else {
+                assert_eq!((last.height, last.clip_top), (45.0, Some(45.0)));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_row_free_of_the_previous_keep_chain_moves_for_its_minimum() {
+        for kept in [false, true] {
+            let mut table = single_column_table(
+                2,
+                vec![
+                    vec![paragraph(3, 1, 20.0, json!({"keepNext": true}))],
+                    vec![paragraph(4, 1, 20.0, json!({"keepNext": kept}))],
+                    vec![paragraph(5, 4, 20.0, json!({"widowControl": false}))],
+                ],
+            );
+            table["block"]["rows"][2]["height"] = json!(70);
+            let placed = layout(vec![paragraph(1, 1, 20.0, json!({})), table]);
+            let end = if kept { 3 } else { 2 };
+            assert_eq!(table_fragment_rows(&placed), vec![(0, 0, end), (1, 2, 3)]);
+        }
+    }
+
+    #[test]
+    fn a_row_minimum_leaves_the_first_body_slice_with_the_header() {
+        for keep_lines in [false, true] {
+            let mut table = single_column_table(
+                2,
+                vec![
+                    vec![paragraph(3, 1, 20.0, json!({}))],
+                    vec![
+                        paragraph(4, 2, 20.0, json!({"keepLines": keep_lines})),
+                        paragraph(5, 2, 20.0, json!({"keepLines": keep_lines})),
+                    ],
+                ],
+            );
+            table["block"]["rows"][1]["height"] = json!(70);
+            let above = paragraph(1, 1, 40.0, json!({}));
+            let ordinary = layout(vec![above.clone(), table.clone()]);
+            assert_eq!(table_fragment_rows(&ordinary), vec![(0, 0, 1), (1, 1, 2)]);
+            table["block"]["rows"][0]["isHeader"] = json!(true);
+            let placed = layout(vec![above, table]);
+            assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 2), (1, 1, 2)]);
+            let Some(Fragment::Table(first)) = placed.pages[0].fragments.last() else {
+                panic!("expected a header with the start of the row")
+            };
+            assert_eq!((first.height, first.clip_bottom), (60.0, Some(40.0)));
+        }
+    }
+
+    #[test]
+    fn a_row_minimum_does_not_move_lines_above_a_float_band() {
+        for (variant, above) in [("first", 40.0), ("even", 60.0)] {
+            let mut document = input(vec![
+                paragraph(1, 1, above, json!({})),
+                row_with_minimum(2, &[20.0; 4], 70),
+            ]);
+            let bands = json!([{(variant): [{"top": 90, "bottom": 100}]}]);
+            document.options.section_page_float_bands =
+                Some(serde_json::from_value(bands).unwrap());
+            let placed = layout_document(&mut document).unwrap();
+            let Some(Fragment::Table(first)) = placed.pages[0].fragments.last() else {
+                panic!("expected the row to start on page one")
+            };
+            assert_eq!((first.y, first.clip_bottom), (10.0 + above, Some(40.0)));
+        }
+    }
+
+    #[test]
+    fn a_row_minimum_does_not_move_either_end_of_a_vertical_merge() {
+        for target in 0..2 {
+            let rows = (0..2)
+                .map(|i| {
+                    let lines = if i == target { 4 } else { 1 };
+                    vec![paragraph(
+                        3 + i,
+                        lines,
+                        20.0,
+                        json!({"widowControl": false}),
+                    )]
+                })
+                .collect();
+            let mut table = single_column_table(2, rows);
+            table["block"]["columnWidths"] = json!([100, 80]);
+            table["measure"]["columnWidths"] = json!([100, 80]);
+            table["measure"]["totalWidth"] = json!(180);
+            table["block"]["rows"][0]["cells"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": 5, "rowSpan": 2, "blocks": []}));
+            table["measure"]["rows"][0]["cells"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"width": 80, "height": 0, "rowSpan": 2, "blocks": []}));
+            table["block"]["rows"][target as usize]["height"] = json!(70);
+            let placed = layout(vec![paragraph(1, 1, 40.0, json!({})), table]);
+            let Some(Fragment::Table(first)) = placed.pages[0].fragments.last() else {
+                panic!("expected the merged row to split")
+            };
+            assert_eq!(first.clip_bottom, Some(60.0 - 20.0 * f64::from(target)));
+        }
+    }
+
+    #[test]
+    fn a_row_minimum_preserves_the_split_at_a_note_reference() {
+        for (kind, map_id) in [("footnoteRefId", 7), ("endnoteRefId", -8)] {
+            for in_cell in [false, true] {
+                let mut above = paragraph(1, 1, 60.0, json!({}));
+                let mut table = row_with_minimum(2, &[20.0; 4], 70);
+                let run = if in_cell {
+                    &mut table["block"]["rows"][0]["cells"][0]["blocks"][0]["runs"][0]
+                } else {
+                    &mut above["block"]["runs"][0]
+                };
+                run[kind] = json!(7);
+                run["pmStart"] = json!(0);
+                let mut document = input(vec![above, table]);
+                let placed = layout_document(&mut document).unwrap();
+                assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 1), (1, 0, 1)]);
+                assert_eq!(table_parts(&placed)[0].clip_bottom, Some(40.0));
+                let block = &document.measured[usize::from(in_cell)].block;
+                let refs = crate::footnotes::collect_note_refs(std::slice::from_ref(block));
+                let anchors = crate::footnotes::map_note_anchors_to_pages(&placed.pages, &refs);
+                assert_eq!(anchors.get(&1), Some(&vec![map_id]));
+            }
+        }
+    }
+
+    #[test]
+    fn keep_next_heading_shares_a_page_with_the_first_table_line() {
+        let mut table = row_with_minimum(3, &[20.0; 4], 70);
+        table["block"]["rows"][0]["heightRule"] = json!("atLeast");
+        let placed = layout(vec![
+            paragraph(1, 1, 40.0, json!({})),
+            paragraph(2, 1, 20.0, json!({"keepNext": true})),
+            table,
+        ]);
+        assert_eq!(paragraph_slices(&placed, 2.0), vec![(0, 0, 1)]);
+        assert_eq!(table_fragment_rows(&placed), vec![(0, 0, 1), (1, 0, 1)]);
+        assert_eq!(table_parts(&placed)[0].clip_bottom, Some(40.0));
+    }
+
+    #[test]
+    fn repeated_header_respects_a_keep_before_a_row_minimum() {
+        for kept in [false, true] {
+            let mut table = single_column_table(
+                2,
+                vec![
+                    vec![paragraph(3, 1, 20.0, json!({}))],
+                    vec![paragraph(4, 1, 20.0, json!({"keepNext": kept}))],
+                    vec![paragraph(5, 4, 20.0, json!({"widowControl": false}))],
+                ],
+            );
+            table["block"]["rows"][0]["isHeader"] = json!(true);
+            table["block"]["rows"][2]["height"] = json!(60);
+            let result = layout(vec![paragraph(1, 1, 40.0, json!({})), table]);
+            let end = if kept { 3 } else { 2 };
+            assert_eq!(table_fragment_rows(&result), vec![(0, 0, end), (1, 2, 3)]);
+            let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+                panic!("expected the repeated header and the final row")
+            };
+            assert_eq!(last.header_row_count, Some(1.0));
+            assert_eq!(last.clip_top, kept.then_some(20.0));
+        }
+    }
+
+    #[test]
+    fn known_limit_header_can_stand_alone_before_kept_body_rows() {
+        let mut first = single_column_table(2, vec![vec![paragraph(3, 1, 60.0, json!({}))]]);
+        first["block"]["rows"][0]["cantSplit"] = json!(true);
+        let mut second = single_column_table(
+            4,
+            vec![
+                vec![paragraph(5, 1, 20.0, json!({}))],
+                vec![paragraph(6, 1, 20.0, json!({"keepNext": true}))],
+                vec![paragraph(7, 1, 20.0, json!({}))],
+            ],
+        );
+        second["block"]["rows"][0]["isHeader"] = json!(true);
+        let result = layout(vec![paragraph(1, 1, 60.0, json!({})), first, second]);
+        assert_eq!(
+            table_fragment_rows(&result),
+            vec![(1, 0, 1), (1, 0, 1), (2, 1, 3)]
+        );
+        let [Fragment::Table(last)] = result.pages[2].fragments.as_slice() else {
+            panic!("expected a repeated header above both kept rows")
+        };
+        assert_eq!((last.header_row_count, last.height), (Some(1.0), 60.0));
+    }
+
+    #[test]
+    fn heading_below_a_top_float_stays_with_the_first_table_lines() {
+        let mut document = input(vec![
+            paragraph(1, 1, 40.0, json!({})),
+            paragraph(2, 1, 20.0, json!({"keepNext": true})),
+            row_with_shared_line_breaks(1),
+        ]);
+        document.options.page_size.as_mut().unwrap().h = 130.0;
+        document.options.section_page_float_bands = Some(
+            serde_json::from_value(json!([{"default": [{"top": 10, "bottom": 20}]}])).unwrap(),
+        );
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(paragraph_slices(&result, 2.0), vec![(0, 0, 1)]);
+        let Some(Fragment::Table(first)) = result.pages[0].fragments.last() else {
+            panic!("expected the table to start below the heading on page one")
+        };
+        assert_eq!(first.clip_bottom, Some(40.0));
+    }
+
+    #[test]
+    fn identical_cell_breaks_share_one_row_clip_across_wide_tables() {
+        let columns = 128;
+        let mut document = input(vec![row_with_shared_line_breaks(columns)]);
+        document.options.page_size.as_mut().unwrap().w = f64::from(columns) * 100.0 + 20.0;
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected a continued row")
+        };
+        assert_eq!(last.clip_top, Some(100.0));
+        assert_eq!(last.cell_clips.as_deref().unwrap_or_default().len(), 0);
+    }
+
+    fn note_paragraph(id: u32, lines: usize, height: f64, note: i64) -> serde_json::Value {
+        let mut reference = paragraph(id, lines, height, json!({"widowControl": false}));
+        reference["block"]["runs"] = json!(vec![json!({"kind": "text", "text": "x"}); lines]);
+        reference["block"]["runs"][lines - 1]["footnoteRefId"] = json!(note);
+        for i in 0..lines {
+            reference["block"]["runs"][i]["pmStart"] = json!(i);
+            reference["measure"]["lines"][i]["headRun"] = json!(i);
+            reference["measure"]["lines"][i]["tailRun"] = json!(i);
+        }
+        reference
+    }
+
+    fn rows_with_note(lines: usize, reference: serde_json::Value) -> serde_json::Value {
+        let mut table = single_column_table(
+            2,
+            vec![
+                vec![paragraph(3, lines, 20.0, json!({"widowControl": false}))],
+                vec![reference],
+            ],
+        );
+        table["block"]["rows"][0]["height"] = json!(lines * 20 - 10);
+        table
+    }
+
+    fn body_bottom(page: &Page) -> f64 {
+        page.size.h - page.body_margins.as_ref().unwrap_or(&page.margins).bottom
+    }
+
+    fn layout_with_footnotes(
+        mut document: Input,
+        notes: &[(i64, f64)],
+    ) -> crate::footnotes::StabilizedNoteLayout {
+        use crate::footnotes::{
+            FOOTNOTE_SEPARATOR_HEIGHT, NoteSeparatorHeights, attach_note_areas, collect_note_refs,
+            stabilize_note_layout,
+        };
+
+        let initial = layout_document(&mut document).unwrap();
+        let refs: Vec<_> = document
+            .measured
+            .iter()
+            .flat_map(|item| collect_note_refs(std::slice::from_ref(&item.block)))
+            .collect();
+        let contents: Vec<_> = notes
+            .iter()
+            .map(|&(id, height)| {
+                let note = paragraph(5, 1, height, json!({}));
+                serde_json::from_value(json!({
+                    "id": id, "height": height, "blocks": [note["block"]],
+                    "measures": [note["measure"]]
+                }))
+                .unwrap()
+            })
+            .collect();
+        assert_eq!(refs.len(), contents.len());
+        let mut separators = NoteSeparatorHeights::default();
+        separators.footnote.insert(0, FOOTNOTE_SEPARATOR_HEIGHT);
+        let regions = Default::default();
+        let mut result = stabilize_note_layout(
+            |reserved| {
+                document.options.footnote_reserved_heights = Some(
+                    reserved
+                        .iter()
+                        .map(|(page, height)| (page.to_string(), *height))
+                        .collect(),
+                );
+                layout_document(&mut document)
+            },
+            &refs,
+            &contents,
+            &separators,
+            initial,
+            &regions,
+        )
+        .unwrap();
+        attach_note_areas(
+            &mut result.layout,
+            &result.page_note_map,
+            &contents,
+            &separators,
+            &regions,
+        );
+        result
+    }
+
+    fn assert_note_page(
+        page: &Page,
+        number: u32,
+        bottom: f64,
+        reserved: f64,
+        fragments: &[(f64, f64, f64)],
+        separator: Option<f64>,
+        notes: &[(i64, f64)],
+    ) {
+        assert_eq!(page.number, number);
+        assert_eq!(page.footnote_reserved_height.unwrap_or_default(), reserved);
+        assert_eq!(body_bottom(page) - reserved, bottom);
+        assert_eq!(page.fragments.len(), fragments.len());
+        for (fragment, &(id, y, height)) in page.fragments.iter().zip(fragments) {
+            assert_eq!(fragment_source(fragment).0, &BlockId::Num(id));
+            let (top, size, _) = fragment.flow_box().unwrap();
+            assert_eq!((top, size), (y, height));
+        }
+        let areas = page.note_areas.as_deref().unwrap_or_default();
+        assert_eq!(areas.len(), usize::from(separator.is_some()));
+        if let Some(area) = areas.first() {
+            assert_eq!(area.y, separator);
+            assert_eq!(area.separator.as_ref().unwrap().height, Some(12.0));
+            let items = area.notes.as_ref().unwrap();
+            assert_eq!(items.len(), notes.len());
+            for (note, &(id, height)) in items.iter().zip(notes) {
+                assert_eq!((note.id, note.height), (Some(id), Some(height)));
+                assert_eq!(note.display_label, None);
+            }
+        }
+    }
+
+    #[test]
+    fn table_and_kept_paragraph_notes_settle_on_three_pages() {
+        let kept = |id, lines: usize, height, note| {
+            let mut item = note_paragraph(id, lines, height, note);
+            item["block"]["attrs"]["keepLines"] = json!(true);
+            let start = id * 10;
+            item["block"]["pmStart"] = json!(start);
+            item["block"]["pmEnd"] = json!(start + lines as u32);
+            let runs = item["block"]["runs"].as_array_mut().unwrap();
+            runs.swap(0, lines - 1);
+            for (index, run) in runs.iter_mut().enumerate() {
+                run["pmStart"] = json!(start + index as u32);
+                run["pmEnd"] = json!(start + index as u32 + 1);
+            }
+            item
+        };
+        let document = input(vec![
+            paragraph(1, 1, 60.0, json!({"widowControl": false})),
+            rows_with_note(3, note_paragraph(4, 2, 20.0, 1)),
+            kept(5, 1, 6.0, 2),
+            kept(6, 10, 8.0, 3),
+        ]);
+        let result = layout_with_footnotes(document, &[(1, 14.0), (2, 8.0), (3, 8.0)]);
+        assert!(result.converged);
+        assert_eq!(result.layout.pages.len(), 3);
+        assert_eq!(result.reserved_heights.iter().len(), 2);
+        assert_eq!(result.reserved_heights.get(&2), Some(&34.0));
+        assert_eq!(result.reserved_heights.get(&3), Some(&20.0));
+        assert_eq!(result.page_note_map.get(&2), Some(&vec![1, 2]));
+        assert_eq!(result.page_note_map.get(&3), Some(&vec![3]));
+        let pages = &result.layout.pages;
+        assert_note_page(
+            &pages[0],
+            1,
+            110.0,
+            0.0,
+            &[(1.0, 10.0, 60.0), (2.0, 70.0, 40.0)],
+            None,
+            &[],
+        );
+        assert_note_page(
+            &pages[1],
+            2,
+            76.0,
+            34.0,
+            &[(2.0, 10.0, 60.0), (5.0, 70.0, 6.0)],
+            Some(76.0),
+            &[(1, 14.0), (2, 8.0)],
+        );
+        assert_note_page(
+            &pages[2],
+            3,
+            90.0,
+            20.0,
+            &[(6.0, 10.0, 8.0), (6.0, 18.0, 72.0)],
+            Some(90.0),
+            &[(3, 8.0)],
+        );
+    }
+
+    fn assert_row_relayout(mut before: Input, mut after: Input, dirty: usize, split: bool) {
+        let mut previous = layout_document_checkpointed(&mut before).unwrap();
+        let incremental = layout_document_incremental(
+            &mut after.clone(),
+            &mut previous.layout,
+            &previous.checkpoints,
+            &layout_fingerprints(&before),
+            &layout_fingerprints(&after),
+            dirty,
+        )
+        .unwrap();
+        let full = layout_document_checkpointed(&mut after).unwrap();
+        let parts = table_parts(&full.layout);
+        if split {
+            assert_eq!(parts.len(), 2);
+            assert_eq!((parts[0].height, parts[1].height), (40.0, 40.0));
+        } else {
+            assert_eq!(parts.len(), 1);
+            assert_eq!(parts[0].height, 80.0);
+        }
+        assert_eq!(incremental.rebuilt_page_start, 0);
+        assert_eq!(incremental.rebuilt_page_end, full.layout.pages.len());
+        assert_eq!(incremental.checkpoints, full.checkpoints);
+        assert_eq!(
+            serde_json::to_value(incremental.layout).unwrap(),
+            serde_json::to_value(full.layout).unwrap()
+        );
+    }
+
+    fn assert_split_after_reservation(
+        mut blocks: Vec<serde_json::Value>,
+        dirty: usize,
+        reserved_page: u32,
+    ) {
+        let before = input(blocks.clone());
+        blocks[dirty]["block"]["runs"][0]["text"] = json!("y");
+        let mut after = input(blocks);
+        after.options.footnote_reserved_heights = Some([(reserved_page.to_string(), 20.0)].into());
+        assert_row_relayout(before, after, dirty, true);
+    }
+
+    #[test]
+    fn a_new_reservation_rebuilds_the_table_before_the_restart_page() {
+        let new_page = json!({"pageBreakBefore": true, "widowControl": false});
+        assert_split_after_reservation(
+            vec![
+                paragraph(1, 1, 60.0, json!({"widowControl": false})),
+                row_with_minimum(2, &[20.0; 4], 70),
+                paragraph(4, 1, 20.0, new_page.clone()),
+                paragraph(5, 1, 20.0, new_page),
+            ],
+            3,
+            4,
+        );
+    }
+
+    #[test]
+    fn a_new_reservation_prevents_convergence_before_a_later_table() {
+        let attrs = json!({"widowControl": false});
+        let new_page = json!({"pageBreakBefore": true, "widowControl": false});
+        assert_split_after_reservation(
+            vec![
+                paragraph(1, 1, 20.0, attrs.clone()),
+                paragraph(2, 1, 20.0, attrs),
+                paragraph(3, 1, 60.0, new_page),
+                row_with_minimum(4, &[20.0; 4], 70),
+            ],
+            0,
+            1,
+        );
+    }
+
+    #[test]
+    fn zero_height_note_separator_clears_the_reference_row() {
+        let mut document = input(vec![
+            paragraph(1, 1, 60.0, json!({"widowControl": false})),
+            rows_with_note(3, note_paragraph(4, 3, 20.0, 1)),
+        ]);
+        body_heights(&mut document, 100, 100, 100);
+        let result = layout_with_footnotes(document, &[(1, 0.0)]);
+        assert!(result.converged);
+        assert_eq!(result.layout.pages.len(), 2);
+        assert!(result.reserved_heights.is_empty());
+        assert_note_page(
+            &result.layout.pages[0],
+            1,
+            100.0,
+            0.0,
+            &[(1.0, 0.0, 60.0), (2.0, 60.0, 40.0)],
+            None,
+            &[],
+        );
+        assert_note_page(
+            &result.layout.pages[1],
+            2,
+            100.0,
+            0.0,
+            &[(2.0, 0.0, 80.0)],
+            Some(88.0),
+            &[(1, 0.0)],
+        );
+        let page = &result.layout.pages[1];
+        let [Fragment::Table(part)] = page.fragments.as_slice() else {
+            panic!("expected the rest of the table on page two")
+        };
+        assert_eq!((part.row_end, part.clip_bottom), (2, None));
+        assert_eq!(part.y + part.height, 80.0);
+        let area = &page.note_areas.as_ref().unwrap()[0];
+        assert_eq!(area.notes.as_ref().unwrap()[0].id, Some(1));
+        assert_eq!((area.y, area.height), (Some(88.0), Some(12.0)));
+    }
+
+    #[test]
+    fn split_row_ends_with_the_indivisible_row_it_keeps() {
+        let mut table = single_column_table(
+            2,
+            vec![
+                vec![paragraph(
+                    3,
+                    4,
+                    20.0,
+                    json!({"widowControl": false, "keepNext": true}),
+                )],
+                vec![paragraph(4, 1, 40.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][0]["height"] = json!(70);
+        table["block"]["rows"][1]["cantSplit"] = json!(true);
+        let result = layout(vec![
+            paragraph(1, 1, 60.0, json!({"widowControl": false})),
+            table,
+        ]);
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[0].clip_bottom), (40.0, Some(40.0)));
+        assert_eq!((parts[1].height, parts[1].clip_top), (80.0, Some(40.0)));
+    }
+
+    #[test]
+    fn known_limit_following_row_overflows_a_short_third_page_like_cant_split() {
+        let mut table = single_column_table(
+            2,
+            vec![
+                vec![paragraph(3, 3, 20.0, json!({"widowControl": false}))],
+                vec![paragraph(4, 1, 60.0, json!({"widowControl": false}))],
+            ],
+        );
+        table["block"]["rows"][0]["height"] = json!(50);
+        let place = |table| {
+            let mut document = input(vec![
+                paragraph(1, 1, 60.0, json!({"widowControl": false})),
+                table,
+            ]);
+            body_heights(&mut document, 100, 100, 40);
+            layout_document(&mut document).unwrap()
+        };
+        let result = place(table.clone());
+        assert_eq!(result.pages.len(), 3);
+        assert_eq!(table_fragment_rows(&result), vec![(1, 0, 1), (2, 1, 2)]);
+        let last = table_parts(&result)[1];
+        assert_eq!((last.y, last.height), (0.0, 60.0));
+        assert_eq!(last.y + last.height - body_bottom(&result.pages[2]), 20.0);
+        table["block"]["rows"][0]["cantSplit"] = json!(true);
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::to_value(place(table)).unwrap()
+        );
+    }
+
+    fn settle_notes(document: Input, expected: &[(u32, i64, f64)]) -> Layout {
+        let notes: Vec<_> = expected
+            .iter()
+            .map(|&(_, id, reserved)| (id, reserved - crate::footnotes::FOOTNOTE_SEPARATOR_HEIGHT))
+            .collect();
+        let result = layout_with_footnotes(document, &notes);
+        assert!(result.converged);
+        assert_eq!(result.reserved_heights.iter().len(), expected.len());
+        for &(page, id, reserved) in expected {
+            assert_eq!(result.reserved_heights.get(&page), Some(&reserved));
+            assert_eq!(result.page_note_map.get(&page), Some(&vec![id]));
+        }
+        result.layout
+    }
+
+    fn table_with_footnote(lines: usize, note_lines: usize, reserved: f64) -> Layout {
+        let table = rows_with_note(lines, note_paragraph(4, note_lines, 20.0, 7));
+        let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
+        let initial = layout_document(&mut document).unwrap();
+        assert_eq!(table_fragment_rows(&initial)[0].0, 0);
+        assert_eq!(table_parts(&initial)[0].height, 40.0);
+        settle_notes(document, &[(2, 7, reserved)])
+    }
+
+    #[test]
+    fn paragraph_footnote_after_a_split_between_columns_settles_on_page_one() {
+        let mut document = input(vec![
+            paragraph(1, 1, 60.0, json!({})),
+            row_with_minimum(2, &[20.0; 4], 70),
+            note_paragraph(4, 1, 20.0, 7),
+        ]);
+        document.options.page_size.as_mut().unwrap().w = 240.0;
+        document.options.columns = serde_json::from_value(json!({"count": 2, "gap": 20})).unwrap();
+        let result = settle_notes(document, &[(1, 7, 20.0)]);
+        assert_eq!(result.pages.len(), 1);
+        assert_eq!(paragraph_slices(&result, 4.0), vec![(0, 0, 1)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[1].height), (20.0, 60.0));
+    }
+
+    #[test]
+    fn table_footnote_after_a_split_between_columns_settles_on_page_one() {
+        let table = rows_with_note(4, note_paragraph(4, 1, 40.0, 7));
+        let mut document = input(vec![paragraph(1, 1, 40.0, json!({})), table]);
+        document.options.page_size.as_mut().unwrap().w = 240.0;
+        document.options.columns = serde_json::from_value(json!({"count": 2, "gap": 20})).unwrap();
+        let result = settle_notes(document, &[(1, 7, 20.0)]);
+        assert_eq!(result.pages.len(), 1);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (0, 0, 2)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[1].height), (40.0, 80.0));
+    }
+
+    #[test]
+    fn a_taller_even_page_keeps_the_last_line_with_its_note() {
+        let table = rows_with_note(3, note_paragraph(4, 3, 20.0, 7));
+        let mut document = input(vec![paragraph(1, 1, 60.0, json!({})), table]);
+        body_heights(&mut document, 100, 120, 100);
+        let result = settle_notes(document, &[(2, 7, 20.0)]);
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[1].height, parts[1].clip_bottom), (80.0, None));
+    }
+
+    fn two_note_pages(lines: usize, note_lines: usize) -> Input {
+        input(vec![
+            note_paragraph(1, 1, 40.0, 6),
+            rows_with_note(lines, note_paragraph(4, note_lines, 20.0, 7)),
+        ])
+    }
+
+    #[test]
+    fn equal_reservations_preserve_the_split_before_a_last_line_reference() {
+        let mut document = two_note_pages(3, 3);
+        document.options.footnote_reserved_heights =
+            Some([("1".into(), 20.0), ("2".into(), 20.0)].into());
+        let result = layout_document(&mut document).unwrap();
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[1].height), (40.0, 80.0));
+        assert_eq!(parts[1].clip_bottom, None);
+    }
+
+    #[test]
+    fn paragraph_and_table_notes_settle_with_an_evenly_split_row() {
+        let result = settle_notes(two_note_pages(4, 1), &[(1, 6, 20.0), (2, 7, 20.0)]);
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[1].height), (40.0, 60.0));
+        assert_eq!(parts[1].clip_top, Some(40.0));
+    }
+
+    #[test]
+    fn paragraph_and_last_line_notes_settle_with_their_references() {
+        let result = settle_notes(two_note_pages(3, 3), &[(1, 6, 20.0), (2, 7, 20.0)]);
+        assert_eq!(result.pages.len(), 2);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
+        let parts = table_parts(&result);
+        assert_eq!((parts[1].clip_top, parts[1].height), (Some(40.0), 80.0));
+        assert_eq!(parts[1].clip_bottom, None);
+    }
+
+    #[test]
+    fn a_note_after_an_oversized_row_settles_on_page_three() {
+        let document = input(vec![
+            paragraph(1, 1, 60.0, json!({})),
+            row_with_minimum(2, &[40.0, 40.0, 60.0], 70),
+            note_paragraph(4, 1, 40.0, 7),
+        ]);
+        let result = settle_notes(document, &[(3, 7, 60.0)]);
+        assert_eq!(result.pages.len(), 3);
+        let parts = table_parts(&result);
+        assert_eq!((parts[0].height, parts[1].height), (40.0, 100.0));
+        assert_eq!(paragraph_slices(&result, 4.0), vec![(2, 0, 1)]);
+    }
+
+    #[test]
+    fn last_line_reference_stays_with_its_footnote_after_a_carried_row() {
+        let result = table_with_footnote(3, 3, 20.0);
+        let reference_page = result
+            .pages
+            .iter()
+            .find(|page| {
+                page.fragments.iter().any(|fragment| {
+                    matches!(fragment, Fragment::Table(part)
+                        if part.row_end == 2 && part.clip_bottom.is_none())
+                })
+            })
+            .unwrap();
+        assert_eq!(reference_page.number, 2);
+        let area = &reference_page.note_areas.as_ref().unwrap()[0];
+        assert_eq!(area.notes.as_ref().unwrap()[0].id, Some(7));
+        let [Fragment::Table(part)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected the carried row and reference on page two")
+        };
+        assert_eq!((part.clip_top, part.height), (Some(40.0), 80.0));
+        assert_eq!(area.y, Some(part.y + part.height));
+    }
+
+    #[test]
+    fn footnote_reservation_settles_after_the_row_splits() {
+        for reserved in [20.0, 40.0] {
+            let result = table_with_footnote(4, 1, reserved);
+            assert_eq!(result.pages.len(), 2);
+            assert_eq!(table_fragment_rows(&result), vec![(0, 0, 1), (1, 0, 2)]);
+            assert_eq!(result.pages[1].footnote_ids, Some(vec![7.0]));
+        }
+    }
+
+    #[test]
+    fn nested_table_row_moves_for_its_minimum_under_a_repeated_header() {
+        let nested = single_column_table(
+            4,
+            vec![
+                vec![paragraph(5, 1, 20.0, json!({"keepNext": true}))],
+                vec![paragraph(6, 1, 20.0, json!({}))],
+            ],
+        );
+        let mut table = single_column_table(
+            2,
+            vec![
+                vec![paragraph(3, 1, 20.0, json!({}))],
+                vec![paragraph(7, 1, 20.0, json!({}))],
+                vec![nested, paragraph(8, 1, 20.0, json!({}))],
+            ],
+        );
+        table["block"]["rows"][0]["isHeader"] = json!(true);
+        table["block"]["rows"][2]["height"] = json!(50);
+        let result = layout(vec![paragraph(1, 1, 20.0, json!({})), table]);
+        assert_eq!(table_fragment_rows(&result), vec![(0, 0, 2), (1, 2, 3)]);
+        let [Fragment::Table(last)] = result.pages[1].fragments.as_slice() else {
+            panic!("expected the nested table under a repeated header")
+        };
+        assert_eq!((last.header_row_count, last.height), (Some(1.0), 80.0));
+        assert_eq!(last.clip_top, None);
+    }
+
     #[test]
     fn a_carried_row_slice_that_rounding_fits_between_bands_is_placed() {
         let paragraphs = [
@@ -3755,47 +6133,62 @@ mod pagination_rule_tests {
         assert!(result.pages.len() <= 2);
     }
 
-    #[test]
-    fn a_paragraph_split_across_columns_paints_its_float_in_each_column() {
-        let floating = |height: f64, lines: usize| {
-            json!({
-                "block": {"kind": "paragraph", "id": format!("p{lines}"), "runs": [
-                    {"kind": "text", "text": "abcdefghij"},
-                    {"kind": "image", "src": "float", "width": 20, "height": 20,
-                     "displayMode": "float", "wrapType": "square",
-                     "position": {"vertical": {"relativeTo": "paragraph", "posOffset": 0}}},
-                ], "attrs": {"widowControl": false}},
-                "measure": {"kind": "paragraph", "totalHeight": height * lines as f64,
-                            "lines": (0..lines).map(|index| json!({
-                                "headRun": 0, "headChar": index, "tailRun": 0,
-                                "tailChar": index + 1, "width": 10, "ascent": 15,
-                                "descent": 5, "lineHeight": height,
-                            })).collect::<Vec<_>>()},
-            })
-        };
-        let mut value: Input = serde_json::from_value(json!({
-            "measured": [paragraph(1, 5, 20.0, json!({})), floating(20.0, 15)],
+    fn floating_picture(src: &str, wrap: &str) -> serde_json::Value {
+        json!({
+            "kind": "image", "src": src, "width": 20, "height": 20,
+            "displayMode": "float", "wrapType": wrap,
+            "position": {
+                "horizontal": {"relativeTo": "column", "posOffset": 0},
+                "vertical": {"relativeTo": "paragraph", "posOffset": 0},
+            },
+        })
+    }
+
+    fn float_input(
+        columns: usize,
+        lines: usize,
+        pictures: Vec<(usize, serde_json::Value)>,
+    ) -> Input {
+        let mut body = paragraph(2, lines, 20.0, json!({"widowControl": false}));
+        let text = body["block"]["runs"][0].clone();
+        let mut runs = Vec::new();
+        let mut pictures = pictures.into_iter().peekable();
+        for index in 0..lines {
+            let line = &mut body["measure"]["lines"][index];
+            line["headRun"] = json!(runs.len());
+            runs.push(text.clone());
+            while let Some((_, picture)) = pictures.next_if(|(at, _)| *at == index) {
+                runs.push(picture);
+            }
+            line["tailRun"] = json!(runs.len() - 1);
+        }
+        assert!(pictures.next().is_none());
+        body["block"]["runs"] = json!(runs);
+        serde_json::from_value(json!({
+            "measured": [paragraph(1, 5, 20.0, json!({})), body],
             "options": {
                 "pageSize": {"w": 500, "h": 492},
                 "margins": {"top": 96, "right": 96, "bottom": 96, "left": 96},
-                "columns": {"count": 2, "gap": 20},
+                "columns": {"count": columns, "gap": 20},
             },
         }))
-        .unwrap();
-        let result = layout_document(&mut value).unwrap();
-        let split: Vec<_> = result.pages[0]
-            .fragments
+        .unwrap()
+    }
+
+    fn float_fragments(page: &crate::types::Page) -> Vec<&ParagraphFragment> {
+        page.fragments
             .iter()
             .filter_map(|fragment| match fragment {
-                Fragment::Paragraph(fragment)
-                    if matches!(&fragment.block_id, crate::types::BlockId::Str(id) if id == "p15") =>
-                {
+                Fragment::Paragraph(fragment) if fragment.block_id == BlockId::Num(2.0) => {
                     Some(fragment)
                 }
                 _ => None,
             })
-            .collect();
-        assert_eq!(split.len(), 2);
+            .collect()
+    }
+
+    fn painted_images(mut value: Input) -> (Layout, Vec<Vec<serde_json::Value>>) {
+        let result = layout_document(&mut value).unwrap();
         let display: serde_json::Value = serde_json::from_str(
             &crate::display_list::build_display_list_json(
                 &json!({"measured": value.measured, "options": value.options, "layout": result})
@@ -3804,13 +6197,125 @@ mod pagination_rule_tests {
             .unwrap(),
         )
         .unwrap();
-        let images = display["pages"][0]["primitives"]
+        let images = display["pages"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|primitive| primitive["kind"] == "image")
-            .count();
-        assert_eq!(images, 2);
+            .map(|page| {
+                page["primitives"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|primitive| primitive["kind"] == "image")
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+        (result, images)
+    }
+
+    #[test]
+    fn a_float_anchored_in_the_first_column_is_painted_once_by_that_part() {
+        for wrap in ["square", "behind"] {
+            let value = float_input(2, 15, vec![(0, floating_picture("a", wrap))]);
+            let (result, images) = painted_images(value);
+            let split = float_fragments(&result.pages[0]);
+            assert_eq!(split.len(), 2);
+            assert!(split[0].x < split[1].x);
+            assert!(split[0].y > split[1].y);
+            assert_eq!(images[0].len(), 1);
+            assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
+        }
+    }
+
+    #[test]
+    fn a_float_anchored_in_the_second_column_is_painted_once_by_that_part() {
+        for wrap in ["square", "behind"] {
+            let value = float_input(2, 15, vec![(14, floating_picture("a", wrap))]);
+            let (result, images) = painted_images(value);
+            let split = float_fragments(&result.pages[0]);
+            assert_eq!(split.len(), 2);
+            assert!(split[0].x < split[1].x);
+            assert!((split[1].from_line..split[1].to_line).contains(&14));
+            assert_eq!(images[0].len(), 1);
+            assert_eq!(images[0][0]["y"].as_f64(), Some(split[1].y));
+        }
+    }
+
+    #[test]
+    fn a_paragraph_split_across_three_columns_paints_its_float_once() {
+        let value = float_input(3, 30, vec![(0, floating_picture("a", "square"))]);
+        let (result, images) = painted_images(value);
+        let split = float_fragments(&result.pages[0]);
+        assert_eq!(split.len(), 3);
+        assert!(split[0].x < split[1].x && split[1].x < split[2].x);
+        assert_eq!(images[0].len(), 1);
+        assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
+    }
+
+    #[test]
+    fn a_split_paragraph_paints_each_picture_once_from_the_part_holding_its_anchor() {
+        let pictures = vec![
+            (0, floating_picture("back", "behind")),
+            (14, floating_picture("front", "square")),
+        ];
+        let (result, images) = painted_images(float_input(2, 15, pictures));
+        let split = float_fragments(&result.pages[0]);
+        assert_eq!(split.len(), 2);
+        assert_eq!(images[0].len(), 2);
+        assert_eq!(images[0][0]["relId"], "back");
+        assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
+        assert_eq!(images[0][1]["relId"], "front");
+        assert_eq!(images[0][1]["y"].as_f64(), Some(split[1].y));
+    }
+
+    #[test]
+    fn a_paragraph_split_across_columns_paints_both_pictures_with_the_same_media_and_size() {
+        let mut first = floating_picture("shared", "square");
+        let mut second = first.clone();
+        first["alt"] = json!("first");
+        second["alt"] = json!("second");
+        let (result, images) = painted_images(float_input(2, 15, vec![(0, first), (0, second)]));
+        let split = float_fragments(&result.pages[0]);
+        assert_eq!(split.len(), 2);
+        assert_eq!(images[0].len(), 2);
+        assert_eq!(images[0][0]["altText"], "first");
+        assert_eq!(images[0][1]["altText"], "second");
+        assert_eq!(images[0][0]["y"].as_f64(), Some(split[0].y));
+        assert_eq!(images[0][1]["y"].as_f64(), Some(split[0].y));
+    }
+
+    #[test]
+    fn an_unsplit_paragraph_paints_its_float_once() {
+        let value = float_input(1, 5, vec![(0, floating_picture("a", "square"))]);
+        let (result, images) = painted_images(value);
+        assert_eq!(result.pages.len(), 1);
+        assert_eq!(float_fragments(&result.pages[0]).len(), 1);
+        assert_eq!(images[0].len(), 1);
+    }
+
+    #[test]
+    fn a_paragraph_split_across_pages_paints_its_float_once_per_page() {
+        let value = float_input(1, 15, vec![(0, floating_picture("a", "square"))]);
+        let (result, images) = painted_images(value);
+        assert_eq!(result.pages.len(), 2);
+        for (index, page) in result.pages.iter().enumerate() {
+            assert_eq!(float_fragments(page).len(), 1);
+            assert_eq!(images[index].len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_table_cell_paints_its_float_once() {
+        let mut table = two_column_keep_table(&[(false, false)]);
+        let cell = &mut table["block"]["rows"][0]["cells"][0];
+        cell["blocks"][0]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .push(floating_picture("cell", "square"));
+        let (_, images) = painted_images(input(vec![table]));
+        assert_eq!(images[0].len(), 1);
+        assert_eq!(images[0][0]["relId"], "cell");
     }
 
     #[test]
@@ -4134,6 +6639,8 @@ mod pagination_rule_tests {
             panic!("both later paragraphs share the second page")
         };
         assert_eq!((moved.y + 45.0, after.y), (10.0, 40.0));
+        assert!(line_marks(&result.pages[1], 0).is_empty());
+        assert_eq!(line_marks(&result.pages[1], 1), [true]);
     }
 
     #[test]
@@ -4593,6 +7100,53 @@ mod pagination_rule_tests {
         }
     }
 
+    fn spaced_page_break_after(filler_height: f64) -> Vec<serde_json::Value> {
+        let mut mark = anchor_lines(json!([led_line(30.0)]), json!({}));
+        mark["block"]["runs"] = json!([]);
+        mark["measure"]["lines"][0]["tailChar"] = json!(0);
+        vec![
+            paragraph(0, 1, filler_height, json!({})),
+            mark,
+            json!({"block":{"kind":"pageBreak","id":"page"},"measure":{"kind":"pageBreak"}}),
+        ]
+    }
+
+    #[test]
+    fn a_page_break_can_overhang_only_after_the_last_float_band() {
+        for (top, bottom, page) in [(85, 90, 1), (25, 35, 0)] {
+            let mut value = input(spaced_page_break_after(50.0));
+            value.options.section_page_float_bands =
+                serde_json::from_value(json!([{"default": [{"top": top, "bottom": bottom}]}]))
+                    .unwrap();
+            let layout = layout_document(&mut value).unwrap();
+            assert_eq!(paragraph_slices(&layout, 1.0), [(page, 0, 1)], "band {top}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_after_a_page_break_requires_the_full_line_height() {
+        let mut blocks = spaced_page_break_after(75.0);
+        blocks.push(hoisted_shape("a", "paragraph"));
+        blocks.push(paragraph(2, 1, 10.0, json!({})));
+        assert_eq!(paragraph_slices(&layout(blocks), 1.0), [(1, 0, 1)]);
+    }
+
+    #[test]
+    fn a_page_break_that_ends_a_section_needs_one_line() {
+        for kind in ["nextPage", "continuous"] {
+            for (filler, page) in [(75.0, 0), (85.0, 1)] {
+                let mut blocks = spaced_page_break_after(filler);
+                blocks.push(json!({
+                    "block": {"kind": "sectionBreak", "id": "section", "type": kind},
+                    "measure": {"kind": "sectionBreak"},
+                }));
+                blocks.push(paragraph(2, 1, 10.0, json!({})));
+                let slices = paragraph_slices(&layout(blocks), 1.0);
+                assert_eq!(slices, [(page, 0, 1)], "{kind} {filler}");
+            }
+        }
+    }
+
     #[test]
     fn a_first_line_that_fits_below_a_float_band_keeps_the_shape_behind() {
         let mut value = input(vec![
@@ -4804,6 +7358,80 @@ mod pagination_rule_tests {
         assert!(incremental.placed_blocks < full.placed_blocks);
         assert_eq!(incremental.rebuilt_page_start, 0);
         assert_eq!(incremental.rebuilt_page_end, 1);
+    }
+
+    #[test]
+    fn a_later_note_reservation_does_not_move_a_kept_page_break() {
+        let mut mark = anchor_lines(json!([led_line(30.0)]), json!({}));
+        mark["block"]["id"] = json!(2);
+        mark["block"]["runs"] = json!([]);
+        mark["measure"]["lines"][0]["tailChar"] = json!(0);
+        let mut blocks = vec![
+            paragraph(0, 1, 65.0, json!({})),
+            paragraph(1, 1, 10.0, json!({"keepNext": true})),
+            mark,
+            json!({"block":{"kind":"pageBreak","id":"page"},"measure":{"kind":"pageBreak"}}),
+        ];
+        blocks.extend((4..15).map(|id| paragraph(id, 1, 20.0, json!({}))));
+        let mut plain = input(blocks);
+        plain.options.footnote_reserved_heights = Some([("4".into(), 20.0)].into());
+        let mut reserved = plain.clone();
+        reserved.options.footnote_reserved_heights =
+            Some([("3".into(), 20.0), ("4".into(), 20.0)].into());
+        let fingerprints = layout_fingerprints(&plain);
+        for (before, after) in [(&plain, &reserved), (&reserved, &plain)] {
+            let previous = layout_document_checkpointed(&mut before.clone()).unwrap();
+            let full = layout_document_checkpointed(&mut after.clone()).unwrap();
+            let incremental = layout_document_incremental(
+                &mut after.clone(),
+                &mut previous.layout.clone(),
+                &previous.checkpoints,
+                &fingerprints,
+                &fingerprints,
+                9,
+            )
+            .unwrap();
+            assert_eq!(incremental.rebuilt_page_start, 1);
+            assert_eq!(page_paragraphs(&previous.layout)[0], [0, 1, 2]);
+            assert_eq!(
+                serde_json::to_vec(&incremental.layout.pages[0]).unwrap(),
+                serde_json::to_vec(&previous.layout.pages[0]).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec(&incremental.layout).unwrap(),
+                serde_json::to_vec(&full.layout).unwrap()
+            );
+            assert_eq!(incremental.checkpoints, full.checkpoints);
+        }
+    }
+
+    #[test]
+    fn adding_or_removing_a_distant_reservation_rebuilds_an_earlier_row() {
+        let mut blocks = blocks_with_distant_edit();
+        let before = input(blocks.clone());
+        blocks[12]["block"]["runs"][0]["text"] = json!("y");
+        let mut after = input(blocks);
+        after.options.footnote_reserved_heights = Some([("6".into(), 20.0)].into());
+        assert_row_relayout(before.clone(), after.clone(), 12, true);
+        assert_row_relayout(after, before, 12, false);
+    }
+
+    fn blocks_with_distant_edit() -> Vec<serde_json::Value> {
+        let mut table = row_with_minimum(2, &[20.0; 4], 70);
+        table["block"]["rows"][0]["heightRule"] = json!("atLeast");
+        let mut blocks = vec![paragraph(1, 1, 60.0, json!({})), table];
+        blocks.extend((4..24).map(|id| paragraph(id, 1, 20.0, json!({}))));
+        blocks
+    }
+
+    #[test]
+    fn a_lone_endnote_reference_preserves_the_split_before_any_reservation() {
+        let mut blocks = blocks_with_distant_edit();
+        let before = input(blocks.clone());
+        blocks[12]["block"]["runs"][0]["endnoteRefId"] = json!(7);
+        let after = input(blocks);
+        assert_row_relayout(before.clone(), after.clone(), 12, true);
+        assert_row_relayout(after, before, 12, false);
     }
 
     #[test]
@@ -5729,6 +8357,9 @@ mod pagination_rule_tests {
             )
             .unwrap();
             let full = layout_document_checkpointed(&mut input(next)).unwrap();
+            for (page, fresh) in incremental.layout.pages.iter().zip(&full.layout.pages) {
+                assert_eq!(page.unobstructed_lines, fresh.unobstructed_lines);
+            }
             assert_eq!(
                 serde_json::to_string(&incremental.layout).unwrap(),
                 serde_json::to_string(&full.layout).unwrap(),
@@ -5955,6 +8586,7 @@ mod pagination_rule_tests {
                 measure,
                 &mut paginator,
                 false,
+                None,
                 0.0,
                 (index == 1).then_some((20.0, 0.0)),
             )
@@ -5996,7 +8628,7 @@ mod pagination_rule_tests {
         else {
             panic!("expected paragraph");
         };
-        layout_paragraph(block, measure, &mut paginator, false, 0.0, None).unwrap();
+        layout_paragraph(block, measure, &mut paginator, false, None, 0.0, None).unwrap();
         let resumed = place::<u64>(
             &value.measured,
             &plan,
@@ -6472,6 +9104,212 @@ mod pagination_rule_tests {
         })
     }
 
+    fn line_marks(page: &Page, index: usize) -> &[bool] {
+        let Fragment::Paragraph(p) = &page.fragments[index] else {
+            panic!("expected paragraph");
+        };
+        page.unobstructed_lines
+            .get(&p.line_key())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn page_debug_ignores_body_line_marks() {
+        let mut result = layout(vec![paragraph(1, 2, 20.0, json!({}))]);
+        let page = &mut result.pages[0];
+        assert!(!page.unobstructed_lines.is_empty());
+        let marked = format!("{page:?}");
+        page.unobstructed_lines.clear();
+        assert_eq!(marked, format!("{page:?}"));
+    }
+
+    fn split_cjk_layout(
+        anchor: Option<serde_json::Value>,
+    ) -> (Layout, impl Fn(&Layout, usize) -> Vec<f64>) {
+        use crate::display_list::Primitive;
+        use crate::display_list::build_display_list_value_from_resident_with_fonts as paint;
+
+        let mut fonts = ooxml_text::FontStore::new();
+        let bytes = include_bytes!("../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
+        let face = fonts
+            .register(betteroffice_fonts::decode(bytes, None, 64 << 20).unwrap())
+            .unwrap();
+        let chains = json!({"face|0|0": [face.to_u32()]});
+        let block = json!({
+            "kind": "paragraph", "id": "split", "attrs": {"alignment": "justify"},
+            "runs": [{"kind": "text", "text": "中文日本中文日本", "fontFamily": "Face",
+                      "fontSize": 12, "pmStart": 1, "pmEnd": 9}]
+        });
+        let request = json!({
+            "block": block, "maxWidth": 33.25, "fontChains": chains,
+            "authoritativeShaping": true, "defaults": {"fontFamily": "Face", "fontSize": 12}
+        });
+        let measure: serde_json::Value = serde_json::from_str(
+            &ooxml_text::measure_paragraph_json(&fonts, &request.to_string()).unwrap(),
+        )
+        .unwrap();
+        let height = measure["lines"][0]["lineHeight"].as_f64().unwrap();
+        let mut measured = Vec::new();
+        measured.extend(anchor);
+        measured.push(json!({"block": block, "measure": measure}));
+        let mut input = input(measured);
+        input.options.page_size = Some(Size {
+            w: 53.25,
+            h: 20.5 + 2.0 * height,
+        });
+        let layout = layout_document(&mut input).unwrap();
+        let extras = json!({"fontChains": chains}).to_string();
+        let advances = move |layout: &Layout, index: usize| {
+            let list = paint(&input, layout, &extras, &fonts).unwrap();
+            list.pages[index]
+                .primitives
+                .iter()
+                .filter_map(|p| match p {
+                    Primitive::GlyphRun(run) => Some(run.glyphs[0].advance),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        (layout, advances)
+    }
+
+    #[test]
+    fn zero_height_connector_prevents_cjk_stretch_only_on_the_crossed_line() {
+        let connector = json!({
+            "block": {
+                "kind": "shape", "id": "connector", "shapeType": "straightConnector1",
+                "width": 32, "height": 0, "children": [], "wrapType": "square",
+                "position": {"vertical": {"relativeTo": "page", "posOffset": 18}},
+                "stroke": {"width": 1, "color": "#000000"},
+                "geometryPath": [{"type": "move", "x": 0, "y": 0}, {"type": "line", "x": 1, "y": 0}]
+            },
+            "measure": {"kind": "shape", "width": 32, "height": 0}
+        });
+        let (layout, advances) = split_cjk_layout(Some(connector));
+        assert_eq!(advances(&layout, 0), [16.0, 16.0, 17.25, 16.0]);
+    }
+
+    #[test]
+    fn wrapping_group_with_overflowing_child_prevents_cjk_stretch_on_its_page() {
+        let group = json!({
+            "block": {
+                "kind": "shape", "id": "group", "shapeType": "group", "geometryPath": [],
+                "width": 32, "height": 4, "wrapType": "square",
+                "position": {"vertical": {"relativeTo": "bottomMargin", "posOffset": 0}},
+                "children": [{
+                    "id": "child", "shapeType": "line", "x": 0, "y": -12,
+                    "width": 32, "height": 0, "children": [],
+                    "stroke": {"width": 2, "color": "#000000"},
+                    "geometryPath": [{"type": "move", "x": 0, "y": 0}, {"type": "line", "x": 1, "y": 0}]
+                }]
+            },
+            "measure": {"kind": "shape", "width": 32, "height": 4}
+        });
+        let (layout, advances) = split_cjk_layout(Some(group));
+        assert_eq!(advances(&layout, 0), [16.0; 4]);
+        assert!(layout.pages[0].unobstructed_lines.is_empty());
+        assert_eq!(advances(&layout, 1), [17.25, 16.0, 16.0, 16.0]);
+    }
+
+    fn assert_other_page_marks_miss(replace: impl FnOnce(&mut Page, &Page)) {
+        let (mut layout, advances) = split_cjk_layout(None);
+        assert_eq!(advances(&layout, 0), [17.25, 16.0, 17.25, 16.0]);
+        assert_eq!(advances(&layout, 1), [17.25, 16.0, 16.0, 16.0]);
+        let [first, second] = &mut layout.pages[..] else {
+            panic!("expected a two-page paragraph");
+        };
+        replace(second, first);
+        assert_eq!(advances(&layout, 1), [16.0; 4]);
+    }
+
+    #[test]
+    fn replacing_fragments_from_another_page_cannot_reuse_marks() {
+        assert_other_page_marks_miss(|page, other| page.fragments.clone_from(&other.fragments));
+    }
+
+    #[test]
+    fn restored_page_ignores_another_pages_marks() {
+        assert_other_page_marks_miss(|page, other| {
+            page.unobstructed_lines
+                .clone_from(&other.unobstructed_lines);
+        });
+    }
+
+    #[test]
+    fn finalization_discards_misaligned_paragraph_marks() {
+        let mut input = input(vec![paragraph(1, 2, 20.0, json!({}))]);
+        let mut layout = layout_document(&mut input).unwrap();
+        let page = &mut layout.pages[0];
+        assert_eq!(line_marks(page, 0), [true; 2]);
+        page.fragments.push(page.fragments[0].clone());
+        finalize_body_lines(&mut layout.pages, &input.measured);
+        assert!(layout.pages[0].unobstructed_lines.is_empty());
+    }
+
+    #[test]
+    fn positioned_chart_excludes_earlier_lines_unless_explicitly_nonwrapping() {
+        for (wrap, clear) in [
+            (None, false),
+            (Some("unknown"), false),
+            (Some("square"), false),
+            (Some("none"), true),
+            (Some("behindDoc"), true),
+            (Some("inFrontOfText"), true),
+        ] {
+            let mut chart = json!({
+                "block": {
+                    "kind": "chart", "id": 2, "chart": {}, "width": 20, "height": 20,
+                    "position": {"vertical": {"relativeTo": "page", "posOffset": 10}}
+                },
+                "measure": {"kind": "chart", "width": 20, "height": 20}
+            });
+            if let Some(wrap) = wrap {
+                chart["block"]["wrapType"] = json!(wrap);
+            }
+            let result = layout(vec![paragraph(1, 3, 20.0, json!({})), chart]);
+            assert_eq!(
+                line_marks(&result.pages[0], 0),
+                [clear, true, true],
+                "{wrap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn final_page_bands_clear_only_overlapping_body_lines() {
+        let mut input = input(vec![paragraph(1, 3, 20.0, json!({}))]);
+        let mut layout = layout_document(&mut input).unwrap();
+        let page = &mut layout.pages[0];
+        assert_eq!(line_marks(page, 0), [true; 3]);
+        page.float_bands.push(PageFloatBand {
+            top: 30.0,
+            bottom: 50.0,
+            odd_page: None,
+        });
+        finalize_body_lines(&mut layout.pages, &input.measured);
+        assert_eq!(line_marks(&layout.pages[0], 0), [true, false, true]);
+    }
+
+    #[test]
+    fn floating_table_reflow_clears_only_the_moved_paragraphs_marks() {
+        let mut table = positioned_floating_table();
+        table["block"]["floating"] = json!({"vertAnchor": "page", "tblpY": 30});
+        table["measure"]["totalWidth"] = json!(180);
+        let result = layout(vec![
+            paragraph(1, 1, 20.0, json!({})),
+            paragraph(2, 1, 20.0, json!({})),
+            table,
+        ]);
+        let page = &result.pages[0];
+        let Fragment::Paragraph(moved) = &page.fragments[1] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(moved.y, 70.0);
+        assert_eq!(line_marks(page, 0), [true]);
+        assert!(line_marks(page, 1).is_empty());
+    }
+
     #[test]
     fn oversized_keep_lines_terminates_and_remains_visible() {
         let result = layout(vec![paragraph(1, 10, 40.0, json!({ "keepLines": true }))]);
@@ -6751,6 +9589,99 @@ mod pagination_rule_tests {
         ]);
         value.options.body_break_type = body;
         layout_document(&mut value).unwrap()
+    }
+
+    #[test]
+    fn an_unavailable_mark_font_requires_full_height() {
+        let fonts = crate::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let config = crate::measure_blocks::MeasurementConfig {
+            font_chains: std::collections::BTreeMap::from([("arial|0|0".to_owned(), vec![17])]),
+            defaults: json!({"fontFamily": "Arial", "fontSize": 12}),
+            authoritative_shaping: true,
+            ..Default::default()
+        };
+        let room = 250.0 / 15.0;
+        let mut value = input(vec![
+            paragraph(0, 1, 100.0 - room, json!({})),
+            json!({
+                "block": {"kind": "paragraph", "id": 1, "runs": [], "attrs": {
+                    "defaultFontFamily": "Arial", "defaultFontSize": 12,
+                    "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": 1.15}
+                }},
+                "measure": {"kind": "paragraph", "lines": [], "totalHeight": 0}
+            }),
+        ]);
+        value.options.document_has_notes = Some(false);
+        let LayoutBlock::Paragraph(mark) = &value.measured[1].block else {
+            unreachable!()
+        };
+        let extent = crate::measure_blocks::measure_paragraph(mark, 180.0, &config).unwrap();
+        let row = &extent.lines[0];
+        assert_eq!(row.synthetic_fallback, Some(true));
+        assert!(row.ascent + row.descent <= room && room < row.line_height);
+        value.measured[1].measure = BlockExtent::Paragraph(extent);
+        assert_eq!(layout_document(&mut value).unwrap().pages.len(), 2);
+    }
+
+    fn section_line() -> serde_json::Value {
+        json!({
+            "block": {"kind": "paragraph", "id": 1, "runs": [], "attrs": {
+                "spacing": {"lineRule": "auto", "lineUnit": "multiplier", "line": 1.5}
+            }},
+            "measure": {"kind": "paragraph", "totalHeight": 21, "lines": [{
+                "headRun": 0, "tailRun": 0, "headChar": 0, "tailChar": 0,
+                "width": 0, "ascent": 11, "descent": 3, "lineHeight": 21
+            }]}
+        })
+    }
+
+    #[test]
+    fn the_only_mark_in_a_continuous_section_fits_on_the_preceding_page() {
+        let result = layout_without_notes(vec![
+            paragraph(0, 1, 85.0, json!({})),
+            section_break("first", None),
+            section_line(),
+            section_break("middle", Some("continuous")),
+            paragraph(2, 1, 10.0, json!({})),
+        ]);
+        assert_eq!(page_paragraphs(&result), [vec![0, 1], vec![2]]);
+    }
+
+    #[test]
+    fn shifting_positions_across_a_column_break_matches_fresh_placement() {
+        let mut mark = section_line();
+        mark["block"]["pmStart"] = json!(8);
+        mark["block"]["pmEnd"] = json!(10);
+        let before = vec![
+            paragraph(0, 1, 20.0, json!({})),
+            json!({"block": {"kind": "pageBreak", "id": "p"}, "measure": {"kind": "pageBreak"}}),
+            paragraph(2, 1, 85.0, json!({})),
+            section_break("first", None),
+            json!({
+                "block": {"kind": "columnBreak", "id": "c", "pmStart": 7, "pmEnd": 8},
+                "measure": {"kind": "columnBreak"}
+            }),
+            mark,
+        ];
+        let mut after = before.clone();
+        after[0]["block"]["runs"][0]["text"] = json!("xx");
+        after[0]["measure"]["lines"][0]["tailChar"] = json!(2);
+        after[5]["block"]["pmStart"] = json!(9);
+        after[5]["block"]["pmEnd"] = json!(11);
+        let retained = assert_incremental_matches_full_with(
+            json!({"documentHasNotes": false, "bodyBreakType": "continuous",
+                   "columns": {"count": 2, "gap": 20}}),
+            before,
+            after,
+            &[0],
+        );
+        assert!(
+            retained
+                .checkpoints
+                .iter()
+                .any(|point| point.block_index == 2 && point.page_index == 1)
+        );
     }
 
     #[test]
