@@ -793,8 +793,8 @@ function hyperlinkKey(attributes: Attrs): string | null {
 const linkedPageReferenceRuns = new WeakMap<ComplexField, Run[]>();
 
 /**
- * The runs a page reference in a hyperlink was read from, with the text and look it shows now. A
- * tracked deletion holds that text alone, as a reader drops a deleted link with a field in it.
+ * The runs a page reference in a hyperlink was read from, with the text and look it shows now. In a
+ * tracked deletion, and in a tracked change without a link, that text alone: reading drops a field there.
  */
 function savedPageReferenceRuns({ payload, attributes }: EmbedItem, format: RunFormatter): Run[] | undefined {
   const source = asString(payload.linkRuns);
@@ -807,7 +807,8 @@ function savedPageReferenceRuns({ payload, attributes }: EmbedItem, format: RunF
     return undefined;
   }
   const shown = createTextRun(asString(payload.displayText) || '', attributes, format);
-  if (!attributes.ins && attributes.del && asObject(attributes.del)?.isMovePair !== true) return [shown];
+  const deleted = !attributes.ins && attributes.del && asObject(attributes.del)?.isMovePair !== true;
+  if (deleted || !attributes.hyperlink) return [shown];
   const holdsText = (item: RunContent) => item.type === 'text';
   const first = runs.findIndex(run => run.content.some(holdsText));
   return runs.flatMap((run, index): Run[] => {

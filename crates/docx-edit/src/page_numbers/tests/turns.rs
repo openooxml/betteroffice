@@ -175,7 +175,12 @@ fn act(peer: &mut Peer, action: Move, numbers: &mut Numbers) -> Option<&'static 
             return None;
         };
         let start = view[..first].rfind('\n').map_or(0, |at| at + 1);
-        let end = last + view[last..].find('\n').unwrap();
+        let mut end = last + view[last..].find('\n').unwrap();
+        // A number that Enter moved to a line of its own goes with its title.
+        let after = end + 1 + view[end + 1..].find('\n').unwrap();
+        if !view[last..end].contains('#') && matches!(&view[end + 1..after], "#" | "\t#") {
+            end = after;
+        }
         let cut = match how {
             Way::FromPrevious if start == 0 => return None,
             Way::ToNext => start..end + 1,

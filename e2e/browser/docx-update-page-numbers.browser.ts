@@ -53,7 +53,7 @@ test('the menu of a contents line updates its page numbers in one undoable step'
   await page.goto('/?format=docx&peerless=1');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'contents.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await fixture() });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   const line = (id: number) => page.locator(`.canvas-page-mirror .layout-paragraph[data-para-id="0000000${id}"]`).first();
   await expect(line(1)).toContainText('98');
   await expect(line(2)).toContainText('99');

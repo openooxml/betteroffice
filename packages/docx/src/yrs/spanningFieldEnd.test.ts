@@ -1072,7 +1072,7 @@ test('editing a TOC entry twice keeps the PAGEREF result after the label', async
     for (const label of ['ENTRYONE', 'ENTRYTWO']) {
       const xml = await editAndSave(source, session => {
         insertInText(session, label, 1, ' LONGER ');
-        insertInText(session, label[0] + ' LONGER ', 8, 'LABEL ');
+        insertInText(session, label[0] + ' LONGER ', 9, 'LABEL ');
       }, fullWrite);
       const expected = source.replace(label, label[0] + ' LONGER LABEL ' + label.slice(1));
       expect(inspect(xml)).toEqual(inspect(expected));

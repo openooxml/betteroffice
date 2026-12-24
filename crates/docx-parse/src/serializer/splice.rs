@@ -5776,11 +5776,9 @@ mod tests {
     fn format_edit_keeps_the_source_when_a_simple_field_leaves_the_field_opened_before_it() {
         let open = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
         let line = "<w:ins w:id=\"1\" w:author=\"A\"><w:fldSimple w:instr=\"PAGE\"/></w:ins>";
-        let dropped = format_edit(
-            &format!("<w:p>{open}{line}</w:p>"),
-            &format!("<w:p>{line}{open}</w:p>"),
-        );
-        assert_eq!(dropped.unwrap_err(), ["w:fldSimple"]);
+        let source = format!("<w:p>{open}{line}</w:p>");
+        let written = format!("<w:p>{line}{open}</w:p>");
+        assert_eq!(format_edit(&source, &written).unwrap_err(), ["w:fldSimple"]);
         let source = format!("<w:p>{HEAD}{line}{open}</w:p>");
         let written = format!("<w:p>{BOLD_HEAD}{line}{open}</w:p>");
         assert_eq!(format_edit(&source, &written).unwrap(), written);

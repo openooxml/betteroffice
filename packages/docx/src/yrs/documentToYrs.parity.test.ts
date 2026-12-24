@@ -513,7 +513,7 @@ describe('DOCX engine seeding', () => {
       expect(numbers).toEqual([...shown, ...shown, ...shown]);
       expectEquivalentStories(engine, projected);
       expectEquivalentStories(engine, hydrated);
-      expect(seedClocks(engine)).toEqual(seedClocks(projected));
+      expect([...seedClocks(engine).values()]).toEqual([...seedClocks(projected).values()]);
     } finally {
       for (const session of sessions) session.destroy();
     }
