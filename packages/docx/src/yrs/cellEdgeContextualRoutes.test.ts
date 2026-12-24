@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 import { parseDocx } from '../docx';
 import { createDocx } from '../docx/rezip';
-import { toBytes } from '../docx/rezip/parts';
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { buildResidentRegionLayoutRequest } from '../editor/computeLayout';
 import type { LayoutBlock, TableBlock } from '../layout/pagination/types';
@@ -233,15 +233,26 @@ test('a document without its original buffer keeps spacing just like createDocx'
   }
 });
 
-test('known_limit_inserted_table_row_lacks_the_default_paragraph_spacing_until_reopened', async () => {
-  const bytes = contextualTable('', 'implicit paragraph defaults');
-  const height = (session: YrsSession | ResidentEngineSession, document: Document) => {
-    const { input, extras } = layoutInputs(session, document);
-    session.layoutDocumentWithRegionsRetainedJson(input);
-    const frame = applyFrameDelta(null, decodeFrameDelta(session.buildDisplayListFrame(extras, 0)));
-    return frameGeometry(frame, [0])[0]!.rows[0]!.height;
-  };
-  for (const createSession of [createYrsSession, createResidentEngineSession]) {
+function insertedRowHeight(session: YrsSession | ResidentEngineSession, document: Document) {
+  const { input, extras } = layoutInputs(session, document);
+  session.layoutDocumentWithRegionsRetainedJson(input);
+  const frame = applyFrameDelta(null, decodeFrameDelta(session.buildDisplayListFrame(extras, 0)));
+  return frameGeometry(frame, [0])[0]!.rows[0]!.height;
+}
+
+const reopenedRowHeight = 29.761;
+const implicitDefaults = () => contextualTable('', 'implicit paragraph defaults');
+const existingTable = () => contextualTable(row('<w:p/>'), 'implicit paragraph defaults');
+for (const [title, createSession, fixture, liveHeight] of [
+  ['an inserted table row keeps its height across save and reopen from bytes',
+    createYrsSession, implicitDefaults, reopenedRowHeight],
+  ['known_limit_parsed_inserted_table_row_lacks_default_spacing_until_reopened',
+    createResidentEngineSession, implicitDefaults, 16.667],
+  ['an inserted table row keeps its height without a styles part', createYrsSession, withoutStyles, undefined],
+  ['a row inserted into an opened table keeps its height across save and reopen', createYrsSession, existingTable, undefined],
+] as const) {
+  test(title, async () => {
+    const bytes = fixture();
     const session = await createSession();
     try {
       let document: Document;
@@ -252,24 +263,43 @@ test('known_limit_inserted_table_row_lacks_the_default_paragraph_spacing_until_r
         document = session.openDocx(bytes, true).document;
       }
       const { paraId } = session.paragraphs('body')[0]!;
-      const story = session.insertTable({ story: 'body', paraId, offset: 0 }, 1, 1).createdStoryIds[0]!;
+      const inserted = fixture === existingTable
+        ? session.insertRow({ story: 'body', tableIndex: 0, row: 0, column: 0 }, 'above')
+        : session.insertTable({ story: 'body', paraId, offset: 0 }, 1, 1);
+      const story = inserted.createdStoryIds[0]!;
       session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'X');
-      expect(height(session, document)).toBeCloseTo(16.667, 2);
+      const live = insertedRowHeight(session, document);
+      if (liveHeight !== undefined) expect(live).toBeCloseTo(liveHeight, 2);
       const saved = 'saveDocument' in session
         ? new Uint8Array(await session.saveDocument(undefined, [], { full: false }))
         : (await saveYrsDocx(session)).bytes;
       const reopened = await createYrsSession();
       try {
         const host = reopened.openDocx(saved, true).document;
-        expect(height(reopened, host)).toBeCloseTo(29.761, 2);
+        const expected = liveHeight === undefined ? live : reopenedRowHeight;
+        expect(insertedRowHeight(reopened, host)).toBeCloseTo(expected, 2);
       } finally {
         reopened.destroy();
       }
     } finally {
       session.destroy();
     }
+  });
+}
+
+function withoutStyles(): Uint8Array {
+  const source = readDocxContainer(contextualTable('').slice().buffer);
+  const parts = new Map<string, Uint8Array>();
+  for (const path of source.paths()) {
+    if (path === 'word/styles.xml') continue;
+    if (path === '[Content_Types].xml' || path === 'word/_rels/document.xml.rels') {
+      parts.set(path, toBytes(source.text(path)!.replace(/<[^<>]*styles\.xml[^<>]*\/>/g, '')));
+    } else {
+      parts.set(path, source.file(path)!);
+    }
   }
-});
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
 
 const cases: [string, string, number[], number[][], boolean?][] = [
   ['trimmed', row(spaced).repeat(16), indices(16), Array(16).fill(trimmed)],

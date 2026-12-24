@@ -31,8 +31,9 @@ All editors of one file share one file session in one app process:
   autosave.
 - The app holds the WOPI lock for the session. A save leader (the earliest
   connected editor whose token can write and stays valid) signs host calls
-  such as lock refresh and save. Leadership hands over when the leader leaves
-  or their token nears expiry.
+  such as lock refresh and save. Leadership hands over when the leader leaves,
+  when their token nears expiry, or when the host refuses their save and
+  accepts another editor's.
 - When the last editor leaves, the app flushes pending edits before it
   unlocks. A crash loses at most the edits since the last autosave, unless
   the optional journal is on (see Security).
@@ -175,7 +176,21 @@ opens the editor. It is held in server memory for the session and sent to
 the host as the `access_token` query parameter on WOPI calls. It is never
 put in app URLs or page HTML, never written to disk, and log output redacts
 it from URLs. Do not add proxies that log request bodies between the host
-and the app.
+and the app. After a user leaves, the server uses their token only until the
+edits open at that moment are saved and the file is unlocked. When no other
+editor is there, it repeats that save for up to 30 minutes, even if the host
+refuses it at first, as long as the token is valid.
+
+If no connected editor can write for longer, the server tries to save
+pending edits five minutes and again 15 seconds before access expires.
+After expiry, reopen the document from the host to continue editing.
+
+Access is checked again while a document is open. Every five minutes, and
+after a reconnect, the app asks the host about each user with that user's
+own token. A user the host refuses for two minutes is out: the text stays on
+screen and unsaved edits can be downloaded. A user who may only read becomes
+a viewer, until the host allows writing again. If the host fails to answer,
+nothing changes.
 
 Journal: `WOPI_JOURNAL_DIR` is off by default because it keeps document
 data at rest on the app server. When set, the journal for a file stores
@@ -193,7 +208,10 @@ reason `externalChange`, displaying the host's current file. The original
 file is not overwritten. If recovery or the upload fails, opening fails
 and the journal stays on disk for a later retry. A normally recovered
 journal is deleted on clean session close once no unsaved edits remain;
-a broken journal is kept. Only enable it if you accept document data on
+a broken journal is kept. Set it on a server that several people use:
+without it, edits the host has not stored yet are lost when the app
+restarts, or when the host takes no save for 30 minutes after the last
+editor has left. Only enable it if you accept document data on
 that volume, protect the volume like the documents themselves, and delete
 journal data with the same retention rules as the files.
 
@@ -277,8 +295,9 @@ end to end with this app.
 6. After setting the URLs, run `occ richdocuments:activate-config`.
    Nextcloud caches discovery, so rerun the command after changing the
    app's address or version.
-7. Open a DOCX, XLSX or PPTX file and check viewing, editing, save and a
-   second user joining.
+7. Open a DOCX, XLSX or PPTX file and check that you can view, edit and
+   save it, that a second user can join and that Close returns you to the
+   file list.
 
 Known limitations versus a Collabora server:
 
@@ -291,6 +310,11 @@ Known limitations versus a Collabora server:
   (unverified, based on the design notes for this integration).
 - New-file and template flows go through the host's own flow and then open
   with `editnew`; check your templates after setup (unverified).
+- When a share is changed to read-only in Nextcloud, that takes effect the
+  next time the user opens the file. Until then Nextcloud answers saves made
+  with that user's token with a server error. The automatic save may use this
+  token for everybody, so the whole document can stay unsaved, with "Save
+  failed" on the page, until that user closes it or another editor saves it.
 
 The compose file in `apps/wopi/deploy/nextcloud.compose.yml` wires a
 throwaway Nextcloud plus this app for a smoke test. After first start,
@@ -329,10 +353,9 @@ WOPI_ACCESS_TOKEN_EXPIRATION = 30 * 60  # seconds
      those are the only formats this app opens, and listing more offers
      users files that then fail to open.
    - `WOPI_ACCESS_TOKEN_EXPIRATION` is in seconds; the manual's example is
-     30 minutes. Keep it at or above that while users edit: when a token
-     expires the app hands save leadership to another editor with a valid
-     token, and a lone editor whose token expired cannot save until they
-     reopen the file.
+     30 minutes. Keep it at or above that while users edit. As expiry
+     approaches, another eligible editor takes over saving if available.
+     Once their token expires, users must reopen the file from Seafile.
 3. Restart Seafile (restart the Seahub service or container) and open a
    DOCX, XLSX or PPTX file to check view and edit.
 

@@ -100,7 +100,7 @@ async function openDocument(page: Page, editDelayMs = 0) {
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await documentBytes(),
   });
-  const canvas = page.locator('[data-docx-worker-editor] [data-page-id] canvas').first();
+  const canvas = page.locator('[data-docx-worker-editor] canvas[data-page-id]').first();
   await expect(canvas).toBeVisible({ timeout: 60_000 });
   const bounds = await canvas.boundingBox();
   if (!bounds) throw new Error('Document canvas is unavailable');

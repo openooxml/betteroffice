@@ -54,7 +54,8 @@ pub struct DroppedStructure {
 /// A save's diagnostics: the text warnings and the typed values the save reports.
 #[derive(Clone, Debug, Default)]
 pub struct S13SaveReport {
-    /// Every diagnostic as text, as [`super::write_docx_s13_with_warnings`] returns them.
+    /// Every diagnostic as text. [`super::write_docx_s13_with_warnings`] returns them without what
+    /// a save without paragraph identities drops.
     pub warnings: Vec<String>,
     /// Paragraphs kept as their source bytes, counted per part.
     pub kept_unchanged: BTreeMap<String, u32>,
@@ -175,6 +176,7 @@ pub struct SerializerContext {
     rendered_page_breaks: Vec<bool>,
     chart_drawings: HashMap<String, String>,
     group_drawings: HashMap<String, String>,
+    pub(crate) svg_blips: HashMap<String, String>,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,
@@ -246,6 +248,7 @@ impl SerializerContext {
             rendered_page_breaks: Vec::new(),
             chart_drawings: HashMap::new(),
             group_drawings: HashMap::new(),
+            svg_blips: HashMap::new(),
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
             kept_unchanged: BTreeMap::new(),

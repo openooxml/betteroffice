@@ -145,7 +145,12 @@ export type DocxExportInline = {
   /** Revision attribution; only the markup view carries any. */
   revisions: DocxInlineRevision[];
 } & (
-  | { kind: 'text'; text: string }
+  | {
+      kind: 'text';
+      text: string;
+      /** The text as a reader sees it, present only where a symbol font changes it. */
+      displayText?: string;
+    }
   | { kind: 'tab' }
   | { kind: 'break'; breakType: 'line' | 'page' | 'column' }
   | { kind: 'noteReference'; noteKind: 'footnote' | 'endnote'; noteId: string; story: string | null }
@@ -169,6 +174,15 @@ export type DocxExportInline = {
       drawing: DocxDrawing | null;
     }
   | { kind: 'contentControl'; control: DocxControlMetadata; inlines: DocxExportInline[] }
+  | {
+      kind: 'equation';
+      /** The equation as LaTeX without dollar signs, null when it cannot be read. */
+      latex: string | null;
+      /** Its letters in reading order, without their structure. */
+      text: string;
+      /** On a line of its own. */
+      display: boolean;
+    }
   | { kind: 'unsupported'; element: string; altText: string | null; drawing: DocxDrawing | null }
 );
 
@@ -213,7 +227,8 @@ export type DocxExportDiagnostic = ExportDiagnostic<DocxExportDiagnosticCode, Do
 /**
  * What to export. `revisionView` is required; `stories` defaults to `['body']`,
  * `includeFormatting` to `true`, `maxBlocks` to 10,000 (at most 1,000,000; every nested block
- * counts) and `maxBytes` to 8,388,608 (1,024 to 67,108,864, measured on the compact JSON).
+ * counts) and `maxBytes` to 8,388,608 (1,024 to 67,108,864, measured on the compact JSON
+ * for structured exports and on the Markdown text for Markdown exports).
  */
 export interface DocxExportOptions {
   revisionView: DocxRevisionView;
@@ -226,6 +241,11 @@ export interface DocxExportOptions {
 /** `maxBytes` bounds the Markdown text; the default and range are the export's. */
 export interface DocxMarkdownOptions {
   maxBytes?: number;
+  /**
+   * Defaults to true. Set to false to omit numbered block comments and leave `anchors` empty.
+   * Neighbouring lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+   */
+  blockMarkers?: boolean;
 }
 
 /**

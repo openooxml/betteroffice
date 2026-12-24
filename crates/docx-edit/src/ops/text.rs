@@ -655,7 +655,7 @@ fn plain_delete_span(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props);
+            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }

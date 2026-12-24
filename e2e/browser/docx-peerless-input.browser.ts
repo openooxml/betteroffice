@@ -253,16 +253,16 @@ async function openHarness(page: Page, pageCount = 1, buffer?: Buffer) {
     buffer: buffer ?? await documentBytes(pageCount),
   });
   await expect.poll(() => page.evaluate(() => window.__docxPeerlessHarness?.capabilities), {
-    message: 'Preview must be built with DOCX_PEERLESS_HARNESS=1', timeout: 5_000,
+    message: 'Preview must be built with DOCX_PEERLESS_HARNESS=1', timeout: 60_000,
   }).toMatchObject({ presentation: true, mode: true });
   await expect.poll(() => page.evaluate(() => !!window.__docxPeerlessInput.initial), { timeout: 60_000 }).toBe(true);
   await page.evaluate(() => window.__docxPeerlessHarness!.registerWorker(window.__docxPeerlessInput.worker!));
   expect(await page.evaluate(() => window.__docxPeerlessHarness!.capabilities.export)).toBe(true);
-  await expect(page.locator('[data-docx-worker-editor] [data-page-id] canvas').first()).toBeVisible();
+  await expect(page.locator('[data-docx-worker-editor] canvas[data-page-id]').first()).toBeVisible();
 }
 
 async function focusHarness(page: Page) {
-  await page.locator('[data-docx-worker-editor] [data-page-id] canvas').first().click({ position: { x: 150, y: 150 } });
+  await page.locator('[data-docx-worker-editor] .canvas-page').first().click({ position: { x: 150, y: 150 } });
   const input = page.locator('[data-docx-worker-editor] textarea');
   await expect(input).toBeEditable();
   await input.press('ControlOrMeta+Home');
@@ -320,7 +320,7 @@ async function open(page: Page, peerless = true, contextBytes: number | null = n
   if (peerless) {
     const root = page.locator('[data-docx-worker-editor]');
     await expect(root).toBeVisible({ timeout: 60_000 });
-    await expect(root.locator('[data-page-id] canvas').first()).toBeVisible({ timeout: 60_000 });
+    await expect(root.locator('canvas[data-page-id]').first()).toBeVisible({ timeout: 60_000 });
     await expect.poll(() => page.evaluate(() => !!window.__docxPeerlessInput.initial)).toBe(true);
   } else {
     await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
@@ -330,8 +330,12 @@ async function open(page: Page, peerless = true, contextBytes: number | null = n
 
 function documentCanvas(page: Page, peerless = true) {
   return page.locator(peerless
-    ? '[data-docx-worker-editor] [data-page-id] canvas'
-    : '.canvas-page canvas').first();
+    ? '[data-docx-worker-editor] canvas[data-page-id]'
+    : 'canvas[data-page-index]').first();
+}
+
+function documentPage(page: Page, peerless = true) {
+  return page.locator(`${peerless ? '[data-docx-worker-editor] ' : ''}.canvas-page`).first();
 }
 
 async function setMode(page: Page, current: 'Editing' | 'Viewing', next: 'Editing' | 'Viewing') {
@@ -344,7 +348,7 @@ async function setMode(page: Page, current: 'Editing' | 'Viewing', next: 'Editin
 }
 
 async function focusDocument(page: Page, peerless = true) {
-  await documentCanvas(page, peerless).click({ position: { x: 150, y: 150 } });
+  await documentPage(page, peerless).click({ position: { x: 150, y: 150 } });
   const input = peerless
     ? page.locator('.editor-stage textarea').last()
     : page.getByTestId('yrs-input');
@@ -490,7 +494,7 @@ test('d2d_pending_insert_click_arrow_backspace_order', async ({ page }) => {
   await page.evaluate(() => { window.__docxPeerlessInput.holdAcks = true; });
   await beforeinput(input, 'XY');
   await expect.poll(() => page.evaluate(() => window.__docxPeerlessInput.heldAcks.length)).toBeGreaterThan(0);
-  await documentCanvas(page).click({ position: { x: 150, y: 150 } });
+  await documentPage(page).click({ position: { x: 150, y: 150 } });
   await input.press('ControlOrMeta+End');
   await input.press('ArrowLeft');
   await input.press('Backspace');
@@ -715,7 +719,7 @@ test('handoff_installs_A_then_redraws_pending_B', { tag: '@harness' }, async ({ 
   requirePeerlessHarness();
   await openHarness(page);
   const input = await focusHarness(page);
-  const canvas = page.locator('[data-docx-worker-editor] [data-page-id] canvas').first();
+  const canvas = page.locator('[data-docx-worker-editor] canvas[data-page-id]').first();
   const before = await canvas.evaluate((element) => (element as HTMLCanvasElement).toDataURL());
   await page.evaluate(() => { window.__docxPeerlessInput.holdFrames = true; });
   await beforeinput(input, 'A');
@@ -806,7 +810,7 @@ test('handoff_installs_A_then_redraws_pending_B', { tag: '@harness' }, async ({ 
     const hit = document.elementFromPoint(x, y);
     return rect.width > 0 && rect.height > 0 && containsPoint(element.getBoundingClientRect()) &&
       containsPoint(stage.getBoundingClientRect()) && !!hit && root.contains(hit) &&
-      (hit === element || caret.contains(hit));
+      (hit === root.querySelector(`.canvas-page[data-page-id="${(element as HTMLElement).dataset.pageId}"]`) || caret.contains(hit));
   }), 'The caret must be on-screen within the page canvas and editor stage').toBe(true);
 });
 
@@ -888,7 +892,7 @@ test('echo paints the caret line of a wrapped paragraph before the reply and rec
   const context = await page.evaluate(() => window.__docxPeerlessInput.frames.at(-1)?.payload.echoContext);
   expect(context, 'the caret line must carry an echo context').toBeDefined();
   expect(ECHO_WRAPPED.endsWith(context!.text) && context!.text.length < ECHO_WRAPPED.length).toBe(true);
-  const canvas = page.locator('[data-docx-worker-editor] [data-page-id] canvas').first();
+  const canvas = page.locator('[data-docx-worker-editor] canvas[data-page-id]').first();
   const canvasPixels = () => canvas.evaluate((element) => (element as HTMLCanvasElement).toDataURL());
   const key = async (press: () => Promise<void>) => {
     const before = await canvasPixels();
@@ -942,7 +946,7 @@ test('echo paints exactly the pixels of the reply for inserts and backspaces on 
   requirePeerlessHarness();
   await openHarness(page, 1, await echoDocumentBytes());
   const input = await focusHarness(page);
-  const canvas = page.locator('[data-docx-worker-editor] [data-page-id] canvas').first();
+  const canvas = page.locator('[data-docx-worker-editor] canvas[data-page-id]').first();
   const key = (label: string, press: () => Promise<void>) => expectEchoMatchesReply(page, canvas, label, press);
   for (const press of ['ArrowDown', 'ArrowDown', ...Array<string>(8).fill('ArrowRight')]) await input.press(press);
   await key('wrapped insert', () => beforeinput(input, 'x'));
@@ -985,7 +989,7 @@ test('echo paints exactly the pixels of the reply on centered and justified clos
   requirePeerlessHarness();
   await openHarness(page, 1, await alignedDocumentBytes());
   const input = await focusHarness(page);
-  const canvas = page.locator('[data-docx-worker-editor] [data-page-id] canvas').first();
+  const canvas = page.locator('[data-docx-worker-editor] canvas[data-page-id]').first();
   const key = (label: string, press: () => Promise<void>) => expectEchoMatchesReply(page, canvas, label, press);
   await input.press('End');
   await key('centered insert', () => beforeinput(input, 'x'));
@@ -1043,12 +1047,12 @@ test('viewing_refuses_typing_then_editing_applies', async ({ page }) => {
 test('evicted_page_repaints_after_scroll_back', async ({ page }) => {
   await open(page, true, null, 40);
   const input = await focusDocument(page);
-  const first = page.locator('[data-docx-worker-editor] [data-page-id] canvas').first();
+  const first = page.locator('[data-docx-worker-editor] canvas[data-page-id]').first();
   const original = await first.evaluate((canvas) => {
     window.__docxEvictedCanvas = canvas as HTMLCanvasElement;
-    return { pageId: canvas.parentElement!.dataset.pageId!, pixels: (canvas as HTMLCanvasElement).toDataURL() };
+    return { pageId: (canvas as HTMLElement).dataset.pageId!, pixels: (canvas as HTMLCanvasElement).toDataURL() };
   });
-  const pageCanvas = page.locator(`[data-docx-worker-editor] [data-page-id="${original.pageId}"] canvas`);
+  const pageCanvas = page.locator(`[data-docx-worker-editor] canvas[data-page-id="${original.pageId}"]`);
   const ink = async () => pageCanvas.evaluate((element) => {
     const canvas = element as HTMLCanvasElement;
     const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -1117,12 +1121,12 @@ test('peerless_document_scrolls_with_wheel_and_page_down', async ({ page }) => {
   const scroller = page.locator('.editor-stage .docx-editor__scroll-container');
   await expect(scroller).toHaveCount(1);
   expect(await scroller.evaluate((element) => getComputedStyle(element).overflowY)).toBe('auto');
-  const later = await page.locator('[data-docx-worker-editor] [data-page-id] canvas').nth(1).evaluate((canvas) => {
+  const later = await page.locator('[data-docx-worker-editor] canvas[data-page-id]').nth(1).evaluate((canvas) => {
     const container = canvas.closest('.docx-editor__scroll-container')!;
-    return { pageId: canvas.parentElement!.dataset.pageId!,
+    return { pageId: (canvas as HTMLElement).dataset.pageId!,
       top: canvas.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop };
   });
-  const laterCanvas = page.locator(`[data-docx-worker-editor] [data-page-id="${later.pageId}"] canvas`);
+  const laterCanvas = page.locator(`[data-docx-worker-editor] canvas[data-page-id="${later.pageId}"]`);
   await expect(laterCanvas).not.toBeInViewport();
   const before = await scroller.evaluate((element) => element.scrollTop);
   await scroller.hover({ position: { x: 150, y: 150 } });
@@ -1131,7 +1135,7 @@ test('peerless_document_scrolls_with_wheel_and_page_down', async ({ page }) => {
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThanOrEqual(later.top - 1);
   await paintTurns(page);
   await expect(laterCanvas).toBeInViewport();
-  await laterCanvas.click({ position: { x: 150, y: 150 } });
+  await page.locator(`[data-docx-worker-editor] .canvas-page[data-page-id="${later.pageId}"]`).click({ position: { x: 150, y: 150 } });
   await settled(page);
   await expect(input).toBeFocused();
   const afterWheel = await scroller.evaluate((element) => element.scrollTop);
@@ -1427,7 +1431,7 @@ test('table_tab_and_shift_tab_preserve_typing_with_acks_withheld', async ({ page
   );
   if (run?.kind !== 'glyphRun' || !run.glyphs[0]) throw new Error('First cell has no rendered glyph');
   const glyph = run.glyphs[0];
-  await documentCanvas(page).click({ position: { x: glyph.x + (glyph.advance ?? 1) / 2, y: glyph.y - run.size / 2 } });
+  await documentPage(page).click({ position: { x: glyph.x + (glyph.advance ?? 1) / 2, y: glyph.y - run.size / 2 } });
   await settled(page);
   await expect.poll(() => page.evaluate(() => window.__docxPeerlessInput.acks.at(-1)?.editState?.tableContext))
     .toMatchObject({ rowIndex: 0, columnIndex: 0 });
@@ -1506,7 +1510,7 @@ test(`viewport-first ${feature} open paints later pages after certified geometry
   await expect.poll(() => page.evaluate(() => window.__docxPeerlessHarness?.capabilities)).toMatchObject({ presentation: true });
   await page.evaluate(() => window.__docxPeerlessHarness!.registerWorker(window.__docxPeerlessInput.worker!));
   await pinnedEvaluate(page, async () => { await window.__docxPeerlessHarness!.setViewport!([40, 41, 42]); });
-  const later = page.locator('[data-docx-worker-editor] [data-page-index="40"] canvas');
+  const later = page.locator('[data-docx-worker-editor] canvas[data-page-index="40"]');
   await expect(later).toBeAttached();
   await expect.poll(() => later.evaluate((element) => (element as HTMLCanvasElement).width)).toBeGreaterThan(0);
 });

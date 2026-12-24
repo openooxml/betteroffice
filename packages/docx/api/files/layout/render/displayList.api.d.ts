@@ -450,6 +450,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
     glyphs: PositionedGlyph[];
     /** Regular face painted heavier when a requested bold face is unavailable. */
     syntheticBold?: boolean;
+    /** Upright fallback face sheared when a requested italic face is unavailable. */
+    syntheticItalic?: boolean;
     echo?: {
         x: number;
         right: number;

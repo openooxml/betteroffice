@@ -259,6 +259,10 @@ test('a WASM-bound DOCX can apply tracked edits and export markup or accepted Ma
     const markup = await document.exportMarkdown({ revisionView: 'markup', maxBlocks: 100 });
     const accepted = await document.exportMarkdown({ revisionView: 'accepted' });
     if (!markup.ok || !accepted.ok) throw new Error('Expected Markdown');
+    const unmarked = await document.exportMarkdown({ revisionView: 'accepted' }, { blockMarkers: false });
+    expect(accepted.content.markdown).toContain('docx-export:');
+    expect(unmarked).toMatchObject({ ok: true, content: { anchors: [], markdown: expect.stringContaining('million') } });
+    expect(JSON.stringify(unmarked)).not.toContain('docx-export:');
     expect(markup.content.markdown).toMatch(/<del[^>]*>\*\*4\.2\*\*<\/del>/);
     expect(markup.content.markdown).toMatch(/<ins[^>]*>\*\*5\*\*<\/ins>/);
     const acceptedText = accepted.content.markdown.replaceAll('**', '');

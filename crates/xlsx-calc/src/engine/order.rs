@@ -5,12 +5,13 @@
 //! over each row or column of formulas it spans, so a range over many
 //! formulas costs a few edges rather than one per formula.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use hashbrown::{HashMap, HashSet};
+use std::collections::VecDeque;
 
 use xlsx_model::{CellRange, SheetId};
 
 use super::{Key, key};
-use crate::graph::DepGraph;
+use crate::graph::{DepGraph, SpillRead};
 
 /// one unit of the evaluation order.
 #[derive(Debug, PartialEq)]
@@ -25,6 +26,9 @@ pub(super) enum Step {
 /// to the lowest key, so a set without cycles keeps the order kahn's sort over
 /// its cells gives it.
 pub(super) fn topo_order(graph: &DepGraph, recompute: &HashSet<Key>) -> Vec<Step> {
+    if recompute.is_empty() {
+        return Vec::new();
+    }
     let network = Network::build(graph, recompute);
     let components = Components::find(&network.reads);
     network.sequence(&components)
@@ -42,6 +46,21 @@ struct Network {
 
 impl Network {
     fn build(graph: &DepGraph, recompute: &HashSet<Key>) -> Self {
+        let mut spills = SpillLines::default();
+        Self::build_with(
+            graph,
+            recompute,
+            move |lines, reader, sheet, range, edges| {
+                spills.link(graph, lines, reader, sheet, range, edges);
+            },
+        )
+    }
+
+    fn build_with(
+        graph: &DepGraph,
+        recompute: &HashSet<Key>,
+        mut link_spills: impl FnMut(&Lines<'_>, u32, SheetId, CellRange, &mut Edges),
+    ) -> Self {
         let mut keys: Vec<Key> = recompute.iter().copied().collect();
         keys.sort_unstable();
         let mut edges = Edges {
@@ -61,13 +80,7 @@ impl Network {
                     continue;
                 };
                 lines.link(reader, sheet, range, &mut edges);
-                for (anchor_sheet, anchor) in graph.spill_sources(sheet, range) {
-                    if let Some(source) = lines.id(key(anchor_sheet, anchor))
-                        && source != reader
-                    {
-                        edges.push(reader, source);
-                    }
-                }
+                link_spills(&lines, reader, sheet, range, &mut edges);
             }
         }
         Self {
@@ -234,6 +247,88 @@ impl Lines<'_> {
             let line = Line::new((sheet, false, col), len, |index: u32| run[index as usize]);
             line.link(reader, span, &mut self.trees, edges);
             at += len;
+        }
+    }
+}
+
+/// the recomputed anchors spilling over each column, by first row, and the
+/// segment trees over the columns some range covers more than one of.
+#[derive(Default)]
+struct SpillLines {
+    columns: HashMap<LineKey, Vec<(u32, u32)>>,
+    trees: HashMap<LineKey, u32>,
+}
+
+impl SpillLines {
+    fn link(
+        &mut self,
+        graph: &DepGraph,
+        lines: &Lines<'_>,
+        reader: u32,
+        sheet: SheetId,
+        range: CellRange,
+        edges: &mut Edges,
+    ) {
+        if lines.keys.len() <= 16 {
+            for (id, &at) in lines.keys.iter().enumerate() {
+                if at.0 == sheet
+                    && id as u32 != reader
+                    && let Some(spill) = graph.spill_of(sheet, super::cell_of(at))
+                    && spill.overlaps(&range)
+                {
+                    edges.push(reader, id as u32);
+                }
+            }
+            return;
+        }
+        let mut spills = graph.sheet_spills(sheet);
+        if spills.len() <= 1 {
+            if let Some((anchor, spill)) = spills.next()
+                && spill.overlaps(&range)
+                && let Some(source) = lines.id(key(sheet, anchor))
+                && source != reader
+            {
+                edges.push(reader, source);
+            }
+            return;
+        }
+        for read in graph.spill_reads(sheet, range) {
+            let (col, entries) = match read {
+                SpillRead::Run(col, entries, _) => (col, entries),
+                SpillRead::One(spill) => {
+                    if let Some(source) = lines.id(spill.anchor)
+                        && source != reader
+                    {
+                        edges.push(reader, source);
+                    }
+                    continue;
+                }
+            };
+            let line_key = (sheet, col == range.start.col, col);
+            // ids follow key order, so filtering preserves (first row, id) order.
+            let column = self.columns.entry(line_key).or_insert_with(|| {
+                entries
+                    .iter()
+                    .filter_map(|s| lines.id(s.anchor).map(|id| (s.first(), id)))
+                    .collect()
+            });
+            let row = |entry: &(u32, u32)| {
+                #[cfg(test)]
+                crate::graph::SPILL_CHECKS.set(crate::graph::SPILL_CHECKS.get() + 1);
+                entry.0
+            };
+            let mut first = column.partition_point(|s| row(s) < range.start.row);
+            let last = column.partition_point(|s| row(s) <= range.end.row);
+            let line = Line::new(line_key, column.len(), |i: u32| column[i as usize].1);
+            let at = lines.keys[reader as usize];
+            if at.0 == sheet
+                && let Some(own) = graph.spill_of(sheet, super::cell_of(at))
+                && let Ok(pos) = column[first..last].binary_search(&(own.start.row, reader))
+            {
+                line.link(reader, (first, first + pos), &mut self.trees, edges);
+                first += pos + 1;
+            }
+            line.link(reader, (first, last), &mut self.trees, edges);
         }
     }
 }
@@ -437,5 +532,203 @@ impl Components {
 
     fn nodes(&self, component: usize) -> &[u32] {
         &self.nodes[self.starts[component]..self.starts[component + 1]]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::holders;
+    use crate::graph::SPILL_CHECKS;
+    use xlsx_model::{Cell, CellRef, Sheet, Workbook};
+
+    fn scanned(graph: &DepGraph, recompute: &HashSet<Key>) -> Network {
+        Network::build_with(graph, recompute, |lines, reader, sheet, range, edges| {
+            for (s, anchor) in graph.spill_sources(sheet, range) {
+                if let Some(source) = lines.id(key(s, anchor))
+                    && source != reader
+                {
+                    edges.push(reader, source);
+                }
+            }
+        })
+    }
+
+    fn put(sheet: &mut Sheet, at: CellRef, formula: &str) {
+        sheet.set_cell(
+            at,
+            Cell {
+                formula: Some(formula.into()),
+                ..Cell::default()
+            },
+        );
+    }
+
+    #[test]
+    fn spill_order_matches_scanning_rectangles() {
+        let mut wb = Workbook::default();
+        let mut sheet = Sheet::new("Main");
+        let anchor = CellRef::new(20, 0);
+        for row in 0..=20 {
+            put(&mut sheet, CellRef::new(row, 0), "SUM(B22:C22)");
+        }
+        sheet.set_array_formula(anchor, CellRange::new(anchor, CellRef::new(30, 1)));
+        wb.sheets.push(sheet);
+        let graph = DepGraph::build(&wb);
+        for rows in [20, 21] {
+            let set = (0..rows).map(|row| (SheetId(0), row, 0)).collect();
+            let old = scanned(&graph, &set);
+            let expected = old.sequence(&Components::find(&old.reads));
+            assert_eq!(topo_order(&graph, &set), expected);
+        }
+
+        for seed in 1..=320u32 {
+            let mut state = seed;
+            let mut pick = |limit: u32| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state % limit
+            };
+            let mut wb = Workbook::default();
+            for name in ["Main", "Data"] {
+                let mut sheet = Sheet::new(name);
+                for (row, formula) in ["B2", "B1", "SUM(B1:B4)", "1"].into_iter().enumerate() {
+                    let at = CellRef::new(row as u32, 0);
+                    put(&mut sheet, at, formula);
+                    sheet.set_array_formula(at, CellRange::new(at, CellRef::new(at.row, 1)));
+                }
+                for row in 4..32 {
+                    let at = CellRef::new(row, pick(5));
+                    let r = pick(42) + 1;
+                    let formula = match pick(10) {
+                        0 => format!("C{r}"),
+                        1 => "SUM(D:D)".into(),
+                        2 => format!("SUM({r}:{r})"),
+                        3 => "SUM(A1:XFD1048576)".into(),
+                        4 => format!("SUM(Data!F1:F{r})"),
+                        5 => format!("SUM(F{}:G{})", row + 1, row + 4),
+                        6 => format!("SUM(B{r}:H{})", r + pick(12)),
+                        7 => format!("XFD{r}"),
+                        _ => "1".into(),
+                    };
+                    put(&mut sheet, at, &formula);
+                    if pick(5) != 0 {
+                        let col = match pick(10) {
+                            0 => 16_383,
+                            1 => at.col + 64,
+                            2 => at.col + 63,
+                            _ => at.col + pick(8),
+                        };
+                        let start = CellRef::new(row - pick(4), at.col - pick(at.col + 1));
+                        let end = CellRef::new(row + pick(11), col);
+                        sheet.set_array_formula(at, CellRange::new(start, end));
+                    }
+                    if pick(3) == 0 {
+                        let other = CellRef::new(row, 5);
+                        put(&mut sheet, other, "1");
+                        sheet.set_array_formula(other, CellRange::new(other, CellRef::new(row, 8)));
+                    }
+                }
+                wb.sheets.push(sheet);
+            }
+            let graph = DepGraph::build(&wb);
+            for (sheet, range, _, _) in graph.edges() {
+                let mut expected: Vec<_> = graph
+                    .spill_sources(sheet, range)
+                    .map(|(s, at)| key(s, at))
+                    .collect();
+                let mut actual: Vec<_> = graph
+                    .spill_reads(sheet, range)
+                    .flat_map(|read| match read {
+                        SpillRead::One(spill) => std::slice::from_ref(spill),
+                        SpillRead::Run(_, entries, span) => &entries[span],
+                    })
+                    .map(|s| s.anchor)
+                    .collect();
+                expected.sort_unstable();
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "{seed} at {sheet:?} {range:?}");
+            }
+            let mut keys: Vec<_> = graph.formula_cells().map(|(s, c)| key(s, c)).collect();
+            keys.sort_unstable();
+            for limit in [100, 55, 10] {
+                let set = keys.iter().copied().filter(|_| pick(100) < limit).collect();
+                let old = scanned(&graph, &set);
+                let expected = old.sequence(&Components::find(&old.reads));
+                assert_eq!(topo_order(&graph, &set), expected, "{seed} at {limit}%");
+            }
+            for col in [1, 5, 7, 68, 16_383] {
+                let sheet = SheetId(pick(2));
+                let at = CellRef::new(pick(42), col);
+                let mut expected = vec![key(sheet, at)];
+                for (s, anchor) in graph.spill_sources(sheet, CellRange::new(at, at)) {
+                    if anchor != at {
+                        expected.push(key(s, anchor));
+                    }
+                }
+                let mut actual: Vec<_> = holders(&graph, sheet, at).collect();
+                expected.sort_unstable();
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "{seed} at {at:?}");
+            }
+        }
+    }
+
+    fn totals(rows: u32, width: u32, total: fn(CellRange) -> String) -> (DepGraph, HashSet<Key>) {
+        let mut wb = Workbook::default();
+        let mut sheet = Sheet::new("Main");
+        let formula = format!("SEQUENCE(1,{width})");
+        for row in 0..rows {
+            let at = CellRef::new(row, 0);
+            put(&mut sheet, at, &formula);
+            let range = CellRange::new(at, CellRef::new(row, width - 1));
+            sheet.set_array_formula(at, range);
+            put(&mut sheet, CellRef::new(row, width), &total(range));
+        }
+        wb.sheets.push(sheet);
+        let graph = DepGraph::build(&wb);
+        let set = graph.formula_cells().map(|(s, c)| key(s, c)).collect();
+        (graph, set)
+    }
+
+    #[test]
+    fn empty_order_skips_references() {
+        let (graph, _) = totals(xlsx_model::progress::EVERY, 2, |_| "B1".into());
+        xlsx_model::progress::set_hook(Some(|| panic!("walked references")));
+        assert!(topo_order(&graph, &HashSet::new()).is_empty());
+        xlsx_model::progress::set_hook(None);
+    }
+
+    #[test]
+    fn a_row_total_has_one_spill_edge_across_all_64_columns() {
+        let (graph, set) = totals(200, 64, |range| format!("SUM({})", range.to_a1()));
+        let network = Network::build(&graph, &set);
+        let old = scanned(&graph, &set);
+        assert_eq!(network.reads.targets.len(), old.reads.targets.len());
+        for row in 0..200 {
+            let anchor = 2 * row;
+            let (cell, spills) = network.reads.of(anchor + 1).split_first().unwrap();
+            assert_eq!(*cell, anchor as u32);
+            assert_eq!(spills, &[anchor as u32]);
+        }
+    }
+
+    #[test]
+    fn running_spill_totals_have_a_logarithmic_budget_per_row() {
+        const ROWS: usize = 2_000;
+        let (graph, set) = totals(ROWS as u32, 3, |r| format!("SUM(B$1:C{})", r.end.row + 1));
+        SPILL_CHECKS.set(0);
+        let network = Network::build(&graph, &set);
+        let work = SPILL_CHECKS.replace(0) + network.reads.targets.len();
+        let bound = ROWS * 8 * ROWS.next_power_of_two().ilog2() as usize;
+        assert!(
+            work < bound,
+            "{work} >= {bound}: only B is searched, eight probes or edges per level per row \
+             for both pairs of bounds, tree construction and both sides of each span"
+        );
+        let old = scanned(&graph, &set);
+        let direct = SPILL_CHECKS.replace(0) + old.reads.targets.len();
+        assert!(direct > 10 * bound, "{direct} vs {bound}");
     }
 }

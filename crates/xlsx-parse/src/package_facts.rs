@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use xlsx_model::CellRef;
 
 use crate::chart::{chart_user_shapes_path, relationship_part_path};
+use crate::package::normalized_part_name;
 use crate::{PreservedPackage, SheetVisibility, SourceSheetKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,12 +97,12 @@ pub(crate) fn any_uncached_formula(package: &PreservedPackage) -> bool {
 /// The chart parts, plus the relationship part and `c:userShapes` part of each
 /// chart that has user shapes, which drawing it also reads.
 pub(crate) fn chart_part_indices(package: &PreservedPackage) -> Vec<usize> {
-    let mut paths: HashSet<&str> = package
+    let mut paths: HashSet<String> = package
         .original_workbook
         .sheets
         .iter()
         .flat_map(|sheet| &sheet.charts)
-        .map(|chart| chart.part.trim_start_matches('/'))
+        .map(|chart| normalized_part_name(&chart.part))
         .collect();
     paths.extend(package.content_types.iter().filter_map(|entry| {
         entry
@@ -112,16 +113,15 @@ pub(crate) fn chart_part_indices(package: &PreservedPackage) -> Vec<usize> {
                     .any(|known| kind.eq_ignore_ascii_case(known))
             })
             .and_then(|_| entry.attribute("PartName"))
-            .map(|path| path.trim_start_matches('/'))
+            .map(normalized_part_name)
     }));
     let mut indices: Vec<usize> = package
         .parts
         .iter()
         .enumerate()
         .filter_map(|(index, (path, _))| {
-            let path = path.trim_start_matches('/');
-            let conventional = path.to_ascii_lowercase();
-            (paths.contains(path)
+            let conventional = normalized_part_name(path);
+            (paths.contains(&conventional)
                 || (conventional.starts_with("xl/charts/")
                     && conventional.ends_with(".xml")
                     && !conventional.contains("/_rels/")))
@@ -136,8 +136,8 @@ pub(crate) fn chart_part_indices(package: &PreservedPackage) -> Vec<usize> {
             .part_bytes(&rels)
             .and_then(|bytes| chart_user_shapes_path(path, chart, bytes))
         {
-            related.insert(shapes);
-            related.insert(rels);
+            related.insert(normalized_part_name(&shapes));
+            related.insert(normalized_part_name(&rels));
         }
     }
     let reads: Vec<usize> = package
@@ -145,7 +145,7 @@ pub(crate) fn chart_part_indices(package: &PreservedPackage) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(index, (path, _))| {
-            related.contains(path.trim_start_matches('/')) && !indices.contains(index)
+            related.contains(&normalized_part_name(path)) && !indices.contains(index)
         })
         .map(|(index, _)| index)
         .collect();
@@ -307,7 +307,10 @@ impl<'a> PackageFactsView<'a> {
             FactsSource::Facts(facts) => facts
                 .charts
                 .iter()
-                .find(|(part, _)| part.trim_start_matches('/') == path.trim_start_matches('/'))
+                .find(|(part, _)| {
+                    part.trim_start_matches('/')
+                        .eq_ignore_ascii_case(path.trim_start_matches('/'))
+                })
                 .map(|(_, bytes)| bytes.as_slice()),
         }
     }

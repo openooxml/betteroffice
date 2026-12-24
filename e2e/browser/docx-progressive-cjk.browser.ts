@@ -82,7 +82,7 @@ async function open(browser: Browser, whole: boolean): Promise<Opened> {
     await page.locator('input[type=file]').last().setInputFiles({
       name: 'progressive-cjk.docx', mimeType: 'application/octet-stream', buffer: await documentBytes(),
     });
-    const canvas = page.locator('.paged-editor__page canvas').first();
+    const canvas = page.locator('canvas[data-page-index]').first();
     await expect(canvas).toBeVisible({ timeout: 45_000 });
     await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false', { timeout: 45_000 });
     await expect(page.locator('.canvas-page-mirror').first()).toContainText(japanese);
@@ -132,11 +132,11 @@ test('typing a new CJK script refreshes the fonts with sliced faces', async ({ p
   await page.locator('input[type=file]').last().setInputFiles({
     name: 'progressive-cjk.docx', mimeType: 'application/octet-stream', buffer: await documentBytes(),
   });
-  const canvas = page.locator('.paged-editor__page canvas').first();
+  const canvas = page.locator('canvas[data-page-index]').first();
   await expect(canvas).toBeVisible({ timeout: 45_000 });
   await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false', { timeout: 45_000 });
   const opened = requests.filter((path) => /\/slices(-[\w-]+)?\.json$/.test(path)).length;
-  await canvas.click({ position: { x: 200, y: 200 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 200, y: 200 } });
   await page.keyboard.insertText('\ud55c\uae00');
   await expect.poll(() => requests.filter((path) => /\/slices(-[\w-]+)?\.json$/.test(path)).length, { timeout: 30_000 })
     .toBeGreaterThan(opened);

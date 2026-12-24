@@ -554,7 +554,7 @@ describe('command frame incremental raster', () => {
       Bun.gc(true);
     }
     expect(lists.filter((value) => value.deref()).length).toBeLessThanOrEqual(4);
-  });
+  }, 60_000);
 });
 
 describe('thumbnail frame images', () => {

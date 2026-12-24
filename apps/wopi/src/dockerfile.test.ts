@@ -42,7 +42,6 @@ function copies(stageLines: string[]): CopyEntry[] {
 }
 
 const RUNTIME_ALLOWED = new Set([
-  "/app/apps/wopi/package.json",
   "/app/apps/wopi/src",
   "/app/apps/wopi/web/dist",
   "/app/packages/docx/src",
@@ -50,10 +49,14 @@ const RUNTIME_ALLOWED = new Set([
   "/app/packages/fonts/assets",
   "/app/packages/fonts/dist/remote.js",
   "/app/packages/fonts-cjk/assets",
+  "/app/packages/fonts-intl/assets",
+  "/app/packages/fonts-latin/assets",
   "/app/packages/pptx/src",
   "/app/packages/pptx/tsconfig.json",
   "/app/packages/xlsx/src",
   "/app/packages/xlsx/tsconfig.json",
+  "/app/shared/clipboard-picture/imageHeader.ts",
+  "/app/shared/collaboration-errors.ts",
   "/app/shared/collaboration-limits.ts",
   "/app/shared/collaboration-pipe",
   "/app/shared/fontCdnDiagnostics.ts",
@@ -237,6 +240,16 @@ describe("apps/wopi/Dockerfile", () => {
     }
   });
 
+  test("runtime copies the assets of every font package", () => {
+    const all = stages(readDockerfile());
+    const entries = copies(all[all.length - 1]!);
+    const packages = readdirSync(join(repoRoot, "packages")).filter((dir) => dir.startsWith("fonts"));
+    expect(packages.length).toBeGreaterThan(1);
+    for (const dir of packages) {
+      expect(entries).toContainEqual({ source: `/app/packages/${dir}/assets`, dest: `./packages/${dir}/assets` });
+    }
+  });
+
   test("test files are pruned before the runtime copy", () => {
     const source = readDockerfile();
     expect(source).toContain("*.test.");
@@ -305,21 +318,38 @@ describe("apps/wopi/Dockerfile", () => {
     }
   });
 
-  test("runtime code and assets are root owned and read only before switching to bun", () => {
+  test("runtime code and assets are root owned and read only, and no step stores them a second time", () => {
     const all = stages(readDockerfile());
+    const joined = (lines: string[]) => lines.join("\n").replace(/[ \t]*\\\n[ \t]*/g, " ");
     const runtime = all[all.length - 1]!;
     for (const line of runtime.filter((line) => /^COPY\s/i.test(line))) {
       expect(line).toContain("--chown=root:root");
     }
-    const text = runtime.join("\n").replace(/[ \t]*\\\n[ \t]*/g, " ");
+    const text = joined(runtime);
     expect(text).not.toContain("--chown=bun");
-    expect(text).toContain("chown -R root:root /app && chmod -R a-w /app");
-    expect(text).toContain("mkdir -p /data && chown bun:bun /data");
+
+    const build = joined(all[0]!);
+    const readOnly = /^RUN chmod -R a-w (.+)$/m.exec(build)![1]!.split(" ")
+      .map((path) => new Bun.Glob(path.startsWith("/") ? path : `/app/${path}`));
+    for (const { source } of copies(runtime)) {
+      const parents = source.split("/").map((_, index, parts) => parts.slice(0, index + 1).join("/"));
+      const covered = parents.some((path) => readOnly.some((glob) => glob.match(path)));
+      expect({ source, covered }).toEqual({ source, covered: true });
+    }
+    expect(build.indexOf("RUN chmod -R a-w")).toBeGreaterThan(build.lastIndexOf("-delete"));
+
+    expect(text.split("\n").filter((line) => line.startsWith("RUN "))).toEqual([
+      "RUN bun install --production --frozen-lockfile --filter @betteroffice/wopi && find /app ! -type l -perm /222 -exec chmod a-w {} +",
+      "RUN find /app -type d -perm /222 -exec chmod a-w {} + && mkdir -p /data && chown bun:bun /data",
+    ]);
     expect(text).toMatch(/^USER bun$/m);
-    const permissions = text.indexOf("chmod -R a-w /app");
-    expect(text.lastIndexOf("\nCOPY ")).toBeLessThan(permissions);
-    expect(text.indexOf("bun install --production")).toBeLessThan(permissions);
-    expect(permissions).toBeLessThan(text.indexOf("\nUSER bun\n"));
+    const directories = text.indexOf("RUN find /app -type d");
+    expect(text.lastIndexOf("\nCOPY ")).toBeLessThan(directories);
+    expect(directories).toBeLessThan(text.indexOf("\nUSER bun\n"));
+  });
+
+  test("the image leaves out the uncompressed font sources", () => {
+    expect(stages(readDockerfile())[0]).toContain('RUN find /app/packages/fonts/assets -name "*.ttf" -delete');
   });
 
   test("runtime stage is non-root with port, volume, proof key default and healthcheck", () => {

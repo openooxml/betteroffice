@@ -21,6 +21,15 @@ from ._betteroffice_docx import (
     LayoutError,
     MAX_PIXMAP_DIM,
     MAX_PIXMAP_PIXELS,
+    Page,
+    PageChart,
+    PageChartSeries,
+    PageImage,
+    PageParagraph,
+    PageTable,
+    PageTableCell,
+    PageTableRow,
+    Pages,
     Paragraph,
     ParseError,
     PdfExport,
@@ -63,6 +72,15 @@ __all__ = [
     "LayoutError",
     "MAX_PIXMAP_DIM",
     "MAX_PIXMAP_PIXELS",
+    "Page",
+    "PageChart",
+    "PageChartSeries",
+    "PageImage",
+    "PageParagraph",
+    "PageTable",
+    "PageTableCell",
+    "PageTableRow",
+    "Pages",
     "Paragraph",
     "ParagraphKey",
     "ParseError",
@@ -249,8 +267,14 @@ class Document:
         include_formatting: bool = True,
         max_blocks: int = 10_000,
         max_bytes: int = 8_388_608,
+        block_markers: bool = True,
     ) -> "dict[str, Any]":
         """``export_structured`` rendered as Markdown with source anchors.
+
+        Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
+
+        Only direct Markdown export includes the text of text boxes and the state
+        of empty checkbox and drop-down fields and empty checkbox controls.
 
         Returns ``{"markdown", "anchors", "diagnostics", "truncated"}``.
         """
@@ -260,6 +284,7 @@ class Document:
             include_formatting=include_formatting,
             max_blocks=max_blocks,
             max_bytes=max_bytes,
+            block_markers=block_markers,
         )
 
     def list_content_controls(
@@ -336,6 +361,18 @@ class Document:
         header_footer scope needs the owning part's relationship id in ``part``.
         """
         self._inner.register_image(rel_id, _as_bytes(data), scope=scope, part=part)
+
+    def read_pages(self, start: int = 0, limit: "int | None" = None) -> Pages:
+        """What stands on each page, without drawing it.
+
+        ``start`` is a zero-based page index; past the end it gives no pages and
+        the right ``page_count``. ``limit=None`` reads every page from ``start``.
+        Every call lays the whole document out once, so read the pages you need
+        in one call. A font that is missing is measured with another one, which
+        can move page breaks: a ``RuntimeWarning`` names it, unless it is a
+        symbol or maths font.
+        """
+        return self._inner.read_pages(start, limit)
 
     def render_png(self, target: PngTarget, *, scale: float = 1.0) -> Png:
         return self._inner.render_png(target, scale=scale)

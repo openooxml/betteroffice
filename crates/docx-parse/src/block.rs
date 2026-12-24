@@ -563,6 +563,13 @@ impl StoryParser<'_, '_> {
         let properties = element.child("w", "trPr");
         let mut formatting = parse_document_table_row_properties(properties);
         let property_changes = parse_table_row_property_changes(properties, formatting.as_ref());
+        if let Some(margins) = crate::table::parse_cell_margins(
+            element
+                .child("w", "tblPrEx")
+                .and_then(|pr| pr.child("w", "tblCellMar")),
+        ) {
+            formatting.get_or_insert_with(Default::default).cell_margins = Some(margins);
+        }
         if let Some(formatting) = formatting
             .as_mut()
             .filter(|value| value.hidden == Some(true))
@@ -584,6 +591,10 @@ impl StoryParser<'_, '_> {
             }),
             property_changes,
             structural_change: parse_table_row_structural_change(properties),
+            structural_deletion: properties
+                .filter(|pr| pr.child("w", "ins").is_some())
+                .and_then(|pr| pr.child("w", "del"))
+                .map(crate::table::parse_change_info),
             formatting,
             cells: Vec::new(),
             leading_bookmarks: None,
@@ -1525,6 +1536,52 @@ mod tests {
             closing.content[0],
             ParagraphContent::Inline(InlineNode::BookmarkEnd(_))
         ));
+    }
+
+    #[test]
+    fn row_revisions_round_trip_before_property_changes() {
+        use crate::serializer::{SerializerContext, SerializerDeterminism, serialize_table_row};
+
+        let ins = r#"<w:ins w:id="7" w:author="Alice"/>"#;
+        let del = r#"<w:del w:id="8" w:author="Carol"/>"#;
+        let change = concat!(
+            r#"<w:trPrChange w:id="9" w:author="Bob">"#,
+            "<w:trPr><w:cantSplit/></w:trPr></w:trPrChange>"
+        );
+        let row = |marks: &str| format!("<w:tr><w:trPr>{marks}</w:trPr></w:tr>");
+        let pair = row(&format!("{ins}{del}{change}"));
+        let blocks = parse(&format!(
+            r#"<w:body xmlns:w="w"><w:tbl>{pair}{}{}</w:tbl></w:body>"#,
+            row(ins),
+            row(del)
+        ));
+        let BlockContent::Table(table) = &blocks[0] else {
+            panic!("table")
+        };
+        let mut context = SerializerContext::new(&SerializerDeterminism {
+            seed: "0".repeat(64),
+            now: "2000-01-01T00:00:00.000Z".to_owned(),
+        })
+        .unwrap();
+        let mut serialize = |row: &TableRow| serialize_table_row(row, &mut context).unwrap();
+        let paired = &table.rows[0];
+        let json = serde_json::to_value(paired).unwrap();
+        assert_eq!(json["structuralChange"]["type"], "tableRowInsertion");
+        assert_eq!(json["structuralChange"]["info"]["author"], "Alice");
+        assert_eq!(json["structuralDeletion"]["author"], "Carol");
+        assert_eq!(serialize(paired), pair);
+        for (single, mark) in table.rows[1..].iter().zip([ins, del]) {
+            let json = serde_json::to_value(single).unwrap();
+            assert!(json.get("structuralDeletion").is_none());
+            assert_eq!(serialize(single), row(mark));
+        }
+
+        let mut deleted = table.rows[2].clone();
+        deleted.structural_deletion = Some(paired.structural_change.as_ref().unwrap().info.clone());
+        assert_eq!(serialize(&deleted), row(del));
+        deleted.structural_change = None;
+        deleted.structural_deletion = paired.structural_deletion.clone();
+        assert_eq!(serialize(&deleted), row(del));
     }
 
     #[test]

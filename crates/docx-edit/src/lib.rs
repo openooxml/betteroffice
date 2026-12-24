@@ -105,6 +105,7 @@ mod style_languages;
 pub use resident_font::{ResidentFontError, decode_resident_font};
 mod op;
 mod ops;
+pub mod page_read;
 mod paragraph_patch_plan;
 mod part_metadata;
 mod peer_bootstrap;
@@ -1018,15 +1019,21 @@ struct WorkCounts {
     provenance_story_scans: AtomicU64,
 }
 
+#[derive(Clone, Default)]
+struct SavedRevisionIds {
+    ledger: BTreeMap<u32, Option<String>>,
+    held_version: Option<DocumentVersion>,
+}
+
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
-    joined_seed_clients: OnceCell<BTreeSet<u64>>,
+    joined_seed_clients: OnceCell<BTreeMap<u64, u32>>,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
-    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
+    saved_revision_ids: Mutex<SavedRevisionIds>,
     direct_batches: AtomicBool,
     direct_batches_applied: AtomicU64,
     host_edit_depth: Arc<AtomicU32>,
@@ -2410,6 +2417,14 @@ impl EditingDoc {
         }
     }
 
+    pub(crate) fn has_notes(&self) -> bool {
+        let revisions = self.story_revisions.lock().unwrap();
+        revisions
+            .live_projection_roots
+            .keys()
+            .any(|root| root.starts_with("fn:") || root.starts_with("en:"))
+    }
+
     /// The story revision of the last commit that changed `story_id` by more
     /// than inserting plain text, if any did.
     pub(crate) fn story_mark(&self, story_id: &str) -> Option<u64> {
@@ -2656,8 +2671,8 @@ impl EditingDoc {
     }
 
     fn decode_remote_state_vector_v1(&self, bytes: &[u8]) -> EditResult<StateVector> {
-        if self.joined_seed_clients.get().is_some() {
-            update_chunks::validate_peer_state_vector(bytes)?;
+        if let Some(seed_clients) = self.joined_seed_clients.get() {
+            update_chunks::validate_peer_state_vector(bytes, seed_clients)?;
         }
         StateVector::decode_v1(bytes)
             .map_err(|error| EditError::InvalidStateVector(error.to_string()))
@@ -2689,6 +2704,16 @@ impl EditingDoc {
             .iter()
             .map(|chunk| self.decode_remote_update_v1(chunk.as_ref()))
             .collect::<EditResult<Vec<_>>>()?;
+        if let Some(seed_clients) = self.joined_seed_clients.get().filter(|_| chunks.len() > 1) {
+            let whole = yrs::merge_updates_v1(chunks)
+                .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+            update_chunks::validate_peer_update(
+                &whole,
+                seed_clients,
+                self.client_id,
+                self.own_clock(),
+            )?;
+        }
         self.integrate_updates(updates, UpdateOrigin::Remote)
     }
 
