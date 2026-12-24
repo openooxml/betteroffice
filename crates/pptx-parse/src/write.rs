@@ -1810,15 +1810,7 @@ fn patch_slide(
         .and_then(|common| common.child_mut("spTree"))
         .ok_or_else(|| write_error(part, "slide has no shape tree"))?;
     patch_shape_children(
-        tree,
-        shapes,
-        &mut ids,
-        theme,
-        &prefixes,
-        part,
-        elements,
-        sink,
-        budget,
+        tree, shapes, &mut ids, theme, &prefixes, part, elements, sink, budget,
     )?;
     Ok(detach_connectors(tree, ids.removed))
 }
@@ -2056,15 +2048,7 @@ fn patch_shape_children(
                             )
                         })?;
                     patch_shape(
-                        element,
-                        patch,
-                        ids,
-                        theme,
-                        prefixes,
-                        part,
-                        elements,
-                        sink,
-                        budget,
+                        element, patch, ids, theme, prefixes, part, elements, sink, budget,
                     )?;
                 }
             }
