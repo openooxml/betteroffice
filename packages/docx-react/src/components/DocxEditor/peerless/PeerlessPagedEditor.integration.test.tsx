@@ -632,6 +632,39 @@ for (const backward of [false, true]) {
   });
 }
 
+test('a_collapsed_selection_in_a_header_or_note_shows_the_caret_at_its_focus', async () => {
+  let selected = false;
+  const editor = await mount(true, false, false, candidate => ({
+    identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
+    layoutRevision: candidate.payload.layoutRevision,
+    pages: [0, 1].map(pageIndex => ({ page: { pageId: String(pageIndex + 1), pageIndex },
+      bounds: { x: 0, y: pageIndex * 64, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] })),
+    caret: null, selectionFocus: { x: 30, y: 64, width: 1, height: 20 },
+    selectionRects: selected ? [{ x: 0, y: 64, width: 30, height: 20 }] : [],
+  }));
+  const editState = editor.binding.viewStore.getSnapshot().editState!;
+  const cases = [
+    { story: 'hf:rId1', page: 1, left: '30px' },
+    { story: 'hf:rId1', page: 0 },
+    { story: 'hf:rId1', page: 1, anchor: 0 },
+    { story: 'hf:rId1', page: 1, selected: true },
+    { story: 'fn:2', page: 0, left: '30px' },
+    { story: 'body', page: 1 },
+    { story: 'body:cell', page: 1 },
+  ];
+  for (const [turn, { story, page: opened, anchor = 1, left, ...shown }] of cases.entries()) {
+    fireEvent.keyDown(editor.textarea, { key: 'ArrowRight', code: 'ArrowRight' });
+    await waitFor(() => { expect(editor.commands).toHaveLength(turn + 1); });
+    await editor.acknowledge(turn, 'applied', {
+      selection: { anchor: { story, paraId: 'worker', offset: anchor }, focus: { story, paraId: 'worker', offset: 1 } },
+      editState: { ...editState, activePart: { kind: 'header', section: 'final', page: opened, story } },
+    });
+    selected = shown.selected ?? false;
+    editor.present(frame(turn + 2, editor.commands[turn]!.seq));
+    expect(caretAt(editor.container.querySelector<HTMLElement>('[data-docx-caret]'))?.left, JSON.stringify(cases[turn])).toBe(left);
+  }
+});
+
 test('synthetic_composition_payload_commits_and_recovers_through_paged_editor', async () => {
   const editor = await mount();
   fireEvent.compositionStart(editor.textarea);

@@ -29,6 +29,8 @@ pub use formatting::{
     NumberFormatMutation, PreservedCellFormat, StylePatch, StyleProperty, TextWrapping,
     VerticalAlignment,
 };
+#[doc(hidden)]
+pub use input::date_input;
 pub use input::{
     ParsedInput, cell_state_for_input, cell_state_for_input_no_eval, cell_state_from_parsed,
     is_formula_source, parse_input, parse_input_with_context, parse_input_with_separators,

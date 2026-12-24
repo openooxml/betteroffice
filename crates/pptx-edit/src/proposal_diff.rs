@@ -12,6 +12,7 @@ use crate::deck::{
 };
 use crate::inherit::{SlideContext, record_inherited};
 use crate::proposals::shape_text;
+use crate::story::story_east_asian_fonts_by_id;
 use crate::{
     DeckSession, DeckSnapshot, EditError, EditResult, ParagraphSnapshot, Proposal, ProposalChange,
     ProposalChangeKind, ProposalEdit, ProposalResult, SHAPES, SLIDES, ShapeSnapshot, SlideScope,
@@ -198,12 +199,16 @@ impl DeckSession {
         proposal.stale_targets = stale_targets;
         let preview = self.preview_doc_with_edits(&proposal.edits)?;
         let (changes, comment_flavor, comments) = {
+            let live = self.doc.transact();
             let txn = preview.doc.transact();
+            let faces = |txn: &yrs::Transaction<'_>, story: &str| {
+                story_east_asian_fonts_by_id(txn, story).ok()
+            };
             let mut changes = Vec::with_capacity(targets.len());
             for ((slide_id, shape_id), (before, old_text)) in targets.iter().zip(before) {
                 let (after, new_text) =
                     scoped_capture(&txn, &preview.package, slide_id, shape_id.as_deref())?;
-                changes.push(ProposalChange {
+                let mut change = ProposalChange {
                     slide_id: slide_id.clone(),
                     shape_id: shape_id.clone(),
                     before,
@@ -213,7 +218,9 @@ impl DeckSession {
                     kind: None,
                     before_index: None,
                     after_index: None,
-                });
+                };
+                change.mark_changed_face(|story| faces(&live, story) != faces(&txn, story));
+                changes.push(change);
             }
             (changes, snapshot_flavor(&txn)?, snapshot_comments(&txn)?)
         };
@@ -448,7 +455,7 @@ fn scoped_capture<T: ReadTxn>(
                 &required_map(txn, crate::STORIES)?,
                 txn,
                 shape_id,
-                &mut HashSet::new(),
+                &mut Default::default(),
                 Some(&theme),
                 &context.source_nodes_by_id(),
             )?;

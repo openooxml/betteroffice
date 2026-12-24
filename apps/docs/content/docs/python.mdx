@@ -215,6 +215,8 @@ structured content or Markdown with the version it was read at, and
 `export_pptx_structured(data)` reads bytes as a snapshot. Records carry anchors
 and source provenance, hidden slides and shapes, notes and comments are keyword
 options, and every omission is listed in `diagnostics`.
+When a symbol font changes what a reader sees, Markdown uses the run's
+`displayText`.
 
 `comments()` returns the deck's comments, and `comment_flavor` identifies the
 legacy or modern format. Modern comments support replies and resolved status in

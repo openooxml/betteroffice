@@ -1054,7 +1054,7 @@ describe('workbook session viewer', () => {
       onSave={saved} onReady={(value) => { api = value; }} />);
     await opened();
     await waitFor(() => expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('=SUM(B1:C1)'));
-    expect(call.cellInputs).toHaveBeenCalledWith(0, 'A1');
+    expect(call.cellInputs).toHaveBeenCalledWith(0, 'A1', { decimal: '.', group: ',' });
     expect(api.commands.getState('bold').enabled).toBe(false);
     expect(api.commands.getState('exportPng').enabled).toBe(false);
     expect(api.commands.getState('proposalsPanel').enabled).toBe(false);

@@ -1075,6 +1075,62 @@ fn omitted_columns(row: &RowData, key: &str) -> OpResult<usize> {
     Ok(count as usize)
 }
 
+fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
+    let mut ends = vec![0; rows];
+    for anchor in anchors {
+        for end in &mut ends[anchor.row..anchor.row + anchor.rowspan] {
+            *end = (*end).max(anchor.column + anchor.colspan);
+        }
+    }
+    ends
+}
+
+fn resize_omissions(
+    row: &mut RowData,
+    end: usize,
+    range: std::ops::Range<usize>,
+    replacement: usize,
+    grid: &[Any],
+) -> OpResult<()> {
+    let skips = [
+        ("gridBefore", "widthBefore", 0),
+        ("gridAfter", "widthAfter", end),
+    ];
+    for (key, width, start) in skips {
+        let count = omitted_columns(row, key)?;
+        let left = range.start.max(start);
+        let overlap = range.end.min(start + count).saturating_sub(left);
+        if overlap == 0 || (replacement > 0 && overlap != range.len()) {
+            continue;
+        }
+        let count = count - overlap + replacement;
+        let mut fmt = match row.tr_pr.remove("_originalFormatting") {
+            Some(Any::Map(map)) => (*map).clone(),
+            _ => HashMap::new(),
+        };
+        row.tr_pr.remove(key);
+        let measurement = row.tr_pr.remove(width).or(fmt.remove(width));
+        fmt.remove(key);
+        if count > 0 {
+            fmt.insert(key.to_owned(), Any::Number(count as f64));
+            if let Some(Any::Map(mut value)) = measurement
+                && value.get("type") != Some(&Any::from("pct"))
+            {
+                if value.get("type") == Some(&Any::from("dxa")) {
+                    let first = start.min(range.start);
+                    let widths = &grid[first..first + count];
+                    let sum = widths.iter().filter_map(|w| any_number(Some(w))).sum();
+                    Arc::make_mut(&mut value).insert("value".to_owned(), Any::Number(sum));
+                }
+                fmt.insert(width.to_owned(), Any::Map(value));
+            }
+        }
+        row.tr_pr
+            .insert("_originalFormatting".into(), to_any_map(fmt));
+    }
+    Ok(())
+}
+
 fn anchors(data: &TableData) -> OpResult<(Vec<CellAnchor>, usize)> {
     let mut occupied: Vec<Vec<bool>> = vec![Vec::new(); data.rows.len()];
     let mut result = Vec::new();
@@ -2362,7 +2418,18 @@ impl EditingDoc {
         } else {
             target.row
         };
-        let template_row = target.row.min(data.rows.len() - 1);
+        let skips = |row: usize| -> OpResult<[usize; 2]> {
+            let row = &data.rows[row];
+            Ok([
+                omitted_columns(row, "gridBefore")?,
+                omitted_columns(row, "gridAfter")?,
+            ])
+        };
+        let mut template_row = target.row.min(data.rows.len() - 1);
+        if after && skips(template_row)? != [0, 0] {
+            template_row = boundary - 1;
+        }
+        let [skip_before, skip_after] = skips(template_row)?;
         let mut tr_pr = fresh_row_properties(data.rows[template_row].tr_pr.clone());
         tr_pr.remove(TR_INS);
         tr_pr.remove(TR_DEL);
@@ -2389,7 +2456,7 @@ impl EditingDoc {
             }
         }
 
-        for column in 0..columns {
+        for column in skip_before..columns - skip_after {
             let covered_by_crossing_span = cell_anchors.iter().any(|anchor| {
                 anchor.row < boundary
                     && boundary < anchor.row + anchor.rowspan
@@ -2609,6 +2676,7 @@ impl EditingDoc {
         }
         let removed_columns = rect.right - rect.left;
         let (cell_anchors, _) = anchors(&data)?;
+        let ends = row_cell_ends(data.rows.len(), &cell_anchors);
         let mut kept = Vec::new();
         let mut deleted = Vec::new();
         for mut anchor in cell_anchors {
@@ -2630,9 +2698,23 @@ impl EditingDoc {
                 kept.push(anchor);
             }
         }
+        let remaining = row_cell_ends(data.rows.len(), &kept);
         data.rows = reconstruct_rows(data.rows, kept)?;
         ensure_grid(&mut data, columns);
         data.grid.drain(rect.left..rect.right);
+        for (i, end) in ends.into_iter().enumerate().rev() {
+            let row = &mut data.rows[i];
+            let skips = omitted_columns(row, "gridBefore")? + omitted_columns(row, "gridAfter")?;
+            if skips > 0 && end > 0 && remaining[i] == 0 {
+                data.rows.remove(i);
+            } else {
+                resize_omissions(row, end, rect.left..rect.right, 0, &data.grid)?;
+            }
+        }
+        if data.rows.is_empty() {
+            parent_story.remove_range(&mut txn, table_story_index, 1);
+            return receipt(locator, None, Vec::new(), deleted, Vec::new());
+        }
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), Vec::new(), deleted, Vec::new())
     }
@@ -2787,6 +2869,7 @@ impl EditingDoc {
         let delta_columns = requested_columns - target.colspan;
         let target_row_end = target.row + target.rowspan;
         let target_column_end = target.column + target.colspan;
+        let ends = row_cell_ends(data.rows.len(), &cell_anchors);
         let mut next_anchors =
             Vec::with_capacity(cell_anchors.len() - 1 + requested_rows * requested_columns);
         for (index, mut anchor) in cell_anchors.into_iter().enumerate() {
@@ -2877,6 +2960,17 @@ impl EditingDoc {
             .collect::<Vec<_>>();
         data.grid
             .splice(target.column..target_column_end, replacement);
+        if delta_columns > 0 {
+            for (i, end) in ends.into_iter().enumerate() {
+                let i = if i < target_row_end {
+                    i
+                } else {
+                    i + delta_rows
+                };
+                let range = target.column..target_column_end;
+                resize_omissions(&mut data.rows[i], end, range, requested_columns, &data.grid)?;
+            }
+        }
         data.rows = reconstruct_rows(data.rows, next_anchors)?;
         anchors(&data)?;
         for story_id in &created {
@@ -3380,6 +3474,206 @@ mod tests {
                 .map(|paragraph| paragraph.text.as_str())
                 .collect::<Vec<_>>(),
             ["A", "B", "C", "D"]
+        );
+    }
+
+    fn offset_xml(before: usize, after: usize, leading: i32, trailing: i32) -> String {
+        let mut counts = String::new();
+        let mut widths = String::new();
+        let sides = [("Before", before, leading), ("After", after, trailing)];
+        for (side, count, width) in sides {
+            if count > 0 {
+                counts.push_str(&format!(r#"<w:grid{side} w:val="{count}"/>"#));
+                widths.push_str(&format!(r#"<w:w{side} w:w="{width}" w:type="dxa"/>"#));
+            }
+        }
+        if counts.is_empty() {
+            return String::new();
+        }
+        format!("<w:trPr>{counts}{widths}</w:trPr>")
+    }
+
+    fn offset_table(before: usize, after: usize, cells: usize) -> EditingDoc {
+        let widths = [1000, 2000, 3000, 4000];
+        let grid: String = widths
+            .iter()
+            .map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#))
+            .collect();
+        let leading = widths[..before].iter().sum();
+        let trailing = widths[4 - after..].iter().sum();
+        let props = offset_xml(before, after, leading, trailing);
+        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid><w:tr>{}</w:tr>\
+             <w:tr>{props}{}</w:tr></w:tbl>",
+            tc.repeat(4),
+            tc.repeat(cells),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc
+    }
+
+    fn row_properties_xml(doc: &EditingDoc, row: usize) -> String {
+        let value = table_value(doc).2[row]["trPr"]["_originalFormatting"].clone();
+        let fmt: Option<docx_parse::formatting::TableRowFormatting> =
+            serde_json::from_value(value).unwrap();
+        docx_parse::serializer::serialize_table_row_formatting(fmt.as_ref(), None, None)
+    }
+
+    #[test]
+    fn insert_row_keeps_only_explicit_grid_offsets() {
+        for (before, after, cells) in [(1, 0, 3), (0, 1, 3), (1, 1, 2), (0, 0, 4), (0, 0, 2)] {
+            for below in [false, true] {
+                let doc = offset_table(before, after, cells);
+                let receipt = doc.insert_row(&direct(), &cell(1, 1), below).unwrap();
+                assert_eq!(receipt.columns, 4);
+                assert_eq!(receipt.created_story_ids.len(), 4 - before - after);
+                let xml = row_properties_xml(&doc, if below { 2 } else { 1 });
+                assert_eq!(xml, offset_xml(before, after, 1000, 4000));
+            }
+        }
+    }
+
+    #[test]
+    fn insert_row_below_a_merged_cell_takes_the_offsets_of_the_row_above_it() {
+        let tc = |merge: &str| format!("<w:tc><w:tcPr>{merge}</w:tcPr><w:p/></w:tc>");
+        let (start, more) = (tc(r#"<w:vMerge w:val="restart"/>"#), tc("<w:vMerge/>"));
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}{}{start}</w:tr>\
+             <w:tr>{}{more}{start}</w:tr><w:tr>{}{}{more}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(3),
+            offset_xml(0, 1, 0, 1000),
+            tc(""),
+            tc(""),
+            tc(""),
+            tc(""),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let receipt = doc.insert_row(&direct(), &cell(0, 1), true).unwrap();
+        assert_eq!((receipt.rows, receipt.columns), (4, 3));
+        assert_eq!(receipt.created_story_ids.len(), 2);
+        assert_eq!(row_properties_xml(&doc, 2), "");
+    }
+
+    #[test]
+    fn delete_column_shrinks_only_overlapping_grid_offsets() {
+        for (before, after, left, right, leading, trailing) in [
+            (1, 1, 0, 0, 0, 1),
+            (1, 1, 3, 3, 1, 0),
+            (1, 1, 1, 1, 1, 1),
+            (2, 0, 1, 2, 1, 0),
+            (0, 2, 1, 2, 0, 1),
+        ] {
+            let doc = offset_table(before, after, 2);
+            let range = TableRange::new(cell(0, left), cell(0, right));
+            let receipt = doc.delete_column(&direct(), &range).unwrap();
+            assert_eq!(receipt.columns, 4 - (right - left + 1));
+            let xml = row_properties_xml(&doc, 1);
+            assert_eq!(xml, offset_xml(leading, trailing, 1000, 4000));
+        }
+    }
+
+    #[test]
+    fn split_cell_grid_expands_offsets_in_other_rows() {
+        for (row, column, before, after) in [(0, 0, 3, 1), (0, 3, 1, 3), (1, 1, 1, 1)] {
+            let doc = offset_table(1, 1, 2);
+            let receipt = doc
+                .split_cell_grid(&direct(), &cell(row, column), Some(2), Some(3))
+                .unwrap();
+            assert_eq!(receipt.columns, 6);
+            let xml = row_properties_xml(&doc, 2);
+            assert_eq!(xml, offset_xml(before, after, 1000, 4000));
+        }
+    }
+
+    #[test]
+    fn delete_column_drops_an_empty_offset_row_but_keeps_a_merge_continuation() {
+        for merged in [false, true] {
+            let doc = offset_table(1, 1, 2);
+            if merged {
+                doc.merge_cells(&direct(), &TableRange::new(cell(0, 1), cell(1, 1)))
+                    .unwrap();
+            }
+            let range = TableRange::new(cell(0, if merged { 2 } else { 1 }), cell(0, 2));
+            let receipt = doc.delete_column(&direct(), &range).unwrap();
+            assert_eq!(receipt.rows, if merged { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn undo_restores_the_offset_row_a_column_deletion_removed() {
+        let doc = offset_table(1, 1, 2);
+        doc.insert_text(
+            &direct(),
+            Position::new("body:t0:r1c1", 0),
+            "Kept",
+            crate::FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let state = || {
+            (
+                project_story(&doc, "body").unwrap(),
+                doc.story_ids_for_test(),
+            )
+        };
+        let before = state();
+        let mut undo = doc.undo_manager();
+        let range = TableRange::new(cell(0, 1), cell(0, 2));
+        assert_eq!(doc.delete_column(&direct(), &range).unwrap().rows, 1);
+        let after = state();
+        assert!(undo.undo());
+        assert_eq!(state(), before);
+        assert_eq!(doc.paragraphs("body:t0:r1c1").unwrap()[0].text, "Kept");
+        assert!(undo.redo());
+        assert_eq!(state(), after);
+    }
+
+    #[test]
+    fn delete_column_removes_a_table_whose_rows_all_lose_their_cells() {
+        let row = format!(
+            "<w:tr>{}<w:tc><w:tcPr/><w:p/></w:tc></w:tr>",
+            offset_xml(1, 0, 1000, 0)
+        );
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid>{}</w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(2),
+            row.repeat(2),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let state = || {
+            (
+                project_story(&doc, "body").unwrap(),
+                doc.story_ids_for_test(),
+            )
+        };
+        let before = state();
+        let mut undo = doc.undo_manager();
+        let range = TableRange::new(cell(0, 1), cell(0, 1));
+        assert!(doc.delete_column(&direct(), &range).unwrap().deleted_table);
+        assert_ne!(state(), before);
+        assert!(undo.undo());
+        assert_eq!(state(), before);
+    }
+
+    #[test]
+    fn delete_column_leaves_no_outdated_percentage_width() {
+        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr>{}{tc}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(3),
+            tc.repeat(3),
+            r#"<w:trPr><w:gridBefore w:val="2"/><w:wBefore w:w="3333" w:type="pct"/></w:trPr>"#,
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let range = TableRange::new(cell(0, 0), cell(0, 0));
+        doc.delete_column(&direct(), &range).unwrap();
+        assert_eq!(
+            row_properties_xml(&doc, 1),
+            r#"<w:trPr><w:gridBefore w:val="1"/></w:trPr>"#
         );
     }
 

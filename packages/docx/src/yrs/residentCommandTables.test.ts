@@ -9,7 +9,7 @@ import { tableAnchors, type TablePayload } from './storyPlainText';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const cell = (text: string, properties = '') => `<w:tc><w:tcPr>${properties}</w:tcPr>${paragraph(text)}</w:tc>`;
-const table = (rows: string[]) => `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>${rows.map((row) => `<w:tr>${row}</w:tr>`).join('')}</w:tbl>`;
+const table = (rows: string[], columns = 2) => `<w:tbl><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(columns)}</w:tblGrid>${rows.map((row) => `<w:tr>${row}</w:tr>`).join('')}</w:tbl>`;
 const body = paragraph('Before') + table([cell('A') + cell('B'), cell('C') + cell('D')]) + paragraph('After');
 
 type Arm = Awaited<ReturnType<typeof openCommandEngine>>;
@@ -188,6 +188,57 @@ test('delete_table_column_from_the_last_column_keeps_the_caret_in_its_row', asyn
   expect(tableAnchors(payload(arm)!).columns).toBe(1);
   expect(validFocus(arm, applied).story).toBe(survivor);
 }, TIMEOUT);
+
+const lateRow = paragraph('Before') + table([
+  cell('A') + cell('B') + cell('C'),
+  '<w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell('D') + cell('E'),
+], 3) + paragraph('After');
+const insetRow = paragraph('Before') + table([
+  cell('A') + cell('B') + cell('C') + cell('D'),
+  '<w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/></w:trPr>' + cell('F') + cell('G'),
+], 4) + paragraph('After');
+const mergedLateRows = paragraph('Before') + table([
+  '<w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell('A', '<w:vMerge w:val="restart"/>') + cell('B') + cell('C'),
+  '<w:trPr><w:gridBefore w:val="1"/></w:trPr>' + cell('', '<w:vMerge/>') + cell('H') + cell('I'),
+], 4) + paragraph('After');
+
+const lateCells = [
+  { bodyXml: lateRow, text: 'D', column: 1, remaining: [['A', 'C'], ['E']] },
+  { bodyXml: lateRow, text: 'E', column: 2, remaining: [['A', 'B'], ['D']] },
+  { bodyXml: insetRow, text: 'G', column: 2, remaining: [['A', 'B', 'D'], ['F']] },
+];
+
+for (const { bodyXml, text } of [...lateCells, { bodyXml: mergedLateRows, text: 'H' }]) {
+  test(`shading targets only ${text} in a row with gridBefore`, async () => {
+    const arm = await inCell(text, bodyXml);
+    const story = cellStory(arm, text);
+    expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FF0000' })).status).toBe('applied');
+    const shaded = payload(arm)!.rows.flatMap((row) => row.cells).filter((cell) => cell.tcPr?.backgroundColor);
+    expect(shaded).toHaveLength(1);
+    expect(shaded[0]).toMatchObject({ story, tcPr: { backgroundColor: 'FF0000' } });
+  }, TIMEOUT);
+}
+
+for (const { bodyXml, text, column, remaining } of lateCells) {
+  test(`deleting the column of ${text} respects gridBefore`, async () => {
+    const arm = await inCell(text, bodyXml);
+    expect(execute(arm, tableCommand(arm, 'deleteTableColumn', {})).status).toBe('applied');
+    expect(payload(arm)!.rows.map((row) => row.cells.map((cell) => cellText(arm, cell.story)))).toEqual(remaining);
+  }, TIMEOUT);
+
+  test(`typing, undo and redo keep the caret in ${text} in a row with gridBefore`, async () => {
+    const arm = await inCell(text, bodyXml);
+    const story = cellStory(arm, text);
+    expect(execute(arm, tableCommand(arm, 'insertText', { text: 'x' })).status).toBe('applied');
+    expect(cellText(arm, story)).toBe('x' + text);
+    expect(undo(arm).status).toBe('applied');
+    expect(cellText(arm, story)).toBe(text);
+    expect(arm.engine.cellSelection()?.head).toMatchObject({ row: 1, column });
+    expect(redo(arm).status).toBe('applied');
+    expect(cellText(arm, story)).toBe('x' + text);
+    expect(arm.engine.cellSelection()?.head).toMatchObject({ row: 1, column });
+  }, TIMEOUT);
+}
 
 test('delete_table_removes_the_table_and_types_in_the_following_paragraph', async () => {
   const arm = await inCell();
