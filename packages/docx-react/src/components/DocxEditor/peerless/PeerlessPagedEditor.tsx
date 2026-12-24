@@ -724,7 +724,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     setTableDragPreview({ id: active.id, axis: active.axis, delta: tableDragDelta(active, event) });
   };
   const finishTableDrag = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) => {
-    const moved = active.moved || Math.abs(tableDragOffset(active, event)) >= TABLE_DRAG_SLOP_PX;
+    const moved = active.moved || event.button === 0 && Math.abs(tableDragOffset(active, event)) >= TABLE_DRAG_SLOP_PX;
     const intent = moved ? active.intent(tableDragDelta(active, event)) : null;
     endTableDrag();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
@@ -764,17 +764,20 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     }, current);
     let intent = capture();
     if (!drag && intent.kind === 'selectPoint') {
-      const part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
-      if (part === true) {
-        if (clickCount > 1 && click.current) click.current.opening = true;
-        return true;
-      }
-      if (opening) {
+      let part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
+      if (opening && part !== true) {
         // The part is open now, so this press is the first one in it.
+        opening = false;
         clickCount = 1;
         if (click.current) click.current.count = 1;
         intent = capture();
-      } else if (part) {
+        if (intent.kind === 'selectPoint') part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
+      }
+      if (part === true) {
+        if (click.current) click.current.opening = opening || clickCount === 2;
+        return true;
+      }
+      if (part) {
         y = part.bodyY;
         intent = capture();
       }

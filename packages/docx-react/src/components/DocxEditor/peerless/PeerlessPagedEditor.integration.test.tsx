@@ -1700,10 +1700,25 @@ test('presses after a double-click on a header are held until it opens, then the
   open = true;
   press(420);
   await waitFor(() => expect(editor.commands).toHaveLength(1));
+  expect(counts.slice(4)).toEqual([3, 1]);
   expect(editor.commands[0]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 1 } });
   press(500);
   await waitFor(() => expect(editor.commands).toHaveLength(2));
   expect(editor.commands[1]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 2 } });
+});
+
+test('a third press that reaches a closed header after a double-click in the body holds no further press', async () => {
+  const counts: number[] = [];
+  const editor = await mount(false, false, false, undefined, undefined, {
+    onPartPoint: ({ clickCount }) => counts.push(clickCount) > 2,
+  });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+  for (const time of [100, 180, 260, 340]) {
+    fireTimedPointer(host, 'pointerdown', point, time);
+    fireTimedPointer(host, 'pointerup', point, time + 10);
+  }
+  expect(counts).toEqual([1, 2, 3, 1]);
 });
 
 test('a table border dragged without a reported move resizes the table, a press that hardly moves does not', async () => {
@@ -1721,9 +1736,10 @@ test('a table border dragged without a reported move resizes the table, a press 
   }), undefined, { tables: { canResize: () => true, resize } });
   const { host } = pointerHost(editor.container);
   const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 100, clientY: 20 };
-  for (const clientX of [102, 130]) {
+  // The last release is another button's, after the left one was let go on the border.
+  for (const [clientX, button] of [[102, 0], [130, 0], [130, 2]]) {
     fireEvent.pointerDown(host, { ...point, buttons: 1 });
-    fireEvent.pointerUp(host, { ...point, clientX });
+    fireEvent.pointerUp(host, { ...point, clientX, button });
   }
   expect(resize.mock.calls).toEqual([[expect.objectContaining({ kind: 'resizeObject',
     payload: expect.objectContaining({ columnEdge: 1, deltaTwips: 450 }) })]]);
