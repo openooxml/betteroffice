@@ -4,8 +4,8 @@ use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::{Encoder, EncoderV1};
 use yrs::{
-    ClientID, Doc, Hook, IdSet, Map, MapRef, Options, Out, ReadTxn, SharedRef, Snapshot, Text,
-    Transact, TransactionMut, Update,
+    ClientID, Doc, Hook, IdSet, Map, MapRef, Options, Out, ReadTxn, SharedRef, Snapshot,
+    StateVector, Text, Transact, TransactionMut, Update,
 };
 
 use crate::page_references::field_update;
@@ -82,7 +82,11 @@ struct Kept {
 /// These fields as if nobody had deleted anything: an undo history keeps all of it.
 fn undeleted(txn: &TransactionMut<'_>) -> Option<Vec<Kept>> {
     let mut state = EncoderV1::new();
-    let everything = Snapshot::new(txn.state_vector(), IdSet::default());
+    let known = txn.state_vector();
+    // Yrs cannot encode a client whose first change is still missing.
+    let known = known.iter().filter(|(_, clock)| **clock > 0);
+    let known = StateVector::new(known.map(|(client, clock)| (*client, *clock)).collect());
+    let everything = Snapshot::new(known, IdSet::default());
     txn.encode_state_from_snapshot(&everything, &mut state)
         .ok()?;
     let mut options = Options::with_client_id(ClientID::new(1));

@@ -484,6 +484,59 @@ enum Other {
 }
 
 #[test]
+fn undo_and_redo_survive_updates_that_arrive_out_of_order() {
+    let body = unlinked(&contents(&["8", "9"], 2), false, false);
+    let source = seed(&Package::new(&body).bytes());
+    let orders = [[101, 102, 103], [103, 102, 101], [102, 103, 101]];
+    for (earlier, ids) in [false, true]
+        .into_iter()
+        .flat_map(|earlier| orders.map(|ids| (earlier, ids)))
+    {
+        for writers in [vec![1], vec![1, 2], vec![2, 1]] {
+            let what = format!("earlier {earlier} {ids:?} {writers:?}");
+            let mut group = ids.map(|id| Peer::of(id, &source));
+            if earlier {
+                for writer in [1, 2] {
+                    type_at(&group[writer].doc, 0, "x");
+                }
+                share(&group);
+            }
+            let line = |doc| StoryRange::new(BODY, line_start(doc, 1), line_start(doc, 2));
+            let range = line(&group[0].doc);
+            let ctx = EditCtx::local("", "");
+            group[0].doc.delete_range(&ctx, range).unwrap();
+            for (&writer, number) in writers.iter().zip(["12", "34"]) {
+                let doc = &group[writer].doc;
+                type_at(doc, 0, "y");
+                let seen = doc.doc.transact().state_vector();
+                assert_eq!(refresh(doc, number), 2, "{what}");
+                let late = doc.doc.transact().encode_state_as_update_v1(&seen);
+                group[0].doc.apply_update_v1(&late).unwrap();
+            }
+            for _ in 0..2 {
+                assert!(group[0].undo.undo(), "{what}");
+                let back = numbers(&group[0].doc);
+                assert_eq!(back.len(), 2, "{what}: {back:?}");
+                assert!(
+                    ["8", "12", "34"].contains(&back[0].as_str()),
+                    "{what}: {back:?}"
+                );
+                assert!(group[0].undo.redo(), "{what}");
+                assert_eq!(numbers(&group[0].doc).len(), 1, "{what}");
+            }
+            assert!(group[0].undo.undo(), "{what}");
+            share(&group);
+            let back = numbers(&group[0].doc);
+            assert_eq!(back.len(), 2, "{what}: {back:?}");
+            assert_eq!(refresh(&group[2].doc, "78"), 2, "{what}");
+            share(&group);
+            let saved = reopened(&group[0].doc).map(|doc| numbers(&doc));
+            assert!(saved.is_none_or(|saved| saved == ["78", "78"]), "{what}");
+        }
+    }
+}
+
+#[test]
 fn undo_brings_back_a_line_with_the_last_number_others_gave_it() {
     let source = contents(&["8", "9"], 2);
     let forms = [
