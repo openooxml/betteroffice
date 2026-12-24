@@ -280,7 +280,7 @@ export interface PresentationHandle extends CollaborationReplica {
     shapeId: string,
     adjustments: Record<string, number>
   ): ShapeAdjustReceipt;
-  /** Turns a shape around its center to `degrees` clockwise. Tables cannot be rotated. */
+  /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
   setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
   /** Moves a shape to the top of its slide's paint order (drawn last). */
