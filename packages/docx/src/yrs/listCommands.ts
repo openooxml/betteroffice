@@ -58,7 +58,7 @@ export function applyListToggle(
   const remove = ranges.every(target => isOnListOfKind(engine.selectionContext(target).paragraphProperties, kind));
   let first: YrsParagraphAttrs | undefined;
   let lead: string | undefined;
-  // For a list paragraph after the first, the engine's answer depends only on its level.
+  // For a paragraph after the first, the engine's answer depends only on its list level, if it has one.
   const joined = new Map<unknown, YrsParagraphAttrs>();
   const done = new Set<string>();
   for (const { story, start: from, end: to } of ranges) {
@@ -80,7 +80,7 @@ export function applyListToggle(
       else {
         const level = isOnList(properties) ? (properties.numPr as { ilvl?: unknown }).ilvl ?? 0 : undefined;
         attrs = joined.get(level) ?? engine.ensureListDefinition(story, paraId, kind, lead);
-        if (level !== undefined) joined.set(level, attrs);
+        joined.set(level, attrs);
       }
       engine.setParagraphAttrs(at, attrs, suggesting);
     }

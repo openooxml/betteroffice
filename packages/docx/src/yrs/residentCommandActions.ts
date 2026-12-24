@@ -1728,7 +1728,7 @@ function applyPreparedDocxCommand(
     }
     case 'toggleList':
       // The button shows the list of the caret's paragraph, so that one has a say in taking the list off.
-      if (ensuresLists(engine)) applyListToggle(engine, prepared.cellRanges ? [...ranges, range] : range, command.payload.kind, command.payload.suggesting);
+      if (ensuresLists(engine)) applyListToggle(engine, ranges.some(({ story }) => story === range.story) ? [...ranges, range] : ranges, command.payload.kind, command.payload.suggesting);
       break;
     case 'changeIndent':
       for (const change of prepared.paragraphChanges ?? []) engine.setParagraphAttrs(change.range, change.attrs, command.payload.suggesting);
