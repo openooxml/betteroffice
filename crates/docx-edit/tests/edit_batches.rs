@@ -1813,6 +1813,42 @@ fn cell_replacement_splices_plain_paragraph_formatting() {
 }
 
 #[test]
+fn cell_replacement_splices_the_formatting_new_paragraphs_inherit() {
+    use serde_json::json;
+    let ctx = EditCtx::local("", "");
+    let fonts = json!({"ascii":"Arial", "hAnsi":"Arial", "eastAsia":"Batang", "cs":"David",
+        "eastAsiaTheme":"minorEastAsia", "csTheme":"minorBidi"});
+    let language = json!({"latin":"en-US", "eastAsia":"ja-JP", "bidi":"ar-SA"});
+    for (key, value, expected) in [
+        ("widowControl", json!(false), "<w:widowControl w:val=\"0\"/>"),
+        ("snapToGrid", json!(false), "<w:snapToGrid w:val=\"0\"/>"),
+        (
+            "defaultTextFormatting",
+            json!({"fontFamily":fonts, "fontSize":28, "fontSizeCs":28, "language":language}),
+            ">Answer</w:t>",
+        ),
+    ] {
+        let (doc, bytes, selector) = replace_answer(new_paragraph("Answer", None));
+        let mut delta = ParaAttrDelta::default();
+        let value = Any::from_json(&value.to_string()).unwrap();
+        delta.other.insert(key.into(), Some(value));
+        doc.set_paragraph_attrs(&ctx, &selector, &delta).unwrap();
+        assert_saved_answer(&doc, &bytes, expected);
+    }
+    for (key, value, expected) in [
+        ("fontFamily", fonts, "w:eastAsiaTheme=\"minorEastAsia\""),
+        ("fontSize", json!({"size":28}), "<w:sz w:val=\"28\"/>"),
+    ] {
+        let (doc, bytes, _) = replace_answer(new_paragraph("Answer", None));
+        let mut delta = docx_edit::InlineFormatDelta::default();
+        let value = Any::from_json(&value.to_string()).unwrap();
+        delta.other.insert(key.into(), Some(value));
+        doc.format_range(&ctx, StoryRange::new(ANSWER_CELL, 0, 6), &delta).unwrap();
+        assert_saved_answer(&doc, &bytes, expected);
+    }
+}
+
+#[test]
 fn cell_replacement_accepts_tabs_and_only_plain_breaks() {
     let (doc, _, _) = replace_answer(new_paragraph("A\tB", None));
     let ctx = EditCtx::local("", "");
@@ -1861,6 +1897,10 @@ fn cell_replacements_reject_ranges_unknown_keys_and_malformed_formatting() {
         ("alignment", json!({"value":"center"})),
         ("spaceBefore", json!("180")),
         ("hangingIndent", json!(240)),
+        ("widowControl", json!("off")),
+        ("defaultTextFormatting", json!({"unknown":true})),
+        ("defaultTextFormatting", json!({"fontSize":"28"})),
+        ("defaultTextFormatting", json!({"fontFamily":{"ascii":"Arial"}})),
         ("_originalFormatting", json!({"bookmarks":[start(8)]})),
         ("_originalFormatting", json!({"spaceAfter":360})),
         ("_originalFormatting", json!([])),
@@ -1878,7 +1918,10 @@ fn cell_replacements_reject_ranges_unknown_keys_and_malformed_formatting() {
         ("bold", json!("yes")),
         ("underline", json!({"style":"single", "extra":true})),
         ("fontFamily", json!({"ascii":"Arial"})),
+        ("fontFamily", json!({"ascii":"Arial", "hAnsi":"Arial", "hint":"eastAsia"})),
         ("fontSize", json!({"size":"28", "sizeCs":28})),
+        ("fontSize", json!({"size":28, "sizeCs":"28"})),
+        ("fontSize", json!({"sizeCs":28})),
         ("highlight", json!({"color":false})),
         ("textColor", json!({"rgb":"123456", "themeColor":"accent1"})),
     ] {

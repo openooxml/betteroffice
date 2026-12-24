@@ -5390,12 +5390,21 @@ fn plain_cell_segment(run: &crate::StorySegment) -> bool {
     use yrs::Any::{Bool, Map, Null, Number, String};
     let text = |v: Option<&Any>| matches!(v, Some(String(_)));
     let num = |v: Option<&Any>| matches!(v, Some(Number(n)) if n.is_finite());
+    let texts = |v: &Any, keys: &[&str]| {
+        matches!(v, Map(m) if m.iter().all(|(k, v)| keys.contains(&k.as_str()) && text(Some(v))))
+    };
+    let fonts = |v: &Any| {
+        let keys = ["ascii", "hAnsi", "eastAsia", "cs", "eastAsiaTheme", "csTheme"];
+        texts(v, &keys) && matches!(v, Map(m) if m.contains_key("ascii") && m.contains_key("hAnsi"))
+    };
     run.attributes.iter().all(|(k, v)| match (k.as_str(), v) {
         ("bold" | "italic", Bool(true)) => true,
         ("underline", Map(m)) => m.len() == 1 && text(m.get("style")),
         ("highlight", Map(m)) => m.len() == 1 && text(m.get("color")),
-        ("fontFamily", Map(m)) => m.len() == 2 && text(m.get("ascii")) && text(m.get("hAnsi")),
-        ("fontSize", Map(m)) => m.len() == 2 && num(m.get("size")) && num(m.get("sizeCs")),
+        ("fontFamily", v) => fonts(v),
+        ("fontSize", Map(m)) => {
+            num(m.get("size")) && m.len() == 1 + usize::from(num(m.get("sizeCs")))
+        }
         ("textColor", Map(m)) => matches!(
             (m.len(), m.get("rgb"), m.get("themeColor")),
             (2, Some(String(_)), Some(Null)) | (2, Some(Null), Some(String(_)))
@@ -5406,9 +5415,18 @@ fn plain_cell_segment(run: &crate::StorySegment) -> bool {
         OtherEmbed { kind, payload } => (kind == "tab" || kind == "break") && payload.is_empty(),
         Pilcrow(p) => p.values.iter().all(|(k, v)| match k.as_str() {
             "pStyle" | "alignment" | "lineSpacingRule" => matches!(v, String(_)),
-            "hangingIndent" | "beforeAutospacing" | "afterAutospacing" => matches!(v, Bool(_)),
-            "spaceBefore" | "spaceAfter" | "spaceBeforeLines" | "spaceAfterLines" | "lineSpacing"
-            | "indentLeft" | "indentRight" | "indentFirstLine" => num(Some(v)),
+            "hangingIndent" | "beforeAutospacing" | "afterAutospacing" | "widowControl"
+            | "snapToGrid" => matches!(v, Bool(_)),
+            "spaceBefore" | "spaceAfter" | "spaceBeforeLines" | "spaceAfterLines"
+            | "lineSpacing" | "indentLeft" | "indentRight" | "indentFirstLine" => num(Some(v)),
+            "defaultTextFormatting" => matches!(v, Map(m) if m.iter().all(|(k, v)| {
+                match k.as_str() {
+                    "fontFamily" => fonts(v),
+                    "fontSize" | "fontSizeCs" => num(Some(v)),
+                    "language" => texts(v, &["latin", "eastAsia", "bidi"]),
+                    _ => false,
+                }
+            })),
             "_originalFormatting" => matches!(v, Map(m) if m.iter().all(|(k, v)| {
                 k != "pStyle" && p.values.get(if k == "styleId" { "pStyle" } else { k }) == Some(v)
             })),
