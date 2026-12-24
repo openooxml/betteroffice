@@ -5460,7 +5460,7 @@ fn spliced_part<'a>(
                     return None;
                 }
                 let key = unit.key.as_deref()?;
-                if live_keys.contains(key) && !rows.tables.is_empty() {
+                if live_keys.contains(key) {
                     continue;
                 }
                 match source.view_of(key) {
@@ -5532,19 +5532,15 @@ fn spliced_part<'a>(
                 }
             }
             let Some(was) = was_keys.get(key) else {
-                let moved = match source.view_of(key) {
-                    Some(((part_index, ordinal), 0)) => (!is.has_blocks()
-                        && part_index == index
-                        && seeded_story_by_key.get(key).is_some_and(|origin| {
-                            !after.keys().any(|story| story.as_str() == *origin)
-                        }))
-                    .then_some(ordinal),
-                    _ => None,
-                };
-                // Only a table patch moves a source paragraph between cells. A row splice drops
-                // it with its row, so its new cell takes it as an inserted one.
-                if !rows.tables.is_empty()
-                    && let Some(ordinal) = moved
+                // Only a table patch moves a source paragraph between cells; a row splice
+                // would leave it in the row it came from.
+                if !is.has_blocks()
+                    && !rows.tables.is_empty()
+                    && let Some(((part_index, ordinal), 0)) = source.view_of(key)
+                    && part_index == index
+                    && seeded_story_by_key
+                        .get(key)
+                        .is_some_and(|origin| !after.keys().any(|story| story.as_str() == *origin))
                 {
                     let origin = seeded_by_key.get(key)?;
                     paragraphs.push((ordinal, key.to_owned()));
@@ -5559,7 +5555,7 @@ fn spliced_part<'a>(
                     anchor = Some(ordinal);
                     continue;
                 }
-                if is.has_blocks() || (moved.is_none() && source.view_of(key).is_some()) {
+                if is.has_blocks() || source.view_of(key).is_some() {
                     return None;
                 }
                 if synthetic(key) && !is.inline {

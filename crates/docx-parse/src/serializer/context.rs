@@ -211,7 +211,6 @@ pub(crate) struct DeferredFormData {
 #[derive(Clone, Debug, Default)]
 struct SpliceRecorder {
     expected: HashSet<u32>,
-    removed: HashSet<u32>,
     section_candidates: HashSet<u32>,
     recorded: RecordedParagraphs,
     conflict: bool,
@@ -225,8 +224,6 @@ pub(crate) struct RecordedParagraphs {
     pub(super) sections: HashMap<u32, Arc<SectionProperties>>,
     /// The XML of each paragraph without a `sourceOrdinal`, in writing order.
     pub(crate) inserted: Vec<String>,
-    /// The `sourceOrdinal` of each of `inserted` that moved out of a removed row.
-    pub(super) moved: BTreeMap<usize, u32>,
     /// Every recorded paragraph in writing order: its `sourceOrdinal`, or `None` for the next
     /// of `inserted`.
     pub(crate) order: Vec<Option<u32>>,
@@ -471,14 +468,6 @@ impl SerializerContext {
         });
     }
 
-    /// Records the paragraphs of a removed row as ones the source lacks when they moved to
-    /// another cell.
-    pub(super) fn record_removed(&mut self, ordinals: impl Iterator<Item = u32>) {
-        if let Some(recorder) = &mut self.splice {
-            recorder.removed.extend(ordinals);
-        }
-    }
-
     pub(super) fn record_sections(&mut self, ordinals: impl Iterator<Item = u32>) {
         if let Some(recorder) = &mut self.splice {
             recorder.section_candidates.extend(ordinals);
@@ -502,17 +491,9 @@ impl SerializerContext {
         }
         let recorder = self.splice.as_mut()?;
         let recorded = &mut recorder.recorded;
-        let moved = paragraph
-            .source_ordinal
-            .filter(|ordinal| self.vmerge_continuation == 0 && recorder.removed.contains(ordinal));
-        let ordinal = paragraph.source_ordinal.filter(|_| moved.is_none());
+        let ordinal = paragraph.source_ordinal;
         match ordinal {
-            None => {
-                if let Some(moved) = moved {
-                    recorded.moved.insert(recorded.inserted.len(), moved);
-                }
-                recorded.inserted.push(xml.to_owned());
-            }
+            None => recorded.inserted.push(xml.to_owned()),
             Some(ordinal) if recorder.expected.contains(&ordinal) => {
                 if let Some(previous) = recorded.written.get(&ordinal) {
                     recorder.conflict |= previous != xml;

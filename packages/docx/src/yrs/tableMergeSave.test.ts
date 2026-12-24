@@ -275,39 +275,6 @@ describe('saving merged table cells after an earlier save', () => {
     }
   });
 
-  it('leaves the rest of the document alone when a row is deleted after its cell was merged up', async () => {
-    const permitted = '<w:p><w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>Editable</w:t></w:r><w:permEnd w:id="7"/></w:p>';
-    const row = `<w:tr>${cell(paragraph('A2'))}${cell(paragraph('B2'))}</w:tr>`;
-    const session = await opened(docx(permitted + table(paragraph('A1'), paragraph('B1')).replace('</w:tbl>', `${row}</w:tbl>`)));
-    try {
-      session.mergeCells({ anchor: FIRST_ROW.anchor, head: { ...FIRST_ROW.anchor, row: 1 } });
-      const deleted = { ...FIRST_ROW.head, row: 1 };
-      session.deleteRow({ anchor: deleted, head: deleted });
-      const { bytes } = await saveYrsDocx(session);
-      expect(documentXml(bytes)).toContain(permitted);
-      expect(await reopenedStoryTexts(bytes)).toEqual({ 'body:t0:r0c0': ['A1', 'A2'], 'body:t0:r0c1': ['B1'] });
-    } finally {
-      session.destroy();
-    }
-  });
-
-  it('keeps a permission range around text merged up from a row that is deleted', async () => {
-    const permitted = '<w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>A2</w:t></w:r><w:permEnd w:id="7"/></w:p></w:tc>';
-    const row = `<w:tr>${cell(`<w:p>${permitted.slice(0, -'</w:p></w:tc>'.length)}</w:p>`)}${cell(paragraph('B2'))}</w:tr>`;
-    const session = await opened(docx(table(paragraph('A1'), paragraph('B1')).replace('</w:tbl>', `${row}</w:tbl>`)));
-    try {
-      session.mergeCells({ anchor: FIRST_ROW.anchor, head: { ...FIRST_ROW.anchor, row: 1 } });
-      const deleted = { ...FIRST_ROW.head, row: 1 };
-      session.deleteRow({ anchor: deleted, head: deleted });
-      const { bytes } = await saveYrsDocx(session);
-      expect(documentXml(bytes)).toContain(permitted);
-      expect(documentXml(bytes).match(/<w:perm/g)).toHaveLength(2);
-      expect(await reopenedStoryTexts(bytes)).toEqual({ 'body:t0:r0c0': ['A1', 'A2'], 'body:t0:r0c1': ['B1'] });
-    } finally {
-      session.destroy();
-    }
-  });
-
   for (const rows of [2, 3]) {
     for (const second of ['', 'A2']) {
       it(`saves a table of ${rows} rows without the row deleted after "${second}" was merged up from it`, async () => {

@@ -104,8 +104,7 @@ pub(crate) fn keep(
 /// source paragraph takes, as one text, that paragraph and the removed ones whose nearest
 /// written paragraph it is (the one before them, else after), and places their markers in
 /// itself and the paragraphs written without a source paragraph that follow it, before the
-/// next one written from one. A paragraph moved out of a removed row keeps its own markers.
-/// Paragraphs of groups without markers are not read.
+/// next one written from one. Paragraphs of groups without markers are not read.
 fn placements(
     source: &str,
     part: &S13SplicedPart,
@@ -121,12 +120,7 @@ fn placements(
     };
     let written: BTreeSet<u32> = recorded.written.keys().copied().collect();
     let mut taken: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    let moved: BTreeSet<u32> = recorded.moved.values().copied().collect();
-    for &ordinal in part
-        .removed
-        .iter()
-        .filter(|ordinal| !moved.contains(ordinal))
-    {
+    for &ordinal in &part.removed {
         let taker = written
             .range(..ordinal)
             .next_back()
@@ -143,11 +137,6 @@ fn placements(
         let paragraphs: Vec<&str> = ordinals.into_iter().filter_map(&xml).collect();
         if paragraphs.iter().any(|paragraph| has_markers(paragraph)) {
             sources.insert(ordinal, paragraphs);
-        }
-    }
-    for ordinal in moved {
-        if let Some(paragraph) = xml(ordinal).filter(|paragraph| has_markers(paragraph)) {
-            sources.insert(ordinal, vec![paragraph]);
         }
     }
     if sources.is_empty() {
@@ -173,14 +162,7 @@ fn placements(
             }
             None => {
                 slots.push(Slot::Inserted(inserted));
-                let moved = recorded.moved.get(&inserted);
                 inserted += 1;
-                if let Some(ordinal) = moved {
-                    if sources.contains_key(ordinal) {
-                        groups.entry(*ordinal).or_default().push(position);
-                    }
-                    continue;
-                }
                 match current {
                     Some(ordinal) => {
                         if let Some(group) = groups.get_mut(&ordinal) {
