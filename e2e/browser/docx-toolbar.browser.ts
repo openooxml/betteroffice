@@ -82,6 +82,10 @@ for (const clipboard of ['available', 'missing'] as const) {
     if (clipboard === 'missing') {
       await expect(paste).toHaveAttribute('aria-disabled', 'true');
       await expect(paste).toHaveAccessibleDescription('This browser cannot read the clipboard.');
+      await paste.hover();
+      const tooltip = page.getByText(/^Paste .+: This browser cannot read the clipboard\.$/);
+      await expect(tooltip).toBeVisible();
+      expect((await tooltip.boundingBox())!.x).toBeGreaterThanOrEqual(0);
       return;
     }
     await expect(paste).toBeEnabled();

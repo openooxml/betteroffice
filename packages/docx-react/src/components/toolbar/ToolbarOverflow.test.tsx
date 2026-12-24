@@ -631,6 +631,7 @@ describe('overflow coverage', () => {
     ]) {
       expect(find(tree, [label]).children).toBeUndefined();
     }
+    expect(labels(find(tree, ['Paste']))).toEqual(['Paste', 'Paste text only']);
     expect(labels(find(tree, ['Paragraph style']))).toEqual(['Normal text', 'Heading 1']);
     expect(labels(find(tree, ['Font']))).toEqual(['Arial', 'Georgia']);
     expect(labels(find(tree, ['Font size'])).at(-1)).toBe('Custom size…');
