@@ -163,6 +163,42 @@ it('uses formatLocale for typing, the grid and F2 while workbook reads stay inva
   expect(await read()).toBe('1234.56');
 });
 
+it('types and shows Dutch formulas with formulaLocale while the workbook keeps English', async () => {
+  const { view, session, bytes, ready } = await mount(false);
+  view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} formulaLocale="nl-NL" />);
+  await enter(view, '=ALS(B1>1,5;SOM(B1;0,5);"nee")');
+  const read = async () => (await session.call.cellInputs(0, 'A1')).cells[0][0].input;
+  await waitFor(async () => expect(await read()).toBe('=IF(B1>1.5,SUM(B1,0.5),"nee")'));
+  await waitFor(async () => {
+    await flushFrames();
+    expect(view.getByRole('grid').textContent).toContain('2.5');
+  }, MOUNTED);
+  const name = view.getByTestId('xlsx-name-box');
+  fireEvent.change(name, { target: { value: 'A1' } });
+  fireEvent.keyDown(name, { key: 'Enter' });
+  const formula = view.getByTestId('xlsx-formula-input') as HTMLInputElement;
+  await waitFor(() => expect(formula.value).toBe('=ALS(B1>1,5;SOM(B1;0,5);"nee")'));
+  fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+  const input = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+  await waitFor(() => expect(input.value).toBe('=ALS(B1>1,5;SOM(B1;0,5);"nee")'));
+  const version = session.confirmedBasis.version;
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(await read()).toBe('=IF(B1>1.5,SUM(B1,0.5),"nee")');
+  expect(session.confirmedBasis.version).toBe(version);
+
+  fireEvent.change(name, { target: { value: 'C1' } });
+  fireEvent.keyDown(name, { key: 'Enter' });
+  await waitFor(() => expect(formula.value).toBe('one'));
+  await enter(view, '=SOM(A1;');
+  await waitFor(async () => expect((await session.call.cellInputs(0, 'C1')).cells[0][0].input).toContain('=SOM(A1;'));
+
+  fireEvent.change(name, { target: { value: 'A1' } });
+  fireEvent.keyDown(name, { key: 'Enter' });
+  view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} />);
+  await waitFor(() => expect(formula.value).toBe('=IF(B1>1.5,SUM(B1,0.5),"nee")'));
+  expect(ready).toHaveBeenCalledTimes(1);
+});
+
 for (const [locale, typed, shown, editable] of [
   [undefined, '2026-12-31', '12/31/26', '12/31/2026'],
   ['en-US', '2026-12-31', '12/31/26', '12/31/2026'],

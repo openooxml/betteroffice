@@ -119,6 +119,11 @@ export interface XlsxDocumentChange { version: string }
 interface XlsxHostProps {
   /** BCP-47 tag for how numbers and dates are shown and typed. Defaults to en-US. */
   formatLocale?: string;
+  /**
+   * BCP-47 tag of the language formulas are typed and shown in, such as `nl`. The workbook keeps English formulas,
+   * and a language without translations shows English. Defaults to English.
+   */
+  formulaLocale?: string;
   /** Receives the version after a committed edit changes the workbook. */
   onDocumentChange?: (change: XlsxDocumentChange) => void;
   /** Whether Save also downloads a copy. Defaults to true without onSave, false with it. */

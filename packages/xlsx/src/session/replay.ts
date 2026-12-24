@@ -366,8 +366,10 @@ function validDates(value: unknown): boolean {
 export function validFormatConventions(value: unknown): value is FormatConventions {
   return record(value) && typeof value.decimal === 'string' && /^[.,٫]$/u.test(value.decimal) &&
     typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group &&
-    Object.keys(value).every(key => key === 'decimal' || key === 'group' || key === 'dates') &&
-    (value.dates === undefined || validDates(value.dates));
+    Object.keys(value).every(key => key === 'decimal' || key === 'group' || key === 'dates' || key === 'formulaLocale') &&
+    (value.dates === undefined || validDates(value.dates)) &&
+    (value.formulaLocale === undefined ||
+      typeof value.formulaLocale === 'string' && /^[A-Za-z0-9-]{2,35}$/.test(value.formulaLocale));
 }
 
 function validOp(value: unknown): boolean {

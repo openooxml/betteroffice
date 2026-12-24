@@ -222,6 +222,11 @@ export function allocationFailure(): number;
  */
 export function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Array | null, maxOutput?: number | null): DecodedFontFace;
 
+/**
+ * A formula in the language of `locale` in English.
+ */
+export function delocalizeFormula(formula: string, locale: string): string;
+
 export function displayListCellLimit(): number;
 
 export function exportXlsxMarkdownJson(bytes: Uint8Array, options: string, markdown_options: string): string;
@@ -236,6 +241,11 @@ export function exportXlsxStructuredJson(bytes: Uint8Array, options: string): st
  * unreachable executed`. Log the panic first so it stays diagnosable.
  */
 export function install_panic_hook(): void;
+
+/**
+ * An English formula in the language of `locale`.
+ */
+export function localizeFormula(formula: string, locale: string): string;
 
 export function renderXlsxMarkdownJson(content: string, options: string): string;
 
@@ -254,10 +264,12 @@ export interface InitOutput {
     readonly __wbindgen_start: () => void;
     readonly allocationFailure: () => number;
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly delocalizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
     readonly displayListCellLimit: () => number;
     readonly exportXlsxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly exportXlsxStructuredJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly install_panic_hook: () => void;
+    readonly localizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
     readonly memory: WebAssembly.Memory;
     readonly renderXlsxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];

@@ -1,4 +1,4 @@
-import { formatConventions } from '../formatLocale';
+import { inputConventions } from '../formatLocale';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../sheetLimits';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
@@ -259,7 +259,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const pluginBindingRef = useRef<XlsxPluginHostBinding | null>(null);
   const gateCommitRef = useRef<(draft: InputDraft, target: XlsxRangeTarget) => (() => Promise<string>) | null>(() => null);
   useLayoutEffect(() => () => pluginBindingRef.current?.host.close('unmounted'), []);
-  const conventions = useMemo(() => formatConventions(props.formatLocale), [props.formatLocale]);
+  const conventions = useMemo(() => inputConventions(props.formatLocale, props.formulaLocale),
+    [props.formatLocale, props.formulaLocale]);
   const conventionsRef = useRef(conventions);
   conventionsRef.current = conventions;
   const heldSeparators = useRef<{ value: typeof conventions } | null>(null);

@@ -70,6 +70,8 @@ pub fn export_xlsx_markdown_json(
         .map_err(EngineError::message)
 }
 
+pub use betteroffice_xlsx::{delocalize_formula, localize_formula};
+
 pub fn render_xlsx_markdown_json(content: &str, options: &str) -> Result<String, EngineError> {
     session::render_xlsx_markdown_json(content, options).map_err(EngineError::message)
 }

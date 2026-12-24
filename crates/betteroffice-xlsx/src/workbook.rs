@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use ooxml_drawingml::chart::ChartSpace;
 use serde::{Deserialize, Serialize};
+use xlsx_calc::FormulaLocale;
 use xlsx_calc::graph::DepGraph;
 use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
@@ -69,7 +70,8 @@ use xlsx_ops::{
     insertion_keeps_chart_anchor_on_grid,
 };
 use xlsx_parse::{
-    ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula, saves_as,
+    ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula,
+    formula_from_locale, formula_to_locale, saves_as,
 };
 use xlsx_render::chart::chart_regions_with_geometry;
 use xlsx_render::region::{
@@ -7947,6 +7949,19 @@ fn edit_cell_state_with_separators(
         now_serial,
         conventions,
     );
+    let visible = names.visible_from(Some(sheet));
+    let parsed = match (parsed, formula_locale(conventions)) {
+        (xlsx_ops::ParsedInput::Formula(text), Some(locale)) => {
+            let shown =
+                shown_input_with_separators(workbook, sheet, cell, visible, Some(conventions));
+            let text = match stored_formula(workbook, sheet, cell) {
+                Some(stored) if shown.0 == input => stored.to_owned(),
+                _ => formula_from_locale(&text, locale, visible).into_owned(),
+            };
+            xlsx_ops::ParsedInput::Formula(text)
+        }
+        (parsed, _) => parsed,
+    };
     let kept = match &parsed {
         xlsx_ops::ParsedInput::Formula(text) => kept_formula(workbook, sheet, cell, text),
         _ => None,
@@ -7977,13 +7992,9 @@ fn edit_cell_state_with_separators(
             parsed => xlsx_ops::cell_state_from_parsed(input, parsed),
         },
     };
-    state.formula = state.formula.map(|typed| {
-        committed_formula(
-            typed,
-            stored_formula(workbook, sheet, cell),
-            names.visible_from(Some(sheet)),
-        )
-    });
+    state.formula = state
+        .formula
+        .map(|typed| committed_formula(typed, stored_formula(workbook, sheet, cell), visible));
     state.style = written_cell_style(workbook, sheet, cell, input.is_empty());
     let format = inferred.map(|id| {
         let mut format = workbook.styles.cell_format(Some(style.unwrap_or(0)));
@@ -8317,6 +8328,10 @@ fn proposal_alignment_value(
 
 const LEAP_YEAR_SERIAL: f64 = 45_292.0;
 
+fn formula_locale(conventions: &FormatConventions) -> Option<&'static FormulaLocale> {
+    FormulaLocale::find(conventions.formula_locale.as_deref()?)
+}
+
 /// The input a cell shows for editing, and whether it is a formula.
 fn shown_input(
     model: &WorkbookModel,
@@ -8336,7 +8351,14 @@ fn shown_input_with_separators(
 ) -> (String, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
-            Some(formula) => (format!("={}", display_formula(formula, names)), true),
+            Some(formula) => {
+                let shown = display_formula(formula, names);
+                let shown = match conventions.and_then(formula_locale) {
+                    Some(locale) => formula_to_locale(&shown, locale, names),
+                    None => Cow::Borrowed(&*shown),
+                };
+                (format!("={shown}"), true)
+            }
             None => (
                 value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,

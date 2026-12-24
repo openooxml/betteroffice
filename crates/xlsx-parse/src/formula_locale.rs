@@ -1,0 +1,151 @@
+//! Formula text in another language, for typing and showing only. Formulas are
+//! kept in English, so both directions work on text without storage prefixes.
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use xlsx_calc::parser::is_formula_source;
+use xlsx_calc::{FormulaLocale, TokKind, Token, lex, lex_localized};
+
+use crate::future_functions::{FormulaNames, function_names};
+
+/// English `formula`, as [`display_formula`](crate::display_formula) shows it,
+/// written in `locale`. A formula that would not read back as the same one
+/// stays English.
+pub fn formula_to_locale<'a>(
+    formula: &'a str,
+    locale: &FormulaLocale,
+    names: FormulaNames<'_>,
+) -> Cow<'a, str> {
+    localize(formula, locale, names)
+        .filter(|shown| formula_from_locale(shown, locale, names).eq_ignore_ascii_case(formula))
+        .map_or(Cow::Borrowed(formula), Cow::Owned)
+}
+
+/// A formula typed in `locale` in English. English names are read too, and so
+/// are English separators where the text means nothing in `locale`. Text that
+/// is no formula either way comes back as typed.
+pub fn formula_from_locale<'a>(
+    text: &'a str,
+    locale: &FormulaLocale,
+    names: FormulaNames<'_>,
+) -> Cow<'a, str> {
+    let rename = |text: &str, prefer_english| {
+        let functions = function_names(text, names, Some(locale), prefer_english);
+        let edits = functions
+            .into_iter()
+            .filter(|(span, name)| !text[span.clone()].eq_ignore_ascii_case(name))
+            .map(|(span, name)| (span, Cow::Borrowed(name)));
+        Some(splice(text, edits)).filter(|english| is_formula_source(english))
+    };
+    english_punctuation(text, locale, names)
+        .and_then(|english| rename(&english, false))
+        .or_else(|| rename(text, true))
+        .map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+fn localize(formula: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> Option<String> {
+    let functions = function_names(formula, names, None, false)
+        .into_iter()
+        .filter_map(|(span, name)| Some((span, Cow::Borrowed(locale.localized(name)?))));
+    let named = splice(formula, functions);
+    let tokens = lex(&named).ok()?;
+    let separators = locale.separators();
+    let mut braces = 0usize;
+    let edits = tokens.iter().filter_map(|token| {
+        let text = &named[token.start..token.end];
+        let replacement = match &token.kind {
+            TokKind::LBrace => {
+                braces += 1;
+                return None;
+            }
+            TokKind::RBrace => {
+                braces = braces.saturating_sub(1);
+                return None;
+            }
+            TokKind::Comma if braces > 0 => separators.array_column.to_string().into(),
+            TokKind::Comma => separators.argument.to_string().into(),
+            TokKind::Semicolon => separators.array_row.to_string().into(),
+            TokKind::Num(_) => text
+                .replace('.', separators.decimal.encode_utf8(&mut [0; 4]))
+                .into(),
+            TokKind::Bool(value) => locale
+                .localized(if *value { "TRUE" } else { "FALSE" })?
+                .into(),
+            kind => {
+                return error_edit(kind, token, text, |error| {
+                    let (_, localized) = locale.errors().iter().find(|(key, _)| *key == error)?;
+                    Some(*localized)
+                });
+            }
+        };
+        Some((token.start..token.end, replacement))
+    });
+    Some(splice(&named, edits))
+}
+
+/// `text` with the separators, numbers, booleans and errors of `locale` in
+/// English, or `None` when they do not read as such.
+fn english_punctuation(
+    text: &str,
+    locale: &FormulaLocale,
+    names: FormulaNames<'_>,
+) -> Option<String> {
+    let tokens = lex_localized(text, locale).ok()?;
+    let decimal = locale.separators().decimal;
+    let edits = tokens.iter().filter_map(|token| {
+        let slice = &text[token.start..token.end];
+        let replacement = match &token.kind {
+            TokKind::Comma => ",".into(),
+            TokKind::Semicolon => ";".into(),
+            TokKind::Num(_) => slice.replace(decimal, ".").into(),
+            TokKind::Bool(_) if names.defines(slice) => return None,
+            TokKind::Bool(value) => if *value { "TRUE" } else { "FALSE" }.into(),
+            kind => {
+                return error_edit(kind, token, slice, |error| {
+                    let (english, _) = locale.errors().iter().find(|(_, text)| *text == error)?;
+                    Some(*english)
+                });
+            }
+        };
+        Some((token.start..token.end, replacement))
+    });
+    Some(splice(text, edits))
+}
+
+type Edit<'a> = (Range<usize>, Cow<'a, str>);
+
+/// the edit that respells the error value `token` is or ends with, as in
+/// `Sheet1!#REF!`.
+fn error_edit(
+    kind: &TokKind,
+    token: &Token,
+    text: &str,
+    respell: impl Fn(&str) -> Option<&'static str>,
+) -> Option<Edit<'static>> {
+    match kind {
+        TokKind::ErrLit(_) => {
+            let start = text.rfind('#')?;
+            Some((
+                token.start + start..token.end,
+                respell(&text[start..])?.into(),
+            ))
+        }
+        TokKind::ExternalRef(inner) | TokKind::ThreeDRef { target: inner, .. } => {
+            error_edit(inner, token, text, respell)
+        }
+        _ => None,
+    }
+}
+
+fn splice<'e>(text: &str, edits: impl IntoIterator<Item = Edit<'e>>) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut cursor = 0;
+    for (span, replacement) in edits {
+        out.push_str(&text[cursor..span.start]);
+        out.push_str(&replacement);
+        cursor = span.end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}

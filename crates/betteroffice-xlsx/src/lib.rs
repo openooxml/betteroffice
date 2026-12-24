@@ -18,6 +18,7 @@ mod fill;
 mod font;
 #[cfg(feature = "fonts")]
 mod fonts_used;
+mod formula_language;
 mod move_range;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -97,6 +98,7 @@ pub use xlsx_parse::{
     ChartMetadata, ChartSeriesInfo, HeaderFooterPair, HeaderFooterText, SheetHeaderFooter,
 };
 
+pub use formula_language::{delocalize_formula, localize_formula};
 pub use xlsx_calc::set_progress_hook;
 pub use xlsx_model::addr::AddrError;
 #[doc(hidden)]
