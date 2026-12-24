@@ -1228,16 +1228,19 @@ const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList',
 
 type TabStops = ReturnType<typeof nativeTabStops>;
 
-/** The paragraphs of `ranges`, each with its own tab stops. */
+/** The paragraphs of `ranges` with their tab stops; neighbours with the same stops are one range. */
 function paragraphTabStops(engine: DocxWorkerCommandEngine, ranges: readonly YrsStoryRange[]): { at: YrsStoryRange; tabs: TabStops }[] {
   return ranges.flatMap(({ story, start: from, end: to }) => {
     const paragraphs = engine.paragraphs(story);
     const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
     const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
-    return paragraphs.slice(start, end + 1).map(({ paraId, properties }) => {
-      const at = { paraId, offset: 0 };
-      return { at: { story, start: at, end: at }, tabs: nativeTabStops(properties.tabs) };
-    });
+    const groups: { at: YrsStoryRange; tabs: TabStops }[] = [];
+    for (const { paraId, properties } of paragraphs.slice(start, end + 1)) {
+      const at = { paraId, offset: 0 }, tabs = nativeTabStops(properties.tabs), last = groups.at(-1);
+      if (last && JSON.stringify(last.tabs) === JSON.stringify(tabs)) last.at.end = at;
+      else groups.push({ at: { story, start: at, end: at }, tabs });
+    }
+    return groups;
   });
 }
 

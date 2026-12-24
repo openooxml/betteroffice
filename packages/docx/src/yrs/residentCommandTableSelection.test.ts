@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from 'bun:test';
+import { afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
 import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
 import type { TextRunPrimitive } from '../layout/render/displayList';
@@ -161,6 +161,11 @@ test('a_tab_stop_change_over_several_paragraphs_keeps_the_other_stops_of_each', 
   expect(change(0, 2, [stop(720), stop(2880)])).toEqual([[stop(2880)], [stop(720), stop(2160), stop(2880)], [stop(720), stop(2880)], null]);
   expect(change(2, 1, [stop(2160), stop(2880)])).toEqual([[stop(2880)], [stop(2160), stop(2880)], [stop(2880)], null]);
   expect(change(2, 2, [stop(1440)])).toEqual([[stop(2880)], [stop(2160), stop(2880)], [stop(1440)], null]);
+
+  for (const index of ids.keys()) own(index, [stop(720)]);
+  const writes = spyOn(arm.engine, 'setParagraphAttrs');
+  expect(change(0, 3, [stop(720), stop(4320)])).toEqual(ids.map(() => [stop(720), stop(4320)]));
+  expect(writes).toHaveBeenCalledTimes(1);
 }, TIMEOUT);
 
 test('the_list_button_follows_the_caret_paragraph_when_every_selected_cell_starts_with_a_list', async () => {
