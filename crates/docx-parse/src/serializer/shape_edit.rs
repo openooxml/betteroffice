@@ -1114,10 +1114,8 @@ impl Drawing {
             self.set_attr(shape, "filled", fill.is_none().then_some("f"))?;
         }
         if touched.outlined {
-            self.vml_outline(
-                before.outline.as_ref().filter(|_| !touched.weighted),
-                after.outline.as_ref(),
-            )?;
+            let (before, after) = (before.outline.as_ref(), after.outline.as_ref());
+            self.vml_outline(before, after, touched.weighted)?;
         }
         Ok(())
     }
@@ -1239,7 +1237,12 @@ impl Drawing {
         Ok(())
     }
 
-    fn vml_outline(&mut self, before: Option<&ShapeOutline>, after: Option<&ShapeOutline>) -> Edit {
+    fn vml_outline(
+        &mut self,
+        before: Option<&ShapeOutline>,
+        after: Option<&ShapeOutline>,
+        weighted: bool,
+    ) -> Edit {
         let shape = self.vml()?;
         self.drop_stroke_attrs(&["on"])?;
         let Some(outline) = after else {
@@ -1248,13 +1251,15 @@ impl Drawing {
         };
         self.set_attr(shape, "stroked", None)?;
         // A theme color is never new here, and the older copy already has its value.
-        if let Some(hex) = vml_color(outline.color.as_ref()) {
+        if let Some(hex) = vml_color(outline.color.as_ref())
+            && before.is_none_or(|before| before.color != outline.color)
+        {
             self.set_attr(shape, "strokecolor", Some(&hex))?;
             self.drop_stroke_attrs(&["color", "opacity"])?;
         }
         if let Some(width) = outline
             .width
-            .filter(|width| before.and_then(|before| before.width) != Some(*width))
+            .filter(|width| weighted || before.and_then(|before| before.width) != Some(*width))
         {
             let weight = format!("{}pt", js_number(points(width)));
             self.set_attr(shape, "strokeweight", Some(&weight))?;
@@ -1687,6 +1692,17 @@ mod tests {
             xml.contains(r#"color="red" opacity=".5" weight="3pt""#),
             "{xml}"
         );
+
+        let line = r#"<a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr></a:solidFill></a:ln><a:effectLst>"#;
+        let see_through = stroke(r#" opacity=".5""#).replacen("<a:effectLst>", line, 1);
+        for (change, kept) in [
+            (r#"{"outline":{"width":25400,"dash":"dash"}}"#, true),
+            (r#"{"outline":{"color":"00B050"}}"#, false),
+        ] {
+            let (_, xml) = changed(&see_through, change).unwrap().unwrap();
+            assert_eq!(xml.contains(r#"opacity=".5""#), kept, "{xml}");
+            assert_eq!(xml.contains(r#"<a:alpha val="50000"/>"#), kept, "{xml}");
+        }
 
         let (_, xml) = changed(&stroke(r#" on="t" color="red""#), r#"{"outline":null}"#)
             .unwrap()
