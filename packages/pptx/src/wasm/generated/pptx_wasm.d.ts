@@ -141,6 +141,7 @@ export class PptxDocument {
     setShapeStrokeJson(args: string): string;
     setSlideLayoutJson(args: string): string;
     setSlideNotesJson(args: string): string;
+    setSlideSizeJson(args: string): string;
     setStoryParagraphsJson(args: string): string;
     setUndoCaptureMode(mode: string): void;
     snapshotJson(): string;
@@ -341,6 +342,7 @@ export interface InitOutput {
     readonly pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_setSlideSizeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setStoryParagraphsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setUndoCaptureMode: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_snapshotJson: (a: number) => [number, number, number, number];

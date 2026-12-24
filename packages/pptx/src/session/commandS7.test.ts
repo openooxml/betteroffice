@@ -264,6 +264,34 @@ test('comment payload validation refuses without poisoning the session', async (
   } finally { await session.dispose(); }
 });
 
+test('a new slide size repaints every slide and reports the size', async () => {
+  const session = await open(await deck());
+  try {
+    const slideIds = session.handle().snapshot().slides.map((slide) => slide.id).sort();
+    let state: PresentationCommandAck = session.state;
+    for (const args of [[914_399, 6_858_000], [9_144_000], [9_144_000.5, 6_858_000]]) {
+      state = await session.command(state, state.throughSeq + 1, { kind: 'invoke', payload: { ...input, method: 'setSlideSize', args } });
+      expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    }
+    state = await session.command(state, state.throughSeq + 1, { kind: 'invoke', payload: {
+      ...input, method: 'setSlideSize', args: [9_144_000, 9_144_000] } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(state.size).toEqual({ width: 9_144_000, height: 9_144_000 });
+    expect([...state.dirtySlideIds].sort()).toEqual(slideIds);
+    const painted = () => JSON.parse(new TextDecoder().decode(state.frame!.displayList)) as SlideDisplayList;
+    expect(painted().width).toBe(painted().height);
+    state = await session.command(state, state.throughSeq + 1, { kind: 'applyEdits', payload: { ...input, request: {
+      expectVersion: state.version, steps: [{ op: 'setSlideSize', size: { width: 9_906_000, height: 6_858_000 } }] } } });
+    expect(state.editResult).toMatchObject({ ok: true, applied: true, receipts: [{ target: { kind: 'deck' } }] });
+    expect(state.size).toEqual({ width: 9_906_000, height: 6_858_000 });
+    expect([...state.dirtySlideIds].sort()).toEqual(slideIds);
+    expect(painted().width).toBeGreaterThan(painted().height);
+    state = await session.command(state, state.throughSeq + 1, { kind: 'undo', payload: input });
+    expect(state.size).toEqual({ width: 9_144_000, height: 9_144_000 });
+    expect(painted().width).toBe(painted().height);
+  } finally { await session.dispose(); }
+});
+
 async function open(bytes?: Uint8Array) {
   const pair = createInProcessPair();
   const registration = registerPresentationCommandHandlers({ initWasm: async () => {

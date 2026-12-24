@@ -37,6 +37,8 @@ const MAX_SLIDE_ID: u32 = 2_147_483_647;
 
 /// The desired final deck, expressed against the parsed source package.
 pub struct DeckWrite {
+    /// The new slide width and height in EMU; `None` keeps the source `sldSz`.
+    pub slide_size: Option<(i64, i64)>,
     pub slides: Vec<SlideWrite>,
     pub comments: Option<CommentsWrite>,
     pub notes: Option<NotesWrite>,
@@ -545,6 +547,20 @@ fn write_deck(
             &removed,
             &orphans,
             &mut replacements,
+            &mut budget,
+        )?;
+    }
+    if let Some((width, height)) = deck.slide_size {
+        let mut sink = PartSink {
+            package,
+            replacements: &mut replacements,
+            new_parts: &mut new_parts,
+        };
+        patch_slide_size(
+            &mut sink,
+            &package.presentation.part_path,
+            width,
+            height,
             &mut budget,
         )?;
     }
@@ -1634,6 +1650,72 @@ fn remove_matching_descendants(element: &mut XmlElement, matches: &dyn Fn(&XmlEl
             remove_matching_descendants(child, matches);
         }
     }
+}
+
+/// Sizes the presentation schema names, in landscape EMU.
+const SLIDE_SIZE_TYPES: [(i64, i64, &str); 10] = [
+    (9_144_000, 6_858_000, "screen4x3"),
+    (9_144_000, 5_143_500, "screen16x9"),
+    (9_144_000, 5_715_000, "screen16x10"),
+    (9_906_000, 6_858_000, "A4"),
+    (12_801_600, 9_601_200, "A3"),
+    (10_826_750, 8_120_063, "B4ISO"),
+    (7_169_150, 5_376_863, "B5ISO"),
+    (12_179_300, 9_134_475, "ledger"),
+    (10_287_000, 6_858_000, "35mm"),
+    (7_315_200, 914_400, "banner"),
+];
+
+fn patch_slide_size(
+    sink: &mut PartSink<'_>,
+    path: &str,
+    width: i64,
+    height: i64,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(), PptxError> {
+    let bytes = sink
+        .current(path)
+        .ok_or_else(|| PptxError::MissingPart(path.to_owned()))?;
+    let before = parse_xml(&bytes, path, budget)?;
+    let mut root = before.clone();
+    if root.child("sldSz").is_none() {
+        let prefix = root
+            .name
+            .rsplit_once(':')
+            .map_or("", |(prefix, _)| prefix)
+            .to_owned();
+        let position = root
+            .children
+            .iter()
+            .rposition(|child| {
+                matches!(child, XmlNode::Element(element) if matches!(
+                    element.local_name(),
+                    "sldMasterIdLst" | "notesMasterIdLst" | "handoutMasterIdLst" | "sldIdLst"
+                ))
+            })
+            .map_or(0, |index| index + 1);
+        let size = XmlElement::new(qualified(&prefix, "sldSz"));
+        root.children.insert(position, XmlNode::Element(size));
+    }
+    let size = root
+        .child_mut("sldSz")
+        .ok_or_else(|| write_error(path, "missing slide size"))?;
+    size.set_attribute("cx", width.to_string());
+    size.set_attribute("cy", height.to_string());
+    let long_short = (width.max(height), width.min(height));
+    match SLIDE_SIZE_TYPES
+        .iter()
+        .find(|(width, height, _)| (*width, *height) == long_short)
+    {
+        Some((_, _, name)) => size.set_attribute("type", *name),
+        None => {
+            size.attributes.remove("type");
+        }
+    }
+    let output = crate::slide_splice::splice_slide(&bytes, &before, &root)
+        .unwrap_or_else(|| serialize_xml(&root));
+    sink.store(path, output);
+    Ok(())
 }
 
 fn patch_slide_id_list(

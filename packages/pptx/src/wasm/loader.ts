@@ -86,6 +86,7 @@ import type {
   ShapeZOrderReceipt,
   SlideDisplayList,
   SlideReceipt,
+  SlideSizeReceipt,
   StorySnapshot,
   TextReceipt,
   TextParagraphDraft,
@@ -260,6 +261,11 @@ export interface PresentationHandle extends CollaborationReplica {
   duplicateSlide(slideId: string, toIndex: number): SlideReceipt;
   deleteSlide(slideId: string): SlideReceipt;
   moveSlide(slideId: string, toIndex: number): SlideReceipt;
+  /**
+   * Changes the size of every slide, in EMU; shapes keep their position and size.
+   * Each side must be 914400 to 51206400.
+   */
+  setSlideSize(width: number, height: number): SlideSizeReceipt;
   /** Sets a slide's speaker notes; empty text clears them. */
   setSlideNotes(slideId: string, text: string): void;
   setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
@@ -354,7 +360,7 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
@@ -1156,6 +1162,9 @@ function openPresentationInternal(
         return [shape, Number(target)];
       });
       jsonWasmCall(() => doc.setSlideLayoutJson(JSON.stringify({ slideId, layoutPartPath: layoutId, mapping: targets })), true);
+    },
+    setSlideSize(width, height): SlideSizeReceipt {
+      return jsonWasmCall(() => doc.setSlideSizeJson(JSON.stringify({ width, height })), true);
     },
     setSlideNotes(slideId, text): void {
       jsonWasmCall(() => doc.setSlideNotesJson(JSON.stringify({ slideId, text })), true);

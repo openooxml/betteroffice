@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::peer::{PeerError, PeerOpening};
 use crate::{
     CommentFlavor, DeckSession, EditCtx, EditRequest, LineDraft, PictureDraft, PresetShapeDraft,
-    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, TextStyle, TextStylePatch,
+    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, SlideSize, TextStyle,
+    TextStylePatch,
 };
 
 const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -80,6 +81,7 @@ enum Op {
     DeleteSlide(String),
     MoveSlide(String, u32),
     SetSlideNotes(String, String),
+    SetSlideSize(SlideSize),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
     AddShape(String, PresetShapeDraft),
@@ -505,6 +507,10 @@ impl WireOp {
                 let (id, text) = tuple(a, 2, 2)?;
                 Op::SetSlideNotes(id, text)
             }
+            "setSlideSize" => {
+                let (width, height) = tuple(a, 2, 2)?;
+                Op::SetSlideSize(SlideSize { width, height })
+            }
             "addTextBox" => {
                 let (id, draft) = tuple(a, 2, 2)?;
                 Op::AddTextBox(id, draft)
@@ -695,6 +701,7 @@ impl Op {
                 session.set_slide_notes(&ctx, id, text)?;
                 Ok(Value::Null)
             }
+            Self::SetSlideSize(size) => value(session.set_slide_size(&ctx, *size)?),
             Self::AddTextBox(id, draft) => value(session.add_text_box(&ctx, id, draft)?),
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
             Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
@@ -797,7 +804,7 @@ impl Op {
             | Self::SetStoryParagraphs(id, _) => {
                 targets.insert(id.clone());
             }
-            Self::Undo | Self::Redo | Self::SetCommentFlavor(_) => {
+            Self::Undo | Self::Redo | Self::SetCommentFlavor(_) | Self::SetSlideSize(_) => {
                 targets.insert("deck".into());
             }
             _ => {}
@@ -1104,6 +1111,7 @@ mod tests {
             json!({"method":"moveSlide","args":[new_slide,0]}),
             json!({"method":"addUndoBoundary","args":[]}),
             json!({"method":"setSlideNotes","args":[slide,"speaker notes"]}),
+            json!({"method":"setSlideSize","args":[9_144_000,6_858_000]}),
             json!({"method":"addTextBox","args":[slide,{"name":"New text","rect":rect,"text":"Box","style":{}}]}),
             json!({"method":"addShape","args":[slide,{"name":"Rectangle","geometry":"rect","rect":rect,"fill":"#123456"}]}),
             json!({"method":"addPicture","args":[slide,{"name":"Image","rect":rect,"contentType":"image/png","mediaBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII="}]}),

@@ -4375,6 +4375,7 @@ fn set_slide_layout_writer_requires_exactly_one_layout_relationship() {
             .collect();
         let package = pptx_parse::parse_pptx(&zip(source)).unwrap();
         let write = pptx_parse::DeckWrite {
+            slide_size: None,
             slides: vec![
                 pptx_parse::SlideWrite::Patch {
                     part_path: "ppt/slides/slide1.xml".into(),

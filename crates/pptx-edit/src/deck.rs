@@ -35,8 +35,8 @@ use crate::{
     MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
     ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
-    SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets,
-    TextStyle, TextVerticalAnchor, TransformReceipt,
+    SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSize, SlideSizeReceipt, SlideSnapshot,
+    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
@@ -63,14 +63,6 @@ pub(crate) struct SlideMetadata {
 #[cfg(any(feature = "engine", test))]
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DeckSize {
-    width: i64,
-    height: i64,
-}
-
-#[cfg(any(feature = "engine", test))]
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct LayoutMetadata {
     part_path: String,
     name: Option<String>,
@@ -83,7 +75,7 @@ pub(crate) struct LayoutMetadata {
 pub(crate) struct DeckMetadata {
     slides: Vec<SlideMetadata>,
     layouts: Vec<LayoutMetadata>,
-    size: DeckSize,
+    size: SlideSize,
 }
 
 pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> EditResult<()> {
@@ -515,10 +507,7 @@ impl DeckSession {
         Ok(DeckMetadata {
             slides: summaries,
             layouts,
-            size: DeckSize {
-                width: required_i64(&meta, &txn, "widthEmu")?,
-                height: required_i64(&meta, &txn, "heightEmu")?,
-            },
+            size: slide_size(&meta, &txn)?,
         })
     }
 
@@ -580,7 +569,8 @@ impl DeckSession {
             None => None,
         };
         let placeholders = if instantiate_placeholders {
-            layout_placeholder_specs(&self.package, layout)?
+            let size = self.slide_size()?;
+            layout_placeholder_specs(&self.package, layout, size)?
         } else {
             Vec::new()
         };
@@ -870,6 +860,39 @@ impl DeckSession {
             slide_id: new_id,
             from_index: None,
             to_index: Some(index),
+        })
+    }
+
+    pub fn slide_size(&self) -> EditResult<SlideSize> {
+        let txn = self.doc.transact();
+        slide_size(&required_map(&txn, META)?, &txn)
+    }
+
+    /// Changes the size of every slide; shapes keep their position and size.
+    pub fn set_slide_size(
+        &self,
+        context: &EditCtx,
+        size: SlideSize,
+    ) -> EditResult<SlideSizeReceipt> {
+        if !size.is_valid() {
+            return Err(EditError::InvalidSlideSize {
+                width: size.width,
+                height: size.height,
+            });
+        }
+        let before = self.slide_size()?;
+        if before != size {
+            let meta = required_map(&self.doc.transact(), META)?;
+            self.automatic_undo_barrier();
+            let mut txn = self.transact_for(context);
+            meta.insert(&mut txn, "widthEmu", size.width as f64);
+            meta.insert(&mut txn, "heightEmu", size.height as f64);
+            drop(txn);
+            self.automatic_undo_barrier();
+        }
+        Ok(SlideSizeReceipt {
+            before,
+            after: size,
         })
     }
 
@@ -1733,9 +1756,17 @@ struct PlaceholderSpec {
     transform: pptx_parse::ShapeTransform,
 }
 
+fn slide_size<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<SlideSize> {
+    Ok(SlideSize {
+        width: required_i64(meta, txn, "widthEmu")?,
+        height: required_i64(meta, txn, "heightEmu")?,
+    })
+}
+
 fn layout_placeholder_specs(
     package: &PptxPackage,
     layout: Option<&SlideLayout>,
+    size: SlideSize,
 ) -> EditResult<Vec<PlaceholderSpec>> {
     let Some(layout) = layout else {
         return Ok(Vec::new());
@@ -1761,11 +1792,7 @@ fn layout_placeholder_specs(
         {
             inherited.clone()
         } else {
-            default_placeholder_transform(
-                raw_type.unwrap_or(normalized),
-                package.presentation.width_emu,
-                package.presentation.height_emu,
-            )
+            default_placeholder_transform(raw_type.unwrap_or(normalized), size.width, size.height)
         };
         let geometry_source = if shape.has_preset_geometry || shape.geometry == "custom" {
             shape
@@ -1895,6 +1922,17 @@ fn validate_doc_impl(
         return Err(EditError::InvalidState(
             "slide dimensions must be positive".to_owned(),
         ));
+    }
+    let size = SlideSize {
+        width: snapshot.width_emu,
+        height: snapshot.height_emu,
+    };
+    let source = &package.presentation;
+    if (size.width, size.height) != (source.width_emu, source.height_emu) && !size.is_valid() {
+        return Err(EditError::InvalidSlideSize {
+            width: size.width,
+            height: size.height,
+        });
     }
     for slide in &snapshot.slides {
         if let Some(path) = &slide.layout_part_path
@@ -6503,7 +6541,11 @@ mod tests {
             text: None,
         }));
 
-        let specs = layout_placeholder_specs(&package, Some(&package.layouts[0])).unwrap();
+        let size = SlideSize {
+            width: 12_192_000,
+            height: 6_858_000,
+        };
+        let specs = layout_placeholder_specs(&package, Some(&package.layouts[0]), size).unwrap();
         assert_eq!(specs.len(), 2);
         assert_eq!(specs[0].geometry, "roundRect");
         assert!(specs[0].adjust_values_json.is_some());

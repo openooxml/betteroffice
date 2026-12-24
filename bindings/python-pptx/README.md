@@ -372,7 +372,7 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `deck.snapshot()` | the whole deck as plain data |
 | `deck[key]` / `deck.slide(key)` | a `Slide` by index or ID |
 | `deck.slide_ids` / `slide_count` / `layouts` | deck metadata |
-| `deck.width_emu` / `height_emu` | slide size in EMU |
+| `deck.width_emu` / `height_emu` / `set_slide_size` | slide size in EMU |
 | `deck.author` / `deck.origin` | who an edit is attributed to, and how |
 | `deck.story(id)` | one text flow |
 | `deck.media()` | embedded images and other binary parts |

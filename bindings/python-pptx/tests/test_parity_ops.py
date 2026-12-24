@@ -179,6 +179,19 @@ def test_slide_notes_layout_and_background(sample_bytes):
         deck.set_slide_background(0, {"type": "solid"})
 
 
+def test_slide_size_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    before = (deck.width_emu, deck.height_emu)
+    assert deck.set_slide_size(9_144_000, 6_858_000) is True
+    assert deck.set_slide_size(9_144_000, 6_858_000) is False
+    reopened = bo.Presentation.open(deck.save())
+    assert (reopened.width_emu, reopened.height_emu) == (9_144_000, 6_858_000)
+    assert deck.undo()
+    assert (deck.width_emu, deck.height_emu) == before
+    with pytest.raises(ValueError, match="914400 to 51206400"):
+        deck.set_slide_size(1, 6_858_000)
+
+
 def test_picture_and_media_bytes(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     for media in deck.media():

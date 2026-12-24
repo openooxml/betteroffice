@@ -27,7 +27,7 @@ use crate::target::{
 };
 use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, MAX_UPDATE_BYTES, ShapeKind,
-    ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TextStyle, TextStylePatch,
+    ShapeRect, ShapeSnapshot, ShapeStroke, SlideSize, StorySnapshot, TextStyle, TextStylePatch,
 };
 
 const MAX_STEPS: usize = 128;
@@ -274,6 +274,8 @@ pub enum EditStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<BackgroundGuard>,
     },
+    /// Changes the size of every slide; shapes keep their position and size.
+    SetSlideSize { size: SlideSize },
     SetShapeRect {
         target: ShapeTarget,
         rect: ShapeRect,
@@ -355,6 +357,7 @@ pub enum EditTarget {
     Story(StoryTarget),
     Shape(ShapeTarget),
     Slide(SlideTarget),
+    Deck,
 }
 
 impl From<TextTarget> for EditTarget {
@@ -530,6 +533,7 @@ impl Claim {
 enum Property {
     Notes,
     Background,
+    SlideSize,
     Rect,
     Fill,
     Stroke,
@@ -564,6 +568,7 @@ enum Effect {
     },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
+    SlideSize(SlideSize),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
@@ -590,7 +595,7 @@ enum Location {
     Grown { start: u32, len: u32 },
     /// The resolved range, both ends moving with earlier edits.
     Kept,
-    /// The step's slide or shape.
+    /// The step's deck, slide or shape.
     Target,
 }
 
@@ -598,6 +603,7 @@ struct Planned {
     index: u32,
     /// The resolved pre-batch target.
     target: EditTarget,
+    /// Empty for a step on the whole deck.
     slide_id: String,
     shape_id: Option<String>,
     story_id: Option<String>,
@@ -661,7 +667,7 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes | Property::Background => self.slide_id.as_str(),
+            Property::Notes | Property::Background | Property::SlideSize => self.slide_id.as_str(),
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))
@@ -720,8 +726,18 @@ impl Plan {
                 .into_iter()
                 .collect()
         };
+        let whole_deck = applied
+            && self
+                .steps
+                .iter()
+                .any(|planned| matches!(planned.effect, Some(Effect::SlideSize(_))));
         EditApplication {
-            changed_slides: changed(|planned| Some(&planned.slide_id)),
+            changed_slides: if whole_deck {
+                let slides = self.before.slides.iter().map(|slide| slide.id.clone());
+                slides.collect::<BTreeSet<_>>().into_iter().collect()
+            } else {
+                changed(|planned| Some(&planned.slide_id))
+            },
             changed_stories: changed(|planned| planned.story_id.as_ref()),
             receipts: receipts(&self.steps, applied),
             base_version: self.base_version,
@@ -1377,6 +1393,24 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             background,
             expect,
         } => plan_background(deck, index, target, background, expect.as_ref()),
+        EditStep::SetSlideSize { size } => {
+            if !size.is_valid() {
+                let error = EditError::InvalidSlideSize {
+                    width: size.width,
+                    height: size.height,
+                };
+                return Err(invalid(error, &EditTarget::Deck));
+            }
+            let effect = (deck.slide_size() != *size).then_some(Effect::SlideSize(*size));
+            Ok(Planned::property(
+                index,
+                EditTarget::Deck,
+                "",
+                None,
+                Property::SlideSize,
+                effect,
+            ))
+        }
         EditStep::SetShapeRect {
             target,
             rect,
@@ -1469,6 +1503,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {
                 stage.set_slide_background(&context, slide, background.as_deref())?;
+            }
+            Some(Effect::SlideSize(size)) => {
+                stage.set_slide_size(&context, *size)?;
             }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;

@@ -80,6 +80,7 @@ export declare class PptxDocument {
   deleteSlideJson(args: string): string
   setSlideLayoutJson(args: string): string
   setSlideNotesJson(args: string): string
+  setSlideSizeJson(args: string): string
   moveSlideJson(args: string): string
   addTextBoxJson(args: string): string
   addTextBoxProfiledJson(args: string): string

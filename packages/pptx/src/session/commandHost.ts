@@ -1682,7 +1682,8 @@ export function registerPresentationCommandHandlers(
       if (before === after) return false;
       const layoutSlideId = command.kind === 'invoke' && command.payload.method === 'setSlideLayout'
         ? command.payload.args[0] : undefined;
-      admitted.receipt = { applied: true, changedSlideIds: layoutSlideId === undefined ? [...revisions.keys()] : [layoutSlideId], deckSizeChanged: false,
+      admitted.receipt = { applied: true, changedSlideIds: layoutSlideId === undefined ? [...revisions.keys()] : [layoutSlideId],
+        deckSizeChanged: admitted.method === 'setSlideSize',
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
       if (layoutSlideId !== undefined) metadataVersion = after;
@@ -1713,7 +1714,8 @@ export function registerPresentationCommandHandlers(
       const anchored = selection ? anchor(selection) : null;
       admitted.result = opened.applyEdits(admitted.request);
       if (!admitted.result.ok || !admitted.result.applied) return false;
-      admitted.receipt = { applied: true, changedSlideIds: admitted.result.changedSlides, deckSizeChanged: false, slideOrderChanged: false };
+      admitted.receipt = { applied: true, changedSlideIds: admitted.result.changedSlides,
+        deckSizeChanged: admitted.request.steps.some((step) => step.op === 'setSlideSize'), slideOrderChanged: false };
       refreshHistory(command.seq, admitted.receipt);
       selection = anchored ? resolve(anchored) : null;
       objectSelection = null;
@@ -1955,7 +1957,8 @@ export function registerPresentationCommandHandlers(
         const faces = gatedDefaultFonts.splice(0);
         const repainted = applyMetafileRepaint();
         const result = ack([outcome], faces.length || repainted ? [...new Set([...dirtySlideIds, ...revisions.keys()])] : dirtySlideIds,
-          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide',
+          admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide' ||
+            admitted.kind === 'batch' && Boolean(admitted.receipt?.deckSizeChanged),
           admitted.kind === 'insertion' ? admitted.receipt : undefined,
           admitted.kind === 'batch' ? admitted.result : undefined, admitted.kind === 'font' ? admitted.fontId : undefined);
         if (admitted.kind === 'invoke') result.value.mutationResult = admitted.result;

@@ -132,6 +132,7 @@ fn save(bytes: &[u8], shapes: Vec<ShapeWrite>, background: Option<BackgroundWrit
     write_pptx_with_edits(
         &package,
         &DeckWrite {
+            slide_size: None,
             slides: vec![SlideWrite::Patch {
                 part_path: "ppt/slides/slide1.xml".to_owned(),
                 shapes,

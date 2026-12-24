@@ -188,6 +188,8 @@ export type {
   SlideDisplayList,
   SlidePrimitive,
   SlideReceipt,
+  SlideSize,
+  SlideSizeReceipt,
   SlideSnapshot,
   SlideLayoutSnapshot,
   HeaderFooterSettings,

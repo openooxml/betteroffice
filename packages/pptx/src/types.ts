@@ -318,6 +318,17 @@ export interface ShapeRect {
   height: number;
 }
 
+/** The width and height every slide of a deck has, in EMU. */
+export interface SlideSize {
+  width: number;
+  height: number;
+}
+
+export interface SlideSizeReceipt {
+  before: SlideSize;
+  after: SlideSize;
+}
+
 export interface TransformReceipt {
   slideId: string;
   shapeId: string;
