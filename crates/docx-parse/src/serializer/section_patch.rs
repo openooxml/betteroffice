@@ -36,16 +36,16 @@ pub struct SectionEdit {
     pub properties: Value,
 }
 
-struct Node<'a> {
-    tag: Tag<'a>,
-    span: Range<usize>,
+pub(super) struct Node<'a> {
+    pub(super) tag: Tag<'a>,
+    pub(super) span: Range<usize>,
     close: usize,
-    parent: Option<usize>,
+    pub(super) parent: Option<usize>,
     /// Shared with the parent unless this tag declares a namespace.
-    bindings: Rc<BTreeMap<String, String>>,
+    pub(super) bindings: Rc<BTreeMap<String, String>>,
 }
 
-fn expanded<'a>(
+pub(super) fn expanded<'a>(
     name: &'a str,
     bindings: &'a BTreeMap<String, String>,
     attribute: bool,
@@ -59,7 +59,10 @@ fn expanded<'a>(
     (uri, local)
 }
 
-fn nodes<'a>(xml: &'a str, inherited: &BTreeMap<String, String>) -> Option<Vec<Node<'a>>> {
+pub(super) fn nodes<'a>(
+    xml: &'a str,
+    inherited: &BTreeMap<String, String>,
+) -> Option<Vec<Node<'a>>> {
     let mut result: Vec<Node<'a>> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut root = inherited.clone();
@@ -229,12 +232,21 @@ pub(super) fn keep_paragraph_section(
         &mut ParseBudget::new(&limits),
     )
     .ok()?;
-    if parse_section_properties(Some(parsed.root()?)) != *properties {
+    if !describes(properties, parse_section_properties(Some(parsed.root()?))) {
         return None;
     }
     let mut kept = replacement.to_owned();
     kept.replace_range(target.span.clone(), raw);
     Some(kept)
+}
+
+/// Whether `properties` are those of an authored section. Different even pages count only when
+/// the section itself holds them, since they are saved in the settings part.
+fn describes(properties: &SectionProperties, mut authored: SectionProperties) -> bool {
+    if authored.even_and_odd_headers.is_none() {
+        authored.even_and_odd_headers = properties.even_and_odd_headers;
+    }
+    authored == *properties
 }
 
 fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> {
@@ -392,7 +404,7 @@ fn loses_closing_section(
         &mut ParseBudget::new(&limits),
     )
     .ok()?;
-    if parse_section_properties(Some(parsed.root()?)) != *properties {
+    if !describes(properties, parse_section_properties(Some(parsed.root()?))) {
         return None;
     }
     let current = nodes(written, &BTreeMap::new())?;
@@ -437,7 +449,7 @@ fn loses_closing_section(
     )
 }
 
-fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
+pub(super) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let mut output = String::new();
     let mut cursor = 0;
@@ -462,7 +474,7 @@ fn qname(node: &Node<'_>, local: &str) -> Option<String> {
     Some(format!("{prefix}:{local}"))
 }
 
-fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
+pub(super) fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
     if node.tag.empty {
         let slash = xml[node.tag.range.clone()].rfind('/')? + node.tag.range.start;
         apply(

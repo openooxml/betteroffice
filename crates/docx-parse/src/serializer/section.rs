@@ -60,9 +60,6 @@ pub fn serialize_section_properties(properties: Option<&SectionProperties>) -> S
         writer.start_element("w:bidi").end_element();
     }
     write_document_grid(&mut writer, properties.doc_grid.as_ref());
-    if properties.even_and_odd_headers == Some(true) {
-        writer.start_element("w:evenAndOddHeaders").end_element();
-    }
 
     writer.end_element();
     writer.finish()
@@ -160,7 +157,6 @@ fn has_serialized_content(properties: &SectionProperties) -> bool {
         || properties.title_pg == Some(true)
         || properties.bidi == Some(true)
         || document_grid_has_content(properties.doc_grid.as_ref())
-        || properties.even_and_odd_headers == Some(true)
 }
 
 fn write_story_reference(writer: &mut XmlWriter, reference: &StoryReference, header: bool) {
@@ -459,7 +455,7 @@ mod tests {
         };
         assert_eq!(
             serialize_section_properties(Some(&properties)),
-            "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId1\"/><w:footnotePr><w:pos w:val=\"pageBottom\"/><w:numStart w:val=\"1.25\"/></w:footnotePr><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"1008\" w:h=\"2001\" w:orient=\"landscape\"/><w:pgMar w:top=\"-1\"/><w:paperSrc w:first=\"2.5\"/><w:lnNumType w:countBy=\"5\"/><w:cols w:num=\"2\" w:space=\"720\"><w:col /></w:cols><w15:footnoteColumns w:val=\"3\"/><w:vAlign w:val=\"center\"/><w:titlePg/><w:bidi/><w:docGrid w:type=\"lines\" w:linePitch=\"360.25\"/><w:evenAndOddHeaders/></w:sectPr>"
+            "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId1\"/><w:footnotePr><w:pos w:val=\"pageBottom\"/><w:numStart w:val=\"1.25\"/></w:footnotePr><w:type w:val=\"nextPage\"/><w:pgSz w:w=\"1008\" w:h=\"2001\" w:orient=\"landscape\"/><w:pgMar w:top=\"-1\"/><w:paperSrc w:first=\"2.5\"/><w:lnNumType w:countBy=\"5\"/><w:cols w:num=\"2\" w:space=\"720\"><w:col /></w:cols><w15:footnoteColumns w:val=\"3\"/><w:vAlign w:val=\"center\"/><w:titlePg/><w:bidi/><w:docGrid w:type=\"lines\" w:linePitch=\"360.25\"/></w:sectPr>"
         );
         assert_eq!(
             serialize_section_properties(Some(&SectionProperties {

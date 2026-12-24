@@ -58,6 +58,8 @@ const FOOTER_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
 const NUMBERING_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
+const SETTINGS_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
 const COMMENTS_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
 const COMMENTS_EXTENDED_CONTENT_TYPE: &str =
@@ -755,7 +757,14 @@ fn write_package(
     } else {
         document_xml
     };
+    let even_and_odd =
+        super::settings_patch::unwritten_even_and_odd(&request.document, &document_xml);
     package.set_text("word/document.xml", document_xml);
+    if let Some(on) = even_and_odd
+        && !write_even_and_odd(on, &mut package)?
+    {
+        context.warn("The settings part could not be read, so different even pages were not saved");
+    }
 
     serialize_header_footer_parts(
         &request.header_entries,
@@ -2583,6 +2592,69 @@ fn ensure_numbering_part(
         }
     }
     Ok(())
+}
+
+/// Switches different even pages in the settings part, which is added when missing; `false` when
+/// that part cannot be edited.
+fn write_even_and_odd(on: bool, package: &mut Package) -> Result<bool, ParseError> {
+    use super::settings_patch::{new_settings, set_even_and_odd};
+
+    let rels_path = package.document_relationships_path.clone();
+    let mut relationships = read_rels_or_stub(package, &rels_path)?;
+    let related = relationships
+        .entries
+        .iter()
+        .find(|entry| {
+            relationships
+                .attr(&entry.relationship_type)
+                .is_some_and(|kind| kind.ends_with("/relationships/settings"))
+        })
+        .and_then(|entry| relationships.target(entry))
+        .map(|target| resolve_relative_path(&package.document_path, target))
+        .transpose()?;
+    let linked = related.is_some();
+    let path = related.unwrap_or_else(|| "word/settings.xml".to_owned());
+    let missing = !package.contains(&path);
+    if missing && !on {
+        return Ok(true);
+    }
+    let created = new_settings();
+    let source = match package.bytes(&path) {
+        Some(bytes) => std::str::from_utf8(bytes).unwrap_or_default(),
+        None => &created,
+    };
+    let Some(updated) = set_even_and_odd(source, on) else {
+        return Ok(false);
+    };
+    if updated == source {
+        return Ok(true);
+    }
+    package.set_text(path.clone(), updated);
+    if !missing {
+        return Ok(true);
+    }
+    if let Some(content_types) = package.text("[Content_Types].xml")
+        && !content_types.contains(&format!("PartName=\"/{path}\""))
+    {
+        let entry =
+            format!("<Override PartName=\"/{path}\" ContentType=\"{SETTINGS_CONTENT_TYPE}\"/>");
+        if let Some(updated) = append_before(&content_types, "</Types>", &entry) {
+            package.set_text("[Content_Types].xml", updated);
+        }
+    }
+    if !linked {
+        let id = relationships.next_id();
+        let target = if package.document_path.starts_with("word/") {
+            "settings.xml".to_owned()
+        } else {
+            format!("/{path}")
+        };
+        relationships.push_new(id, relationship_types::SETTINGS, target, None);
+        if let Some(updated) = relationships.serialize() {
+            package.set_text(rels_path, updated);
+        }
+    }
+    Ok(true)
 }
 
 fn serialize_comment_parts(
@@ -6069,6 +6141,89 @@ mod tests {
             assert!(xml.contains("<w:t>edited</w:t>"), "{part}: {xml}");
         }
         assert_eq!(held_comment_searches(), 1);
+    }
+
+    fn section_save(
+        source: &[u8],
+        change: impl FnOnce(&mut crate::s9::S9DocumentBodyWire),
+    ) -> Vec<u8> {
+        let parsed = crate::parse_docx_s9_wire(source, Default::default()).expect("parse");
+        let mut document = parsed.document.package.document;
+        change(&mut document);
+        document.sections = None;
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": document,
+            "options": { "updateModifiedDate": false }
+        }))
+        .expect("request");
+        write_docx_s13(request, source).expect("save")
+    }
+
+    fn section_document(section: &str) -> String {
+        format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:p><w:r><w:t>Text</w:t></w:r></w:p><w:sectPr>{section}</w:sectPr></w:body></w:document>"#,
+            namespaces::W
+        )
+    }
+
+    fn final_section(
+        document: &mut crate::s9::S9DocumentBodyWire,
+    ) -> &mut crate::section::SectionProperties {
+        document.final_section_properties.get_or_insert_default()
+    }
+
+    #[test]
+    fn different_even_pages_are_saved_in_a_new_settings_part() {
+        let section = "<w:pgSz w:w=\"12000\"/><w:noEndnote/>";
+        let source = base_package(&section_document(section));
+        let on = section_save(&source, |document| {
+            final_section(document).even_and_odd_headers = Some(true);
+        });
+        let parts = part_map(&on);
+        let text = |path: &str| String::from_utf8(parts[path].clone()).unwrap();
+        assert!(text("word/settings.xml").ends_with("><w:evenAndOddHeaders/></w:settings>"));
+        assert!(text("[Content_Types].xml").contains(&format!(
+            r#"PartName="/word/settings.xml" ContentType="{SETTINGS_CONTENT_TYPE}""#
+        )));
+        assert!(text("word/_rels/document.xml.rels").contains(&format!(
+            r#"Type="{}" Target="settings.xml""#,
+            relationship_types::SETTINGS
+        )));
+        assert!(text("word/document.xml").contains(&format!("<w:sectPr>{section}</w:sectPr>")));
+
+        let again = section_save(&on, |document| {
+            final_section(document).even_and_odd_headers = Some(true);
+        });
+        assert_eq!(part_map(&again), parts);
+        let off = section_save(&on, |document| {
+            final_section(document).even_and_odd_headers = Some(false);
+        });
+        assert!(part_map(&off)["word/settings.xml"].ends_with(b"\"></w:settings>"));
+    }
+
+    #[test]
+    fn different_even_pages_leave_the_section_when_it_is_written() {
+        let wrong = "<w:pgSz w:w=\"12000\"/><w:evenAndOddHeaders/>";
+        let source = base_package(&section_document(wrong));
+        let mut read = None;
+        let unchanged = part_map(&section_save(&source, |document| {
+            read = final_section(document).even_and_odd_headers;
+        }));
+        assert_eq!(read, Some(true));
+        assert!(!unchanged.contains_key("word/settings.xml"));
+        assert!(
+            std::str::from_utf8(&unchanged["word/document.xml"])
+                .unwrap()
+                .contains(wrong)
+        );
+
+        let changed = part_map(&section_save(&source, |document| {
+            final_section(document).page_width = Some(13000.0);
+        }));
+        let document = std::str::from_utf8(&changed["word/document.xml"]).unwrap();
+        assert!(document.contains("w:w=\"13000\"") && !document.contains("evenAndOdd"));
+        assert!(changed["word/settings.xml"].ends_with(b"<w:evenAndOddHeaders/></w:settings>"));
     }
 
     #[test]

@@ -1768,6 +1768,32 @@ test('worker property queries and section mutations preserve versions undo layou
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('different even pages are saved in the settings, also after undo, redo and earlier saves', async () => {
+  const { client } = await openWorker();
+  try {
+    const settings = async () => {
+      const parts = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+      const text = (path: string) => new TextDecoder().decode(parts[path]);
+      expect(text('word/document.xml')).not.toContain('evenAndOddHeaders');
+      return text('word/settings.xml');
+    };
+    const version = (await client.documentRead({ kind: 'properties', target: { kind: 'section', section: 'final' } })).version;
+    expect(await settings()).not.toContain('evenAndOddHeaders');
+    expect((await client.edit(intent(1, 0, 'setSectionProperties', {
+      section: 'final', patch: { evenAndOddHeaders: true }, expectVersion: version,
+    }))).outcomes[0]?.status).toBe('applied');
+    expect(await settings()).toContain('<w:evenAndOddHeaders/>');
+    expect((await client.edit(intent(2, 1, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(await settings()).not.toContain('evenAndOddHeaders');
+    expect((await client.edit(intent(3, 2, 'redo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(await settings()).toContain('<w:evenAndOddHeaders/>');
+    const { parseDocx } = await import('../docx/parser');
+    const reopened = await parseDocx((await client.save({ comments: [] })).bytes);
+    expect(reopened.package.settings?.evenAndOddHeaders).toBe(true);
+    expect(reopened.package.document.finalSectionProperties?.evenAndOddHeaders).toBeUndefined();
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker hyperlink properties expand contiguous runs at both caret boundaries', async () => {
   const { client, point } = await openWorker({ bodyXml: '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="target"><w:r><w:t>First</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Second</w:t></w:r></w:hyperlink><w:r><w:t> plain</w:t></w:r></w:p>' });
   try {
