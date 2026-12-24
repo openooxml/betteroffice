@@ -4214,7 +4214,7 @@ fn cell_content_widths(
     cell: &crate::types::TableCell,
     content_width: f64,
     config: &MeasurementConfig,
-) -> Option<(f64, f64)> {
+) -> Option<crate::table_grid::CellWidths> {
     if matches!(cell.text_direction.as_deref(), Some("btLr" | "tbRl")) {
         return None;
     }
@@ -4227,6 +4227,7 @@ fn cell_content_widths(
     let content_width = (content_width - padding).max(1.0);
     let mut minimum = 0.0_f64;
     let mut maximum = 0.0_f64;
+    let mut kept = 0.0_f64;
     for block in &cell.blocks {
         let widths = match block {
             LayoutBlock::Paragraph(paragraph) => {
@@ -4256,8 +4257,12 @@ fn cell_content_widths(
         };
         minimum = minimum.max(widths.0);
         maximum = maximum.max(widths.1);
+        if !matches!(block, LayoutBlock::Table(inner) if crate::table_grid::shrinkable_text_grid(inner))
+        {
+            kept = kept.max(widths.0);
+        }
     }
-    Some((minimum + padding, maximum + padding))
+    Some((minimum + padding, maximum + padding, kept + padding))
 }
 
 /// Whether painting and intrinsic sizing agree for the paragraph's indents.
@@ -4320,7 +4325,7 @@ fn table_content_widths(
     table: &TableBlock,
     content_width: f64,
     config: &MeasurementConfig,
-) -> Option<Vec<Vec<Option<(f64, f64)>>>> {
+) -> Option<Vec<Vec<Option<crate::table_grid::CellWidths>>>> {
     if !matches!(
         table
             .width_algorithm
@@ -4373,10 +4378,13 @@ fn table_content_widths(
                             return None;
                         }
                         cell_content_widths(cell, content_width, config).map(
-                            |(minimum, maximum)| {
+                            |(minimum, maximum, kept)| {
                                 (
                                     cell.min_content_width.unwrap_or(minimum),
                                     cell.max_content_width.unwrap_or(maximum),
+                                    cell.min_content_width
+                                        .filter(|_| kept == minimum)
+                                        .unwrap_or(kept),
                                 )
                             },
                         )
@@ -7525,7 +7533,7 @@ mod tests {
                     ]}]
                 }))
                 .unwrap();
-                let (minimum, maximum) =
+                let (minimum, maximum, _) =
                     cell_content_widths(&table.rows[0].cells[0], 600.0, &config).unwrap();
                 if preferred.is_none() {
                     assert!((minimum - 1510.16).abs() < 0.01);
@@ -7964,6 +7972,34 @@ mod tests {
         assert!(fitted);
         assert!(widths[1] >= 100.0, "image and padding must fit: {widths:?}");
         assert!(widths.iter().sum::<f64>() <= 250.0);
+    }
+
+    #[test]
+    fn text_beside_a_nested_table_keeps_its_longest_word() {
+        crate::with_private_measure_fonts(|| {
+            let config = autofit_repro_config();
+            let padding = json!({"left":0,"right":0,"top":0,"bottom":0});
+            let nested = |id: &str| {
+                json!({"kind":"table","id":id,"width":3000,"widthType":"dxa","tableLayout":"autofit",
+                    "rows":[{"id":0,"cells":[{"id":0,"padding":padding,"blocks":[]}]}]})
+            };
+            let word = json!({"kind":"paragraph","id":"word","runs":[{"kind":"text","text":"Acknowledgement"}]});
+            let mut table: TableBlock = serde_json::from_value(json!({
+                "id":0,"tableLayout":"autofit","widthType":"dxa","width":2700,"columnWidths":[90,90],
+                "rows":[{"id":0,"cells":[
+                    {"id":0,"padding":padding,"blocks":[word, nested("a")]},
+                    {"id":1,"padding":padding,"blocks":[nested("b")]}
+                ]}]
+            }))
+            .unwrap();
+            let only_word: crate::types::TableCell =
+                serde_json::from_value(json!({"id":0,"padding":padding,"blocks":[word]})).unwrap();
+            let longest = cell_content_widths(&only_word, 600.0, &config).unwrap().0;
+            table.width = Some((longest + 20.0) * 15.0);
+            let (widths, fitted) = fitted_table_column_widths(&table, longest + 20.0, &config);
+            assert!(fitted);
+            assert!(widths[0] >= longest - 0.01, "{widths:?} for {longest}");
+        });
     }
 
     #[test]
