@@ -724,7 +724,8 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     setTableDragPreview({ id: active.id, axis: active.axis, delta: tableDragDelta(active, event) });
   };
   const finishTableDrag = (active: NonNullable<typeof tableDrag.current>, event: PointerEvent<HTMLDivElement>) => {
-    const intent = active.moved ? active.intent(tableDragDelta(active, event)) : null;
+    const moved = active.moved || Math.abs(tableDragOffset(active, event)) >= TABLE_DRAG_SLOP_PX;
+    const intent = moved ? active.intent(tableDragDelta(active, event)) : null;
     endTableDrag();
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     if (intent && tables?.canResize()) tables.resize(intent);
@@ -760,7 +761,12 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     let intent = capture();
     if (!drag && intent.kind === 'selectPoint') {
       const part = onPartPoint?.({ page, x, y, clickCount, intent: intent.payload });
-      if (part === true) return true;
+      if (part === true) {
+        // A double-click consumed to enter a header or footer ends that gesture.
+        // The next press in the same spot belongs to the newly opened story.
+        if (clickCount === 2) click.current = null;
+        return true;
+      }
       if (part) {
         y = part.bodyY;
         intent = capture();
