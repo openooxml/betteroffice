@@ -211,6 +211,7 @@ pub(crate) struct DeferredFormData {
 #[derive(Clone, Debug, Default)]
 struct SpliceRecorder {
     expected: HashSet<u32>,
+    removed: HashSet<u32>,
     section_candidates: HashSet<u32>,
     recorded: RecordedParagraphs,
     conflict: bool,
@@ -468,6 +469,14 @@ impl SerializerContext {
         });
     }
 
+    /// Records the paragraphs of a removed row as ones the source lacks when they moved to
+    /// another cell.
+    pub(super) fn record_removed(&mut self, ordinals: impl Iterator<Item = u32>) {
+        if let Some(recorder) = &mut self.splice {
+            recorder.removed.extend(ordinals);
+        }
+    }
+
     pub(super) fn record_sections(&mut self, ordinals: impl Iterator<Item = u32>) {
         if let Some(recorder) = &mut self.splice {
             recorder.section_candidates.extend(ordinals);
@@ -491,7 +500,9 @@ impl SerializerContext {
         }
         let recorder = self.splice.as_mut()?;
         let recorded = &mut recorder.recorded;
-        let ordinal = paragraph.source_ordinal;
+        let ordinal = paragraph
+            .source_ordinal
+            .filter(|ordinal| self.vmerge_continuation > 0 || !recorder.removed.contains(ordinal));
         match ordinal {
             None => recorded.inserted.push(xml.to_owned()),
             Some(ordinal) if recorder.expected.contains(&ordinal) => {

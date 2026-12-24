@@ -5460,7 +5460,7 @@ fn spliced_part<'a>(
                     return None;
                 }
                 let key = unit.key.as_deref()?;
-                if live_keys.contains(key) {
+                if live_keys.contains(key) && !rows.tables.is_empty() {
                     continue;
                 }
                 match source.view_of(key) {
