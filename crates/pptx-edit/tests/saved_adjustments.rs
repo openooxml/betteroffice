@@ -212,3 +212,31 @@ fn adjusting_a_star_of_the_source_adds_what_its_empty_list_lacks() {
     assert!(session.redo());
     assert_eq!(saved(&session.save().unwrap()), saved(&changed));
 }
+
+#[test]
+fn a_reopened_star_or_hexagon_can_be_adjusted_with_all_its_values() {
+    let session = open(DECK);
+    for geometry in ["star5", "hexagon"] {
+        add(&session, geometry);
+    }
+    let bytes = session.save().unwrap();
+    let mut expected = saved(&bytes);
+    let session = open(&bytes);
+    for geometry in ["star5", "hexagon"] {
+        let snapshot = session.snapshot().unwrap();
+        let shapes = &snapshot.slides[0].shapes;
+        let shape = shapes.iter().find(|shape| shape.name == geometry).unwrap();
+        let mut values = shape.adjust_values.clone();
+        assert!(values.contains_key("vf"), "{geometry}");
+        values.insert("adj".to_owned(), 0.3);
+        let receipt = session
+            .set_shape_adjust(&context(), &slide_id(&session), &shape.id, &values)
+            .unwrap();
+        assert_eq!(receipt.after, values, "{geometry}");
+        expected
+            .get_mut(geometry)
+            .unwrap()
+            .insert("adj".to_owned(), 30_000);
+    }
+    assert_eq!(saved(&session.save().unwrap()), expected);
+}

@@ -107,6 +107,7 @@ pub fn preset_geometry_default_adjustments(shape_type: &str) -> HashMap<String, 
 /// Every adjustment ECMA-376 defines for a preset, at its default. Besides the ones above it
 /// has those of connectors and double arrows, and the `hf` and `vf` that fit a star or polygon
 /// to its frame.
+#[doc(hidden)]
 pub fn preset_geometry_adjustment_list(shape_type: &str) -> BTreeMap<String, f64> {
     let (hf, vf) = match shape_type {
         "pentagon" => (1.051_46, 1.105_57),
