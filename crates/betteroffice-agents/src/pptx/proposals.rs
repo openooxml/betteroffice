@@ -145,6 +145,17 @@ impl PptxAgentPresentation {
     }
 
     pub fn accept(&mut self, id: &str) -> Result<AcceptResult> {
+        self.accept_by(id, |deck, engine| {
+            deck.accept_proposal(engine, false)?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn accept_by(
+        &mut self,
+        id: &str,
+        apply: impl FnOnce(&Presentation, &str) -> Result<()>,
+    ) -> Result<AcceptResult> {
         let value = self.review(id)?.fresh()?;
         let outcome = |change: &ProposalChange| {
             let mut change = change.clone();
@@ -155,10 +166,9 @@ impl PptxAgentPresentation {
             }
             change
         };
-        self.proposals.accept(value, outcome, |engine| {
-            self.presentation.accept_proposal(engine, false)?;
-            Ok(())
-        })
+        let deck = &self.presentation;
+        self.proposals
+            .accept(value, outcome, |engine| apply(deck, engine))
     }
 
     pub fn reject(&mut self, id: &str) -> Result<RejectResult> {

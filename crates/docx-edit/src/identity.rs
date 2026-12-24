@@ -2721,6 +2721,17 @@ pub(crate) struct SeenIds {
 }
 
 impl EditingDoc {
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn reserve_paragraph_ids(&self, issued: &BTreeSet<(String, Option<String>)>) {
+        self.with_seen(&self.yrs_doc().transact(), |seen| {
+            for (key, id) in issued {
+                seen.keys.insert(key.clone());
+                seen.ids.extend(id.as_deref().and_then(parse_paragraph_id));
+            }
+        });
+    }
+
     pub(crate) fn checkpoint_seen_ids(&self, budget: usize) -> EditResult<Option<SeenIds>> {
         let seen = self.seen.lock().unwrap();
         let Some(seen) = seen.as_ref() else {
