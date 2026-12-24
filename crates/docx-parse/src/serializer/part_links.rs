@@ -51,9 +51,13 @@ pub(super) fn related_part(
         .iter()
         .filter(|node| node.parent == Some(0) && local_name(node.tag.name) == "Relationship")
         .find(|node| {
-            attribute(&node.tag, "Type")
-                .and_then(|range| unescaped(xml, range))
-                .is_some_and(|value| value.ends_with(kind))
+            let states = |name, matches: &dyn Fn(&str) -> bool| {
+                attribute(&node.tag, name)
+                    .and_then(|range| unescaped(xml, range))
+                    .is_some_and(|value| matches(&value))
+            };
+            states("Type", &|value| value.ends_with(kind))
+                && !states("TargetMode", &|value| value == "External")
         })
         .and_then(|node| unescaped(xml, attribute(&node.tag, "Target")?))
         .map(|target| resolve_relative_path(document, &target))
@@ -91,10 +95,10 @@ pub(super) fn with_relationship(
 fn next_id(taken: &HashSet<String>) -> String {
     let highest = taken
         .iter()
-        .filter_map(|id| id.strip_prefix("rId")?.parse::<u32>().ok())
+        .filter_map(|id| id.strip_prefix("rId")?.parse::<u64>().ok())
         .max()
         .unwrap_or(0);
-    format!("rId{}", u64::from(highest) + 1)
+    format!("rId{}", u128::from(highest) + 1)
 }
 
 #[cfg(test)]
@@ -123,6 +127,20 @@ mod tests {
                 Some("word/styles.xml")
             );
         }
+    }
+
+    #[test]
+    fn an_external_target_is_no_part_and_large_ids_stay_apart() {
+        let related = r#"<Relationships><Relationship Id="rId4294967296" Type="t/s" TargetMode="External" Target="../../s.xml"/></Relationships>"#;
+        assert_eq!(
+            related_part(related, "word/document.xml", "/s").unwrap(),
+            None
+        );
+        assert!(
+            with_relationship(related, "word/document.xml", "word/s.xml", "t/s", None)
+                .unwrap()
+                .contains(r#"Id="rId4294967297""#)
+        );
     }
 
     #[test]
