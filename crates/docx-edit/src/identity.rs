@@ -5390,11 +5390,21 @@ fn plain_cell_segment(run: &crate::StorySegment) -> bool {
     use yrs::Any::{Bool, Map, Null, Number, String};
     let text = |v: Option<&Any>| matches!(v, Some(String(_)));
     let num = |v: Option<&Any>| matches!(v, Some(Number(n)) if n.is_finite());
-    let texts = |v: &Any, keys: &[&str]| {
-        matches!(v, Map(m) if m.iter().all(|(k, v)| keys.contains(&k.as_str()) && text(Some(v))))
+    let texts = |v: &Any, keys: &[&str]| match v {
+        Map(m) => m
+            .iter()
+            .all(|(k, v)| keys.contains(&k.as_str()) && text(Some(v))),
+        _ => false,
     };
     let fonts = |v: &Any| {
-        let keys = ["ascii", "hAnsi", "eastAsia", "cs", "eastAsiaTheme", "csTheme"];
+        let keys = [
+            "ascii",
+            "hAnsi",
+            "eastAsia",
+            "cs",
+            "eastAsiaTheme",
+            "csTheme",
+        ];
         texts(v, &keys) && matches!(v, Map(m) if m.contains_key("ascii") && m.contains_key("hAnsi"))
     };
     run.attributes.iter().all(|(k, v)| match (k.as_str(), v) {

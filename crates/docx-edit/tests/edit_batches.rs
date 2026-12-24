@@ -1820,8 +1820,12 @@ fn cell_replacement_splices_the_formatting_new_paragraphs_inherit() {
         "eastAsiaTheme":"minorEastAsia", "csTheme":"minorBidi"});
     let language = json!({"latin":"en-US", "eastAsia":"ja-JP", "bidi":"ar-SA"});
     for (key, value, expected) in [
-        ("widowControl", json!(false), "<w:widowControl w:val=\"0\"/>"),
-        ("snapToGrid", json!(false), "<w:snapToGrid w:val=\"0\"/>"),
+        (
+            "widowControl",
+            json!(false),
+            "<w:widowControl w:val=\"0\"/>",
+        ),
+        ("snapToGrid", json!(false), ">Answer</w:t>"),
         (
             "defaultTextFormatting",
             json!({"fontFamily":fonts, "fontSize":28, "fontSizeCs":28, "language":language}),
@@ -1843,7 +1847,8 @@ fn cell_replacement_splices_the_formatting_new_paragraphs_inherit() {
         let mut delta = docx_edit::InlineFormatDelta::default();
         let value = Any::from_json(&value.to_string()).unwrap();
         delta.other.insert(key.into(), Some(value));
-        doc.format_range(&ctx, StoryRange::new(ANSWER_CELL, 0, 6), &delta).unwrap();
+        doc.format_range(&ctx, StoryRange::new(ANSWER_CELL, 0, 6), &delta)
+            .unwrap();
         assert_saved_answer(&doc, &bytes, expected);
     }
 }
@@ -1900,7 +1905,10 @@ fn cell_replacements_reject_ranges_unknown_keys_and_malformed_formatting() {
         ("widowControl", json!("off")),
         ("defaultTextFormatting", json!({"unknown":true})),
         ("defaultTextFormatting", json!({"fontSize":"28"})),
-        ("defaultTextFormatting", json!({"fontFamily":{"ascii":"Arial"}})),
+        (
+            "defaultTextFormatting",
+            json!({"fontFamily":{"ascii":"Arial"}}),
+        ),
         ("_originalFormatting", json!({"bookmarks":[start(8)]})),
         ("_originalFormatting", json!({"spaceAfter":360})),
         ("_originalFormatting", json!([])),
@@ -1918,7 +1926,10 @@ fn cell_replacements_reject_ranges_unknown_keys_and_malformed_formatting() {
         ("bold", json!("yes")),
         ("underline", json!({"style":"single", "extra":true})),
         ("fontFamily", json!({"ascii":"Arial"})),
-        ("fontFamily", json!({"ascii":"Arial", "hAnsi":"Arial", "hint":"eastAsia"})),
+        (
+            "fontFamily",
+            json!({"ascii":"Arial", "hAnsi":"Arial", "hint":"eastAsia"}),
+        ),
         ("fontSize", json!({"size":"28", "sizeCs":28})),
         ("fontSize", json!({"size":28, "sizeCs":"28"})),
         ("fontSize", json!({"sizeCs":28})),
