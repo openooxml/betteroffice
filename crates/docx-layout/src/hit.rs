@@ -1136,18 +1136,19 @@ fn resolve_point_in<'a>(
         HoverTarget::None
     };
 
+    let in_cell = hits.iter().any(|hit| in_own_cell(hit, x, y));
     // 1. direct hit on a text primitive's box, in paint order
     for h in &hits {
         if h.width <= 0.0 {
             continue;
         }
-        // Neither overflowing glyphs nor pointer tolerance can extend a
-        // direct hit beyond a cell. Floating text has no cell clip.
+        // Inside a cell, neither overflowing glyphs nor pointer tolerance can extend a
+        // direct hit from another one. Floating text has no cell clip.
         if x >= h.x
             && x <= h.x + h.width
             && y >= h.top - BAND_SLACK
             && y <= h.bottom + BAND_SLACK
-            && cell_clip(h.attrs).is_none_or(|clip| clip.contains(x, y))
+            && (!in_cell || cell_clip(h.attrs).is_none_or(|clip| clip.contains(x, y)))
         {
             return PointResolution {
                 pos: Some(position_in_run(h, x)),
@@ -1196,7 +1197,7 @@ fn resolve_point_in<'a>(
 
     // Only text of the cells under the point stays, without the cells around a nested table there.
     // Where tables overlap, the nearest line decides between their cells.
-    if hits.iter().any(|hit| in_own_cell(hit, x, y)) {
+    if in_cell {
         hits.retain(|hit| in_own_cell(hit, x, y));
         let parents: Vec<_> = hits
             .iter()
@@ -2793,6 +2794,20 @@ mod tests {
         ] {
             assert_eq!(hit_test(&dl, 0, x, y), Some(pos), "{x}, {y}");
             assert_eq!(hit_test_regions(&dl, 0, x, y).unwrap().pos, Some(pos));
+        }
+    }
+
+    #[test]
+    fn click_just_below_a_table_reaches_its_cut_off_last_line() {
+        let mut cut = cell_run(160.0, 160.0, 1, 11, false);
+        cut["clipGroup"]["clip"]["h"] = 12.into();
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![cut, run(160.0, 188.0, 0.0, 41)],
+        );
+        for (y, pos) in [(170.0, 11), (178.0, 11), (190.0, 41)] {
+            assert_eq!(hit_test(&dl, 0, 160.0, y), Some(pos), "{y}");
+            assert_eq!(hit_test_regions(&dl, 0, 160.0, y).unwrap().pos, Some(pos));
         }
     }
 
