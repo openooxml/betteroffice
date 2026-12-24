@@ -356,19 +356,41 @@ fn deck_with_second_layout(slide: &str, layout: &str, second: &str) -> Vec<u8> {
     ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
+/// A body placeholder stored in two copies with the given transforms.
+fn two_copies(choice: &str, fallback: &str) -> String {
+    let body = |transform| sp(3, "Body", r#"<p:ph type="body"/>"#, &filled(transform));
+    format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>"#,
+        body(choice),
+        body(fallback)
+    )
+}
+
+/// Asserts that each copy on the saved slide states `angle` once.
+fn assert_both_copies_at(session: &DeckSession, angle: &str) {
+    let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
+    let (_, xml) = parts
+        .iter()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    let xml = std::str::from_utf8(xml).unwrap();
+    let (choice, fallback) = xml.split_once("<mc:Fallback>").unwrap();
+    for copy in [choice, fallback] {
+        assert_eq!(copy.matches(" rot=").count(), 1, "{xml}");
+        assert!(copy.contains(&format!(r#" rot="{angle}""#)), "{xml}");
+    }
+}
+
+const TURNED_BODY: &str = r#"<a:xfrm rot="1800000" flipH="1"><a:off x="952500" y="1905000"/><a:ext cx="7620000" cy="2857500"/></a:xfrm>"#;
+
 #[test]
 fn moving_a_copy_without_a_size_leaves_the_other_copy_at_its_angle() {
-    let own = r#"<a:xfrm rot="1800000" flipH="1"><a:off x="952500" y="1905000"/><a:ext cx="7620000" cy="2857500"/></a:xfrm>"#;
     let zero = r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></a:xfrm>"#;
-    let body = |transform| sp(3, "Body", r#"<p:ph type="body"/>"#, &filled(transform));
-    let copies = format!(
-        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent>"#,
-        body(own),
-        body(zero)
-    );
+    let copies = two_copies(TURNED_BODY, zero);
+    let turned_layout = sp(3, "Body", r#"<p:ph type="body"/>"#, &filled(TURNED_BODY));
     for switch_layout in [false, true] {
-        let first = if switch_layout { "" } else { &body(own) };
-        let bytes = deck_with_second_layout(&copies, first, &body(own));
+        let first = if switch_layout { "" } else { &turned_layout };
+        let bytes = deck_with_second_layout(&copies, first, &turned_layout);
         let session = DeckSession::open(&bytes, 1).unwrap();
         let slide = slide_id(&session);
         if switch_layout {
@@ -380,19 +402,25 @@ fn moving_a_copy_without_a_size_leaves_the_other_copy_at_its_angle() {
         let id = shape(&session, 0).id;
         session.move_shape(&context(), &slide, &id, 0, 0).unwrap();
         assert_eq!(drawn(&session, &id).1, turned(30.0, true));
-
-        let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
-        let (_, xml) = parts
-            .iter()
-            .find(|(path, _)| path == "ppt/slides/slide1.xml")
-            .unwrap();
-        let xml = std::str::from_utf8(xml).unwrap();
-        let (choice, fallback) = xml.split_once("<mc:Fallback>").unwrap();
-        for copy in [choice, fallback] {
-            assert_eq!(copy.matches(" rot=").count(), 1, "{xml}");
-            assert!(copy.contains(r#" rot="1800000""#), "{xml}");
-        }
+        assert_both_copies_at(&session, "1800000");
     }
+}
+
+#[test]
+fn copies_that_both_inherit_their_place_move_and_turn_together() {
+    let layout = sp(3, "Body", r#"<p:ph type="body"/>"#, &filled(TURNED_BODY));
+    let bytes = deck(&two_copies("", ""), &layout, "");
+    let session = DeckSession::open(&bytes, 1).unwrap();
+    let (slide, id) = (slide_id(&session), shape(&session, 0).id);
+    session.move_shape(&context(), &slide, &id, 0, 0).unwrap();
+    assert_both_copies_at(&session, "1800000");
+
+    let session = DeckSession::open(&bytes, 1).unwrap();
+    let (slide, id) = (slide_id(&session), shape(&session, 0).id);
+    session
+        .set_shape_rotation(&context(), &slide, &id, 45.0)
+        .unwrap();
+    assert_both_copies_at(&session, "2700000");
 }
 
 /// A slide number and a date whose indices name the layout's content
