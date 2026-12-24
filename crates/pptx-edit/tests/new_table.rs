@@ -345,6 +345,17 @@ fn refused_tables_leave_the_deck_unchanged() {
             cells: vec![vec!["two\nlines".into()]],
             ..draft()
         },
+        TableDraft {
+            rows: 75,
+            columns: 5,
+            rect: ShapeRect {
+                width: 5_000_000,
+                height: 5_000_000,
+                ..RECT
+            },
+            cells: vec![vec!["\u{6587}".repeat(16_000); 5]; 75],
+            ..draft()
+        },
     ];
     for case in &cases {
         let error = deck.add_table(&local(), &slide, case).unwrap_err();

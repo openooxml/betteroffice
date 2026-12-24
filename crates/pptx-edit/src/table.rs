@@ -19,6 +19,7 @@ use crate::{
 /// The most rows or columns PowerPoint inserts at once.
 const MAX_NEW_TABLE_SIDE: u32 = 75;
 const MAX_CELL_UNITS: usize = 16_000;
+const MAX_NEW_TABLE_BYTES: usize = 16 * 1024 * 1024;
 /// Medium Style 2 - Accent 1, which PowerPoint gives tables in decks without a default.
 const DEFAULT_TABLE_STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 
@@ -782,6 +783,11 @@ pub(crate) fn validate_draft(draft: &TableDraft) -> EditResult<()> {
             )));
         }
         row.iter().try_for_each(|text| validate_cell_text(text))?;
+    }
+    if draft.cells.iter().flatten().map(String::len).sum::<usize>() > MAX_NEW_TABLE_BYTES {
+        return Err(invalid(
+            "the cells of a new table hold at most 16 MiB of text",
+        ));
     }
     Ok(())
 }
