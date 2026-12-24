@@ -33,6 +33,9 @@ import {
 } from './overflowRegistry';
 import { ToolbarPromptDialog } from './ToolbarPromptDialog';
 
+/** Marks a control of the default toolbar that moves into More before the ones behind it. */
+export const YIELDS_FIRST = 'oox-toolbar-yields';
+
 const MENU_COLORS = {
   surface: 'var(--doc-surface)',
   text: 'var(--doc-text)',
@@ -114,6 +117,8 @@ export function ToolbarRail({ children, className, style, label, testId }: Toolb
     canHide: (unit) =>
       unit.getAttribute('role') === 'separator' ||
       representsUnit(unit, sourcesIn(unit).map(({ element }) => element)),
+    yieldsFirst: (unit) => unit.classList.contains(YIELDS_FIRST),
+    moreWidth: 28,
     onFocusHidden: () => setFocusMore(true),
   });
 
