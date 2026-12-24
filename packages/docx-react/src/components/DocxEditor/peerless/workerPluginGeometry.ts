@@ -1,3 +1,4 @@
+import { paragraphDelta, paragraphScroll, type ParagraphScroll } from '../internals/paragraphScroll';
 import { createDisplayListQueries, effectiveZoom, loadRustDisplayListQueryEngine, type DisplayListQueries, type DisplayListRect, type RustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
 import { createRenderedDomContext, type DisplayListPageProjector } from '@betteroffice/docx/plugin-api/RenderedDomContext';
 import { anchorFailure, type DocxReservationsPayload, type ProposalGeometryTarget } from '@betteroffice/docx/yrs';
@@ -25,7 +26,7 @@ export function workerReadRefusal(controller: Pick<ReturnType<typeof createPeerl
 
 /** Reservation boxes answer from the frame carrying their owner's set. */
 export function createWorkerPluginGeometry(controller: ReturnType<typeof createPeerlessShellController>, pages: () => HTMLElement | null, layer: () => HTMLElement | null, changed: () => void,
-  navigate?: (target: { story: string; paraId: string }, focus: boolean, expectVersion: string) => Promise<boolean>, reservations: () => DocxReservationsPayload | null = () => null, viewport?: (layer: HTMLElement) => DocxPluginRect, beforeRead?: () => void) {
+  navigate?: (target: { story: string; paraId: string }, focus: boolean, expectVersion: string, alignment?: ParagraphScroll) => Promise<boolean>, reservations: () => DocxReservationsPayload | null = () => null, viewport?: (layer: HTMLElement) => DocxPluginRect, beforeRead?: () => void) {
   type Read = Exclude<DocxGeometryTarget, { kind: 'proposal' | 'reservation' | 'selection' }>;
   type ReadAll = (targets: readonly DocxGeometryTarget[], retry: boolean, owner?: string, deadline?: number) => Promise<DocxAnchorGeometryResult[]>;
   interface BuiltGeometry {
@@ -447,6 +448,7 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
   };
   const navigation: DocxPluginNavigation = {
     async scrollToParagraph(target, options) {
+      const alignment = paragraphScroll(options);
       const identity = controller.getSnapshot().view?.identity;
       const check = () => {
         const snapshot = controller.getSnapshot();
@@ -462,7 +464,8 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       check();
       if (typeof resolved === 'string') return { ok: false, failure: { code: resolved === 'ambiguous-target' ? 'ambiguous-target' : resolved === 'unsupported' ? 'unsupported' : 'missing-target', message: resolved } };
       if (navigate) {
-        const revealed = await navigate(target, options.focus === true, token.version);
+        const revealed = alignment ? await navigate(target, options.focus === true, token.version, alignment)
+          : await navigate(target, options.focus === true, token.version);
         check();
         if (!revealed) return { ok: false, failure: { code: 'layout-unavailable', message: 'The paragraph could not be presented' } };
         if (options.focus) controller.ref.focus();
@@ -482,7 +485,8 @@ export function createWorkerPluginGeometry(controller: ReturnType<typeof createP
       const scroller = container.closest<HTMLElement>('.docx-editor__scroll-container');
       if (!scroller) return { ok: false, failure: { code: 'layout-unavailable', message: 'The scroll container is unavailable' } };
       check();
-      scroller.scrollTop += container.getBoundingClientRect().top - scroller.getBoundingClientRect().top + (page.bounds.y + rect.y) * source.layout.zoom - 24;
+      const top = container.getBoundingClientRect().top - scroller.getBoundingClientRect().top + (page.bounds.y + rect.y) * source.layout.zoom;
+      scroller.scrollTop += alignment ? paragraphDelta(top, rect.height * source.layout.zoom, scroller.clientHeight, alignment) : top - 24;
       if (options.focus) controller.ref.focus();
       return { ok: true };
     },
