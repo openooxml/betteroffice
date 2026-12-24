@@ -15,6 +15,7 @@ use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
 };
+use crate::timing::{drawing_ids, remove_animations};
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
     alternate_content_branch_index, parse_xml, serialize_xml, serialize_xml_fragment,
@@ -1793,6 +1794,7 @@ fn patch_slide(
         .child_mut("cSld")
         .and_then(|common| common.child_mut("spTree"))
         .ok_or_else(|| write_error(part, "slide has no shape tree"))?;
+    let mut gone = drawing_ids(tree);
     patch_shape_children(
         tree,
         shapes,
@@ -1803,7 +1805,11 @@ fn patch_slide(
         elements,
         sink,
         budget,
-    )
+    )?;
+    let kept = drawing_ids(tree);
+    gone.retain(|id| !kept.contains(id));
+    remove_animations(root, &gone);
+    Ok(())
 }
 
 /// Inserts, replaces or removes the slide's `p:bg` declaration.
