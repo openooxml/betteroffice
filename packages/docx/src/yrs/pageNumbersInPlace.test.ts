@@ -132,6 +132,24 @@ test.each<[string, (session: YrsSession, paraId: string) => void]>([
   }
 }, TIMEOUT);
 
+test.each<[string, string, string, number]>([['longer', '7', '13', 12], ['shorter', '99', '1', 0]])
+('an edit behind a number that gets %s is saved as this edit alone', async (_name, before, after, between) => {
+  const words = `<w:p><w:pPr/><w:proofErr w:type="spellStart"/>${run('ab')}<w:proofErr w:type="spellEnd"/></w:p>`;
+  const file = (value: string) => makeDocx(contents(marked, value) + pages(between) + names.map(heading).join('') + words + cell(words) + `<w:p>${run('Tail')}</w:p>`);
+  const edited = async (bytes: Uint8Array, update: boolean, index: number) => {
+    const { engine, native, hostJson } = await openCommandEngine([], { bytes });
+    const { session } = wrapOpenedEditSession(native, 8101, bytes, hostJson!);
+    if (update) expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 3 });
+    const paraId = paragraph(session, index);
+    session.replaceRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 2 } }, 'ba');
+    return bodyOf(await save(session));
+  };
+  const index = 3 + between + 3;
+  const alone = await edited(file(after), false, index);
+  expect(await edited(file(before), true, index)).toBe(alone);
+  expect(alone).toContain('spellStart');
+}, TIMEOUT);
+
 test('a letter in the first contents line keeps a simple reference behind the link', async () => {
   const beside: Line = (name, value) => `<w:hyperlink w:anchor="${name}">${run(name)}${tab}</w:hyperlink>${simple(name, value)}`;
   const file = makeDocx(contents(beside, '99') + names.map(heading).join(''));

@@ -104,6 +104,12 @@ fn reference(instruction: &str) -> Option<String> {
     field.argument.filter(|name| !name.trim().is_empty())
 }
 
+/// The bookmark a page reference names, whether or not it can be updated.
+fn bookmark(instruction: &str) -> String {
+    let field = docx_parse::parse_field_instruction(instruction);
+    field.argument.unwrap_or_default()
+}
+
 #[derive(Default)]
 struct Field {
     code: String,
@@ -122,8 +128,8 @@ struct Scan {
     seen: HashMap<String, u32>,
     repeated: HashSet<String>,
     refused: HashSet<String>,
-    /// How many page references that are not locked each paragraph shows.
-    references: HashMap<u32, usize>,
+    /// The bookmarks of the page references that are not locked and shown, by paragraph.
+    references: HashMap<u32, Vec<String>>,
     contents: HashSet<u32>,
     /// Paragraphs in a locked contents field.
     locked: HashSet<u32>,
@@ -159,8 +165,8 @@ impl Scan {
         Some(scan)
     }
 
-    fn references(&self, ordinal: u32) -> usize {
-        self.references.get(&ordinal).copied().unwrap_or_default()
+    fn references(&self, ordinal: u32) -> &[String] {
+        self.references.get(&ordinal).map_or(&[], Vec::as_slice)
     }
 
     /// Whether the numbers of a paragraph are updated with its contents.
@@ -203,7 +209,8 @@ impl Scan {
         }
         let reference = docx_parse::parse_field_type(&field.code) == "PAGEREF";
         if reference && field.shown && !field.locked {
-            *self.references.entry(self.pos.paragraph).or_default() += 1;
+            let references = self.references.entry(self.pos.paragraph).or_default();
+            references.push(bookmark(&field.code));
         }
         // The text such a field shows is one unit of the story.
         if (reference || !linked) && !field.toc && field.first == self.pos.paragraph {
@@ -532,7 +539,7 @@ mod tests {
             <w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkStart w:name="Silver"/>
             </w:hyperlink></w:p></w:body></w:document>"#).unwrap();
         assert_eq!(scan.links[&0], [("Silver".to_owned(), 4)]);
-        assert_eq!(scan.references(0), 1);
+        assert_eq!(scan.references(0).len(), 1);
         assert!(reference(r" PAGEREF Silver \p ").is_none());
         assert!(reference(r" PAGEREF Silver \* ROMAN ").is_none());
         assert!(reference(r" PAGEREF Silver \h ").is_some());

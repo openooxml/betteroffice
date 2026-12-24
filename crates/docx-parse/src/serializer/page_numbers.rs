@@ -58,6 +58,14 @@ pub fn numbers_in_place(paragraph: &str, numbers: &[S13PageNumber]) -> Option<St
         let shows =
             |code: &str, text: &str| code.trim() == number.code.trim() && text == number.from;
         let same = |other: &&S13PageNumber| shows(&other.code, &other.from);
+        // Nothing tells equal references apart, as when one of them is locked.
+        if numbers
+            .iter()
+            .filter(same)
+            .any(|other| other.to != number.to)
+        {
+            return None;
+        }
         let places: Vec<_> = references
             .iter()
             .filter(|place| shows(&place.code, &place.text))
@@ -242,18 +250,17 @@ mod tests {
     }
 
     #[test]
-    fn equal_references_are_told_apart_by_their_order() {
+    fn equal_references_change_together_or_not_at_all() {
         let [three, four] = ["3", "4"].map(|shown| complex("PAGEREF A", &text(shown)));
         let source = format!("<w:p>{three}{three}</w:p>");
-        let numbers = [
-            number("PAGEREF A", "3", "3"),
-            number(" PAGEREF A ", "3", "4"),
-        ];
+        let [stays, changes] = ["3", "4"].map(|to| number("PAGEREF A", "3", to));
+        let both = [number(" PAGEREF A ", "3", "4"), changes.clone()];
         assert_eq!(
-            numbers_in_place(&source, &numbers).unwrap(),
-            format!("<w:p>{three}{four}</w:p>")
+            numbers_in_place(&source, &both).unwrap(),
+            format!("<w:p>{four}{four}</w:p>")
         );
-        assert!(numbers_in_place(&source, &numbers[1..]).is_none());
+        assert!(numbers_in_place(&source, &both[1..]).is_none());
+        assert!(numbers_in_place(&source, &[stays, changes]).is_none());
     }
 
     #[test]
@@ -280,11 +287,12 @@ mod tests {
                 "{source}"
             );
         }
-        let outer = complex("TOC", &inner).replace(
-            r#"<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
-            "</w:p>",
-        );
+        let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        let outer = complex("TOC", &inner);
+        let outer = outer.strip_suffix(end).unwrap();
         assert!(numbers_in_place(&format!("<w:p>{outer}</w:p>"), &wanted).is_some());
+        let open = outer.strip_suffix(end).unwrap();
+        assert!(numbers_in_place(&format!("<w:p>{open}</w:p>"), &wanted).is_none());
         for to in ["", " 4"] {
             assert!(
                 numbers_in_place(

@@ -27,7 +27,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, parse_paragraph_id,
+    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, paragraph_occurrences,
+    parse_paragraph_id,
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
 use docx_parse::serializer::{
@@ -856,8 +857,7 @@ impl SourceIndex {
                 },
                 as_written: docx_parse::xml::reads_as_written(input.xml.as_bytes()),
                 kind: input.kind,
-                occurrences: docx_parse::paragraph_identity::paragraph_occurrences(&input.xml)
-                    .unwrap_or_default(),
+                occurrences: paragraph_occurrences(&input.xml).unwrap_or_default(),
                 backed: HashMap::new(),
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
@@ -4781,18 +4781,24 @@ impl EditingDoc {
             let patch_source = OnceCell::new();
             let load_source = || {
                 patch_source
-                    .get_or_init(|| {
-                        let mut xml = source.part_xml(part)?;
-                        if let Some(numbers) = &numbers
-                            && numbers.part == part.path()
-                        {
-                            xml = String::from_utf8(numbers.write(xml.as_bytes())?).ok()?;
-                        }
-                        Some(ParagraphPatchSource::new(xml))
-                    })
+                    .get_or_init(|| source.part_xml(part).map(ParagraphPatchSource::new))
                     .as_ref()
             };
             let load_xml = || load_source().map(ParagraphPatchSource::as_str);
+            let numbers = numbers
+                .as_ref()
+                .filter(|numbers| numbers.part == part.path());
+            let numbered_source = OnceCell::new();
+            // The part with the new numbers, whose length moves the paragraphs behind them.
+            let load_numbered = |numbers: &S13PageNumbers| {
+                let read = || {
+                    let xml = numbers.write(load_xml()?.as_bytes())?;
+                    let xml = String::from_utf8(xml).ok()?;
+                    let occurrences = paragraph_occurrences(&xml)?;
+                    Some((ParagraphPatchSource::new(xml), occurrences))
+                };
+                numbered_source.get_or_init(read).as_ref()
+            };
             let mut patched_equal = Vec::new();
             if let Some((mut spliced, stale)) =
                 spliced_part(&source, index, seeded, &live, &by_key, load_xml)
@@ -4803,8 +4809,12 @@ impl EditingDoc {
                 if part.as_written {
                     let inline_tail = ends_with_inline_tail(seeded, part);
                     let source_at = |ordinal| {
-                        let start = part.occurrence(ordinal)?.tag.start;
-                        Some((load_source()?, start))
+                        let Some(numbers) = numbers else {
+                            let start = part.occurrence(ordinal)?.tag.start;
+                            return Some((load_source()?, start));
+                        };
+                        let (source, occurrences) = load_numbered(numbers)?;
+                        Some((source, occurrences.get(ordinal as usize)?.tag.start))
                     };
                     let source_paragraph = |ordinal| {
                         let (source, start) = source_at(ordinal)?;

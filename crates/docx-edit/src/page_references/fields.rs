@@ -6,17 +6,19 @@ use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
 use yrs::{Any, Map, MapRef, Out, ReadTxn, SharedRef, Text, Transact};
 
-use super::{EditingDoc, Line, Number, References, Scan, Target, reference};
+use super::{EditingDoc, Line, Number, References, Scan, Target, bookmark, reference};
+use crate::seed::unlinked_toc_entry_runs;
 use crate::{KIND_KEY, PARA_ID, is_pilcrow, map_string, out_len, story_text};
 
 /// A paragraph of a story: its id, how many units it holds, its mark and its runs.
 type Runs<'a> = (String, u32, &'a MapRef, &'a [Diff<YChange>]);
 
-/// One line: its paragraph, what it shows, how many page references it holds and those that can be updated.
+/// One line: its paragraph, what it shows, the bookmarks of its page references and those
+/// references that can be updated.
 struct Shown {
     id: String,
     text: String,
-    references: usize,
+    references: Vec<String>,
     numbers: Vec<(Number, String)>,
 }
 
@@ -118,19 +120,21 @@ pub(super) fn read(
     let mut numbers = Vec::new();
     let mut read = Vec::new();
     for Group { source, lines } in groups {
-        let held: usize = lines.iter().map(|line| line.references).sum();
-        let had = source.map_or(0, |ordinal| scan.references(ordinal));
+        let had = source.map_or(&[][..], |ordinal| scan.references(ordinal));
+        let held = || lines.iter().flat_map(|line| &line.references);
         // More page references than the file has here came out of the contents.
-        let moved = held > had;
+        let moved = held().count() > had.len();
         if !moved && !source.is_some_and(|ordinal| scan.updates(ordinal)) {
             continue;
         }
-        // They may have come out of a locked one.
-        let unsure = moved && !scan.locked.is_empty();
+        let gone = held().count() < had.len();
+        // They, or one to another bookmark, may have come out of a locked one.
+        let others = moved || held().any(|name| !had.contains(name));
+        let unsure = others && !scan.locked.is_empty();
         for line in lines {
-            let mut stays = held < had && !line.text.is_empty()
-                || line.numbers.len() < line.references
-                || unsure && line.references > 0;
+            let mut stays = gone && !line.text.is_empty()
+                || line.numbers.len() < line.references.len()
+                || unsure && !line.references.is_empty();
             for (number, name) in line.numbers.into_iter().filter(|_| !unsure) {
                 let target = targets.get(&name).cloned().flatten();
                 match target.filter(|_| !scan.refused.contains(&name)) {
@@ -155,7 +159,7 @@ fn shown(id: &str, runs: &[Diff<YChange>], txn: &impl ReadTxn) -> Shown {
     let mut line = Shown {
         id: id.to_owned(),
         text: String::new(),
-        references: 0,
+        references: Vec::new(),
         numbers: Vec::new(),
     };
     for diff in runs {
@@ -163,11 +167,11 @@ fn shown(id: &str, runs: &[Diff<YChange>], txn: &impl ReadTxn) -> Shown {
             Out::Any(Any::String(text)) => line.text.push_str(text),
             Out::YMap(map) => {
                 let display = map_string(map, txn, "displayText").unwrap_or_default();
-                if let Some(number) = embedded(map, txn, &display) {
+                if let Some((name, number)) = embedded(map, txn, &display) {
                     let suggested = diff.attributes.as_ref().is_some_and(|attrs| {
                         attrs.contains_key(crate::INS) || attrs.contains_key(crate::DEL)
                     });
-                    line.references += 1;
+                    line.references.push(name);
                     line.numbers.extend(number.filter(|_| !suggested));
                 }
                 line.text.push_str(&display);
@@ -209,6 +213,8 @@ pub(super) fn pageref<'a>(
     data: &'a mut Value,
     display: &str,
 ) -> Option<(&'a mut Value, Range<usize>)> {
+    // This title is text of the story and not part of what the field shows.
+    let title = unlinked_toc_entry_runs(data).map_or(0, <[Value]>::len);
     let inline = data
         .pointer_mut("/structuredResult/inline")?
         .as_array_mut()?;
@@ -220,31 +226,58 @@ pub(super) fn pageref<'a>(
     if indices.next().is_some() {
         return None;
     }
-    let text = |runs: &[Value]| -> String {
-        runs.iter()
-            .flat_map(|run| run["content"].as_array().into_iter().flatten())
-            .filter_map(|item| item["text"].as_str())
-            .collect()
-    };
+    let [before, after] = [inline.get(title..index)?, &inline[index + 1..]].map(text);
     let shown = text(field.pointer("/structuredResult/inline")?.as_array()?);
-    // A hidden number is not in the text, where only the title may hold its digits.
-    let others = text(&inline[..index]) + &text(&inline[index + 1..]);
-    if shown.is_empty() || display == others {
+    // A title in the field may hold the same digits, so all of its text has to fit.
+    if display != format!("{before}{shown}{after}") || !shows(field, &shown) {
         return None;
     }
-    let at = display.find(&shown)?;
-    let at = if display.rfind(&shown)? == at {
-        at
-    } else {
-        let suffix = text(&inline[index + 1..]);
-        display.strip_suffix(&suffix)?.strip_suffix(&shown)?.len()
-    };
-    Some((&mut inline[index], at..at + shown.len()))
+    Some((&mut inline[index], before.len()..before.len() + shown.len()))
 }
 
-/// The page reference a field shows, if it shows one that is not locked: the number with the
-/// bookmark it names, or `None` inside for one that cannot be updated.
-fn embedded(map: &MapRef, txn: &impl ReadTxn, display: &str) -> Option<Option<(Number, String)>> {
+/// The text of the runs among `children`, that of a field in them left out.
+fn text(children: &[Value]) -> String {
+    let runs = children.iter().filter(|child| child["type"] == "run");
+    runs.flat_map(|run| run["content"].as_array().into_iter().flatten())
+        .filter(|item| item["type"] == "text")
+        .filter_map(|item| item["text"].as_str())
+        .collect()
+}
+
+/// Where the data of a field keeps the runs of its result.
+const RESULTS: [&str; 4] = [
+    "/content",
+    "/fieldResult",
+    "/structuredResult/inline",
+    "/fieldTree/result/inline",
+];
+
+/// Whether the result of a page reference is `number` in runs that are all hidden or all shown,
+/// so that an update can write all of a new one into the first of them.
+fn shows(field: &Value, number: &str) -> bool {
+    let results: Vec<_> = RESULTS
+        .iter()
+        .filter_map(|path| field.pointer(path)?.as_array())
+        .collect();
+    let look = |run: &Value| ["hidden", "styleId"].map(|key| run["formatting"][key].clone());
+    !results.is_empty()
+        && results.iter().all(|runs| {
+            let mut shown = runs
+                .iter()
+                .filter(|run| !text(std::slice::from_ref(run)).is_empty())
+                .map(look);
+            let first = shown.next();
+            text(runs) == number && first.is_some() && shown.all(|look| Some(look) == first)
+        })
+}
+
+/// The page reference a field shows, if it shows one that is not locked: the bookmark it names,
+/// and the number with that bookmark if it can be updated.
+fn embedded(
+    map: &MapRef,
+    txn: &impl ReadTxn,
+    display: &str,
+) -> Option<(String, Option<(Number, String)>)> {
     let kind = map_string(map, txn, "fieldType")?;
     if display.is_empty() || !matches!(kind.as_str(), "PAGEREF" | "TOC") {
         return None;
@@ -254,29 +287,30 @@ fn embedded(map: &MapRef, txn: &impl ReadTxn, display: &str) -> Option<Option<(N
         return None;
     }
     let (instruction, label) = if kind == "PAGEREF" {
-        (map_string(map, txn, "instruction"), 0..display.len())
+        let instruction = map_string(map, txn, "instruction").unwrap_or_default();
+        let label = shows(&data, display).then_some(0..display.len());
+        (instruction, label)
     } else {
         let inline = data.pointer("/structuredResult/inline")?.as_array()?;
-        inline
+        let field = inline
             .iter()
             .find(|child| is_shown_by_owner(child) && child["fldLock"] != true)?;
-        let Some((field, label)) = pageref(&mut data, display) else {
-            return Some(None);
-        };
-        (field["instruction"].as_str().map(str::to_owned), label)
+        let instruction = field["instruction"].as_str().unwrap_or_default().to_owned();
+        (
+            instruction,
+            pageref(&mut data, display).map(|(_, label)| label),
+        )
     };
-    let number = instruction
-        .and_then(|instruction| reference(&instruction))
-        .map(|bookmark| {
-            let number = Number {
-                field: map.hook(),
-                prefix: display[..label.start].to_owned(),
-                suffix: display[label.end..].to_owned(),
-                shown: display[label].to_owned(),
-            };
-            (number, bookmark)
-        });
-    Some(number)
+    let number = label.zip(reference(&instruction)).map(|(label, bookmark)| {
+        let number = Number {
+            field: map.hook(),
+            prefix: display[..label.start].to_owned(),
+            suffix: display[label.end..].to_owned(),
+            shown: display[label].to_owned(),
+        };
+        (number, bookmark)
+    });
+    Some((bookmark(&instruction), number))
 }
 
 fn replace_runs(runs: &mut Value, value: &str) {
@@ -295,12 +329,7 @@ fn replace_runs(runs: &mut Value, value: &str) {
 }
 
 fn set_result(field: &mut Value, value: &str) {
-    for path in [
-        "/content",
-        "/fieldResult",
-        "/structuredResult/inline",
-        "/fieldTree/result/inline",
-    ] {
+    for path in RESULTS {
         if let Some(runs) = field.pointer_mut(path) {
             replace_runs(runs, value);
         }

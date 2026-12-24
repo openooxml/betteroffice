@@ -227,6 +227,33 @@ fn joining_lines_does_not_open_a_locked_contents() {
 }
 
 #[test]
+fn a_locked_line_joined_with_one_whose_number_was_typed_over_stays() {
+    let gold = |xml: &str| xml.replace("Silver", "Gold");
+    let locked = BEGIN.replace("begin\"", "begin\" w:fldLock=\"true\"");
+    let entry = link(&field("99"));
+    let xml = format!(
+        "<w:p>{BEGIN}{entry}</w:p><w:p>{entry}{END}</w:p><w:p>{locked}{}</w:p><w:p>{entry}{END}</w:p>
+        <w:p>{MARK}</w:p><w:p>{}</w:p>",
+        gold(&entry),
+        gold(MARK).replace("w:id=\"0\"", "w:id=\"1\""),
+    );
+    let (engine, _) = lowering_pages::laid_out(&Package::new(&xml).bytes(), 1);
+    let doc = engine.doc();
+    let ctx = EditCtx::local("", "");
+    let at = doc.locate(&crate::Loc::new("body", "body:p1", 8)).unwrap();
+    doc.replace_range(&ctx, StoryRange::new("body", at.index, at.index + 1), "46")
+        .unwrap();
+    doc.merge_paragraphs(&ctx, "body:p2", MergeDirection::Backward)
+        .unwrap();
+    assert_eq!(
+        engine.refresh_page_numbers(),
+        json!({"ok":true,"changed":1,"skipped":["Chapter\t46Chapter\t99"]})
+    );
+    assert_eq!(line(doc, 0), "Chapter\t1");
+    assert_eq!(line(doc, 1), "Chapter\t46Chapter\t99");
+}
+
+#[test]
 fn updates_every_reference_in_contents_but_locked_and_unsupported_ones() {
     let entry = field("99");
     let locked = simple("77").replace("w:instr", r#"w:fldLock="true" w:instr"#);
@@ -555,6 +582,43 @@ fn a_line_is_named_when_one_of_its_two_numbers_was_typed_over() {
         json!({"ok":true,"changed":1,"skipped":["Chapter\t46Chapter\t9"]})
     );
     assert_eq!(shown(&engine, "body"), "Chapter\t46Chapter\t1");
+}
+
+#[test]
+fn a_line_whose_number_is_not_surely_known_keeps_it_and_is_named() {
+    let title = "<w:r><w:t>Chapter 12</w:t></w:r><w:r><w:tab/></w:r>";
+    let parts = field("1").replace(
+        "<w:r><w:t>1</w:t></w:r>",
+        "<w:r><w:rPr><w:vanish/></w:rPr><w:t>1</w:t></w:r><w:r><w:t>2</w:t></w:r>",
+    );
+    let locked = |field: String| {
+        let field = field.replace("begin\"", "begin\" w:fldLock=\"true\"");
+        field.replace("<w:fldSimple", "<w:fldSimple w:fldLock=\"true\"")
+    };
+    let simple = simple("9").replace("Silver ", "Silver \\h ");
+    let entries = [
+        format!("{title}{parts}"),
+        format!("{title}{}{}", field("9"), locked(simple.clone())),
+        format!("{title}{}{}", locked(simple.clone()), field("9")),
+        format!("{title}{}{}", locked(field("9")), simple),
+        format!("{title}{}{}", field("9"), locked(field("9"))),
+    ];
+    for entry in entries {
+        for contents in [
+            toc(&entry),
+            format!("<w:p>{BEGIN}</w:p><w:p>{entry}</w:p><w:p>{END}</w:p>"),
+        ] {
+            let xml = format!("{contents}<w:p>{MARK}</w:p>{SMALL}");
+            let bytes = Package::new(&xml).bytes();
+            let (engine, request) = lowering_pages::laid_out(&bytes, 1);
+            renumber(&engine, &request, 4);
+            let doc = engine.doc();
+            let lines = [0, 1].map(|index| line(doc, index));
+            let shown = lines.iter().find(|line| line.contains("Chapter 12"));
+            unchanged(&engine, json!({"ok":true,"changed":0,"skipped":[shown]}));
+            assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+        }
+    }
 }
 
 #[test]
