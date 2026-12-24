@@ -24,6 +24,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::EditingDoc;
 use crate::batch::DocumentVersion;
+use crate::seed::BodyEnd;
 
 pub use crate::read_types::{
     Anchor, ControlMetadata, HeadingInfo, OutlineSource, StorySelection, UnlocatedReason,
@@ -768,6 +769,24 @@ impl Resolved {
         resolved.max_bytes = MAX_BYTES_LIMIT as usize;
         Ok(resolved)
     }
+
+    /// How many blocks of the body to parse, one past the limit to end the export, and up to
+    /// which size. An export that stops inside the body says nothing about what follows, but with
+    /// comments it names each one of a body too large to locate it.
+    fn leading_blocks(&self, parts: &[(String, Vec<u8>)]) -> Option<(usize, usize)> {
+        let comments = |(path, _): &(String, _)| path.eq_ignore_ascii_case(source::COMMENTS_PART);
+        let located =
+            self.stories.contains(&StorySelection::Comments) && parts.iter().any(comments);
+        let bytes = self.text_limit.unwrap_or(usize::MAX).min(self.max_bytes);
+        let size = if located {
+            walk::capacity(bytes)
+        } else {
+            usize::MAX
+        };
+        self.stories
+            .contains(&StorySelection::Body)
+            .then_some((self.max_blocks.saturating_add(1), size))
+    }
 }
 
 type TextBoxes = HashMap<String, Vec<Vec<Block>>>;
@@ -777,6 +796,8 @@ pub(crate) struct Exported {
     boxes: TextBoxes,
     /// Inlines with a symbol whose character is unknown, read for Markdown only.
     unknown_symbols: HashSet<String>,
+    /// The export went past the part of the body it was given.
+    past_end: bool,
 }
 
 impl Exported {
@@ -844,7 +865,7 @@ impl EditingDoc {
                 message: "The session holds no document content to export.".to_owned(),
             }));
         }
-        let content = walk::export(self, &resolved, scope);
+        let content = walk::export(self, &resolved, scope, None);
         Ok(ExportRead { version, content })
     }
 
@@ -920,19 +941,33 @@ pub fn export_docx_markdown_with_options(
 pub(crate) fn with_exported_docx<T>(
     bytes: &[u8],
     options: Result<Resolved, ExportFailure>,
-    finish: impl FnOnce(Result<Exported, ExportError>) -> T,
+    mut finish: impl FnOnce(Result<Exported, ExportError>) -> T,
 ) -> T {
     let resolved = match options {
         Ok(resolved) => resolved,
         Err(error) => return finish(Err(error.into())),
     };
-    let (envelope, parts, depth) = match crate::seed::parse_docx_with_parts_scanned(bytes) {
-        Ok(parsed) => parsed,
-        Err(error) => return finish(Err(ExportError::parse(error))),
-    };
-    docx_parse::nesting::with_nesting_stack(depth, || {
-        finish(snapshot(envelope, Some(&parts), &resolved))
-    })
+    let mut whole = false;
+    loop {
+        let parsed = crate::seed::parse_docx_leading_blocks(bytes, |parts| {
+            resolved.leading_blocks(parts).filter(|_| !whole)
+        });
+        let (envelope, parts, depth, end) = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => return finish(Err(ExportError::parse(error))),
+        };
+        let finished = docx_parse::nesting::with_nesting_stack(depth, || {
+            let exported = snapshot(envelope, Some(&parts), &resolved, end.as_ref());
+            if matches!(&exported, Ok(exported) if exported.past_end) {
+                return Err(finish);
+            }
+            Ok(finish(exported))
+        });
+        match finished {
+            Ok(finished) => return finished,
+            Err(unused) => (finish, whole) = (unused, true),
+        }
+    }
 }
 
 /// Exports a parsed package as a snapshot, reading its current content. `parts` are the inflated
@@ -965,18 +1000,20 @@ fn package_snapshot(
     resolved: Resolved,
 ) -> Result<Exported, ExportError> {
     let parts = source::SourceParts::new(parts.to_vec());
-    snapshot(envelope, Some(&parts), &resolved)
+    snapshot(envelope, Some(&parts), &resolved, None)
 }
 
 /// The client id of the private sessions bytes and packages seed; exports never reveal it.
 const SNAPSHOT_CLIENT_ID: u64 = 1;
 
+/// `end` is where the body of an envelope that holds it in part ends.
 fn snapshot(
     envelope: docx_parse::S9WireEnvelope,
     parts: Option<&source::SourceParts>,
     options: &Resolved,
+    end: Option<&BodyEnd>,
 ) -> Result<Exported, ExportError> {
     let doc = EditingDoc::new(SNAPSHOT_CLIENT_ID);
     crate::seed::seed_parsed_docx_with(&doc, envelope, parts).map_err(ExportError::Parse)?;
-    Ok(walk::export(&doc, options, AnchorScope::Snapshot))
+    Ok(walk::export(&doc, options, AnchorScope::Snapshot, end))
 }
