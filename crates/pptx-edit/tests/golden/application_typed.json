@@ -1,0 +1,1 @@
+{"baseVersion":"<version 0>","version":"<version 1>","applied":true,"source":"agent","changedSlides":["slide:0:256"],"changedStories":["story:slide:0:256:shape:1:0"],"receipts":[{"stepIndex":0,"changed":true,"target":{"kind":"range","slideId":"slide:0:256","shapeId":"slide:0:256:shape:1","storyId":"story:slide:0:256:shape:1:0","start":0,"end":7}}]}

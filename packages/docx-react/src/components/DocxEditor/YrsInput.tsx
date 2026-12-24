@@ -99,6 +99,8 @@ export interface YrsInputRef {
   displaySelection(): YrsDisplaySelection | null;
   /** The current selection stays where it is on screen rather than scrolling into view. */
   keepSelectionInPlace(): void;
+  /** The view already shows the current selection and layout, so neither scrolls to the caret. */
+  settleCaretView?(): void;
   applyStoredFormatting(action: YrsStoredFormattingAction): void;
   clearStoredFormatting(): void;
   storedFormatting(): YrsStoredFormatting | null;
@@ -2248,6 +2250,11 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       keepSelectionInPlace() {
         quietSelectionRef.current = session?.selection() ?? null;
       },
+      settleCaretView() {
+        lastCaretScrollSelectionRef.current = session?.selection() ?? null;
+        revealedLayoutCommitRef.current = layoutCommit;
+        pendingLocalCaretRevealRef.current = null;
+      },
       applyStoredFormatting,
       clearStoredFormatting() {
         const current = ensureSelection();
@@ -2280,6 +2287,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       hasHeldInput,
       insertText,
       isCurrentInput,
+      layoutCommit,
       queueSelection,
       deleteSelection,
       hasTextRange,

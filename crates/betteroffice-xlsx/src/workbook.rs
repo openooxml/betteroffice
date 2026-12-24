@@ -28,6 +28,7 @@ pub mod selection;
 #[path = "snapshot/assembly.rs"]
 pub(crate) mod snapshot_assembly;
 mod staging;
+pub(crate) mod state;
 pub(crate) mod target;
 #[cfg(test)]
 mod update_tests;

@@ -57,7 +57,7 @@ async function fixture(page: Page, content: 'text' | 'inline' | 'floating' | 'be
 async function open(page: Page, file?: string | Awaited<ReturnType<typeof fixture>>, content: Parameters<typeof fixture>[1] = 'inline') {
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles(file ?? await fixture(page, content));
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible();
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible();
   await expect(input(page)).toBeEditable();
   await expect(page.getByRole('button', { name: 'Save', exact: true }).first()).toBeEnabled();
   await expect(page.locator('.notice')).toHaveCount(0);

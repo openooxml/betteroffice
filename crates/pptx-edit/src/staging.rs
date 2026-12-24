@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 
 use yrs::{ReadTxn, StateVector, Transact, Update};
 
+use crate::batch::mint_nonce;
 use crate::{
     DeckSession, DeckSnapshot, EditError, EditResult, decode_update_v1, doc_with_client_id,
     hydrate_doc, session_doc,
@@ -51,6 +52,39 @@ impl DeckSession {
         stage.collaborative.set(self.is_collaborative());
         stage.typing_link.replace(self.typing_link.borrow().clone());
         Ok(stage)
+    }
+
+    /// A copy that can take this session's place: same ids, pending proposals and undo history,
+    /// its own version.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork(&self) -> EditResult<DeckSession> {
+        let mut copy = self.stage()?;
+        copy.undo
+            .get_mut()
+            .adopt_history(&copy.doc, &self.undo.borrow())?;
+        copy.table_edits = self.table_edits.clone();
+        copy.discarded_tables = self.discarded_tables.clone();
+        copy.proposals = self.proposals.borrow().fork().into();
+        copy.version_nonce = mint_nonce(self.client_id, self.epoch()).into();
+        if self.epoch() != self.baseline_epoch {
+            copy.baseline_epoch = u64::MAX;
+        }
+        Ok(copy)
+    }
+
+    /// Never gives out an id that `other` gave out.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn reserve_ids(&self, other: &DeckSession) {
+        let used = other.id_counter.load(Ordering::Relaxed);
+        self.id_counter.fetch_max(used, Ordering::Relaxed);
+        let (proposals, _) = other.proposals.borrow().counters();
+        let mut own = self.proposals.borrow_mut();
+        let proposals = proposals.max(own.counters().0);
+        own.adopt_counter(proposals);
     }
 
     pub(crate) fn validated_snapshot(&self) -> EditResult<DeckSnapshot> {

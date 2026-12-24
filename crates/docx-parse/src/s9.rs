@@ -215,20 +215,48 @@ pub fn parse_docx_s9_wire_parts_with_limits(
     options: S9ParseOptions,
     limits: &ParseLimits,
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>), ParseError> {
-    parse_docx_s9_wire_parts_with_depth(data, options, limits)
-        .map(|(envelope, parts, _)| (envelope, parts))
+    parse_docx_s9_wire_parts_with_depth(data, options, limits, |_| None)
+        .map(|(envelope, parts, _, _)| (envelope, parts))
 }
 
+/// Also returns the package's nesting depth. `leading` may name how many blocks of the body the
+/// envelope needs, and up to which size, two for an element and one for a byte of text, a body
+/// may be read in part. For a body read in part the last result is how many blocks it holds and
+/// its size, or `usize::MAX` where that was the size to stay within: after those blocks it holds
+/// an empty paragraph and, without their content, the later paragraphs that end a section.
 #[doc(hidden)]
+#[allow(clippy::type_complexity)]
 pub fn parse_docx_s9_wire_parts_with_depth(
     data: &[u8],
     options: S9ParseOptions,
     limits: &ParseLimits,
-) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, usize), ParseError> {
+    leading: impl FnOnce(&[(String, Vec<u8>)]) -> Option<(usize, usize)>,
+) -> Result<
+    (
+        S9WireEnvelope,
+        Vec<(String, Vec<u8>)>,
+        usize,
+        Option<(usize, usize)>,
+    ),
+    ParseError,
+> {
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
-    let (envelope, depth) = parse_s9_package(&parts, data, options, limits, None, None)?;
-    let envelope = envelope.ok_or_else(|| ParseError::Container("missing document body".into()))?;
-    Ok((envelope, parts, depth))
+    let mut leading = leading(&parts);
+    let (parsed, depth) = parse_s9_package_impl(
+        &parts,
+        data,
+        options,
+        limits,
+        None,
+        None,
+        true,
+        None,
+        false,
+        &mut leading,
+    )?;
+    let (envelope, _, _) =
+        parsed.ok_or_else(|| ParseError::Container("missing document body".into()))?;
+    Ok((envelope, parts, depth, leading))
 }
 
 pub(crate) fn source_body_blocks(
@@ -363,6 +391,7 @@ pub fn parse_docx_s9_preview_from_parts_with_budget(
         true,
         paragraph_budget,
         false,
+        &mut None,
     )
     .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
@@ -401,6 +430,7 @@ pub fn parse_docx_s9_preview_from_parts_full_dom_with_budget(
         false,
         paragraph_budget,
         false,
+        &mut None,
     )
     .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
@@ -504,6 +534,7 @@ fn parse_media_preview(
         true,
         paragraph_budget,
         capture_connectors,
+        &mut None,
     )
 }
 
@@ -527,6 +558,7 @@ fn parse_s9_package(
         true,
         None,
         false,
+        &mut None,
     )
     .map(|(preview, depth)| (preview.map(|(envelope, _, _)| envelope), depth))
 }
@@ -613,6 +645,7 @@ fn parse_s9_package_impl(
     prefix_preview: bool,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
+    leading: &mut Option<(usize, usize)>,
 ) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     if media_table.is_some() && options.include_canonical {
         return Err(ParseError::Canonical(
@@ -633,6 +666,7 @@ fn parse_s9_package_impl(
             prefix_preview,
             paragraph_budget,
             capture_connectors,
+            leading,
             document_path,
             budget,
             depth,
@@ -651,6 +685,7 @@ fn parse_s9_package_inner<'a>(
     prefix_preview: bool,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
+    leading: &mut Option<(usize, usize)>,
     document_path: String,
     mut budget: ParseBudget<'a>,
     depth: usize,
@@ -730,6 +765,7 @@ fn parse_s9_package_inner<'a>(
 
     let document_part = find_part(parts, &document_path);
     let mut warnings = crate::package_integrity::package_warnings(parts, media_table, limits);
+    let mut later_para_ids = Vec::new();
     let (mut body, budget_stopped) = match document_part {
         Some((path, xml)) => {
             let mut legacy_partial = None;
@@ -791,7 +827,19 @@ fn parse_s9_package_inner<'a>(
                         ids: &mut ids,
                         part: path,
                     };
-                    if let Some(keep) = prefix_keep {
+                    if let Some((blocks, size)) = leading.take() {
+                        let (body, later) = crate::document::parse_leading_document_body(
+                            root,
+                            &mut parser,
+                            blocks,
+                            size,
+                        )?;
+                        if let Some(later) = later {
+                            *leading = Some((later.leading, later.body_size));
+                            later_para_ids = later.para_ids;
+                        }
+                        (body, false)
+                    } else if let Some(keep) = prefix_keep {
                         let kept_children = root.child("w", "body").map_or(0, |body| {
                             body.child_elements()
                                 .take(keep)
@@ -824,6 +872,7 @@ fn parse_s9_package_inner<'a>(
                                 false,
                                 paragraph_budget,
                                 capture_connectors,
+                                leading,
                             );
                         }
                         (body, budget_stopped)
@@ -965,6 +1014,7 @@ fn parse_s9_package_inner<'a>(
 
     let repeated_para_ids = dedupe_package_paragraph_ids(
         &mut body,
+        &later_para_ids,
         headers.as_mut(),
         footers.as_mut(),
         footnotes.as_mut(),
@@ -1073,6 +1123,7 @@ fn parse_s9_package_inner<'a>(
 /// comparing values numerically; each keeps its authored ID.
 fn dedupe_package_paragraph_ids(
     body: &mut DocumentBody,
+    later: &[u32],
     headers: Option<&mut IndexMap<String, HeaderFooter>>,
     footers: Option<&mut IndexMap<String, HeaderFooter>>,
     footnotes: Option<&mut Vec<Note>>,
@@ -1082,6 +1133,7 @@ fn dedupe_package_paragraph_ids(
 ) -> usize {
     let mut seen = HashSet::new();
     let mut repeated = dedupe_blocks(&mut body.content, &mut seen);
+    repeated += later.iter().filter(|id| !seen.insert(**id)).count();
     for story in headers.into_iter().flat_map(IndexMap::values_mut) {
         repeated += dedupe_blocks(&mut story.content, &mut seen);
     }

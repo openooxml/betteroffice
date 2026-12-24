@@ -30,7 +30,7 @@ async function docxFile() {
 async function open(page: Page, worker: boolean) {
   await page.goto(`/?format=docx&peerless=${worker ? 1 : 0}`);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'charts.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await docxFile() });
-  await expect(page.locator('[data-page-index="0"] canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index="0"]').first()).toBeVisible({ timeout: 60000 });
   await expect(page.locator('.canvas-page-mirror').getByText('Quarterly share')).toBeAttached();
 }
 

@@ -201,14 +201,14 @@ function multiCellRange(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsTabl
   return active;
 }
 
-/** The whole text of each cell the multi-cell range at `focus` covers, or null without one. */
-export function selectedCellRanges(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsStoryRange[] | null {
+/** The whole text of each cell the multi-cell range at `focus` covers, an empty one only with `empty`, or null without a range. */
+export function selectedCellRanges(engine: DocxWorkerCommandEngine, focus: YrsLoc, empty = false): YrsStoryRange[] | null {
   const active = readCellSelection(engine);
   if (!active || !cellSelectionContainsCaret(engine, active, focus.story) || !resolveLiveCell(engine, focus.story)) return null;
   return cellSelectionRanges({
     tablePayload: (story, index) => engine.tablePayload(story, index),
     paragraphSpans: (story) => engine.geometryReader.paragraphSpans(story),
-  }, active);
+  }, active, empty);
 }
 
 export function cellSelectionHeadPosition(engine: DocxWorkerCommandEngine, focus: YrsLoc): YrsLoc | null {
