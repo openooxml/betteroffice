@@ -471,6 +471,15 @@ const BORDER_ACTIONS: readonly { action: DocxTableAction; labelKey: TranslationK
   { action: 'borderNone', labelKey: 'table.borders.none' },
 ];
 
+const DIAGONAL_BORDERS: readonly {
+  action: DocxTableAction;
+  line: 'down' | 'up';
+  labelKey: TranslationKey;
+}[] = [
+  { action: 'borderDiagonalDown', line: 'down', labelKey: 'table.borders.diagonalDown' },
+  { action: 'borderDiagonalUp', line: 'up', labelKey: 'table.borders.diagonalUp' },
+];
+
 const BORDER_WIDTHS: readonly { size: number; label: string }[] = [
   { size: 4, label: '0.5 pt' },
   { size: 8, label: '1 pt' },
@@ -521,13 +530,13 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
   const description = reasonOf(state as DocxCommandState);
   const key = (action: DocxTableAction) =>
     `tableAction-${typeof action === 'string' ? action : JSON.stringify(action)}`;
-  const item = (action: DocxTableAction, label: string, checked?: boolean): OverflowMenuEntry => {
+  const item = (action: DocxTableAction, label: string, checked?: boolean, radio = true): OverflowMenuEntry => {
     const itemState = store.getState('tableAction', action);
     return {
       kind: 'item',
       id: key(action),
       label,
-      ...(checked === undefined ? {} : { radio: true, checked }),
+      ...(checked === undefined ? {} : { radio, checked }),
       disabled: !itemState.enabled,
       description: reasonOf(itemState as DocxCommandState),
       onSelect: () => run(store, 'tableAction', action),
@@ -542,6 +551,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
     entries,
   });
   const value = state.value ?? null;
+  const diagonals = value?.cellDiagonals;
   const gridlines = store.getState('tableGridlines');
   return {
     kind: 'submenu',
@@ -559,7 +569,14 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       submenu(
         'borders',
         t('table.borders.tooltip'),
-        BORDER_ACTIONS.map((entry) => item(entry.action, t(entry.labelKey)))
+        [
+          ...BORDER_ACTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
+          ...(diagonals
+            ? DIAGONAL_BORDERS.map((entry) =>
+                item(entry.action, t(entry.labelKey), diagonals[entry.line], false)
+              )
+            : []),
+        ]
       ),
       ...(gridlines.enabled || gridlines.disabledReason.code !== 'unsupported-command'
         ? [commandItem(store, t, 'tableGridlines')]
@@ -1191,6 +1208,7 @@ function CommandTableControls() {
       <TableBorderPicker
         onAction={onAction}
         disabled={disabled}
+        diagonals={value?.cellDiagonals}
         gridlines={
           gridlines.enabled
             ? {

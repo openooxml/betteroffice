@@ -561,6 +561,10 @@ fn write_borders(writer: &mut XmlWriter, borders: Option<&Borders>, element: &'s
     let Some(borders) = borders else {
         return;
     };
+    // Only `CT_TcBorders` has diagonals.
+    let in_cell = element == "w:tcBorders";
+    let tl2br = borders.tl2br.as_ref().filter(|_| in_cell);
+    let tr2bl = borders.tr2bl.as_ref().filter(|_| in_cell);
     let sides = [
         (borders.top.as_ref(), BorderSide::Top),
         (borders.left.as_ref(), BorderSide::Left),
@@ -568,6 +572,8 @@ fn write_borders(writer: &mut XmlWriter, borders: Option<&Borders>, element: &'s
         (borders.right.as_ref(), BorderSide::Right),
         (borders.inside_h.as_ref(), BorderSide::InsideH),
         (borders.inside_v.as_ref(), BorderSide::InsideV),
+        (tl2br, BorderSide::TopLeftToBottomRight),
+        (tr2bl, BorderSide::TopRightToBottomLeft),
     ];
     if !sides.iter().any(|(border, _)| border.is_some()) {
         return;
@@ -859,6 +865,26 @@ mod tests {
              <w:top w:w=\"10\" w:type=\"dxa\"/><w:left w:w=\"20\" w:type=\"dxa\"/>\
              <w:bottom w:w=\"30\" w:type=\"dxa\"/><w:right w:w=\"40\" w:type=\"dxa\"/>\
              </w:tcMar></w:tcPr><w:p/></w:tc>"
+        );
+    }
+
+    #[test]
+    fn diagonal_cell_borders_follow_the_other_sides() {
+        let cell: TableCell = serde_json::from_value(serde_json::json!({
+            "type": "tableCell",
+            "content": [],
+            "formatting": {"borders": {
+                "tr2bl": {"style": "dashed", "size": 8},
+                "tl2br": {"style": "single", "size": 4},
+                "right": {"style": "single", "size": 4}
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            serialize_table_cell(&cell, &mut context()).unwrap(),
+            "<w:tc><w:tcPr><w:tcBorders>\
+             <w:right w:val=\"single\" w:sz=\"4\"/><w:tl2br w:val=\"single\" w:sz=\"4\"/>\
+             <w:tr2bl w:val=\"dashed\" w:sz=\"8\"/></w:tcBorders></w:tcPr><w:p/></w:tc>"
         );
     }
 

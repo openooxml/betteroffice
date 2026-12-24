@@ -218,7 +218,7 @@ function validDelta(value: unknown): value is YrsInlineFormatDelta {
 
 function validBorders(value: unknown): boolean {
   if (!object(value)) return false;
-  const sides = ['top', 'bottom', 'left', 'right', 'insideH', 'insideV'];
+  const sides = ['top', 'bottom', 'left', 'right', 'insideH', 'insideV', 'tl2br', 'tr2bl'];
   return Object.entries(value).every(([key, entry]) => {
     if (!sides.includes(key)) return false;
     if (entry === null) return true;

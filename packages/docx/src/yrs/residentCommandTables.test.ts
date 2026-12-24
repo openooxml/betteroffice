@@ -5,7 +5,9 @@ import {
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import type { YrsCellBorders } from './index';
+import { projectDocxEditState } from './residentCommandEditState';
 import { tableAnchors, type TablePayload } from './storyPlainText';
+import { unzipContainer } from '../wasm/opc';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const cell = (text: string, properties = '') => `<w:tc><w:tcPr>${properties}</w:tcPr>${paragraph(text)}</w:tc>`;
@@ -381,6 +383,55 @@ test('table_formatting_targets_live_rect_and_preserves_selection', async () => {
   expect(execute(arm, tableCommand(arm, 'setTableBorders', { borders: { top: red } })).status).toBe('applied');
   expect(payload(arm)!.rows[0]!.cells[0]!.tcPr?.borders).toMatchObject({ top: red });
   expect(payload(arm)!.rows[0]!.cells[1]!.tcPr?.borders).toMatchObject({ top: red });
+}, TIMEOUT);
+
+const setBorders = (arm: Arm, borders: Record<string, unknown>) =>
+  execute(arm, tableCommand(arm, 'setTableBorders', { borders })).status;
+const cellDiagonals = (arm: Arm) => projectDocxEditState(arm.engine, arm.state).tableContext?.cellDiagonals;
+
+test('diagonal_borders_are_set_reported_and_removed_on_the_selected_cells', async () => {
+  const arm = await inCell();
+  const line = { style: 'single', size: 4, color: { rgb: '000000' } };
+  const before = JSON.stringify(payload(arm));
+  expect(cellDiagonals(arm)).toEqual({ down: false, up: false });
+  selectCells(arm, [0, 0], [0, 1]);
+  expect(setBorders(arm, { tl2br: line })).toBe('applied');
+  for (const [index, entry] of payload(arm)!.rows.flatMap((row) => row.cells).entries()) {
+    const borders = entry.tcPr?.borders as YrsCellBorders | undefined;
+    if (index < 2) expect(borders?.tl2br).toMatchObject(line);
+    else expect(borders?.tl2br).toBeUndefined();
+  }
+  expect(cellDiagonals(arm)).toEqual({ down: true, up: false });
+  expect(setBorders(arm, { tl2br: null, tr2bl: line })).toBe('applied');
+  expect(cellDiagonals(arm)).toEqual({ down: false, up: true });
+  expect(undo(arm).status).toBe('applied');
+  expect(cellDiagonals(arm)).toEqual({ down: true, up: false });
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+}, TIMEOUT);
+
+test('diagonal_borders_of_a_file_survive_shading_and_border_changes_in_a_save', async () => {
+  const side = (name: string) => `<w:${name} w:val="single" w:sz="8" w:space="0" w:color="FF0000"/>`;
+  const diagonals = `<w:tcBorders>${side('tl2br')}${side('tr2bl')}</w:tcBorders>`;
+  const arm = await inCell('A', paragraph('Before') + table([cell('A', diagonals) + cell('B', diagonals)]) + paragraph('After'));
+  const save = async () => {
+    const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+    return new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  };
+  expect(cellDiagonals(arm)).toEqual({ down: true, up: true });
+  expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FFFF00' })).status).toBe('applied');
+  await inCellOn(arm, 'B');
+  expect(setBorders(arm, { bottom: { style: 'single', size: 4, color: { rgb: '000000' } } })).toBe('applied');
+  const [shaded, bordered] = await save();
+  expect(shaded).toContain('FFFF00');
+  expect(bordered).toContain('<w:bottom ');
+  for (const xml of [shaded, bordered]) {
+    for (const name of ['tl2br', 'tr2bl']) expect(xml).toMatch(new RegExp(`<w:${name} [^>]*w:color="FF0000"`));
+  }
+  expect(setBorders(arm, { tl2br: null, tr2bl: null })).toBe('applied');
+  const [kept, removed] = await save();
+  expect(kept).toContain('<w:tl2br ');
+  expect(removed).not.toMatch(/tl2br|tr2bl/);
 }, TIMEOUT);
 
 test('table_formatting_refusals_leave_state_unchanged', async () => {

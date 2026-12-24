@@ -653,6 +653,8 @@
       "bottom": "Borde inferior",
       "left": "Borde izquierdo",
       "right": "Borde derecho",
+      "diagonalDown": "Borde diagonal descendente",
+      "diagonalUp": "Borde diagonal ascendente",
       "styleAriaLabel": "Estilo de borde",
       "tooltip": "Bordes"
     },

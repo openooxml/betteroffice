@@ -653,6 +653,8 @@
       "bottom": "Obramowanie dolne",
       "left": "Obramowanie lewe",
       "right": "Obramowanie prawe",
+      "diagonalDown": "Obramowanie ukośne w dół",
+      "diagonalUp": "Obramowanie ukośne w górę",
       "styleAriaLabel": "Styl obramowania",
       "tooltip": "Obramowania"
     },

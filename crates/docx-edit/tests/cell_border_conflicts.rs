@@ -258,3 +258,23 @@ fn repeated_header_bottom_resolves_against_the_first_body_row() {
         "repeated header top and bottom: {header_ys:?}"
     );
 }
+
+#[test]
+fn diagonal_borders_of_a_file_paint_from_corner_to_corner() {
+    let red: Spec = ("single", 12, "FF0000");
+    let xml = build_table(1, 3, "", |_, c| match c {
+        0 => vec![("tl2br", S), ("tr2bl", red)],
+        1 => vec![("tl2br", NIL)],
+        _ => Vec::new(),
+    });
+    let lines = table_border_lines(&xml);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let at = |line: &Value, key: &str| line[key].as_f64().unwrap();
+    for (line, x1, x2) in [(&lines[0], 96.0, 216.0), (&lines[1], 216.0, 96.0)] {
+        assert_eq!((at(line, "x1"), at(line, "x2")), (x1, x2));
+        assert!(at(line, "y1") < at(line, "y2"));
+        assert_eq!(line["cell"]["col"], 0);
+    }
+    assert_line(&lines[0], 1.0, "#000000", "solid");
+    assert_line(&lines[1], 2.0, "#FF0000", "solid");
+}

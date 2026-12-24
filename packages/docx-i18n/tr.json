@@ -653,6 +653,8 @@
       "bottom": "Alt kenarlık",
       "left": "Sol kenarlık",
       "right": "Sağ kenarlık",
+      "diagonalDown": "Aşağı çapraz kenarlık",
+      "diagonalUp": "Yukarı çapraz kenarlık",
       "styleAriaLabel": "Kenarlık stili",
       "tooltip": "Kenarlıklar"
     },

@@ -110,6 +110,10 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const draws = (side: 'tl2br' | 'tr2bl') => {
+    const style = (borders as Record<string, { style?: unknown } | null | undefined> | null | undefined)?.[side]?.style;
+    return typeof style === 'string' && style !== 'none' && style !== 'nil';
+  };
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -123,6 +127,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
+    cellDiagonals: { down: draws('tl2br'), up: draws('tr2bl') },
   };
 }
 

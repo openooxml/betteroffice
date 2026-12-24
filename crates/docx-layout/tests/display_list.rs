@@ -1136,6 +1136,57 @@ fn vmerge_continuation_slice_is_flagged_and_unselectable() {
 }
 
 #[test]
+fn diagonal_borders_keep_their_slope_across_a_page_break() {
+    let diagonal = serde_json::json!({ "style": "single", "width": 1, "color": "#000000" });
+    let empty = serde_json::json!({ "blocks": [] });
+    let fragment = |row: u32| {
+        serde_json::json!({ "size": { "w": 400, "h": 200 }, "margins": {}, "fragments": [{
+            "kind": "table", "blockId": 7, "x": 50, "y": 50, "width": 200, "height": 24,
+            "rowStart": row, "rowEnd": row + 1,
+            "carriedToNext": row == 0, "carriedFromPrev": row == 1
+        }] })
+    };
+    let input = serde_json::json!({
+        "measured": [{
+            "block": { "kind": "table", "id": 7, "rows": [
+                { "cells": [
+                    { "rowSpan": 2, "blocks": [],
+                      "borders": { "tl2br": diagonal, "tr2bl": diagonal } },
+                    empty
+                ] },
+                { "cells": [empty] }
+            ] },
+            "measure": { "kind": "table", "columnWidths": [100, 100], "totalHeight": 48,
+                "rows": [
+                    { "height": 24, "cells": [empty, empty] },
+                    { "height": 24, "cells": [empty] }
+                ] }
+        }],
+        "options": {},
+        "layout": { "pages": [fragment(0), fragment(1)] }
+    });
+    let json = build_display_list_json(&input.to_string()).expect("builds");
+    let display: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let slanted = |page: usize| -> Vec<[f64; 4]> {
+        display["pages"][page]["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "line" && p["x1"] != p["x2"] && p["y1"] != p["y2"])
+            .map(|p| ["x1", "y1", "x2", "y2"].map(|key| p[key].as_f64().unwrap()))
+            .collect()
+    };
+    assert_eq!(
+        slanted(0),
+        [[50.0, 50.0, 100.0, 74.0], [150.0, 50.0, 100.0, 74.0]]
+    );
+    assert_eq!(
+        slanted(1),
+        [[100.0, 50.0, 150.0, 74.0], [100.0, 50.0, 50.0, 74.0]]
+    );
+}
+
+#[test]
 fn continued_cells_paint_below_repeated_headers() {
     let paragraph = |id: u64, texts: &[&str]| {
         serde_json::json!({

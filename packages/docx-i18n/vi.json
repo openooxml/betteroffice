@@ -653,6 +653,8 @@
       "bottom": "Đường viền dưới",
       "left": "Đường viền trái",
       "right": "Đường viền phải",
+      "diagonalDown": "Đường viền chéo xuống",
+      "diagonalUp": "Đường viền chéo lên",
       "styleAriaLabel": "Kiểu đường viền",
       "tooltip": "Đường viền"
     },

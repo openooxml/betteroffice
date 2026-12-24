@@ -653,6 +653,8 @@
       "bottom": "Nederste kant",
       "left": "Venstre kant",
       "right": "Højre kant",
+      "diagonalDown": "Diagonal kant nedad",
+      "diagonalUp": "Diagonal kant opad",
       "styleAriaLabel": "Kantstil",
       "tooltip": "Kantlinjer"
     },

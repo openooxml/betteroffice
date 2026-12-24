@@ -4512,25 +4512,29 @@ fn lower_cell_borders(
     env: &RenderEnv,
 ) -> Option<CellBorders> {
     let borders = tc_pr.get("borders").and_then(any_map)?;
-    let side = |key: &str| {
+    let line = |key: &str| {
         borders
             .get(key)
             .and_then(any_map)
             .and_then(|border| lower_cell_border(border, env))
-            .or_else(|| {
-                Some(CellBorderSpec {
-                    width: Some(0.0),
-                    color: None,
-                    style: Some("none".to_owned()),
-                    ooxml_style: None,
-                })
+    };
+    let side = |key: &str| {
+        line(key).or_else(|| {
+            Some(CellBorderSpec {
+                width: Some(0.0),
+                color: None,
+                style: Some("none".to_owned()),
+                ooxml_style: None,
             })
+        })
     };
     Some(CellBorders {
         top: side("top"),
         right: side("right"),
         bottom: side("bottom"),
         left: side("left"),
+        tl2br: line("tl2br"),
+        tr2bl: line("tr2bl"),
     })
 }
 

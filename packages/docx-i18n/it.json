@@ -653,6 +653,8 @@
       "bottom": "Bordo inferiore",
       "left": "Bordo sinistro",
       "right": "Bordo destro",
+      "diagonalDown": "Bordo diagonale discendente",
+      "diagonalUp": "Bordo diagonale ascendente",
       "styleAriaLabel": "Stile bordo",
       "tooltip": "Bordi"
     },

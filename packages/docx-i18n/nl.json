@@ -653,6 +653,8 @@
       "bottom": "Rand onder",
       "left": "Rand links",
       "right": "Rand rechts",
+      "diagonalDown": "Diagonale rand omlaag",
+      "diagonalUp": "Diagonale rand omhoog",
       "styleAriaLabel": "Randstijl",
       "tooltip": "Randen"
     },

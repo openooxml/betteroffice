@@ -798,7 +798,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
   expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
-    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
+    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
@@ -830,7 +830,7 @@ test('table structure actions submit the worker table commands without a selecti
   expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
-    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
+    'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
     'tableProperties', 'openTableProperties']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
@@ -853,6 +853,19 @@ test('table structure actions submit the worker table commands without a selecti
   expect(await controller.commands.store.execute('tableAction', 'deleteRow')).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
 });
 
+test('diagonal border actions draw a missing line and remove a drawn one', async () => {
+  const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
+  for (const drawn of [false, true]) {
+    const { controller, submit } = tableFixture({ cellDiagonals: { down: drawn, up: !drawn } });
+    expect(await controller.commands.store.execute('tableAction', 'borderDiagonalDown')).toMatchObject({ ok: true, status: 'executed' });
+    expect(await controller.commands.store.execute('tableAction', 'borderDiagonalUp')).toMatchObject({ ok: true, status: 'executed' });
+    expect((submit.mock.calls as unknown as Array<[unknown]>).map(([intent]) => intent)).toEqual([
+      { kind: 'setTableBorders', payload: { borders: { tl2br: drawn ? null : pen } } },
+      { kind: 'setTableBorders', payload: { borders: { tr2bl: drawn ? pen : null } } },
+    ]);
+  }
+});
+
 test('table border actions submit hybrid presets and pen state', async () => {
   const { controller, submit, viewStore } = tableFixture();
   const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
@@ -861,7 +874,7 @@ test('table border actions submit hybrid presets and pen state', async () => {
     ['borderAll', { kind: 'setTableBorders', payload: { borders: all(pen) } }],
     ['borderOutside', { kind: 'setTableBorders', payload: { borders: { top: pen, bottom: pen, left: pen, right: pen } } }],
     ['borderInside', { kind: 'setTableBorders', payload: { borders: { insideH: pen, insideV: pen } } }],
-    ['borderNone', { kind: 'setTableBorders', payload: { borders: all({ style: 'none', size: 0, color: { rgb: '000000' } }) } }],
+    ['borderNone', { kind: 'setTableBorders', payload: { borders: { ...all({ style: 'none', size: 0, color: { rgb: '000000' } }), tl2br: null, tr2bl: null } } }],
     ['borderTop', { kind: 'setTableBorders', payload: { borders: { top: pen } } }],
     ['borderBottom', { kind: 'setTableBorders', payload: { borders: { bottom: pen } } }],
     ['borderLeft', { kind: 'setTableBorders', payload: { borders: { left: pen } } }],
