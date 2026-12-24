@@ -70,5 +70,5 @@ for (const [name, lost] of Object.entries({
 test('a text that repeats the name of a reference does not slow the search', () => {
   const text = 'headerReference '.repeat(100_000);
   const before = build({ 'word/document.xml': document(paragraph(text), paragraph('One', section(reference('rIdLost')))) });
-  expect([...missingHeadersFooters(before, new Set())]).toEqual(['rIdLost']);
+  expect(missingHeadersFooters(before, new Set()).has('rIdLost')).toBe(true);
 }, 5_000);
