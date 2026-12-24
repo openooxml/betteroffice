@@ -4379,11 +4379,12 @@ fn validate_coordinate(value: i64) -> EditResult<()> {
 }
 
 /// Guides are fractions of 100000. The arc angles are in 60000ths of a degree
-/// instead, so just under a full turn is 215.99999.
+/// instead, so just under a full turn is 215.99999. `hf` and `vf` reach 1.1547.
 pub(crate) fn clamp_adjustment(geometry: &str, name: &str, value: f64) -> f64 {
     let maximum = match (geometry, name) {
         ("roundRect", "adj") => 0.5,
         ("arc" | "blockArc" | "chord" | "pie", "adj1" | "adj2") => 215.999_99,
+        (_, "hf" | "vf") => 2.0,
         _ => 1.0,
     };
     value.clamp(0.0, maximum)
@@ -4411,7 +4412,7 @@ pub(crate) fn validate_adjustments(adjustments: &BTreeMap<String, f64>) -> EditR
 }
 
 fn valid_adjustment_name(name: &str) -> bool {
-    if name == "adj" {
+    if matches!(name, "adj" | "hf" | "vf") {
         return true;
     }
     let Some(index) = name.strip_prefix("adj") else {
