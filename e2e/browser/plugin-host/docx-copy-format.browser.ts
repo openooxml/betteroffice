@@ -192,7 +192,7 @@ for (const mode of ['worker', 'legacy']) {
       const input = await open(page, mode);
       const menu = page.getByRole('menu', { name: 'Text editing menu' });
       const pick = async (name: RegExp) => {
-        await page.locator('canvas[data-page-index="0"]').click({ button: 'right', position: { x: 130, y: 104 } });
+        await page.locator('.canvas-page[data-page-index="0"]').click({ button: 'right', position: { x: 130, y: 104 } });
         await menu.getByRole('menuitem', { name }).click();
       };
       await selectFromStart(input, 0, 0, 5);
@@ -223,7 +223,7 @@ for (const mode of ['worker', 'legacy']) {
       expect(textarea === '' || textarea === 'AcrossOne\nAcrossTwo').toBe(true);
       await input.focus();
       await key(input, 'ControlOrMeta+End');
-      await page.locator('canvas[data-page-index="0"]').click({ button: 'right', position: { x: 300, y: 400 } });
+      await page.locator('.canvas-page[data-page-index="0"]').click({ button: 'right', position: { x: 300, y: 400 } });
       await page.getByRole('menu', { name: 'Text editing menu' }).getByRole('menuitem', { name: /^Paste as Plain Text/i }).click();
       const { body } = await pasted(page, 'AcrossTwo', 2);
       expect(lastRun(body, 'AcrossOne')).not.toContain('<w:b/>');

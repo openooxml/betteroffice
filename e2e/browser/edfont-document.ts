@@ -56,7 +56,7 @@ export function fontRegistryWarnings(page: Page): string[] {
 }
 
 export async function expectOneGlyphLinePerParagraph(page: Page, worker: boolean) {
-  await expect(page.locator('[data-page-index="0"] canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index="0"]').first()).toBeVisible({ timeout: 60000 });
   if (worker) await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false', { timeout: 60000 });
   const expected = paragraphs.map(({ family, text }) => compact(family === 'Symbol' ? symbolDrawn : text));
   await expect.poll(async () => (await firstPageLines(page)).map(line => ({

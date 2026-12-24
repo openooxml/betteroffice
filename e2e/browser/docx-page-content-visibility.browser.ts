@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 
 const root = resolve(import.meta.dirname, '../..');
 const PAGES = 18;
-const FORCE_VISIBLE = '.paged-editor__page, .canvas-page { content-visibility: visible !important; }';
+const FORCE_VISIBLE = '.paged-editor__page, .canvas-page, canvas[data-page-id] { content-visibility: visible !important; }';
 const SETTLE = '[data-docx-caret], [data-testid="caret"] { visibility: hidden !important; } * { caret-color: transparent !important; }';
 const CLICK_WINDOW_MS = 500;
 const CLICK_WINDOW_MARGIN_MS = 250;
@@ -32,7 +32,7 @@ async function open(browser: Browser, worker: boolean) {
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await longDocument(),
   });
-  await expect(page.locator('.canvas-page[data-page-index="1"] canvas')).toBeAttached({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index="1"]')).toBeAttached({ timeout: 60_000 });
   await expect(page.getByRole('status').filter({ hasText: /^\d+ of \d+$/ })).toHaveText(`1 of ${PAGES}`, { timeout: 60_000 });
   await expect(page.locator('.notice, [data-testid$="-error"]')).toHaveCount(0);
   if (worker) await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false');
@@ -85,7 +85,7 @@ async function scrollToPage(page: Page, index: number, offset = 40) {
     element.scrollTop += target.getBoundingClientRect().top - element.getBoundingClientRect().top - offset;
   }, [index, offset] as const);
   await expect.poll(() => page.evaluate((index) => {
-    const canvas = document.querySelector<HTMLCanvasElement>(`.canvas-page[data-page-index="${index}"] canvas`);
+    const canvas = document.querySelector<HTMLCanvasElement>(`canvas[data-page-index="${index}"]`);
     return !!canvas && canvas.width > 0;
   }, index), { timeout: 30_000 }).toBe(true);
   await frames(page);
@@ -114,8 +114,9 @@ async function state(page: Page, worker: boolean) {
     return { x: rect.x, y: rect.y, width: Math.min(rect.width, innerWidth - rect.x), height: Math.min(rect.height, innerHeight - rect.y) };
   });
   const readUncoveredPages = () => root.evaluate((editor, count) => {
-    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has(> canvas):has([data-page-chrome-built]), [data-docx-unbuilt-page]'),
-      (element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
+    const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has([data-page-chrome-built]), [data-docx-unbuilt-page]'))
+      .filter((element) => !element.dataset.pageIndex || editor.querySelector(`canvas[data-page-index="${element.dataset.pageIndex}"]`))
+      .map((element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
     for (const element of editor.querySelectorAll<HTMLElement>('[data-docx-unbuilt-range]')) {
       const [from, to] = element.dataset.docxUnbuiltRange!.split('-');
       for (let index = Number(from) - 1; index < Number(to); index++) covered.add(index);
@@ -192,7 +193,7 @@ async function selectionAfter(page: Page, until: { y: number } | { find: true },
 }
 
 async function canvasBox(page: Page, index: number) {
-  return (await page.locator(`[data-docx-worker-editor] .canvas-page[data-page-index="${index}"] canvas`).boundingBox())!;
+  return (await page.locator(`[data-docx-worker-editor] canvas[data-page-index="${index}"]`).boundingBox())!;
 }
 
 /** Double click, triple click, a drag across a page boundary and a find on pages that started outside the viewport. */

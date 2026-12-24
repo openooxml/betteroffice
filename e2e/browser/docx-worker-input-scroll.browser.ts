@@ -42,7 +42,7 @@ async function open(page: Page, arm: string) {
     buffer: await documentBytes(),
   });
   const surface = page.locator('.canvas-page, .paged-editor__page').first();
-  await expect(surface.locator('canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   await surface.click({ position: { x: 110, y: 105 } });
   const input = page.locator(INPUT).first();
   await expect(input).toBeFocused();

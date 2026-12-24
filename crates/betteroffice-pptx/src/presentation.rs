@@ -164,6 +164,16 @@ impl Presentation {
         Ok(self.session.accept_proposal(id, force)?)
     }
 
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn accept_proposal_commented(
+        &self,
+        id: &str,
+        comments: impl FnOnce(&[crate::ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
+    ) -> Result<crate::ProposalAcceptance> {
+        Ok(self.session.accept_proposal_commented(id, comments)?)
+    }
+
     pub fn reject_proposal(&self, id: &str) -> bool {
         self.session.reject_proposal(id)
     }
@@ -520,6 +530,26 @@ impl Presentation {
     /// Applies every step or none against `expect_version`, as one transaction.
     pub fn apply_edits(&self, request: &EditRequest) -> Result<EditOutcome> {
         Ok(self.session.apply_edits(request)?)
+    }
+
+    /// A private copy of the editing session at the current state, with its own version.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork_session(&self) -> Result<DeckSession> {
+        Ok(self.session.fork()?)
+    }
+
+    /// Puts a copy of `earlier`, a fork of this deck's session, in place of the current session.
+    /// Fonts stay; observers of updates stay with the session that is left.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn replace_session(&mut self, earlier: &DeckSession) -> Result<()> {
+        let next = earlier.fork()?;
+        next.reserve_ids(&self.session);
+        self.session = next;
+        Ok(())
     }
 
     /// Slide ids in deck order, without serializing a full [`DeckSnapshot`].
@@ -1290,7 +1320,11 @@ impl Presentation {
         self.save_session(&self.session.proposal_preview_session(id)?)
     }
 
-    fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
+    /// The bytes [`Self::save`] would write for `session`, a fork of this deck's.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
         #[cfg(feature = "fonts")]
         {
             let scopes = (0..session.slide_ids()?.len())

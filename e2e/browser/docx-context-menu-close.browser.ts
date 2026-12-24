@@ -9,7 +9,7 @@ async function open(page: Page, arm: string) {
   await page.goto('/?format=docx' + arm);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'context-menu.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
   const surface = page.locator('.canvas-page, .paged-editor__page').first();
-  await expect(surface.locator('canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   await surface.click({ position: { x: 140, y: 100 } });
   await expect(page.locator('[data-testid=yrs-input], .paged-editor__input').first()).toBeEditable();
   return surface;

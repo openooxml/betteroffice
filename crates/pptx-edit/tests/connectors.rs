@@ -8,6 +8,9 @@ use pptx_edit::{
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
 const SOURCE: &[u8] = include_bytes!("fixtures/deck-schema-v2-connectors.pptx");
+const NESTED: &[u8] = include_bytes!("fixtures/deck-schema-v2-nested-connectors.pptx");
+const START: &str = r#"<a:stCxn id="2" idx="1"/>"#;
+const END: &str = r#"<a:endCxn id="4" idx="2"/>"#;
 const V2_UPDATE: &[u8] = include_bytes!("fixtures/deck-schema-v2-connectors.update.bin");
 const V2_MOVED_UPDATE: &[u8] =
     include_bytes!("fixtures/deck-schema-v2-connectors-moved.update.bin");
@@ -23,6 +26,12 @@ fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
 
 fn slide_xml(bytes: &[u8]) -> String {
     String::from_utf8(parts(bytes).remove(SLIDE).unwrap()).unwrap()
+}
+
+fn with_slide(xml: String) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(SOURCE).unwrap();
+    parts.iter_mut().find(|(path, _)| path == SLIDE).unwrap().1 = xml.into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
 fn element<'a>(xml: &'a str, open: &str, close: &str) -> &'a str {
@@ -106,6 +115,259 @@ fn a_connector_edit_keeps_its_joins() {
 }
 
 #[test]
+fn deleting_either_target_detaches_only_its_end_and_undo_restores_it() {
+    let source = slide_xml(SOURCE);
+    for (name, end) in [("Before", START), ("After", END)] {
+        let session = DeckSession::open(SOURCE, 41).unwrap();
+        let (slide, target) = shape_named(&session, name);
+        session
+            .remove_shape(&context(), &slide, &target.id)
+            .unwrap();
+        let saved = slide_xml(&session.save().unwrap());
+        assert_eq!(connector(&saved), connector(&source).replace(end, ""));
+        assert!(session.undo());
+        assert_eq!(slide_xml(&session.save().unwrap()), source);
+        assert!(session.redo());
+        assert_eq!(slide_xml(&session.save().unwrap()), saved);
+    }
+}
+
+#[test]
+fn detaching_preserves_locks_extensions_and_an_already_dangling_end() {
+    let start = "<a:stCxn idx='1' id='2' />";
+    let xml = slide_xml(SOURCE)
+        .replace(START, &format!("<a:cxnSpLocks noMove='1' />\n{start}"))
+        .replace(
+            END,
+            concat!(
+                "<a:endCxn idx='2' id='99' />",
+                "<a:extLst><a:ext uri='custom'><a:stCxn id='2' idx='9'/></a:ext></a:extLst>"
+            ),
+        );
+    let session = DeckSession::open(&with_slide(xml.clone()), 42).unwrap();
+    let (slide, target) = shape_named(&session, "Before");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(connector(&saved), connector(&xml).replace(start, ""));
+}
+
+#[test]
+fn deleting_a_group_detaches_the_surviving_connector_from_its_children() {
+    let session = DeckSession::open(NESTED, 43).unwrap();
+    let (slide, group) = shape_named(&session, "Outer");
+    session.remove_shape(&context(), &slide, &group.id).unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    let source = slide_xml(NESTED);
+    let outside = connector(source.rsplit_once("</p:grpSp>").unwrap().1);
+    assert!(outside.contains(START) && outside.contains(END));
+    assert_eq!(saved.matches("<p:cxnSp>").count(), 1);
+    assert_eq!(
+        connector(&saved),
+        outside.replace(START, "").replace(END, "")
+    );
+}
+
+#[test]
+fn removing_one_group_child_in_the_writer_detaches_connectors_at_every_depth() {
+    use pptx_parse::{DeckWrite, ShapePatch, ShapeWrite, SlideWrite, write_pptx_with_edits};
+
+    let keep = |source_index| ShapeWrite::Keep { source_index };
+    let deck = DeckWrite {
+        slide_size: None,
+        slides: vec![SlideWrite::Patch {
+            part_path: SLIDE.to_owned(),
+            shapes: vec![
+                ShapeWrite::Patch {
+                    source_index: 0,
+                    patch: Box::new(ShapePatch {
+                        children: vec![keep(1), keep(2), keep(3)],
+                        ..ShapePatch::default()
+                    }),
+                },
+                keep(1),
+            ],
+            background: None,
+            layout_part_path: None,
+        }],
+        comments: None,
+        notes: None,
+    };
+    let package = pptx_parse::parse_pptx(NESTED).unwrap();
+    let saved = slide_xml(&write_pptx_with_edits(&package, &deck).unwrap());
+    let source = slide_xml(NESTED);
+    assert_eq!(source.matches(START).count(), 3);
+    assert_eq!(
+        saved,
+        source.replace(shape(&source, 2), "").replace(START, "")
+    );
+}
+
+#[test]
+fn deleting_a_target_detaches_both_ends_in_each_alternate_copy() {
+    let xml = slide_xml(SOURCE);
+    let line = connector(&xml).replace(END, r#"<a:endCxn id="2" idx="2"/>"#);
+    let twins = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x" xmlns:x="urn:x">{line}</mc:Choice><mc:Fallback>{line}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let source = with_slide(xml.replace(connector(&xml), &twins));
+    let session = DeckSession::open(&source, 44).unwrap();
+    let (slide, target) = shape_named(&session, "Before");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(saved.matches("<p:cxnSp>").count(), 2);
+    assert!(!saved.contains("stCxn"));
+    assert!(!saved.contains("endCxn"));
+}
+
+#[test]
+fn deleting_one_target_in_a_shared_fallback_keeps_the_other_attached() {
+    let xml = slide_xml(SOURCE);
+    let before = shape(&xml, 2);
+    let after = shape(&xml, 4);
+    let wrapper = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback>{before}{after}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let source = with_slide(xml.replace(after, "").replace(before, &wrapper));
+    let session = DeckSession::open(&source, 53).unwrap();
+    let (slide, target) = shape_named(&session, "Before");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(shape(&saved, 4), after);
+    assert_eq!(connector(&saved), connector(&xml).replace(START, ""));
+}
+
+#[test]
+fn a_legacy_session_detaches_an_unmodeled_connector() {
+    let session = DeckSession::open_from_update_with_source(V2_UPDATE, SOURCE, 45).unwrap();
+    let (slide, target) = shape_named(&session, "After");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    let source = slide_xml(SOURCE);
+    assert_eq!(connector(&saved), connector(&source).replace(END, ""));
+}
+
+#[test]
+fn a_concurrent_stroke_edit_survives_detachment_and_local_undo() {
+    let left = DeckSession::open(SOURCE, 46).unwrap();
+    let right = DeckSession::open(SOURCE, 47).unwrap();
+    let base = left.encode_state_vector_v1();
+    let (slide, target) = shape_named(&left, "Before");
+    let (_, line) = shape_named(&right, "Straight Arrow Connector 2");
+    left.remove_shape(&context(), &slide, &target.id).unwrap();
+    right
+        .set_shape_stroke(
+            &context(),
+            &slide,
+            &line.id,
+            &ShapeStroke {
+                color: Some("#0088FF".to_owned()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let styled = slide_xml(&right.save().unwrap());
+    assert!(styled.contains("0088FF"));
+    let deletion = left.encode_diff_v1(&base).unwrap();
+    let stroke = right.encode_diff_v1(&base).unwrap();
+    left.apply_update_v1(&stroke).unwrap();
+    right.apply_update_v1(&deletion).unwrap();
+    let saved = slide_xml(&left.save().unwrap());
+    assert_eq!(saved, slide_xml(&right.save().unwrap()));
+    assert_eq!(connector(&saved), connector(&styled).replace(START, ""));
+    assert!(left.undo());
+    let restored = slide_xml(&left.save().unwrap());
+    assert_eq!(connector(&restored), connector(&styled));
+}
+
+#[test]
+fn copies_detach_independently_and_inherit_prior_deletions() {
+    let session = DeckSession::open(SOURCE, 48).unwrap();
+    let ctx = context();
+    let (slide, target) = shape_named(&session, "Before");
+    session.duplicate_slide(&ctx, &slide, 1).unwrap();
+    let copy = &session.snapshot().unwrap().slides[1];
+    session
+        .remove_shape(&ctx, &copy.id, &copy.shapes[2].id)
+        .unwrap();
+    let saved = session.save().unwrap();
+    assert_eq!(slide_xml(&saved), slide_xml(SOURCE));
+    session.remove_shape(&ctx, &slide, &target.id).unwrap();
+    session.duplicate_slide(&ctx, &slide, 2).unwrap();
+    let saved = parts(&session.save().unwrap());
+    let source = slide_xml(SOURCE);
+    for (part, end) in [
+        (SLIDE, START),
+        ("ppt/slides/slide2.xml", END),
+        ("ppt/slides/slide3.xml", START),
+    ] {
+        let xml = std::str::from_utf8(&saved[part]).unwrap();
+        assert_eq!(connector(xml), connector(&source).replace(end, ""));
+    }
+}
+
+#[test]
+fn reusing_a_deleted_id_after_reopening_cannot_reconnect_the_line() {
+    let session = DeckSession::open(SOURCE, 49).unwrap();
+    let (slide, target) = shape_named(&session, "After");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let reopened = DeckSession::open(&session.save().unwrap(), 50).unwrap();
+    for (deck, expected_id) in [(&reopened, 4), (&session, 5)] {
+        deck.add_line(
+            &context(),
+            &slide,
+            &LineDraft {
+                name: "Replacement".to_owned(),
+                to: ShapePoint { x: 200_000, y: 0 },
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+        let saved = slide_xml(&deck.save().unwrap());
+        assert!(saved.contains(&format!(
+            r#"<p:cNvPr id="{expected_id}" name="Replacement"/>"#
+        )));
+        assert!(saved.contains("<p:cNvCxnSpPr/>"));
+        assert!(!saved.contains("endCxn"));
+    }
+}
+
+#[test]
+fn deleting_the_target_and_connector_keeps_both_out_of_the_file() {
+    let session = DeckSession::open(SOURCE, 51).unwrap();
+    let slide = &session.snapshot().unwrap().slides[0];
+    for shape in &slide.shapes[..2] {
+        session
+            .remove_shape(&context(), &slide.id, &shape.id)
+            .unwrap();
+    }
+    let saved = slide_xml(&session.save().unwrap());
+    assert!(!saved.contains("Before"));
+    assert!(!saved.contains("cxnSp"));
+    assert_eq!(shape(&saved, 4), shape(&slide_xml(SOURCE), 4));
+}
+
+#[test]
+fn the_editor_cannot_delete_a_group_child_directly() {
+    let session = DeckSession::open(NESTED, 52).unwrap();
+    let (slide, group) = shape_named(&session, "Outer");
+    assert!(matches!(
+        session.remove_shape(&context(), &slide, &group.children[0].id),
+        Err(EditError::ShapeNotFound(_))
+    ));
+    assert_eq!(slide_xml(&session.save().unwrap()), slide_xml(NESTED));
+}
+
+#[test]
 fn an_untouched_pre_connector_update_saves_its_source_byte_for_byte() {
     let session = DeckSession::open_from_update_with_source(V2_UPDATE, SOURCE, 23).unwrap();
     assert_eq!(slide_xml(&session.save().unwrap()), slide_xml(SOURCE));
@@ -155,7 +417,7 @@ fn a_pre_connector_update_keeps_numbering_shapes_without_the_connector() {
 
 #[test]
 fn legacy_nested_and_trailing_connectors_survive_save_and_child_edits() {
-    let source = include_bytes!("fixtures/deck-schema-v2-nested-connectors.pptx");
+    let source = NESTED;
     let update = include_bytes!("fixtures/deck-schema-v2-nested-connectors.update.bin");
     let session = DeckSession::open_from_update_with_source(update, source, 26).unwrap();
     assert_eq!(parts(&session.save().unwrap()), parts(source));
