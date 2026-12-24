@@ -1823,17 +1823,18 @@ fn drawing_ids(tree: &XmlElement) -> HashSet<String> {
 
 /// Removes the connections of lines to the shapes in `gone`.
 fn detach_connectors(element: &mut XmlElement, gone: &HashSet<String>) {
-    let line = element.local_name() == "cNvCxnSpPr";
     element.children.retain_mut(|node| {
         let XmlNode::Element(child) = node else {
             return true;
         };
-        if line {
-            return !matches!(child.local_name(), "stCxn" | "endCxn")
-                || child.attribute("id").is_none_or(|id| !gone.contains(id));
+        match child.local_name() {
+            "extLst" => true,
+            "stCxn" | "endCxn" => child.attribute("id").is_none_or(|id| !gone.contains(id)),
+            _ => {
+                detach_connectors(child, gone);
+                true
+            }
         }
-        detach_connectors(child, gone);
-        true
     });
 }
 
