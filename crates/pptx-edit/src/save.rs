@@ -18,7 +18,7 @@ use crate::deck::{baseline_snapshot, is_connector_geometry};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
 use crate::links::{self, ParagraphLinks, SlideLinks};
 use crate::paragraph::find_placeholder;
-use crate::theme_links::{ColorSpans, color_spans};
+use crate::theme_links::{self, ColorSpans, ParagraphColors, TextColor, color_spans, has_fixed};
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditError, EditResult, ParagraphSnapshot,
     ShapeKind, ShapeSnapshot, SlideSnapshot, StorySnapshot, TextRunSnapshot,
@@ -58,15 +58,16 @@ impl DeckSession {
             )));
         }
         let baseline = baseline_snapshot(&self.package)?;
-        let (fonts, marks) = collect_run_data(self, &current)?;
+        let (fonts, marks, fixed_colors) = collect_run_data(self, &current)?;
         let colors = link_text_colors(self.package(), &current, &marks)?;
-        if current == baseline && fonts.is_empty() && colors.is_empty() {
+        if current == baseline && fonts.is_empty() && colors.is_empty() && fixed_colors.is_empty() {
             let bytes = pptx_parse::write_pptx(&self.package)
                 .map_err(|error| EditError::Write(error.to_string()))?;
             self.added_parts.replace(Vec::new());
             return Ok(bytes);
         }
-        let theme_colors = collect_theme_colors(self, &current, &baseline, &fonts)?;
+        let mut theme_colors = collect_theme_colors(self, &current, &baseline, &fonts)?;
+        theme_colors.extend(fixed_colors);
         let autofit = resolve(&current, &baseline)?;
         let copy_origins = comment_copy_origins(&self.doc.transact())?;
         let deck = deck_write(
@@ -98,7 +99,15 @@ struct RunData {
     theme_colors: ThemeColors,
 }
 
-type ThemeColors = HashMap<String, ColorSpans>;
+impl RunData {
+    fn fixes_color(&self, story_id: &str) -> bool {
+        self.theme_colors
+            .get(story_id)
+            .is_some_and(|spans| spans.iter().any(has_fixed))
+    }
+}
+
+pub(crate) type ThemeColors = HashMap<String, ColorSpans>;
 
 /// The theme colours of the text on slides that will not be kept as they are.
 fn collect_theme_colors(
@@ -129,24 +138,42 @@ fn collect_theme_colors(
     Ok(colors)
 }
 
+/// What a deck's text holds beside its snapshot: East Asian fonts, links, and colours fixed
+/// where the source follows the theme.
+pub(crate) type SessionRunData = (EastAsianFonts, Vec<SlideLinks>, ThemeColors);
+
 pub(crate) fn collect_run_data(
     session: &DeckSession,
     snapshot: &DeckSnapshot,
-) -> EditResult<(EastAsianFonts, Vec<SlideLinks>)> {
+) -> EditResult<SessionRunData> {
     let txn = session.doc.transact();
     let mut fonts = HashMap::new();
     let mut marks = Vec::new();
+    let mut fixed = HashMap::new();
+    let themed = theme_links::filled(&txn);
     for slide in &snapshot.slides {
         marks.push(SlideLinks::collect(&txn, slide)?);
-        links::visit(&slide.shapes, &mut |_, story| {
+        let source =
+            crate::deck::source_slide(session.package(), slide.source_part_path.as_deref());
+        links::visit(&slide.shapes, &mut |shape, story| {
             let runs = crate::story::story_east_asian_fonts_by_id(&txn, &story.id)?;
             if runs.iter().flatten().any(Option::is_some) {
                 fonts.insert(story.id.clone(), runs);
             }
+            if themed
+                && source
+                    .and_then(|source| crate::target::slide_body(source, slide, shape, &story.id))
+                    .is_none_or(theme_links::is_themed)
+            {
+                let spans = color_spans(&crate::story::story_ref(&txn, &story.id)?, &txn);
+                if spans.iter().any(has_fixed) {
+                    fixed.insert(story.id.clone(), spans);
+                }
+            }
             Ok(())
         })?;
     }
-    Ok((fonts, marks))
+    Ok((fonts, marks, fixed))
 }
 
 fn link_text_colors(
@@ -244,14 +271,14 @@ fn needs_link_color(source: &pptx_parse::TextParagraph, colors: &[LinkTextColor]
 }
 
 fn shape_has_run_changes(shape: &ShapeSnapshot, data: &RunData) -> bool {
-    shape
-        .text_stories
+    shape.text_stories.iter().any(|story| {
+        data.fonts.contains_key(&story.id)
+            || data.colors.contains_key(&story.id)
+            || data.fixes_color(&story.id)
+    }) || shape
+        .children
         .iter()
-        .any(|story| data.fonts.contains_key(&story.id) || data.colors.contains_key(&story.id))
-        || shape
-            .children
-            .iter()
-            .any(|child| shape_has_run_changes(child, data))
+        .any(|child| shape_has_run_changes(child, data))
 }
 
 fn slide_has_run_changes(slide: &SlideSnapshot, data: &RunData) -> bool {
@@ -907,7 +934,8 @@ fn shape_patch(
                 .push((text_target(&story.id, &shape.id)?, colors.clone()));
         }
         let story_ea_fonts = run_data.fonts.get(&story.id).map(Vec::as_slice);
-        if base_story == Some(story) && story_ea_fonts.is_none() {
+        if base_story == Some(story) && story_ea_fonts.is_none() && !run_data.fixes_color(&story.id)
+        {
             continue;
         }
         let target = text_target(&story.id, &shape.id)?;
@@ -1026,8 +1054,10 @@ fn paragraph_writes(
             .and_then(|paragraphs| paragraphs.get(paragraph_index))
             .map(Vec::as_slice);
         let has_ea_fonts = paragraph_ea_fonts.is_some_and(|runs| runs.iter().any(Option::is_some));
+        let paragraph_colors = theme_colors.and_then(|colors| colors.get(paragraph_index));
+        let fixes_color = paragraph_colors.is_some_and(has_fixed);
         let base = baseline_paragraphs.get(paragraph.id.as_str()).copied();
-        if base == Some(paragraph) && source_index.is_some() && !has_ea_fonts {
+        if base == Some(paragraph) && source_index.is_some() && !has_ea_fonts && !fixes_color {
             writes.push(ParagraphWrite {
                 source_index,
                 source_paragraphs: Vec::new(),
@@ -1068,23 +1098,19 @@ fn paragraph_writes(
             alignment: paragraph.alignment.clone(),
             level: paragraph.level,
             bullet,
-            runs: run_writes(
-                paragraph,
-                paragraph_ea_fonts,
-                theme_colors.and_then(|paragraphs| paragraphs.get(paragraph_index)),
-            ),
+            runs: run_writes(paragraph, paragraph_ea_fonts, paragraph_colors),
         });
     }
     Ok(writes)
 }
 
-/// A paragraph's runs, split where the theme colour behind the shown colour changes.
+/// A paragraph's runs, split where what stands behind the shown colour changes.
 fn run_writes(
     paragraph: &ParagraphSnapshot,
     east_asian_fonts: Option<&[Option<String>]>,
-    theme_colors: Option<&Vec<(usize, Option<ColorValue>)>>,
+    colors: Option<&ParagraphColors>,
 ) -> Vec<RunWrite> {
-    let mut spans = theme_colors.into_iter().flatten().cloned();
+    let mut spans = colors.into_iter().flatten().cloned();
     let mut span = spans.next();
     let mut writes = Vec::with_capacity(paragraph.runs.len());
     for (index, run) in paragraph.runs.iter().enumerate() {
@@ -1098,8 +1124,14 @@ fn run_writes(
         {
             let length = text.len().min(*left);
             let mut properties = write.properties.clone();
-            if color.is_some() {
-                properties.color.clone_from(color);
+            match color {
+                Some(TextColor::Theme(color)) => properties.color = Some(color.clone()),
+                Some(TextColor::Fixed) => {
+                    if let Some(color) = &mut properties.color {
+                        color.auto = Some(false);
+                    }
+                }
+                None => {}
             }
             writes.push(RunWrite {
                 text: text[..length].to_owned(),

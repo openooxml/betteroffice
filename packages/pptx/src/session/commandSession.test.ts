@@ -1676,6 +1676,37 @@ test('only a chosen typing colour sets hlinkClr', async () => {
   }
 });
 
+test('a chosen typing font stays fixed where it equals the theme font', async () => {
+  const zip = await JSZip.loadAsync(await deck(['alpha']));
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace('typeface="Liberation Sans"', 'typeface="+mn-lt"'));
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  for (const mode of ['inherited', 'caret', 'explicit']) {
+    const session = await open(undefined, false, bytes);
+    try {
+      const story = (await session.read()).stories[0]!;
+      const at = { source: 'confirmed' as const, selection: selection(story, 2) };
+      const formatted = wasm.presentationStoryFormatting(session.handle(), story);
+      const style = { fontFamily: formatted.paragraphs[0]!.runs[0]!.style.fontFamily! };
+      expect(style.fontFamily).not.toStartWith('+');
+      let state: PresentationCommandAck = session.state;
+      let seq = 1;
+      if (mode === 'caret') {
+        state = await session.rpc.call.command(envelope(state, seq++, { kind: 'formatText', payload: {
+          ...input, at, patch: style,
+        } }));
+      }
+      await session.rpc.call.command(envelope(state, seq, { kind: 'insertText', payload: {
+        ...input, at, text: 'X', ...(mode === 'explicit' ? { style } : {}),
+      } }));
+      const saved = await JSZip.loadAsync(session.handle().save());
+      const slide = await saved.file(path)!.async('string');
+      expect(slide.includes(`typeface="${style.fontFamily}"`)).toBe(mode !== 'inherited');
+      expect(slide).toContain('typeface="+mn-lt"');
+    } finally { await session.dispose(); }
+  }
+});
+
 test('p1_payload_typing_style_expires_on_the_insert_caret_move', async () => {
   const session = await open(undefined, false, await styledDeck());
   try {

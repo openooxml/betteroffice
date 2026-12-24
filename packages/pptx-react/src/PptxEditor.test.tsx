@@ -1458,6 +1458,31 @@ describe('PptxEditor in-thread editing cues', () => {
     expect(y).not.toContain('hlinkClr');
   }, 60_000);
 
+  it('keeps a font chosen at the caret fixed where it equals the theme font', async () => {
+    const zip = await JSZip.loadAsync(file);
+    for (const part of zip.file(/^ppt\/slides\/slide\d+\.xml$/)) {
+      const xml = await part.async('string');
+      zip.file(part.name, xml.replace(/typeface="Liberation Sans"/g, 'typeface="+mn-lt"'));
+    }
+    const { api, view, slide } = await open(false, await zip.generateAsync({ type: 'uint8array' }));
+    const shape = slide.shapes.find(({ name }) => name === textBoxName)!;
+    const storyId = shape.textStories[0]!.id;
+    const font = presentationStoryFormatting(api.handle, { slideId: slide.id, shapeId: shape.id, storyId })
+      .paragraphs[0]!.runs[0]!.style.fontFamily!;
+    act(() => { expect(api.selectText({ slide: 1, shapeId: shape.id, storyId, start: 2, end: 2 })).toBe(true); });
+    const stage = view.getByRole('application');
+    fireEvent.keyDown(stage, { key: 'X' });
+    const fontOf = (typed: string) => api.handle.story(storyId).paragraphs[0]!.runs
+      .find((run) => run.text.includes(typed))?.style.fontFamily;
+    expect(fontOf('X')).toBe('+mn-lt');
+    await act(async () => {
+      expect(await api.commands.execute('fontFamily', { family: font })).toMatchObject({ ok: true });
+    });
+    fireEvent.keyDown(stage, { key: 'Y' });
+    expect(font).not.toBe('+mn-lt');
+    expect([fontOf('X'), fontOf('Y')]).toEqual(['+mn-lt', font]);
+  }, 60_000);
+
   async function open(readOnly: boolean, source = file) {
     const opened: PptxEditorApi[] = [];
     let selection: PptxPluginSelection = null;

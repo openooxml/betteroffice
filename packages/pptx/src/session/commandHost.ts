@@ -1828,10 +1828,13 @@ export function registerPresentationCommandHandlers(
       if (!grouped || !typing || typing.target !== storyKey(at) || typing.group !== group ||
         typing.kind !== command.kind || time < typing.time || time - typing.time >= 500 ||
         at.anchor !== typing.position || at.focus !== typing.position) opened.addUndoBoundary();
-      const colorChosen = (command.kind === 'insertText' || command.kind === 'replaceText' ||
-        command.kind === 'compositionCommit') && (command.payload.style ?? storedMarks).color !== undefined;
-      if (text && (end > start || text.includes('\n') || colorChosen)) {
-        presentationReplaceText(opened, at.storyId, start, end, text, style && insertionStyle(style), colorChosen);
+      const chosen = command.kind === 'insertText' || command.kind === 'replaceText' ||
+        command.kind === 'compositionCommit' ? command.payload.style ?? storedMarks : {};
+      const colorChosen = chosen.color !== undefined;
+      const fontChosen = chosen.fontFamily !== undefined;
+      if (text && (end > start || text.includes('\n') || colorChosen || fontChosen)) {
+        presentationReplaceText(opened, at.storyId, start, end, text, style && insertionStyle(style),
+          colorChosen, fontChosen);
       } else if (end > start) {
         if (joinsParagraphs) presentationDeleteTextJoiningParagraphs(opened, at.storyId, start, end);
         else opened.deleteText(at.storyId, start, end);

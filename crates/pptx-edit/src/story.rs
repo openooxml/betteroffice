@@ -385,13 +385,21 @@ fn styled_characters<'a>(
         .collect()
 }
 
+/// The parts of typed text's style the user picked for it.
+#[cfg(feature = "engine")]
+#[derive(Clone, Copy)]
+pub(crate) struct Chosen {
+    pub color: bool,
+    pub font: bool,
+}
+
 enum TextInsertion<'a> {
     Typing,
     #[cfg(feature = "engine")]
     Input {
         link: Option<Any>,
         end: u32,
-        color_chosen: bool,
+        chosen: Chosen,
     },
     WithEastAsian {
         family: Option<&'a str>,
@@ -961,7 +969,7 @@ impl DeckSession {
         range: std::ops::Range<u32>,
         text: &str,
         style: &TextStyle,
-        color_chosen: bool,
+        chosen: Chosen,
     ) -> EditResult<TextReceipt> {
         let (start, end) = (range.start, range.end);
         validate_insertion(text, style)?;
@@ -982,7 +990,7 @@ impl DeckSession {
                 link_in_range(&diffs, start, end, None)
             };
             let link = link.map(|mark| {
-                if color_chosen {
+                if chosen.color {
                     Link::with_color(&mark, style.color.as_deref(), None)
                 } else {
                     mark
@@ -991,11 +999,7 @@ impl DeckSession {
             (link, joins)
         };
         if !joins && !text.contains('\n') {
-            let mode = TextInsertion::Input {
-                link,
-                end,
-                color_chosen,
-            };
+            let mode = TextInsertion::Input { link, end, chosen };
             return self.insert_text_with_style(context, story_id, start, text, (style, mode));
         }
         let stage = self.stage()?;
@@ -1014,7 +1018,7 @@ impl DeckSession {
                 let mode = TextInsertion::Input {
                     link: link.clone(),
                     end: offset,
-                    color_chosen,
+                    chosen,
                 };
                 offset = stage
                     .insert_text_with_style(context, story_id, offset, line, (style, mode))?
@@ -1087,11 +1091,14 @@ impl DeckSession {
         let theme = match &mode {
             TextInsertion::Typing => self.theme_links(story_id, index..index, style)?,
             #[cfg(feature = "engine")]
-            TextInsertion::Input {
-                end, color_chosen, ..
-            } => {
+            TextInsertion::Input { end, chosen, .. } => {
                 let mut theme = self.theme_links(story_id, index..*end, style)?;
-                theme.color.take_if(|_| *color_chosen);
+                if chosen.color {
+                    let color = style.color.as_deref();
+                    theme.color = color
+                        .and_then(|color| theme_links::fixed_mark(&self.doc.transact(), color));
+                }
+                theme.font.take_if(|_| chosen.font);
                 theme
             }
             TextInsertion::WithEastAsian { .. } => ThemeLinks::default(),
@@ -1361,8 +1368,9 @@ impl DeckSession {
                     story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
                 }
             }
-            if patch.color.is_some() {
-                let attrs = Attrs::from([(Arc::from(THEME_COLOR), Any::Null)]);
+            if let Some(color) = patch.color.as_deref() {
+                let mark = theme_links::fixed_mark(&txn, color).unwrap_or(Any::Null);
+                let attrs = Attrs::from([(Arc::from(THEME_COLOR), mark)]);
                 story.format(&mut txn, segment_start, segment_end - segment_start, attrs);
             }
             if let Some(family) = patch.font_family.as_deref() {

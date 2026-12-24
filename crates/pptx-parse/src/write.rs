@@ -212,6 +212,8 @@ pub struct ParagraphWrite {
 
 pub struct RunWrite {
     pub text: String,
+    /// A fixed colour that equals the source's theme colour keeps that theme colour, unless its
+    /// `auto` is `Some(false)`.
     pub properties: RunProperties,
 }
 
@@ -3475,6 +3477,11 @@ fn segment_matches(element: &XmlElement, segment: &RunSegment<'_>, theme: Option
             .east_asian_font_family
             .as_ref()
             .is_none_or(|ea| source.east_asian_font_family.as_ref() == Some(ea))
+        && !(target.color.as_ref().and_then(|color| color.auto) == Some(false)
+            && source
+                .color
+                .as_ref()
+                .is_some_and(|color| color.rgb.is_none()))
         && resolve_color_value_to_hex_with_theme(source.color.as_ref(), theme)
             == resolve_color_value_to_hex_with_theme(target.color.as_ref(), theme)
 }

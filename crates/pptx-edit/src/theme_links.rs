@@ -28,20 +28,39 @@ pub(crate) fn color_mark(color: Option<&ColorValue>, hex: Option<&str>) -> Optio
     (json.len() <= LIMIT).then(|| json.into())
 }
 
-/// The theme colour behind a run's `color`, unless that was set to another value since.
-pub(crate) fn theme_color(attrs: &Attrs) -> Option<ColorValue> {
+/// What stands behind the colour a run shows.
+#[derive(Clone, PartialEq)]
+pub(crate) enum TextColor {
+    Theme(ColorValue),
+    /// Chosen as it is, even where it equals the theme colour.
+    Fixed,
+}
+
+/// The mark for text whose colour was chosen, in a document that keeps theme colours.
+pub(crate) fn fixed_mark<T: ReadTxn>(txn: &T, hex: &str) -> Option<Any> {
+    filled(txn).then(|| serde_json::json!([hex, null]).to_string().into())
+}
+
+/// What is known about a run's `color`, unless that was set to another value since.
+pub(crate) fn text_color(attrs: &Attrs) -> Option<TextColor> {
     match (attrs.get(THEME_COLOR)?, attrs.get("color")?) {
         (Any::String(mark), Any::String(color)) => decode(mark, color),
         _ => None,
     }
 }
 
-fn decode(mark: &str, color: &str) -> Option<ColorValue> {
+fn decode(mark: &str, color: &str) -> Option<TextColor> {
     if mark.len() > LIMIT {
         return None;
     }
-    let (hex, value) = serde_json::from_str::<(String, ColorValue)>(mark).ok()?;
-    (same_color(&hex, color) && valid_scheme_color(&value)).then_some(value)
+    let (hex, value) = serde_json::from_str::<(String, Option<ColorValue>)>(mark).ok()?;
+    if !same_color(&hex, color) {
+        return None;
+    }
+    match value {
+        Some(value) => valid_scheme_color(&value).then_some(TextColor::Theme(value)),
+        None => Some(TextColor::Fixed),
+    }
 }
 
 pub(crate) fn same_color(left: &str, right: &str) -> bool {
@@ -87,7 +106,7 @@ pub(crate) fn filled<T: ReadTxn>(txn: &T) -> bool {
     )
 }
 
-fn is_themed(body: &TextBody) -> bool {
+pub(crate) fn is_themed(body: &TextBody) -> bool {
     body.paragraphs
         .iter()
         .flat_map(|paragraph| &paragraph.runs)
@@ -180,16 +199,23 @@ pub(crate) fn import_source(session: &DeckSession, package: &PptxPackage) -> Edi
     Ok(())
 }
 
-/// Theme colours by paragraph, as spans of UTF-8 bytes.
-pub(crate) type ColorSpans = Vec<Vec<(usize, Option<ColorValue>)>>;
+/// The colours of a paragraph, as spans of UTF-8 bytes.
+pub(crate) type ParagraphColors = Vec<(usize, Option<TextColor>)>;
+pub(crate) type ColorSpans = Vec<ParagraphColors>;
+
+pub(crate) fn has_fixed(spans: &ParagraphColors) -> bool {
+    spans
+        .iter()
+        .any(|(_, color)| *color == Some(TextColor::Fixed))
+}
 
 pub(crate) fn color_spans<T: ReadTxn>(story: &TextRef, txn: &T) -> ColorSpans {
     let mut paragraphs = Vec::new();
-    let mut spans: Vec<(usize, Option<ColorValue>)> = Vec::new();
+    let mut spans = ParagraphColors::new();
     for diff in story.diff(txn, YChange::identity) {
         match diff.insert {
             Out::Any(Any::String(text)) => {
-                let color = diff.attributes.as_deref().and_then(theme_color);
+                let color = diff.attributes.as_deref().and_then(text_color);
                 match spans.last_mut() {
                     Some((length, previous)) if *previous == color => *length += text.len(),
                     _ => spans.push((text.len(), color)),
@@ -204,20 +230,21 @@ pub(crate) fn color_spans<T: ReadTxn>(story: &TextRef, txn: &T) -> ColorSpans {
 
 /// A run's mark, while it is valid.
 pub(crate) fn mark(attrs: &Attrs) -> Option<Any> {
-    theme_color(attrs)?;
+    text_color(attrs)?;
     attrs.get(THEME_COLOR).cloned()
 }
 
-/// The mark of the text a story starts with.
-pub(crate) fn first_mark(diffs: &[Diff<YChange>]) -> Option<Any> {
-    let first = diffs.first()?;
-    matches!(first.insert, Out::Any(Any::String(_)))
-        .then_some(first.attributes.as_deref())
-        .flatten()
-        .and_then(mark)
+/// The mark of the text a story starts with, or the one its empty first paragraph keeps.
+pub(crate) fn first_mark<T: ReadTxn>(story: &TextRef, txn: &T) -> Option<Any> {
+    let first = story.diff(txn, YChange::identity).into_iter().next()?;
+    match first.insert {
+        Out::Any(Any::String(_)) => first.attributes.as_deref().and_then(mark),
+        Out::YMap(marker) => map_string(&marker, txn, EMPTY_THEME_COLOR).map(Any::from),
+        _ => None,
+    }
 }
 
-/// The mark of the first of `runs` that shows `color` through the theme.
+/// The mark of the first of `runs` that shows `color`.
 pub(crate) fn mark_for_color<'a>(
     runs: impl Iterator<Item = Option<&'a Attrs>>,
     color: &str,

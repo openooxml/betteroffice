@@ -416,6 +416,7 @@ impl DeckSession {
                 let copy = if text.is_some() {
                     let story = story_ref(&txn, source_id)?;
                     let mut snapshot = snapshot_story(&story, &txn, source_id)?;
+                    let mut theme_color = crate::theme_links::first_mark(&story, &txn);
                     if let Some(GraphicFrameData::Table(template)) = &shape.graphic {
                         let body = &template.rows[donor / columns].cells[donor % columns].text;
                         if body
@@ -441,17 +442,24 @@ impl DeckSession {
                                             .or(p.end_properties.as_ref())
                                     })
                             {
+                                let style = crate::story::style_from_run_properties(
+                                    properties,
+                                    Some(&theme),
+                                );
+                                if index == 0 {
+                                    theme_color = crate::theme_links::color_mark(
+                                        properties.color.as_ref(),
+                                        style.color.as_deref(),
+                                    );
+                                }
                                 paragraph.runs.push(crate::TextRunSnapshot {
                                     text: String::new(),
-                                    style: crate::story::style_from_run_properties(
-                                        properties,
-                                        Some(&theme),
-                                    ),
+                                    style,
                                 });
                             }
                         }
                     }
-                    Some((In::Text(story.as_prelim(&txn)), snapshot))
+                    Some((In::Text(story.as_prelim(&txn)), snapshot, theme_color))
                 } else {
                     None
                 };
@@ -500,7 +508,7 @@ impl DeckSession {
         self.automatic_undo_barrier();
         let mut txn = self.transact_for(context);
         for (i, (source_id, source_key, text, copy)) in copies.into_iter().enumerate() {
-            let Some((value, snapshot)) = copy else {
+            let Some((value, snapshot, donor_theme_color)) = copy else {
                 continue;
             };
             let key = &sources.story_keys[i];
@@ -510,8 +518,6 @@ impl DeckSession {
                 .map_err(|_| EditError::StoryNotFound(key.clone()))?;
             materialize_paragraph_joins(&story, &mut txn, &source_id)?;
             let prefix = format!("para:{source_key}:");
-            let donor_theme_color = text
-                .and_then(|_| crate::theme_links::first_mark(&story.diff(&txn, YChange::identity)));
             let mut paragraph_index = 0;
             for diff in story.diff(&txn, YChange::identity) {
                 if let Out::YMap(marker) = diff.insert {

@@ -1,6 +1,6 @@
 use pptx_edit::{
-    DeckSession, EditCtx, TableInsertPosition, TextParagraphDraft, TextRunDraft, TextStyle,
-    TextStylePatch,
+    DeckSession, EditCtx, ProposalEdit, ProposalRequest, TableInsertPosition, TextParagraphDraft,
+    TextRunDraft, TextStyle, TextStylePatch,
 };
 
 const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
@@ -188,12 +188,10 @@ fn a_copied_slide_keeps_theme_colours_after_an_edit() {
     assert_eq!(total, 3);
 }
 
-#[test]
-fn a_filled_in_table_row_keeps_the_theme_colour_of_the_row_it_copies() {
-    let cell = format!(
-        "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p>{}</a:p></a:txBody><a:tcPr/></a:tc>",
-        run(ACCENT, "Cell")
-    );
+/// The deck with a table of one row, its two cells holding `paragraph`.
+fn table_deck(paragraph: &str) -> DeckSession {
+    let cell =
+        format!("<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>{paragraph}</a:txBody><a:tcPr/></a:tc>");
     let table = format!(
         r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="400000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1000000"/><a:gridCol w="1000000"/></a:tblGrid><a:tr h="400000">{cell}{cell}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree>"#
     );
@@ -204,22 +202,33 @@ fn a_filled_in_table_row_keeps_the_theme_colour_of_the_row_it_copies() {
             *bytes = xml.replace("</p:spTree>", &table).into_bytes();
         }
     }
-    let session = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 7).unwrap();
+    DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 7).unwrap()
+}
+
+fn insert_row(session: &DeckSession, after: u32, texts: [&str; 2]) {
     let snapshot = session.snapshot().unwrap();
-    let slide = snapshot.slides[0].id.clone();
-    let shape = &snapshot.slides[0].shapes[2];
-    let style = shape.text_stories[0].paragraphs[0].runs[0].style.clone();
-    let texts = ["New".to_owned(), String::new()];
+    let slide = &snapshot.slides[0];
+    let position = TableInsertPosition::After;
+    let texts = texts.map(str::to_owned);
     session
         .insert_table_row(
             &local(),
-            &slide,
-            &shape.id,
-            0,
-            TableInsertPosition::After,
+            &slide.id,
+            &slide.shapes[2].id,
+            after,
+            position,
             &texts,
         )
         .unwrap();
+}
+
+#[test]
+fn a_filled_in_table_row_keeps_the_theme_colour_of_the_row_it_copies() {
+    let session = table_deck(&format!("<a:p>{}</a:p>", run(ACCENT, "Cell")));
+    let snapshot = session.snapshot().unwrap();
+    let shape = &snapshot.slides[0].shapes[2];
+    let style = shape.text_stories[0].paragraphs[0].runs[0].style.clone();
+    insert_row(&session, 0, ["New", ""]);
     let snapshot = session.snapshot().unwrap();
     let empty = snapshot.slides[0].shapes[2].text_stories[3].id.clone();
     session
@@ -228,4 +237,133 @@ fn a_filled_in_table_row_keeps_the_theme_colour_of_the_row_it_copies() {
     let xml = saved(&session);
     assert_eq!(count(&xml, FILL), 4, "{xml}");
     assert!(!xml.contains("srgbClr"), "{xml}");
+}
+
+#[test]
+fn a_table_row_copied_from_a_blank_one_keeps_the_theme_colour() {
+    let session = table_deck(&format!("<a:p>{}</a:p>", run(ACCENT, "Cell")));
+    insert_row(&session, 0, ["", ""]);
+    insert_row(&session, 1, ["New", "Row"]);
+    let xml = saved(&session);
+    assert_eq!(count(&xml, FILL), 6, "{xml}");
+    assert!(!xml.contains("srgbClr"), "{xml}");
+
+    let end = ACCENT.replace("a:rPr", "a:endParaRPr");
+    let session = table_deck(&format!("<a:p>{end}</a:p>"));
+    insert_row(&session, 0, ["New", "Row"]);
+    let xml = saved(&session);
+    assert_eq!(count(&xml, "<a:t>"), 3, "{xml}");
+    assert!(!xml.contains("srgbClr"), "{xml}");
+}
+
+#[test]
+fn a_theme_colour_picked_as_a_fixed_colour_is_saved_as_one() {
+    let source = deck(&format!("<a:p>{}</a:p>", run(ACCENT, "HelloWorld")));
+    let session = DeckSession::open(&source, 7).unwrap();
+    let id = story(&session, 0);
+    let style = resolved_style(&session, 0);
+    let hex = style.color.clone().unwrap();
+    let fixed = format!(r#"<a:srgbClr val="{}"/>"#, hex.trim_start_matches('#'));
+    let pick = |color: &str, start: u32, end: u32| {
+        let patch = TextStylePatch {
+            color: Some(color.into()),
+            ..TextStylePatch::default()
+        };
+        session
+            .format_text(&local(), &id, start, end, &patch)
+            .unwrap();
+    };
+    session.add_undo_barrier();
+    pick(&hex, 0, 5);
+    let xml = saved(&session);
+    assert_eq!((count(&xml, &fixed), count(&xml, FILL)), (1, 1), "{xml}");
+    assert!(xml.contains("<a:t>Hello</a:t>"), "{xml}");
+    assert!(session.undo());
+    assert_eq!(session.save().unwrap(), source);
+    assert!(session.redo());
+    assert_eq!(saved(&session), xml);
+
+    let update = session.encode_state_as_update_v1();
+    let peer = DeckSession::open_from_update_with_source(&update, &source, 8).unwrap();
+    assert_eq!(saved(&peer), xml);
+
+    session.insert_text(&local(), &id, 3, "!", &style).unwrap();
+    let xml = saved(&session);
+    // `Hel`, `!` and `lo` are fixed; `World` still follows the theme.
+    assert_eq!((count(&xml, &fixed), count(&xml, FILL)), (3, 1), "{xml}");
+
+    pick("#FF0000", 0, 11);
+    pick(&hex, 0, 11);
+    let xml = saved(&session);
+    // Every run but the title's.
+    let runs = count(&xml, "<a:r>") - 1;
+    assert_eq!((count(&xml, &fixed), count(&xml, FILL)), (runs, 0), "{xml}");
+}
+
+#[test]
+fn a_proposal_that_only_fixes_the_theme_colour_is_applied() {
+    let session = open(&format!("<a:p>{}</a:p>", run(ACCENT, "Hello")));
+    let edit = ProposalEdit::FormatText {
+        story_id: story(&session, 0),
+        start: 0,
+        end: 5,
+        patch: TextStylePatch {
+            color: resolved_style(&session, 0).color,
+            ..TextStylePatch::default()
+        },
+    };
+    let proposal = session
+        .propose(ProposalRequest {
+            agent_id: "agent".into(),
+            note: None,
+            edits: vec![edit],
+        })
+        .unwrap();
+    assert!(proposal.changes[0].kind.is_some());
+    assert!(
+        session
+            .accept_proposal(&proposal.id, false)
+            .unwrap()
+            .applied
+    );
+    let xml = saved(&session);
+    assert_eq!((count(&xml, "srgbClr"), count(&xml, FILL)), (1, 0), "{xml}");
+}
+
+#[cfg(feature = "engine")]
+#[test]
+fn a_colour_and_font_chosen_at_the_caret_do_not_become_theme_links() {
+    use pptx_edit::engine::{Document, Host};
+
+    let typed = |color: bool, font: bool| {
+        let theme = ACCENT.replace("</a:rPr>", r#"<a:latin typeface="+mj-lt"/></a:rPr>"#);
+        let bytes = deck(&format!("<a:p>{}</a:p>", run(&theme, "Hello")));
+        let host = Host {
+            entropy: || 0,
+            timer_ms: || 0.0,
+        };
+        let engine = Document::open_collaborative(&bytes, 7.0, host).unwrap();
+        let mut style = resolved_style(engine.session(), 0);
+        style.font_family = Some("Arial".into());
+        let args = serde_json::json!({
+            "storyId": story(engine.session(), 0),
+            "index": 5,
+            "replaceEnd": 5,
+            "text": "!",
+            "style": style,
+            "colorChosen": color,
+            "fontChosen": font,
+        });
+        engine.insert_text_json(&args.to_string()).unwrap();
+        saved(engine.session())
+    };
+    let linked = typed(false, false);
+    assert!(!linked.contains("srgbClr"), "{linked}");
+    assert!(!linked.contains(r#"typeface="Arial""#), "{linked}");
+    let color = typed(true, false);
+    assert_eq!(count(&color, "srgbClr"), 1, "{color}");
+    assert!(!color.contains(r#"typeface="Arial""#), "{color}");
+    let font = typed(false, true);
+    assert!(!font.contains("srgbClr"), "{font}");
+    assert_eq!(count(&font, r#"typeface="Arial""#), 1, "{font}");
 }
