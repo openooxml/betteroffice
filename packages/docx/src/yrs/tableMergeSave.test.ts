@@ -232,6 +232,22 @@ describe('saving merged table cells after an earlier save', () => {
     }
   });
 
+  for (const [type, widths, pieces] of [['dxa', [2000, 4000], [3000, 3000]], ['pct', [1667, 3333], [2500, 2500]]] as const) {
+    it(`merges and splits written ${type} widths of a table whose grid has other ones`, async () => {
+      const cells = widths.map((width) => cell('<w:p/>').replace('w:w="4680" w:type="dxa"', `w:w="${width}" w:type="${type}"`));
+      const body = `<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="100"/>'.repeat(2)}</w:tblGrid><w:tr>${cells.join('')}</w:tr></w:tbl>`;
+      const session = await opened(docx(body));
+      try {
+        session.mergeCells(FIRST_ROW);
+        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([widths[0] + widths[1]]);
+        session.splitCell(FIRST_ROW.anchor, 1, 2);
+        expect(cellWidths(documentXml((await saveYrsDocx(session)).bytes))).toEqual([...pieces]);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
   for (const rows of [2, 3]) {
     for (const second of ['', 'A2']) {
       it(`saves a table of ${rows} rows without the row deleted after "${second}" was merged up from it`, async () => {

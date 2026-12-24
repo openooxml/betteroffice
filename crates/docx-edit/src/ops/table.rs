@@ -8,6 +8,7 @@
 //! in that same transaction.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -1088,7 +1089,7 @@ fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
 fn resize_omissions(
     row: &mut RowData,
     end: usize,
-    range: std::ops::Range<usize>,
+    range: Range<usize>,
     replacement: usize,
     grid: &[Any],
 ) -> OpResult<()> {
@@ -1689,38 +1690,45 @@ fn plain_paragraph_format(value: &Out) -> bool {
     }))
 }
 
-/// Sets the preferred width of a cell to that of the grid columns it covers.
-fn sync_cell_width(anchor: &mut CellAnchor, grid: &[Any]) {
-    let pct = anchor.cell.tc_pr.get("widthType") == Some(&Any::from("pct"));
-    if !pct && anchor.cell.tc_pr.get("widthType") != Some(&Any::from("dxa")) {
-        return;
-    }
-    if let Some(span) = grid.get(anchor.column..anchor.column + anchor.colspan)
-        && let Some(width) = span
-            .iter()
-            .map(|w| any_number(Some(w)).filter(|n| *n > 0.0))
-            .sum::<Option<f64>>()
+/// The written width of a cell and its type, unless it is automatic.
+fn written_width(cell: &CellData) -> Option<(&Any, f64)> {
+    let kind = cell.tc_pr.get("widthType")?;
+    let width = any_number(cell.tc_pr.get("width")).filter(|width| *width > 0.0)?;
+    ["dxa", "pct"]
+        .iter()
+        .any(|known| *kind == Any::from(*known))
+        .then_some((kind, width))
+}
+
+/// The written width of cells side by side, if all of them have one of the same type.
+fn joined_width<'a>(cells: impl Iterator<Item = &'a CellData>) -> Option<f64> {
+    let widths = cells.map(written_width).collect::<Option<Vec<_>>>()?;
+    let (kind, _) = widths.first()?;
+    widths
+        .iter()
+        .all(|(other, _)| other == kind)
+        .then(|| widths.iter().map(|(_, width)| width).sum())
+}
+
+/// Leaves a piece of a split cell its columns' share of the written width.
+fn share_written_width(piece: &mut CellAnchor, grid: &[Any], split: Range<usize>) {
+    let sum = |columns: Range<usize>| -> Option<f64> {
+        let widths = grid.get(columns)?.iter();
+        widths
+            .map(|width| any_number(Some(width)).filter(|width| *width > 0.0))
+            .sum()
+    };
+    let end = piece.column + piece.colspan;
+    if let Some((_, width)) = written_width(&piece.cell)
+        && let Some(whole) = sum(split.clone())
+        && let Some(left) = sum(split.start..piece.column)
+        && let Some(right) = sum(split.start..end)
     {
-        let width = if pct {
-            let Some(total) = grid
-                .iter()
-                .map(|w| any_number(Some(w)).filter(|n| *n > 0.0))
-                .sum::<Option<f64>>()
-            else {
-                return;
-            };
-            let before: f64 = grid[..anchor.column]
-                .iter()
-                .filter_map(|w| any_number(Some(w)))
-                .sum();
-            ((before + width) * 5000.0 / total).round() - (before * 5000.0 / total).round()
-        } else {
-            width
-        };
-        anchor
+        let share = (width * right / whole).round() - (width * left / whole).round();
+        piece
             .cell
             .tc_pr
-            .insert("width".to_owned(), Any::Number(width));
+            .insert("width".to_owned(), Any::Number(share.max(1.0)));
     }
 }
 
@@ -2973,8 +2981,10 @@ impl EditingDoc {
         survivor.column = rect.left;
         survivor.rowspan = rect.bottom - rect.top;
         survivor.colspan = rect.right - rect.left;
-        if survivor.colspan != target.colspan {
-            sync_cell_width(survivor, &data.grid);
+        let top_row = selected.iter().filter(|anchor| anchor.row == rect.top);
+        if let Some(width) = joined_width(top_row.map(|anchor| &anchor.cell)) {
+            let tc_pr = &mut survivor.cell.tc_pr;
+            tc_pr.insert("width".to_owned(), Any::Number(width));
         }
         data.rows = reconstruct_rows(data.rows, kept)?;
         write_table(&mut txn, &table, &data);
@@ -3149,7 +3159,8 @@ impl EditingDoc {
                 && (target.row..target.row + requested_rows).contains(&anchor.row)
                 && (target.column..target.column + requested_columns).contains(&anchor.column)
             {
-                sync_cell_width(anchor, &data.grid);
+                let split = target.column..target_column_end + delta_columns;
+                share_written_width(anchor, &data.grid, split);
             }
         }
         data.rows = reconstruct_rows(data.rows, next_anchors)?;
