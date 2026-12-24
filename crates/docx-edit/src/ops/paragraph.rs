@@ -106,7 +106,7 @@ const INHERITED_PARA_ATTRS: [&str; 11] = [
 ];
 
 const BORDERS: &str = "borders";
-const TABS: &str = "tabs";
+pub(super) const TABS: &str = "tabs";
 const INDENT_LEFT: &str = "indentLeft";
 const DEFAULT_TEXT_FORMATTING: &str = "defaultTextFormatting";
 
@@ -862,6 +862,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let targets = resolve_selector(&txn, selector)?;
         for target in &targets {
+            let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
             stops.retain(|existing| existing_pos(existing) != Some(stop.pos));
             stops.push(stop.to_any());
@@ -870,6 +871,7 @@ impl EditingDoc {
                 .map
                 .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
             sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
+            self.clear_style_tab_stops(&mut txn, target, &previous);
         }
         Ok(Receipt::default())
     }
@@ -2558,12 +2560,13 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
         );
     }
     apply(txn, map, "bidi", &delta.bidi, |v| Any::Bool(*v));
+    let stops = map.get(txn, TABS);
     apply(txn, map, TABS, &delta.tabs, |stops| {
         Any::Array(Arc::from(
             stops.iter().map(TabStop::to_any).collect::<Vec<_>>(),
         ))
     });
-    if delta.tabs != Patch::Keep {
+    if map.get(txn, TABS) != stops {
         sync_original_formatting(txn, map, &[TABS], &[]);
     }
     apply(
@@ -2605,7 +2608,7 @@ fn list_keys(txn: &TransactionMut<'_>, map: &MapRef) -> BTreeMap<String, Any> {
 
 /// Mirrors the current values of `keys` into the pilcrow's `_originalFormatting`, the direct
 /// formatting a save writes, and drops `dropped` from it.
-fn sync_original_formatting(
+pub(super) fn sync_original_formatting(
     txn: &mut TransactionMut<'_>,
     map: &MapRef,
     keys: &[&str],
@@ -3297,5 +3300,67 @@ mod tests {
             assert_eq!(runs[1].0, "follow");
             assert_eq!(runs[1].1.get("italicCs"), None);
         }
+    }
+
+    #[test]
+    fn tab_stop_edits_keep_a_removed_stop_of_the_style_cleared_in_the_save() {
+        let stop = |pos| TabStop {
+            pos,
+            alignment: "left".to_owned(),
+            leader: None,
+        };
+        let bytes = crate::seed::fixture::Package::new(
+            r#"<w:p><w:pPr><w:pStyle w:val="Stops"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"#,
+        )
+        .styles(concat!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:style w:type="paragraph" w:styleId="Stops"><w:name w:val="Stops"/><w:pPr><w:tabs>"#,
+            r#"<w:tab w:val="left" w:pos="720"/><w:tab w:val="left" w:pos="1440"/>"#,
+            "</w:tabs></w:pPr></w:style></w:styles>",
+        ))
+        .bytes();
+        let doc = EditingDoc::new(74108);
+        seed_from_docx(&doc, &bytes).unwrap();
+        let paragraph = || doc.paragraphs("body").unwrap().remove(0);
+        let selector = ParaSelector::One(paragraph().para_id);
+        let ctx = EditCtx::local("Ann", "2026-01-01T00:00:00Z");
+        let saved = || {
+            let properties = paragraph().properties;
+            assert!(!properties.contains_key(PPR_CHANGE), "{properties:?}");
+            let Some(Any::Map(original)) = properties.get("_originalFormatting") else {
+                panic!("expected the formatting of the file: {properties:?}");
+            };
+            let Some(Any::Array(stops)) = original.get(TABS) else {
+                return Vec::new();
+            };
+            let entry = |stop: &Any| match stop {
+                Any::Map(stop) => (
+                    existing_pos(&Any::Map(stop.clone())),
+                    stop.get("alignment").cloned(),
+                ),
+                _ => panic!("expected a tab stop: {stop:?}"),
+            };
+            stops.iter().map(entry).collect::<Vec<_>>()
+        };
+        let entry = |pos, alignment: &str| (Some(pos), Some(Any::from(alignment)));
+
+        let unchanged = ParaAttrDelta {
+            tabs: Patch::Set(vec![stop(720.0), stop(1440.0)]),
+            ..Default::default()
+        };
+        doc.set_paragraph_attrs(&ctx.clone().suggesting(), &selector, &unchanged)
+            .unwrap();
+        assert_eq!(saved(), []);
+
+        doc.remove_tab_stop(&ctx, &selector, 720.0).unwrap();
+        doc.add_tab_stop(&ctx, &selector, &stop(2160.0)).unwrap();
+        assert_eq!(
+            saved(),
+            [
+                entry(720.0, "clear"),
+                entry(1440.0, "left"),
+                entry(2160.0, "left")
+            ]
+        );
     }
 }

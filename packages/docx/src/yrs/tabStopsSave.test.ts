@@ -189,3 +189,26 @@ describe.each(Object.keys(SAVES))('tab stops in the save of the %s', (route) => 
     expect(savedStops(saved, 'a style with stops')).toEqual([STYLE[1]!, tab(4320)]);
   }, TIMEOUT);
 });
+
+describe('a suggested change of the tab stops, saved and opened again', () => {
+  for (const kind of ['stops of its own', 'a style with stops'] as Kind[]) {
+    const { stops } = PARAGRAPHS[kind];
+    const wanted = EDITS.move(stops);
+    it.each([['accepted', wanted], ['rejected', [...stops]]] as const)(`is %s in a paragraph with ${kind}`, async (decision, expected) => {
+      const first = await open(fixture(kind));
+      const at = { paraId: first.paragraphs('body')[0]!.paraId, offset: 0 };
+      first.setParagraphAttrs({ story: 'body', start: at, end: at }, { tabs: wanted }, { name: 'Ann', date: '2026-01-01T00:00:00Z' });
+      const suggested = (await saveYrsDocx(first)).bytes;
+      expect(firstParagraph(suggested)).toContain('<w:pPrChange ');
+
+      const second = await open(suggested);
+      const range = { story: 'body', start: { paraId: second.paragraphs('body')[0]!.paraId, offset: 0 },
+        end: { paraId: second.paragraphs('body')[1]!.paraId, offset: 0 } };
+      if (decision === 'accepted') second.acceptChange(range);
+      else second.rejectChange(range);
+      const resolved = (await saveYrsDocx(second)).bytes;
+      expect(firstParagraph(resolved)).not.toContain('<w:pPrChange ');
+      expect(savedStops(resolved, kind)).toEqual([...expected]);
+    }, TIMEOUT);
+  }
+});
