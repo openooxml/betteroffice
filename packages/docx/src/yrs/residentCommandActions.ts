@@ -1059,9 +1059,14 @@ export function preflightDocxCommand(
   if (command.kind === 'insertFootnote' || command.kind === 'removeFootnote') {
     if (command.payload.suggesting !== undefined) return refuse('unsupported-suggesting');
     const { story, end } = resolved.range;
-    if (command.kind === 'insertFootnote' ? rootOf(story) !== 'body' : !footnoteReferenceAt(engine, { story, ...end })) {
+    const reference = command.kind === 'removeFootnote' ? footnoteReferenceAt(engine, { story, ...end }) : null;
+    if (command.kind === 'insertFootnote' ? rootOf(story) !== 'body' : !reference) {
       return refuse(command.kind === 'insertFootnote' ? 'unsupported-story' : 'unknown-footnote');
     }
+    const { story: changed, paraId, offset } = reference ?? { story, ...end };
+    const checked = engine.proposalEngine.validateEdits({ expectVersion: engine.proposalEngine.version(),
+      steps: [{ op: 'deleteText', target: { kind: 'range', story: changed, view: 'accepted', start: { paraId, offset }, end: { paraId, offset } } }], history: 'none' });
+    if (!checked.ok && checked.failure.code === 'locked-target') return refuse('locked-target');
   }
   if (command.kind === 'toggleList' && !ensuresLists(engine)) return refuse('unsupported-command');
   if (command.kind === 'toggleList' || command.kind === 'changeIndent') return { status: 'ready', prepared: {

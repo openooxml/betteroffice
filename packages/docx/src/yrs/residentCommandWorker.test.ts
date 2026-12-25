@@ -1856,6 +1856,25 @@ test('a new footnote does not take the id of a separator', async () => {
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('footnotes in a control with locked content are neither added nor removed', async () => {
+  for (const lock of ['contentLocked', 'sdtContentLocked', 'unlocked']) {
+    const bodyXml = `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Held</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>`;
+    const { client, engine } = await openWorker({ notes: true, bodyXml });
+    try {
+      const control = engine.geometryReader.storyIds().find(story => story.startsWith('body:sdt'))!;
+      let seq = 0;
+      const attempt = async (kind: string, story: string) => {
+        const at = { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 0 };
+        const outcome = (await client.edit(intent(++seq, 0, kind, { selection: { anchor: at, focus: at } }))).outcomes[0]!;
+        return 'reason' in outcome ? outcome.reason : outcome.status;
+      };
+      const expected = lock === 'unlocked' ? 'applied' : 'locked-target';
+      expect(await attempt('removeFootnote', 'fn:1')).toBe(expected);
+      if (lock !== 'unlocked') expect(await attempt('insertFootnote', control)).toBe('locked-target');
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
 test('footnotes are refused in notes, headers and suggestions, and removing needs one', async () => {
   const { client, engine, point } = await openWorker({ notes: true, headersFooters: true });
   try {
