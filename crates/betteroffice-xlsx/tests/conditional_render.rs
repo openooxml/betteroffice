@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use betteroffice_xlsx::{
     CalculationOptions, CellRef, DrawCmd, GridGeometry, Op, Sheet, SheetId, Viewport, Workbook,
     WorkbookModel,
@@ -425,6 +427,22 @@ fn a_color_scale_reads_a_formula_stop_once_for_all_its_cells() {
 }
 
 #[test]
+fn a_blank_stop_is_zero_and_a_stop_that_is_no_finite_number_paints_nothing() {
+    let painted = |value: &str| {
+        let scale = format!(
+            r#"<cfvo type="num" val="{value}"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#
+        );
+        scale_fills(&["10", "20", "40"], &scale)
+    };
+    let zero = ["#404040", "#808080", "#ffffff"].map(|color| Some(color.into()));
+    assert_eq!(painted("0"), zero);
+    assert_eq!(painted("$B$4"), zero);
+    for value in ["NaN", "Inf", "-inf", "1e999", "1/0"] {
+        assert_eq!(painted(value), [None, None, None], "{value}");
+    }
+}
+
+#[test]
 fn a_color_scale_with_more_than_three_stops_is_not_painted() {
     let stops = |count: usize| {
         r#"<cfvo type="num" val="0"/>"#.repeat(count) + &r#"<color rgb="FF000000"/>"#.repeat(count)
@@ -452,6 +470,102 @@ fn a_formula_stop_reads_its_own_text_and_follows_a_renamed_sheet() {
     book.apply_ops(vec![rename], CalculationOptions::default())
         .unwrap();
     assert_eq!(column_fills(&book, 3), painted);
+}
+
+#[test]
+fn a_color_scale_and_its_stops_follow_row_and_column_edits() {
+    let sheet = SheetId(0);
+    let options = CalculationOptions::default();
+    let max = r#"<cfvo type="max"/>"#;
+    let absolute = r#"<cfvo type="formula" val="$A$3"/>"#;
+    let relative = r#"<cfvo type="num" val="MAX(A1:A3)"/>"#;
+    let fills = |book: &Workbook| {
+        let fills = column_fills(book, 5).into_iter();
+        fills.map(Option::unwrap_or_default).collect::<Vec<_>>()
+    };
+    let edited = |stop: &str, op: Op| {
+        let mut book = workbook(
+            &[("A1", "0"), ("A2", "5"), ("A3", "10")],
+            &rule("A1:A3", &color_scale(stop)),
+            &[],
+        );
+        let painted = fills(&book);
+        assert_eq!(painted, ["#000000", "#808080", "#ffffff", "", ""]);
+        book.apply_ops(vec![op], options).unwrap();
+        let edited = fills(&book);
+        book.undo(options).unwrap();
+        assert_eq!(fills(&book), painted);
+        book.redo(options).unwrap();
+        assert_eq!(fills(&book), edited);
+        edited
+    };
+    for stop in [max, absolute, relative] {
+        let insert = |at, count| edited(stop, Op::InsertRows { sheet, at, count });
+        assert_eq!(insert(0, 2), ["", "", "#000000", "#808080", "#ffffff"]);
+        assert_eq!(insert(1, 1), ["#000000", "", "#808080", "#ffffff", ""]);
+        assert_eq!(insert(3, 1), ["#000000", "#808080", "#ffffff", "", ""]);
+        let delete = |at, count| edited(stop, Op::DeleteRows { sheet, at, count });
+        assert_eq!(delete(0, 1), ["#000000", "#ffffff", "", "", ""]);
+        assert_eq!(delete(1, 1), ["#000000", "#ffffff", "", "", ""]);
+        assert_eq!(delete(0, 3), [""; 5]);
+        let out = Op::MoveRows {
+            sheet,
+            row: 1,
+            count: 1,
+            before: 5,
+        };
+        assert_eq!(edited(stop, out), [""; 5]);
+    }
+    let last = |at| Op::DeleteRows {
+        sheet,
+        at,
+        count: 1,
+    };
+    let kept = ["#000000", "#ffffff", "", "", ""];
+    assert_eq!(edited(max, last(2)), kept);
+    assert_eq!(edited(absolute, last(2)), [""; 5]);
+}
+
+#[test]
+fn a_color_scale_follows_columns_and_leaves_the_inserted_one_blank() {
+    let sheet = SheetId(0);
+    let scale = color_scale(r#"<cfvo type="formula" val="$B$1"/>"#);
+    let mut book = workbook(
+        &[("A1", "0"), ("A2", "5"), ("B1", "10")],
+        &rule("A1:B2", &scale),
+        &[],
+    );
+    let painted = |book: &Workbook| {
+        let geometry = GridGeometry::new(book.sheet(sheet).unwrap(), &book.model().styles);
+        let list = book.display_list(&viewport(0.0)).unwrap();
+        let fills = list.commands.iter().filter_map(|command| match command {
+            DrawCmd::FillRect { x, h, color, .. } if *h < 100.0 => {
+                let col = (0..5).find(|&col| (x - geometry.col_x(col)).abs() < 0.5)?;
+                ["#000000", "#808080", "#ffffff"]
+                    .contains(&&**color)
+                    .then(|| (col, color.to_string()))
+            }
+            _ => None,
+        });
+        fills.collect::<HashSet<_>>()
+    };
+    let at = |cols: [u32; 3]| {
+        let colors = ["#000000", "#ffffff", "#808080"].map(str::to_owned);
+        cols.into_iter().zip(colors).collect::<HashSet<_>>()
+    };
+    assert_eq!(painted(&book), at([0, 1, 0]));
+    let mut insert = |col| {
+        let insert = Op::InsertCols {
+            sheet,
+            at: col,
+            count: 1,
+        };
+        book.apply_ops(vec![insert], CalculationOptions::default())
+            .unwrap();
+        painted(&book)
+    };
+    assert_eq!(insert(0), at([1, 2, 1]));
+    assert_eq!(insert(2), at([1, 3, 1]));
 }
 
 #[test]

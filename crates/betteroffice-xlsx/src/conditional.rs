@@ -11,6 +11,7 @@ use xlsx_calc::{BinaryOp, ColumnRange, EvalContext, Expr, RowRange, evaluate};
 use xlsx_model::styles::DifferentialFormat;
 use xlsx_model::value::CellValue;
 use xlsx_model::{CellRange, CellRef, ErrorValue, MAX_COLS, MAX_ROWS, SheetId, Workbook};
+use xlsx_parse::SheetAxes;
 use xlsx_render::CellFormats;
 
 use crate::CellAddress;
@@ -30,6 +31,7 @@ const CLOCK_UNITS: u64 = 4_096;
 pub const CONDITIONAL_RESULT_CAP: usize = 262_144;
 /// Cells the whole-range builds of one model epoch read, twice the calc engine's
 /// cell visits per evaluation: bounds the time and memory rules spend per edit.
+/// Color scales have as much again of their own.
 const WHOLE_RANGE_BUDGET: u64 = 2 * MAX_EVALUATION_CELL_VISITS;
 /// Parsed shifted formulas kept across epochs; cleared when full.
 const PARSED_CAP: usize = 16_384;
@@ -332,11 +334,11 @@ struct Aggregate {
     bases: Vec<Option<Arc<Expr>>>,
     /// Each formula's count tables, in `Formula::counts` order.
     tables: Vec<Vec<Option<CountTable>>>,
-    /// Whether the calc engine refused a constant call for size, or the last
+    /// Whether the calc engine refused a constant call or a stop for size, or the last
     /// recalculation of a cell a whole-range rule reads, or a whole-range
     /// build would pass the epoch's budget and was not made.
     refused: bool,
-    /// Whether a constant call or count table reached a calc engine gap.
+    /// Whether a constant call, count table or stop reached a calc engine gap.
     gap: bool,
 }
 
@@ -385,15 +387,18 @@ impl Cache {
     /// The effects on the cells of `sheet` in the `rows` by `cols` runs, and
     /// how many of them `budget` left undecided. A cell takes each property
     /// from the highest-priority matching rule that sets it, and no rule
-    /// below a matching `stopIfTrue` rule applies. `epoch` is the model epoch
-    /// and the date its cells were last calculated with; a change of either
-    /// starts a new epoch of the cache. `limited` are the cells whose last
-    /// recalculation the calc engine refused or cut short.
+    /// below a matching `stopIfTrue` rule applies; a color scale stops none.
+    /// `epoch` is the model epoch and the date its cells were last calculated
+    /// with; a change of either starts a new epoch of the cache. `limited` are
+    /// the cells whose last recalculation the calc engine refused or cut
+    /// short. Color scales are painted where `axes` put the rows and columns
+    /// of their sheet, and not at all without them.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn effects(
         &mut self,
         epoch: (u64, Option<f64>),
         limited: &[CellAddress],
+        axes: &[Option<SheetAxes>],
         model: &Workbook,
         sheet: SheetId,
         rows: &[Range<u32>],
@@ -437,7 +442,7 @@ impl Cache {
             .map(|clock| clock.now_ms() + CONDITIONAL_FRAME_MS);
         let mut scanned = 0u64;
         if !self.rules.contains_key(&sheet) {
-            let built: Arc<[Rule]> = rules(model, sheet, self.now_serial.is_some()).into();
+            let built: Arc<[Rule]> = rules(model, sheet, self.now_serial.is_some(), axes).into();
             scanned += built
                 .iter()
                 .map(|rule| rule.formulas.len() as u64)
@@ -992,7 +997,10 @@ impl Cache {
                     let stop = match stop {
                         Stop::Formula(slot, scale) => {
                             match self.formula(rule, slot, &aggregate, rule.anchor, context)? {
-                                CellValue::Number { value } => scale.stop(value),
+                                CellValue::Number { value } if value.is_finite() => {
+                                    scale.stop(value)
+                                }
+                                CellValue::Empty => scale.stop(0.0),
                                 _ => return None,
                             }
                         }
@@ -1051,9 +1059,9 @@ fn compare(ctx: &EvalContext<'_>, op: BinaryOp, lhs: &CellValue, rhs: &CellValue
     evaluate(&expr, ctx) == CellValue::Bool { value: true }
 }
 
-/// The sheet's rules that paint a differential format, highest priority first;
+/// The sheet's rules that paint a differential format or a color scale, highest priority first;
 /// `dated` when the cells were calculated with a date.
-fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
+fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes>]) -> Vec<Rule> {
     let Some(owner) = model.sheet(sheet) else {
         return Vec::new();
     };
@@ -1110,7 +1118,14 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     )),
                     "duplicateValues" => Some((Test::Duplicates { unique: false }, Vec::new())),
                     "uniqueValues" => Some((Test::Duplicates { unique: true }, Vec::new())),
-                    "colorScale" => Some(color_scale(model, rule)?),
+                    "colorScale" => {
+                        let (test, stops) = color_scale(model, rule)?;
+                        let stops = stops
+                            .iter()
+                            .map(|stop| xlsx_parse::followed_formula(model, axes, sheet, stop))
+                            .collect::<Option<_>>()?;
+                        Some((test, stops))
+                    }
                     "dataBar" | "iconSet" => return None,
                     _ => None,
                 };
@@ -1121,8 +1136,14 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     None if paints => (Test::Undecidable(Unknown::Unsupported), Vec::new()),
                     None => return None,
                 };
-                let anchor = ranges.first()?.start;
                 let scale = rule.rule_type == "colorScale";
+                let ranges = if scale {
+                    let axes = axes.get(sheet.0 as usize)?.as_ref()?;
+                    axes.follow_ranges(&ranges)?
+                } else {
+                    ranges.clone()
+                };
+                let anchor = ranges.first()?.start;
                 let mut formulas: Vec<Formula> = sources
                     .iter()
                     .map(|source| {
@@ -1170,7 +1191,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     rule.priority,
                     Rule {
                         anchor,
-                        ranges: ranges.clone(),
+                        ranges,
                         test,
                         scale,
                         formulas,
@@ -2070,6 +2091,7 @@ mod tests {
         cache.effects(
             (epoch, None),
             &[],
+            &[],
             model,
             SheetId(0),
             std::slice::from_ref(&(0..rows)),
@@ -2227,6 +2249,7 @@ mod tests {
         let mut painted = |now_serial: Option<f64>| {
             let (formats, pending) = cache.effects(
                 (1, now_serial),
+                &[],
                 &[],
                 &model,
                 SheetId(0),

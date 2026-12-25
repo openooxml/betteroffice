@@ -8484,6 +8484,7 @@ impl Workbook {
         let (mut formats, pending) = cache.effects(
             (self.model_epoch, self.calculated_now),
             &self.last_calculation.limited_cells,
+            &self.preserved.axes,
             &self.model,
             sheet,
             rows,

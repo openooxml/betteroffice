@@ -15,7 +15,7 @@ use quick_xml::events::{BytesStart, Event};
 use xlsx_calc::parser::{Expr, parse_formula_for_rewrite};
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::sheet_qualifier::sheet_names_equal;
-use xlsx_model::{CellRange, CellRef, ErrorValue, Workbook};
+use xlsx_model::{CellRange, CellRef, ErrorValue, SheetId, Workbook};
 
 use crate::axis::{AxisMap, SheetAxes};
 use crate::package::{
@@ -101,6 +101,32 @@ pub(super) fn followed_validations(
         }
     }
     Ok(patched)
+}
+
+/// `formula` of `sheet` in source coordinates, naming the same cells after the row and column
+/// edits in `sheet_axes`; `None` when it cannot be read or a move tore a range apart.
+#[doc(hidden)]
+pub fn followed_formula(
+    wb: &Workbook,
+    sheet_axes: &[Option<SheetAxes>],
+    sheet: SheetId,
+    formula: &str,
+) -> Option<String> {
+    if sheet_axes.iter().flatten().all(SheetAxes::is_identity) {
+        return Some(formula.to_owned());
+    }
+    let sheets = sheet_axes_by_name(wb, sheet_axes);
+    let follower = Follower {
+        axes: sheet_axes.get(sheet.0 as usize)?.as_ref(),
+        sheets: &sheets,
+    };
+    let origin = CellRef::new(0, 0);
+    let anchors = Anchors {
+        before: origin,
+        after: origin,
+    };
+    let moved = follower.formula(formula, anchors).ok()?;
+    Some(moved.unwrap_or_else(|| formula.to_owned()))
 }
 
 /// The comment, threaded comment and VML parts of `sheet` whose anchors `axes` moves, patched.

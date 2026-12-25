@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
+use xlsx_model::{CellRange, CellRef};
 
 /// A monotone partial map from source index to current index on one axis.
 #[derive(Clone, Debug, Eq)]
@@ -329,11 +330,72 @@ impl SheetAxes {
     pub fn is_identity(&self) -> bool {
         self.rows.is_identity() && self.cols.is_identity()
     }
+
+    /// Where the source `ranges` sit now, each widened over tracks inserted inside it. A whole row
+    /// or column stays whole and a deleted range is left out; `None` when a move tore one apart.
+    #[doc(hidden)]
+    pub fn follow_ranges(&self, ranges: &[CellRange]) -> Option<Vec<CellRange>> {
+        if self.is_identity() {
+            return Some(ranges.to_vec());
+        }
+        let follow = |axis: &AxisMap, first: u32, last: u32| {
+            if first == 0 && last + 1 == axis.limit {
+                return Some(first..axis.limit);
+            }
+            let pieces = axis.current_ranges(first..last + 1);
+            let start = pieces.iter().map(|piece| piece.start).min().unwrap_or(0);
+            let end = pieces.iter().map(|piece| piece.end).max().unwrap_or(0);
+            let kept: u32 = pieces.iter().map(|piece| piece.end - piece.start).sum();
+            (axis.is_monotone() || kept == end - start).then_some(start..end)
+        };
+        let mut followed = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let rows = follow(&self.rows, range.start.row, range.end.row)?;
+            let cols = follow(&self.cols, range.start.col, range.end.col)?;
+            if !rows.is_empty() && !cols.is_empty() {
+                followed.push(CellRange::new(
+                    CellRef::new(rows.start, cols.start),
+                    CellRef::new(rows.end - 1, cols.end - 1),
+                ));
+            }
+        }
+        Some(followed)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranges_follow_inserted_deleted_and_moved_rows() {
+        let follow = |ranges: &str, edit: fn(&mut AxisMap)| {
+            let mut axes = SheetAxes::default();
+            edit(&mut axes.rows);
+            let ranges: Vec<_> = ranges
+                .split(' ')
+                .map(|range| CellRange::parse_a1(range).unwrap())
+                .collect();
+            axes.follow_ranges(&ranges)
+                .map(|ranges| ranges.iter().map(CellRange::to_a1).collect::<Vec<_>>())
+        };
+        let at = |ranges: &[&str]| Some(ranges.iter().map(|&range| range.to_owned()).collect());
+        assert_eq!(follow("A2:B4", |rows| rows.insert(0, 2)), at(&["A4:B6"]));
+        assert_eq!(follow("A2:B4", |rows| rows.insert(2, 1)), at(&["A2:B5"]));
+        assert_eq!(follow("A2:B4", |rows| rows.insert(4, 1)), at(&["A2:B4"]));
+        assert_eq!(follow("A2:B4", |rows| rows.delete(0, 2)), at(&["A1:B2"]));
+        assert_eq!(follow("A2:B4 D9", |rows| rows.delete(1, 3)), at(&["D6"]));
+        assert_eq!(
+            follow("A1:A1048576", |rows| rows.insert(0, 1)),
+            at(&["A1:A1048576"])
+        );
+        let inside = follow("A2:B4", |rows| rows.move_block(1, 1, 4));
+        assert_eq!(inside, at(&["A2:B4"]));
+        let above = follow("A2:B4", |rows| rows.move_block(8, 1, 0));
+        assert_eq!(above, at(&["A3:B5"]));
+        let out = follow("A2:B4", |rows| rows.move_block(2, 1, 9));
+        assert_eq!(out, None);
+    }
 
     #[test]
     fn insert_shifts_everything_at_and_after_the_point() {
