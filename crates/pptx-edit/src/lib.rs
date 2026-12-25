@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 use yrs::updates::decoder::{Decode, Decoder, DecoderV1};
 use yrs::updates::encoder::Encode;
 use yrs::{
-    ClientID, Doc, IdSet, OffsetKind, Options, ReadTxn, StateVector, StickyIndex, Subscription,
-    Transact, Update, WriteTxn,
+    ClientID, Doc, IdSet, Map, MapRef, OffsetKind, Options, ReadTxn, StateVector, StickyIndex,
+    Subscription, Transact, Update, WriteTxn,
 };
 
 mod batch;
@@ -31,6 +31,8 @@ mod peer;
 mod proposal_diff;
 mod proposals;
 mod remote_cleanup;
+#[cfg(test)]
+mod reopened_ids_tests;
 mod replay;
 mod save;
 mod search;
@@ -216,13 +218,14 @@ impl DeckSession {
         }
         let doc = session_doc(client_id);
         hydrate_doc(&doc, update)?;
+        let first_id = written_items(&doc, client_id);
         deck::migrate_doc(&doc)?;
         collect_garbage(&doc, None);
         let (package, _) = deck::validate_doc(&doc)?;
         Self::assemble(
             doc,
             client_id,
-            0,
+            first_id,
             Arc::new(package),
             batch::mint_nonce(client_id, 0),
         )
@@ -433,6 +436,7 @@ impl DeckSession {
             .transact()
             .encode_state_as_update_v1(&self.doc.transact().state_vector());
         let diff = decode_update_v1(&diff).map_err(EditError::InvalidUpdate)?;
+        let written = written_items(&self.doc, self.client_id);
         let mut integration = self
             .remote_deletions
             .integrate(self.doc.transact_mut_with(REMOTE_ORIGIN));
@@ -441,6 +445,10 @@ impl DeckSession {
             .apply_update(diff)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         drop(integration);
+        let now_written = written_items(&self.doc, self.client_id);
+        if now_written > written {
+            self.id_counter.fetch_max(now_written, Ordering::Relaxed);
+        }
         for (id, before) in logs {
             let after = table::edit_log(&self.doc, id);
             if after != before {
@@ -585,6 +593,30 @@ impl DeckSession {
         let counter = self.id_counter.fetch_add(1, Ordering::Relaxed);
         format!("{prefix}:{}:{counter}", self.client_id)
     }
+
+    pub(crate) fn next_free_id<T: ReadTxn>(
+        &self,
+        prefix: &str,
+        entries: &MapRef,
+        txn: &T,
+    ) -> String {
+        loop {
+            let id = self.next_id(prefix);
+            if !entries.contains_key(txn, &id) {
+                return id;
+            }
+        }
+    }
+}
+
+/// How many items `client_id` ever wrote to `doc`, deleted ones included. An edit writes at least
+/// one item for every id it takes, so counting on from here repeats none; only ids taken after
+/// [`DeckSession::reserve_ids`] can be higher.
+fn written_items(doc: &Doc, client_id: u64) -> u64 {
+    doc.transact()
+        .state_vector()
+        .get(&ClientID::new(client_id))
+        .into()
 }
 
 pub(crate) fn doc_with_client_id(client_id: u64) -> Doc {

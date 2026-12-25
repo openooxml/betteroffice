@@ -532,15 +532,6 @@ impl DeckSession {
         slide_scope(&self.doc, &self.package, slide_index)
     }
 
-    fn next_slide_id<T: ReadTxn>(&self, slides: &MapRef, txn: &T) -> String {
-        loop {
-            let id = self.next_id("slide");
-            if !slides.contains_key(txn, &id) {
-                return id;
-            }
-        }
-    }
-
     pub fn insert_slide(
         &self,
         context: &EditCtx,
@@ -600,14 +591,14 @@ impl DeckSession {
         let placeholder_ids: Vec<_> = placeholders
             .iter()
             .map(|_| {
-                let shape_id = self.next_id("shape");
+                let shape_id = self.next_free_id("shape", &shapes, &self.doc.transact());
                 let story_id = format!("story:{shape_id}:0");
                 let paragraph_id = self.next_id("para");
                 (shape_id, story_id, paragraph_id)
             })
             .collect();
         let mut txn = self.transact_for(context);
-        let slide_id = self.next_slide_id(&slides, &txn);
+        let slide_id = self.next_free_id("slide", &slides, &txn);
         let slide = slides.insert(&mut txn, slide_id.as_str(), MapPrelim::default());
         slide.insert(&mut txn, "id", slide_id.as_str());
         slide.insert(&mut txn, "name", format!("Slide {}", length + 1));
@@ -766,7 +757,7 @@ impl DeckSession {
             for id in &roots {
                 collect_shape_entries(&shapes, &txn, id, &mut HashSet::new(), &mut entries)?;
             }
-            let new_id = self.next_slide_id(&slides, &txn);
+            let new_id = self.next_free_id("slide", &slides, &txn);
             let rename = |id: &str| -> String {
                 if let Some(tail) = id.strip_prefix(slide_id) {
                     format!("{new_id}{tail}")
@@ -1006,7 +997,7 @@ impl DeckSession {
                 required_map(&txn, STORIES)?,
             )
         };
-        let shape_id = self.next_id("shape");
+        let shape_id = self.next_free_id("shape", &shapes, &self.doc.transact());
         let story_id = format!("story:{shape_id}:0");
         let paragraph_id = self.next_id("para");
         let mut txn = self.transact_for(context);
@@ -1118,7 +1109,7 @@ impl DeckSession {
                 required_map(&txn, STORIES)?,
             )
         };
-        let shape_id = self.next_id("shape");
+        let shape_id = self.next_free_id("shape", &shapes, &self.doc.transact());
         let text_story = draft.text.as_ref().map(|text| {
             let story_id = format!("story:{shape_id}:0");
             let paragraph_id = self.next_id("para");
@@ -1262,7 +1253,7 @@ impl DeckSession {
             let index = order.len(&txn);
             (order, index, required_map(&txn, SHAPES)?)
         };
-        let shape_id = self.next_id("shape");
+        let shape_id = self.next_free_id("shape", &shapes, &self.doc.transact());
         let mut txn = self.transact_for(context);
         let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
         shape.insert(&mut txn, "id", shape_id.as_str());
@@ -1343,7 +1334,7 @@ impl DeckSession {
             let index = order.len(&txn);
             (order, index, required_map(&txn, SHAPES)?)
         };
-        let shape_id = self.next_id("shape");
+        let shape_id = self.next_free_id("shape", &shapes, &self.doc.transact());
         let mut txn = self.transact_for(context);
         let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
         shape.insert(&mut txn, "id", shape_id.as_str());
