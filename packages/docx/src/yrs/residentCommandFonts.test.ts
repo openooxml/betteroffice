@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type { DocxCommandInitRequest } from './residentCommandProtocol';
-import { collectCommandFonts } from './residentCommandFonts';
+import { applyFrameDelta, decodeFrameDelta } from '../layout/render/index';
+import { collectCommandFonts, registerCommandFonts } from './residentCommandFonts';
+import { closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
 
 async function initializeFonts(
   init: DocxCommandInitRequest,
@@ -140,5 +142,38 @@ test('command_init_rethrows_font_registration_traps_before_layout', async () => 
     };
     await expect(initializeFonts(init, { [registration]: trap }, progress)).rejects.toBe(trap);
     expect(progress).toEqual({ layouts: 0, bindings: 0 });
+  }
+});
+
+test('a_style_without_its_face_measures_with_its_family', async () => {
+  const text = 'The quick brown fox jumps over the lazy dog';
+  const arm = await openCommandEngine([text]);
+  try {
+    const face = new Uint8Array(readFileSync(new URL('../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)));
+    arm.engine.clearFonts();
+    const { remap } = registerCommandFonts(arm.engine, [face]);
+    const fontChains = { 'calibri|0|0': [0] };
+    const measurement = { defaults: { fontSize: 11, fontFamily: 'Calibri' }, fontChains, authoritativeShaping: true };
+    const input = remap(JSON.stringify({
+      bodyStory: 'body', regions: { sections: [{ sectionId: 'main', properties: {} }] }, renderEnv: {}, measurement,
+    }));
+    const extras = remap(JSON.stringify({ fontChains }));
+    const glyphs = () => {
+      arm.engine.layoutDocumentWithRegionsRetained(input);
+      const frame = applyFrameDelta(null, decodeFrameDelta(arm.engine.buildDisplayListFrame(extras, 0)));
+      return frame.pages[0]!.page.primitives.flatMap((item) => item.kind === 'glyphRun'
+        ? item.glyphs.map(({ id, x }) => ({ id, x, slanted: item.syntheticItalic === true })) : []);
+    };
+    const plain = glyphs();
+    expect(plain.length).toBeGreaterThan(30);
+    for (const mark of ['italic', 'bold']) {
+      arm.native.toggle_mark('body', '00000001', 10, '00000001', 25, JSON.stringify({ type: mark }));
+      const formatted = glyphs();
+      expect(formatted.map(({ id }) => id)).toEqual(plain.map(({ id }) => id));
+      formatted.forEach(({ x }, index) => expect(x).toBeCloseTo(plain[index]!.x, 2));
+      expect(formatted.filter(({ slanted }) => slanted).length).toBeGreaterThan(10);
+    }
+  } finally {
+    closeCommandEngines();
   }
 });

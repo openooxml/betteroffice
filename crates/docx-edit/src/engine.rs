@@ -3498,11 +3498,15 @@ impl Drop for RelayoutTriggerReset<'_> {
     }
 }
 
+/// The styles `blocks` need that `measurement` has no chain for, or only a stand-in for.
 fn missing_font_chains<'a>(
     measurement: &serde_json::Value,
     blocks: impl IntoIterator<Item = &'a LayoutBlock>,
 ) -> Vec<String> {
     let chains = measurement.get("fontChains");
+    let stand_ins = measurement
+        .get("standInFonts")
+        .and_then(serde_json::Value::as_array);
     let defaults = measurement.get("defaults").cloned().unwrap_or_default();
     docx_layout::measure_blocks::collect_measured_font_requirements(
         blocks,
@@ -3511,6 +3515,9 @@ fn missing_font_chains<'a>(
     .into_iter()
     .filter(|requirement| {
         !chains
+            .filter(|_| {
+                !stand_ins.is_some_and(|keys| keys.iter().any(|key| *key == requirement.key))
+            })
             .and_then(|chains| chains.get(&requirement.key))
             .and_then(serde_json::Value::as_array)
             .is_some_and(|ids| {

@@ -6060,6 +6060,44 @@ test('typing a character used elsewhere still hints when its run chain lacks cov
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('text typed with a new caret style hints once, and paged export waits for its face', async () => {
+  const { worker, client, point } = await openWorker();
+  const hints: unknown[] = [];
+  const receive = worker.onmessage!;
+  worker.onmessage = event => {
+    if (event.data.ok && event.data.fontRequirementsHint) hints.push(event.data.fontRequirementsHint);
+    receive(event);
+  };
+  const data = (name: string) => new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/fonts/assets', name)));
+  const faces = [{ family: 'Liberation Sans', data: data('LiberationSans-Regular.ttf') }];
+  const exported = async () => JSON.parse((await client.documentRead({
+    kind: 'exportStructuredWithPages', options: { revisionView: 'markup' }, currentRequest: LAYOUT, workerFonts: true,
+  })).value as string);
+  try {
+    await client.edit(intent(1, 0, 'setFontEnvironment', {
+      faces, chains: { 'liberation sans|0|0': [0] }, families: ['Liberation Sans'],
+    }));
+    await client.edit(intent(2, 0, 'select', { selection: { anchor: point, focus: point } }));
+    await client.edit(intent(3, 0, 'toggleMark', { mark: { type: 'bold' } } as never));
+    await client.fontRequirements(LAYOUT);
+    hints.length = 0;
+    expect((await exported()).ok).toBe(true);
+    const typed = await client.edit(intent(4, 0, 'insertText', { text: 'a' }));
+    expect(hints).toHaveLength(1);
+    const refused = await exported();
+    expect(refused).toMatchObject({ ok: false, failure: { code: 'layout-unavailable' } });
+    expect(refused.failure.message).toContain('liberation sans|1|0');
+    await client.fontRequirements(LAYOUT);
+    await client.edit(intent(5, typed.version, 'insertText', { text: 'b' }));
+    expect(hints).toHaveLength(1);
+    await client.edit(intent(6, 0, 'setFontEnvironment', {
+      faces: [...faces, { family: 'Liberation Sans', data: data('LiberationSans-Bold.ttf'), weight: 'bold' }],
+      chains: { 'liberation sans|0|0': [0], 'liberation sans|1|0': [1] }, families: ['Liberation Sans'],
+    }));
+    expect((await exported()).ok).toBe(true);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 for (const coverage of [false, true]) test(`typing a character late in a paragraph that starts with an uncovered emoji hints when its run chain lacks it${coverage ? ' (coverage-only chain)' : ''}`, async () => {
   const text = `\u{1F600}${'\u05d0'.repeat(300)}`;
   const { worker, client, engine } = await openWorker({ bodyXml:
