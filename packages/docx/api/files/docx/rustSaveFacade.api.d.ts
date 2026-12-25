@@ -103,6 +103,7 @@ export interface RustParagraphIds {
             after: number;
         }>;
         removed?: number[];
+        replaced?: Array<[number, string]>;
         formatOnly?: number[];
     }>;
 }

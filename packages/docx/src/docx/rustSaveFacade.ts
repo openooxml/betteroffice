@@ -74,6 +74,7 @@ export interface RustParagraphIds {
     tablePatches?: Array<{ ordinal: number; before: unknown; after: unknown }>;
     inserted?: Array<{ before: number } | { after: number }>;
     removed?: number[];
+    replaced?: Array<[number, string]>;
     formatOnly?: number[];
   }>;
 }

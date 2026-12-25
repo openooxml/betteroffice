@@ -401,6 +401,8 @@ pub struct SplicedPart {
     pub inserted: Vec<SpliceAnchor>,
     /// The ordinals of the paragraphs seeded from the part that the stories no longer hold.
     pub removed: Vec<u32>,
+    /// `(removed source ordinal, first new session key)` for a cell with one source paragraph.
+    pub replaced: Vec<(u32, String)>,
     pub paragraph_patches: Vec<ParagraphPatchV1>,
     pub legacy_paragraphs: Vec<LegacyParagraphV1>,
     pub table_patches: Vec<S13TablePatch>,
@@ -464,6 +466,8 @@ struct SourcePart {
     occurrences: Vec<ParagraphOccurrence>,
     #[serde(skip)]
     body_tables: Vec<std::ops::Range<u32>>,
+    #[serde(skip)]
+    table_checks: (Vec<u32>, bool),
     /// Occurrence ordinal to the session keys seeded from it: one per root
     /// story sharing the part, each a view of the same paragraph, first seeded first.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
@@ -575,6 +579,7 @@ impl SourceIndex {
             && part.occurrences == own.occurrences
         {
             part.body_tables.clone_from(&own.body_tables);
+            part.table_checks.clone_from(&own.table_checks);
         }
     }
 
@@ -869,12 +874,8 @@ impl SourceIndex {
             use docx_parse::paragraph_identity as ids;
             let as_written = docx_parse::xml::reads_as_written(input.xml.as_bytes());
             let collect = local_defaults && as_written && input.kind == SourceStoryKind::Body;
-            let (occurrences, body_tables) = if collect {
-                ids::paragraph_occurrences_with_body_tables(&input.xml)
-            } else {
-                ids::paragraph_occurrences(&input.xml).map(|items| (items, Vec::new()))
-            }
-            .unwrap_or_default();
+            let (occurrences, body_tables, table_checks) =
+                ids::paragraph_inventory(&input.xml, collect).unwrap_or_default();
             let part = SourcePart {
                 uri: format!("/{}", input.path),
                 sha256: {
@@ -885,6 +886,7 @@ impl SourceIndex {
                 kind: input.kind,
                 occurrences,
                 body_tables,
+                table_checks,
                 backed: HashMap::new(),
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
@@ -5645,6 +5647,66 @@ fn admit_row_splices(
     Some(())
 }
 
+fn plain_cell_segment(run: &crate::StorySegment) -> bool {
+    use crate::SegmentContent::{OtherEmbed, Pilcrow, Text};
+    use yrs::Any::{Bool, Map, Null, Number, String};
+    let text = |v: Option<&Any>| matches!(v, Some(String(_)));
+    let num = |v: Option<&Any>| matches!(v, Some(Number(n)) if n.is_finite());
+    let texts = |v: &Any, keys: &[&str]| match v {
+        Map(m) => m
+            .iter()
+            .all(|(k, v)| keys.contains(&k.as_str()) && text(Some(v))),
+        _ => false,
+    };
+    let fonts = |v: &Any| {
+        let keys = [
+            "ascii",
+            "hAnsi",
+            "eastAsia",
+            "cs",
+            "eastAsiaTheme",
+            "csTheme",
+        ];
+        texts(v, &keys) && matches!(v, Map(m) if m.contains_key("ascii") && m.contains_key("hAnsi"))
+    };
+    run.attributes.iter().all(|(k, v)| match (k.as_str(), v) {
+        ("bold" | "italic", Bool(true)) => true,
+        ("underline", Map(m)) => m.len() == 1 && text(m.get("style")),
+        ("highlight", Map(m)) => m.len() == 1 && text(m.get("color")),
+        ("fontFamily", v) => fonts(v),
+        ("fontSize", Map(m)) => {
+            num(m.get("size")) && m.len() == 1 + usize::from(num(m.get("sizeCs")))
+        }
+        ("textColor", Map(m)) => matches!(
+            (m.len(), m.get("rgb"), m.get("themeColor")),
+            (2, Some(String(_)), Some(Null)) | (2, Some(Null), Some(String(_)))
+        ),
+        _ => false,
+    }) && match &run.content {
+        Text(s) => crate::ops::text::validate_text(s).is_ok(),
+        OtherEmbed { kind, payload } => (kind == "tab" || kind == "break") && payload.is_empty(),
+        Pilcrow(p) => p.values.iter().all(|(k, v)| match k.as_str() {
+            "pStyle" | "alignment" | "lineSpacingRule" => matches!(v, String(_)),
+            "hangingIndent" | "beforeAutospacing" | "afterAutospacing" | "widowControl"
+            | "snapToGrid" => matches!(v, Bool(_)),
+            "spaceBefore" | "spaceAfter" | "spaceBeforeLines" | "spaceAfterLines"
+            | "lineSpacing" | "indentLeft" | "indentRight" | "indentFirstLine" => num(Some(v)),
+            "defaultTextFormatting" => matches!(v, Map(m) if m.iter().all(|(k, v)| {
+                match k.as_str() {
+                    "fontFamily" => fonts(v),
+                    "fontSize" | "fontSizeCs" => num(Some(v)),
+                    "language" => texts(v, &["latin", "eastAsia", "bidi"]),
+                    _ => false,
+                }
+            })),
+            "_originalFormatting" => matches!(v, Map(m) if m.iter().all(|(k, v)| {
+                k != "pStyle" && p.values.get(if k == "styleId" { "pStyle" } else { k }) == Some(v)
+            })),
+            _ => false,
+        }),
+    }
+}
+
 /// `source.parts[index]` as a part a save can splice: one whose stories still hold, in order
 /// and each with the block embeds it was seeded with, the paragraphs seeded from it that they
 /// hold, each the only view of its source paragraph. A removed source paragraph held no block
@@ -5675,6 +5737,7 @@ fn spliced_part<'a>(
         let ((origin, successor), rank) = view(was)?;
         let removed = successor.checked_sub(1)?;
         let mut range = part.body_tables.iter().find(|r| r.end == removed)?.clone();
+        part.table_checks.0.binary_search(&range.start).ok()?;
         let at = live.iter().position(|u| u.key == is.key)?;
         let p = &old[at];
         if (origin, rank) != (index, 0)
@@ -5752,6 +5815,9 @@ fn spliced_part<'a>(
     let mut section_only = Vec::new();
     let mut inserted = Vec::new();
     let mut removed = Vec::new();
+    let mut replaced = Vec::new();
+    let mut only_cells = true;
+    let mut new_keys = HashSet::new();
     for (story, seed) in &before {
         let Some(now) = after.get(story) else {
             if !rows.removed.contains(story.as_str()) {
@@ -5865,6 +5931,10 @@ fn spliced_part<'a>(
                 if synthetic(key) && !is.inline {
                     continue;
                 }
+                only_cells &= !key.is_empty() && new_keys.insert(key) && is.segments.is_some();
+                for run in is.segments.iter().flatten() {
+                    only_cells &= plain_cell_segment(run);
+                }
                 match anchor {
                     Some(ordinal) => inserted.push(SpliceAnchor::After(ordinal)),
                     None => pending += 1,
@@ -5904,8 +5974,23 @@ fn spliced_part<'a>(
                 _ => return None,
             }
         }
+        only_cells &= (pending > 0 && now.comments.is_empty()) || seed.same_projection(now);
         if pending > 0 {
-            return None;
+            let ((_, ordinal), _) = source.view_of(was_units.first()?.key.as_deref()?)?;
+            crate::structured::source::cell_table(story)?;
+            if !part.table_checks.1
+                || part.roots.len() != 1
+                || was_units.len() != 1
+                || pending != is_units.len()
+                || !part.body_tables.iter().any(|span| span.contains(&ordinal))
+            {
+                return None;
+            }
+            replaced.push((ordinal, is_units[0].key.clone()?));
+            inserted.extend(std::iter::repeat_n(
+                SpliceAnchor::After(ordinal),
+                pending - 1,
+            ));
         }
     }
     for (story, now) in &after {
@@ -5928,6 +6013,14 @@ fn spliced_part<'a>(
     }
     if let Some(deleted) = rows.transfer {
         (removed == [deleted] && changed.is_empty() && inserted.is_empty()).then_some(())?;
+    } else if !replaced.is_empty() {
+        (only_cells && changed.is_empty() && removed.len() == replaced.len()).then_some(())?;
+        let body = before.get(part.roots.first()?)?;
+        for block in body.units.iter().flat_map(|unit| &unit.block_content) {
+            simple_table_payload(&block[0]["payload"], &before).then_some(())?;
+        }
+    }
+    if rows.transfer.is_some() || !replaced.is_empty() {
         let d = isolated.filter(|d| rows.stale.is_empty() && d.section_margins_json() == "{}")?;
         (d.final_section_properties() == d.source_metadata()?.read().final_section).then_some(())?;
         for (ordinal, key) in &paragraphs {
@@ -5943,6 +6036,7 @@ fn spliced_part<'a>(
     paragraphs.sort_unstable();
     changed.sort_unstable();
     removed.sort_unstable();
+    replaced.sort_unstable();
     crate::sort::sort_by_key(&mut inserted, &|anchor| anchor.position());
     Some((
         SplicedPart {
@@ -5953,6 +6047,7 @@ fn spliced_part<'a>(
             section_only,
             inserted,
             removed,
+            replaced,
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
             table_patches: rows.tables,

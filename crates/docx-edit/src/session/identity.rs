@@ -220,7 +220,7 @@ impl EditSessionCore {
                     .spliced_parts
                     .iter()
                     .map(|part| {
-                        json!({
+                        let mut entry = json!({
                             "part": part.part,
                             "sha256": part.sha256,
                             "paragraphs": part.paragraphs,
@@ -239,7 +239,11 @@ impl EditSessionCore {
                                 })
                                 .collect::<Vec<_>>(),
                             "removed": part.removed,
-                        })
+                        });
+                        if !part.replaced.is_empty() {
+                            entry["replaced"] = json!(part.replaced);
+                        }
+                        entry
                     })
                     .collect::<Vec<_>>(),
                 "touchedParts": plan.touched_parts.iter().map(|(part, touched)| json!({

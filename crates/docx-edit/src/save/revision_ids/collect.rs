@@ -1839,6 +1839,7 @@ record!(docx_parse::serializer::S13SplicedPart {
     part,
     sha256,
     inserted,
+    replaced,
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
