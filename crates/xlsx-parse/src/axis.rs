@@ -113,6 +113,7 @@ impl AxisMap {
     /// The current tracks from the first to the last of a source span, empty when it was deleted;
     /// `None` when a source track of another span lies between them, or when an edge of the span
     /// is gone and a track without a source lies next to it, which may belong to the span or not.
+    /// The whole axis stays whole.
     pub(crate) fn hull(&self, source: Range<u32>) -> Option<Range<u32>> {
         if source == (0..self.limit) {
             return Some(source);

@@ -737,9 +737,6 @@ impl FormulaAxis<'_> {
         (first, abs_first): (u32, bool),
         (last, abs_last): (u32, bool),
     ) -> Result<Option<(u32, u32)>, Refusal> {
-        if (first, last) == (0, self.limit - 1) {
-            return Ok(Some((first, last)));
-        }
         let reversed = first > last;
         let first = self.source(first, abs_first);
         let last = self.source(last, abs_last);
