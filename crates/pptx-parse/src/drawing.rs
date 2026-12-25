@@ -801,7 +801,12 @@ fn parse_shape_children(
             "cxnSp" if elements == ShapeElements::WithoutConnectors => None,
             "sp" | "cxnSp" => {
                 let mut shape = parse_shape(child, relationships, part, budget, patterns)?;
-                let label = take_diagram_label(child, &mut shape);
+                // Only the drawing of a diagram is parsed without patterns.
+                let label = if patterns {
+                    None
+                } else {
+                    take_diagram_label(child, &mut shape)
+                };
                 shapes.push(ShapeNode::Shape(shape));
                 label.map(ShapeNode::Shape)
             }
@@ -839,17 +844,14 @@ fn parse_shape_children(
 /// Moves the text of a `dsp:sp` into an unpainted shape at its `dsp:txXfrm`,
 /// whose rotation adds to the shape's own. A vertical flip turns text by 180°.
 fn take_diagram_label(element: &XmlElement, shape: &mut Shape) -> Option<Shape> {
-    if element.name != "dsp:sp" {
-        return None;
-    }
     let mut transform = parse_transform(Some(element.child("txXfrm")?));
     if transform.width <= 0 || transform.height <= 0 {
         return None;
     }
+    // A label that draws nothing would still cover a link below it.
     let has_text = |body: &mut TextBody| {
-        body.paragraphs
-            .iter()
-            .any(|paragraph| !paragraph.runs.is_empty())
+        let mut runs = body.paragraphs.iter().flat_map(|para| &para.runs);
+        runs.any(|run| !run.text.trim().is_empty())
     };
     let text = shape.text.take_if(has_text)?;
     let own = &shape.base.transform;
