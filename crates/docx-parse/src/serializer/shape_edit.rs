@@ -506,49 +506,47 @@ fn written(shape: &Shape) -> Edit<String> {
 
 /// Whether `properties` holds every value that `change` asks for.
 fn met(change: &ShapeChange, properties: &Value) -> bool {
+    let value = |at: &str| properties.pointer(&format!("/{at}"));
     let number = |asked: Option<f64>, at: &str| {
-        asked.is_none_or(|asked| {
-            properties.pointer(at).and_then(Value::as_f64) == Some(asked.round())
-        })
+        asked.is_none_or(|asked| value(at).and_then(Value::as_f64) == Some(asked.round()))
     };
     let text = |asked: Option<&str>, at: &str| {
         asked.is_none_or(|asked| {
-            properties
-                .pointer(at)
+            value(at)
                 .and_then(Value::as_str)
                 .is_some_and(|value| value.eq_ignore_ascii_case(asked.trim_start_matches('#')))
         })
     };
     let nullable = |asked: &Option<Option<String>>, at: &str| match asked {
-        Some(None) => properties.pointer(at).is_none_or(Value::is_null),
+        Some(None) => value(at).is_none_or(Value::is_null),
         Some(asked) => text(asked.as_deref(), at),
         None => true,
     };
-    number(change.width, "/width")
-        && number(change.height, "/height")
-        && text(change.wrap.as_deref(), "/wrap")
-        && nullable(&change.fill, "/fill")
+    number(change.width, "width")
+        && number(change.height, "height")
+        && text(change.wrap.as_deref(), "wrap")
+        && nullable(&change.fill, "fill")
         && match &change.position {
             Some(None) => properties["position"].is_null(),
             Some(Some(position)) => {
-                number(position.x, "/position/x")
-                    && number(position.y, "/position/y")
+                number(position.x, "position/x")
+                    && number(position.y, "position/y")
                     && text(
                         position.horizontal_from.as_deref(),
-                        "/position/horizontalFrom",
+                        "position/horizontalFrom",
                     )
-                    && text(position.vertical_from.as_deref(), "/position/verticalFrom")
+                    && text(position.vertical_from.as_deref(), "position/verticalFrom")
             }
             None => true,
         }
         && match &change.outline {
             Some(None) => properties["outline"].is_null(),
             Some(Some(outline)) => {
-                text(outline.color.as_deref(), "/outline/color")
-                    && number(outline.width, "/outline/width")
-                    && text(outline.dash.as_deref(), "/outline/dash")
-                    && nullable(&outline.start_arrow, "/outline/startArrow")
-                    && nullable(&outline.end_arrow, "/outline/endArrow")
+                text(outline.color.as_deref(), "outline/color")
+                    && number(outline.width, "outline/width")
+                    && text(outline.dash.as_deref(), "outline/dash")
+                    && nullable(&outline.start_arrow, "outline/startArrow")
+                    && nullable(&outline.end_arrow, "outline/endArrow")
             }
             None => true,
         }
