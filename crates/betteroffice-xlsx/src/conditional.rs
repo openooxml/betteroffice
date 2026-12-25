@@ -1120,7 +1120,8 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                     "uniqueValues" => Some((Test::Duplicates { unique: true }, Vec::new())),
                     "colorScale" => {
                         let (test, stops) = color_scale(model, rule)?;
-                        Some(match xlsx_parse::followed_formulas(model, axes, sheet, stops) {
+                        let followed = xlsx_parse::followed_formulas(model, axes, sheet, stops);
+                        Some(match followed {
                             Some(stops) => (test, stops),
                             None => (Test::Undecidable(Unknown::Unparsable), Vec::new()),
                         })
