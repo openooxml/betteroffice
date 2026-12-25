@@ -34,12 +34,17 @@ use crate::xml::{ParseBudget, ParseError, XmlElement, namespaces, parse_xml};
 use super::comment_references::{ParagraphLocation, normalize_comment_references};
 use super::context::{S13SaveReport, SerializerContext};
 use super::field_spans::FieldSpans;
+use super::note_parts::{
+    ENDNOTES, FOOTNOTES, NoteKind, settings_with_separators, styles_with_note_styles,
+    with_separators,
+};
 use super::numbering::serialize_numbering_xml;
 use super::paragraph::serialize_paragraph;
 use super::paragraph_ids::{
     COMMENTS_PART, S13ParagraphIds, S13SplicedPart, S13TouchedPart, S13WholePart,
     apply_assignments, comment_companions, model_paragraph_ids, patch_comment_parts, patch_part,
 };
+use super::part_links;
 use super::parts::{
     serialize_comments_extended_part, serialize_comments_extensible_part,
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
@@ -58,6 +63,8 @@ const FOOTER_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
 const NUMBERING_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
+const STYLES_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 const COMMENTS_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
 const COMMENTS_EXTENDED_CONTENT_TYPE: &str =
@@ -858,21 +865,22 @@ fn write_package(
     }
 
     if request.selective.is_none() {
-        for (path, mut notes, content, serialize) in [
+        for (kind, mut notes, content, serialize) in [
             (
-                "word/footnotes.xml",
+                &FOOTNOTES,
                 request.footnote_separators,
                 request.footnotes,
                 serialize_footnotes_part
                     as fn(&[Note], &mut SerializerContext) -> Result<String, ParseError>,
             ),
             (
-                "word/endnotes.xml",
+                &ENDNOTES,
                 request.endnote_separators,
                 request.endnotes,
                 serialize_endnotes_part,
             ),
         ] {
+            let path = kind.path;
             notes.extend(content);
             if let Some(bytes) = patched_parts.remove(path) {
                 package.set(path, bytes);
@@ -888,11 +896,17 @@ fn write_package(
                         stories.spliced.get(path).copied(),
                     );
                 }
+                let separators =
+                    (!package.contains(path)).then(|| with_separators(&mut notes, kind));
                 let xml = stories.write(&package, path, &mut context, |context| {
                     serialize(&notes, context)
                 });
                 context.field_spans = FieldSpans::default();
                 package.set_text(path, xml?);
+                if let Some(separators) = separators {
+                    relate_notes_part(kind, &separators, &relationships, &mut package);
+                }
+                ensure_note_styles(kind, &mut package);
             }
         }
     }
@@ -2587,6 +2601,102 @@ fn ensure_numbering_part(
         }
     }
     Ok(())
+}
+
+/// Adds the content type and relationship of a new notes part, and lists its separators in the
+/// settings.
+fn relate_notes_part(
+    kind: &NoteKind,
+    separators: &[f64],
+    relationships: &IndexMap<String, Relationship>,
+    package: &mut Package,
+) {
+    let id = relationships
+        .iter()
+        .find(|(_, relationship)| relationship.relationship_type == kind.relationship)
+        .map(|(id, _)| id.as_str());
+    relate_part(kind.path, kind.relationship, kind.content_type, id, package);
+    if let Some(settings) = part_links::related_part(
+        &document_relationships(package),
+        &package.document_path,
+        "/relationships/settings",
+        package.paths(),
+    ) && let Some(updated) = package
+        .text(&settings)
+        .and_then(|xml| settings_with_separators(&xml, separators, kind))
+    {
+        package.set_text(settings, updated);
+    }
+}
+
+/// Defines the styles of note text and numbers that this save starts to use.
+fn ensure_note_styles(kind: &NoteKind, package: &mut Package) {
+    let document = package.document_path.clone();
+    let parts = [document.as_str(), kind.path];
+    let holds = |bytes: Option<&[u8]>, value: &str| {
+        bytes.is_some_and(|bytes| find_bytes(bytes, 0, value.as_bytes()).is_some())
+    };
+    let used = |id: &str| {
+        let value = format!("\"{id}\"");
+        parts.iter().any(|part| {
+            holds(package.bytes(part), &value) && !holds(package.original_bytes(part), &value)
+        })
+    };
+    let related = part_links::related_part(
+        &document_relationships(package),
+        &package.document_path,
+        "/relationships/styles",
+        package.paths(),
+    );
+    let linked = related.is_some();
+    let path = related.unwrap_or_else(|| part_links::spelled("word/styles.xml", package.paths()));
+    let source = package.text(&path).unwrap_or_else(|| {
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"{}\"></w:styles>", namespaces::W)
+    });
+    let Some(updated) = styles_with_note_styles(&source, kind, used) else {
+        return;
+    };
+    package.set_text(path.clone(), updated);
+    if !linked {
+        relate_part(
+            &path,
+            relationship_types::STYLES,
+            STYLES_CONTENT_TYPE,
+            None,
+            package,
+        );
+    }
+}
+
+fn document_relationships(package: &Package) -> String {
+    package
+        .text(&package.document_relationships_path)
+        .unwrap_or_else(|| EMPTY_RELS_XML.to_owned())
+}
+
+/// Adds the content type of a part and its relationship from the main document, named `id` when
+/// that is free, unless the package has them.
+fn relate_part(
+    path: &str,
+    relationship_type: &str,
+    content_type: &str,
+    id: Option<&str>,
+    package: &mut Package,
+) {
+    if let Some(updated) = package
+        .text("[Content_Types].xml")
+        .and_then(|xml| part_links::with_content_type(&xml, path, content_type))
+    {
+        package.set_text("[Content_Types].xml", updated);
+    }
+    let xml = document_relationships(package);
+    let document = &package.document_path;
+    if part_links::related_part(&xml, document, relationship_type, package.paths()).is_none()
+        && let Some(updated) =
+            part_links::with_relationship(&xml, document, path, relationship_type, id)
+    {
+        package.set_text(package.document_relationships_path.clone(), updated);
+    }
 }
 
 fn serialize_comment_parts(
@@ -6073,6 +6183,272 @@ mod tests {
             assert!(xml.contains("<w:t>edited</w:t>"), "{part}: {xml}");
         }
         assert_eq!(held_comment_searches(), 1);
+    }
+
+    fn save_first_note(settings: &str, styles: Option<&str>) -> IndexMap<String, Vec<u8>> {
+        save_first_note_in(settings, styles, |_| {})
+    }
+
+    fn save_first_note_in(
+        settings: &str,
+        styles: Option<&str>,
+        edit: impl FnOnce(&mut IndexMap<String, Vec<u8>>),
+    ) -> IndexMap<String, Vec<u8>> {
+        let mut parts = part_map(&base_package(&format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:p/></w:body></w:document>"#,
+            namespaces::W
+        )));
+        let relate = |name: &str| {
+            format!(
+                r#"<Relationship Id="{name}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{name}" Target="{name}.xml"/>"#
+            )
+        };
+        let mut related = relate("settings");
+        let part = |root: &str, children: &str| {
+            format!(
+                r#"<w:{root} xmlns:w="{}">{children}</w:{root}>"#,
+                namespaces::W
+            )
+            .into_bytes()
+        };
+        parts.insert("word/settings.xml".to_owned(), part("settings", settings));
+        if let Some(styles) = styles {
+            related.push_str(&relate("styles"));
+            parts.insert("word/styles.xml".to_owned(), part("styles", styles));
+        }
+        parts.insert(
+            "word/_rels/document.xml.rels".to_owned(),
+            format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{related}</Relationships>"#).into_bytes(),
+        );
+        edit(&mut parts);
+        let original = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+        let run = |style: &str, content: serde_json::Value| json!({ "type": "run", "formatting": { "styleId": style }, "content": [content] });
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [{
+                "type": "paragraph",
+                "content": [run("FootnoteReference", json!({ "type": "footnoteRef", "id": 1 }))]
+            }] },
+            "footnotes": [{ "type": "footnote", "id": 1, "noteType": "normal", "content": [{
+                "type": "paragraph",
+                "formatting": { "styleId": "FootnoteText" },
+                "content": [run("FootnoteReference", json!({ "type": "footnoteRefMark" }))]
+            }] }],
+            "options": { "updateModifiedDate": false }
+        }))
+        .expect("request");
+        part_map(&write_docx_s13(request, &original).expect("save"))
+    }
+
+    #[test]
+    fn a_first_footnote_brings_its_part_separators_settings_and_styles() {
+        let normal = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Standaard"><w:name w:val="Normal"/></w:style>"#;
+        let saved = save_first_note(r#"<w:zoom w:percent="90"/><w:compat/>"#, Some(normal));
+        let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+        let notes = text("word/footnotes.xml");
+        let position = |value: &str| {
+            notes
+                .find(value)
+                .unwrap_or_else(|| panic!("{value}: {notes}"))
+        };
+        assert!(
+            position(r#"<w:footnote w:type="separator" w:id="-1">"#)
+                < position(r#"<w:footnote w:type="continuationSeparator" w:id="0">"#)
+        );
+        assert!(position("<w:continuationSeparator/>") < position(r#"<w:footnote w:id="1">"#));
+        assert!(text("[Content_Types].xml").contains(&format!(
+            r#"PartName="/word/footnotes.xml" ContentType="{}""#,
+            FOOTNOTES.content_type
+        )));
+        assert_eq!(
+            text("word/_rels/document.xml.rels")
+                .matches(r#"/relationships/footnotes" Target="footnotes.xml""#)
+                .count(),
+            1
+        );
+        assert!(text("word/settings.xml").contains(
+            r#"<w:zoom w:percent="90"/><w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr><w:compat/>"#
+        ));
+        let styles = text("word/styles.xml");
+        assert!(styles.contains(r#"w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Standaard"/>"#));
+        assert!(styles.contains(
+            r#"w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:uiPriority"#
+        ));
+        crate::parse_docx_s9_wire(
+            &ooxml_opc::rezip_parts(&saved.into_iter().collect::<Vec<_>>()).unwrap(),
+            Default::default(),
+        )
+        .expect("reopen");
+    }
+
+    #[test]
+    fn a_first_footnote_is_linked_from_a_main_document_in_a_subfolder() {
+        let saved = save_first_note_in("", None, |parts| {
+            for (from, to) in [
+                ("word/document.xml", "word/sub/document.xml"),
+                (
+                    "word/_rels/document.xml.rels",
+                    "word/sub/_rels/document.xml.rels",
+                ),
+            ] {
+                let bytes = parts.shift_remove(from).unwrap();
+                parts.insert(to.to_owned(), bytes);
+            }
+            for path in ["_rels/.rels", "[Content_Types].xml"] {
+                parts[path] = std::str::from_utf8(&parts[path])
+                    .unwrap()
+                    .replace("word/document.xml", "word/sub/document.xml")
+                    .into_bytes();
+            }
+        });
+        let related = std::str::from_utf8(&saved["word/sub/_rels/document.xml.rels"]).unwrap();
+        for path in ["word/footnotes.xml", "word/styles.xml"] {
+            assert!(saved.contains_key(path), "{path}");
+            assert!(
+                related.contains(&format!(r#"Target="/{path}""#)),
+                "{related}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_footnote_is_saved_whatever_form_the_part_links_have() {
+        for (name, renamed) in [
+            ("settings", false),
+            ("styles", false),
+            ("styles", true),
+            ("footnotes", false),
+        ] {
+            let authored = format!(r#"Target="{name}.xml""#);
+            for link in [
+                format!(r#"Target="{}.xml""#, name.to_uppercase()),
+                format!(r#"Target="../../{name}.xml""#),
+                format!(r#"TargetMode="External" Target="https://example.com/{name}.xml""#),
+                r#"Target="""#.to_owned(),
+            ] {
+                let saved = save_first_note_in("", Some(""), |parts| {
+                    if renamed {
+                        let styles = parts.swap_remove("word/styles.xml").unwrap();
+                        parts.insert("word/Styles.xml".to_owned(), styles);
+                    }
+                    let related = &mut parts["word/_rels/document.xml.rels"];
+                    let mut xml = String::from_utf8(related.clone()).unwrap();
+                    if name == "footnotes" {
+                        let notes = relationship_types::FOOTNOTES;
+                        xml = xml.replace(
+                            "</Relationships>",
+                            &format!(
+                                r#"<Relationship Id="notes" Type="{notes}" {authored}/></Relationships>"#
+                            ),
+                        );
+                    }
+                    *related = xml.replace(&authored, &link).into_bytes();
+                });
+                let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+                assert!(text("word/footnotes.xml").contains(r#"<w:footnote w:id="1">"#));
+                let styles: Vec<_> = saved
+                    .keys()
+                    .filter(|path| path.eq_ignore_ascii_case("word/styles.xml"))
+                    .collect();
+                assert_eq!(styles.len(), 1, "{link}");
+                assert!(text(styles[0]).contains(r#"w:styleId="FootnoteText""#));
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_footnote_follows_the_spelling_of_the_package_parts() {
+        let types = "<ct:Types xmlns:ct='http://schemas.openxmlformats.org/package/2006/content-types'><ct:Default Extension='xml' ContentType='application/xml'/><ct:Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/><ct:Override PartName='/word/styles.xml' ContentType='application/xml'/></ct:Types>";
+        let related = "<p:Relationships xmlns:p='http://schemas.openxmlformats.org/package/2006/relationships'><p:Relationship Id='rId7' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings' Target='settings.xml'/></p:Relationships>";
+        let saved = save_first_note_in("", Some(""), |parts| {
+            parts.insert("[Content_Types].xml".to_owned(), types.into());
+            parts.insert("word/_rels/document.xml.rels".to_owned(), related.into());
+        });
+        let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+        assert_eq!(
+            text("[Content_Types].xml"),
+            types.replace(
+                "</ct:Types>",
+                &format!(
+                    r#"<ct:Override PartName="/word/footnotes.xml" ContentType="{}"/></ct:Types>"#,
+                    FOOTNOTES.content_type
+                )
+            )
+        );
+        assert_eq!(
+            text("word/_rels/document.xml.rels"),
+            related.replace(
+                "</p:Relationships>",
+                &format!(
+                    r#"<p:Relationship Id="rId8" Type="{}" Target="footnotes.xml"/><p:Relationship Id="rId9" Type="{}" Target="styles.xml"/></p:Relationships>"#,
+                    relationship_types::FOOTNOTES,
+                    relationship_types::STYLES
+                )
+            )
+        );
+        assert!(text("word/settings.xml").contains(r#"<w:footnote w:id="-1"/>"#));
+    }
+
+    #[test]
+    fn note_styles_under_another_id_become_the_base_of_the_ids_in_use() {
+        let own = concat!(
+            r#"<w:style w:type="paragraph" w:styleId="Voetnoottekst"><w:name w:val="footnote text"/></w:style>"#,
+            r#"<w:style w:type="character" w:styleId="Voetnootmarkering"><w:name w:val="Footnote Reference"/></w:style>"#
+        );
+        let saved = save_first_note("", Some(own));
+        let styles = std::str::from_utf8(&saved["word/styles.xml"]).unwrap();
+        assert!(styles.contains(own));
+        for (id, base) in [
+            ("FootnoteText", "Voetnoottekst"),
+            ("FootnoteReference", "Voetnootmarkering"),
+        ] {
+            assert!(
+                styles.contains(&format!(
+                    r#"w:styleId="{id}"><w:name w:val="{id}"/><w:basedOn w:val="{base}"/>"#
+                )),
+                "{styles}"
+            );
+        }
+        assert_eq!(styles.matches("<w:vertAlign").count(), 0);
+    }
+
+    #[test]
+    fn note_styles_escape_the_id_of_the_default_style() {
+        let normal = r#"<w:style w:type="paragraph" w:default="&#49;" w:styleId='A"&amp;B'><w:name w:val="Normal"/></w:style>"#;
+        let saved = save_first_note("", Some(normal));
+        let styles = std::str::from_utf8(&saved["word/styles.xml"]).unwrap();
+        assert!(
+            styles.contains(r#"<w:basedOn w:val="A&quot;&amp;B"/>"#),
+            "{styles}"
+        );
+    }
+
+    #[test]
+    fn a_first_footnote_keeps_the_settings_and_styles_there_are() {
+        let own = concat!(
+            r#"<w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style>"#,
+            r#"<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/></w:style>"#
+        );
+        let saved = save_first_note(
+            r#"<w:footnotePr><w:numFmt w:val="lowerRoman"/></w:footnotePr>"#,
+            Some(own),
+        );
+        let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+        assert_eq!(text("word/styles.xml").matches("<w:style ").count(), 2);
+        assert!(text("word/settings.xml").contains(
+            r#"<w:footnotePr><w:numFmt w:val="lowerRoman"/><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>"#
+        ));
+        let bare = save_first_note("", None);
+        assert!(
+            std::str::from_utf8(&bare["word/styles.xml"])
+                .unwrap()
+                .contains(r#"w:styleId="FootnoteText""#)
+        );
+        assert!(
+            std::str::from_utf8(&bare["[Content_Types].xml"])
+                .unwrap()
+                .contains(r#"PartName="/word/styles.xml""#)
+        );
     }
 
     #[test]

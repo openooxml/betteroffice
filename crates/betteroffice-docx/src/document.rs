@@ -1020,10 +1020,16 @@ impl Document {
             if after == before && !edited.contains(ordinal) {
                 return true;
             }
-            model
-                .get(ordinal)
-                .is_some_and(|paragraph| get_paragraph_text(paragraph) == after.text)
-                && after.keeps_formatting_of(before)
+            model.get(ordinal).is_some_and(|paragraph| {
+                // Text in an empty cell gets what it inherits, which a save does not write.
+                let inherits = before.runs.is_empty()
+                    && paragraph
+                        .formatting
+                        .as_ref()
+                        .is_none_or(|formatting| formatting.run_properties.is_none());
+                get_paragraph_text(paragraph) == after.text
+                    && (inherits || after.keeps_formatting_of(before))
+            })
         })
     }
 

@@ -1682,6 +1682,69 @@ for (const pointerType of ['mouse', 'touch']) {
   });
 }
 
+test('presses after a double-click on a header are held until it opens, then the first one places a caret', async () => {
+  const counts: number[] = [];
+  let open = false;
+  const editor = await mount(false, false, false, undefined, undefined, {
+    onPartPoint: ({ clickCount }) => { counts.push(clickCount); return !open; },
+  });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+  const press = (time: number) => {
+    fireTimedPointer(host, 'pointerdown', point, time);
+    fireTimedPointer(host, 'pointerup', point, time + 10);
+  };
+  for (const time of [100, 180, 260, 340]) press(time);
+  expect(counts).toEqual([1, 2, 3, 3]);
+  expect(editor.commands).toHaveLength(0);
+  open = true;
+  press(420);
+  await waitFor(() => expect(editor.commands).toHaveLength(1));
+  expect(counts.slice(4)).toEqual([3, 1]);
+  expect(editor.commands[0]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 1 } });
+  press(500);
+  await waitFor(() => expect(editor.commands).toHaveLength(2));
+  expect(editor.commands[1]).toMatchObject({ kind: 'selectPoint', payload: { clickCount: 2 } });
+});
+
+test('a third press that reaches a closed header after a double-click in the body holds no further press', async () => {
+  const counts: number[] = [];
+  const editor = await mount(false, false, false, undefined, undefined, {
+    onPartPoint: ({ clickCount }) => counts.push(clickCount) > 2,
+  });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 50, clientY: 10 };
+  for (const time of [100, 180, 260, 340]) {
+    fireTimedPointer(host, 'pointerdown', point, time);
+    fireTimedPointer(host, 'pointerup', point, time + 10);
+  }
+  expect(counts).toEqual([1, 2, 3, 1]);
+});
+
+test('a table border dragged without a reported move resizes the table, a press that hardly moves does not', async () => {
+  const resize = mock((_intent: unknown) => {});
+  const cell = (column: number) => ({ handle: `cell-${column}`, kind: 'cell' as const, story: `body:t0:r0c${column}`,
+    rects: [{ pageId: '1', pageIndex: 0, x: column * 100, y: 5, width: 100, height: 30 }],
+    cell: { table: 'body#0', row: 0, column, rowspan: 1, colspan: 1, columns: 2, exact: true } });
+  const editor = await mount(false, false, false, candidate => ({
+    identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
+    layoutRevision: candidate.payload.layoutRevision, documentVersion: `v${candidate.revision}`,
+    pages: [{ page, bounds: { x: 0, y: 0, width: 200, height: 40 }, transform: [1, 0, 0, 1, 0, 0] }],
+    caret: null, selectionRects: [],
+    objects: { version: `v${candidate.revision}`, frameEpoch: candidate.revision, layoutRevision: candidate.payload.layoutRevision,
+      selection: [], unbuiltPages: [], objects: [cell(0), cell(1)] },
+  }), undefined, { tables: { canResize: () => true, resize } });
+  const { host } = pointerHost(editor.container);
+  const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientX: 100, clientY: 20 };
+  // The last release is another button's, after the left one was let go on the border.
+  for (const [clientX, button] of [[102, 0], [130, 0], [130, 2]]) {
+    fireEvent.pointerDown(host, { ...point, buttons: 1 });
+    fireEvent.pointerUp(host, { ...point, clientX, button });
+  }
+  expect(resize.mock.calls).toEqual([[expect.objectContaining({ kind: 'resizeObject',
+    payload: expect.objectContaining({ columnEdge: 1, deltaTwips: 450 }) })]]);
+});
+
 test('a band press the part handler maps to the body selects that body point and focuses the input', async () => {
   const points: number[] = [];
   const editor = await mount(false, false, false, undefined, undefined, {

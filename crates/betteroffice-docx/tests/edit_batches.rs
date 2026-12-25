@@ -1519,6 +1519,98 @@ fn a_no_op_after_an_edit_keeps_the_version() {
 }
 
 #[test]
+fn replacing_an_empty_cell_with_inherited_formatting_only_patches_its_paragraph() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    for mark in ["", r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#] {
+        let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", mark);
+        let source = package_with_styles(
+            &[UNTOUCHED, &cell].concat(),
+            Some(&format!("{defaults}{style}")),
+        );
+        for by_id in [false, true] {
+            let mut document = Document::open(&source).unwrap();
+            if by_id {
+                document
+                    .replace_paragraph_text("1A000040", "Answer")
+                    .unwrap();
+            } else {
+                document
+                    .replace_paragraph_text_at(document.paragraphs().len() - 1, "Answer")
+                    .unwrap();
+            }
+            let saved = document.save_report().unwrap();
+            assert!(!saved.whole_model_write);
+            assert!(saved.structure_dropped.is_none());
+            let expected = cell.replace("</w:p>", "<w:r><w:t>Answer</w:t></w:r></w:p>");
+            assert_eq!(
+                document_xml(&saved.bytes),
+                document_xml(&source).replace(&cell, &expected)
+            );
+            let mut reopened = Document::open(&saved.bytes).unwrap();
+            reopened
+                .replace_paragraph_text("1A000040", "Again")
+                .unwrap();
+            let next = reopened.save_report().unwrap();
+            assert!(!next.whole_model_write);
+            assert_eq!(
+                document_xml(&next.bytes),
+                document_xml(&saved.bytes).replace(">Answer<", ">Again<")
+            );
+        }
+    }
+}
+
+#[test]
+fn filling_a_styled_cell_after_editing_body_text_keeps_both_edits_local() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    let cell = CELL.replace(
+        "<w:r><w:t>Cell text</w:t></w:r>",
+        r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#,
+    );
+    let source = package_with_styles(&[HEADER, UNTOUCHED, &cell].concat(), Some(style));
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000009", "Revised")
+        .unwrap();
+    document
+        .replace_paragraph_text("1A000040", "Filled")
+        .unwrap();
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    assert!(saved.structure_dropped.is_none());
+    let expected = cell.replace("</w:p>", "<w:r><w:t>Filled</w:t></w:r></w:p>");
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source)
+            .replace(">Header text<", ">Revised<")
+            .replace(&cell, &expected)
+    );
+}
+
+#[test]
+fn a_cell_with_a_formatted_paragraph_mark_still_fills_after_a_plain_one() {
+    let empty = |id: &str, content: &str| {
+        CELL.replace("1A000040", id)
+            .replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+    };
+    let source = package_with(
+        &[
+            UNTOUCHED,
+            &empty("1A000040", ""),
+            &empty("1A000041", "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"),
+        ]
+        .concat(),
+    );
+    let mut document = Document::open(&source).unwrap();
+    for (id, text) in [("1A000040", "Plain"), ("1A000041", "Marked")] {
+        document.replace_paragraph_text(id, text).unwrap();
+    }
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(texts(&reopened), ["Delta untouched", "Plain", "Marked"]);
+}
+
+#[test]
 fn empty_paragraph_typing_matches_the_saved_run() {
     let style = r#"<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
     for content in [
