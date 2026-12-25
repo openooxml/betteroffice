@@ -2265,7 +2265,8 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&FormatConventions>,
     ) -> Result<Vec<Vec<CellEdit>>> {
-        let (rows, cols) = self.validate_bounded_range(sheet, range)?;
+        self.sheet(sheet)?;
+        let (rows, cols) = self.validate_read_range(range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
         let names = names.visible_from(Some(sheet));
         let mut cells = Vec::with_capacity(rows as usize);
@@ -4799,8 +4800,13 @@ impl Workbook {
     }
 
     fn validate_bounded_range(&self, sheet: SheetId, range: CellRange) -> Result<(u64, u64)> {
-        validate_range(range)?;
         self.ensure_worksheet_sheet(sheet)?;
+        self.validate_read_range(range)
+    }
+
+    /// Checks a range that is only read, which any kind of sheet allows.
+    fn validate_read_range(&self, range: CellRange) -> Result<(u64, u64)> {
+        validate_range(range)?;
         let rows = u64::from(range.end.row - range.start.row + 1);
         let columns = u64::from(range.end.col - range.start.col + 1);
         if rows * columns > MAX_RANGE_CELLS {
