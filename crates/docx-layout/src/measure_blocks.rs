@@ -1266,6 +1266,7 @@ pub fn measure_blocks_without_table_compat_shift(
     let measurement = TableCellMeasurement {
         config,
         suppress_contextual_spacing: false,
+        cell_margin_right: None,
     };
     blocks
         .iter_mut()
@@ -4224,10 +4225,14 @@ fn cell_content_widths(
         .map_or(2.0 * DEFAULT_CELL_PADDING_X, |padding| {
             padding.left + padding.right
         });
+    let padding_right = cell
+        .padding
+        .as_ref()
+        .map_or(DEFAULT_CELL_PADDING_X, |padding| padding.right);
     let content_width = (content_width - padding).max(1.0);
     let mut minimum = 0.0_f64;
     let mut maximum = 0.0_f64;
-    let mut kept = 0.0_f64;
+    let mut kept = [0.0_f64; 2];
     for block in &cell.blocks {
         let widths = match block {
             LayoutBlock::Paragraph(paragraph) => {
@@ -4241,7 +4246,15 @@ fn cell_content_widths(
                 crate::typed_measure::intrinsic_widths(paragraph, content_width, config)?
             }
             LayoutBlock::Table(table) => {
-                let width = crate::table_grid::nested_table_minimum(table)?;
+                let overhang = crate::table_grid::nested_table_overhang(table, padding_right);
+                let width = crate::table_grid::nested_table_width(table)? - overhang;
+                if crate::table_grid::shrinkable_text_grid(table) {
+                    let words = nested_words_width(table, content_width, config) - overhang;
+                    kept[0] = kept[0].max(words.min(width));
+                    minimum = minimum.max(width);
+                    maximum = maximum.max(width);
+                    continue;
+                }
                 (width, width)
             }
             LayoutBlock::Image(image) if image.anchor.is_none() => (image.width, image.width),
@@ -4257,12 +4270,27 @@ fn cell_content_widths(
         };
         minimum = minimum.max(widths.0);
         maximum = maximum.max(widths.1);
-        if !matches!(block, LayoutBlock::Table(inner) if crate::table_grid::shrinkable_text_grid(inner))
-        {
-            kept = kept.max(widths.0);
+        kept = kept.map(|kept| kept.max(widths.0));
+    }
+    Some((
+        minimum + padding,
+        maximum + padding,
+        kept.map(|kept| kept + padding),
+    ))
+}
+
+/// The narrowest a nested text table gets with every word whole, or zero when that is unknown.
+fn nested_words_width(table: &TableBlock, content_width: f64, config: &MeasurementConfig) -> f64 {
+    let mut columns = vec![0.0_f64; count_table_columns(table)];
+    for row in table_content_widths(table, content_width, config).unwrap_or_default() {
+        for (column, widths) in columns.iter_mut().zip(row) {
+            let Some(widths) = widths else {
+                return 0.0;
+            };
+            *column = column.max(widths.0);
         }
     }
-    Some((minimum + padding, maximum + padding, kept + padding))
+    columns.iter().sum()
 }
 
 /// Whether painting and intrinsic sizing agree for the paragraph's indents.
@@ -4343,6 +4371,12 @@ fn table_content_widths(
     {
         return None;
     }
+    let fixed = table
+        .width_algorithm
+        .as_deref()
+        .or(table.layout_mode.as_deref())
+        .or(table.table_layout.as_deref())
+        == Some("fixed");
     let explicit_grid = table.width_type.as_deref() == Some("dxa")
         && table.width.is_some_and(|v| v > 0.0)
         && table.bidi != Some(true)
@@ -4369,6 +4403,14 @@ fn table_content_widths(
                     .iter()
                     .enumerate()
                     .map(|(cell_index, cell)| {
+                        if fixed
+                            && cell
+                                .blocks
+                                .iter()
+                                .any(|block| matches!(block, LayoutBlock::Table(_)))
+                        {
+                            return None;
+                        }
                         let inset = left_border_inset(cell);
                         if (cell_index == 0 || table.bidi == Some(true))
                             && inset > 0.0
@@ -4382,9 +4424,11 @@ fn table_content_widths(
                                 (
                                     cell.min_content_width.unwrap_or(minimum),
                                     cell.max_content_width.unwrap_or(maximum),
-                                    cell.min_content_width
-                                        .filter(|_| kept == minimum)
-                                        .unwrap_or(kept),
+                                    kept.map(|kept| {
+                                        cell.min_content_width
+                                            .filter(|_| kept == minimum)
+                                            .unwrap_or(kept)
+                                    }),
                                 )
                             },
                         )
@@ -4486,8 +4530,11 @@ fn measure_table_cells(
             } else {
                 cell_width - left - right
             };
-            let mut measures =
-                measurement.measure_cell(&mut cell.blocks, measure_width.max(1.0))?;
+            let mut measures = TableCellMeasurement {
+                cell_margin_right: Some(if rotated { 0.0 } else { right }),
+                ..measurement
+            }
+            .measure_cell(&mut cell.blocks, measure_width.max(1.0))?;
             if rotated
                 && (config.font_chains.values().all(Vec::is_empty)
                     || config
@@ -4714,7 +4761,7 @@ fn spanning_cell_newly_breaks_a_word(
     })
 }
 
-fn cell_horizontal_padding(cell: &crate::types::TableCell) -> f64 {
+pub(crate) fn cell_horizontal_padding(cell: &crate::types::TableCell) -> f64 {
     cell.padding
         .as_ref()
         .map_or(2.0 * DEFAULT_CELL_PADDING_X, |padding| {
@@ -4765,6 +4812,8 @@ fn column_content_minimums(
 struct TableCellMeasurement<'a> {
     config: &'a MeasurementConfig,
     suppress_contextual_spacing: bool,
+    /// The right margin of the cell being measured, `None` outside a table.
+    cell_margin_right: Option<f64>,
 }
 
 impl TableCellMeasurement<'_> {
@@ -4776,14 +4825,10 @@ impl TableCellMeasurement<'_> {
         context: ParagraphMeasureContext<'_>,
     ) -> Result<BlockExtent, String> {
         match block {
-            LayoutBlock::Table(table) => measure_table_in_context(
-                table,
-                width,
-                self,
-                apply_compat_shift,
-                context.in_table_cell,
-            )
-            .map(BlockExtent::Table),
+            LayoutBlock::Table(table) => {
+                measure_table_with_compat_shift(table, width, self, apply_compat_shift)
+                    .map(BlockExtent::Table)
+            }
             _ => measure_block_with_context(block, width, self.config, context),
         }
     }
@@ -4837,31 +4882,16 @@ fn measure_table(
     let measurement = TableCellMeasurement {
         config,
         suppress_contextual_spacing: true,
+        cell_margin_right: None,
     };
-    measure_table_in_context(table, content_width, measurement, true, false)
+    measure_table_with_compat_shift(table, content_width, measurement, true)
 }
 
-/// Whether a nested table wider than its cell may shrink into it and wrap its text.
-fn can_shrink_inner_grid(table: &TableBlock, widths: &[f64], scale: f64) -> bool {
-    crate::table_grid::shrinkable_text_grid(table)
-        && table.rows.iter().all(|row| {
-            row.cells.len() == widths.len()
-                && row.cells.iter().zip(widths).all(|(cell, width)| {
-                    let padding = cell
-                        .padding
-                        .as_ref()
-                        .map_or(2.0 * DEFAULT_CELL_PADDING_X, |p| p.left + p.right);
-                    width * scale > padding
-                })
-        })
-}
-
-fn measure_table_in_context(
+fn measure_table_with_compat_shift(
     table: &mut TableBlock,
     content_width: f64,
     measurement: TableCellMeasurement<'_>,
     apply_compat_shift: bool,
-    in_cell: bool,
 ) -> Result<TableExtent, String> {
     let config = measurement.config;
     for row in &mut table.rows {
@@ -4910,15 +4940,19 @@ fn measure_table_in_context(
         grow_content_sized_columns(table, content_width, &maximums, &mut column_widths);
     }
     let mut resolved_total: f64 = column_widths.iter().sum();
-    if in_cell
-        && content_width > 0.0
-        && resolved_total > content_width
-        && can_shrink_inner_grid(table, &column_widths, content_width / resolved_total)
-    {
-        for width in &mut column_widths {
-            *width *= content_width / resolved_total;
+    if let Some(margin_right) = measurement.cell_margin_right {
+        let limit = content_width + crate::table_grid::nested_table_overhang(table, margin_right);
+        if resolved_total > limit + crate::table_grid::WIDEN_TOLERANCE_PX
+            && let Some(narrowed) = crate::table_grid::narrow_nested_columns(
+                table,
+                &column_widths,
+                limit,
+                content_widths.as_deref(),
+            )
+        {
+            column_widths = narrowed;
+            resolved_total = limit;
         }
-        resolved_total = content_width;
     }
     let target_width = if unknown {
         explicit_width.unwrap_or(content_width)
@@ -5127,7 +5161,11 @@ fn measure_table_in_context(
                 .map_or(0.0, |padding| padding.top + padding.bottom);
             let length = (spanned - padding).max(1.0);
             let measured = &mut rows[row_index].cells[cell_index];
-            measured.blocks = measurement.measure_cell(&mut cell.blocks, length)?;
+            measured.blocks = TableCellMeasurement {
+                cell_margin_right: Some(0.0),
+                ..measurement
+            }
+            .measure_cell(&mut cell.blocks, length)?;
             measured.height = longest_line_width(&measured.blocks) + padding;
             let deficit = measured.height + cell_border_height(cell) - spanned;
             let mut target = last;
@@ -6577,6 +6615,7 @@ mod tests {
             let measurement = TableCellMeasurement {
                 config: &config,
                 suppress_contextual_spacing: false,
+                cell_margin_right: Some(0.0),
             };
             let measures = measurement.measure_cell(&mut blocks, 600.0).unwrap();
             let BlockExtent::Paragraph(paragraph) = &measures[1] else {
@@ -7907,7 +7946,7 @@ mod tests {
             panic!()
         };
         assert_eq!(child.total_width, parent.width - 16.0);
-        assert_eq!(child.column_widths, vec![77.5, 46.5]);
+        assert_widths(&child.column_widths, &[76.27, 47.73]);
         for (cell, width) in child.rows[0].cells.iter().zip(&child.column_widths) {
             assert_eq!(cell.width, *width);
         }
@@ -8030,6 +8069,158 @@ mod tests {
             measure_table_column_widths(&table, 250.0, &config),
             vec![100.0, 100.0]
         );
+    }
+
+    fn stated_table(layout: &str, mode: u8, width: f64, cells: &[(f64, Value)]) -> Value {
+        json!({
+            "kind":"table","id":"table","tableLayout":layout,"widthType":"dxa","width":width,
+            "compatibilityMode":mode,"cellMarginLeft":7.2,"cellMarginRight":7.2,
+            "columnWidths":cells.iter().map(|(width, _)| width / 15.0).collect::<Vec<_>>(),
+            "rows":[{"id":0,"cells":cells.iter().enumerate().map(|(id, (width, block))| json!({
+                "id":id,"widthType":"dxa","widthValue":width,"blocks":[block],
+                "padding":{"left":7.2,"right":7.2,"top":0,"bottom":0}
+            })).collect::<Vec<_>>()}]
+        })
+    }
+
+    fn stated_text(text: &str) -> Value {
+        json!({"kind":"paragraph","id":text,"runs":[{"kind":"text","text":text}]})
+    }
+
+    fn measured_columns(table: &Value, content_width: f64) -> (Vec<f64>, TableExtent) {
+        let mut table: TableBlock = serde_json::from_value(table.clone()).unwrap();
+        let outer = measure_table(&mut table, content_width, &autofit_repro_config()).unwrap();
+        let BlockExtent::Table(inner) = &outer.rows[0].cells[0].blocks[0] else {
+            panic!()
+        };
+        (outer.column_widths.clone(), inner.clone())
+    }
+
+    fn assert_widths(actual: &[f64], expected: &[f64]) {
+        assert!(
+            actual.len() == expected.len()
+                && actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| (a - b).abs() < 0.01),
+            "{actual:?}, expected {expected:?}"
+        );
+    }
+
+    #[test]
+    fn a_nested_table_that_fills_its_cell_leaves_the_outer_columns_alone() {
+        crate::with_private_measure_fonts(|| {
+            for (mode, width) in [(15, 4572.0), (14, 4572.0), (14, 4788.0)] {
+                let half = width / 2.0;
+                let inner = stated_table(
+                    "autofit",
+                    mode,
+                    width,
+                    &[(half, stated_text("one")), (half, stated_text("two"))],
+                );
+                let outer = stated_table(
+                    "autofit",
+                    mode,
+                    9576.0,
+                    &[(4788.0, inner), (4788.0, stated_text("neighbour"))],
+                );
+                let (columns, inner) = measured_columns(&outer, 638.4);
+                assert_widths(&columns, &[319.2, 319.2]);
+                assert_widths(&inner.column_widths, &[half / 15.0; 2]);
+            }
+        });
+    }
+
+    #[test]
+    fn a_nested_table_reaches_no_further_than_the_margin_of_its_cell() {
+        crate::with_private_measure_fonts(|| {
+            let inner = stated_table("autofit", 14, 4788.0, &[(4788.0, stated_text("one"))]);
+            let mut outer = stated_table(
+                "autofit",
+                14,
+                9576.0,
+                &[(4788.0, inner), (4788.0, stated_text("neighbour"))],
+            );
+            outer["rows"][0]["cells"][0]["padding"]["right"] = json!(0);
+            let (columns, inner) = measured_columns(&outer, 638.4);
+            assert_widths(&columns, &[319.2, 319.2]);
+            assert_widths(&inner.column_widths, &[319.2]);
+            outer["tableLayout"] = json!("fixed");
+            outer["rows"][0]["cells"][0]["padding"]["left"] = json!(14.4);
+            let (columns, inner) = measured_columns(&outer, 638.4);
+            assert_widths(&columns, &[319.2, 319.2]);
+            assert_widths(&inner.column_widths, &[312.0]);
+        });
+    }
+
+    #[test]
+    fn a_narrowed_nested_table_keeps_its_longest_word() {
+        crate::with_private_measure_fonts(|| {
+            let cells = [
+                (1500.0, stated_text("Acknowledgement")),
+                (2500.0, stated_text("ok")),
+            ];
+            let inner = stated_table("autofit", 15, 4000.0, &cells);
+            let outer = stated_table(
+                "fixed",
+                15,
+                6000.0,
+                &[(3000.0, inner), (3000.0, stated_text("neighbour"))],
+            );
+            let (_, inner) = measured_columns(&outer, 638.4);
+            assert_widths(&inner.column_widths, &[145.14, 40.46]);
+            let BlockExtent::Paragraph(word) = &inner.rows[0].cells[0].blocks[0] else {
+                panic!()
+            };
+            assert_eq!(word.lines.len(), 1);
+            let mut alone: TableBlock =
+                serde_json::from_value(stated_table("autofit", 15, 2784.0, &cells)).unwrap();
+            let alone = measure_table(&mut alone, 185.6, &autofit_repro_config()).unwrap();
+            assert_widths(&inner.column_widths, &alone.column_widths);
+        });
+    }
+
+    #[test]
+    fn a_wide_nested_table_leaves_room_for_the_words_of_a_narrow_one() {
+        crate::with_private_measure_fonts(|| {
+            let narrow = stated_table(
+                "autofit",
+                15,
+                2250.0,
+                &[(2250.0, stated_text("Acknowledgement"))],
+            );
+            let wide = stated_table("autofit", 15, 9000.0, &[(9000.0, stated_text("ok"))]);
+            let outer = stated_table("autofit", 15, 6000.0, &[(3000.0, narrow), (3000.0, wide)]);
+            let (columns, inner) = measured_columns(&outer, 400.0);
+            assert_widths(&[columns.iter().sum()], &[400.0]);
+            let BlockExtent::Paragraph(word) = &inner.rows[0].cells[0].blocks[0] else {
+                panic!()
+            };
+            assert_eq!(word.lines.len(), 1, "{columns:?}");
+        });
+    }
+
+    #[test]
+    fn only_autofit_outer_tables_size_their_columns_for_a_nested_table() {
+        crate::with_private_measure_fonts(|| {
+            let inner = |width| stated_table("autofit", 15, width, &[(width, stated_text("x"))]);
+            let mut fixed = stated_table(
+                "fixed",
+                15,
+                6000.0,
+                &[(3000.0, inner(2000.0)), (3000.0, stated_text("neighbour"))],
+            );
+            fixed["columnWidths"] = json!([2000.0 / 15.0, 4000.0 / 15.0]);
+            assert_widths(&measured_columns(&fixed, 638.4).0, &[133.33, 266.67]);
+            let mut percentage = stated_table(
+                "autofit",
+                15,
+                5000.0,
+                &[(4680.0, inner(5400.0)), (4680.0, stated_text("neighbour"))],
+            );
+            percentage["widthType"] = json!("pct");
+            assert_widths(&measured_columns(&percentage, 624.0).0, &[374.4, 249.6]);
+        });
     }
 
     #[test]
