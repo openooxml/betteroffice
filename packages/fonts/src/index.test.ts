@@ -280,6 +280,8 @@ describe('resolution', () => {
     expect(resolveLastResortFace('Verdana', true, false).file).toBe('Montserrat-Bold.ttf.zst');
     expect(resolveLastResortFace('Trebuchet MS', false, false).file).toBe('Carlito-Regular.ttf.zst');
     expect(resolveLastResortFace('Gill Sans MT', false, false).file).toBe('Carlito-Regular.ttf.zst');
+    expect(resolveLastResortFace('Aptos Narrow', true, false, 'word').file).toBe('Carlito-Bold.ttf.zst');
+    expect(resolveLastResortFace('Aptos', false, false, 'word').file).toBe('LiberationSans-Regular.ttf.zst');
   });
 
   test('a width-matched substitute keeps the digit advance of the family it draws', () => {
