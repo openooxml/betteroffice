@@ -1,6 +1,7 @@
 import { partText, rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { unzipContainer } from '../docx/wasm';
 import type { BlockContent, Document } from '../types/document';
+import { mainDocument } from './headerFooterSave';
 
 const KINDS = [['footnotes', 'footnote'], ['endnotes', 'endnote']] as const;
 
@@ -21,10 +22,20 @@ function modelReferences(content: readonly BlockContent[]): Set<string> {
 const packageParts = (bytes: ArrayBuffer | undefined) =>
   bytes ? new Map(Object.entries(unzipContainer(new Uint8Array(bytes)))) : new Map<string, Uint8Array>();
 
-/** Whether a part of `parts` other than the notes parts refers to a note. */
+const notesPart = (bytes: ArrayBuffer | undefined, key: string) => (bytes && mainDocument(bytes).partOf(key)) ?? `word/${key}.xml`;
+
+/** The ids of every footnote in the package `opened`, the separators included. */
+export function openedFootnoteIds(opened: ArrayBuffer | undefined): number[] {
+  if (!opened) return [];
+  const { text, partOf } = mainDocument(opened);
+  const path = partOf('footnotes');
+  return path ? [...text(path).matchAll(/<(?:[\w.-]+:)?footnote\s[^>]*?\bid\s*=\s*["'](-?\d+)["']/g)].map(([, id]) => Number(id)) : [];
+}
+
+/** Whether a part of `parts` other than the notes parts refers to a note. The glossary has notes of its own. */
 function refersTo(parts: ReadonlyMap<string, Uint8Array>, name: string, id: number): boolean {
   const reference = new RegExp(`<(?:[\\w.-]+:)?${name}Reference\\s[^>]*?\\bid\\s*=\\s*["']${id}["']`);
-  return [...parts].some(([path, bytes]) => /^word\/[^/]+\.xml$/.test(path) && !/^word\/(?:foot|end)notes\.xml$/.test(path) &&
+  return [...parts].some(([path, bytes]) => /\.xml$/i.test(path) && !/(?:^|\/)(?:glossary\/.*|(?:foot|end)notes\.xml)$/i.test(path) &&
     reference.test(partText(bytes) ?? ''));
 }
 
@@ -42,19 +53,21 @@ export function withoutUnreferencedNotes(saved: ArrayBuffer, document: Document,
   const referred = modelReferences(pkg.document.content);
   const missing = KINDS.flatMap(([key, name]) => [...known]
     .filter(note => note.startsWith(`${name}:`) && !referred.has(note))
-    .map(note => ({ part: `word/${key}.xml`, name, id: Number(note.slice(name.length + 1)) })));
+    .map(note => ({ key, name, id: Number(note.slice(name.length + 1)) })));
   if (!missing.length) return saved;
   const parts = packageParts(saved);
   const source = packageParts(opened);
   let changed = false;
-  for (const { part, name, id } of missing) {
+  const paths = new Map(KINDS.map(([key]) => [key, { saved: notesPart(saved, key), opened: notesPart(opened, key) }]));
+  for (const { key, name, id } of missing) {
+    const path = paths.get(key)!;
     if (refersTo(parts, name, id)) continue;
     const note = new RegExp(`<((?:[\\w.-]+:)?${name})(?=\\s)(?:[^>]*?\\s)?(?:[\\w.-]+:)?id\\s*=\\s*["']${id}["'][^>]*?(?:/>|>[\\s\\S]*?</\\1\\s*>)`);
-    if (note.test(partText(source.get(part)) ?? '') && !refersTo(source, name, id)) continue;
-    const before = partText(parts.get(part)) ?? '';
+    if (note.test(partText(source.get(path.opened)) ?? '') && !refersTo(source, name, id)) continue;
+    const before = partText(parts.get(path.saved)) ?? '';
     const after = before.replace(note, '');
     if (after === before) continue;
-    parts.set(part, toBytes(after));
+    parts.set(path.saved, toBytes(after));
     changed = true;
   }
   return changed ? rezipPartsToArrayBuffer(parts) : saved;

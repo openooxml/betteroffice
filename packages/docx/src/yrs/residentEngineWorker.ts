@@ -579,6 +579,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
+    if (kind === 'insertFootnote') await engine.loadFootnoteIds();
     const result = await applyCommand(prepared, context);
     if (!fontRequirementsHinted && ((result.status === 'applied' && commandMayNeedNewFonts(kind, payload)) ||
       (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {

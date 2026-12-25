@@ -222,6 +222,9 @@ export type ResidentEngineSession = Pick<
   /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
   storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
+  /** The ids of every footnote in the opened package, the separators included; empty until `loadFootnoteIds` has run. */
+  readonly openedFootnoteIds: readonly number[];
+  loadFootnoteIds(): Promise<void>;
   partStory(relationshipId: string): string;
   partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
   propertyDocument(): Document;
@@ -421,6 +424,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
   const savedNotes = new Set<string>();
+  let footnoteIds: { opened: ArrayBuffer | undefined; ids: number[] } | null = null;
   /** What `save` writes, without references to new headers and footers whose part is gone, and without notes whose reference is. Later saves start from what `save` wrote. */
   const withoutMissingReferences = async (record: ResidentSaveRecord, save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
     const written = await save();
@@ -795,6 +799,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const changed = session.set_section_margins(section, JSON.stringify(margins));
       if (changed) { marginsTouched = true; sectionLayout = sectionSnapshot = null; projectionStories.add('body'); }
       return changed;
+    },
+    get openedFootnoteIds() { return footnoteIds?.opened === partBase?.originalBuffer ? footnoteIds?.ids ?? [] : []; },
+    loadFootnoteIds: async () => {
+      const opened = partBase?.originalBuffer;
+      if (footnoteIds?.opened !== opened || !footnoteIds) footnoteIds = { opened, ids: (await import('./noteSave')).openedFootnoteIds(opened) };
     },
     propertyDocument: hostDocument,
     setPropertyDocument: input => {

@@ -51,10 +51,10 @@ export function footnoteReferenceAt(engine: ResidentEngineSession, at: YrsLoc): 
   return null;
 }
 
-/** Adds an empty footnote with its reference at `at`, and returns the note and its caret. */
+/** Adds an empty footnote with its reference at `at`, and returns the note and its caret. Takes a free id once `engine.loadFootnoteIds` has run. */
 export function insertFootnote(engine: ResidentEngineSession, at: YrsLoc): { target: ResidentPartTarget; caret: YrsLoc } {
   const taken = engine.geometryReader.storyIds().filter(story => story.startsWith('fn:')).map(story => Number(story.split(':')[1]));
-  const noteId = Math.max(0, ...(engine.partDocument().package.footnotes ?? []).map(note => note.id), ...taken) + 1;
+  const noteId = Math.max(0, ...(engine.partDocument().package.footnotes ?? []).map(note => note.id), ...engine.openedFootnoteIds, ...taken) + 1;
   const target = { kind: 'footnote', section: 'final', page: 0, noteId } as const;
   const document = ensurePartDocument(engine, { ...target, expectVersion: '' })!;
   const reference = noteStyleId(document, 'footnote reference');
