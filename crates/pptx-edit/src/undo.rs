@@ -133,7 +133,32 @@ pub struct HistoryReceipt {
 #[derive(Default)]
 struct HistoryState {
     owners: HashMap<String, String>,
+    comment_slides: HashMap<String, String>,
+    /// Whether two slides have claimed the same id, which `owners` cannot tell.
+    shared_ids: bool,
     receipt: Option<HistoryReceipt>,
+    unpublished: Option<Unpublished>,
+}
+
+#[cfg(any(feature = "engine", test))]
+impl HistoryState {
+    /// Returns whether `slide_id` owned `id` already.
+    fn claim(&mut self, id: String, slide_id: &str) -> bool {
+        let previous = self.owners.insert(id, slide_id.to_owned());
+        let same = previous.as_deref() == Some(slide_id);
+        self.shared_ids |= previous.is_some() && !same;
+        same
+    }
+}
+
+/// What changed since the deck was last published; the slide order, size and comments go out whole.
+#[cfg(any(feature = "engine", test))]
+#[derive(Default)]
+struct Unpublished {
+    every_slide: bool,
+    slides: BTreeSet<String>,
+    /// Shapes and stories that no slide was known to own when they changed.
+    unowned: BTreeSet<String>,
 }
 
 #[cfg(any(feature = "engine", test))]
@@ -144,15 +169,9 @@ struct HistoryObserver {
 
 #[cfg(any(feature = "engine", test))]
 fn index_shape<T: ReadTxn>(txn: &T, state: &mut HistoryState, shape_id: &str, slide_id: &str) {
-    if state
-        .owners
-        .insert(shape_id.to_owned(), slide_id.to_owned())
-        .as_deref()
-        == Some(slide_id)
-    {
-        return;
+    if !state.claim(shape_id.to_owned(), slide_id) {
+        refresh_shape(txn, state, shape_id, slide_id);
     }
-    refresh_shape(txn, state, shape_id, slide_id);
 }
 
 #[cfg(any(feature = "engine", test))]
@@ -165,9 +184,9 @@ fn refresh_shape<T: ReadTxn>(txn: &T, state: &mut HistoryState, shape_id: &str, 
     };
     for story in stories {
         if let Ok(key) = crate::table::storage_key(txn, &story) {
-            state.owners.insert(key, slide_id.to_owned());
+            state.claim(key, slide_id);
         }
-        state.owners.insert(story, slide_id.to_owned());
+        state.claim(story, slide_id);
     }
     let Ok(children) = crate::deck::map_string_array(&shape, txn, "children") else {
         return;
@@ -183,7 +202,7 @@ fn index_slide<T: ReadTxn>(txn: &T, state: &mut HistoryState, slide_id: &str) {
         return;
     };
     if let Ok(order) = crate::deck::slide_shape_order(&slide, txn) {
-        for id in crate::deck::live_shape_order(&order, txn).unwrap_or_default() {
+        for id in crate::deck::string_array_ref(&order, txn) {
             index_shape(txn, state, &id, slide_id);
         }
     }
@@ -206,7 +225,7 @@ impl DeckSession {
                 && let Some(slide_id) = crate::deck::map_string(&map, &txn, "slideId")
                 && crate::deck::slide_ref(&txn, &slide_id).is_ok()
             {
-                initial.owners.insert(id.to_owned(), slide_id);
+                initial.comment_slides.insert(id.to_owned(), slide_id);
             }
         }
         let state = Arc::new(Mutex::new(initial));
@@ -225,7 +244,12 @@ impl DeckSession {
                     }
                 }
                 for key in keys {
-                    let previous_owner = state.owners.get(&key).cloned();
+                    let known = if root == COMMENTS {
+                        &state.comment_slides
+                    } else {
+                        &state.owners
+                    };
+                    let previous_owner = known.get(&key).cloned();
                     let owner = match root {
                         SLIDES => Some(key.clone()),
                         COMMENTS => txn
@@ -236,6 +260,18 @@ impl DeckSession {
                             .or_else(|| previous_owner.clone()),
                         _ => previous_owner.clone(),
                     };
+                    if let Some(changes) = &mut state.unpublished {
+                        match (&owner, root) {
+                            (_, COMMENTS) => {}
+                            (_, META) => changes.every_slide = true,
+                            (Some(id), _) => {
+                                changes.slides.insert(id.clone());
+                            }
+                            (None, _) => {
+                                changes.unowned.insert(key.clone());
+                            }
+                        }
+                    }
                     if let Some(receipt) = &mut state.receipt {
                         if root == META {
                             if key == "widthEmu" || key == "heightEmu" {
@@ -263,7 +299,7 @@ impl DeckSession {
                         if root == SHAPES {
                             refresh_shape(txn, &mut state, &key, &id);
                         } else if root == COMMENTS {
-                            state.owners.insert(key, id);
+                            state.comment_slides.insert(key, id);
                         }
                     }
                 }
@@ -283,6 +319,33 @@ impl DeckSession {
             _subscriptions: subscriptions,
         });
         Ok(())
+    }
+
+    /// The slides that changed since `mark_published`, or `None` when any slide may have.
+    pub(crate) fn unpublished_slides(&self) -> EditResult<Option<BTreeSet<String>>> {
+        self.enable_history_receipts()?;
+        let undo = self.undo.borrow();
+        let state = undo.history.as_ref().unwrap().state.lock().unwrap();
+        let Some(changes) = &state.unpublished else {
+            return Ok(None);
+        };
+        if changes.every_slide || state.shared_ids {
+            return Ok(None);
+        }
+        let owners = changes.unowned.iter().map(|key| state.owners.get(key));
+        Ok(changes
+            .slides
+            .iter()
+            .map(Some)
+            .chain(owners)
+            .map(Option::<&String>::cloned)
+            .collect())
+    }
+
+    pub(crate) fn mark_published(&self) {
+        if let Some(history) = &self.undo.borrow().history {
+            history.state.lock().unwrap().unpublished = Some(Unpublished::default());
+        }
     }
 
     pub fn history_step(&self, redo: bool) -> EditResult<HistoryReceipt> {
