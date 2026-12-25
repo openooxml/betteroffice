@@ -219,11 +219,22 @@ interface PeerlessEntry {
 
 interface PeerlessGate {
   preservesMerges?: boolean;
+  /** The entries its operation sent. */
+  sent: PeerlessEntry[];
   settled: Promise<unknown>;
   run(): void | Promise<void>;
   reject(error: unknown): void;
   recoveryInput?(): PeerlessWorkerCommandInput | null;
 }
+
+type PeerlessSent = Pick<PeerlessEntry, 'ticket'> & Partial<Pick<PeerlessEntry, 'input'>>;
+
+/** A change of cell or sheet: it carries nothing of the user's own. */
+const isMove = (input?: PeerlessWorkerCommandInput | null) => input?.kind === 'select' || input?.kind === 'setActiveSheet';
+
+/** Whether the worker refused this very entry, rather than cancelling it with another. */
+const refusedItself = ({ ticket }: PeerlessSent, error: PeerlessWorkerCommandRefusal) =>
+  error.status.status === 'refused' && error.status.seq === ticket.seq;
 
 interface PeerlessInputBarrier {
   ticket?: PeerlessWorkerCommandTicket;
@@ -287,6 +298,8 @@ export function createPeerlessWorkerInputCoordinator(
   let wasPending = false;
   let pendingDrain: object | undefined;
   let insertion: number | null = null;
+  let sending: PeerlessEntry[] | undefined;
+  let preceding: PeerlessSent[] = [];
   let admittedReadOnly: boolean | null = null;
   let admittedAfter: { last: PeerlessWorkerCommandTicket | null;
     boundary: PeerlessWorkerCommandTicket | null } | undefined;
@@ -330,6 +343,10 @@ export function createPeerlessWorkerInputCoordinator(
   };
   const cancel = (entry: PeerlessEntry, error: unknown) => {
     if (entry.ticket.outcome || entry.ticket.failure) return;
+    if (error instanceof PeerlessWorkerCommandRefusal && error.code === 'sheet-protected') {
+      error = new PeerlessWorkerCommandRefusal({ ...error.status, status: 'cancelled', reason: 'dependency-refused' },
+        entry.target, entry.draft, entry.input);
+    }
     entry.ticket.failure = { error };
     if (boundary === entry.ticket) boundary = undefined;
     if (last === entry.ticket) last = undefined;
@@ -456,10 +473,13 @@ export function createPeerlessWorkerInputCoordinator(
       entry.ticket.failure = { error };
       if (boundary === entry.ticket) boundary = undefined;
       if (last === entry.ticket) last = undefined;
-      // Text refused by sheet protection can never be written: it is dropped, so it does not block later saves.
-      if (status.status === 'refused' && entry.draft && error.code !== 'sheet-protected') {
-        rejected = [...rejected.filter((value) => !sameCell(value, entry.draft!)), entry.draft].slice(-maxQueued);
-        if (!draft) draft = entry.draft;
+      if (status.status === 'refused' && entry.draft) {
+        rejected = rejected.filter((value) => !sameCell(value, entry.draft!));
+        // Text refused by sheet protection can never be written: it is dropped, so it does not block saves.
+        if (error.code !== 'sheet-protected') {
+          rejected = [...rejected, entry.draft].slice(-maxQueued);
+          if (!draft) draft = entry.draft;
+        }
       }
       entry.result.reject(error);
       emit({ type: status.status, seq: status.seq, target: entry.target, draft: entry.draft, status });
@@ -656,6 +676,7 @@ export function createPeerlessWorkerInputCoordinator(
         return previous.ticket;
       }
       enqueue(entry);
+      sending?.push(entry);
       last = ticket;
       if (fence) boundary = ticket;
       pump();
@@ -776,16 +797,24 @@ export function createPeerlessWorkerInputCoordinator(
           retainInput(sealed);
         }
       }
-      const ahead = [...outstanding.values(), ...queue.slice(0, insertion ?? queue.length)
-        .filter((entry): entry is PeerlessEntry => 'ticket' in entry)]
-        .map((entry) => entry.ticket.result);
-      if (input.ticket) ahead.push(input.ticket.result);
+      const sent: PeerlessEntry[] = [];
+      const queued = queue.slice(0, insertion ?? queue.length);
+      const gates = [blocked, ...queued].filter((entry): entry is PeerlessGate => entry !== null && !('ticket' in entry));
+      const ahead: PeerlessSent[] =
+        [...outstanding.values(), ...queued.filter((entry): entry is PeerlessEntry => 'ticket' in entry)];
+      if (input.ticket) ahead.push({ ticket: input.ticket });
+      const inherited = preceding;
+      const before = () => [...inherited, ...ahead, ...gates.flatMap((gate) => gate.sent)];
       const invoke = () => {
         if (lease !== cycle) throw new XlsxCommandAdmissionError('document-replaced');
         check();
         const previous = admittedReadOnly;
         const previousAfter = admittedAfter;
+        const previousSending = sending;
+        const previousPreceding = preceding;
         admittedReadOnly = readOnly;
+        sending = sent;
+        preceding = before();
         const dependency = sealed ?? input.ticket ?? previousInput?.ticket;
         admittedAfter = dependency ? { last: dependency, boundary: dependency } : after;
         try {
@@ -795,13 +824,23 @@ export function createPeerlessWorkerInputCoordinator(
             result.resolve(value);
           }, result.reject);
           return fence === true || fence === 'settled' || fence === 'read' ? Promise.resolve(value).then(() => {}) : undefined;
-        } finally { admittedReadOnly = previous; admittedAfter = previousAfter; }
+        } finally { admittedReadOnly = previous; admittedAfter = previousAfter; sending = previousSending; preceding = previousPreceding; }
       };
       const fencedInvoke = async () => {
-        const earlier = [...ahead, ...[...outstanding.values()].map((entry) => entry.ticket.result)];
-        if (fence === 'settled' || fence === 'read') await lease.wait(Promise.allSettled(earlier));
+        const earlier = [...ahead, ...outstanding.values()];
+        if (fence === 'settled' || fence === 'read') await lease.wait(Promise.allSettled(earlier.map(({ ticket }) => ticket.result)));
         else {
-          await lease.wait(Promise.all(earlier));
+          // Text sheet protection refused, and a move cancelled with the entry before it, hold nothing back.
+          await lease.wait(Promise.all(earlier.map((entry) => entry.ticket.result.catch((error) => {
+            const passes = error instanceof PeerlessWorkerCommandRefusal && (refusedItself(entry, error)
+              ? error.code === 'sheet-protected' && (entry.input?.kind ?? 'editCell') === 'editCell' : isMove(entry.input));
+            if (!passes) throw error;
+          }))));
+          // An entry cancelled with the one before it may never have been outstanding.
+          for (const entry of before()) {
+            const error = entry.ticket.failure?.error;
+            if (error instanceof PeerlessWorkerCommandRefusal && !refusedItself(entry, error) && !isMove(entry.input)) throw error;
+          }
           if (rejected.length) throw refusals.get(rejected[0]) ?? new XlsxCommandAdmissionError('input-failed');
         }
         const previousPumping = pumping;
@@ -813,7 +852,7 @@ export function createPeerlessWorkerInputCoordinator(
         finally { insertion = previousInsertion; pumping = previousPumping; }
         await completion;
       };
-      enqueue({ preservesMerges, settled: result.promise, reject: result.reject, recoveryInput: () => {
+      enqueue({ preservesMerges, sent, settled: result.promise, reject: result.reject, recoveryInput: () => {
         if (!composition || compositionSubmitted || readOnly ||
           (input.ticket as PeerlessTicket | undefined)?.failure ||
           (previousInput?.ticket as PeerlessTicket | undefined)?.failure) return null;
@@ -851,7 +890,7 @@ export function createPeerlessWorkerInputCoordinator(
               sealed ??= previousInput?.ticket;
               reserved!.resolve(sealed?.result ?? { seq: 0, status: 'noop', committed: false });
               input.composition = undefined;
-              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput),
+              if (fence) enqueue({ preservesMerges: fence === 'read' || Boolean(reservedInput), sent,
                 settled: result.promise, run: fencedInvoke, reject: result.reject });
               else invoke();
             } finally {
