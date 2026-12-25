@@ -584,6 +584,21 @@ describe('editor command binding', () => {
     expect(inserted).toHaveLength(2);
   });
 
+  test('a shape reports what the engine refuses', async () => {
+    const { session } = await newSession();
+    const editor = mount(session);
+    const commands: unknown[] = [];
+    editor.bridge.command = (command: unknown) => commands.push(command) > 0;
+    const shape = { preset: 'rect', width: 914400, height: 457200 } as const;
+    expect(code(await editor.store.execute('insertShape', shape))).toBe('executed');
+    expect(code(await editor.store.execute('setShape', { id: '4', width: 9525 }))).toBe('executed');
+    expect(commands).toEqual([{ type: 'insertShape', shape }, { type: 'setShape', id: '4', change: { width: 9525 } }]);
+    const message = 'invalid shape: wrap needs a position';
+    editor.bridge.command = () => { throw message; };
+    expect(await editor.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+    expect(await editor.store.execute('setShape', { wrap: 'square' })).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+  });
+
   test('replace finds its target again after preceding input and refuses a moved one', async () => {
     const { session, paraId } = await newSession('foo bar foo');
     const editor = mount(session);

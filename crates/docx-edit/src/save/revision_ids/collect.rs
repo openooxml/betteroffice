@@ -1351,6 +1351,8 @@ record!(docx_parse::numbering::AbstractNumbering {
     name,
 } skip { abstract_num_id });
 
+record!(docx_parse::paragraph_patch::AtomEditV1 { payload } skip { at });
+
 record!(docx_parse::paragraph_patch::AttrDeltaV1 {
     path,
     before,
@@ -1773,6 +1775,7 @@ record!(docx_parse::paragraph_patch::ParagraphPatchV1 {
     session_key => "sessionKey",
     seed,
     control_text => "controlText",
+    atom_edits => "atomEdits",
     text_edits => "textEdits",
     run_edits => "runEdits",
     para_deltas => "paraDeltas",

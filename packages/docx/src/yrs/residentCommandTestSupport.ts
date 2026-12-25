@@ -117,7 +117,7 @@ export async function openCommandEngine(
     [range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset];
   const methods: Pick<YrsSession,
     'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' |
-    'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' |
+    'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' |
     'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' |
     'beginUndoCapture' | 'canUndo' | 'canRedo'
   > = {
@@ -132,6 +132,11 @@ export async function openCommandEngine(
     insertText: (at, text, author) => JSON.parse(raw.insert_text(at.story, at.paraId, at.offset, text, author?.name, author?.date)),
     insertLineBreak: (at, author) => JSON.parse(raw.insert_line_break(at.story, at.paraId, at.offset, author?.name, author?.date)),
     replaceRange: (range, text, author) => JSON.parse(raw.replace_range(...args(range), text, author?.name, author?.date)),
+    insertShape: (range, shape, author) => JSON.parse(raw.insert_shape(...args(range), JSON.stringify(shape), author?.name, author?.date)),
+    setShape: (target, change) => 'id' in target ? raw.set_shape(target.id, JSON.stringify(change))
+      : raw.set_shape_at(target.story, target.paraId, target.offset, JSON.stringify(change)),
+    shapeProperties: (target) => JSON.parse('id' in target ? raw.shape_properties(target.id)
+      : raw.shape_properties_at(target.story, target.paraId, target.offset)),
     deleteRange: (range, author) => JSON.parse(raw.delete_range(...args(range), author?.name, author?.date)),
     splitParagraph: (at, author) => JSON.parse(raw.split_paragraph(at.story, at.paraId, at.offset, author?.name, author?.date)),
     toggleMark: (range, mark, suggesting) => JSON.parse(raw.toggle_mark(...args(range), JSON.stringify(mark), suggesting?.name, suggesting?.date)),

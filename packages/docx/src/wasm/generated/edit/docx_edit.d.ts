@@ -631,6 +631,12 @@ export class EditSession {
      */
     insert_section_break(story: string, para_id: string, offset: number, break_type: string): void;
     /**
+     * Puts a shape in place of a range. `shape_json` holds `preset`, `width` and `height`, and
+     * optionally `fill`, `outline`, `text`, `position` and `wrap`, with lengths in EMU. The
+     * receipt is that of `insert_image`. Errors, before anything changes, when it is not valid.
+     */
+    insert_shape(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, shape_json: string, author_name?: string | null, author_date?: string | null): string;
+    /**
      * Inserts a `rows` x `columns` table at `(story, para_id, offset)`,
      * creating one story per cell. Errors when either dimension is zero.
      */
@@ -1358,6 +1364,17 @@ export class EditSession {
      */
     set_selection(story: string, anchor_para: string, anchor_offset: number, head_para: string, head_offset: number): void;
     /**
+     * Changes the shape with a drawing ID. `change_json` holds any of `width`, `height`,
+     * `position`, `wrap`, `fill` and `outline`, with lengths in EMU; the rest stays. Always a
+     * plain local edit. Errors, before anything changes, when it is not valid or cannot be saved
+     * whole.
+     */
+    set_shape(shape_id: string, change_json: string): void;
+    /**
+     * [`EditSession::set_shape`] for the shape at `(story, para_id, offset)`.
+     */
+    set_shape_at(story: string, para_id: string, offset: number, change_json: string): void;
+    /**
      * Sets language slots; no style ID selects document defaults. Null clears a slot.
      */
     set_style_language(style_id: string | null | undefined, slots_json: string): boolean;
@@ -1398,6 +1415,14 @@ export class EditSession {
      * skipped. See [`EditingDoc::settle_revisions`].
      */
     settle_revisions_json(request: string): string;
+    /**
+     * The current values of what [`EditSession::set_shape`] changes, as JSON.
+     */
+    shape_properties(shape_id: string): string;
+    /**
+     * [`EditSession::shape_properties`] for the shape at `(story, para_id, offset)`.
+     */
+    shape_properties_at(story: string, para_id: string, offset: number): string;
     /**
      * Splits the cell `at_json` ([`CellLoc`]) covers into a `rows` x
      * `columns` grid; the original story stays in the top-left slot and every
@@ -2052,6 +2077,7 @@ export interface InitOutput {
     readonly editsession_insert_page_break: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
     readonly editsession_insert_row: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly editsession_insert_section_break: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly editsession_insert_shape: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_insert_table: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
     readonly editsession_insert_table_fragment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
     readonly editsession_insert_text: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
@@ -2178,6 +2204,8 @@ export interface InitOutput {
     readonly editsession_set_row_height: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_set_section_margins: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_set_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+    readonly editsession_set_shape: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly editsession_set_shape_at: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly editsession_set_style_language: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_set_table_properties: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_table_width: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -2186,6 +2214,8 @@ export interface InitOutput {
     readonly editsession_set_update_observer: (a: number, b: any) => [number, number];
     readonly editsession_set_windowed_incremental_builds: (a: number, b: number) => void;
     readonly editsession_settle_revisions_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_shape_properties: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_shape_properties_at: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly editsession_split_cell: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_split_paragraph: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly editsession_start_update_event_observation: (a: number) => [number, number];

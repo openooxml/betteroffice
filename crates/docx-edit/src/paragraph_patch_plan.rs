@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use docx_parse::StructuredFieldContent;
 use docx_parse::paragraph_patch::{
-    AttrDeltaV1, Attrs, DonorV1, InheritanceStateV1, InheritanceV1, InsertedTextV1,
+    AtomEditV1, AttrDeltaV1, Attrs, DonorV1, InheritanceStateV1, InheritanceV1, InsertedTextV1,
     LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode, RunEditV1, SeedV1, SlotV1, TextEditV1,
     UnitV1, canonical_json_v1, result_sha256, unit_sha256,
 };
@@ -1574,6 +1574,83 @@ fn widens(changes: &[AttrDeltaV1]) -> bool {
     })
 }
 
+/// Gives each shape in `before` the payload it was changed to, so that the rest of the plan sees
+/// it as unchanged. Returns those changes and the units they replaced.
+fn take_changed_shapes(
+    before: &mut [UnitV1],
+    after: &[UnitV1],
+    depth: usize,
+) -> (Vec<AtomEditV1>, Vec<(usize, UnitV1)>) {
+    fn shape(unit: &UnitV1, depth: usize) -> Option<Value> {
+        let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = unit
+        else {
+            return None;
+        };
+        let json = payload.get("shapeJson")?.as_str()?;
+        (atom_kind == "shape")
+            .then(|| docx_parse::json::reparse_scanned_model(json, depth).ok())
+            .flatten()
+    }
+    let mut edits = Vec::new();
+    let mut seeded = Vec::new();
+    for unit in after {
+        let UnitV1::Atom { payload, .. } = unit else {
+            continue;
+        };
+        let kept = |json: &str| json.contains("\"shapeSource\"");
+        if !payload
+            .get("shapeJson")
+            .and_then(Value::as_str)
+            .is_some_and(kept)
+        {
+            continue;
+        }
+        let Some(changed) = shape(unit, depth)
+            .filter(|shape| docx_parse::serializer::shape_edit::kept_shape_source(shape).is_some())
+        else {
+            continue;
+        };
+        let same = |unit: &UnitV1| {
+            shape(unit, depth).is_some_and(|shape| {
+                shape["id"] == changed["id"] && shape["name"] == changed["name"]
+            })
+        };
+        let mut sources = (0..before.len()).filter(|&at| same(&before[at]));
+        let (Some(at), None) = (sources.next(), sources.next()) else {
+            continue;
+        };
+        if after.iter().filter(|unit| same(unit)).count() != 1 {
+            continue;
+        }
+        let offset = before[..at]
+            .iter()
+            .map(|unit| match unit {
+                UnitV1::Text { text, .. } => text.encode_utf16().count() as u32,
+                UnitV1::Atom { .. } => 1,
+            })
+            .sum();
+        let original = before[at].clone();
+        let UnitV1::Atom {
+            payload: current, ..
+        } = &mut before[at]
+        else {
+            continue;
+        };
+        if current == payload {
+            continue;
+        }
+        current.clone_from(payload);
+        edits.push(AtomEditV1 {
+            at: offset,
+            payload: payload.clone(),
+        });
+        seeded.push((at, original));
+    }
+    (edits, seeded)
+}
+
 fn pure_control_fill(before: &Snapshot, after: &Snapshot) -> Option<String> {
     if before.properties != after.properties
         || before.carriers != after.carriers
@@ -1658,10 +1735,12 @@ fn plan_paragraph_inner(
     widened: &Cell<bool>,
     proof: Option<&Proof>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
-    let before = snapshot(seeded)
+    let mut before = snapshot(seeded)
         .map_err(|detail| context.legacy(PatchErrorCode::UnsupportedKey, detail))?;
     let mut after =
         snapshot(live).map_err(|detail| context.legacy(PatchErrorCode::UnsupportedKey, detail))?;
+    let (atom_edits, seeded_shapes) =
+        take_changed_shapes(&mut before.units, &after.units, context.package_depth);
     for key in after
         .carried_properties
         .difference(&before.carried_properties)
@@ -2132,6 +2211,9 @@ fn plan_paragraph_inner(
             .collect(),
         paragraph_mark: seeded_mark,
     };
+    for (at, seeded) in seeded_shapes {
+        before.units[at] = seeded;
+    }
     let seed = SeedV1 {
         inherit,
         unit_sha256: unit_sha256(&before.units),
@@ -2143,6 +2225,7 @@ fn plan_paragraph_inner(
         session_key: context.session_key.to_owned(),
         seed,
         control_text: control_text.clone(),
+        atom_edits,
         text_edits,
         run_edits,
         para_deltas,

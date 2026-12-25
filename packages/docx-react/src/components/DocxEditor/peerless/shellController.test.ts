@@ -564,6 +564,17 @@ test.each(['readRevisions', 'readReview'] as const)('%s flushes input and groups
   expect(read).toHaveBeenCalledWith({ kind });
 });
 
+test('readShape reads the shape with an id, or the selected one, with its version', async () => {
+  const { controller, binding, read } = fixture();
+  const shape = { id: '4', preset: 'rect', width: 9525 };
+  read.mockImplementation((async () => ({ status: 'ok', version: 'read-version', value: shape })) as never);
+  controller.attach(binding);
+  expect(await controller.ref.readShape({ id: '4' })).toEqual({ version: 'read-version', shape } as never);
+  expect(read).toHaveBeenLastCalledWith({ kind: 'shape', id: '4' });
+  await controller.ref.readShape();
+  expect(read).toHaveBeenLastCalledWith({ kind: 'shape', selection: null });
+});
+
 test('readReview reports a controlled comment list with the ranges the document holds', async () => {
   const { controller, binding, read } = fixture();
   const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };

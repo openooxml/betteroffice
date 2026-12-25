@@ -506,6 +506,291 @@ fn refuses_a_new_line_break() {
     refuses_an_unsourced("unsourcedBreak", &session);
 }
 
+const RECTANGLE: &str = r##"{"preset":"roundRect","width":1828800,"height":914400,"fill":"#4472C4","text":"Label","position":{"x":914400,"y":0},"wrap":"square"}"##;
+
+fn insert_shape(
+    session: &EditSessionCore,
+    prefix: &str,
+    start: u32,
+    end: u32,
+    shape: &str,
+    author: Option<&str>,
+) -> Result<String, docx_edit::session::EngineError> {
+    let paragraph = key(session, "body", prefix);
+    session.insert_shape(
+        "body",
+        &paragraph,
+        start,
+        &paragraph,
+        end,
+        shape,
+        author.map(str::to_owned),
+        author.map(|_| DATE.to_owned()),
+    )
+}
+
+fn shapes(session: &EditSessionCore) -> usize {
+    session
+        .story_segments("body")
+        .unwrap()
+        .matches(r#""embedKind":"shape""#)
+        .count()
+}
+
+#[test]
+fn an_inserted_shape_saves_reopens_undoes_and_redoes() {
+    let source = package(&body());
+    let session = open(&source);
+    session.track_undo();
+    let before = session.story_segments("body").unwrap();
+    let present = shapes(&session);
+    insert_shape(&session, "Epsilon", 0, 7, RECTANGLE, None).unwrap();
+    let after = session.story_segments("body").unwrap();
+    let saved = save(&session).bytes;
+    let xml = document_xml(&saved);
+    let paragraph = xml.split(r#"<w:p w14:paraId="1A000005""#).nth(1).unwrap();
+    let paragraph = &paragraph[..paragraph.find("</w:p><w:p").unwrap()];
+    for part in [
+        "<wp:anchor ",
+        r#"<a:prstGeom prst="roundRect">"#,
+        r#"<a:srgbClr val="4472C4"/>"#,
+        "<wp:wrapSquare ",
+        "Label",
+        " plain",
+    ] {
+        assert!(paragraph.contains(part), "{part}: {paragraph}");
+    }
+    assert!(!paragraph.contains("Epsilon"), "{paragraph}");
+    // The other shape, and everything else outside the paragraph, keeps its bytes.
+    let untouched = document_xml(&source);
+    let head = &untouched[..untouched.find(r#"<w:p w14:paraId="1A000005""#).unwrap()];
+    assert!(xml.starts_with(head), "{xml}");
+    let reopened = open(&saved);
+    assert_eq!(shapes(&reopened), present + 1);
+    assert_eq!(save(&reopened).bytes, saved);
+
+    assert!(session.undo());
+    assert_eq!(session.story_segments("body").unwrap(), before);
+    assert_eq!(save(&session).bytes, source);
+    assert!(session.redo());
+    assert_eq!(session.story_segments("body").unwrap(), after);
+}
+
+#[test]
+fn inserted_shapes_get_their_own_drawing_ids() {
+    let session = open(&package(&body()));
+    for prefix in ["Alpha", "Epsilon"] {
+        insert_shape(&session, prefix, 0, 0, RECTANGLE, None).unwrap();
+    }
+    let xml = document_xml(&save(&session).bytes);
+    let ids: Vec<_> = xml
+        .split("<wp:docPr id=\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        3
+    );
+}
+
+#[test]
+fn an_invalid_shape_is_refused_before_the_selection_goes() {
+    let session = open(&package(&body()));
+    let before = session.story_segments("body").unwrap();
+    let error = insert_shape(
+        &session,
+        "Epsilon",
+        0,
+        7,
+        r#"{"preset":"cloudy","width":1,"height":1}"#,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        r#"invalid shape: unknown preset "cloudy""#
+    );
+    assert_eq!(session.story_segments("body").unwrap(), before);
+}
+
+#[test]
+fn a_suggested_shape_saves_as_an_insertion_after_the_deleted_text() {
+    let session = open(&package(&body()));
+    insert_shape(&session, "Epsilon", 0, 7, RECTANGLE, Some(REVIEWER)).unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    let deleted = xml.find("<w:delText").unwrap();
+    let insertion = xml.find("<w:ins ").unwrap();
+    assert!(deleted < insertion, "{xml}");
+    let insertion = &xml[insertion..];
+    assert!(insertion[..insertion.find("</w:ins>").unwrap()].contains("<wps:wsp>"));
+}
+
+#[test]
+fn a_suggested_shape_over_text_is_one_revision() {
+    for accept in [true, false] {
+        let session = open(&package(&body()));
+        let receipt = insert_shape(&session, "Epsilon", 0, 7, RECTANGLE, Some(REVIEWER)).unwrap();
+        let receipt: Value = serde_json::from_str(&receipt).unwrap();
+        let target = serde_json::json!({ "revisionId": receipt["revisionId"] }).to_string();
+        if accept {
+            session.accept_change(&target).unwrap();
+        } else {
+            session.reject_change(&target).unwrap();
+        }
+        let xml = document_xml(&save(&session).bytes);
+        assert!(
+            !xml.contains("<w:del ") && !xml.contains("<w:ins "),
+            "{xml}"
+        );
+        assert_eq!(xml.contains("Epsilon"), !accept, "{xml}");
+        assert_eq!(xml.contains("Label"), accept, "{xml}");
+    }
+}
+
+#[test]
+fn a_text_box_in_a_new_paragraph_saves() {
+    let session = open(&package(&body()));
+    let epsilon = key(&session, "body", "Epsilon");
+    for at in [7, 0] {
+        session
+            .split_paragraph("body", &epsilon, at, None, None)
+            .unwrap();
+    }
+    let source = document_xml(&package(&body()));
+    let text_box = r#"{"preset":"textBox","width":914400,"height":914400,"text":"First"}"#;
+    for prefix in ["Epsilon", " plain"] {
+        insert_shape(&session, prefix, 0, 0, text_box, None).unwrap();
+    }
+    let xml = document_xml(&save(&session).bytes);
+    assert_eq!(xml.matches("<wps:txbx>").count(), 2, "{xml}");
+    let head = &source[..source.find(r#"<w:p w14:paraId="1A000005""#).unwrap()];
+    assert!(xml.starts_with(head) && xml.contains(UNTOUCHED), "{xml}");
+}
+
+#[test]
+fn a_shape_whose_source_cannot_be_read_back_is_refused() {
+    let choice = &ALTERNATE[ALTERNATE.find("<mc:Choice").unwrap()..];
+    let choice = &choice[..choice.find("<mc:Fallback>").unwrap()];
+    let twice = ALTERNATE.replace(choice, &format!("{choice}{choice}"));
+    let unnumbered = twice.replace(r#"id="7" name="Box""#, r#"name="Box""#);
+    for shape in [twice, unnumbered] {
+        let source = package(&body().replace(ALTERNATE, &shape));
+        let session = open(&source);
+        let beta = key(&session, "body", "Beta");
+        let error = session
+            .set_shape_at("body", &beta, 18, r#"{"width":1828800}"#)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid shape: the file holds it in a form that cannot be changed"
+        );
+        assert_eq!(save(&session).bytes, source);
+    }
+}
+
+#[test]
+fn a_shape_from_the_file_changes_in_one_step() {
+    let source = package(&body());
+    let session = open(&source);
+    session.track_undo();
+    let read =
+        || -> Value { serde_json::from_str(&session.shape_properties("7").unwrap()).unwrap() };
+    let before = read();
+    assert_eq!(before["width"], 914_400.0);
+    assert_eq!(before["position"], Value::Null);
+    session.set_shape("7", r#"{"width":914400}"#).unwrap();
+    assert_eq!(save(&session).bytes, source);
+
+    session.set_shape("7", r#"{"width":1828800}"#).unwrap();
+    let after = read();
+    assert_eq!(after["width"], 1_828_800.0);
+    // Any edit in a paragraph with a shape from the file is left to the full write.
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { kind, .. } if kind == "shape"
+    ));
+    assert!(session.undo());
+    assert_eq!(read(), before);
+    assert_eq!(save(&session).bytes, source);
+    assert!(session.redo());
+    assert_eq!(read(), after);
+
+    // A later change starts from the first one, also after typing beside the shape.
+    let beta = key(&session, "body", "Beta");
+    session
+        .insert_text("body", &beta, 4, " still", None, None)
+        .unwrap();
+    session
+        .set_shape_at("body", &beta, 24, r#"{"height":914400,"fill":"FFC000"}"#)
+        .unwrap();
+    let last = read();
+    assert_eq!(last["width"], 1_828_800.0);
+    assert_eq!(last["height"], 914_400.0);
+    assert_eq!(last["fill"], "FFC000");
+}
+
+#[test]
+fn a_new_shape_changes_like_any_other() {
+    let session = open(&package(&body()));
+    session.track_undo();
+    let paragraph = key(&session, "body", "Epsilon");
+    insert_shape(&session, "Epsilon", 0, 7, RECTANGLE, None).unwrap();
+    session
+        .set_shape_at(
+            "body",
+            &paragraph,
+            0,
+            r#"{"height":457200,"position":null,"outline":null}"#,
+        )
+        .unwrap();
+    let read = session.shape_properties_at("body", &paragraph, 0).unwrap();
+    let read: Value = serde_json::from_str(&read).unwrap();
+    assert_eq!(read["id"], Value::Null);
+    assert_eq!(read["height"], 457_200.0);
+    assert_eq!(read["fill"], "4472C4");
+    assert_eq!(read["outline"], Value::Null);
+    let xml = document_xml(&save(&session).bytes);
+    let paragraph = xml.split(r#"<w:p w14:paraId="1A000005""#).nth(1).unwrap();
+    for part in [
+        "<wp:inline ",
+        r#"<wp:extent cx="1828800" cy="457200"/>"#,
+        "Label",
+    ] {
+        assert!(paragraph.contains(part), "{part}: {paragraph}");
+    }
+    assert!(!paragraph.contains("<wp:anchor "), "{paragraph}");
+    assert!(!paragraph.contains("<a:ln"), "{paragraph}");
+}
+
+#[test]
+fn a_shape_change_that_cannot_be_kept_changes_nothing() {
+    let grouped = body().replace("<v:rect ", "<v:group ").replacen(
+        r#"height:36pt"/>"#,
+        r#"height:36pt"><v:oval/></v:group>"#,
+        1,
+    );
+    let source = package(&grouped);
+    let session = open(&source);
+    for (id, change, reason) in [
+        ("7", r#"{"width":5}"#, "the older copy that Word keeps"),
+        ("7", r#"{"text":"New"}"#, "unknown field `text`"),
+        ("8", r#"{"width":5}"#, "no shape has the id"),
+    ] {
+        let error = session.set_shape(id, change).unwrap_err().to_string();
+        assert!(error.starts_with("invalid shape: "), "{error}");
+        assert!(error.contains(reason), "{error}");
+    }
+    let alpha = key(&session, "body", "Alpha");
+    assert!(
+        session
+            .set_shape_at("body", &alpha, 0, r#"{"width":5}"#)
+            .is_err()
+    );
+    assert_eq!(save(&session).bytes, source);
+}
+
 #[test]
 fn refuses_merging_fields_into_a_paragraph_without_them() {
     let fields = r#"<w:p w14:paraId="1A000040"><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;

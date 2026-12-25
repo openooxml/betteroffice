@@ -24,6 +24,7 @@ pub mod s13;
 pub mod sdt;
 pub mod section;
 mod section_patch;
+pub mod shape_edit;
 mod smart_art;
 pub use section_patch::{SectionEdit, SectionEdits};
 pub(crate) mod splice;

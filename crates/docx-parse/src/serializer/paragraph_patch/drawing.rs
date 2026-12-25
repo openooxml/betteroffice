@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
-use crate::paragraph_patch::{ParagraphPatchV1, PatchErrorCode, UnitV1};
+use crate::paragraph_patch::{ParagraphPatchV1, PatchErrorCode, UnitV1, unit_sha256};
+use crate::serializer::shape_edit::{self, kept_shape_source};
 use crate::xml::{ParseBudget, ParseLimits, parse_xml};
 
 use super::lower::{Cell, Lowered, Node, Xml};
-use super::{Failure, flatten};
+use super::{Failure, apply_bytes, flatten};
 
 const DIAGRAM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -39,10 +42,11 @@ fn canonical(xml: &str) -> Option<String> {
     Some(document.root()?.to_raw_inline_xml())
 }
 
-fn equivalent(source: &str, lowered: &Lowered, node: usize, left: &str, right: &str) -> bool {
+/// The namespaces in scope at `node`, its own declarations included.
+fn scope(source: &str, lowered: &Lowered, node: Option<usize>) -> BTreeMap<String, String> {
     let mut namespaces = lowered.xml.root_namespaces.clone();
     let mut ancestors = Vec::new();
-    let mut next = Some(node);
+    let mut next = node;
     while let Some(at) = next {
         #[cfg(test)]
         super::work::add(1);
@@ -63,6 +67,59 @@ fn equivalent(source: &str, lowered: &Lowered, node: usize, left: &str, right: &
             }
         }
     }
+    namespaces
+}
+
+/// Writes the changed shapes, and returns the paragraph and patch as if they had been there.
+pub(super) fn apply_atom_edits(
+    source: &str,
+    lowered: &Lowered,
+    patch: &ParagraphPatchV1,
+    depth: usize,
+) -> Result<(String, ParagraphPatchV1), Failure> {
+    let invalid = || Failure::new(PatchErrorCode::InvalidPlan, "invalid shape edit");
+    let mut applied = patch.clone();
+    let mut writes = Vec::new();
+    for edit in std::mem::take(&mut applied.atom_edits) {
+        let cell = lowered
+            .cells
+            .iter()
+            .find(|cell| cell.from == edit.at)
+            .ok_or_else(invalid)?;
+        let xml = edit
+            .payload
+            .get("shapeJson")
+            .and_then(Value::as_str)
+            .and_then(|json| crate::json::reparse_scanned_model::<Value>(json, depth).ok())
+            .and_then(|shape| kept_shape_source(&shape))
+            .ok_or_else(invalid)?;
+        let node = &lowered.xml.nodes[cell.node];
+        let around = scope(source, lowered, node.parent);
+        let xml =
+            shape_edit::opened(&xml, &source[node.span.clone()], &around).ok_or_else(invalid)?;
+        writes.push((node.span.clone(), xml));
+        let mut offset = 0;
+        let unit = applied.seed.units.iter_mut().find_map(|unit| {
+            let from = offset;
+            offset += match unit {
+                UnitV1::Text { text, .. } => text.encode_utf16().count() as u32,
+                UnitV1::Atom { .. } => 1,
+            };
+            match unit {
+                UnitV1::Atom {
+                    atom_kind, payload, ..
+                } if from == edit.at && atom_kind == "shape" => Some(payload),
+                _ => None,
+            }
+        });
+        *unit.ok_or_else(invalid)? = edit.payload;
+    }
+    applied.seed.unit_sha256 = unit_sha256(&applied.seed.units);
+    Ok((apply_bytes(source, writes)?, applied))
+}
+
+fn equivalent(source: &str, lowered: &Lowered, node: usize, left: &str, right: &str) -> bool {
+    let namespaces = scope(source, lowered, Some(node));
     let mut wrapper = String::from("<sourceContext");
     for (prefix, namespace) in namespaces {
         wrapper.push_str(&format!(

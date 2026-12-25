@@ -157,6 +157,7 @@ files/yrs/sectionBreak.api.d.ts
 files/yrs/sections.api.d.ts
 files/yrs/selectionChanges.api.d.ts
 files/yrs/sessionInternals.api.d.ts
+files/yrs/shapeDraft.api.d.ts
 files/yrs/sidebarReads.api.d.ts
 files/yrs/stories.api.d.ts
 files/yrs/storyPlainText.api.d.ts

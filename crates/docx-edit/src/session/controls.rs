@@ -1,3 +1,5 @@
+use docx_parse::serializer::shape_edit::{change_shape, parse_shape_change, shape_properties};
+use docx_parse::shape_draft::parse_shape_draft;
 use serde_json::Value;
 use yrs::{Any, Assoc, Transact};
 
@@ -8,7 +10,7 @@ use super::{EditSessionCore, EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::content_controls::{ContentControlQuery, ContentControlsOptions};
 use crate::presence::encode_sticky;
-use crate::{EditCtx, Position};
+use crate::{EditCtx, Position, StoryRange};
 
 impl EditSessionCore {
     pub fn insert_image(
@@ -37,6 +39,45 @@ impl EditSessionCore {
             .engine
             .doc()
             .insert_embed(&ctx, Position::new(story, index), "image", entries)
+            .map_err(EngineError::message)?;
+        Ok(text_receipt_json(receipt))
+    }
+
+    /// Puts a shape, given as [`parse_shape_draft`] reads it, in place of a range. Refused before
+    /// anything changes when it is not valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_shape(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        shape_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> EngineResult<String> {
+        let shape = parse_shape_draft(shape_json).map_err(EngineError::message)?;
+        // Word allows no shapes there.
+        if story.starts_with("fn:") || story.starts_with("en:") {
+            return Err(EngineError::message(
+                "invalid shape: a footnote or endnote takes no shape",
+            ));
+        }
+        writable_story(self.engine.doc(), story)?;
+        let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
+        let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
+        let ctx = edit_ctx(author_name, author_date)?;
+        let shape = serde_json::to_string(&shape).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .insert_embed_over(
+                &ctx,
+                StoryRange::new(story, start, end),
+                "shape",
+                vec![("shapeJson".to_owned(), Any::from(shape))],
+            )
             .map_err(EngineError::message)?;
         Ok(text_receipt_json(receipt))
     }
@@ -155,6 +196,116 @@ impl EditSessionCore {
         doc.set_embed_attrs(&ctx, at, entries)
             .map(|_| ())
             .map_err(EngineError::message)
+    }
+
+    /// Changes the shape with a drawing ID; see [`Self::set_shape_at`].
+    pub fn set_shape(&self, shape_id: &str, change_json: &str) -> EngineResult<()> {
+        let at = self.shape_by_id(shape_id)?;
+        self.undo.select_story(&at.story);
+        self.change_shape_at(at, change_json)
+    }
+
+    /// Changes any of the `width`, `height`, `position`, `wrap`, `fill` and `outline` of the shape
+    /// at an offset, in one local step. Like a picture's frame, the change is never a suggestion.
+    /// Refused before anything changes when it is not valid or cannot be saved whole.
+    pub fn set_shape_at(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+        change_json: &str,
+    ) -> EngineResult<()> {
+        let index = loc_index(self.engine.doc(), story, para_id, offset)?;
+        self.change_shape_at(Position::new(story, index), change_json)
+    }
+
+    /// The current values of what [`Self::set_shape`] changes, as JSON.
+    pub fn shape_properties(&self, shape_id: &str) -> EngineResult<String> {
+        self.shape_value(&self.shape_by_id(shape_id)?)
+            .and_then(|shape| self.read_shape_properties(shape))
+    }
+
+    pub fn shape_properties_at(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+    ) -> EngineResult<String> {
+        let index = loc_index(self.engine.doc(), story, para_id, offset)?;
+        self.shape_value(&Position::new(story, index))
+            .and_then(|shape| self.read_shape_properties(shape))
+    }
+
+    fn read_shape_properties(&self, shape: Value) -> EngineResult<String> {
+        let shape = serde_json::from_value(shape).map_err(EngineError::message)?;
+        Ok(shape_properties(&shape).to_string())
+    }
+
+    fn change_shape_at(&self, at: Position, change_json: &str) -> EngineResult<()> {
+        let change = parse_shape_change(change_json).map_err(EngineError::message)?;
+        let doc = self.engine.doc();
+        writable_story(doc, &at.story)?;
+        let shape = self.shape_value(&at)?;
+        let refuse = |reason: &str| EngineError::message(format!("invalid shape: {reason}"));
+        let mut source = None;
+        // A shape that was read from a file has an ID and a name; a new one has neither yet.
+        if shape.pointer("/drawingModel/shapeSource").is_none()
+            && (shape["id"].is_string() || shape["name"].is_string())
+        {
+            let index = doc
+                .source_index()
+                .ok_or_else(|| refuse("the file it came from is not available"))?;
+            let model = serde_json::from_value(shape.clone()).map_err(EngineError::message)?;
+            let key = doc
+                .paragraph_index(&at.story)
+                .map_err(EngineError::message)?
+                .para_at(at.index)
+                .map(|para| para.para_id.to_string())
+                .unwrap_or_default();
+            source = Some(
+                index
+                    .shape_source(&at.story, &key, &model)
+                    .map_err(refuse)?,
+            );
+        }
+        let Some(changed) =
+            change_shape(&shape, source.as_deref(), &change).map_err(EngineError::message)?
+        else {
+            return Ok(());
+        };
+        let ctx = EditCtx::local(String::new(), String::new());
+        let entry = ("shapeJson".to_owned(), Any::from(changed.to_string()));
+        doc.set_embed_attrs(&ctx, at, vec![entry])
+            .map(|_| ())
+            .map_err(EngineError::message)
+    }
+
+    fn shape_value(&self, at: &Position) -> EngineResult<Value> {
+        let doc = self.engine.doc();
+        let json = doc
+            .shape_json(at)
+            .map_err(EngineError::message)?
+            .ok_or_else(|| EngineError::message("invalid shape: there is no shape there"))?;
+        docx_parse::json::reparse_scanned_model(&json, doc.package_depth.get())
+            .map_err(EngineError::message)
+    }
+
+    fn shape_by_id(&self, shape_id: &str) -> EngineResult<Position> {
+        let doc = self.engine.doc();
+        let depth = doc.package_depth.get();
+        let mut found = doc.shapes().into_iter().filter(|(_, json)| {
+            docx_parse::json::reparse_scanned_model::<Value>(json, depth)
+                .is_ok_and(|shape| shape["id"] == shape_id)
+        });
+        match (found.next(), found.next()) {
+            (Some((at, _)), None) => Ok(at),
+            (None, _) => Err(EngineError::message(format!(
+                "invalid shape: no shape has the id {shape_id:?}"
+            ))),
+            _ => Err(EngineError::message(format!(
+                "invalid shape: more than one shape has the id {shape_id:?}"
+            ))),
+        }
     }
 
     pub fn insert_page_break(&self, story: &str, para_id: &str, offset: u32) -> EngineResult<()> {

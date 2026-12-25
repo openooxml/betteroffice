@@ -115,6 +115,9 @@ export type ResidentEngineSession = Pick<
   | 'setRowHeight'
   | 'insertText'
   | 'insertLineBreak'
+  | 'insertShape'
+  | 'setShape'
+  | 'shapeProperties'
   | 'replaceRange'
   | 'deleteRange'
   | 'splitParagraph'
@@ -972,6 +975,13 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       session.set_hyperlink(...rangeArgs(range), JSON.stringify(hyperlink), suggesting?.name, suggesting?.date)),
     setImageGeometryAt: (at, geometry) => applyCommandMutation(at.story, () =>
       session.set_image_geometry_at(at.story, at.paraId, at.offset, JSON.stringify(geometry))),
+    setShape: (target, change) => {
+      const json = JSON.stringify(change);
+      if ('id' in target) applyFormatting('body', () => session.set_shape(target.id, json));
+      else applyCommandMutation(target.story, () => session.set_shape_at(target.story, target.paraId, target.offset, json));
+    },
+    shapeProperties: (target) => JSON.parse('id' in target ? session.shape_properties(target.id)
+      : session.shape_properties_at(target.story, target.paraId, target.offset)),
     setColumnWidth: (at, width) => applyCommandMutation(at.story, () =>
       JSON.parse(session.set_column_width(JSON.stringify(at), width))),
     setRowHeight: (at, height, rule) => applyCommandMutation(at.story, () =>
@@ -1003,6 +1013,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }),
     insertLineBreak: (at, author) => applyCommandMutation(at.story, () =>
       JSON.parse(session.insert_line_break(at.story, at.paraId, at.offset, author?.name, author?.date))),
+    insertShape: (range, shape, author) => applyCommandMutation(range.story, () =>
+      JSON.parse(session.insert_shape(...rangeArgs(range), JSON.stringify(shape), author?.name, author?.date))),
     replaceRange: (range, text, author) => applyCommandMutation(range.story, () => JSON.parse(author || !text
       ? session.replace_range(...rangeArgs(range), text, author?.name, author?.date)
       : session.edit_text_resident(...rangeArgs(range), text))),

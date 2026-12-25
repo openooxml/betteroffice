@@ -505,6 +505,21 @@ test('viewer content-control reads answer from the worker without loading the re
   expectNoReplica(host);
 });
 
+test('a viewer reads a shape from the worker and an editor from its session', async () => {
+  const shape = { id: '4', preset: 'rect' };
+  const readWorkerDocument = mock(async () => ({ version: 'worker-v', value: shape }));
+  const viewer = apiFor(true, true, undefined, false, false, readWorkerDocument as never);
+  expect(await viewer.api.readShape({ id: '4' })).toEqual({ version: 'worker-v', shape } as never);
+  await viewer.api.readShape();
+  const at = { story: 'body', paraId: 'p' };
+  expect(readWorkerDocument.mock.calls as unknown).toEqual([[{ kind: 'shape', id: '4' }],
+    [{ kind: 'shape', selection: { anchor: { ...at, offset: 0 }, focus: { ...at, offset: 5 } } }]]);
+  const { api, session } = apiFor();
+  (session as { shapeProperties: unknown }).shapeProperties = mock(() => shape);
+  expect(await api.readShape({ id: '4' })).toEqual({ version: 'v', shape } as never);
+  expect(await api.readShape()).toEqual({ version: 'v', shape: null });
+});
+
 test('editor content-control reads still flush and read the main session', async () => {
   const host = apiFor(false, true);
   const worker = workerFor(host);

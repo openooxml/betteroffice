@@ -1170,6 +1170,12 @@ function decodedPng(png: Uint8Array, width: number): Uint8Array {
 
 const PARSES =['parse_docx_s2', 'parse_docx_s3', 'parse_docx_s4', 'parse_docx_s5', 'parse_docx_s6', 'parse_docx_s7', 'parse_docx_s8'] as const;
 
+function shapeAt(s: Docx['session']): string {
+  const para = paraId(s, 'Second body');
+  s.insert_shape('body', para, 0, para, 0, JSON.stringify({ preset: 'rect', width: 914400, height: 457200 }));
+  return para;
+}
+
 const rows: Row<Docx>[] = [
   { method: 'EditSession.open_docx_preview', call: ({ fresh }) => fresh().open_docx_preview(fixture, 4) },
   { method: 'EditSession.open_docx_preview_with_budget', call: ({ fresh }) => fresh().open_docx_preview_with_budget(fixture, 4, 2) },
@@ -1320,6 +1326,20 @@ const rows: Row<Docx>[] = [
     call: ({ engine }, display) => engine.range_rects_json(display, 1, 6),
   }),
   { method: 'EditSession.insert_text', mutates: true, call: ({ session: s }) => s.insert_text('body', paraId(s, 'Second body'), 0, 'Inserted ') },
+  { method: 'EditSession.insert_shape', mutates: true, call: ({ session: s }) => s.insert_shape(...span(s, 'Second body', 0, 6), JSON.stringify({ preset: 'ellipse', width: 914400, height: 457200, fill: '4472C4', text: 'Label' })) },
+  defineRow({
+    method: 'EditSession.set_shape_at',
+    mutates: true,
+    setup: ({ session: s }: Docx) => shapeAt(s),
+    call: ({ session: s }, at) => s.set_shape_at('body', at, 0, JSON.stringify({ width: 1828800, fill: 'FFC000', position: { x: 0 } })),
+  }),
+  defineRow({
+    method: 'EditSession.shape_properties_at',
+    setup: ({ session: s }: Docx) => shapeAt(s),
+    call: ({ session: s }, at) => s.shape_properties_at('body', at, 0),
+  }),
+  { method: 'EditSession.set_shape', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.set_shape('404', '{}') },
+  { method: 'EditSession.shape_properties', throws: { name: 'string', reason: 'no shape has the id' }, call: ({ session: s }) => s.shape_properties('404') },
   { method: 'EditSession.insert_line_break', mutates: true, call: ({ session: s }) => s.insert_line_break('body', paraId(s, 'Second body'), 3) },
   { method: 'EditSession.insert_table', mutates: true, call: ({ session: s }) => s.insert_table('body', paraId(s, 'Final'), 0, 1, 2) },
   { method: 'EditSession.format_range', mutates: true, call: ({ session: s }) => s.format_range(...span(s, 'First body', 0, 5), JSON.stringify({ bold: true })) },

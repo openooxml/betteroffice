@@ -832,6 +832,8 @@
   "commands": {
     "paragraphStyle": "Alineastijl",
     "fontFamily": "Lettertype",
+    "insertShape": "Vorm invoegen",
+    "setShape": "Vorm wijzigen",
     "imageWrap": "Tekstterugloop",
     "editingMode": "Bewerkingsmodus",
     "review": "Controleren",

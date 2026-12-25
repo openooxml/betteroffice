@@ -832,6 +832,8 @@
   "commands": {
     "paragraphStyle": "Estilo de parágrafo",
     "fontFamily": "Fonte",
+    "insertShape": "Inserir forma",
+    "setShape": "Alterar forma",
     "imageWrap": "Quebra de texto",
     "editingMode": "Modo de edição",
     "review": "Revisão",

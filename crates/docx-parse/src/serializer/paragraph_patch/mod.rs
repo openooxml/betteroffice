@@ -1,6 +1,6 @@
 mod drawing;
 pub mod language;
-mod lower;
+pub(super) mod lower;
 mod properties;
 mod text;
 mod verify;
@@ -376,6 +376,11 @@ fn patch_inner(
             PatchErrorCode::SeedMismatch,
             "source units differ from seed",
         ));
+    }
+    if !patch.atom_edits.is_empty() {
+        let (source, patch) =
+            drawing::apply_atom_edits(source, &lowered, patch, context.package_depth)?;
+        return patch_inner(&source, &patch, context, preview);
     }
     verify::markers(
         source,

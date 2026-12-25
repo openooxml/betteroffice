@@ -3,10 +3,11 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::BlockContent;
-use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_digest};
+use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, RunType, field_run_digest};
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
 use docx_parse::serializer::xml_writer::js_number;
+use docx_parse::shape::Shape;
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
@@ -650,6 +651,33 @@ fn lower_items(
                         }
                         Lowered::Inline(source.into_iter().collect())
                     }
+                    Lowered::Deferred
+                        if context.native_save
+                            && story.id == "body"
+                            && kind == "shape"
+                            && let Some(shape) = inserted_shape(payload) =>
+                    {
+                        let run = InlineNode::Run(Run {
+                            node_type: RunType::Run,
+                            formatting: None,
+                            property_changes: None,
+                            content: vec![RunContent::Shape {
+                                shape: Box::new(shape),
+                                drawing_properties: None,
+                            }],
+                            direction_scopes: Vec::new(),
+                        });
+                        if let Some((node_type, info)) = tracked_mark(context, story, item) {
+                            content.push(ParagraphContent::Tracked(TrackedInline {
+                                node_type: node_type.to_owned(),
+                                info,
+                                content: vec![run],
+                            }));
+                            index += 1;
+                            continue;
+                        }
+                        Lowered::Inline(vec![ParagraphContent::Inline(run)])
+                    }
                     Lowered::Deferred => {
                         let mut source = fallback.take(story, hook.family(), kind, payload);
                         if kind == "noteRef"
@@ -785,6 +813,17 @@ fn native_inline(
         }
         _ => None,
     }
+}
+
+/// The shape an embed holds whole; `None` for one read from a file, which the model does not
+/// hold whole. Those have an id and a name; an inserted one gets them when it is written.
+fn inserted_shape(payload: &Attrs) -> Option<Shape> {
+    let shape: Shape = serde_json::from_str(attr_string(payload, "shapeJson")?).ok()?;
+    (shape.id.is_none()
+        && shape.name.is_none()
+        && shape.drawing_run_xml.is_none()
+        && shape.drawing_xml.is_none())
+    .then_some(shape)
 }
 
 fn can_replay_field_run(field: &ComplexField) -> bool {

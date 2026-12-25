@@ -1390,6 +1390,7 @@ mod tests {
                 inherit: InheritanceV1::default(),
             },
             control_text: None,
+            atom_edits: Vec::new(),
             text_edits: edits
                 .iter()
                 .map(|(from, to, value, marks)| TextEditV1 {

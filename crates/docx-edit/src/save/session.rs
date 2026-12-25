@@ -3113,18 +3113,44 @@ fn keeps_body_source(
         .collect();
     let mut edited_saved = BTreeSet::new();
     let mut ids = BTreeMap::new();
+    let gains_paragraphs = saved_paragraphs.len() + written.removed.len()
+        > original_paragraphs.len() + written.inserted.len();
+    // A shape in a new paragraph brings the paragraphs of its text along.
+    let take_inserted = |saved_order: &mut std::slice::Iter<'_, ParagraphOccurrence>| {
+        let paragraph = saved_order.next()?;
+        if gains_paragraphs {
+            let (holds, _) = nested_paragraphs(saved, &saved_paragraphs, paragraph)?;
+            if holds > 0 {
+                saved_order.nth(holds - 1)?;
+            }
+        }
+        Some(paragraph.ordinal)
+    };
+    let mut skipped_until = 0;
     for paragraph in &original_paragraphs {
+        if paragraph.tag.start < skipped_until {
+            continue;
+        }
         let ordinal = paragraph.ordinal;
         while anchors
             .next_if(|anchor| **anchor == SpliceAnchor::Before(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
         if !written.removed.contains(&ordinal) {
             let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved_paragraph.ordinal);
+                if gains_paragraphs {
+                    // A shape put into the paragraph brings the paragraphs of its text along.
+                    let (held, end) = nested_paragraphs(original, &original_paragraphs, paragraph)?;
+                    let (holds, _) = nested_paragraphs(saved, &saved_paragraphs, saved_paragraph)?;
+                    if holds > held {
+                        skipped_until = end;
+                        saved_order.nth(holds - 1)?;
+                    }
+                }
                 if let Some(&child) = written.property_children.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let after = &saved[saved_paragraph.tag.start..];
@@ -3142,7 +3168,7 @@ fn keeps_body_source(
             .next_if(|anchor| **anchor == SpliceAnchor::After(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
     }
     if saved_order.next().is_some() || anchors.next().is_some() {
@@ -3208,6 +3234,21 @@ fn keeps_body_source(
             .flat_map(str::bytes)
             .eq(saved_slices.into_iter().flat_map(str::bytes)),
     )
+}
+
+/// How many paragraphs lie inside `paragraph`, and where it ends.
+fn nested_paragraphs(
+    xml: &str,
+    paragraphs: &[ParagraphOccurrence],
+    paragraph: &ParagraphOccurrence,
+) -> Option<(usize, usize)> {
+    let start = paragraph.tag.start;
+    let end = start + element_span(&xml[start..], &[])?.end;
+    let count = paragraphs[paragraph.ordinal as usize + 1..]
+        .iter()
+        .take_while(|inner| inner.tag.start < end)
+        .count();
+    Some((count, end))
 }
 
 fn unedited_body_slices<'a>(

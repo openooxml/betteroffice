@@ -34,6 +34,7 @@ import type {
   DocxProposalWithdrawRequest,
   DocxReadParagraphsRequest,
   DocxReadParagraphsResult,
+  DocxShapeProperties,
   DocxTextRange,
   DocxValidationResult,
   YrsLoc,
@@ -684,6 +685,12 @@ export interface DocxEditorRef {
   withdrawProposals: (request: DocxProposalWithdrawRequest) => Promise<DocxProposalResult>;
   /** Flushes pending input, then reads the proposals of the loaded document. */
   getProposals: () => Promise<DocxProposalSnapshot>;
+  /**
+   * Flushes pending input, then reads the size, place, wrapping, fill and outline of the selected
+   * shape, or of the one with a drawing `id`. The shape is null when there is none. Change it with
+   * the `setShape` command.
+   */
+  readShape: (options?: { id?: string }) => Promise<{ version: string; shape: DocxShapeProperties | null }>;
   /**
    * Flushes pending input, then lists the document's content controls with the version they were
    * read at. Fill text controls with `setContentControlText` steps through {@link applyEdits}.

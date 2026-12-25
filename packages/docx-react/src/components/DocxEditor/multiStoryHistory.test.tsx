@@ -13,7 +13,7 @@ import { unzipContainer } from '@betteroffice/docx/docx/wasm';
 import type { Document } from '@betteroffice/docx/types/document';
 import { sessionInternals } from '@betteroffice/docx/yrs/sessionInternals';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
-import { partEditStory } from './partEdit';
+import { partEditStory, type PartEdit } from './partEdit';
 import { PagedEditor, type PagedEditorRef } from './PagedEditor';
 import type { PagedEditorCommandBridge } from './hooks/usePagedEditorRefApi';
 import { useYrsCoreSession, type YrsCoreSession } from './hooks/useYrsCoreSession';
@@ -86,11 +86,13 @@ function Harness({
   editorRef,
   bridgeRef,
   coreRef,
+  partEdit,
 }: {
   bytes: Uint8Array;
   editorRef: RefObject<PagedEditorRef | null>;
   bridgeRef: { current: PagedEditorCommandBridge | null };
   coreRef: { current: YrsCoreSession | null };
+  partEdit?: PartEdit;
 }) {
   const [host, setHost] = useState<Document | null>(null);
   const core = useYrsCoreSession(true, host, null, bytes, 0, undefined, {
@@ -103,6 +105,7 @@ function Harness({
       document={host}
       yrsCore={core}
       commandBridgeRef={bridgeRef}
+      partEdit={partEdit}
       measurementFontProvider={{ resolve: () => () => Promise.resolve(fontBytes) }}
     />
   );
@@ -214,3 +217,43 @@ test('editing the second section header projects and saves canonical content for
     .toBe(document.package.headers!.get('rIdHeaderAlias')!.content);
   expect(await saved(editorRef)).toEqual(['Body text', 'Header text edited']);
 });
+
+for (const story of ['body', 'hf:rIdHeader']) {
+  test(`the in-page editor puts a shape in place of the selection, undoes and saves it: ${story}`, async () => {
+    const editorRef = createRef<PagedEditorRef>();
+    const bridgeRef: { current: PagedEditorCommandBridge | null } = { current: null };
+    const coreRef: { current: YrsCoreSession | null } = { current: null };
+    render(<Harness bytes={fixture()} editorRef={editorRef} bridgeRef={bridgeRef} coreRef={coreRef}
+      partEdit={story === 'body' ? undefined : { kind: 'header', rId: 'rIdHeader' }} />);
+    await until(() => !!coreRef.current?.session && !!editorRef.current?.getYrsSession() && !!bridgeRef.current);
+    const session = coreRef.current!.session!;
+    const { paraId, text } = session.paragraphs(story)[0]!;
+    const at = (offset: number) => ({ story, paraId, offset });
+    act(() => { session.setSelection(at(text.length - 4), at(text.length)); });
+    const before = session.storySegments(story);
+    const shape = { preset: 'rect', width: 914400, height: 457200, position: { x: 0, y: 0 } } as const;
+    act(() => {
+      expect(() => bridgeRef.current!.command({ type: 'insertShape', shape: { ...shape, width: 0 } })).toThrow('invalid shape: ');
+    });
+    expect(session.storySegments(story)).toEqual(before);
+    act(() => { expect(bridgeRef.current!.command({ type: 'insertShape', shape })).toBe(true); });
+    expect(session.selection()?.head).toMatchObject(at(text.length - 3));
+    const parts = unzipContainer(new Uint8Array(await act(() => repackDocx(editorRef.current!.getDocument()!))));
+    const xml = new TextDecoder().decode(parts[story === 'body' ? 'word/document.xml' : 'word/header1.xml'] as Uint8Array);
+    expect(xml).toMatch(/<w:drawing><wp:anchor [\s\S]*<a:prstGeom prst="rect">/);
+    act(() => { session.setSelection(at(text.length - 4), at(text.length - 3)); });
+    const read = () => session.shapeProperties(at(text.length - 4));
+    const inserted = read();
+    act(() => {
+      expect(() => bridgeRef.current!.command({ type: 'setShape', change: { width: 0 } })).toThrow('invalid shape: ');
+      expect(bridgeRef.current!.command({ type: 'setShape', change: { width: 914400 } })).toBe(false);
+      session.addUndoBoundary();
+      expect(bridgeRef.current!.command({ type: 'setShape', change: { width: 1828800, wrap: 'square', fill: 'FFC000' } })).toBe(true);
+    });
+    expect(read()).toMatchObject({ width: 1828800, height: 457200, wrap: 'square', fill: 'FFC000' });
+    act(() => { expect(editorRef.current!.undo()).toBe(true); });
+    expect(read()).toEqual(inserted);
+    act(() => { expect(editorRef.current!.undo()).toBe(true); });
+    expect(await saved(editorRef)).toEqual(['Body text', 'Header text']);
+  });
+}
