@@ -2401,6 +2401,91 @@ test('a header reference that comes from a colleague without its header is not s
   } finally { colleague.destroy(); client.destroy(); }
 }, TIMEOUT);
 
+test('a header reference that comes from a colleague without its header is not saved when a comment has the body written again', async () => {
+  const { sectPr } = PAGE_SETUP_SECTIONS, comments = commentXml(1);
+  const bodyXml = `<w:p><w:pPr>${sectPr}</w:pPr>${commented(1, textRun('One'))}</w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>`;
+  const { client, engine } = await openWorker({ bodyXml, sectPr, comments, headersFooters: true });
+  const colleague = await createResidentEngineSession(undefined, 8302);
+  try {
+    colleague.loadState(engine.encodeState());
+    const { paraId, properties } = colleague.paragraphs('body')[0]!, at = { paraId, offset: 0 };
+    colleague.setParagraphAttrs({ story: 'body', start: at, end: at }, { other: { sectPr: {
+      ...(properties.sectPr ?? properties._sectionProperties) as SectionProperties, pageWidth: 10000, headerReferences: [{ type: 'default', rId: 'rIdLost' }] } } });
+    await client.applyRemoteUpdate(colleague.encodeStateAsUpdate(engine.encodeStateVector()));
+    engine.markProjectionStories(['hf:rIdHeader']);
+    const xml = savedDocumentXml((await client.save({ comments: await sourceComments(bodyXml, comments) })).bytes);
+    expect(xml).toContain('w:w="10000"');
+    expect(xml).not.toContain('w:headerReference');
+  } finally { colleague.destroy(); client.destroy(); }
+}, TIMEOUT);
+
+test('a header reference inside a content control is not saved without its header when only a header is written', async () => {
+  const { sectPr } = PAGE_SETUP_SECTIONS, lost = sectPr.replace('<w:sectPr>', '<w:sectPr><w:headerReference w:type="default" r:id="rIdLost"/>');
+  const bodyXml = `<w:p><w:pPr>${sectPr}</w:pPr>${textRun('One')}</w:p><w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:p><w:pPr>${lost}</w:pPr>${textRun('Inside')}</w:p></w:sdtContent></w:sdt><w:p>${textRun('Tail')}</w:p>`;
+  const { client, engine } = await openWorker({ bodyXml, sectPr, headersFooters: true });
+  const colleague = await createResidentEngineSession(undefined, 8302);
+  try {
+    colleague.loadState(engine.encodeState());
+    const { paraId, properties } = colleague.paragraphs('body')[0]!, at = { paraId, offset: 0 };
+    colleague.setParagraphAttrs({ story: 'body', start: at, end: at }, { other: { sectPr: {
+      ...(properties.sectPr ?? properties._sectionProperties) as SectionProperties, headerReferences: [{ type: 'default', rId: 'rIdLost' }] } } });
+    await client.applyRemoteUpdate(colleague.encodeStateAsUpdate(engine.encodeStateVector()));
+    engine.markProjectionStories(['hf:rIdHeader']);
+    const xml = savedDocumentXml((await client.save({ comments: [] })).bytes);
+    expect(xml).toContain('Inside');
+    expect(xml).not.toContain('rIdLost');
+  } finally { colleague.destroy(); client.destroy(); }
+}, TIMEOUT);
+
+for (const source of ['bytes', 'parsed'] as const) test(`a header reference that came without its header inside a content control stays in the file: ${source}`, async () => {
+  const { sectPr } = PAGE_SETUP_SECTIONS, broken = '<w:headerReference w:type="default" r:id="rIdBroken"/>';
+  const bodyXml = `<w:p>${textRun('One')}</w:p><w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:p><w:pPr>${sectPr.replace('<w:sectPr>', `<w:sectPr>${broken}`)}</w:pPr>${textRun('Inside')}</w:p></w:sdtContent></w:sdt><w:p>${textRun('Tail')}</w:p>`;
+  const { client, engine } = await openWorker({ source, bodyXml, sectPr });
+  try {
+    const selection = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 3 };
+    const edited = await client.edit(intent(1, 0, 'insertText', { text: 's', selection: { anchor: selection, focus: selection } } as never));
+    expect(edited.outcomes[0]?.status).toBe('applied');
+    const xml = savedDocumentXml((await client.save({ comments: [] })).bytes);
+    expect(xml).toContain('Ones');
+    expect(xml).toContain('rIdBroken');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+for (const [name, own] of Object.entries({
+  'a numeric character in the id': '<w:headerReference w:type="default" r:id="rIdHeade&#114;"/>',
+  'a slash and bracket in another attribute': '<w:headerReference xmlns:e="urn:e" e:label="a/>b" w:type="default" r:id="rIdHeader"></w:headerReference>',
+})) test(`a valid header reference stays in the file as it was written: ${name}`, async () => {
+  const sectPr = PAGE_SETUP_SECTIONS.sectPr.replace('<w:sectPr>', `<w:sectPr>${own}`);
+  const { client } = await openWorker({ bodyXml: `<w:p>${textRun('One')}</w:p>`, sectPr, headersFooters: true });
+  try {
+    expect(savedDocumentXml((await client.save({ comments: [] })).bytes)).toContain(own);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+for (const source of ['bytes', 'parsed'] as const) test(`a save looks for lost header references without reading the body paragraphs: ${source}`, async () => {
+  // With paragraph IDs in the file, the first save assigns none and the edits below stay current.
+  let ids = 0;
+  const bodyXml = PAGE_SETUP_SECTIONS.bodyXml.replace(/<w:p>/g, () => `<w:p w14:paraId="0000000${++ids}">`);
+  const { client, engine } = await openWorker({ source, ...PAGE_SETUP_SECTIONS, bodyXml });
+  try {
+    const reads = spyOn(engine, 'paragraphs'), counts: number[] = [];
+    const save = async () => {
+      reads.mockClear();
+      await client.save({ comments: [] });
+      counts.push(reads.mock.calls.filter(([story]) => story === 'body').length);
+    };
+    await save();
+    const [{ paraId } = { paraId: '' }] = engine.paragraphs('body').slice(-1);
+    const selection = { story: 'body', paraId, offset: 4 };
+    for (const [index, command] of (['insertText', 'paragraphBreak'] as const).entries()) {
+      const payload = { ...(command === 'insertText' ? { text: 's' } : {}), selection: { anchor: selection, focus: selection } };
+      expect((await client.edit(intent(index + 1, index, command, payload as never))).outcomes[0]).toMatchObject({ status: 'applied' });
+      await save();
+    }
+    expect(counts).toEqual([0, 0, 0]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('a document of one section is saved after a program changes its page setup', async () => {
   const { client, engine } = await openWorker();
   try {

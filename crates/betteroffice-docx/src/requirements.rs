@@ -105,7 +105,7 @@ impl Document {
                 docx_edit::seed_from_parsed_docx(
                     engine.doc(),
                     self.envelope(),
-                    self.original_parts.clone(),
+                    self.original_parts.to_vec(),
                     self.source_bytes(),
                     self.source_depth,
                 )
@@ -113,15 +113,17 @@ impl Document {
                 layout_package(self.model())?
             } else {
                 let bytes = self.save()?;
-                let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
-                    &bytes,
-                    docx_parse::S9ParseOptions {
-                        detect_variables: false,
-                        source_ordinals: true,
-                        ..Default::default()
-                    },
-                    &ParseLimits::default(),
-                )?;
+                let (parsed, parts, depth, _) =
+                    docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+                        &bytes,
+                        docx_parse::S9ParseOptions {
+                            detect_variables: false,
+                            source_ordinals: true,
+                            ..Default::default()
+                        },
+                        &ParseLimits::default(),
+                        |_| None,
+                    )?;
                 let package = serde_json::to_value(&parsed.document.package).map_err(json_error)?;
                 docx_edit::seed_from_parsed_docx(engine.doc(), parsed, parts, &bytes, depth)
                     .map_err(render_error)?;

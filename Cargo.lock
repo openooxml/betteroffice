@@ -102,6 +102,8 @@ dependencies = [
  "betteroffice-ooxml-raster",
  "betteroffice-opc",
  "betteroffice-pptx",
+ "betteroffice-pptx-edit",
+ "betteroffice-pptx-parse",
  "betteroffice-xlsx",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
