@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
-use xlsx_model::addr::MAX_ROWS;
 use xlsx_model::{CellRef, CellValue, Color, RichRun, RunBaseline, RunStyle, RunUnderline};
 
-use crate::read::{parse_index, unescape_name};
+use crate::read::{row_position, unescape_name};
 use crate::xml::{attr, local_name, next_event, reader, resolve_entity, xml_err};
 use crate::{ParseError, PreservedPackage};
 
@@ -171,10 +170,7 @@ impl RichTextIndex {
             }
             match next_event(&mut xml, &mut depth)? {
                 Event::Start(start) if local_name(&start) == b"row" => {
-                    row = Some(match attr(&start, b"r")? {
-                        Some(value) => parse_index(&value, MAX_ROWS)?,
-                        None => row.map_or(0, |row| row + 1),
-                    });
+                    row = Some(row_position(&start, row)?);
                     col = 0;
                 }
                 Event::Start(start) if local_name(&start) == b"c" => {
@@ -210,7 +206,6 @@ impl RichTextIndex {
                     cell = None;
                     col += 1;
                 }
-                Event::End(end) if end.local_name().as_ref() == b"row" => row = None,
                 Event::Eof => break,
                 _ => {}
             }

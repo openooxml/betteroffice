@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::ColumnRuns;
 use xlsx_model::{
@@ -946,10 +946,7 @@ fn parse_worksheet(
             }
             Event::Start(e) => match local_name(&e).as_slice() {
                 b"row" => {
-                    let row = match attr(&e, b"r")? {
-                        Some(v) => parse_index(&v, MAX_ROWS)?,
-                        None => cur_row.map_or(0, |r| r + 1),
-                    };
+                    let row = row_position(&e, cur_row)?;
                     cur_row = Some(row);
                     col_cursor = 0;
                     if attr(&e, b"customFormat")?.is_some_and(|value| is_truthy(&value)) {
@@ -1087,7 +1084,6 @@ fn parse_worksheet(
                         }
                         col_cursor += 1;
                     }
-                    b"row" => cur_row = None,
                     b"sheetViews" if depth == 1 => in_sheet_views = false,
                     b"AlternateContent" => {
                         alternate_depth = alternate_depth.saturating_sub(1);
@@ -1559,6 +1555,16 @@ fn error_from_str(s: &str) -> Option<ErrorValue> {
 
 pub(crate) fn is_truthy(v: &str) -> bool {
     matches!(v, "1" | "true" | "on")
+}
+
+/// zero-based index of a `<row>`. `r` is optional: a row without it follows the previous one.
+pub(crate) fn row_position(row: &BytesStart<'_>, previous: Option<u32>) -> Result<u32, ParseError> {
+    match (attr(row, b"r")?, previous) {
+        (Some(value), _) => parse_index(&value, MAX_ROWS),
+        (None, None) => Ok(0),
+        (None, Some(previous)) if previous + 1 < MAX_ROWS => Ok(previous + 1),
+        (None, Some(_)) => Err(ParseError::Malformed("too many rows".into())),
+    }
 }
 
 /// parse a 1-based xml index (row number) into a 0-based id, bounds-checked.

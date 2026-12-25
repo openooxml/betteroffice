@@ -2699,16 +2699,53 @@ fn source_tab_color_survives_unrelated_edit_and_distant_row_insert() {
 fn source_implicit_empty_rows_survive_unrelated_edit_and_row_insert() {
     let body = r#"<sheetData><row/><row outlineLevel="1"/></sheetData>"#;
     let mut axes = SheetAxes::default();
-    axes.rows.insert(1, 1);
+    axes.rows.insert(2, 1);
     check_source_sheet_after_unrelated_edit(body, axes, true);
+}
+
+#[test]
+fn rows_and_cells_without_references_follow_the_previous_one() {
+    let parts = package(
+        concat!(
+            r#"<sheetData><row><c><v>1</v></c><c><v>2</v></c></row><row/>"#,
+            r#"<row ht="30" customHeight="1"><c><v>3</v></c></row><row r="10"><c r="C10"><v>4</v></c><c><v>5</v></c></row>"#,
+            r#"<row><c><v>6</v></c></row></sheetData>"#,
+        ),
+        &[],
+        false,
+    );
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    let cells = [
+        ("A1", 1.0),
+        ("B1", 2.0),
+        ("A3", 3.0),
+        ("C10", 4.0),
+        ("D10", 5.0),
+        ("A11", 6.0),
+    ];
+    let mut workbook = parsed.workbook.clone();
+    set_number(&mut workbook, 0, "F1", 7.0);
+    let saved = serialize_workbook_with_package(&workbook, &parsed.package).unwrap();
+    for workbook in [&parsed.workbook, &parse_workbook(&saved).unwrap()] {
+        for (at, value) in cells {
+            assert_eq!(
+                cell_at(workbook, at).value,
+                CellValue::Number { value },
+                "{at}"
+            );
+        }
+        assert_eq!(workbook.sheets[0].row_heights.get(&2), Some(&30.0));
+    }
+    let last = r#"<sheetData><row r="1048576"/><row/></sheetData>"#;
+    assert!(parse_workbook(&package(last, &[], false)).is_err());
 }
 
 #[test]
 fn source_implicit_row_after_explicit_row_is_dropped_when_deleted() {
     let body = r#"<sheetData><row r="5"/><row outlineLevel="1"/></sheetData>"#;
     let mut axes = SheetAxes::default();
-    axes.rows.delete(0, 1);
-    axes.rows.insert(0, 1);
+    axes.rows.delete(5, 1);
+    axes.rows.insert(5, 1);
     check_source_sheet_after_unrelated_edit(body, axes, false);
 }
 
