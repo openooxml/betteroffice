@@ -1410,7 +1410,7 @@ fn serialize_tracked_change(
     let (element, deletion) = match change.node_type.as_str() {
         "insertion" => ("w:ins", false),
         "deletion" => ("w:del", true),
-        "moveFrom" => ("w:moveFrom", true),
+        "moveFrom" => ("w:moveFrom", false),
         "moveTo" => ("w:moveTo", false),
         _ => return Ok(String::new()),
     };

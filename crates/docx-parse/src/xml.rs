@@ -1660,6 +1660,12 @@ fn rebinds_a_standard_prefix(element: &XmlElement) -> bool {
     })
 }
 
+pub(crate) fn rebinds_standard_prefix(prefix: &str, uri: &str) -> bool {
+    STANDARD_NAMESPACES.iter().any(|standard| {
+        standard.prefix == prefix && uri != standard.transitional && standard.strict != Some(uri)
+    })
+}
+
 fn scope_name_matching(element: &mut XmlElement, open: &mut [XmlElement], local_names: &mut bool) {
     if !*local_names && rebinds_a_standard_prefix(element) {
         *local_names = true;
