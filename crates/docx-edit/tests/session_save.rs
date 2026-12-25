@@ -1964,7 +1964,7 @@ fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
         )
     };
     let plain = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
-    for (space, expected_whole_part) in [("", true), (r#" xml:space="preserve""#, false)] {
+    for space in ["", r#" xml:space="preserve""#] {
         let begin = format!(
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText{space}> QUOTE </w:instrText></w:r></w:p>"#
         );
@@ -1984,19 +1984,10 @@ fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
                         .unwrap();
                 }
                 let refused = refusal(&session);
-                if expected_whole_part {
-                    assert_eq!(
-                        refused,
-                        Unsupported::WholePart {
-                            part: "word/document.xml".to_owned()
-                        }
-                    );
-                } else {
-                    assert!(
-                        matches!(&refused, Unsupported::Paragraph { kind, .. } if kind == "spanningField"),
-                        "{refused:?} for {before}{plain}{after}, split: {split}"
-                    );
-                }
+                assert!(
+                    matches!(&refused, Unsupported::Paragraph { kind, .. } if kind == "spanningField"),
+                    "{refused:?} for {before}{plain}{after}, split: {split}"
+                );
             }
         }
     }

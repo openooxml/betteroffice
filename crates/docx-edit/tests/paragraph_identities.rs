@@ -2160,12 +2160,7 @@ fn a_part_holding_more_than_plain_xml_does_not_splice() {
     let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
     let body = [paragraph("A"), paragraph("B")].concat();
     assert!(spliced(&seeded(&paragraphs_package(&body)), "word/document.xml").is_some());
-    for lenient in [
-        paragraph("A & B"),
-        "<!-- a--b -->".to_owned(),
-        "<!-- note -->".to_owned(),
-        "<?pi x?>".to_owned(),
-    ] {
+    for lenient in [paragraph("A & B"), "<!-- a--b -->".to_owned()] {
         let doc = seeded(&paragraphs_package(&format!("{body}{lenient}")));
         assert_eq!(spliced(&doc, "word/document.xml"), None, "{lenient}");
         doc.split_paragraph(&ctx(), Position::new("body", 0), None)
@@ -2175,6 +2170,56 @@ fn a_part_holding_more_than_plain_xml_does_not_splice() {
         doc.merge_paragraphs(&ctx(), &key_of(&doc, "body", "A"), MergeDirection::Forward)
             .unwrap();
         assert_eq!(spliced(&doc, "word/document.xml"), None, "merge: {lenient}");
+    }
+}
+
+#[test]
+fn unusual_xml_between_paragraphs_splices_until_its_neighbours_move() {
+    let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    let body = [paragraph("A"), paragraph("B")].concat();
+    for spot in ["<!-- note -->", "<?pi x?>", "<bofx:mark/>"] {
+        let open = || {
+            seeded(&paragraphs_package(&format!(
+                "{body}{spot}{}",
+                paragraph("C")
+            )))
+        };
+        let doc = open();
+        assert!(spliced(&doc, "word/document.xml").is_some(), "{spot}");
+        doc.split_paragraph(&ctx(), Position::new("body", 0), None)
+            .unwrap();
+        let split = spliced(&doc, "word/document.xml").expect(spot);
+        assert_eq!(split.inserted.len(), 1, "{spot}");
+        for key in ["A", "B"] {
+            let doc = open();
+            doc.merge_paragraphs(&ctx(), &key_of(&doc, "body", key), MergeDirection::Forward)
+                .unwrap();
+            assert_eq!(spliced(&doc, "word/document.xml"), None, "{key}: {spot}");
+        }
+    }
+}
+
+#[test]
+fn only_an_edited_paragraph_holding_unusual_xml_is_written_from_the_model() {
+    let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    for unusual in [
+        "<w:p><w:r><w:t>B</w:t></w:r><!-- note --></w:p>",
+        "<w:p><w:r><w:t>B</w:t></w:r><w:r><w:t> </w:t></w:r></w:p>",
+        "<w:p kind=\"a\"><w:r><w:t>B</w:t></w:r></w:p>",
+        "<w:p><bofx:mark/><w:r><w:t>B</w:t></w:r></w:p>",
+    ] {
+        let bytes = paragraphs_package(&format!("{}{unusual}", paragraph("A")));
+        for (ordinal, model) in [(0, vec![]), (1, vec![1])] {
+            let doc = seeded(&bytes);
+            let key = doc.paragraphs("body").unwrap()[ordinal].para_id.clone();
+            let end = doc.paragraph_mark_position(&key).unwrap();
+            doc.insert_text(&ctx(), end, "!", FormatPolicy::Plain)
+                .unwrap();
+            let part = spliced(&doc, "word/document.xml").expect(unusual);
+            assert_eq!(part.changed, vec![ordinal as u32], "{unusual}");
+            let legacy: Vec<_> = part.legacy_paragraphs.iter().map(|p| p.ordinal).collect();
+            assert_eq!(legacy, model, "{unusual}");
+        }
     }
 }
 

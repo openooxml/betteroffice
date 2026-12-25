@@ -8,7 +8,7 @@ use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
 use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+    ParagraphOccurrence, UnusualSpots, paragraph_occurrences, patch_paragraph_ids,
 };
 use docx_parse::paragraph_patch::{InsertedTextV1, PatchErrorCode, UnitV1};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
@@ -512,6 +512,9 @@ impl EditingDoc {
         }
         let (insert, body) = InlineInsertion::recorded(self, paragraph, &proof, kind)?;
         let original = String::from_utf8(read_source_part(&index.bytes(), path).ok()?).ok()?;
+        if UnusualSpots::find(&original)?.holds(ordinal) {
+            return None;
+        }
         let candidates = insert.candidates(&original, ordinal, kind)?;
         refuse_written_source_fields_in_xml(
             &index,

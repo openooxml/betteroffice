@@ -1,0 +1,195 @@
+import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import { unzipContainer } from '../docx/wasm';
+import { preloadEditWasm } from '../wasm/edit';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
+const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const DOCUMENT = 'word/document.xml';
+
+const paragraph = (text: string) => `<w:p w:rsidR="00AA0001"><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const FIRST = paragraph('First');
+const LAST = paragraph('Last');
+// The model does not write w14:textFill or w:fitText back.
+const FRAGILE =
+  '<w:p><w:r><w:rPr><w:b/><w:fitText w:val="900" w:id="1"/><w14:textFill><w14:solidFill><w14:srgbClr w14:val="FF0000"/></w14:solidFill></w14:textFill></w:rPr><w:t>Fragile</w:t></w:r></w:p>';
+const cell = (content: string) =>
+  `<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${content}</w:tc></w:tr></w:tbl>`;
+
+/** A paragraph reading `Spot` that holds each kind of unusual XML. */
+const HOLDERS: Array<[string, string]> = [
+  ['an XML comment', '<w:p><!-- note --><w:r><w:t>Spot</w:t></w:r></w:p>'],
+  ['an unpreserved outer space', '<w:p><w:r><w:t>Spot </w:t></w:r></w:p>'],
+  ['an unprefixed attribute', '<w:p kind="a"><w:r><w:t>Spot</w:t></w:r></w:p>'],
+  ['an element of another namespace', '<w:p><x:mark/><w:r><w:t>Spot</w:t></w:r></w:p>'],
+];
+const BETWEEN = ['<!-- note -->', '<?note text?>', '<x:mark/>'];
+
+function docx(body: string): Uint8Array {
+  return new Uint8Array(
+    rezipPartsToArrayBuffer(
+      new Map(
+        Object.entries({
+          '[Content_Types].xml':
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+          '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`,
+          [DOCUMENT]: `<w:document xmlns:w="${W}" xmlns:w14="${W14}" xmlns:x="urn:example"><w:body>${body}<w:sectPr/></w:body></w:document>`,
+        }).map(([name, xml]) => [name, toBytes(xml)])
+      )
+    )
+  );
+}
+
+const part = (bytes: Uint8Array) => new TextDecoder().decode(unzipContainer(bytes)[DOCUMENT]);
+
+const sessions: YrsSession[] = [];
+
+async function open(bytes: Uint8Array): Promise<YrsSession> {
+  const session = await createYrsSession({ clientId: 3 });
+  sessions.push(session);
+  session.openDocx(bytes, true);
+  return session;
+}
+
+function find(session: YrsSession, text: string): { story: string; paraId: string } {
+  for (const story of session.storyIds()) {
+    const found = session.paragraphs(story).find((candidate) => candidate.text.startsWith(text));
+    if (found) return { story, paraId: found.paraId };
+  }
+  throw new Error(`no paragraph starts with ${text}`);
+}
+
+const type = (session: YrsSession, text: string) =>
+  session.insertText({ ...find(session, text), offset: 1 }, 'Q');
+
+async function save(session: YrsSession): Promise<{ bytes: Uint8Array; xml: string }> {
+  const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+  return { bytes, xml: part(bytes) };
+}
+
+/** Saves `body` after `edit` and expects `kept` to be all of it, as written, but one paragraph. */
+async function expectOneRewritten(body: string, text: string, [before, after]: [string, string]) {
+  const source = docx(body);
+  const session = await open(source);
+  type(session, text);
+  const { bytes, xml } = await save(session);
+  const original = part(source);
+  const start = original.indexOf(before) + before.length;
+  expect(xml.slice(0, start)).toBe(original.slice(0, start));
+  expect(xml.endsWith(after + original.slice(original.indexOf('<w:sectPr/>')))).toBe(true);
+  const rewritten = xml.slice(start, xml.lastIndexOf(after));
+  expect(rewritten.match(/<w:p[ >]/g)).toHaveLength(1);
+  expect(rewritten).toContain(`${text[0]}Q${text.slice(1)}`);
+
+  const reopened = await open(bytes);
+  type(reopened, 'Last');
+  const again = await save(reopened);
+  expect(again.xml).toContain(FRAGILE);
+  expect(again.xml.startsWith(xml.slice(0, xml.lastIndexOf('<w:p ')))).toBe(true);
+  return rewritten;
+}
+
+beforeAll(
+  () =>
+    preloadEditWasm(
+      new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm')))
+    ),
+  30_000
+);
+
+afterEach(() => {
+  for (const session of sessions.splice(0)) session.destroy();
+});
+
+describe('saving a body with XML the model cannot hold', () => {
+  for (const [kind, holder] of HOLDERS) {
+    it(`copies ${kind} in another paragraph`, async () => {
+      const rest = `${holder}${FRAGILE}${LAST}`;
+      await expectOneRewritten(`${FIRST}${rest}`, 'First', ['<w:body>', rest]);
+    });
+
+    it(`rewrites only the edited paragraph with ${kind}`, async () => {
+      await expectOneRewritten(`${FIRST}${FRAGILE}${holder}${FRAGILE}${LAST}`, 'Spot', [
+        `${FIRST}${FRAGILE}`,
+        `${FRAGILE}${LAST}`,
+      ]);
+    });
+
+    it(`copies a table cell with ${kind}`, async () => {
+      const rest = `${cell(`${holder}${FRAGILE}`)}${LAST}`;
+      await expectOneRewritten(`${FIRST}${rest}`, 'First', ['<w:body>', rest]);
+    });
+  }
+
+  for (const spot of BETWEEN) {
+    it(`copies ${spot} between paragraphs, beside the edited one too`, async () => {
+      const rest = `${spot}${FRAGILE}${LAST}`;
+      await expectOneRewritten(`${FIRST}${rest}`, 'First', ['<w:body>', rest]);
+      const inCell = `${spot}${FRAGILE}`;
+      const [before, after] = cell(`|${inCell}`).split('|') as [string, string];
+      await expectOneRewritten(`${before}${paragraph('Cell')}${after}${LAST}`, 'Cell', [
+        before,
+        `${after}${LAST}`,
+      ]);
+    });
+  }
+
+  it('keeps it when a paragraph elsewhere is split or deleted', async () => {
+    const rest = `${LAST}<!-- note -->${HOLDERS.map(([, holder]) => holder).join('')}${FRAGILE}`;
+    const source = docx(`${FIRST}${paragraph('Second')}${rest}`);
+
+    const split = await open(source);
+    split.splitParagraph({ ...find(split, 'First'), offset: 2 });
+    const inserted = (await save(split)).xml;
+    expect(inserted).toContain(`${paragraph('Second')}${rest}<w:sectPr/>`);
+    expect(inserted.match(/<w:p[ >]/g)).toHaveLength(9);
+
+    const merged = await open(source);
+    const first = find(merged, 'First');
+    merged.mergeParagraphs(first.story, first.paraId);
+    const saved = await save(merged);
+    const removed = saved.xml;
+    expect((await open(saved.bytes)).paragraphs('body')[0]!.text).toBe('FirstSecond');
+    expect(removed).toContain(`${rest}<w:sectPr/>`);
+    expect(removed.match(/<w:p[ >]/g)).toHaveLength(7);
+  });
+
+  it('gives the source back after an undo', async () => {
+    const source = docx(
+      `${FIRST}<!-- note -->${HOLDERS.map(([, holder]) => holder).join('')}${FRAGILE}`
+    );
+    for (const text of ['First', 'Spot']) {
+      const session = await open(source);
+      session.beginUndoCapture();
+      type(session, text);
+      expect(session.undo()).toBe(true);
+      expect((await save(session)).xml).toBe(part(source));
+    }
+  });
+
+  it('changes one paragraph of the fidelity fixture', async () => {
+    const source = new Uint8Array(
+      readFileSync(
+        resolve(
+          import.meta.dir,
+          '../../../../crates/betteroffice-docx/tests/fixtures/fidelity.docx'
+        )
+      )
+    );
+    const paragraphs = (xml: string) => xml.split(/(?=<w:p w14:paraId=|<w:p bofx:origin=)/);
+    const original = paragraphs(part(source));
+    for (const text of ['Plain paragraph', 'Foreign inline']) {
+      const session = await open(source);
+      type(session, text);
+      const saved = paragraphs((await save(session)).xml);
+      expect(saved).toHaveLength(original.length);
+      const changed = saved.filter((xml, index) => xml !== original[index]);
+      expect(changed).toHaveLength(1);
+    }
+  });
+});

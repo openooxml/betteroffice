@@ -261,7 +261,7 @@ const spanningCodeParagraphs = [
 ];
 const spanningCode = spanningCodeParagraphs.map((content, index) =>
   `<w:p w14:paraId="1000000${index}">${content}</w:p>`).join('');
-const afterSpanningCode = paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
+const afterSpanningCode = paragraph(textRun('After the field')) + '<!-- x--y -->' + paragraph(textRun(BODY_NEXT));
 
 for (const changeMargin of [false, true]) {
   const name = 'deletion after a table in an open field preserves the following IF on a whole save';
@@ -289,7 +289,7 @@ for (const changeMargin of [false, true]) {
       expect(parts.map(({ part }) => part)).not.toContain(DOCUMENT_PART);
     };
     const xml = await editAndSave(source, edit);
-    const whole = await editAndSave(source.replace(table, '<!-- x -->' + table), edit);
+    const whole = await editAndSave(source.replace(table, '<!-- x--y -->' + table), edit);
     expect(xml).toBe(whole);
     expect(xml).not.toContain('Notes.');
     expect(xml).toContain('End of form.');
@@ -1269,7 +1269,7 @@ test.each(R5_DELETE_CASES)('%s', async (_title, caseName, build, route, pinnedSu
   const before = route === 'insert_table' ? paragraph(textRun('BEFORE')) : '';
   const tocXml = wordTocXml(toc);
   const source = before + (route === 'xml_comment'
-    ? tocXml.replace('</w:p><w:p>', '</w:p><!-- x --><w:p>') : tocXml);
+    ? tocXml.replace('</w:p><w:p>', '</w:p><!-- x--y --><w:p>') : tocXml);
   const remaining = toc.paragraphs.slice(0, closer);
   remaining[closer - 1] += fieldChar('end');
   const table = route === 'insert_table' ? `<w:tbl><w:tr><w:tc>${paragraph('')}</w:tc></w:tr></w:tbl>` : '';

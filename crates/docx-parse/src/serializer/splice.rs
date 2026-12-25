@@ -10,7 +10,7 @@ use crate::inline::{InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::paragraph::ParagraphContent;
 use crate::paragraph_identity::{
-    ParagraphOccurrence, Tag, attribute, ensure_ignorable, paragraph_occurrences,
+    ParagraphOccurrence, Tag, UnusualSpots, attribute, ensure_ignorable, paragraph_occurrences,
     patch_paragraph_ids, tags, unescaped,
 };
 use crate::shape::Shape;
@@ -3108,6 +3108,20 @@ pub(super) fn bind_cells(
     wanted.next().is_none().then_some(())
 }
 
+/// Whether a splice of `part` copies every unusual spot or writes its paragraph from the model.
+fn keeps_unusual_spots(
+    spots: &UnusualSpots,
+    part: &S13SplicedPart,
+    patched: &BTreeMap<u32, String>,
+) -> bool {
+    let anchors = part.inserted.iter().map(|anchor| anchor.ordinal());
+    !patched.keys().any(|ordinal| spots.holds(*ordinal))
+        && spots.admits(
+            anchors.chain(part.removed.iter().copied()),
+            !part.table_patches.is_empty(),
+        )
+}
+
 fn splice_story_part_inner(
     source: &str,
     serialized: &str,
@@ -3117,11 +3131,12 @@ fn splice_story_part_inner(
     patched: &BTreeMap<u32, String>,
     options: SpliceOptions<'_>,
 ) -> Option<String> {
-    if !(if options.sections {
-        super::section_patch::splice_source(source).is_some()
+    let spots = if options.sections {
+        super::section_patch::unusual_spots_outside_sections(source)
     } else {
-        crate::xml::reads_as_written(source.as_bytes())
-    }) {
+        UnusualSpots::find(source)
+    };
+    if !keeps_unusual_spots(&spots?, part, patched) {
         return None;
     }
     let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
@@ -4039,11 +4054,11 @@ pub(crate) fn splice_source_direct(
     {
         return None;
     }
-    let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
-    let source: &str = &source;
-    if !crate::xml::reads_as_written(source.as_bytes()) {
+    if !keeps_unusual_spots(&UnusualSpots::find(source)?, part, patched) {
         return None;
     }
+    let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
+    let source: &str = &source;
     let inserted = placed(recorded, &part.inserted)?;
     let occurrences = paragraph_occurrences(source)?;
     let mut spans = BTreeMap::new();
@@ -6304,8 +6319,9 @@ mod tests {
         let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
         let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
         for source in [
-            body(&format!("{first}{second}<!-- note -->")),
-            body(&format!("{first}{second}<?pi x?>")),
+            body(&format!("{first}<!-- note -->{second}")),
+            body(&format!("{first}<?pi x?>{second}")),
+            body(&format!("<x:mark xmlns:x=\"urn:x\"/>{first}{second}")),
             body(&format!("{first}{second}")).replace("<w:t>A</w:t>", "<w:t>A & B</w:t>"),
         ] {
             assert!(!crate::xml::reads_as_written(source.as_bytes()));
@@ -6325,6 +6341,64 @@ mod tests {
                     ..Edit::default()
                 },
             );
+        }
+    }
+
+    #[test]
+    fn edits_away_from_unusual_xml_copy_it() {
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
+        let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
+        for (rest, model) in [
+            (format!("{second}<!-- note -->"), second),
+            (format!("{second}<?pi x?>"), second),
+            (format!("{second}<x:mark xmlns:x=\"urn:x\"/>"), second),
+            (
+                "<w:p kind=\"a\"><w:r><w:t>B</w:t></w:r></w:p>".to_owned(),
+                second,
+            ),
+            (
+                "<w:p><x:mark xmlns:x=\"urn:x\"/><w:r><w:t>B</w:t></w:r></w:p>".to_owned(),
+                second,
+            ),
+            (
+                "<w:p><w:r><w:t>B </w:t></w:r></w:p>".to_owned(),
+                "<w:p><w:r><w:t xml:space=\"preserve\">B </w:t></w:r></w:p>",
+            ),
+        ] {
+            let source = body(&format!("{first}{rest}"));
+            assert!(!crate::xml::reads_as_written(source.as_bytes()));
+            for (written, edit, start) in [
+                (
+                    vec![(Some(0), new), (Some(1), model)],
+                    Edit {
+                        changed: &[0],
+                        ..Edit::default()
+                    },
+                    new.to_owned(),
+                ),
+                (
+                    vec![(Some(0), first), (None, new), (Some(1), model)],
+                    Edit {
+                        inserted: &[S13SpliceAnchor::After(0)],
+                        ..Edit::default()
+                    },
+                    format!("{first}{new}"),
+                ),
+                (
+                    vec![(Some(1), model)],
+                    Edit {
+                        removed: &[0],
+                        ..Edit::default()
+                    },
+                    String::new(),
+                ),
+            ] {
+                assert_eq!(
+                    splice_written(&source, &written, edit, &[], ("", "")),
+                    Some(body(&format!("{start}{rest}")))
+                );
+            }
         }
     }
 

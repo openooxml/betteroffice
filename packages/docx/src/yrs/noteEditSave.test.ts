@@ -220,8 +220,8 @@ describe('typing into a note through the editor path', () => {
     }
   });
 
-  const formattedNote = (session: YrsSession, space: string) => {
-    const notes = FOOTNOTES.replace('<w:r><w:t xml:space="preserve">Ibsen 1879</w:t></w:r>', `<w:r><w:rPr><w:b/></w:rPr><w:t${space}>Near </w:t></w:r>${smartTag}`);
+  const formattedNote = (session: YrsSession, text: string) => {
+    const notes = FOOTNOTES.replace('<w:r><w:t xml:space="preserve">Ibsen 1879</w:t></w:r>', `<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>${smartTag}`);
     session.seedFromDocx(fixture(new Map([['word/footnotes.xml', toBytes(notes)]])));
     const { paraId } = (session.paragraphs('fn:2') as Array<{ paraId: string }>)[0]!;
     session.clearFormatting({ story: 'fn:2', start: { paraId, offset: 0 }, end: { paraId, offset: 6 } });
@@ -230,7 +230,7 @@ describe('typing into a note through the editor path', () => {
   it('keeps a formatted note part a whole write would lose structure from, beside a section edit', async () => {
     const session = await createYrsSession({ clientId: 53008 });
     try {
-      formattedNote(session, '');
+      formattedNote(session, 'N & ');
       const saved = await saveYrsDocx(session);
       const container = readDocxContainer(saved.bytes.slice().buffer);
       expect(container.text('word/footnotes.xml')).toContain(smartTag);
@@ -260,11 +260,11 @@ describe('typing into a note through the editor path', () => {
     }
   });
 
-  for (const [name, space] of [['not read as written', ''], ['read as written', ' xml:space="preserve"']] as const) {
+  for (const [name, text] of [['not read as written', 'N & '], ['read as written', 'Near ']] as const) {
     it(`the editor save writes a formatted note part ${name} beside a section edit and reports what that drops`, async () => {
       const session = await createYrsSession({ clientId: 53009 });
       try {
-        formattedNote(session, space);
+        formattedNote(session, text);
         const projected = yrsToDocument(session, session.materializeDocx()!);
         const bytes = await saveEditorDocument(session, projected, projected.package.document.comments ?? []);
         expect(readDocxContainer(bytes).text('word/document.xml')).toContain('w:left="1800"');
