@@ -186,13 +186,12 @@ the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update
 it integrates completely and the native save can write the result. Otherwise it returns the
 error and changes nothing.
 
-`compare_docx(original, revised, &CompareOptions::new(author, date))` compares two
-DOCX files into tracked changes. The native writer refuses comparisons that require writing
-unsourced tabs or body stories with comment ranges. JavaScript `compareDocx` can redline
-these cases.
-It returns `CompareResult::Compared` with the redlined bytes, changes and diagnostics, or
-`CompareResult::Refused` with diagnostics, including a comparison the native save cannot
-write yet. Python does not offer it.
+`compare_docx(original, revised, &CompareOptions::new(author, date))` tracks body text
+and supported run formatting changes between two DOCX files. For text-only changes,
+the native writer refuses comparisons that require writing unsourced tabs or body stories
+with comment ranges. JavaScript `compareDocx` can redline these cases.
+The result is `CompareResult::Compared` with the redlined bytes, text edits and diagnostics,
+or `CompareResult::Refused` with diagnostics. Python does not offer comparison.
 
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
 and `find_text` return story text with the session version, and `apply_edits`
@@ -236,6 +235,9 @@ for slide in &read.content.slides {
 }
 let markdown = betteroffice_pptx::export_pptx_markdown(&pptx_bytes, &options)?;
 ```
+
+When a symbol font changes what a reader sees, Markdown uses the run's
+`display_text`.
 
 ## PowerPoint comments
 

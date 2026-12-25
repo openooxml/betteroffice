@@ -4,42 +4,36 @@ use std::mem::{Discriminant, discriminant};
 use std::ops::Range;
 use std::rc::Rc;
 
-use betteroffice_docx::{Error, ParagraphTarget, RenderLayout, RenderedPage, TextRange};
-use docx_edit::bridge::{BridgeError, RenderEnv, yrs_doc_to_mapped_layout_blocks};
+use betteroffice_docx::{Document, Error, RenderLayout, RenderedPage, TextRange};
+use docx_edit::bridge::{BridgeError, LoweringMap, RenderEnv, yrs_doc_to_mapped_layout_blocks};
 use docx_edit::structured::{
     Anchor as FragmentAnchor, DocxLayoutMap, FragmentSlice, OccurrenceRegion, PageExportOptions,
     PageFragment, RevisionView, StoryOccurrence, StorySelection,
 };
-use docx_edit::{EditTextView, SegmentContent};
+use docx_edit::{EditTextView, SegmentContent, StorySegment};
 use docx_layout::display_list::{DisplayList, DisplayPage, DocAttrs, Primitive};
 use docx_layout::footnotes::SectionNoteNumbering;
 use docx_layout::hit::{RangeRectIndex, caret_rect, note_primitives};
 use docx_layout::regions::RegionLayoutInput;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde_json::json;
 
-use super::DocxAgentDocument;
+use super::{Anchor, DocxAgentDocument, names};
 use crate::crop::CropPlan;
 use crate::render::{image_warnings, union};
 use crate::{DocumentToolError, PageRect, Rect, RenderAround, RenderedArea, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub enum Anchor {
-    Paragraph(ParagraphTarget),
-    Range(TextRange),
-}
-
-struct Found {
-    hits: Vec<(PageRect, (f64, f64))>,
-    display: Rc<DisplayList>,
-    page_count: u32,
+pub(super) struct Found {
+    pub hits: Vec<(PageRect, (f64, f64))>,
+    pub display: Rc<DisplayList>,
+    pub page_count: u32,
 }
 
 impl DocxAgentDocument {
     /// Returns the anchor's rectangles in page order.
     pub fn locate(&self, anchor: &Anchor) -> Result<Vec<PageRect>> {
         self.document.with_render_layout(
-            |layout| find(layout, anchor),
+            |layout| find(&self.document, layout, anchor),
             |found, _| Ok(found.hits.into_iter().map(|(hit, _)| hit).collect()),
         )
     }
@@ -53,16 +47,12 @@ impl DocxAgentDocument {
             ));
         }
         self.document.with_render_layout(
-            |layout| find(layout, &request.anchor),
+            |layout| find(&self.document, layout, &request.anchor),
             |found, paint| {
                 let mut areas = Vec::with_capacity(found.hits.len());
                 for (hit, size) in found.hits {
                     let page = hit.page as usize - 1;
-                    let surface = found
-                        .display
-                        .pages
-                        .get(page)
-                        .ok_or_else(|| DocumentToolError::engine("page could not be built"))?;
+                    let surface = surface(&found.display, page)?;
                     let plan = page_plan(request, &hit, size, surface)?;
                     let rendered = paint(&found.display, page, plan.scale)?;
                     areas.push(RenderedArea::from_page(
@@ -79,7 +69,27 @@ impl DocxAgentDocument {
     }
 }
 
-fn page_plan(
+/// The one-based `page` of a display list.
+pub(super) fn page_surface(display: &DisplayList, page: u32) -> Result<&DisplayPage> {
+    let count = display.pages.len();
+    match page.checked_sub(1) {
+        Some(index) if (index as usize) < count => surface(display, index as usize),
+        _ => Err(DocumentToolError {
+            details: Some(json!({ "pageCount": count })),
+            ..DocumentToolError::new(
+                "PAGE_OUT_OF_RANGE",
+                format!("Choose a page from 1 to {count}."),
+            )
+        }),
+    }
+}
+
+pub(super) fn surface(display: &DisplayList, page: usize) -> Result<&DisplayPage> {
+    let surface = display.pages.get(page);
+    surface.ok_or_else(|| DocumentToolError::engine("page could not be built"))
+}
+
+pub(super) fn page_plan(
     request: &RenderAround<Anchor>,
     hit: &PageRect,
     size: (f64, f64),
@@ -99,7 +109,7 @@ fn page_plan(
     })
 }
 
-fn warnings(page: &RenderedPage) -> Vec<String> {
+pub(super) fn warnings(page: &RenderedPage) -> Vec<String> {
     let pictures = page.skipped_pictures.len();
     let mut warnings = image_warnings(page.skipped_images.saturating_sub(pictures));
     match pictures {
@@ -122,7 +132,13 @@ fn warnings(page: &RenderedPage) -> Vec<String> {
     warnings
 }
 
-fn find(layout: &RenderLayout<'_>, anchor: &Anchor) -> Result<Option<Found>> {
+/// Where `layout`, which is one of `document`, shows an anchor of `document`.
+pub(super) fn find(
+    document: &Document,
+    layout: &RenderLayout<'_>,
+    anchor: &Anchor,
+) -> Result<Option<Found>> {
+    let anchor = &names::in_layout(document, layout, anchor)?;
     let engine = layout.engine;
     let options = PageExportOptions {
         stories: Some(vec![
@@ -177,10 +193,7 @@ fn find(layout: &RenderLayout<'_>, anchor: &Anchor) -> Result<Option<Found>> {
     let mut hits = Vec::new();
     for (page_index, fragments) in pages {
         let page = page_index as usize;
-        let display_page = display
-            .pages
-            .get(page)
-            .ok_or_else(|| DocumentToolError::engine("page could not be built"))?;
+        let display_page = surface(&display, page)?;
         let mut indexes = HashMap::new();
         let mut blocks = HashMap::new();
         for fragment in fragments {
@@ -259,26 +272,31 @@ fn rect_order(left: &Rect, right: &Rect) -> std::cmp::Ordering {
     left.y.total_cmp(&right.y).then(left.x.total_cmp(&right.x))
 }
 
-struct LineRangeIndex<'a> {
+/// The place in the document of a primitive that shows text or an object.
+pub(super) fn attrs(primitive: &Primitive) -> Option<&DocAttrs> {
+    match primitive {
+        Primitive::Text(run) => Some(&run.attrs),
+        Primitive::GlyphRun(run) if !run.glyphs.is_empty() => Some(&run.attrs),
+        Primitive::Image(image) => Some(&image.attrs),
+        Primitive::Shape(shape) if shape.attrs.inline_shape_atom == Some(true) => {
+            Some(&shape.attrs)
+        }
+        _ => None,
+    }
+}
+
+pub(super) struct LineRangeIndex<'a> {
     lines: Vec<(i64, i64, RangeRectIndex<'a>)>,
     widest: i64,
 }
 
 impl<'a> LineRangeIndex<'a> {
-    fn new(primitives: &'a [Primitive], page: usize) -> Self {
+    pub fn new(primitives: &'a [Primitive], page: usize) -> Self {
         let mut hits = primitives
             .iter()
             .enumerate()
             .filter_map(|(index, primitive)| {
-                let attrs = match primitive {
-                    Primitive::Text(run) => &run.attrs,
-                    Primitive::GlyphRun(run) if !run.glyphs.is_empty() => &run.attrs,
-                    Primitive::Image(image) => &image.attrs,
-                    Primitive::Shape(shape) if shape.attrs.inline_shape_atom == Some(true) => {
-                        &shape.attrs
-                    }
-                    _ => return None,
-                };
+                let attrs = attrs(primitive)?;
                 let start = attrs.doc_start?;
                 Some((
                     index,
@@ -307,7 +325,7 @@ impl<'a> LineRangeIndex<'a> {
         Self { lines, widest }
     }
 
-    fn rects(&self, ranges: &[(i64, i64)]) -> Vec<Rect> {
+    pub fn rects(&self, ranges: &[(i64, i64)]) -> Vec<Rect> {
         let mut lines: HashMap<usize, Rect> = HashMap::new();
         for &(from, to) in ranges {
             let first = self
@@ -358,13 +376,39 @@ enum CaretEdge {
     Trailing,
 }
 
-struct StoryUnits {
+pub(super) struct StoryUnits {
     by_paragraph: HashMap<String, Vec<Range<u32>>>,
     caret: Option<CaretEdge>,
 }
 
 type DisplayPositions = HashMap<String, Vec<(i64, i64)>>;
 type PageRangeIndexes<'a> = HashMap<(Discriminant<OccurrenceRegion>, &'a str), LineRangeIndex<'a>>;
+
+/// Where each display position of a story comes from.
+pub(super) fn lower(
+    engine: &docx_edit::EngineSession,
+    request: &str,
+    story: &str,
+) -> Result<LoweringMap> {
+    let request: RegionLayoutInput =
+        serde_json::from_str(request).map_err(DocumentToolError::engine)?;
+    let (_, regions, _, _, env, _) = request.split();
+    let mut env: RenderEnv = serde_json::from_value(env).map_err(DocumentToolError::engine)?;
+    if regions.sections.len() <= 1 {
+        let line = regions.paragraph_spacing_line_px(0);
+        env.paragraph_spacing_line_px = (line != 16.0).then_some(line);
+        env.doc_grid_pitch_px = regions.doc_grid_snap_pitch_px(0);
+    }
+    env.note_numbering = SectionNoteNumbering::for_regions(&regions);
+    let (_, map) =
+        yrs_doc_to_mapped_layout_blocks(engine.doc(), story, &env).map_err(
+            |error| match error {
+                BridgeError::Edit(error) => DocumentToolError::from(Error::Edit(error)),
+                error => DocumentToolError::engine(error),
+            },
+        )?;
+    Ok(map)
+}
 
 struct RangeGeometry<'a> {
     engine: &'a docx_edit::EngineSession,
@@ -385,23 +429,7 @@ impl RangeGeometry<'_> {
         let positions = match self.positions.entry(occurrence.story.clone()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let request: RegionLayoutInput =
-                    serde_json::from_str(self.request).map_err(DocumentToolError::engine)?;
-                let (_, regions, _, _, env, _) = request.split();
-                let mut env: RenderEnv =
-                    serde_json::from_value(env).map_err(DocumentToolError::engine)?;
-                if regions.sections.len() <= 1 {
-                    let line = regions.paragraph_spacing_line_px(0);
-                    env.paragraph_spacing_line_px = (line != 16.0).then_some(line);
-                    env.doc_grid_pitch_px = regions.doc_grid_snap_pitch_px(0);
-                }
-                env.note_numbering = SectionNoteNumbering::for_regions(&regions);
-                let (_, map) =
-                    yrs_doc_to_mapped_layout_blocks(self.engine.doc(), &occurrence.story, &env)
-                        .map_err(|error| match error {
-                            BridgeError::Edit(error) => DocumentToolError::from(Error::Edit(error)),
-                            error => DocumentToolError::engine(error),
-                        })?;
+                let map = lower(self.engine, self.request, &occurrence.story)?;
                 let mut positions = DisplayPositions::new();
                 for span in map.spans {
                     let (slot, id) = &map.paragraphs[span.paragraph as usize];
@@ -587,15 +615,71 @@ fn paragraph_of(fragment: &PageFragment) -> Option<(&str, &str)> {
     }
 }
 
-fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<StoryUnits> {
-    let units = doc.story_segment_units(&range.story).map_err(Error::from)?;
-    let hidden = match range.view {
+pub(super) fn active(value: impl Serialize) -> bool {
+    serde_json::to_value(value).is_ok_and(|value| !value.is_null())
+}
+
+/// The length of a segment, and whether it can stand before the text of a paragraph.
+pub(super) fn extent(segment: &StorySegment) -> (u32, bool) {
+    match &segment.content {
+        SegmentContent::Text(text) => (text.encode_utf16().count() as u32, false),
+        SegmentContent::OtherEmbed { kind, .. } => (
+            1,
+            matches!(
+                kind.as_str(),
+                "table" | "blockSdt" | "pageBreak" | "columnBreak"
+            ),
+        ),
+        SegmentContent::Pilcrow(_) => (1, false),
+    }
+}
+
+/// What `view` shows of a paragraph whose contents start at the story unit `raw`: each segment
+/// with its text offsets and its first unit.
+pub(super) fn shown(
+    contents: &[StorySegment],
+    view: EditTextView,
+    mut raw: u32,
+) -> Vec<(Range<u32>, u32, &StorySegment)> {
+    let hidden = match view {
         EditTextView::Accepted => "del",
         EditTextView::Original => "ins",
     };
-    fn active(value: impl Serialize) -> bool {
-        serde_json::to_value(value).is_ok_and(|value| !value.is_null())
+    let mut visible = Vec::new();
+    let mut projected = 0;
+    let mut leading = true;
+    for segment in contents {
+        let (len, block) = extent(segment);
+        if !leading || !block {
+            leading = false;
+            if !segment.attributes.get(hidden).is_some_and(active) {
+                visible.push((projected..projected + len, raw, segment));
+                projected += len;
+            }
+        }
+        raw += len;
     }
+    visible
+}
+
+/// The text of a paragraph as ranges count it. An object is one U+FFFC.
+pub(super) fn shown_text(shown: &[(Range<u32>, u32, &StorySegment)]) -> String {
+    let mut text = String::new();
+    for (_, _, segment) in shown {
+        match &segment.content {
+            SegmentContent::Text(part) => text.push_str(part),
+            _ => text.push('\u{FFFC}'),
+        }
+    }
+    text
+}
+
+fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<StoryUnits> {
+    let units = doc.story_segment_units(&range.story);
+    selected_in(&units.map_err(Error::from)?, range)
+}
+
+pub(super) fn selected_in(units: &[Vec<StorySegment>], range: &TextRange) -> Result<StoryUnits> {
     let physical: Vec<_> = units
         .iter()
         .filter_map(|unit| {
@@ -641,34 +725,13 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
     };
     let mut raw = 0;
     for (at, &(unit, para_id, _)) in physical.iter().enumerate().take(last + 1) {
-        let mut visible = Vec::new();
-        let mut projected = 0;
-        let mut leading = true;
-        for segment in unit {
-            let (len, block) = match &segment.content {
-                SegmentContent::Text(text) => (text.encode_utf16().count() as u32, false),
-                SegmentContent::OtherEmbed { kind, .. } => (
-                    1,
-                    matches!(
-                        kind.as_str(),
-                        "table" | "blockSdt" | "pageBreak" | "columnBreak"
-                    ),
-                ),
-                SegmentContent::Pilcrow(_) => unreachable!("unit ends at its paragraph mark"),
-            };
-            if at >= first && (!leading || !block) {
-                leading = false;
-                if !segment.attributes.get(hidden).is_some_and(active) {
-                    visible.push((projected..projected + len, raw));
-                    projected += len;
-                }
-            }
-            raw += len;
-        }
-        raw += 1;
+        let start = raw;
+        raw += unit.iter().map(|segment| extent(segment).0).sum::<u32>() + 1;
         if at < first {
             continue;
         }
+        let visible = shown(unit, range.view, start);
+        let projected = visible.last().map_or(0, |(span, ..)| span.end);
         let mut from = if at == first { range.start.offset } else { 0 };
         let mut to = if at == last {
             range.end.offset
@@ -694,7 +757,7 @@ fn selected_units(doc: &docx_edit::EditingDoc, range: &TextRange) -> Result<Stor
             from = from.min(projected - 1);
             to = from + 1;
         }
-        for (span, raw) in visible {
+        for (span, raw, _) in visible {
             let start = span.start.max(from);
             let end = span.end.min(to);
             if start < end {

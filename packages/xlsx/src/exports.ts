@@ -133,7 +133,10 @@ export interface XlsxExportCell {
   value: XlsxExportValue;
   /** Without the leading `=`. */
   formula: string | null;
-  /** The engine's formatting of the value, without column-width clipping or overflow. */
+  /**
+   * The engine's formatting of the value, without column-width clipping or overflow.
+   * Text in a symbol font appears as the characters a reader sees.
+   */
   displayText: string;
   numberFormat: string;
   /** `null` for cells without a formula. */

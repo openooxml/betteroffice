@@ -335,6 +335,7 @@ pub struct XlsxExportCell {
     /// Formula source without the leading `=`.
     pub formula: Option<String>,
     /// The engine's formatting of the value, without column-width clipping or overflow.
+    /// Text in a symbol font appears as the characters a reader sees.
     pub display_text: String,
     pub number_format: String,
     /// `None` for cells without a formula.

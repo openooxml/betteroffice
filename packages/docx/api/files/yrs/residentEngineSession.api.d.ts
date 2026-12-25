@@ -96,6 +96,10 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     repeatControlAt(at: ResidentControlPosition, remove: boolean): boolean;
     setControlValue(at: ResidentControlPosition, value: import('./index').YrsContentControlValue): void;
     partDocument(): Document;
+    /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
+    inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
+    /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
+    storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
     partStory(relationshipId: string): string;
     partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
@@ -130,6 +134,15 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
      * region pass or where no text run holds `position`.
      */
     echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
+    refreshPageNumbers(): {
+        ok: true;
+        changed: number;
+        skipped?: string[];
+    } | {
+        ok: false;
+        reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only';
+    };
+    isInContents(story: string, paragraphId: string): boolean;
     /** @internal */
     proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
     /** @internal */

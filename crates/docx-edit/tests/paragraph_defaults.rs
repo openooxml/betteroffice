@@ -129,6 +129,22 @@ fn word_fixture(name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn unlinked_styles_keep_the_layout_font_size() {
+    for contents in [
+        "",
+        "<w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault></w:docDefaults>",
+        "<w:docDefaults><w:rPrDefault><w:rPr><w:shd/></w:rPr></w:rPrDefault></w:docDefaults>",
+    ] {
+        let xml = format!("<w:styles xmlns:w='{W}'>{contents}</w:styles>");
+        let bytes = fixture::Package::new("<w:p/>")
+            .part("styles.xml", "", "", "styles", &xml)
+            .bytes();
+        let input = docx_edit::layout_request::region_layout_request(&package(&bytes), 0.0);
+        assert_eq!(input["renderEnv"]["docDefaultFontSize"], 10);
+    }
+}
+
+#[test]
 fn paragraph_spacing_preserves_layout_font_and_style_defaults() {
     let body = fixture::para("00000001", &fixture::run("Body"));
     for present in [false, true] {
@@ -167,15 +183,9 @@ fn paragraph_spacing_preserves_layout_font_and_style_defaults() {
         let session = open(&bytes);
         let paragraphs: Value = serde_json::from_str(&session.paragraphs("body").unwrap()).unwrap();
         let props = &paragraphs[0]["properties"];
-        if present {
-            assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
-            assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
-            assert_eq!(props["lineSpacingRule"], "auto");
-        } else {
-            assert!(props["spaceAfter"].is_null());
-            assert!(props["lineSpacing"].is_null());
-            assert!(props["lineSpacingRule"].is_null());
-        }
+        assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
+        assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
+        assert_eq!(props["lineSpacingRule"], "auto");
     }
 }
 
@@ -232,7 +242,7 @@ fn page_starts(session: &EditSessionCore, bytes: &[u8], word_template: bool) -> 
 }
 
 #[test]
-fn page_two_matches_word_within_one_paragraph_except_without_styles() {
+fn page_two_matches_word_within_one_paragraph() {
     let expected: BTreeMap<String, usize> =
         serde_json::from_str(include_str!("fixtures/paragraph-defaults/page-two.json")).unwrap();
     assert_eq!(expected.len(), 9);
@@ -240,8 +250,7 @@ fn page_two_matches_word_within_one_paragraph_except_without_styles() {
         let bytes = word_fixture(name);
         let actual = page_starts(&open(&bytes), &bytes, true)[1];
         match name.as_str() {
-            "nostyles" => assert_eq!(actual, expected["control"]),
-            "emptydd" | "nodocdefaults" | "nodefaultstyle" => {
+            "nostyles" | "emptydd" | "nodocdefaults" | "nodefaultstyle" => {
                 assert_eq!(actual, 28, "{name}");
                 assert!(actual.abs_diff(word) <= 1, "{name}: {actual} vs {word}");
             }
@@ -468,6 +477,28 @@ fn word_baseline(word: &Value, fixture: &str, text: &str) -> f64 {
 
 fn pitch(lines: impl Fn(&str) -> f64) -> f64 {
     lines("LINE2") - lines("LINE1")
+}
+
+#[test]
+fn contextual_spacing_suppresses_the_eight_points_without_styles() {
+    let run = fixture::run("Body");
+    let body = format!(
+        "<w:p>{run}</w:p><w:p><w:pPr><w:contextualSpacing/></w:pPr>{run}</w:p><w:p>{run}</w:p>"
+    );
+    let bytes = fixture::Package::new(&body).bytes();
+    let session = open(&bytes);
+    let input = layout_request(&session, &bytes, false);
+    let output = session
+        .layout_document_with_regions_json(&input.to_string())
+        .unwrap();
+    let output: Value = serde_json::from_str(&output).unwrap();
+    let fragments = &output["layout"]["pages"][0]["fragments"];
+    for (i, twips) in [160.0, 0.0].into_iter().enumerate() {
+        let gap = fragments[i + 1]["y"].as_f64().unwrap()
+            - fragments[i]["y"].as_f64().unwrap()
+            - fragments[i]["height"].as_f64().unwrap();
+        assert!((gap - twips / 15.0).abs() < 0.01, "{gap}");
+    }
 }
 
 #[test]

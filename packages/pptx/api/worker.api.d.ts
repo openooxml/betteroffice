@@ -196,6 +196,12 @@ export type PptxEditStep = {
     op: 'setShapeAdjust';
     target: PptxShapeTarget;
     adjustments: Record<string, number>;
+}
+/** Clockwise degrees around the shape's center. */
+ | {
+    op: 'setShapeRotation';
+    target: PptxShapeTarget;
+    degrees: number;
 } | {
     op: 'setShapeFill';
     target: PptxShapeTarget;
@@ -432,6 +438,11 @@ export type ProposalEdit = {
     slideId: string;
     shapeId: string;
     adjustments: Record<string, number>;
+} | {
+    type: 'setShapeRotation';
+    slideId: string;
+    shapeId: string;
+    degrees: number;
 } | {
     type: 'setSlideLayout';
     slideId: string;
@@ -833,7 +844,7 @@ export type PresentationCommandAccessMethods = Pick<PresentationHandle, Exclude<
 };
 export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMethods;
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
-export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "insertText", "setSlideLayout"];
+export declare const PRESENTATION_COMMAND_MUTATIONS: readonly ["insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "removeShape", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "insertSlide", "deleteSlide", "moveSlide", "duplicateSlide", "setSlideNotes", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "setStoryParagraphs", "insertParagraphBreak", "addTextBox", "addShape", "addLine", "addPicture", "insertText", "setSlideLayout"];
 export type PresentationCommandMutationMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
 export type PresentationCommandMutation = {
     [K in keyof PresentationCommandMutationMethods]: {
@@ -1805,6 +1816,7 @@ export declare const PRESENTATION_REPLAY_MUTATORS: {
     setShapeFill: true;
     setShapeStroke: true;
     setShapeAdjust: true;
+    setShapeRotation: true;
     bringShapeToFront: true;
     sendShapeToBack: true;
     bringShapeForward: true;
@@ -3254,7 +3266,11 @@ export type PptxExportMark = {
     kind: 'underline';
     style: string;
 };
-/** Line breaks are one `\n` unit, fields cover their cached result; unsupported runs are zero-width. */
+/**
+ * Line breaks are one `\n` unit, fields cover their cached result, and equations and unsupported
+ * runs are zero-width. When a symbol font changes what a reader sees, Markdown uses `displayText`
+ * while offsets and edit guards use the stored `text`.
+ */
 export type PptxExportRun = {
     anchor: PptxAnchor;
     /** `null` when the export excludes formatting. */
@@ -3267,6 +3283,7 @@ export type PptxExportRun = {
 } & ({
     kind: 'text';
     text: string;
+    displayText?: string;
 } | {
     kind: 'lineBreak';
 }
@@ -3275,6 +3292,15 @@ export type PptxExportRun = {
     kind: 'field';
     fieldType: string | null;
     text: string;
+    displayText?: string;
+} | {
+    kind: 'equation';
+    /** The equation as LaTeX without dollar signs, null when LaTeX cannot say it. */
+    latex: string | null;
+    /** Its letters in reading order, without their structure. */
+    text: string;
+    /** On a line of its own. */
+    display: boolean;
 } | {
     kind: 'unsupported';
     element: string;
@@ -3770,12 +3796,21 @@ export interface StrokeLineEnd {
     length?: LineEndSize | null;
 }
 export type ConnectorGeometry = 'line' | 'straightConnector1' | 'bentConnector2' | 'bentConnector3' | 'bentConnector4' | 'bentConnector5' | 'curvedConnector2' | 'curvedConnector3' | 'curvedConnector4' | 'curvedConnector5';
+/** The side of a box a routed connector leaves or arrives at. */
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
 export interface LineDraft {
     name?: string;
     from: ShapePoint;
     to: ShapePoint;
     geometry?: ConnectorGeometry;
     stroke?: ShapeStroke;
+    /** With `toSide`, routes a bent connector; the route picks the `bentConnector` preset. */
+    fromSide?: ConnectorSide;
+    toSide?: ConnectorSide;
+    /** How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500. */
+    detour?: number;
+    /** Bend positions (`adj1` to `adj3`) of a bent connector as fractions of its frame, replacing the computed ones. */
+    adjustValues?: Record<string, number>;
 }
 export interface PresetShapeDraft {
     name: string;
@@ -3818,6 +3853,13 @@ export interface ShapeAdjustReceipt {
     shapeId: string;
     before: Record<string, number>;
     after: Record<string, number>;
+}
+export interface ShapeRotationReceipt {
+    slideId: string;
+    shapeId: string;
+    /** Clockwise degrees. */
+    before: number;
+    after: number;
 }
 export interface HistoryResult {
     applied: boolean;
@@ -4348,6 +4390,7 @@ export class PptxDocument {
     setShapeAdjustJson(args: string): string;
     setShapeFillJson(args: string): string;
     setShapeRectJson(args: string): string;
+    setShapeRotationJson(args: string): string;
     setShapeStrokeJson(args: string): string;
     setSlideLayoutJson(args: string): string;
     setSlideNotesJson(args: string): string;
@@ -4482,6 +4525,7 @@ export interface InitOutput {
     readonly pptxdocument_bringShapeToFrontJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_canRedo: (a: number) => number;
     readonly pptxdocument_canUndo: (a: number) => number;
+    readonly pptxdocument_changeSnapshotJson: (a: number, b: number) => [number, number, number, number];
     readonly pptxdocument_checkTableEditJson: (a: number, b: number, c: number) => [number, number];
     readonly pptxdocument_clearUpdateObservation: (a: number) => void;
     readonly pptxdocument_clientId: (a: number) => number;
@@ -4547,6 +4591,7 @@ export interface InitOutput {
     readonly pptxdocument_setShapeAdjustJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeFillJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeRectJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly pptxdocument_setShapeRotationJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setShapeStrokeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideLayoutJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly pptxdocument_setSlideNotesJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4617,7 +4662,7 @@ import type { PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMark
 import type { Proposal, ProposalAcceptance, ProposalDiffSlide, ProposalEdit, ProposalPreview, ProposalStripEntry } from '../proposals';
 import type { PptxEditRequest, PptxEditResult, PptxFindRequest, PptxFindResult, PptxReadRequest, PptxReadResult, PptxTextField, PptxValidationResult } from '../edits';
 import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collaboration/types';
-import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
+import type { CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, HistoryProfile, HistoryResult, HitTestResult, LineDraft, ParagraphAlignment, PictureDraft, PresetShapeDraft, Profiled, ProfiledLayout, PptxFontFace, PptxCaretAnchor, PptxTextMatch, PptxTextSearchOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideDisplayList, SlideReceipt, StorySnapshot, TextReceipt, TextParagraphDraft, TextStyle, TextStylePatch, TransformReceipt, TableReceipt } from '../types';
 export type WasmInitInput = InitInput | Promise<InitInput>;
 export interface InspectPresentationOptions {
     includeMedia?: boolean;
@@ -4797,6 +4842,8 @@ export interface PresentationHandle extends CollaborationReplica {
     setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
     setShapeStroke(slideId: string, shapeId: string, stroke: ShapeStroke): ShapeStrokeReceipt;
     setShapeAdjust(slideId: string, shapeId: string, adjustments: Record<string, number>): ShapeAdjustReceipt;
+    /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
+    setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
     removeShape(slideId: string, shapeId: string): ShapeReceipt;
     /** Moves a shape to the top of its slide's paint order (drawn last). */
     bringShapeToFront(slideId: string, shapeId: string): ShapeZOrderReceipt;
@@ -4858,7 +4905,7 @@ export declare class PresentationPeerError extends Error {
     readonly code: string;
     constructor(code: string, message: string);
 }
-declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
+declare const replayMethods: readonly ["insertText", "deleteText", "formatText", "setStoryParagraphs", "insertParagraphBreak", "setParagraphAlignment", "insertTableRow", "deleteTableRow", "insertTableColumn", "deleteTableColumn", "insertSlide", "duplicateSlide", "deleteSlide", "moveSlide", "setSlideNotes", "setSlideLayout", "addTextBox", "addShape", "addLine", "addPicture", "removeShape", "moveShape", "resizeShape", "setShapeRect", "setShapeFill", "setShapeStroke", "setShapeAdjust", "setShapeRotation", "bringShapeToFront", "sendShapeToBack", "bringShapeForward", "sendShapeBackward", "addComment", "replyToComment", "setCommentStatus", "setCommentPosition", "removeComment", "setCommentFlavor", "propose", "acceptProposal", "rejectProposal", "applyEdits", "addUndoBoundary", "undo", "redo"];
 /** @internal */
 export type PresentationReplayOp = {
     [K in typeof replayMethods[number]]: {

@@ -460,12 +460,37 @@ describe('compareDocx', () => {
 
   it('refuses whole-paragraph, structural and unsupported changes without output', async () => {
     for (const [before, after, code] of refusalCases()) await expectRefusal(before, after, code);
+  });
+
+  it('reports the unsupported field change after a supported formatting change', async () => {
+    const field = (code: string) => p(`<w:fldSimple w:instr=" ${code} ">${run('1')}</w:fldSimple>`);
     await expectRefusal(
-      fixture({ body: text('the cat sat') }),
-      fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),
-      'formatting-change',
-      { ...OPTIONS, granularity: 'char' }
+      fixture({ body: text('Title') + field('PAGE') }),
+      fixture({ body: p(run('Title', '<w:b/>')) + field('NUMPAGES') }),
+      'field-change'
     );
+  });
+
+  it('reports run formatting separately from text edits', async () => {
+    const only = redline(await compareDocx(
+      fixture({ body: text('the cat sat') }),
+      fixture({ body: p(run('the '), run('cat', '<w:b/>'), run(' sat')) }),
+      OPTIONS
+    ));
+    expect(only.changes).toEqual([]);
+    expect(only.diagnostics).toMatchObject([{
+      code: 'formatting-change',
+      severity: 'info',
+      locations: [{ input: 'original', start: 4, end: 7 }, { input: 'revised', start: 4, end: 7 }],
+    }]);
+    expect(only.diagnostics[0]!.message).toContain('w:b');
+    expect(decode(parts(only.docx)['word/document.xml']!)).toContain('<w:rPrChange');
+    const pair = redlines.sharedFormatting();
+    const mixed = await expectRedline(...pair, { ...OPTIONS, granularity: 'char' });
+    expect(mixed.changes.map(c => [c.original.text, c.revised.text])).toEqual([['t', 'r']]);
+    const word = redline(await compareDocx(...pair, OPTIONS));
+    expect(word.changes.map(c => [c.original.text, c.revised.text])).toEqual([['cat', 'car']]);
+    expect(decode(parts(word.docx)['word/document.xml']!)).not.toContain('<w:rPrChange');
   });
 
   it('refuses unusable options as data and throws for malformed ones', async () => {

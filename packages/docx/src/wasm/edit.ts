@@ -100,9 +100,13 @@ export function exportDocxStructuredJson(bytes: Uint8Array, options: string): st
 }
 
 /** {@link exportDocxStructuredJson} rendered as Markdown. */
-export function exportDocxMarkdownJson(bytes: Uint8Array, options: string): string {
+export function exportDocxMarkdownJson(
+  bytes: Uint8Array,
+  options: string,
+  markdownOptions?: string
+): string {
   editWasmState.ensure();
-  return export_docx_markdown_json(bytes, options);
+  return export_docx_markdown_json(bytes, options, markdownOptions);
 }
 
 /** Markdown rendering of structured content JSON. */

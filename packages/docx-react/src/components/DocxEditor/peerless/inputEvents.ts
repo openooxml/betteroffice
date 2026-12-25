@@ -23,7 +23,7 @@ export type PeerlessControlIntent = { [K in PeerlessControlKind]: { kind: K; pay
 type PeerlessTableKind = 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
 export type PeerlessTableIntent = { [K in PeerlessTableKind]: { kind: K; payload: K extends 'setTableProperties' ? DocxCommandPayloads[K] : Omit<DocxCommandPayloads[K], 'selection'> } }[PeerlessTableKind];
 
-export type PeerlessInputIntent = PeerlessProposalIntent | PeerlessRevisionIntent | { [K in 'applyEdits' | 'addComment' | 'updateComment' | 'removeComment']: { kind: K; payload: DocxCommandPayloads[K] } }['applyEdits' | 'addComment' | 'updateComment' | 'removeComment'] | PeerlessControlIntent | PeerlessRulerIntent | PeerlessPropertyIntent | PeerlessPartIntent | PeerlessSelectionIntent | PeerlessTextIntent | PeerlessTableIntent | { kind: 'undo' | 'redo'; payload: Record<string, never> } | { kind: 'replaceMatches'; payload: DocxCommandPayloads['replaceMatches'] } | { [K in 'setRenderEnvironment' | 'setFontEnvironment']: { kind: K; payload: DocxCommandPayloads[K] } }['setRenderEnvironment' | 'setFontEnvironment'] | { [K in 'insertImage' | 'insertTable' | 'insertPageBreak' | 'insertSectionBreak' | 'pasteFragment']: { kind: K; payload: Omit<DocxCommandPayloads[K], 'selection'> } }['insertImage' | 'insertTable' | 'insertPageBreak' | 'insertSectionBreak' | 'pasteFragment'] | { kind: 'replacePasteFragment'; payload: DocxCommandPayloads['replacePasteFragment'] };
+export type PeerlessInputIntent = PeerlessProposalIntent | PeerlessRevisionIntent | { [K in 'applyEdits' | 'refreshPageNumbers' | 'addComment' | 'updateComment' | 'removeComment']: { kind: K; payload: DocxCommandPayloads[K] } }['applyEdits' | 'refreshPageNumbers' | 'addComment' | 'updateComment' | 'removeComment'] | PeerlessControlIntent | PeerlessRulerIntent | PeerlessPropertyIntent | PeerlessPartIntent | PeerlessSelectionIntent | PeerlessTextIntent | PeerlessTableIntent | { kind: 'undo' | 'redo'; payload: Record<string, never> } | { kind: 'replaceMatches'; payload: DocxCommandPayloads['replaceMatches'] } | { [K in 'setRenderEnvironment' | 'setFontEnvironment']: { kind: K; payload: DocxCommandPayloads[K] } }['setRenderEnvironment' | 'setFontEnvironment'] | { [K in 'insertImage' | 'insertTable' | 'insertPageBreak' | 'insertSectionBreak' | 'pasteFragment']: { kind: K; payload: Omit<DocxCommandPayloads[K], 'selection'> } }['insertImage' | 'insertTable' | 'insertPageBreak' | 'insertSectionBreak' | 'pasteFragment'] | { kind: 'replacePasteFragment'; payload: DocxCommandPayloads['replacePasteFragment'] };
 
 type PeerlessProposalKind = 'propose' | 'setProposalStates' | 'withdrawProposals';
 export type PeerlessProposalIntent = { [K in PeerlessProposalKind]: { kind: K; payload: DocxCommandPayloads[K] } }[PeerlessProposalKind];
@@ -87,7 +87,7 @@ export function normalizeInputEvent(
       intents: [], preventDefault: true, fence: true };
   }
   if (event.source === 'paste') {
-    return result(pasteIntents(event.text), true);
+    return result(pasteTextIntents(event.text), true);
   }
   if (event.source === 'keydown') {
     const { key, shift: extend, alt, ctrl, meta } = event;
@@ -140,7 +140,7 @@ export function normalizeInputEvent(
     case 'insertText': case 'insertFromComposition':
       return value ? result([{ kind: 'insertText', payload: { text: docxInputText(value) } }]) : result([]);
     case 'insertFromPaste': case 'insertFromDrop':
-      return result(pasteIntents(value), true);
+      return result(pasteTextIntents(value), true);
     case 'insertReplacementText':
       return value ? result([{ kind: 'replaceSelection', payload: { text: docxInputText(value) || value } }], true) : result([]);
     case 'insertLineBreak':
@@ -166,10 +166,11 @@ export function normalizeInputEvent(
   }
 }
 
-function pasteIntents(text: string): PeerlessInputIntent[] {
+/** @internal Splits plain clipboard text into replaceSelection, paragraphBreak, and insertText intents. */
+export function pasteTextIntents(text: string): PeerlessTextIntent[] {
   if (!text) return [];
   const [first = '', ...lines] = text.split(/\r\n|[\r\n\u000B\u2028\u2029]/u);
-  const intents: PeerlessInputIntent[] = [{ kind: 'replaceSelection', payload: { text: docxInputText(first) || first } }];
+  const intents: PeerlessTextIntent[] = [{ kind: 'replaceSelection', payload: { text: docxInputText(first) || first } }];
   for (const raw of lines) {
     const line = docxInputText(raw);
     intents.push({ kind: 'paragraphBreak', payload: {} });

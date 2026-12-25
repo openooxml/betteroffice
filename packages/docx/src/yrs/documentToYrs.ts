@@ -49,7 +49,7 @@ import {
 } from './tableParagraphFormatting';
 import type { Style } from '../types/styles';
 import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
-import { RAW_INLINE_KIND, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
+import { RAW_INLINE_KIND, linkedPageReference, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
@@ -1201,6 +1201,15 @@ function replayedRunContentToUnits(
   return units;
 }
 
+/** JSON with sorted keys, as the engine writes a value that is not in the file as such. */
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : entry
+  );
+}
+
 function hyperlinkToUnits(
   hyperlink: Hyperlink,
   styleFormatting: TextFormatting | undefined,
@@ -1210,7 +1219,24 @@ function hyperlinkToUnits(
 ): InlineUnit[] {
   const units: InlineUnit[] = [];
   const link = hyperlinkMark(hyperlink);
-  for (const child of hyperlink.structuredChildren ?? hyperlink.children) {
+  const children = hyperlink.structuredChildren ?? hyperlink.children;
+  let covered = 0;
+  for (const [index, child] of children.entries()) {
+    if (index < covered) continue;
+    const reference = linkedPageReference(children, index);
+    if (reference) {
+      covered = index + reference.runs;
+      const payload = {
+        ...fieldPayload(reference.field, styleFormatting, styleResolver).payload,
+        displayText: cachedRunTexts(reference.field.fieldResult[0]).join(''),
+        hasCachedResult: true,
+        fieldData: sortedJson(reference.field),
+        linkRuns: sortedJson(children.slice(index, covered)),
+      };
+      const marks = [...runMarks(reference.shown, styleFormatting, styleResolver), ...extraMarks, link];
+      units.push(embedUnit('field', payload, marks));
+      continue;
+    }
     if (child.type === 'run') {
       const marks = [...runMarks(child, styleFormatting, styleResolver), ...extraMarks, link];
       for (const content of child.content) units.push(...replayedRunContentToUnits(child, content, marks, opaqueSequences));

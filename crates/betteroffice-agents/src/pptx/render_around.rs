@@ -1,20 +1,13 @@
-use betteroffice_pptx::{Presentation, Primitive, RenderedSlide, ShapeTarget, TextRange};
-use serde::{Deserialize, Serialize};
+use betteroffice_pptx::{Presentation, Primitive, RenderedPng, RenderedSlide, TextRange};
 
-use super::PptxAgentPresentation;
+use super::{Anchor, PptxAgentPresentation};
+use crate::crop::CropPlan;
 use crate::render::{image_warnings, union};
 use crate::{DocumentToolError, PageRect, Rect, RenderAround, RenderedArea, Result};
 
 const LINE_PX: f64 = 16.0;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-pub enum Anchor {
-    Shape(ShapeTarget),
-    Text(TextRange),
-}
-
-fn rect(bounds: [f32; 4]) -> Rect {
+pub(super) fn rect(bounds: [f32; 4]) -> Rect {
     Rect {
         x: f64::from(bounds[0]),
         y: f64::from(bounds[1]),
@@ -38,7 +31,7 @@ fn owns_story(primitives: &[Primitive], range: &TextRange) -> bool {
     })
 }
 
-fn anchor_slide(presentation: &Presentation, anchor: &Anchor) -> Result<(usize, u32)> {
+pub(super) fn anchor_slide(presentation: &Presentation, anchor: &Anchor) -> Result<(usize, u32)> {
     let slide_id = match anchor {
         Anchor::Shape(target) => &target.slide_id,
         Anchor::Text(range) => &range.slide_id,
@@ -59,7 +52,11 @@ fn anchor_slide(presentation: &Presentation, anchor: &Anchor) -> Result<(usize, 
     Ok((slide, ids.len() as u32))
 }
 
-fn locate_in(rendered: &RenderedSlide, slide: usize, anchor: &Anchor) -> Result<PageRect> {
+pub(super) fn locate_in(
+    rendered: &RenderedSlide,
+    slide: usize,
+    anchor: &Anchor,
+) -> Result<PageRect> {
     let rects = match anchor {
         Anchor::Shape(target) => {
             let frame = rendered.shape_bounds(&target.shape_id).ok_or_else(|| {
@@ -105,6 +102,44 @@ fn locate_in(rendered: &RenderedSlide, slide: usize, anchor: &Anchor) -> Result<
     })
 }
 
+pub(super) fn plan(
+    request: &RenderAround<Anchor>,
+    rendered: &RenderedSlide,
+    hit: &PageRect,
+) -> Result<CropPlan> {
+    let line = matches!(request.anchor, Anchor::Shape(_)).then_some(LINE_PX);
+    let width = rendered.display_list.width;
+    let height = rendered.display_list.height;
+    let size = (f64::from(width), f64::from(height));
+    request.plan(hit, line, size, |scale| {
+        let extent = |size: f32| (size * scale).ceil() as u32;
+        (extent(width), extent(height))
+    })
+}
+
+pub(super) fn paint_area(
+    paint: &dyn Fn(f32) -> betteroffice_pptx::Result<RenderedPng>,
+    plan: CropPlan,
+    hit: PageRect,
+    page_count: u32,
+) -> Result<RenderedArea> {
+    let page = paint(plan.scale)?;
+    RenderedArea::from_page(&page.bytes, hit, page_count, plan, warnings(&page))
+}
+
+pub(super) fn warnings(page: &RenderedPng) -> Vec<String> {
+    let mut warnings = image_warnings(page.skipped_images.saturating_sub(page.unavailable_images));
+    match page.unavailable_images {
+        0 => {}
+        1 => warnings.push("1 image was unavailable.".into()),
+        n => warnings.push(format!("{n} images were unavailable.")),
+    }
+    if !page.substitutions.is_empty() {
+        warnings.push("Preview uses the presentation engine and bundled substitute fonts.".into());
+    }
+    warnings
+}
+
 impl PptxAgentPresentation {
     pub fn locate(&self, anchor: &Anchor) -> Result<PageRect> {
         let (slide, _) = anchor_slide(&self.presentation, anchor)?;
@@ -117,28 +152,8 @@ impl PptxAgentPresentation {
         self.presentation
             .with_rendered_slide(slide, |rendered, paint| {
                 let hit = locate_in(rendered, slide, &request.anchor)?;
-                let line = matches!(request.anchor, Anchor::Shape(_)).then_some(LINE_PX);
-                let width = rendered.display_list.width;
-                let height = rendered.display_list.height;
-                let size = (f64::from(width), f64::from(height));
-                let plan = request.plan(&hit, line, size, |scale| {
-                    let extent = |size: f32| (size * scale).ceil() as u32;
-                    (extent(width), extent(height))
-                })?;
-                let page = paint(plan.scale)?;
-                let mut warnings =
-                    image_warnings(page.skipped_images.saturating_sub(page.unavailable_images));
-                match page.unavailable_images {
-                    0 => {}
-                    1 => warnings.push("1 image was unavailable.".into()),
-                    n => warnings.push(format!("{n} images were unavailable.")),
-                }
-                if !page.substitutions.is_empty() {
-                    warnings.push(
-                        "Preview uses the presentation engine and bundled substitute fonts.".into(),
-                    );
-                }
-                RenderedArea::from_page(&page.bytes, hit, page_count, plan, warnings)
+                let plan = plan(request, rendered, &hit)?;
+                paint_area(paint, plan, hit, page_count)
             })
     }
 }

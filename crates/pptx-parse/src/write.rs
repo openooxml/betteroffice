@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use ooxml_drawingml::{
-    ColorValue, GradientFill, ShapeFill, ShapeOutline, Theme, resolve_color_value_to_hex_with_theme,
+    ColorValue, GradientFill, ShapeFill, ShapeOutline, Theme, preset_geometry_adjustment_list,
+    resolve_color_value_to_hex_with_theme,
 };
 
 use crate::PptxError;
@@ -15,6 +16,7 @@ use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
 };
+use crate::timing::{drawing_ids, remove_animations};
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
     alternate_content_branch_index, parse_xml, serialize_xml, serialize_xml_fragment,
@@ -103,6 +105,8 @@ pub struct ShapePatch {
     /// spells out and the edit did not touch are left as they are.
     pub offset: Option<(i64, i64)>,
     pub extent: Option<(i64, i64)>,
+    /// Clockwise degrees, when the edit changed them.
+    pub rotation_deg: Option<f64>,
     /// Fills in transform pieces the source never spelled out.
     pub inherited: Option<InheritedTransform>,
     /// The source spells out no transform of its own, so `inherited` also
@@ -252,6 +256,23 @@ pub struct PictureAdd {
 pub fn write_pptx_with_edits(
     package: &PptxPackage,
     deck: &DeckWrite,
+) -> Result<Vec<u8>, PptxError> {
+    write_deck(package, deck, None)
+}
+
+#[doc(hidden)]
+pub fn write_pptx_with_edits_reusing(
+    package: &PptxPackage,
+    deck: &DeckWrite,
+    added: &mut Vec<u8>,
+) -> Result<Vec<u8>, PptxError> {
+    write_deck(package, deck, Some(added))
+}
+
+fn write_deck(
+    package: &PptxPackage,
+    deck: &DeckWrite,
+    added: Option<&mut Vec<u8>>,
 ) -> Result<Vec<u8>, PptxError> {
     let limits = ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
@@ -608,8 +629,12 @@ pub fn write_pptx_with_edits(
         }
     }
     parts.extend(new_parts);
-    ooxml_opc::rezip_parts_preserving(&parts, package.source_container.as_bytes())
-        .map_err(PptxError::Container)
+    let source = package.source_container.as_bytes();
+    match added {
+        Some(added) => ooxml_opc::rezip_parts_reusing(&parts, source, added),
+        None => ooxml_opc::rezip_parts_preserving(&parts, source),
+    }
+    .map_err(PptxError::Container)
 }
 
 struct MintedSlide {
@@ -1379,6 +1404,7 @@ fn only_placeholder_edits(shapes: &[ShapeWrite]) -> bool {
         ShapeWrite::Patch { patch, .. } => {
             patch.offset.is_none()
                 && patch.extent.is_none()
+                && patch.rotation_deg.is_none()
                 && patch.inherited.is_none()
                 && !patch.materializes
                 && patch.fill.is_none()
@@ -1772,6 +1798,7 @@ fn patch_slide(
         .child_mut("cSld")
         .and_then(|common| common.child_mut("spTree"))
         .ok_or_else(|| write_error(part, "slide has no shape tree"))?;
+    let mut gone = drawing_ids(tree);
     patch_shape_children(
         tree,
         shapes,
@@ -1782,7 +1809,31 @@ fn patch_slide(
         elements,
         sink,
         budget,
-    )
+    )?;
+    let kept = drawing_ids(tree);
+    gone.retain(|id| !kept.contains(id));
+    if !gone.is_empty() {
+        detach_connectors(tree, &gone);
+        remove_animations(root, &gone);
+    }
+    Ok(())
+}
+
+/// Removes the connections of lines to the shapes in `gone`.
+fn detach_connectors(element: &mut XmlElement, gone: &HashSet<String>) {
+    element.children.retain_mut(|node| {
+        let XmlNode::Element(child) = node else {
+            return true;
+        };
+        match child.local_name() {
+            "extLst" => true,
+            "stCxn" | "endCxn" => child.attribute("id").is_none_or(|id| !gone.contains(id)),
+            _ => {
+                detach_connectors(child, gone);
+                true
+            }
+        }
+    });
 }
 
 /// Inserts, replaces or removes the slide's `p:bg` declaration.
@@ -1869,6 +1920,14 @@ fn patch_shape_children(
             && let Some(flag) = kept.get_mut(*source_index)
         {
             *flag = true;
+            let slot = &shape_slots[*source_index];
+            if let ShapeWrite::Patch { patch, .. } = write
+                && let [parents @ .., read, _] = slot.path.as_slice()
+                && let Some(node) = slots[slot.position].as_mut()
+                && let Some(wrapper) = element_at_path(node, parents)
+            {
+                patch_twins(wrapper, *read, patch, prefixes, part);
+            }
         }
     }
     let mut shape_positions = vec![false; slots.len()];
@@ -2116,35 +2175,148 @@ fn emit_sibling_slots(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn patch_shape(
-    element: &mut XmlElement,
+fn non_visual_mut(shape: &mut XmlElement) -> Option<&mut XmlElement> {
+    shape.children.iter_mut().find_map(|node| match node {
+        XmlNode::Element(nv) => match nv.local_name() {
+            "nvSpPr" | "nvPicPr" | "nvGraphicFramePr" | "nvGrpSpPr" | "nvCxnSpPr"
+            | "nvContentPartPr" => Some(nv),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+fn single_drawing(node: &mut XmlNode) -> Option<(u32, &mut XmlElement)> {
+    let branch = match node {
+        XmlNode::Element(b) if matches!(b.local_name(), "Choice" | "Fallback") => b,
+        _ => return None,
+    };
+    let mut drawings = branch.children.iter_mut().filter_map(|child| match child {
+        XmlNode::Element(shape) => {
+            let name = shape.local_name();
+            (ShapeElements::WithConnectors.contains(name) || name == "contentPart").then_some(shape)
+        }
+        _ => None,
+    });
+    let shape = drawings.next()?;
+    if drawings.next().is_some()
+        || shape.local_name() == "grpSp"
+        || (shape.local_name() == "contentPart" && shape.child("xfrm").is_none())
+    {
+        return None;
+    }
+    let common = non_visual_mut(shape)?.child("cNvPr")?;
+    let id = common.attribute("id")?.parse().ok()?;
+    Some((id, shape))
+}
+
+fn shape_transform(shape: &XmlElement) -> Option<&XmlElement> {
+    shape.child("spPr").unwrap_or(shape).child("xfrm")
+}
+
+fn preset(shape: &XmlElement) -> Option<&str> {
+    shape.child("spPr")?.child("prstGeom")?.attribute("prst")
+}
+
+fn patch_twins(
+    wrapper: &mut XmlElement,
+    read: usize,
     patch: &ShapePatch,
-    next_shape_id: &mut Option<u32>,
-    theme: Option<&Theme>,
     prefixes: &Prefixes,
     part: &str,
-    elements: ShapeElements,
-    sink: &mut PartSink<'_>,
-    budget: &mut ParseBudget<'_>,
+) {
+    let (before, rest) = wrapper.children.split_at_mut(read);
+    let (branch, after) = rest.split_first_mut().expect("branch from shape slot");
+    let Some((id, source)) = single_drawing(branch) else {
+        return;
+    };
+    let old = shape_transform(source);
+    let geometry = preset(source);
+    let can_resize = patch.table_structure.is_none();
+    for (other, twin) in before.iter_mut().chain(after).filter_map(single_drawing) {
+        if other != id {
+            continue;
+        }
+        let has_placeholder = placeholder_mut(twin).is_some();
+        let can_outline = matches!(twin.local_name(), "sp" | "pic" | "cxnSp");
+        let own = shape_transform(twin);
+        let inherited = patch.inherited.filter(|t| {
+            old.is_none() && own.is_none() && can_resize && t.width > 0 && t.height > 0
+        });
+        let delta = |name, x, y| {
+            if inherited.is_some() {
+                return Some((0, 0));
+            }
+            let (a, b) = (old?.child(name), own?.child(name));
+            let dx = numeric_attribute(b, x)?.checked_sub(numeric_attribute(a, x)?)?;
+            let dy = numeric_attribute(b, y)?.checked_sub(numeric_attribute(a, y)?)?;
+            let within_margin = dx.unsigned_abs().max(dy.unsigned_abs()) <= 36_000;
+            Some(if within_margin { (dx, dy) } else { (0, 0) })
+        };
+        let turned = |degrees: f64| {
+            if inherited.is_some() {
+                return Some(degrees);
+            }
+            let has_size = |transform: &&XmlElement| {
+                let extent = transform.child("ext");
+                ["cx", "cy"]
+                    .into_iter()
+                    .any(|name| numeric_attribute(extent, name).unwrap_or_default() > 0)
+            };
+            let (old, own) = (old.filter(has_size)?, own?);
+            let angle = |transform| numeric_attribute(Some(transform), "rot").unwrap_or_default();
+            let turn = (degrees * 60_000.0).round() as i64 - angle(old);
+            Some(angle(own).saturating_add(turn).rem_euclid(21_600_000) as f64 / 60_000.0)
+        };
+        let same_preset = geometry.is_some() && geometry == preset(twin);
+        let mut reduced = ShapePatch {
+            inherited,
+            rotation_deg: patch
+                .rotation_deg
+                .filter(|_| twin.local_name() != "graphicFrame")
+                .and_then(turned),
+            placeholder: patch.placeholder.clone().filter(|_| has_placeholder),
+            outline: patch.outline.as_ref().filter(|_| can_outline).cloned(),
+            adjust_values: patch
+                .adjust_values
+                .as_ref()
+                .filter(|_| same_preset)
+                .cloned(),
+            ..ShapePatch::default()
+        };
+        if let Some((dx, dy)) = delta("off", "x", "y")
+            && let Some((dw, dh)) = delta("ext", "cx", "cy")
+        {
+            reduced.offset = patch
+                .offset
+                .map(|(x, y)| (x.saturating_add(dx), y.saturating_add(dy)));
+            reduced.extent = patch
+                .extent
+                .filter(|_| can_resize)
+                .map(|(w, h)| (w.saturating_add(dw).max(0), h.saturating_add(dh).max(0)));
+        }
+        let ignored_width = ignored_frame_width(twin);
+        if patch_shape_properties(twin, &reduced, prefixes, part).is_ok()
+            && let Some((width, _)) = reduced.extent
+            && ignored_width != Some(width)
+        {
+            fit_table_grid(twin, width);
+        }
+    }
+}
+
+fn placeholder_mut(element: &mut XmlElement) -> Option<&mut XmlElement> {
+    non_visual_mut(element)?.child_mut("nvPr")?.child_mut("ph")
+}
+
+fn patch_shape_properties(
+    element: &mut XmlElement,
+    patch: &ShapePatch,
+    prefixes: &Prefixes,
+    part: &str,
 ) -> Result<(), PptxError> {
     if let Some(placeholder) = &patch.placeholder {
-        let non_visual = element
-            .children
-            .iter_mut()
-            .find_map(|child| match child {
-                XmlNode::Element(child)
-                    if matches!(
-                        child.local_name(),
-                        "nvSpPr" | "nvPicPr" | "nvGraphicFramePr" | "nvGrpSpPr" | "nvCxnSpPr"
-                    ) =>
-                {
-                    Some(child)
-                }
-                _ => None,
-            })
-            .and_then(|child| child.child_mut("nvPr"))
-            .and_then(|child| child.child_mut("ph"))
+        let non_visual = placeholder_mut(element)
             .ok_or_else(|| write_error(part, "mapped shape has no placeholder element"))?;
         non_visual
             .attributes
@@ -2160,8 +2332,7 @@ fn patch_shape(
             }
         }
     }
-    let ignored_width = ignored_frame_width(element);
-    if patch.offset.is_some() || patch.extent.is_some() {
+    if patch.offset.is_some() || patch.extent.is_some() || patch.rotation_deg.is_some() {
         patch_transform(element, patch, prefixes, part)?;
     }
     if let Some(fill) = &patch.fill {
@@ -2176,6 +2347,23 @@ fn patch_shape(
         let properties = shape_properties_mut(element, part)?;
         set_adjust_values(properties, adjust_values, prefixes, part)?;
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn patch_shape(
+    element: &mut XmlElement,
+    patch: &ShapePatch,
+    next_shape_id: &mut Option<u32>,
+    theme: Option<&Theme>,
+    prefixes: &Prefixes,
+    part: &str,
+    elements: ShapeElements,
+    sink: &mut PartSink<'_>,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(), PptxError> {
+    let ignored_width = ignored_frame_width(element);
+    patch_shape_properties(element, patch, prefixes, part)?;
     if let Some(structure) = &patch.table_structure {
         patch_table(element, structure, part)?;
     }
@@ -2261,7 +2449,7 @@ fn patch_transform(
         .inherited
         .map(|inherited| (inherited.width, inherited.height)));
     let (container, transform_name) = match element.local_name() {
-        "graphicFrame" => (None, prefixes.presentation("xfrm")),
+        "graphicFrame" | "contentPart" => (None, prefixes.presentation("xfrm")),
         "grpSp" => (Some("grpSpPr"), prefixes.drawing("xfrm")),
         _ => (Some("spPr"), prefixes.drawing("xfrm")),
     };
@@ -2302,6 +2490,13 @@ fn patch_transform(
         }
         if inherited.flip_vertical {
             transform.set_attribute("flipV", "1");
+        }
+    }
+    if let Some(degrees) = patch.rotation_deg {
+        if degrees == 0.0 {
+            transform.attributes.remove("rot");
+        } else {
+            transform.set_attribute("rot", format_fixed(degrees * 60_000.0));
         }
     }
     if let Some((x, y)) = offset
@@ -2702,34 +2897,83 @@ fn set_adjust_values(
             "cannot write adjustments onto a shape without preset geometry",
         ));
     };
-    let list_name = prefixes.drawing("avLst");
+    write_adjust_list(geometry, adjust_values, prefixes);
+    Ok(())
+}
+
+/// Sets `values` in the `avLst` of a preset geometry. PowerPoint refuses a list that names only
+/// some of the preset's adjustments, so the missing ones are added at their defaults.
+fn write_adjust_list(
+    geometry: &mut XmlElement,
+    values: &BTreeMap<String, f64>,
+    prefixes: &Prefixes,
+) {
+    let preset = geometry.attribute("prst").unwrap_or_default().to_owned();
     if geometry.child_mut("avLst").is_none() {
-        geometry
-            .children
-            .insert(0, XmlNode::Element(XmlElement::new(list_name)));
+        let list = XmlElement::new(prefixes.drawing("avLst"));
+        geometry.children.insert(0, XmlNode::Element(list));
     }
     let list = geometry.child_mut("avLst").expect("list ensured above");
     // Guides absent from the model (unevaluated formulas) are kept as-is.
-    for (name, value) in adjust_values {
-        let formula = format!("val {}", format_fixed(value * 100_000.0));
-        let existing = list.children.iter_mut().find_map(|child| match child {
-            XmlNode::Element(element)
-                if element.local_name() == "gd" && element.attribute("name") == Some(name) =>
-            {
-                Some(element)
-            }
+    for (name, value) in values {
+        let formula = adjust_formula(*value);
+        match list.children.iter_mut().find_map(|child| match child {
+            XmlNode::Element(guide) if guide_name(guide) == Some(name) => Some(guide),
             _ => None,
-        });
-        match existing {
+        }) {
             Some(guide) => guide.set_attribute("fmla", formula),
-            None => list.children.push(XmlNode::Element(
-                XmlElement::new(prefixes.drawing("gd"))
-                    .with_attribute("name", name.clone())
-                    .with_attribute("fmla", formula),
-            )),
+            None => insert_guide(list, name, formula, prefixes),
         }
     }
-    Ok(())
+    if !list.children.iter().any(is_guide) {
+        return;
+    }
+    for (name, value) in preset_geometry_adjustment_list(&preset) {
+        let listed = list.children.iter().any(
+            |child| matches!(child, XmlNode::Element(guide) if guide_name(guide) == Some(&name)),
+        );
+        if !listed {
+            insert_guide(list, &name, adjust_formula(value), prefixes);
+        }
+    }
+}
+
+fn is_guide(node: &XmlNode) -> bool {
+    matches!(node, XmlNode::Element(element) if element.local_name() == "gd")
+}
+
+fn guide_name(element: &XmlElement) -> Option<&str> {
+    (element.local_name() == "gd")
+        .then(|| element.attribute("name"))
+        .flatten()
+}
+
+fn adjust_formula(value: f64) -> String {
+    format!("val {}", format_fixed(value * 100_000.0))
+}
+
+/// Inserts a guide in name order, the order in which presets list theirs.
+fn insert_guide(list: &mut XmlElement, name: &str, formula: String, prefixes: &Prefixes) {
+    let at = list
+        .children
+        .iter()
+        .position(|child| {
+            matches!(child, XmlNode::Element(guide)
+                if guide_name(guide).is_some_and(|other| other > name))
+        })
+        .unwrap_or(list.children.len());
+    let guide = XmlElement::new(prefixes.drawing("gd"))
+        .with_attribute("name", name.to_owned())
+        .with_attribute("fmla", formula);
+    list.children.insert(at, XmlNode::Element(guide));
+}
+
+/// The `prstGeom` of a new shape.
+fn preset_geometry_element(add: &ShapeAdd, prefixes: &Prefixes) -> XmlElement {
+    let mut geometry =
+        XmlElement::new(prefixes.drawing("prstGeom")).with_attribute("prst", add.geometry.clone());
+    write_adjust_list(&mut geometry, &add.adjust_values, prefixes);
+    geometry
 }
 
 // --- text -------------------------------------------------------------------
@@ -4216,17 +4460,7 @@ fn shape_element(
         .with_child(nv_pr);
     let mut properties = XmlElement::new(prefixes.presentation("spPr"));
     if add.placeholder.is_none() || !add.geometry.is_empty() {
-        let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
-        for (name, value) in &add.adjust_values {
-            adjust_list = adjust_list.with_child(
-                XmlElement::new(prefixes.drawing("gd"))
-                    .with_attribute("name", name.clone())
-                    .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
-            );
-        }
-        let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
-            .with_attribute("prst", add.geometry.clone())
-            .with_child(adjust_list);
+        let geometry = preset_geometry_element(add, prefixes);
         properties = properties
             .with_child(shape_add_transform(add, prefixes))
             .with_child(geometry);
@@ -4326,17 +4560,7 @@ fn connector_properties_element(
     prefixes: &Prefixes,
     part: &str,
 ) -> Result<XmlElement, PptxError> {
-    let mut adjust_list = XmlElement::new(prefixes.drawing("avLst"));
-    for (name, value) in &add.adjust_values {
-        adjust_list = adjust_list.with_child(
-            XmlElement::new(prefixes.drawing("gd"))
-                .with_attribute("name", name.clone())
-                .with_attribute("fmla", format!("val {}", format_fixed(value * 100_000.0))),
-        );
-    }
-    let geometry = XmlElement::new(prefixes.drawing("prstGeom"))
-        .with_attribute("prst", add.geometry.clone())
-        .with_child(adjust_list);
+    let geometry = preset_geometry_element(add, prefixes);
     let mut properties = XmlElement::new(prefixes.presentation("spPr"))
         .with_child(shape_add_transform(add, prefixes))
         .with_child(geometry);

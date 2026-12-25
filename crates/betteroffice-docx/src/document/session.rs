@@ -391,6 +391,7 @@ struct PreparedSave {
     write_body: Option<DocumentBody>,
     empty_insertions: BTreeMap<u32, EmptyInsertion>,
     authored_ids: BTreeMap<usize, (String, String)>,
+    issued_ids: Vec<(String, Option<String>)>,
 }
 
 fn resolve_context() -> EditCtx {
@@ -773,6 +774,31 @@ impl Document {
         })
     }
 
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn remember_paragraph_ids(&mut self) {
+        self.issued_ids.get_or_insert_default();
+    }
+
+    /// Runs `read` on a private editing session of the current state. Its second argument turns
+    /// a story's session paragraph id into the id the model shows.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn with_session<T, E: From<Error>>(
+        &self,
+        read: impl FnOnce(&EditingDoc, &dyn Fn(&str, &str) -> String) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.read_session(|replica| {
+            Ok(read(&replica.doc, &|story, id| {
+                let ids = replica.model_ids.0.get(story);
+                ids.and_then(|ids| ids.get(id)?.as_deref())
+                    .unwrap_or(id)
+                    .to_owned()
+            }))
+        })?
+    }
+
     /// Accepts the tracked changes `target` names, source revisions and session suggestions alike.
     pub fn accept_change(&mut self, target: &ChangeTarget) -> Result<Receipt> {
         self.resolve(1, |_, _| Ok(SessionOp::Accept(target.clone())))
@@ -908,6 +934,7 @@ impl Document {
                 write_body,
                 empty_insertions,
                 authored_ids,
+                issued_ids,
             }) = prepared
             else {
                 return Ok(outcome);
@@ -925,6 +952,11 @@ impl Document {
                 }
             }
             let checkpoint = replica.doc.checkpoint(&replica.base)?;
+            if !issued_ids.is_empty()
+                && let Some(known) = &mut self.issued_ids
+            {
+                Arc::make_mut(known).extend(issued_ids);
+            }
             self.authored_ids = authored_ids;
             let model = &mut self.model;
             model.body = request.document;
@@ -941,7 +973,7 @@ impl Document {
             self.session_plan = request.paragraph_ids;
             self.session_write_body = write_body;
             self.empty_insertions = empty_insertions;
-            self.session_checkpoint = Some((checkpoint, replica.base));
+            self.session_checkpoint = Some(Arc::new((checkpoint, replica.base)));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
             self.generation += 1;
@@ -1073,11 +1105,25 @@ impl Document {
         )
         .unwrap_or_default();
         let write_body = apply_empty_insertions(&mut request.document, &empty_insertions);
+        let mut issued_ids = Vec::new();
+        if let Some(known) = &self.issued_ids {
+            for identity in identities.paragraphs {
+                if identity.source.is_none()
+                    && let ParagraphRef::Session { para_id, .. } = identity.paragraph
+                {
+                    let pair = (para_id, identity.ooxml_para_id);
+                    if !known.contains(&pair) {
+                        issued_ids.push(pair);
+                    }
+                }
+            }
+        }
         Ok(Some(PreparedSave {
             request,
             write_body,
             empty_insertions,
             authored_ids,
+            issued_ids,
         }))
     }
 
@@ -1098,7 +1144,7 @@ impl Document {
             }
             Some(client_id) => self.joined_replica(client_id)?,
         };
-        let base = match &self.session_checkpoint {
+        let base = match self.session_checkpoint.as_deref() {
             Some((checkpoint, base)) => {
                 doc.restore_checkpoint(checkpoint)?;
                 base.clone()
@@ -1114,6 +1160,12 @@ impl Document {
                 base
             }
         };
+        if self.reserve_ids
+            && let Some(known) = &self.issued_ids
+            && !known.is_empty()
+        {
+            doc.reserve_paragraph_ids(known);
+        }
         let mut model_ids = ModelIds::default();
         let aliases = self.record_paragraph_ids(&doc, &mut model_ids)?;
         Ok(Replica {
@@ -1131,7 +1183,7 @@ impl Document {
             self.seed_replica(&seeded)?;
         }
         let peer = EditingDoc::new(client_id);
-        peer.join_seeded(&seeded, self.source.clone().into(), client_id)
+        peer.join_seeded(&seeded, self.source.to_vec().into(), client_id)
             .map_err(|error| match error {
                 PeerMetadataError::InvalidState(ref message)
                     if message == "the replica's client ID is already in the seed" =>
@@ -1152,6 +1204,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            true,
         )
         .map_err(invalid_sync)
     }

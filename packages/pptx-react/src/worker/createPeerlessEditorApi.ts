@@ -1,5 +1,6 @@
 import { PRESENTATION_COMMAND_MUTATIONS, hitGeometry, indexGeometry, PptxWorkerUnsupportedError } from '@betteroffice/pptx/worker';
 import { prepareDirectMutation } from '../../../../shared/pptxCommandArguments';
+import { hitEditable } from '../../../../shared/pptxEditableHit';
 import { StaleProposalError, type PptxEditRefusal, type PptxFontFace, type PresentationHandle, type SavePresentationOptions } from '@betteroffice/pptx';
 import type {
   PresentationCommandAccessMethods, PresentationCommandMutationMethods, PresentationCommandMutation,
@@ -47,7 +48,7 @@ function unsupported(operation: string): never {
 }
 
 export function peerlessPositionAtPoint(run: PeerlessPresentation, canvas: HTMLCanvasElement,
-  clientX: number, clientY: number): PptxPointPosition | null {
+  clientX: number, clientY: number, editable = false): PptxPointPosition | null {
   run.require();
   const bounds = canvas.getBoundingClientRect();
   if (!bounds.width || !bounds.height || clientX < bounds.left || clientX > bounds.right ||
@@ -56,7 +57,8 @@ export function peerlessPositionAtPoint(run: PeerlessPresentation, canvas: HTMLC
   if (!frame) return null;
   const point = { x: (clientX - bounds.left) * frame.displayList.width / bounds.width,
     y: (clientY - bounds.top) * frame.displayList.height / bounds.height };
-  const hit = hitGeometry(indexGeometry(frame.displayList), point);
+  const index = indexGeometry(frame.displayList);
+  const hit = editable ? hitEditable(index, (own) => hitGeometry(own, point)) : hitGeometry(index, point);
   return hit ? { ...hit, slide: frame.frame.slideIndex + 1, slideId: frame.frame.slideId } : null;
 }
 

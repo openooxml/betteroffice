@@ -577,6 +577,15 @@ impl PptxDocument {
             .map_err(|error| map_error(env, error))
     }
 
+    #[doc(hidden)]
+    #[napi(catch_unwind)]
+    pub fn change_snapshot_json(&self, env: Env, publish: bool) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .change_snapshot_json(publish)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind)]
     pub fn session_metadata_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -1133,6 +1142,14 @@ impl PptxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .set_shape_adjust_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn set_shape_rotation_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape_rotation_json(&args)
             .map_err(|error| map_error(env, error))
     }
 

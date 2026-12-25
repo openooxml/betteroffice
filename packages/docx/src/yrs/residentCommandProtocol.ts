@@ -108,6 +108,7 @@ export interface DocxCommentChangeResult {
 export interface DocxEditState {
   documentVersion?: string;
   batch?: { seq: number; result: DocxEditResult };
+  pageNumbers?: { seq: number; result: { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' } };
   comment?: DocxCommentResult;
   commentChange?: DocxCommentChangeResult;
   activePart?: ResidentPartTarget | null;
@@ -341,6 +342,7 @@ export interface DocxCommandPayloads {
   /** Transport events and calls for a collaboration provider this worker runs; frames stay undecoded until here. */
   collabPipe: PipeCommandPayload;
   applyEdits: { request: DocxEditRequest; suggesting?: YrsAuthor };
+  refreshPageNumbers: Record<string, never>;
   setRenderEnvironment: {
     themeColors: Record<string, string>;
     showHiddenText: boolean;
@@ -379,7 +381,7 @@ export interface DocxCommandPayloads {
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
   setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
-  pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment };
+  pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };
   insertPageBreak: DocxSelectionIntent;
   insertSectionBreak: DocxSelectionIntent & { type: 'nextPage' | 'continuous' | 'oddPage' | 'evenPage' };

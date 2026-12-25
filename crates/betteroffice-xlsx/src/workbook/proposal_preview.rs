@@ -50,61 +50,15 @@ impl Workbook {
             recalc,
             ..
         } = self.proposal_outcome(id, options)?;
-        let before_names = DefinedFunctionNames::new(&self.model.defined_names);
-        let after_names = DefinedFunctionNames::new(&after.defined_names);
-        let edited: HashSet<_> = proposal
-            .edits
-            .iter()
-            .map(|edit| (SheetId(edit.sheet), CellRef::new(edit.row, edit.col)))
-            .collect();
-        let cells = proposal
-            .edits
-            .iter()
-            .map(|edit| {
-                let (sheet, cell) = (SheetId(edit.sheet), CellRef::new(edit.row, edit.col));
-                let visible = Some(sheet);
-                ProposedCellChange {
-                    address: CellAddress { sheet, cell },
-                    a1: edit.a1.clone(),
-                    input_before: shown_input(
-                        &self.model,
-                        sheet,
-                        cell,
-                        before_names.visible_from(visible),
-                    )
-                    .0,
-                    input_after: shown_input(
-                        &after,
-                        sheet,
-                        cell,
-                        after_names.visible_from(visible),
-                    )
-                    .0,
-                    value_before: value_at(&self.model, sheet, cell),
-                    value_after: value_at(&after, sheet, cell),
-                }
-            })
-            .collect();
-        let mut recalculated: Vec<_> = recalc
-            .map(|recalc| recalc.changed)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|at| !edited.contains(at))
-            .filter_map(|(sheet, cell)| {
-                let value_before = value_at(&self.model, sheet, cell);
-                let value_after = value_at(&after, sheet, cell);
-                (value_before != value_after).then(|| RecalculatedCell {
-                    address: CellAddress { sheet, cell },
-                    a1: cell.to_a1(),
-                    value_before,
-                    value_after,
-                })
-            })
-            .collect();
-        recalculated.sort_by_key(|changed| {
-            let at = changed.address;
-            (at.sheet.0, at.cell.row, at.cell.col)
-        });
+        let edited = || {
+            let edits = proposal.edits.iter();
+            edits.map(|edit| (SheetId(edit.sheet), CellRef::new(edit.row, edit.col)))
+        };
+        let mut cells = written_cells(&self.model, &after, edited());
+        for (cell, edit) in cells.iter_mut().zip(&proposal.edits) {
+            cell.a1.clone_from(&edit.a1);
+        }
+        let recalculated = recalculated_cells(&self.model, &after, recalc, &edited().collect());
         Ok(ProposalPreview {
             proposal,
             cells,
@@ -127,15 +81,51 @@ impl Workbook {
         if let Some(range) = options.range {
             validate_range(range)?;
         }
+        self.render_planned_proposal(id, sheet, calculation, |_| Ok(options.clone()))
+    }
+
+    /// [`Self::render_proposal`] with the options that `plan` picks from the geometry the sheet
+    /// then has.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[cfg(feature = "raster")]
+    #[doc(hidden)]
+    pub fn render_planned_proposal<E: From<Error>>(
+        &self,
+        id: &str,
+        sheet: SheetId,
+        calculation: CalculationOptions,
+        plan: impl FnOnce(&GridGeometry) -> std::result::Result<RenderOptions, E>,
+    ) -> std::result::Result<RenderedPng, E> {
+        let outcome = self.proposal_outcome(id, calculation)?;
+        let sheet_ref = outcome.model.sheet(sheet);
+        let sheet_ref = sheet_ref.ok_or(Error::SheetOutOfRange(sheet))?;
+        let geometry = GridGeometry::new(sheet_ref, &outcome.model.styles);
+        let options = plan(&geometry)?;
+        if let Some(range) = options.range {
+            validate_range(range)?;
+        }
+        self.paint_outcome(outcome, sheet, &geometry, &options, calculation)
+            .map_err(E::from)
+    }
+
+    #[cfg(feature = "raster")]
+    fn paint_outcome(
+        &self,
+        outcome: Outcome,
+        sheet: SheetId,
+        geometry: &GridGeometry,
+        options: &RenderOptions,
+        calculation: CalculationOptions,
+    ) -> Result<RenderedPng> {
         let Outcome {
             model: after,
             written,
             recalc,
             ..
-        } = self.proposal_outcome(id, calculation)?;
+        } = outcome;
         let sheet_ref = after.sheet(sheet).ok_or(Error::SheetOutOfRange(sheet))?;
-        let geometry = GridGeometry::new(sheet_ref, &after.styles);
-        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
+        let (viewport, width, height) = png_viewport(sheet_ref, geometry, options)?;
         let runs = |at: CellRef| {
             if written.contains(&(sheet, at)) {
                 None
@@ -165,7 +155,7 @@ impl Workbook {
             sheet,
             &viewport,
             &[],
-            &geometry,
+            geometry,
             None,
             &self.sheet_pictures(sheet),
             self.text_runs_lookup(&runs),
@@ -305,6 +295,60 @@ impl Workbook {
             recalc: Some(recalc),
         })
     }
+}
+
+/// What `cells` hold before and after.
+pub(super) fn written_cells(
+    before: &WorkbookModel,
+    after: &WorkbookModel,
+    cells: impl Iterator<Item = (SheetId, CellRef)>,
+) -> Vec<ProposedCellChange> {
+    let before_names = DefinedFunctionNames::new(&before.defined_names);
+    let after_names = DefinedFunctionNames::new(&after.defined_names);
+    cells
+        .map(|(sheet, cell)| {
+            let visible = Some(sheet);
+            ProposedCellChange {
+                address: CellAddress { sheet, cell },
+                a1: cell.to_a1(),
+                input_before: shown_input(before, sheet, cell, before_names.visible_from(visible))
+                    .0,
+                input_after: shown_input(after, sheet, cell, after_names.visible_from(visible)).0,
+                value_before: value_at(before, sheet, cell),
+                value_after: value_at(after, sheet, cell),
+            }
+        })
+        .collect()
+}
+
+/// The cells outside `written` whose value the recalculation moved, in sheet and row order.
+pub(super) fn recalculated_cells(
+    before: &WorkbookModel,
+    after: &WorkbookModel,
+    recalc: Option<RecalcResult>,
+    written: &HashSet<(SheetId, CellRef)>,
+) -> Vec<RecalculatedCell> {
+    let mut recalculated: Vec<_> = recalc
+        .map(|recalc| recalc.changed)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|at| !written.contains(at))
+        .filter_map(|(sheet, cell)| {
+            let value_before = value_at(before, sheet, cell);
+            let value_after = value_at(after, sheet, cell);
+            (value_before != value_after).then(|| RecalculatedCell {
+                address: CellAddress { sheet, cell },
+                a1: cell.to_a1(),
+                value_before,
+                value_after,
+            })
+        })
+        .collect();
+    recalculated.sort_by_key(|changed| {
+        let at = changed.address;
+        (at.sheet.0, at.cell.row, at.cell.col)
+    });
+    recalculated
 }
 
 /// A proposal and the model accepting it leaves: the cells it writes and their recalculation,

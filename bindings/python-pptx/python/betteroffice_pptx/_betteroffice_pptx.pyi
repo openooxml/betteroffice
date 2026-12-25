@@ -303,6 +303,17 @@ class AdjustEdit:
     def after(self) -> dict[str, float]: ...
 
 @final
+class RotationEdit:
+    @property
+    def slide_id(self) -> str: ...
+    @property
+    def shape_id(self) -> str: ...
+    @property
+    def before(self) -> float: ...
+    @property
+    def after(self) -> float: ...
+
+@final
 class Comment:
     @property
     def id(self) -> str: ...
@@ -542,6 +553,10 @@ class Presentation:
         dash: str | None = ...,
         head_end: dict[str, Any] | None = ...,
         tail_end: dict[str, Any] | None = ...,
+        from_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        to_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        detour: int | None = ...,
+        adjust_values: dict[str, float] | None = ...,
     ) -> ShapeEdit: ...
     def set_shape_fill(
         self, slide: int | str, shape_id: str, color: str | None
@@ -560,6 +575,9 @@ class Presentation:
     def set_shape_adjust(
         self, slide: int | str, shape_id: str, adjustments: dict[str, float]
     ) -> AdjustEdit: ...
+    def set_shape_rotation(
+        self, slide: int | str, shape_id: str, degrees: float
+    ) -> RotationEdit: ...
     def remove_shape(self, slide: int | str, shape_id: str) -> ShapeEdit: ...
     def move_shape(
         self, slide: int | str, shape_id: str, x: int, y: int

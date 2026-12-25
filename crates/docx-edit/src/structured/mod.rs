@@ -16,7 +16,7 @@ mod walk;
 
 pub(crate) use walk::header_footer_index;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::de::Error as _;
@@ -24,6 +24,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::EditingDoc;
 use crate::batch::DocumentVersion;
+use crate::seed::BodyEnd;
 
 pub use crate::read_types::{
     Anchor, ControlMetadata, HeadingInfo, OutlineSource, StorySelection, UnlocatedReason,
@@ -44,6 +45,9 @@ pub const SCHEMA_VERSION: u8 = 1;
 pub const DEFAULT_MAX_BLOCKS: u32 = 10_000;
 /// Serialized bytes an export or rendering returns when the options name no limit.
 pub const DEFAULT_MAX_BYTES: u32 = 8_388_608;
+/// Room for what an export writes before the body, so that a body is not parsed in part when its
+/// comments then need all of it.
+const NOTES_BYTES: usize = 1 << 16;
 /// The largest block limit an export accepts.
 pub const MAX_BLOCKS_LIMIT: u32 = 1_000_000;
 /// The largest byte limit an export or rendering accepts.
@@ -372,6 +376,13 @@ pub enum InlineKind {
         control: ControlMetadata,
         inlines: Vec<Inline>,
     },
+    /// An equation as LaTeX, `None` when it cannot be read, and its letters without structure.
+    Equation {
+        latex: Option<String>,
+        text: String,
+        /// On a line of its own.
+        display: bool,
+    },
     Unsupported {
         element: String,
         alt_text: Option<String>,
@@ -513,6 +524,19 @@ impl ExportOptions {
 pub struct MarkdownOptions {
     #[serde(default)]
     pub max_bytes: Option<u32>,
+    /// Defaults to true. False omits numbered markers and leaves `anchors` empty; neighbouring
+    /// lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
+}
+
+impl MarkdownOptions {
+    fn for_export(&self, options: &ExportOptions) -> Self {
+        Self {
+            max_bytes: options.max_bytes.into_iter().chain(self.max_bytes).min(),
+            block_markers: self.block_markers,
+        }
+    }
 }
 
 /// Markdown rendered from structured content. Each `<!-- docx-export:N -->` marker precedes the
@@ -665,6 +689,11 @@ pub(crate) fn limit_exceeded(message: impl Into<String>) -> ExportFailure {
     }
 }
 
+/// The OOXML element of an equation.
+fn equation_element(display: bool) -> &'static str {
+    if display { "m:oMathPara" } else { "m:oMath" }
+}
+
 /// Validates a byte limit shared by exports and renderings.
 pub(crate) fn byte_limit(requested: Option<u32>) -> Result<usize, ExportFailure> {
     let limit = requested.unwrap_or(DEFAULT_MAX_BYTES);
@@ -730,13 +759,37 @@ impl Resolved {
         })
     }
 
-    fn for_markdown(options: &ExportOptions, omit_hidden: bool) -> Result<Self, ExportFailure> {
+    fn for_markdown(
+        options: &ExportOptions,
+        markdown: &MarkdownOptions,
+        omit_hidden: bool,
+    ) -> Result<Self, ExportFailure> {
         let mut resolved = Self::new(options)?;
+        byte_limit(markdown.max_bytes)?;
         resolved.markdown = omit_hidden;
         resolved.form_state = true;
-        resolved.text_limit = Some(resolved.max_bytes);
+        resolved.text_limit = Some(byte_limit(markdown.for_export(options).max_bytes)?);
         resolved.max_bytes = MAX_BYTES_LIMIT as usize;
         Ok(resolved)
+    }
+
+    /// How many blocks of the body to parse, one past the limit to end the export, and up to
+    /// which size. An export that stops inside the body says nothing about what follows, but with
+    /// comments it names each one of a body too large to locate it.
+    fn leading_blocks(&self, parts: &[(String, Vec<u8>)]) -> Option<(usize, usize)> {
+        let comments = |(path, _): &(String, _)| path.eq_ignore_ascii_case(source::COMMENTS_PART);
+        let located =
+            self.stories.contains(&StorySelection::Comments) && parts.iter().any(comments);
+        let bytes = self.max_bytes.saturating_sub(NOTES_BYTES);
+        let bytes = self.text_limit.unwrap_or(usize::MAX).min(bytes);
+        let size = if located {
+            walk::capacity(bytes)
+        } else {
+            usize::MAX
+        };
+        self.stories
+            .contains(&StorySelection::Body)
+            .then_some((self.max_blocks.saturating_add(1), size))
     }
 }
 
@@ -745,20 +798,25 @@ type TextBoxes = HashMap<String, Vec<Vec<Block>>>;
 pub(crate) struct Exported {
     pub(crate) structure: DocxStructuredContent,
     boxes: TextBoxes,
+    /// Inlines with a symbol whose character is unknown, read for Markdown only.
+    unknown_symbols: HashSet<String>,
+    /// The export went past the part of the body it was given.
+    past_end: bool,
 }
 
 impl Exported {
     fn markdown(
         &self,
         options: &ExportOptions,
+        markdown: &MarkdownOptions,
         omit_hidden: bool,
     ) -> Result<MarkdownContent, ExportFailure> {
         let mut rendered = markdown::render(
             &self.structure,
-            options.max_bytes,
+            &markdown.for_export(options),
             Default::default(),
             omit_hidden,
-            (!self.boxes.is_empty()).then_some(&self.boxes),
+            Some(self),
         )?;
         let own = self.structure.diagnostics.len();
         let cut = |note: &Diagnostic| note.code == DiagnosticCode::Truncated;
@@ -811,7 +869,7 @@ impl EditingDoc {
                 message: "The session holds no document content to export.".to_owned(),
             }));
         }
-        let content = walk::export(self, &resolved, scope);
+        let content = walk::export(self, &resolved, scope, None);
         Ok(ExportRead { version, content })
     }
 
@@ -824,14 +882,23 @@ impl EditingDoc {
         &self,
         options: &ExportOptions,
     ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
+        self.export_markdown_with_options(options, &MarkdownOptions::default())
+    }
+
+    /// [`EditingDoc::export_markdown`] with Markdown options. The smaller `max_bytes` applies.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &ExportOptions,
+        markdown: &MarkdownOptions,
+    ) -> Result<ExportRead<MarkdownContent>, ExportRefusal> {
         let omit_hidden = self.unchanged_since_seeded();
         let read = self.export_resolved(
-            Resolved::for_markdown(options, omit_hidden),
+            Resolved::for_markdown(options, markdown, omit_hidden),
             AnchorScope::Session,
         )?;
         let rendered = read
             .content
-            .markdown(options, omit_hidden)
+            .markdown(options, markdown, omit_hidden)
             .map_err(|failure| ExportRefusal {
                 version: read.version.clone(),
                 failure,
@@ -860,27 +927,51 @@ pub fn export_docx_markdown(
     bytes: &[u8],
     options: &ExportOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    with_exported_docx(bytes, Resolved::for_markdown(options, true), |content| {
-        Ok(content?.markdown(options, true)?)
+    export_docx_markdown_with_options(bytes, options, &MarkdownOptions::default())
+}
+
+/// [`export_docx_markdown`] with Markdown options. The smaller `max_bytes` applies.
+pub fn export_docx_markdown_with_options(
+    bytes: &[u8],
+    options: &ExportOptions,
+    markdown: &MarkdownOptions,
+) -> Result<MarkdownContent, ExportError> {
+    let resolved = Resolved::for_markdown(options, markdown, true);
+    with_exported_docx(bytes, resolved, |content| {
+        Ok(content?.markdown(options, markdown, true)?)
     })
 }
 
 pub(crate) fn with_exported_docx<T>(
     bytes: &[u8],
     options: Result<Resolved, ExportFailure>,
-    finish: impl FnOnce(Result<Exported, ExportError>) -> T,
+    mut finish: impl FnOnce(Result<Exported, ExportError>) -> T,
 ) -> T {
     let resolved = match options {
         Ok(resolved) => resolved,
         Err(error) => return finish(Err(error.into())),
     };
-    let (envelope, parts, depth) = match crate::seed::parse_docx_with_parts_scanned(bytes) {
-        Ok(parsed) => parsed,
-        Err(error) => return finish(Err(ExportError::parse(error))),
-    };
-    docx_parse::nesting::with_nesting_stack(depth, || {
-        finish(snapshot(envelope, Some(&parts), &resolved))
-    })
+    let mut whole = false;
+    loop {
+        let parsed = crate::seed::parse_docx_leading_blocks(bytes, |parts| {
+            resolved.leading_blocks(parts).filter(|_| !whole)
+        });
+        let (envelope, parts, depth, end) = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => return finish(Err(ExportError::parse(error))),
+        };
+        let finished = docx_parse::nesting::with_nesting_stack(depth, || {
+            let exported = snapshot(envelope, Some(&parts), &resolved, end.as_ref());
+            if matches!(&exported, Ok(exported) if exported.past_end) {
+                return Err(finish);
+            }
+            Ok(finish(exported))
+        });
+        match finished {
+            Ok(finished) => return finished,
+            Err(unused) => (finish, whole) = (unused, true),
+        }
+    }
 }
 
 /// Exports a parsed package as a snapshot, reading its current content. `parts` are the inflated
@@ -900,9 +991,11 @@ pub fn export_package_markdown(
     envelope: docx_parse::S9WireEnvelope,
     parts: &[(String, Vec<u8>)],
     options: &ExportOptions,
+    markdown: &MarkdownOptions,
 ) -> Result<MarkdownContent, ExportError> {
-    let content = package_snapshot(envelope, parts, Resolved::for_markdown(options, true)?)?;
-    Ok(content.markdown(options, true)?)
+    let resolved = Resolved::for_markdown(options, markdown, true)?;
+    let content = package_snapshot(envelope, parts, resolved)?;
+    Ok(content.markdown(options, markdown, true)?)
 }
 
 fn package_snapshot(
@@ -911,18 +1004,20 @@ fn package_snapshot(
     resolved: Resolved,
 ) -> Result<Exported, ExportError> {
     let parts = source::SourceParts::new(parts.to_vec());
-    snapshot(envelope, Some(&parts), &resolved)
+    snapshot(envelope, Some(&parts), &resolved, None)
 }
 
 /// The client id of the private sessions bytes and packages seed; exports never reveal it.
 const SNAPSHOT_CLIENT_ID: u64 = 1;
 
+/// `end` is where the body of an envelope that holds it in part ends.
 fn snapshot(
     envelope: docx_parse::S9WireEnvelope,
     parts: Option<&source::SourceParts>,
     options: &Resolved,
+    end: Option<&BodyEnd>,
 ) -> Result<Exported, ExportError> {
     let doc = EditingDoc::new(SNAPSHOT_CLIENT_ID);
     crate::seed::seed_parsed_docx_with(&doc, envelope, parts).map_err(ExportError::Parse)?;
-    Ok(walk::export(&doc, options, AnchorScope::Snapshot))
+    Ok(walk::export(&doc, options, AnchorScope::Snapshot, end))
 }

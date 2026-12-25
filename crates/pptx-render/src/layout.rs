@@ -1347,6 +1347,17 @@ impl RenderedSlide {
         })
     }
 
+    /// The height the story's text needs and the height its box leaves for it, in slide pixels,
+    /// and the font scale it is drawn at; `None` for a story without a box of its own.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn text_fit(&self, story_id: &str) -> Option<[f32; 3]> {
+        let positions = self.hit_index().stories.get(story_id)?;
+        let text = self.hit_regions[*positions.first()?].text.as_ref()?;
+        Some(text.fit)
+    }
+
     /// The slide-pixel bounds `[x, y, width, height]` of the shape's painted frame, rotation
     /// applied and text overflowing the frame included; `None` for an id the slide does not show.
     ///
@@ -4111,6 +4122,7 @@ impl<'a> LayoutBuilder<'a> {
         });
         Ok(Some(TextHit {
             overflow,
+            fit: [laid_out.total_height, content_rect.h, scale],
             story_id,
             rect: text_rect,
             transform: text_transform,
@@ -8133,6 +8145,7 @@ impl BentConnectorHit {
 
 struct TextHit {
     overflow: bool,
+    fit: [f32; 3],
     story_id: String,
     rect: PxRect,
     transform: Transform,
@@ -10737,6 +10750,7 @@ mod tests {
             caret_stops: Vec::new(),
         };
         let text = TextHit {
+            fit: [0.0; 3],
             rect,
             transform: Transform::default(),
             overflow: true,
@@ -10750,6 +10764,7 @@ mod tests {
         assert_eq!(grown.x, rect.x);
         assert_eq!(grown.w, rect.w);
         let fitting = TextHit {
+            fit: [0.0; 3],
             rect,
             transform: Transform::default(),
             overflow: false,
@@ -13529,6 +13544,7 @@ mod tests {
                             width_pt: Some(1.5),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     },
                 )
                 .unwrap()
@@ -13595,6 +13611,7 @@ mod tests {
                 },
                 bent_connector: None,
                 text: Some(TextHit {
+                    fit: [0.0; 3],
                     overflow: false,
                     table: None,
                     story_id: "story".to_owned(),
@@ -13680,6 +13697,7 @@ mod tests {
                 transform: shape,
                 bent_connector: None,
                 text: Some(TextHit {
+                    fit: [0.0; 3],
                     overflow: false,
                     table: None,
                     story_id: "story".to_owned(),

@@ -571,6 +571,12 @@ describe('PPTX wasm boundary', () => {
     expect(shapeSnapshot(receipt.shapeId).adjustValues.adj).toBeCloseTo(0.16667);
     expect(handle.redo().applied).toBe(true);
 
+    expect(handle.setShapeRotation(slide.id, receipt.shapeId, -45)).toMatchObject({ before: 0, after: 315 });
+    expect(shapeSnapshot(receipt.shapeId).rotationDeg).toBe(315);
+    expect(handle.undo().applied).toBe(true);
+    expect(shapeSnapshot(receipt.shapeId).rotationDeg).toBe(0);
+    expect(handle.redo().applied).toBe(true);
+
     const primitive = handle.layoutSlide(0).primitives.find(
       (candidate): candidate is ShapePrimitive =>
         candidate.kind === 'shape' && candidate.shapeId === receipt.shapeId
@@ -1631,6 +1637,9 @@ test('adds native lines and dashed/arrowed strokes with zero-axis resize, propos
         tailEnd: { type: 'triangle', width: 'med', length: 'lg' },
       },
     });
+    expect(() => source.addLine(slideId, {
+      from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, fromSide: 'right', toSide: 'left', detour: NaN,
+    })).toThrow('detour');
     const lineSnap = shapeSnapshotFrom(source, line.shapeId);
     expect([lineSnap.x, lineSnap.y, lineSnap.width, lineSnap.height, lineSnap.flipH, lineSnap.flipV])
       .toEqual([1_000_000, 1_500_000, 3_000_000, 0, true, false]);

@@ -15,7 +15,7 @@ use serde_json::Value;
 use xlsx_calc::graph::DepGraph;
 use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
-use xlsx_model::numfmt::format_renders_date;
+use xlsx_model::numfmt::{format_renders_date, format_value};
 use xlsx_model::{
     CellRange, CellRef, CellValue, DifferentialFormat, FreezePane, MAX_COLS, MAX_ROWS, Sheet,
     SheetId,
@@ -27,7 +27,10 @@ use xlsx_ops::{
 use xlsx_parse::{DefinedFunctionNames, FormulaNames, display_formula};
 use xlsx_render::{display_text, format_code_for_cell};
 
+use super::proposal_preview::{recalculated_cells, written_cells};
+use super::rich_text::ExportText;
 use super::staging::CommitHistory;
+use super::state::spilled;
 use super::target::{
     CellTarget, FindRequest, ProtectedSheets, RangeAddress, RangeTarget, ReadRequest, Resolved,
     cell_target, parse_cell, parse_range,
@@ -44,7 +47,10 @@ use super::{
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::fill::{FillError, validate_fill_geometry};
 use crate::move_range::{MoveBudget, MoveError, MovedAnswer};
-use crate::{CalculationOptions, CellAddress, Error, MutationResult, Result};
+use crate::{
+    CalculationOptions, CellAddress, Error, MutationResult, ProposedCellChange, RecalculatedCell,
+    Result,
+};
 
 const MAX_STEPS: usize = 128;
 /// Most target cells, guards and layout writes per batch.
@@ -135,7 +141,7 @@ pub struct CellGuard {
         skip_serializing_if = "Option::is_none"
     )]
     pub formula: Option<Option<String>>,
-    /// The exact text the engine formats the cell as.
+    /// The formatted text or the structured export's display text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_text: Option<String>,
 }
@@ -1104,6 +1110,30 @@ struct Plan {
     staged: Option<super::staging::PreparedCommit>,
 }
 
+struct StagedEdits {
+    application: EditApplication,
+    steps: Vec<Planned>,
+    changed: Vec<StepChanges>,
+    /// `None` when no step changes anything.
+    outcome: Option<StagedOutcome>,
+}
+
+type StagedOutcome = (
+    super::staging::PreparedCommit,
+    Option<(DepGraph, RecalcResult)>,
+);
+
+/// What applying a batch would do; see [`Workbook::preview_edits`].
+///
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditsPreview {
+    pub application: EditApplication,
+    pub cells: Vec<ProposedCellChange>,
+    pub recalculated: Vec<RecalculatedCell>,
+}
+
 struct StructurePlan {
     target: RangeTarget,
     prepared: Option<PreparedOps>,
@@ -1594,6 +1624,7 @@ impl Workbook {
         at: CellRef,
         guard: &CellGuard,
         names: FormulaNames<'_>,
+        export: &ExportText<'_>,
     ) -> Option<&'static str> {
         let stored = self.model.sheet(sheet).and_then(|sheet| sheet.cell(at));
         if let Some(value) = &guard.value
@@ -1612,10 +1643,13 @@ impl Workbook {
             return Some("formula");
         }
         if let Some(text) = &guard.display_text {
-            let current = stored.map_or_else(String::new, |cell| {
-                display_text(&self.model.styles, self.model.date_system, cell)
+            let matches = stored.map_or(text.is_empty(), |cell| {
+                let code = format_code_for_cell(&self.model.styles, cell);
+                let current = format_value(&cell.value, &code, self.model.date_system);
+                current.text == *text
+                    || export.symbol_text(sheet, at, cell, &current).as_ref() == Some(text)
             });
-            if current != *text {
+            if !matches {
                 return Some("display text");
             }
         }
@@ -1819,8 +1853,9 @@ impl Workbook {
                 );
             }
             let names = defined.visible_from(Some(sheet));
+            let text = self.export_text();
             for (cell, guard) in requested.iter().zip(guard.cells.iter().flatten()) {
-                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names) {
+                if let Some(field) = self.guard_mismatch(sheet, cell, guard, names, &text) {
                     return refuse(
                         EditFailureCode::ContentMismatch,
                         format!("the {field} of {} does not match its guard", cell.to_a1()),
@@ -2114,8 +2149,10 @@ impl Workbook {
             ));
         }
         if let Some(guard) = &step.expect {
+            let text = self.export_text();
             for (cell, guard) in resolved.iter().zip(guard.cells.iter().flatten()) {
-                if let Some(field) = self.guard_mismatch(resolved.sheet, cell, guard, names) {
+                if let Some(field) = self.guard_mismatch(resolved.sheet, cell, guard, names, &text)
+                {
                     return Err(at(
                         EditFailureCode::ContentMismatch,
                         format!("the {field} of {} does not match its guard", cell.to_a1()),
@@ -2428,7 +2465,7 @@ impl Workbook {
                         continue;
                     }
                     let place = format!("{}!{}", sheet_ref.name, cell.to_a1());
-                    if self.cell_text_may_be_rich(resolved.sheet, cell, &rich_texts) {
+                    if self.cell_text_may_be_rich(resolved.sheet, cell, stored, &rich_texts) {
                         let reason = if self
                             .cell_text_runs(resolved.sheet, cell)
                             .is_some_and(|runs| !runs.is_empty())
@@ -3417,15 +3454,8 @@ impl Workbook {
                 needs_full_edit_recalculation(&plan.steps, &plan.changed),
                 move_answers(&plan.steps),
             );
-            match self.validate_alternate_preview(&prepared.model, &self.preserved) {
-                Ok(()) => {}
-                Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
-                    return Ok(Err(refusal(
-                        plan.base_version,
-                        failure(EditFailureCode::Unsupported, error.to_string(), None),
-                    )));
-                }
-                Err(error) => return Err(error),
+            if let Err(refusal) = self.check_alternate_preview(&plan.base_version, prepared)? {
+                return Ok(Err(refusal));
             }
         }
         Ok(Ok(EditValidation {
@@ -3470,6 +3500,71 @@ impl Workbook {
         {
             return self.apply_structure(request, step, allow_protected);
         }
+        let StagedEdits {
+            application,
+            steps,
+            outcome,
+            ..
+        } = match self.stage_edits(request, allow_protected)? {
+            Ok(staged) => staged,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let Some((prepared, recalculated)) = outcome else {
+            return Ok(Ok(application));
+        };
+        let moved_answers = move_answers(&steps);
+        if self.version() != application.base_version {
+            return Ok(Err(refusal(
+                self.version(),
+                failure(
+                    EditFailureCode::StaleVersion,
+                    "the workbook changed while the batch was staged".to_owned(),
+                    None,
+                ),
+            )));
+        }
+        let update = match self.commit_prepared(prepared) {
+            Ok(update) => update,
+            Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
+                return Ok(Err(refusal(
+                    self.version(),
+                    failure(EditFailureCode::Unsupported, error.to_string(), None),
+                )));
+            }
+            Err(error) => return Err(error),
+        };
+        let options = CalculationOptions {
+            now_serial: request.calculation.now_serial,
+        };
+        match (recalculated, moved_answers) {
+            (Some((graph, result)), Some(_)) => {
+                self.adopt_calculated_preview(graph, &result, options);
+            }
+            (None, Some(answers)) => {
+                if let Some(graph) = &self.graph {
+                    graph.carry_answers(answers);
+                }
+                self.recalculate_scope(CalculationScope::Kept, &[], options);
+            }
+            (Some((graph, result)), None) => {
+                self.dirty_geometry_cells(&result.changed);
+                self.graph = Some(graph);
+                self.mark_graph_current();
+                self.last_calculation = calculation_result(&result);
+                self.calculated_now = options.now_serial;
+            }
+            (None, None) => {}
+        }
+        self.publish(update);
+        Ok(Ok(application))
+    }
+
+    /// Carries a batch out on a copy, up to the commit.
+    fn stage_edits(
+        &self,
+        request: &EditRequest,
+        allow_protected: bool,
+    ) -> Result<std::result::Result<StagedEdits, EditRefusal>> {
         let plan = match self.plan(request, allow_protected)? {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
@@ -3498,7 +3593,7 @@ impl Workbook {
             })
             .collect();
         let Some(mut prepared) = staged else {
-            return Ok(Ok(EditApplication {
+            let application = EditApplication {
                 version: base_version.clone(),
                 base_version,
                 applied: false,
@@ -3506,16 +3601,21 @@ impl Workbook {
                 receipts,
                 changed_sheets: Vec::new(),
                 calculation: EditCalculation::default(),
+            };
+            return Ok(Ok(StagedEdits {
+                application,
+                steps,
+                changed,
+                outcome: None,
             }));
         };
         let seeds = edit_seeds(&steps, &changed);
-        let moved_answers = move_answers(&steps);
         let recalculated = self.recalculate_planned_edits(
             &mut prepared,
             &seeds,
             request.calculation.now_serial,
             needs_full_edit_recalculation(&steps, &changed),
-            moved_answers,
+            move_answers(&steps),
         );
         let changed_sheets = steps
             .iter()
@@ -3567,50 +3667,127 @@ impl Workbook {
                 ),
             )));
         }
-        if self.version() != application.base_version {
-            return Ok(Err(refusal(
-                self.version(),
-                failure(
-                    EditFailureCode::StaleVersion,
-                    "the workbook changed while the batch was staged".to_owned(),
-                    None,
-                ),
-            )));
+        Ok(Ok(StagedEdits {
+            application,
+            steps,
+            changed,
+            outcome: Some((prepared, recalculated)),
+        }))
+    }
+
+    /// What [`Workbook::apply_edits`] would do, with the cells it would write and the others it
+    /// would recalculate. A step on whole sheets, rows or columns lists no cells. Nothing changes.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn preview_edits(
+        &self,
+        request: &EditRequest,
+    ) -> Result<std::result::Result<EditsPreview, EditRefusal>> {
+        if let Err(refusal) = self.check_edit_request(request) {
+            return Ok(Err(refusal));
         }
-        let update = match self.commit_prepared(prepared) {
-            Ok(update) => update,
-            Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
-                return Ok(Err(refusal(
-                    self.version(),
-                    failure(EditFailureCode::Unsupported, error.to_string(), None),
-                )));
-            }
-            Err(error) => return Err(error),
-        };
-        let options = CalculationOptions {
-            now_serial: request.calculation.now_serial,
-        };
-        match (recalculated, moved_answers) {
-            (Some((graph, result)), Some(_)) => {
-                self.adopt_calculated_preview(graph, &result, options);
-            }
-            (None, Some(answers)) => {
-                if let Some(graph) = &self.graph {
-                    graph.carry_answers(answers);
+        if let Some(step) = request
+            .steps
+            .first()
+            .filter(|step| step.operation.is_structure())
+        {
+            let version = self.version();
+            return Ok(self.plan_structure(request, step, false)?.map(|plan| {
+                let applied = plan.prepared.is_some();
+                EditsPreview {
+                    application: EditApplication {
+                        base_version: version.clone(),
+                        version,
+                        applied,
+                        source: request.source,
+                        receipts: vec![EditReceipt {
+                            step_index: 0,
+                            changed: applied,
+                            target: plan.target,
+                            changed_cells: Vec::new(),
+                            replace: None,
+                        }],
+                        changed_sheets: Vec::new(),
+                        calculation: EditCalculation::default(),
+                    },
+                    cells: Vec::new(),
+                    recalculated: Vec::new(),
                 }
-                self.recalculate_scope(CalculationScope::Kept, &[], options);
-            }
-            (Some((graph, result)), None) => {
-                self.dirty_geometry_cells(&result.changed);
-                self.graph = Some(graph);
-                self.mark_graph_current();
-                self.last_calculation = calculation_result(&result);
-                self.calculated_now = options.now_serial;
-            }
-            (None, None) => {}
+            }));
         }
-        self.publish(update);
-        Ok(Ok(application))
+        let StagedEdits {
+            application,
+            changed,
+            outcome,
+            ..
+        } = match self.stage_edits(request, false)? {
+            Ok(staged) => staged,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let Some((prepared, recalculated)) = outcome else {
+            return Ok(Ok(EditsPreview {
+                application,
+                cells: Vec::new(),
+                recalculated: Vec::new(),
+            }));
+        };
+        if self.needs_alternate_preview()
+            && let Err(refusal) =
+                self.check_alternate_preview(&application.base_version, &prepared)?
+        {
+            return Ok(Err(refusal));
+        }
+        let after = &prepared.model;
+        let mut written: BTreeSet<_> = changed.into_iter().flat_map(|step| step.cells).collect();
+        for (sheet, at) in prepared.rewritten_table_cells() {
+            if super::stored_formula(&self.model, sheet, at)
+                != super::stored_formula(after, sheet, at)
+            {
+                written.insert((sheet, at.row, at.col));
+            }
+        }
+        let written = || {
+            let cells = written.iter();
+            cells.map(|&(sheet, row, col)| (sheet, CellRef::new(row, col)))
+        };
+        let recalc = recalculated.map(|(_, result)| result);
+        let mut cells = written_cells(&self.model, after, written());
+        for group in cells.chunk_by_mut(|a, b| a.address.sheet == b.address.sheet) {
+            let sheet = group[0].address.sheet.0 as usize;
+            let filled = [&self.model, after].map(|model| spilled(&model.sheets[sheet]));
+            for change in group {
+                let inputs = [&mut change.input_before, &mut change.input_after];
+                for (filled, input) in filled.iter().zip(inputs) {
+                    if filled.contains(&change.address.cell) {
+                        input.clear();
+                    }
+                }
+            }
+        }
+        Ok(Ok(EditsPreview {
+            application,
+            cells,
+            recalculated: recalculated_cells(&self.model, after, recalc, &written().collect()),
+        }))
+    }
+
+    /// Refuses a batch whose outcome the save cannot write next to alternate content.
+    fn check_alternate_preview(
+        &self,
+        base_version: &DocumentVersion,
+        prepared: &super::staging::PreparedCommit,
+    ) -> Result<std::result::Result<(), EditRefusal>> {
+        match self.validate_alternate_preview(&prepared.model, &self.preserved) {
+            Ok(()) => Ok(Ok(())),
+            Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
+                Ok(Err(refusal(
+                    base_version.clone(),
+                    failure(EditFailureCode::Unsupported, error.to_string(), None),
+                )))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn recalculate_planned_edits(

@@ -98,16 +98,21 @@ dependencies = [
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
+ "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-raster",
  "betteroffice-opc",
  "betteroffice-pptx",
+ "betteroffice-pptx-edit",
+ "betteroffice-pptx-parse",
  "betteroffice-xlsx",
+ "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "betteroffice-xlsx-render",
  "png",
  "serde",
  "serde_json",
  "tiny-skia",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -142,6 +147,7 @@ dependencies = [
 name = "betteroffice-docx-edit"
 version = "0.7.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
  "betteroffice-drawingml",

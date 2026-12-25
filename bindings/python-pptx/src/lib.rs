@@ -15,19 +15,19 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
 use python_common::{generated_client_id, host_font, map_io_error};
 
 use betteroffice_pptx::{
-    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSnapshot, EditCtx,
-    EditError, EditOrigin, EditRequest, Error as CoreError, ExportError as CoreExportError,
-    FindRequest, FontPolicy, LineDraft, LineEnd, MAX_COLLABORATION_BYTES,
-    MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot, ParseLimits, PictureDraft,
-    PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
+    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide,
+    DeckSnapshot, EditCtx, EditError, EditOrigin, EditRequest, Error as CoreError,
+    ExportError as CoreExportError, FindRequest, FontPolicy, LineDraft, LineEnd,
+    MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot,
+    ParseLimits, PictureDraft, PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
-    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle,
-    TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
-    UpdateOrigin, UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
-    snapshot_outcome_json,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
+    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth,
+    TableEdit, TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
+    TextRunSnapshot, TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt,
+    UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription, export_outcome_json,
+    outcome_json, oversized_request, snapshot_outcome_json,
 };
 
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -359,6 +359,19 @@ fn autofit_name(autofit: TextAutofitMode) -> &'static str {
         TextAutofitMode::Normal => "normal",
         TextAutofitMode::None => "none",
     }
+}
+
+fn parse_connector_side(side: Option<&str>, field: &str) -> PyResult<Option<ConnectorSide>> {
+    side.map(|value| match value {
+        "top" => Ok(ConnectorSide::Top),
+        "right" => Ok(ConnectorSide::Right),
+        "bottom" => Ok(ConnectorSide::Bottom),
+        "left" => Ok(ConnectorSide::Left),
+        other => Err(PyValueError::new_err(format!(
+            "{field} must be top, right, bottom, or left, not {other:?}"
+        ))),
+    })
+    .transpose()
 }
 
 fn parse_line_end(end: Option<&Bound<'_, PyDict>>, field: &str) -> PyResult<Option<LineEnd>> {
@@ -1300,6 +1313,40 @@ impl PyAdjustEdit {
     }
 }
 
+/// Clockwise degrees, normalized into 0..360.
+#[pyclass(module = "betteroffice_pptx", name = "RotationEdit", frozen)]
+pub struct PyRotationEdit {
+    #[pyo3(get)]
+    slide_id: String,
+    #[pyo3(get)]
+    shape_id: String,
+    #[pyo3(get)]
+    before: f64,
+    #[pyo3(get)]
+    after: f64,
+}
+
+impl PyRotationEdit {
+    fn from_core(receipt: ShapeRotationReceipt) -> Self {
+        Self {
+            slide_id: receipt.slide_id,
+            shape_id: receipt.shape_id,
+            before: receipt.before,
+            after: receipt.after,
+        }
+    }
+}
+
+#[pymethods]
+impl PyRotationEdit {
+    fn __repr__(&self) -> String {
+        format!(
+            "RotationEdit(shape_id={:?}, after={})",
+            self.shape_id, self.after
+        )
+    }
+}
+
 #[pyclass(module = "betteroffice_pptx", name = "Comment", frozen)]
 pub struct PyComment {
     #[pyo3(get)]
@@ -2162,7 +2209,8 @@ impl PyPresentation {
     #[pyo3(signature = (
         slide, *, from_x, from_y, to_x, to_y,
         geometry = None, name = None, color = None, width_pt = None,
-        dash = None, head_end = None, tail_end = None
+        dash = None, head_end = None, tail_end = None,
+        from_side = None, to_side = None, detour = None, adjust_values = None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_line(
@@ -2179,10 +2227,16 @@ impl PyPresentation {
         dash: Option<String>,
         head_end: Option<&Bound<'_, PyDict>>,
         tail_end: Option<&Bound<'_, PyDict>>,
+        from_side: Option<&str>,
+        to_side: Option<&str>,
+        detour: Option<i64>,
+        adjust_values: Option<BTreeMap<String, f64>>,
     ) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
         let head_end = parse_line_end(head_end, "head_end")?;
         let tail_end = parse_line_end(tail_end, "tail_end")?;
+        let from_side = parse_connector_side(from_side, "from_side")?;
+        let to_side = parse_connector_side(to_side, "to_side")?;
         let has_stroke = color.is_some()
             || width_pt.is_some()
             || dash.is_some()
@@ -2203,6 +2257,10 @@ impl PyPresentation {
                 head_end,
                 tail_end,
             }),
+            from_side,
+            to_side,
+            detour,
+            adjust_values,
         };
         let receipt = self.committed(self.presentation.add_line(
             &self.edit_ctx(),
@@ -2276,6 +2334,22 @@ impl PyPresentation {
             &adjustments,
         ))?;
         Ok(PyAdjustEdit::from_core(receipt))
+    }
+
+    fn set_shape_rotation(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        shape_id: &str,
+        degrees: f64,
+    ) -> PyResult<PyRotationEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.set_shape_rotation(
+            &self.edit_ctx(),
+            &slide_id,
+            shape_id,
+            degrees,
+        ))?;
+        Ok(PyRotationEdit::from_core(receipt))
     }
 
     fn remove_shape(&self, slide: &Bound<'_, PyAny>, shape_id: &str) -> PyResult<PyShapeEdit> {
@@ -3254,6 +3328,7 @@ fn _betteroffice_pptx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFillEdit>()?;
     module.add_class::<PyStrokeEdit>()?;
     module.add_class::<PyAdjustEdit>()?;
+    module.add_class::<PyRotationEdit>()?;
     module.add_class::<PyTextEdit>()?;
     module.add_class::<PyComment>()?;
     module.add_class::<PyCommentEdit>()?;

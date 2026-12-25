@@ -109,6 +109,10 @@ pub struct PageMarkdownOptions {
     pub max_bytes: Option<u32>,
     #[serde(default)]
     pub page_markers: Option<bool>,
+    /// Defaults to true. False omits numbered markers and leaves `anchors` empty; neighbouring
+    /// lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_markers: Option<bool>,
 }
 
 /// The revision view pages are laid out in.

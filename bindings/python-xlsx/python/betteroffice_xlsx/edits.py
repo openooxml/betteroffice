@@ -67,7 +67,10 @@ class TaggedValue(_TaggedValue, total=False):
 
 
 class CellGuard(TypedDict, total=False):
-    """Conditions on a cell's pre-batch state; an absent field imposes none."""
+    """Conditions on a cell's pre-batch state. Omitted fields impose no conditions.
+
+    ``displayText`` accepts the formatted text or the structured export's display text.
+    """
 
     value: TaggedValue
     formula: Optional[str]
@@ -313,7 +316,7 @@ class _FindRequest(TypedDict):
 class FindRequest(_FindRequest, total=False):
     """Literal search, case-insensitive unless ``matchCase``; ``limit`` defaults to 100.
 
-    Omit ``lookIn`` or pass ``values`` to search display text of every stored cell;
+    Omit ``lookIn`` or pass ``values`` to search formatted text of every stored cell;
     ``formulas`` searches the entered text the formula bar shows.
     """
 

@@ -2439,10 +2439,13 @@ pub(crate) fn package_styles(
         .filter(|xml| !xml.is_empty())
         .map(|xml| {
             docx_parse::parse_style_definitions(xml, Some(&theme), "word/styles.xml", &mut budget)
-                .map_err(failed)
-                .and_then(|styles| serde_json::to_value(styles).map_err(|error| error.to_string()))
         })
-        .transpose()?;
+        .transpose()
+        .map_err(failed)?
+        .or_else(|| docx_parse::s9::absent_styles_defaults(parts, None, &limits))
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|error| error.to_string())?;
     Ok((theme, definitions))
 }
 
@@ -4365,6 +4368,113 @@ fn has_tracked_control(value: &Value, control: bool, revision: bool) -> bool {
     false
 }
 
+/// The source runs of a page reference in a hyperlink, on its field embed.
+pub(crate) const LINK_RUNS: &str = "linkRuns";
+
+/// The page number that the page reference in a link `map` shows.
+pub(crate) fn linked_number<T: ReadTxn>(map: &yrs::MapRef, txn: &T) -> Option<String> {
+    map.contains_key(txn, LINK_RUNS)
+        .then(|| crate::map_string(map, txn, "displayText"))
+        .flatten()
+        .filter(|number| !number.is_empty())
+}
+
+/// The page reference whose runs start `children` of a hyperlink: as a field, the index of the run
+/// its result shows, and how many runs it takes. One whose result is more than text of one look
+/// stays text.
+pub(crate) fn linked_page_reference(children: &[Value]) -> Option<(Value, usize, usize)> {
+    let mut code = String::new();
+    let mut flags = (false, false);
+    let mut result: Vec<usize> = Vec::new();
+    let mut stage = "";
+    for (index, run) in children.iter().enumerate() {
+        if string(field(Some(run), "type")) != Some("run")
+            || ["propertyChanges", crate::format::DIRECTION_SCOPES]
+                .iter()
+                .any(|key| !array(field(Some(run), key)).is_empty())
+        {
+            return None;
+        }
+        for content in array(field(Some(run), "content")) {
+            let text = string(field(Some(content), "text")).unwrap_or_default();
+            let kind = string(field(Some(content), "type")).unwrap_or_default();
+            match (stage, kind, string(field(Some(content), "charType"))) {
+                ("", "fieldChar", Some("begin")) if field(Some(content), "formData").is_none() => {
+                    stage = "begin";
+                    flags = (
+                        truthy(field(Some(content), "fldLock")),
+                        truthy(field(Some(content), "dirty")),
+                    );
+                }
+                ("begin", "instrText", _) => code.push_str(text),
+                ("begin", "fieldChar", Some("separate")) => stage = "separate",
+                ("separate", "text", _) if !text.is_empty() => {
+                    if result.last() != Some(&index) {
+                        result.push(index);
+                    }
+                }
+                ("separate", "fieldChar", Some("end")) => stage = "end",
+                _ => return None,
+            }
+        }
+        match stage {
+            "" => return None,
+            "end" => {
+                let shown = *result.first()?;
+                let formatting = field(Some(&children[shown]), "formatting");
+                if docx_parse::parse_field_type(&code) != "PAGEREF"
+                    || result
+                        .iter()
+                        .any(|&run| field(Some(&children[run]), "formatting") != formatting)
+                {
+                    return None;
+                }
+                let text: String = result
+                    .iter()
+                    .flat_map(|&run| cached_run_texts(&children[run]))
+                    .collect();
+                let mut run = json!({
+                    "type": "run",
+                    "content": [{"type": "text", "text": text}],
+                });
+                if let Some(formatting) = formatting {
+                    run["formatting"] = formatting.clone();
+                }
+                let mut reference = json!({
+                    "type": "complexField",
+                    "instruction": code.trim(),
+                    "fieldType": "PAGEREF",
+                    "fieldCode": [],
+                    "fieldResult": [run],
+                    "fieldTree": {"version": 1, "displayMode": "result"},
+                });
+                for (key, set) in [("fldLock", flags.0), ("dirty", flags.1)] {
+                    if set {
+                        reference[key] = Value::Bool(true);
+                    }
+                }
+                return Some((reference, shown, index + 1));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The `displayText` and `fieldData` of the page reference with these [`LINK_RUNS`].
+pub(crate) fn linked_page_reference_text(runs: &str) -> Option<[String; 2]> {
+    let children: Vec<Value> = serde_json::from_str(runs).ok()?;
+    let (reference, ..) = linked_page_reference(&children)?;
+    Some([linked_page_reference_shows(&reference), js_json(&reference)])
+}
+
+fn linked_page_reference_shows(reference: &Value) -> String {
+    array(field(Some(reference), "fieldResult"))
+        .iter()
+        .flat_map(cached_run_texts)
+        .collect()
+}
+
 fn hyperlink_to_units(
     hyperlink: &Value,
     style_formatting: Option<&Value>,
@@ -4375,9 +4485,32 @@ fn hyperlink_to_units(
 ) -> Vec<InlineUnit> {
     let mut units = Vec::new();
     let link = hyperlink_mark(hyperlink);
-    let children =
-        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children"));
-    for child in array(children) {
+    let children = array(
+        field(Some(hyperlink), "structuredChildren").or_else(|| field(Some(hyperlink), "children")),
+    );
+    let mut index = 0;
+    while let Some(child) = children.get(index) {
+        if let Some((reference, shown, runs)) = linked_page_reference(&children[index..]) {
+            let (mut payload, _) = field_payload(&reference, style_formatting, styles, source);
+            payload.insert(
+                "displayText".to_owned(),
+                Value::String(linked_page_reference_shows(&reference)),
+            );
+            payload.insert("hasCachedResult".to_owned(), Value::Bool(true));
+            payload.insert(
+                LINK_RUNS.to_owned(),
+                Value::String(source_json(&json!(children[index..index + runs]), source)),
+            );
+            let marks: Vec<Mark> = run_marks(&children[index + shown], style_formatting, styles)
+                .into_iter()
+                .chain(extra_marks.iter().cloned())
+                .chain(std::iter::once(link.clone()))
+                .collect();
+            units.push(embed_unit("field", payload, &marks, 1));
+            index += runs;
+            continue;
+        }
+        index += 1;
         match string(field(Some(child), "type")).unwrap_or_default() {
             "run" => {
                 let marks: Vec<Mark> = extra_marks
@@ -5452,10 +5585,17 @@ fn control_break_offsets(
             "run" => offset = run(child, offset, &mut offsets),
             "hyperlink" => {
                 let mut at = offset;
-                for inner in array(field(Some(child), "children")) {
-                    if string(field(Some(inner), "type")) == Some("run") {
-                        at = run(inner, at, &mut offsets);
+                let mut inner = array(field(Some(child), "children"));
+                while let Some((first, rest)) = inner.split_first() {
+                    if let Some((_, _, runs)) = linked_page_reference(inner) {
+                        at += 1;
+                        inner = &inner[runs..];
+                        continue;
                     }
+                    if string(field(Some(first), "type")) == Some("run") {
+                        at = run(first, at, &mut offsets);
+                    }
+                    inner = rest;
                 }
                 offset += units_width(&hyperlink_to_units(
                     child,
@@ -5537,11 +5677,18 @@ fn content_breaks(
         }
         "hyperlink" => {
             let mut offset = 0;
-            for child in array(field(Some(content), "children")) {
+            let mut children = array(field(Some(content), "children"));
+            while let Some((child, rest)) = children.split_first() {
+                if let Some((_, _, runs)) = linked_page_reference(children) {
+                    offset += 1;
+                    children = &children[runs..];
+                    continue;
+                }
                 if string(field(Some(child), "type")) == Some("run") {
                     offset +=
                         run_breaks(child, start + offset, BreakPlace::Paragraph, None, output);
                 }
+                children = rest;
             }
         }
         "simpleField" => runs("content", output),
@@ -8494,14 +8641,52 @@ pub(crate) fn parse_docx_with_parts(
 pub(crate) fn parse_docx_with_parts_scanned(
     bytes: &[u8],
 ) -> Result<(docx_parse::S9WireEnvelope, SourceParts, usize), docx_parse::ParseError> {
-    let (envelope, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+    parse_docx_leading_blocks(bytes, |_| None)
+        .map(|(envelope, parts, depth, _)| (envelope, parts, depth))
+}
+
+/// Where a body parsed in part ends.
+pub(crate) struct BodyEnd {
+    /// The id seeding gives the empty paragraph that stands for what follows.
+    pub(crate) para_id: String,
+    /// At most how many stream units the whole body takes.
+    pub(crate) units: usize,
+}
+
+/// Parses the body in part when `leading` names how many of its blocks to parse and up to which
+/// size.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_docx_leading_blocks(
+    bytes: &[u8],
+    leading: impl FnOnce(&[(String, Vec<u8>)]) -> Option<(usize, usize)>,
+) -> Result<
+    (
+        docx_parse::S9WireEnvelope,
+        SourceParts,
+        usize,
+        Option<BodyEnd>,
+    ),
+    docx_parse::ParseError,
+> {
+    let (envelope, parts, depth, leading) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
         bytes,
         docx_parse::S9ParseOptions::default(),
         &docx_parse::ParseLimits::default(),
+        leading,
     )?;
+    let end = leading.map(|(blocks, units)| {
+        let paragraphs = envelope.document.package.document.content[..blocks]
+            .iter()
+            .filter(|block| matches!(block, docx_parse::BlockContent::Paragraph(_)))
+            .count();
+        BodyEnd {
+            para_id: format!("body:p{paragraphs}"),
+            units,
+        }
+    });
     let mut parts = SourceParts::new(parts);
     parts.scanned_depth = Some(depth);
-    Ok((envelope, parts, depth))
+    Ok((envelope, parts, depth, end))
 }
 
 type SourceRoot = (String, SourceStoryKind, Option<String>);
@@ -9071,6 +9256,7 @@ pub(crate) fn replica_source(
         roots,
         &relationships,
         std::mem::take(&mut context.paragraphs),
+        true,
     );
     Ok((
         SourceMetadata {
@@ -9242,6 +9428,7 @@ impl PackageIds {
 
 /// Indexes the package's paragraph identities: every story part with the
 /// root stories seeded from it, and the IDs `ids` read from the whole package.
+#[allow(clippy::too_many_arguments)]
 fn build_source_index(
     bytes: PackageBytes,
     digest: String,
@@ -9250,6 +9437,7 @@ fn build_source_index(
     roots: Vec<SourceRoot>,
     relationships: &[(String, docx_parse::Relationship)],
     paragraphs: Vec<SeededParagraph>,
+    local_defaults: bool,
 ) -> SourceIndex {
     use crate::structured::source::{COMMENTS_PART, ENDNOTES_PART, FOOTNOTES_PART};
     let document_path = &parts.document;
@@ -9295,6 +9483,7 @@ fn build_source_index(
         inputs,
         ids.comment_references,
         paragraphs,
+        local_defaults,
     )
 }
 
@@ -9358,6 +9547,7 @@ pub(crate) fn source_index(
             lowered.roots,
             &lowered.relationships,
             lowered.context.paragraphs,
+            false,
         ))
     })
 }
@@ -9375,6 +9565,7 @@ pub(crate) fn seed_parsed_docx(
     media: SeedMedia<'_>,
     depth: usize,
     limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<SeededFonts, String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
@@ -9387,6 +9578,7 @@ pub(crate) fn seed_parsed_docx(
         std::mem::take(&mut lowered.roots),
         &lowered.relationships,
         std::mem::take(&mut lowered.context.paragraphs),
+        local_open && *limits == docx_parse::ParseLimits::default(),
     );
     index.parse_limits = limits.clone();
     seed_lowered(document, lowered, Some(index), media, true)
@@ -9421,11 +9613,12 @@ pub fn seed_from_docx_with_generation_and_limits(
     bytes: &[u8],
     generation: &str,
     limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
     if fresh_seed && document.client_id() != 1 {
         let base = EditingDoc::new(1);
-        seed_stories_with_limits(&base, bytes, limits)?;
+        seed_package(&base, bytes, limits, local_open)?;
         begin_seeded_opening(&base, Some(generation), true);
         let source = base.source.lock().unwrap().take().expect("DOCX source");
         let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
@@ -9444,7 +9637,7 @@ pub fn seed_from_docx_with_generation_and_limits(
         document.mark_seeded();
         return Ok(());
     }
-    seed_stories_with_limits(document, bytes, limits)?;
+    seed_package(document, bytes, limits, local_open)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())
 }
@@ -9477,6 +9670,7 @@ pub fn seed_from_parsed_docx(
         SeedMedia::AsParsed,
         depth,
         &docx_parse::ParseLimits::default(),
+        false,
     )?;
     document.begin_opening(None);
     Ok(())
@@ -9655,6 +9849,7 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
         },
         depth,
         &docx_parse::ParseLimits::default(),
+        true,
     )?;
     document.install_media(media);
     begin_seeded_opening(document, None, fresh_seed);
@@ -9662,13 +9857,22 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
 }
 
 pub(crate) fn seed_stories(document: &EditingDoc, bytes: &[u8]) -> Result<(), String> {
-    seed_stories_with_limits(document, bytes, &docx_parse::ParseLimits::default())
+    seed_package(document, bytes, &docx_parse::ParseLimits::default(), true)
 }
 
 pub(crate) fn seed_stories_with_limits(
     document: &EditingDoc,
     bytes: &[u8],
     limits: &docx_parse::ParseLimits,
+) -> Result<(), String> {
+    seed_package(document, bytes, limits, false)
+}
+
+fn seed_package(
+    document: &EditingDoc,
+    bytes: &[u8],
+    limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<(), String> {
     let digest = package_digest(bytes);
     let bytes = PackageBytes::from(bytes);
@@ -9688,6 +9892,7 @@ pub(crate) fn seed_stories_with_limits(
             },
             depth,
             limits,
+            local_open,
         )?;
         document.install_media(media);
         Ok(())
@@ -10164,6 +10369,7 @@ mod tests {
                 bytes,
                 "fixed",
                 &docx_parse::ParseLimits::default(),
+                true,
             )
             .unwrap();
             doc
@@ -10931,6 +11137,35 @@ mod tests {
             })
             .collect();
         assert_eq!(remaining, vec!["pageBreak".to_owned()]);
+    }
+
+    #[test]
+    fn page_break_behind_a_linked_page_number_of_two_runs_keeps_its_place() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let bytes = fixture::Package::new(&fixture::para(
+            "00000001",
+            &format!(
+                r#"<w:hyperlink w:anchor="One">{}{}<w:r><w:instrText> PAGEREF One </w:instrText></w:r>{}{}{}{}<w:r><w:br w:type="page"/></w:r>{}</w:hyperlink>"#,
+                fixture::run("Intro"),
+                mark("begin"),
+                mark("separate"),
+                fixture::run("4"),
+                fixture::run("2"),
+                mark("end"),
+                fixture::run("Next"),
+            ),
+        ))
+        .bytes();
+        let lowered = lower_docx(parse_docx_for_edit(&bytes).unwrap(), None, 0).unwrap();
+        let breaks: Vec<_> = lowered
+            .read
+            .provenance
+            .inline
+            .iter()
+            .filter(|record| matches!(record.content, InlineSource::Break { .. }))
+            .map(|record| record.pin.unit)
+            .collect();
+        assert_eq!(breaks, [6]);
     }
 
     #[test]
