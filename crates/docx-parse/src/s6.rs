@@ -5,7 +5,6 @@ use std::sync::Arc;
 use base64::Engine as _;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::block::{BlockContent, StoryParser};
 use crate::canonical::{canonical_sha256, from_serializable, to_canonical_bytes};
@@ -98,7 +97,7 @@ pub(crate) fn parse_docx_story_projection(data: &[u8]) -> Result<S6Projection, P
         .collect::<IndexMap<String, &[u8]>>();
     let charts = parse_chart_parts(&all_xml, &limits);
     let mut smart_art = create_smart_art_context(&all_xml);
-    let digest = format!("{:x}", Sha256::digest(data));
+    let digest = format!("{:x}", crate::sha256::digest(data));
     let mut ids = HexIdAllocator::from_sha256(&digest)?;
     let body = match find_part(&parts, "word/document.xml") {
         Some(xml) => {

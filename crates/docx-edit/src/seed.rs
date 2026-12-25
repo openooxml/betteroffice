@@ -8515,8 +8515,7 @@ pub(crate) fn parse_docx_for_edit(bytes: &[u8]) -> Result<docx_parse::S9WireEnve
 /// The SHA-256 of a whole package, hex encoded: the seed of its generated
 /// IDs and the identity of its source index.
 pub(crate) fn package_digest(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(bytes))
+    format!("{:x}", crate::sha256::digest(bytes))
 }
 
 /// `digest` as a package digest: the lowercase hex form [`package_digest`] gives.

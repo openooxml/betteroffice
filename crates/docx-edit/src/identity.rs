@@ -878,10 +878,7 @@ impl SourceIndex {
                 ids::paragraph_inventory(&input.xml, collect).unwrap_or_default();
             let part = SourcePart {
                 uri: format!("/{}", input.path),
-                sha256: {
-                    use sha2::{Digest, Sha256};
-                    format!("{:x}", Sha256::digest(input.xml.as_bytes()))
-                },
+                sha256: format!("{:x}", crate::sha256::digest(input.xml.as_bytes())),
                 as_written,
                 kind: input.kind,
                 occurrences,
@@ -1705,12 +1702,11 @@ fn segment_digested(
     entry: &mut Vec<u8>,
     section: &mut Vec<u8>,
 ) -> usize {
-    use sha2::{Digest, Sha256};
     segment_canonical(segment, entry, section);
     let length = entry.len();
     let shorten = |bytes: &mut Vec<u8>| {
         if bytes.len() > LONG_SEGMENT {
-            let digest = Sha256::digest(&*bytes);
+            let digest = crate::sha256::digest(&*bytes);
             bytes.clear();
             bytes.push(b'#');
             bytes.extend_from_slice(&digest);

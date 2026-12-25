@@ -4,7 +4,6 @@
 use base64::Engine as _;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::block::StoryParser;
 use crate::canonical::{canonical_sha256, from_serializable, to_canonical_bytes};
@@ -99,7 +98,7 @@ pub fn parse_docx_s8_projection(data: &[u8]) -> Result<S8Projection, ParseError>
         .collect::<IndexMap<String, &[u8]>>();
     let charts = parse_chart_parts(&all_xml, &limits);
     let mut smart_art = create_smart_art_context(&all_xml);
-    let digest = format!("{:x}", Sha256::digest(data));
+    let digest = format!("{:x}", crate::sha256::digest(data));
     let mut ids = HexIdAllocator::from_sha256(&digest)?;
 
     let mut body = match find_part(&parts, &document_path) {

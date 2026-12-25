@@ -19,6 +19,7 @@ mod font;
 #[cfg(feature = "fonts")]
 mod fonts_used;
 mod move_range;
+mod sha256;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
 mod snapshot;

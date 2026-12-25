@@ -13,7 +13,6 @@ use base64::Engine as _;
 use indexmap::IndexMap;
 use indexmap::map::Entry;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::block::BlockContent;
 use crate::document::DocumentBody;
@@ -316,7 +315,7 @@ fn numbered_source(
     let (index, (_, source)) = index
         .and_then(|index| Some((*index, package.original.get(*index)?)))
         .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
-    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let digest = |bytes: &[u8]| format!("{:x}", crate::sha256::digest(bytes));
     let was = digest(source);
     if was != numbers.sha256.to_ascii_lowercase() {
         // Over another package the part is written from the model, which holds the numbers.
@@ -457,7 +456,7 @@ fn write_package(
                     && package
                         .original_bytes(package.resolve_path(&part.part))
                         .is_some_and(|original| {
-                            format!("{:x}", Sha256::digest(original))
+                            format!("{:x}", crate::sha256::digest(original))
                                 == part.sha256.to_ascii_lowercase()
                         }))
         });
@@ -487,7 +486,7 @@ fn write_package(
             let original = package
                 .original_bytes(package.resolve_path(&part.part))
                 .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
-            if format!("{:x}", Sha256::digest(original)) != part.sha256.to_ascii_lowercase() {
+            if format!("{:x}", crate::sha256::digest(original)) != part.sha256.to_ascii_lowercase() {
                 return Err(error(
                     PatchErrorCode::SourceDigestMismatch,
                     "source part digest differs",
@@ -562,7 +561,7 @@ fn write_package(
         let original = package
             .original_bytes(&package.document_path)
             .ok_or_else(|| save_error("section source part unavailable"))?;
-        if format!("{:x}", Sha256::digest(original)) != sections.sha256.to_ascii_lowercase() {
+        if format!("{:x}", crate::sha256::digest(original)) != sections.sha256.to_ascii_lowercase() {
             return Err(save_error("section source digest mismatch").into());
         }
     }
@@ -780,7 +779,7 @@ fn write_package(
                         ordinals.part == path
                             && xml.contains("fldChar")
                             && source.is_some_and(|bytes| {
-                                format!("{:x}", Sha256::digest(bytes)) == ordinals.package_sha256
+                                format!("{:x}", crate::sha256::digest(bytes)) == ordinals.package_sha256
                             })
                     })
                     .map(|ordinals| ordinals.ordinals.as_slice());
@@ -1909,7 +1908,7 @@ impl StoryParts<'_> {
                 && let Some(source) = package
                     .original_bytes(path)
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                && format!("{:x}", Sha256::digest(source.as_bytes()))
+                && format!("{:x}", crate::sha256::digest(source.as_bytes()))
                     == whole.sha256.to_ascii_lowercase()
                 && let dropped = dropped_names(dropped_by_formatting(source, &xml), source, &xml)
                 && !dropped.is_empty()
@@ -4637,7 +4636,7 @@ fn build_source_patched_document_xml(
     sources: &S13SourceParagraphs,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    if format!("{:x}", Sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase() {
+    if format!("{:x}", crate::sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase() {
         return Err(save_error(
             "the main document part is not the one the source paragraphs address",
         ));
@@ -5166,6 +5165,7 @@ fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
 
     mod paragraph_patch_tests {
         include!("paragraph_patch/s13_tests.rs");
