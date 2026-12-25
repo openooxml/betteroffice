@@ -172,6 +172,7 @@ export type {
   ShapePrimitive,
   ShapeReceipt,
   ShapeRect,
+  ShapeRotationReceipt,
   ShapeSnapshot,
   ShapeStroke,
   ShapeStrokeReceipt,

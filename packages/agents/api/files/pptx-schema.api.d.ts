@@ -1021,6 +1021,11 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     slideId: z.ZodString;
     shapeId: z.ZodString;
     adjustments: z.ZodRecord<z.ZodString, z.ZodNumber>;
+}, z.core.$strict>, z.ZodObject<{
+    type: z.ZodLiteral<"setShapeRotation">;
+    slideId: z.ZodString;
+    shapeId: z.ZodString;
+    degrees: z.ZodNumber;
 }, z.core.$strict>], "type">;
 export type PptxProposalShapeEdit = z.infer<typeof pptxProposalShapeEditSchema>;
 export type PptxProposalEdit = z.infer<typeof pptxProposalEditSchema>;

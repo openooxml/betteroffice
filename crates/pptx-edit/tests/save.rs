@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use pptx_edit::{
-    CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditError, PresetShapeDraft, ShapeDraft,
-    ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, TextStyle, TextStylePatch,
+    CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditError, EditFailureCode, EditRequest,
+    PresetShapeDraft, ShapeDraft, ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, TextStyle,
+    TextStylePatch,
 };
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -173,6 +174,117 @@ fn a_moved_shape_survives_reopen_and_other_parts_stay_byte_identical() {
         after.get(&source_slide_part),
         Some(&before[&source_slide_part])
     );
+}
+
+fn deck_of(shapes: &str) -> Vec<u8> {
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let (_, slide) = entries
+        .iter_mut()
+        .find(|(path, _)| path == "ppt/slides/slide1.xml")
+        .unwrap();
+    *slide = format!(
+        r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:sld>"#
+    )
+    .into_bytes();
+    ooxml_opc::rezip_parts(&entries).unwrap()
+}
+
+#[test]
+fn a_turned_connector_keeps_its_flip_its_line_and_its_link() {
+    let deck = deck_of(
+        r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="2" name="Connector"/><p:cNvCxnSpPr><a:stCxn id="3" idx="1"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm flipH="1"><a:off x="952500" y="952500"/><a:ext cx="1905000" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom></p:spPr></p:cxnSp>"#,
+    );
+    let session = DeckSession::open(&deck, 7).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].clone();
+    session
+        .set_shape_rotation(&context(), &slide.id, &slide.shapes[0].id, 30.0)
+        .unwrap();
+    let saved = session.save().unwrap();
+    let xml = String::from_utf8(parts(&saved)["ppt/slides/slide1.xml"].clone()).unwrap();
+    assert!(xml.contains(r#" rot="1800000""#), "{xml}");
+    assert!(xml.contains(r#"<a:stCxn id="3" idx="1"/>"#), "{xml}");
+    let mut turned = DeckSession::open(&saved, 8)
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .slides[0]
+        .shapes[0]
+        .clone();
+    assert_eq!(turned.rotation_deg, 30.0);
+    turned.rotation_deg = 0.0;
+    turned.id = slide.shapes[0].id.clone();
+    assert_eq!(turned, slide.shapes[0]);
+}
+
+#[test]
+fn a_group_without_a_size_is_not_turned() {
+    let deck = deck_of(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="3" name="Child"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp></p:grpSp>"#,
+    );
+    let session = DeckSession::open(&deck, 7).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].clone();
+    let group = &slide.shapes[0].id;
+    assert!(matches!(
+        session.set_shape_rotation(&context(), &slide.id, group, 30.0),
+        Err(EditError::InvalidGeometry(_))
+    ));
+    let request: EditRequest = serde_json::from_value(serde_json::json!({
+        "expectVersion": session.version(),
+        "steps": [{
+            "op": "setShapeRotation",
+            "target": {"slideId": slide.id, "shapeId": group},
+            "degrees": 30
+        }]
+    }))
+    .unwrap();
+    assert_eq!(
+        session
+            .apply_edits(&request)
+            .unwrap()
+            .unwrap_err()
+            .failure
+            .code,
+        EditFailureCode::Unsupported
+    );
+    assert_eq!(parts(&session.save().unwrap()), parts(&deck));
+}
+
+#[test]
+fn a_turn_changes_only_the_rotation_attribute() {
+    let session = open_fixture();
+    let snapshot = session.snapshot().unwrap();
+    let (slide_id, shape) = first_shape_of_kind(&snapshot, ShapeKind::Shape);
+    let part = snapshot
+        .slides
+        .iter()
+        .find(|slide| slide.id == slide_id)
+        .and_then(|slide| slide.source_part_path.clone())
+        .unwrap();
+    let slide_xml = |bytes: &[u8]| String::from_utf8(parts(bytes).remove(&part).unwrap()).unwrap();
+    session
+        .set_shape_rotation(&context(), &slide_id, &shape.id, -45.0)
+        .unwrap();
+    let turned = session.save().unwrap();
+    let turned_xml = slide_xml(&turned);
+    assert_eq!(turned_xml.matches(" rot=\"18900000\"").count(), 1);
+    assert_eq!(
+        turned_xml.replace(" rot=\"18900000\"", ""),
+        slide_xml(FIXTURE)
+    );
+
+    session
+        .set_shape_rotation(&context(), &slide_id, &shape.id, 0.0)
+        .unwrap();
+    assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+
+    let reopened = DeckSession::open(&turned, 9).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let (slide_id, shape) = first_shape_of_kind(&snapshot, ShapeKind::Shape);
+    assert_eq!(shape.rotation_deg, 315.0);
+    reopened
+        .set_shape_rotation(&context(), &slide_id, &shape.id, 0.0)
+        .unwrap();
+    assert!(!slide_xml(&reopened.save().unwrap()).contains(" rot="));
 }
 
 #[test]
