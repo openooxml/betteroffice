@@ -578,7 +578,8 @@
     "addComment": "Добавить примечание",
     "resizeImage": "Изменить размер рисунка",
     "moveImage": "Переместить рисунок",
-    "columnWidth": "Ширина столбца"
+    "columnWidth": "Ширина столбца",
+    "updatePageNumbers": "Обновить номера страниц"
   },
   "documentOutline": {
     "ariaLabel": "Структура документа",

@@ -664,6 +664,7 @@ export class EditSession {
      * edit. Errors when the JSON is not an object.
      */
     insert_watermark(story: string, para_id: string, offset: number, watermark_json: string): void;
+    isInContents(story: string, paragraph_id: string): boolean;
     /**
      * `{ measured, options }` JSON in, `Layout` JSON out. Both the measured
      * input and the resulting layout are retained for the resident edit path.
@@ -1029,6 +1030,7 @@ export class EditSession {
      * anything was reapplied.
      */
     redo(): boolean;
+    refreshPageNumbers(): string;
     /**
      * Registers raw sfnt bytes in this session's resident measurement store
      * and returns the font id that measurement and display inputs reference.
@@ -2068,6 +2070,7 @@ export interface InitOutput {
     readonly editsession_insert_table_fragment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
     readonly editsession_insert_text: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
     readonly editsession_insert_watermark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly editsession_isInContents: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly editsession_layout_document_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_layout_document_with_regions_after_edit: (a: number, b: number, c: number) => [number, number];
     readonly editsession_layout_document_with_regions_exact_prefix_retained: (a: number, b: number, c: number, d: number) => [number, number, number, number];
@@ -2128,6 +2131,7 @@ export interface InitOutput {
     readonly editsession_rebuild_media_sources: (a: number) => number;
     readonly editsession_record_saved_paragraph_ids: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_redo: (a: number) => number;
+    readonly editsession_refreshPageNumbers: (a: number) => [number, number];
     readonly editsession_register_measure_font: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_register_substitute_measure_font: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly editsession_reject_change: (a: number, b: number, c: number) => [number, number, number, number];

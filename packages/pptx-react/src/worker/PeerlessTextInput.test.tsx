@@ -291,6 +291,101 @@ function expectNoMainModel(client: FakeCommandClient) {
   }
 }
 
+for (const [key, inputType, kind] of [
+  ['Backspace', 'deleteContentBackward', 'deleteBackward'],
+  ['Delete', 'deleteContentForward', 'deleteForward'],
+] as const) {
+  test(`${key} deletes slide text with an empty textarea and no beforeinput`, () => {
+    const { client, store } = setup();
+    const input = textarea(render(<PeerlessTextInput store={store} />).container);
+    expect(input.value).toBe('');
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    fireEvent(input, event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(client.sent).toEqual([{ kind, payload: { at: { source: 'confirmed', selection: selection() },
+      inputTime: event.timeStamp, undoGroup: 'typing', unit: 'codePoint' } }]);
+    expect(store.getSnapshot().waitingInputCount).toBe(0);
+  });
+
+  test(`${key} deletes once after a pending text click with a beforeinput fallback`, () => {
+    const { client, store } = setup('abc', true);
+    const input = textarea(render(<PeerlessTextInput store={store} />).container);
+    act(() => {
+      void store.dispatch({ kind: 'selectAtPoint', payload: {
+        frame: client.state.frame, x: 30, y: 50, extend: false, inputTime: 1, undoGroup: 'pointer',
+      } }).catch(() => {});
+      const allowed = fireEvent.keyDown(input, { key });
+      if (allowed) beforeInput(input, inputType);
+      expect(allowed).toBe(false);
+    });
+    expect(client.sent).toMatchObject([
+      { kind: 'selectAtPoint' }, { kind, payload: { at: { source: 'afterSeq', seq: 1 } } },
+    ]);
+    expect(store.getSnapshot().waitingInputCount).toBe(0);
+  });
+
+  test(`${inputType} still deletes without a keydown`, () => {
+    const { client, store } = setup();
+    const input = textarea(render(<PeerlessTextInput store={store} />).container);
+    input.value = 'a';
+    const event = beforeInput(input, inputType);
+    expect(event.defaultPrevented).toBe(true);
+    expect(input.value).toBe('');
+    expect(client.sent.map((intent) => intent.kind)).toEqual([kind]);
+  });
+
+  test(`${key} repeats while the first deletion is pending`, () => {
+    const { client, store } = setup();
+    const input = textarea(render(<PeerlessTextInput store={store} />).container);
+    expect(fireEvent.keyDown(input, { key })).toBe(false);
+    expect(fireEvent.keyDown(input, { key, repeat: true })).toBe(false);
+    act(() => { client.ack(1); });
+    expect(client.sent).toMatchObject([{ kind }, { kind, payload: { at: { source: 'afterSeq', seq: 1 } } }]);
+  });
+}
+
+test('delete keys bubble for read-only text, selected objects and missing selections', () => {
+  for (const state of ['readOnly', 'object', 'none']) {
+    const { client, store } = setup('abc', state === 'object');
+    if (state === 'readOnly') client.ack(1, { editState: { ...client.state.editState, readOnly: true } });
+    if (state === 'none') store.setSelection(null);
+    const onKeyDown = mock(() => {});
+    const view = render(<div onKeyDown={onKeyDown}><PeerlessTextInput store={store} /></div>);
+    const input = textarea(view.container);
+    expect(fireEvent.keyDown(input, { key: 'Backspace' })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Delete' })).toBe(true);
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    expect(client.sent).toEqual([]);
+    view.unmount();
+  }
+});
+
+test('delete keys leave composition and shortcuts alone except for Shift+Backspace', () => {
+  const { client, store } = setup();
+  const input = textarea(render(<PeerlessTextInput store={store} />).container);
+  for (const key of ['Backspace', 'Delete']) {
+    for (const extra of [{ keyCode: 229 }, { isComposing: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(fireEvent.keyDown(input, { key, ...extra })).toBe(true);
+    }
+  }
+  expect(fireEvent.keyDown(input, { key: 'Delete', shiftKey: true })).toBe(true);
+  expect(client.sent).toEqual([]);
+  expect(fireEvent.keyDown(input, { key: 'Backspace', shiftKey: true })).toBe(false);
+  expect(client.sent.map((intent) => intent.kind)).toEqual(['deleteBackward']);
+});
+
+test('delete keys leave an active or cancelled composition alone until compositionend', () => {
+  const { client, store } = setup();
+  const input = textarea(render(<PeerlessTextInput store={store} />).container);
+  compose(input, 'compositionstart', '');
+  expect(fireEvent.keyDown(input, { key: 'Backspace' })).toBe(true);
+  fireEvent.keyDown(input, { key: 'z', ctrlKey: true });
+  act(() => { client.ack(1, { historyThroughSeq: 1 }); });
+  expect(store.getSnapshot().composition).toBeNull();
+  expect(fireEvent.keyDown(input, { key: 'Delete' })).toBe(true);
+  expect(client.sent.map((intent) => intent.kind)).toEqual(['compositionStart']);
+});
+
 test('composition_after_pending_first_selection', () => {
   const { client, store } = setup();
   store.setSelection(null);

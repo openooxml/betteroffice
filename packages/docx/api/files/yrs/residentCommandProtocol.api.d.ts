@@ -104,6 +104,17 @@ export interface DocxEditState {
         seq: number;
         result: DocxEditResult;
     };
+    pageNumbers?: {
+        seq: number;
+        result: {
+            ok: true;
+            changed: number;
+            skipped?: string[];
+        } | {
+            ok: false;
+            reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only';
+        };
+    };
     comment?: DocxCommentResult;
     commentChange?: DocxCommentChangeResult;
     activePart?: ResidentPartTarget | null;
@@ -352,6 +363,7 @@ export interface DocxCommandPayloads {
         request: DocxEditRequest;
         suggesting?: YrsAuthor;
     };
+    refreshPageNumbers: Record<string, never>;
     setRenderEnvironment: {
         themeColors: Record<string, string>;
         showHiddenText: boolean;

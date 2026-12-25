@@ -50,6 +50,7 @@ use serde::Serialize;
 use serde::ser::{self, Serializer};
 use yrs::{StickyIndex, Transact};
 
+mod refresh;
 mod retain;
 
 use retain::{BlockCertificate, BlockSource, SharedBlocks, normalization_contexts, take_block};
@@ -3433,6 +3434,7 @@ struct FontDependencyWork {
 /// different document generation.
 pub struct EngineSession {
     doc: EditingDoc,
+    contents: RefCell<Option<crate::page_references::Contents>>,
     doc_epoch: Rc<Cell<u64>>,
     typing_epoch: Cell<Option<u64>>,
     /// The document epoch a plain paragraph split through
@@ -7009,7 +7011,10 @@ struct PreviewLocality {
 
 impl EngineSession {
     pub fn new(client_id: u64) -> Self {
-        let doc = EditingDoc::new(client_id);
+        Self::from_doc(EditingDoc::new(client_id))
+    }
+
+    fn from_doc(doc: EditingDoc) -> Self {
         let doc_epoch = Rc::new(Cell::new(0_u64));
         let measurement_patch_invalidated = Rc::new(Cell::new(false));
         let relayout_trigger = Rc::new(Cell::new(RelayoutTrigger::Open));
@@ -7050,6 +7055,7 @@ impl EngineSession {
         });
         Self {
             doc,
+            contents: RefCell::default(),
             doc_epoch,
             typing_epoch: Cell::new(None),
             split_epoch: Cell::new(None),

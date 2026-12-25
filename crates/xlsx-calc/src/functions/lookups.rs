@@ -1,11 +1,12 @@
 //! lookup and reference functions: VLOOKUP/HLOOKUP/MATCH exact and approximate
-//! modes, INDEX area form, XLOOKUP exact-match subset, OFFSET.
+//! modes, INDEX area form, XLOOKUP over references, OFFSET.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use xlsx_model::{CellRange, CellRef, CellValue, ErrorValue};
 
+use crate::array::{lookup_modes, lookup_position};
 use crate::eval::{Area, EvalContext, as_area, cmp_values, err, evaluate, num};
 use crate::graph::formula_source;
 use crate::parser::{Expr, parse_released_definition};
@@ -564,8 +565,8 @@ pub(crate) fn exact_hit(value: &CellValue, target: &CellValue, reference: bool) 
     !(reference && blank(value)) && cmp_values(value, target) == Ordering::Equal
 }
 
-/// XLOOKUP(value, lookup_array, return_array, [if_not_found], ...): exact-match
-/// subset; a missing value returns `if_not_found` or #N/A. a lookup or return
+/// XLOOKUP(value, lookup_array, return_array, [if_not_found], [match_mode],
+/// [search_mode]): a missing value returns `if_not_found` or #N/A. a lookup or return
 /// array the formula computes is an array rather than a reference, so the
 /// array form answers for it, reusing whichever argument did resolve. a
 /// reference argument that fails to resolve is the answer, in argument order.
@@ -596,37 +597,66 @@ pub(crate) fn xlookup(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         }
         return crate::array::xlookup_beside(args, ctx, target, lookup, data).into_scalar();
     };
-    if lookup.cell_count() != result.cell_count() {
+    // one row or one column, beside a result of the same shape
+    if (lookup.rows, lookup.cols) != (result.rows, result.cols) || lookup.rows.min(lookup.cols) != 1
+    {
         return err(ErrorValue::Value);
     }
-    // past the used area every cell is blank, and an exact lookup never hits one
-    let lookup = crate::eval::bound_area(lookup, ctx);
-    let count = lookup.cell_count().unwrap_or(0);
-    let cols = u64::try_from(lookup.cols).unwrap_or(0);
-    for index in 0..count {
-        let row = match usize::try_from(index / cols) {
-            Ok(row) => row,
-            Err(_) => return err(ErrorValue::Num),
-        };
-        let col = match usize::try_from(index % cols) {
-            Ok(col) => col,
-            Err(_) => return err(ErrorValue::Num),
-        };
-        let key = match lookup.get_ref(ctx, row, col) {
-            Ok(key) => key,
-            Err(error) => return err(error),
-        };
-        if exact_hit(key.as_ref(), &target, true) {
-            return match result.get(ctx, row, col) {
-                Ok(value) => value,
-                Err(error) => err(error),
-            };
+    let mode_or = |index: usize, default: f64| {
+        let given = args.get(index).map(|arg| evaluate(arg, ctx));
+        match given.unwrap_or(CellValue::Empty) {
+            CellValue::Empty => Ok(default),
+            value => ctx.number(&value).map(f64::trunc),
+        }
+    };
+    let modes = mode_or(4, 0.0).and_then(|mode| {
+        let search = mode_or(5, 1.0)?;
+        lookup_modes(mode, search).map(|()| (mode, search))
+    });
+    let (mut mode, mut search) = match modes {
+        Ok(modes) => modes,
+        Err(error) => return err(error),
+    };
+    // a blank key describes no text, and an exact lookup never hits a blank cell
+    if mode == 2.0 && crate::eval::to_text(&target).is_ok_and(|text| text.is_empty()) {
+        mode = 0.0;
+    }
+    // the binary searches expect sorted data and name no end to start from
+    if search != -1.0 {
+        search = 1.0;
+    }
+    // past the used area every cell is blank, and no lookup hits one
+    let whole = lookup.rows >= xlsx_model::MAX_ROWS as usize;
+    let mut lookup = crate::eval::bound_area(lookup, ctx);
+    if search < 0.0 {
+        // the blanks below the data are left out. where they end takes a walk
+        // over the sheet's links and merges, so only a hundred of them ask
+        let floor = lookup.rows.saturating_sub(100).max(1);
+        while lookup.rows > floor && blank(&lookup.get_unmetered_ref(ctx, lookup.rows - 1, 0)) {
+            lookup.rows -= 1;
+        }
+        if lookup.rows == floor && floor > 1 && !whole {
+            let used = ctx.provider.used_rows(lookup.sheet) as usize;
+            if used > 0 {
+                let height = used.saturating_sub(lookup.start.row as usize).max(1);
+                lookup.rows = floor.min(height);
+            }
         }
     }
-    if args.len() >= 4 {
-        evaluate(&args[3], ctx)
-    } else {
-        err(ErrorValue::NA)
+    let Ok(count) = usize::try_from(lookup.cell_count().unwrap_or(0)) else {
+        return err(ErrorValue::Num);
+    };
+    let key = |index: usize| lookup.get_ref(ctx, index / lookup.cols, index % lookup.cols);
+    match lookup_position(count, key, &target, mode, search, true) {
+        Ok((Some(index), _)) => match result.get(ctx, index / lookup.cols, index % lookup.cols) {
+            Ok(value) => value,
+            Err(error) => err(error),
+        },
+        Ok((None, _)) => match args.get(3).filter(|arg| !super::omitted(arg)) {
+            Some(arg) => evaluate(arg, ctx),
+            None => err(ErrorValue::NA),
+        },
+        Err(error) => err(error),
     }
 }
 

@@ -578,7 +578,8 @@
     "addComment": "Yorum ekle",
     "resizeImage": "Resmi yeniden boyutlandır",
     "moveImage": "Resmi taşı",
-    "columnWidth": "Sütun genişliği"
+    "columnWidth": "Sütun genişliği",
+    "updatePageNumbers": "Sayfa numaralarını güncelle"
   },
   "documentOutline": {
     "ariaLabel": "Belge ana hattı",

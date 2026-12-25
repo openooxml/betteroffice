@@ -578,7 +578,8 @@
     "addComment": "Ny kommentar",
     "resizeImage": "Tilpas billedstørrelse",
     "moveImage": "Flyt billede",
-    "columnWidth": "Kolonnebredde"
+    "columnWidth": "Kolonnebredde",
+    "updatePageNumbers": "Opdater sidetal"
   },
   "documentOutline": {
     "ariaLabel": "Dokumentoversigt",

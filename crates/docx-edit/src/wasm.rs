@@ -3094,6 +3094,16 @@ impl EditSession {
 
 #[wasm_bindgen]
 impl EditSession {
+    #[wasm_bindgen(js_name = refreshPageNumbers)]
+    pub fn refresh_page_numbers(&self) -> String {
+        self.core.refresh_page_numbers()
+    }
+
+    #[wasm_bindgen(js_name = isInContents)]
+    pub fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
+        self.core.is_in_contents(story, paragraph_id)
+    }
+
     /// Gives every paragraph that saves without a Word paragraph ID a fresh
     /// one and repairs duplicates; see [`EditingDoc::persist_paragraph_ids`].
     /// Receipt: `{"status":"applied","assignments":[{"paragraph",

@@ -578,7 +578,8 @@
     "addComment": "메모",
     "resizeImage": "이미지 크기 조정",
     "moveImage": "이미지 이동",
-    "columnWidth": "열 너비"
+    "columnWidth": "열 너비",
+    "updatePageNumbers": "페이지 번호 업데이트"
   },
   "documentOutline": {
     "ariaLabel": "문서 개요",

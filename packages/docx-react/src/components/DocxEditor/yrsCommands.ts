@@ -133,6 +133,12 @@ export function currentYrsSelectionRange(session: YrsSession): YrsStoryRange | n
   };
 }
 
+/** The page number a page reference in a link shows: one story unit that reads as text. */
+export function linkedPageNumber(segment: ReturnType<YrsSession['storySegments']>[number]): string {
+  return segment.kind === 'embed' && segment.payload.linkRuns !== undefined &&
+    typeof segment.payload.displayText === 'string' ? segment.payload.displayText : '';
+}
+
 interface FlatStorySegment {
   start: number;
   end: number;
@@ -148,7 +154,7 @@ function flatStorySegments(session: YrsSession, story: string): FlatStorySegment
     result.push({
       start: offset,
       end: offset + length,
-      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : '',
+      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : linkedPageNumber(segment),
       attributes: segment.attributes,
     });
     offset += length;
@@ -226,7 +232,8 @@ export function yrsSelectedText(session: YrsSession): string {
     .map((segment) => {
       const from = Math.max(start, segment.start);
       const to = Math.min(end, segment.end);
-      return from < to ? segment.text.slice(from - segment.start, to - segment.start) : '';
+      if (from >= to) return '';
+      return segment.end - segment.start === 1 ? segment.text : segment.text.slice(from - segment.start, to - segment.start);
     })
     .join('');
 }

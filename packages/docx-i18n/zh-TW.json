@@ -578,7 +578,8 @@
     "addComment": "註解",
     "resizeImage": "調整圖片大小",
     "moveImage": "移動圖片",
-    "columnWidth": "欄寬"
+    "columnWidth": "欄寬",
+    "updatePageNumbers": "更新頁碼"
   },
   "documentOutline": {
     "ariaLabel": "文件大綱",

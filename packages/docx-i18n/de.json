@@ -578,7 +578,8 @@
     "addComment": "Kommentieren",
     "resizeImage": "Bildgröße ändern",
     "moveImage": "Bild verschieben",
-    "columnWidth": "Spaltenbreite"
+    "columnWidth": "Spaltenbreite",
+    "updatePageNumbers": "Seitenzahlen aktualisieren"
   },
   "documentOutline": {
     "ariaLabel": "Dokumentgliederung",

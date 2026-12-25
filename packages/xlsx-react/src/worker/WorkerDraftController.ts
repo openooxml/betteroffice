@@ -559,6 +559,15 @@ export class WorkerDraftController {
     else this.coordinator?.setDraft(this.draft);
   }
 
+  /** Closes a finished composition whose text was dropped; newer input stays. */
+  dropped(value: InputDraft): void {
+    if (this.draft || this.composing || this.snapshot.cell?.revision !== (value as WorkerNativeDraft).revision) return;
+    this.trailing = null;
+    this.conversionEnter = false;
+    this.publish({ cell: null });
+    this.options.focus();
+  }
+
   restore(record = this.snapshot.refused[0]): void {
     if (!record) return;
     if (this.options.defer?.(() => this.restore(record))) return;

@@ -96,6 +96,8 @@ pub mod layout_request;
 mod list_definitions;
 mod list_marker;
 pub mod media;
+mod page_numbers;
+mod page_references;
 mod paragraph_facts;
 mod resident_font;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
@@ -458,6 +460,8 @@ pub struct ParagraphSnapshot {
     pub para_id: ParagraphId,
     pub text: String,
     pub properties: BTreeMap<String, Any>,
+    /// The UTF-16 ranges of `text` that are page numbers in links, each one story unit.
+    pub(crate) page_numbers: Vec<[u32; 2]>,
 }
 
 /// One paragraph of a [`EditingDoc::seed_story`] batch.
@@ -1029,6 +1033,7 @@ struct SavedRevisionIds {
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
+    page_numbers: Arc<page_numbers::Fields>,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
     joined_seed_clients: OnceCell<BTreeMap<u64, u32>>,
@@ -1178,6 +1183,7 @@ impl EditingDoc {
         let seen_subs = identity::observe_seen(&doc, &seen);
         Self {
             doc,
+            page_numbers: Arc::default(),
             package_depth: Cell::new(0),
             client_id,
             joined_seed_clients: OnceCell::new(),
@@ -2590,6 +2596,7 @@ impl EditingDoc {
     pub fn paragraphs(&self, story_id: &str) -> EditResult<Vec<ParagraphSnapshot>> {
         let mut paragraphs = Vec::new();
         let mut text = String::new();
+        let mut page_numbers = Vec::new();
         for segment in self.story_segments(story_id)? {
             match segment.content {
                 SegmentContent::Text(value) => text.push_str(&value),
@@ -2598,9 +2605,16 @@ impl EditingDoc {
                         para_id: properties.para_id,
                         text: std::mem::take(&mut text),
                         properties: properties.values,
+                        page_numbers: std::mem::take(&mut page_numbers),
                     });
                 }
-                SegmentContent::OtherEmbed { .. } => {}
+                SegmentContent::OtherEmbed { payload, .. } => {
+                    if let Some(number) = search::linked_number(&payload) {
+                        let start = text.encode_utf16().count() as u32;
+                        text.push_str(number);
+                        page_numbers.push([start, start + number.encode_utf16().count() as u32]);
+                    }
+                }
             }
         }
         Ok(paragraphs)

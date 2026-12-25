@@ -578,7 +578,8 @@
     "addComment": "Comment",
     "resizeImage": "Resize image",
     "moveImage": "Move image",
-    "columnWidth": "Column width"
+    "columnWidth": "Column width",
+    "updatePageNumbers": "Update page numbers"
   },
   "documentOutline": {
     "ariaLabel": "Document outline",

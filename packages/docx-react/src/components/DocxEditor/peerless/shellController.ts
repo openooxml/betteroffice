@@ -25,6 +25,7 @@ import type { TableSizeChange, TableSizes } from '../../dialogs/TablePropertiesD
 import { geometryMatchesDocument, type PeerlessViewSnapshot } from './viewStore';
 import { sameShellView } from './shellSnapshot';
 import { readWorkerSelection } from './clipboard';
+import { selectedUnits } from './selection';
 import type { PeerlessInputIntent } from './inputEvents';
 import { flushAdmittedInput, type PeerlessAdmissionResult, type PeerlessFormattingIntent } from './inputAdmission';
 import type { DocxHostSearch } from '../hooks/useHostSearch';
@@ -190,7 +191,7 @@ export function createPeerlessShellController(initial: Options) {
     fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; readyAnnounced = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     resetCommentCleanup(); commentComposerOpen = false;
-    batchResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null; snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null }; publish();
+    batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null; snapshot = { status, view: null, error, recoveryFailed, mode: mode(), preview: null, previewPainted: false, readyFor: null }; publish();
     if (selected) selectionChanged(null);
   };
   const publish = (frame = false) => {
@@ -742,6 +743,7 @@ export function createPeerlessShellController(initial: Options) {
   commands.pasteMerged = async () => options.pasteMerged?.() ??
     { ok: false, failure: { code: 'editor-unavailable', message: translate('commands.reasons.editorUnavailable') } };
   const batchResults = new Map<number, DocxEditResult>();
+  const pageNumberResults = new Map<number, { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' }>();
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
   let commentTail: Promise<unknown> = Promise.resolve();
@@ -1014,13 +1016,13 @@ export function createPeerlessShellController(initial: Options) {
       const selection = { anchor: { story, ...start }, focus: { story, ...end } };
       if (kind === 'deletion') {
         const deleted = (await query({ kind: 'clipboardSlice', selection, cells: null })).value?.text ?? '';
-        if (deleted.length !== length) return null;
         const found = (await query({ kind: 'searchText', query: deleted, caseSensitive: true })).value?.matches ?? [];
-        if (!found.some(match => match.story === story && match.paraId === start.paraId && match.start === start.offset)) return null;
+        const match = found.find(entry => entry.story === story && entry.paraId === start.paraId && entry.start === start.offset);
+        if (!match || (deleted.length !== length && match.displayTo - match.displayFrom !== length)) return null;
         continue;
       }
-      const text = (await query({ kind: 'rawSelectionInfo', selection })).value?.selectedText ?? '';
-      if (text.length !== length || text.includes('\uFFFC')) return null;
+      const { value: inserted } = await query({ kind: 'rawSelectionInfo', selection });
+      if (!inserted || selectedUnits(inserted).length !== length || inserted.selectedText.includes('\uFFFC')) return null;
     }
     return { version, range };
   };
@@ -1090,6 +1092,30 @@ export function createPeerlessShellController(initial: Options) {
     if (outcome.seq !== undefined) batchResults.delete(outcome.seq);
     if (receipt) return receipt;
     return { ok: false as const, version: request.expectVersion, failure: { code: (outcome.reason ?? 'unsupported') as import('@betteroffice/docx/yrs').DocxEditFailureCode, message: outcome.reason ?? 'Worker batch failed' } };
+  };
+  const refreshPageNumbersResult = async (current: PeerlessEditSessionBinding, ticket: Extract<PeerlessAdmissionResult, { status: 'submitted' }>['ticket']): ReturnType<DocxEditorRef['refreshPageNumbers']> => {
+    const outcome = await ticket.ack;
+    if (binding !== current) throw new Error('Document was replaced');
+    const receipt = outcome.seq === undefined ? undefined : pageNumberResults.get(outcome.seq);
+    if (outcome.seq !== undefined) pageNumberResults.delete(outcome.seq);
+    if (receipt) return receipt;
+    return { ok: false, reason: outcome.reason === 'read-only' ? 'read-only' : 'unsupported' };
+  };
+  const refreshPageNumbers: DocxEditorRef['refreshPageNumbers'] = async () => {
+    if (mode() === 'suggesting') return { ok: false, reason: 'suggesting' };
+    if (options.readOnly === true || mode() === 'viewing') return { ok: false, reason: 'read-only' };
+    const current = await flush();
+    if (mode() === 'suggesting') return { ok: false, reason: 'suggesting' };
+    const env = environment();
+    if (env.readOnly || env.mode === 'viewing') return { ok: false, reason: 'read-only' };
+    const admitted = current.commands.submit({ kind: 'refreshPageNumbers', payload: {} }, { fence: true });
+    if (admitted.status === 'held') {
+      const released = await admitted.released;
+      if (released.status !== 'submitted') return { ok: false, reason: released.status === 'ignored' && released.reason === 'read-only' ? 'read-only' : 'unsupported' };
+      return refreshPageNumbersResult(current, released.ticket);
+    }
+    if (admitted.status !== 'submitted') return { ok: false, reason: admitted.reason === 'read-only' ? 'read-only' : 'unsupported' };
+    return refreshPageNumbersResult(current, admitted.ticket);
   };
   /** Resolves with the view once pending input is applied and `settled` holds for what is shown. */
   const whenLayout = (settled: (view: PeerlessViewSnapshot) => boolean, timeoutMs: number) => new Promise<PeerlessViewSnapshot>((resolve, reject) => {
@@ -1269,6 +1295,7 @@ export function createPeerlessShellController(initial: Options) {
       void options.loadDocument?.(document).catch(() => {});
     },
     print: () => { void options.print?.().catch(() => {}); },
+    refreshPageNumbers,
     openPrintPreview: () => { void options.print?.(true).catch(() => {}); },
     getCurrentPage: () => options.currentPage?.() ?? 1,
     getTotalPages: () => snapshot.view?.geometry?.pages.length ?? 0,
@@ -1420,6 +1447,10 @@ export function createPeerlessShellController(initial: Options) {
           batchResults.set(view.editState.batch.seq, view.editState.batch.result);
           if (batchResults.size > 256) batchResults.delete(batchResults.keys().next().value!);
         }
+        if (view.editState?.pageNumbers) {
+          pageNumberResults.set(view.editState.pageNumbers.seq, view.editState.pageNumbers.result);
+          if (pageNumberResults.size > 256) pageNumberResults.delete(pageNumberResults.keys().next().value!);
+        }
         for (const comment of [view.editState?.comment, view.editState?.commentChange]) {
           if (!comment || comment === snapshot.view?.editState?.comment || comment === snapshot.view?.editState?.commentChange) continue;
           rememberComments(next, view, comment.comments);
@@ -1475,7 +1506,7 @@ export function createPeerlessShellController(initial: Options) {
       replace();
       reset('empty');
     },
-    dispose() { resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
+    dispose() { resetCommentCleanup(); clearRevisionRead(); unsubscribe?.(); binding = null; batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); closed = true; publish(); commands.detach(commandBinding); listeners.clear(); shellListeners.clear(); changes.clear(); selections.clear(); },
   };
 }
 

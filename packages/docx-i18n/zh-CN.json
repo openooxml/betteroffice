@@ -578,7 +578,8 @@
     "addComment": "批注",
     "resizeImage": "调整图片大小",
     "moveImage": "移动图片",
-    "columnWidth": "列宽"
+    "columnWidth": "列宽",
+    "updatePageNumbers": "更新页码"
   },
   "documentOutline": {
     "ariaLabel": "文档大纲",

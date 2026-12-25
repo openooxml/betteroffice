@@ -578,7 +578,8 @@
     "addComment": "הוסף הערה",
     "resizeImage": "שנה גודל תמונה",
     "moveImage": "הזז תמונה",
-    "columnWidth": "רוחב עמודה"
+    "columnWidth": "רוחב עמודה",
+    "updatePageNumbers": "עדכון מספרי עמודים"
   },
   "documentOutline": {
     "ariaLabel": "מתווה המסמך",

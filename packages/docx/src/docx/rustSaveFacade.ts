@@ -49,6 +49,12 @@ export interface RustParagraphIds {
   patchedParts: Array<{ part: string; paraIds: Array<[number, string]> }>;
   wholeParts?: Array<{ part: string; sha256: string; changed: number[] }>;
   touchedParts?: Array<{ part: string; touched: number[] }>;
+  /** Page numbers an update changed, by the ordinal of their paragraph: written into the source part, every other byte of which stays. */
+  pageNumbers?: {
+    part: string;
+    sha256: string;
+    paragraphs: Array<[number, Array<{ code: string; locked: boolean; from: string; to: string }>]>;
+  };
   /**
    * Story parts written as their source bytes with only some paragraphs
    * re-serialized: those whose `sourceOrdinal` is in `changed`, or whose
@@ -68,6 +74,7 @@ export interface RustParagraphIds {
     tablePatches?: Array<{ ordinal: number; before: unknown; after: unknown }>;
     inserted?: Array<{ before: number } | { after: number }>;
     removed?: number[];
+    replaced?: Array<[number, string]>;
     formatOnly?: number[];
   }>;
 }

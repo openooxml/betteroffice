@@ -578,7 +578,8 @@
     "addComment": "Dodaj komentarz",
     "resizeImage": "Zmień rozmiar obrazu",
     "moveImage": "Przenieś obraz",
-    "columnWidth": "Szerokość kolumny"
+    "columnWidth": "Szerokość kolumny",
+    "updatePageNumbers": "Aktualizuj numery stron"
   },
   "documentOutline": {
     "ariaLabel": "Konspekt dokumentu",
