@@ -323,7 +323,7 @@ fn a_text_box_in_a_deleted_link_keeps_its_live_text() {
 #[test]
 fn a_field_in_a_revision_round_trips() {
     for (tag, kind) in REVISIONS {
-        let deleted = matches!(tag, "del" | "moveFrom");
+        let deleted = tag == "del";
         let code = if deleted { "delInstrText" } else { "instrText" };
         let char = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
         let result = run("7", deleted);

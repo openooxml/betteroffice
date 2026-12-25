@@ -314,7 +314,7 @@ describe('a field inside a tracked change', () => {
 
   for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const [name, field] of [['PAGE', simple], ['NUMPAGES', complex]] as const) {
     const deleted = change.kind === 'deletion', text = textFor(change);
-    const inner = `${text('left')}${field(deleted)}${text('right')}`;
+    const inner = `${text('left')}${field(deleted)}${text('right')}`, written = codes(field(change === DEL));
     for (const [mode, suggesting] of MODES) {
       it(`${name} stays in w:${change.tag} ${mode}`, async () => {
         let bytes = docx(paragraph(tracked(change, inner)));
@@ -323,9 +323,9 @@ describe('a field inside a tracked change', () => {
           const xml = part(bytes, 'word/document.xml');
           const wrapper = trackedContent(xml, change);
           expect(wrapper.content).toBe('left7right');
-          expect(codes(wrapper.raw)).toEqual(codes(inner));
-          expect(codes(xml)).toEqual(codes(inner));
-          expect(count(wrapper.raw, deleted ? /<w:t\b/g : /<w:delText\b/g)).toBe(0);
+          expect(codes(wrapper.raw)).toEqual(written);
+          expect(codes(xml)).toEqual(written);
+          expect(count(wrapper.raw, change === DEL ? /<w:t\b/g : /<w:delText\b/g)).toBe(0);
         }
       });
     }

@@ -1561,7 +1561,7 @@ fn move_range_starts_round_trip_author_and_date() -> Result<(), Box<dyn Error>> 
 }
 
 #[test]
-fn tracked_opener_keeps_the_main_save_behavior() -> Result<(), Box<dyn Error>> {
+fn tracked_opener_keeps_its_text_when_rewritten() -> Result<(), Box<dyn Error>> {
     let empty = r#"<w:ins w:id="17" w:author="Reviewer" w:date="2000-01-01T00:00:00Z">"#;
     let revision = format!(
         "{empty}{}{}</w:ins>",
@@ -1579,7 +1579,8 @@ fn tracked_opener_keeps_the_main_save_behavior() -> Result<(), Box<dyn Error>> {
         let xml = document_xml(&saved)?;
         assert!(xml.contains(">BODYNEXT edited<"), "{xml}");
         if matches!(route, WriteRoute::Whole) {
-            assert!(xml.contains(&format!("{empty}</w:ins>")), "{xml}");
+            let text = text_run("TRACKED");
+            assert!(xml.contains(&format!("{empty}{text}</w:ins>")), "{xml}");
             assert!(!xml.contains("w:fldChar"), "{xml}");
         } else {
             assert!(xml.contains(&revision), "{xml}");
