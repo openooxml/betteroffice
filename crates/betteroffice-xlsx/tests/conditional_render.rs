@@ -562,12 +562,14 @@ fn a_color_scale_follows_edits_of_blank_rows_and_takes_numbers_typed_into_them()
     assert_eq!(fills(&book), whole);
 
     let mut book = open("A1:A3");
-    let insert = Op::InsertRows {
+    let insert = |at| Op::InsertRows {
         sheet,
-        at: 1,
+        at,
         count: 1,
     };
-    book.apply_ops(vec![insert], options).unwrap();
+    let below = book.apply_ops(vec![insert(20)], options).unwrap();
+    assert!(!below.applied && !book.can_undo());
+    book.apply_ops(vec![insert(1)], options).unwrap();
     book.edit_cell(sheet, CellRef::new(1, 0), "10", options)
         .unwrap();
     let widened = ["#000000", "#ffffff", "#808080", "#ffffff", "", "", "", ""];

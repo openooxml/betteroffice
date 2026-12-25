@@ -1138,11 +1138,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                 };
                 let scale = rule.rule_type == "colorScale";
                 let ranges = if scale {
-                    if ranges.len() < group.sqref.split_whitespace().count() {
-                        return None;
-                    }
-                    let axes = axes.get(sheet.0 as usize)?.as_ref()?;
-                    axes.follow_ranges(&ranges)?
+                    scale_ranges(&group.sqref, sheet, axes)?
                 } else {
                     ranges.clone()
                 };
@@ -1220,14 +1216,38 @@ impl Scale {
     }
 }
 
-/// Whether a sheet holds a color scale from its file, which row and column edits move.
-pub(crate) fn has_color_scale(model: &Workbook) -> bool {
-    model
-        .sheets
-        .iter()
-        .flat_map(|sheet| &sheet.conditional_formats)
-        .flat_map(|group| &group.rules)
-        .any(|rule| rule.rule_type == "colorScale" && rule.raw_xml.is_some())
+/// Where the areas of a color scale sit once the rows and columns of `sheet` moved as `axes`
+/// say, `None` when one cannot be read or placed.
+fn scale_ranges(sqref: &str, sheet: SheetId, axes: &[Option<SheetAxes>]) -> Option<Vec<CellRange>> {
+    let ranges: Option<Vec<_>> = sqref
+        .split_whitespace()
+        .map(|range| CellRange::parse_a1(range).ok())
+        .collect();
+    let axes = axes.get(sheet.0 as usize)?.as_ref()?;
+    axes.follow_ranges(&ranges?)
+}
+
+/// Whether the areas or stops of a color scale of `model` sit elsewhere under `after` than
+/// under `before`.
+pub(crate) fn color_scales_move(
+    model: &Workbook,
+    before: &[Option<SheetAxes>],
+    after: &[Option<SheetAxes>],
+) -> bool {
+    before != after
+        && model.sheets.iter().enumerate().any(|(index, owner)| {
+            let sheet = SheetId(index as u32);
+            owner.conditional_formats.iter().any(|group| {
+                group.rules.iter().any(|rule| {
+                    let placed = |axes| {
+                        let (_, stops) = color_scale(model, rule)?;
+                        let stops = xlsx_parse::followed_formulas(model, axes, sheet, stops);
+                        Some((scale_ranges(&group.sqref, sheet, axes)?, stops))
+                    };
+                    rule.rule_type == "colorScale" && placed(before) != placed(after)
+                })
+            })
+        })
 }
 
 /// The color scale of `rule` and the formulas its stops read. A renamed sheet is renamed in
@@ -1314,10 +1334,14 @@ fn scale_color(stops: &[(f64, [u8; 3])], value: f64) -> Option<String> {
 }
 
 fn overlapping(ranges: &[CellRange]) -> bool {
-    ranges
-        .iter()
-        .enumerate()
-        .any(|(index, range)| ranges[..index].iter().any(|seen| seen.overlaps(range)))
+    let mut ranges: Vec<&CellRange> = ranges.iter().collect();
+    ranges.sort_unstable_by_key(|range| range.start.row);
+    ranges.iter().enumerate().any(|(index, range)| {
+        ranges[index + 1..]
+            .iter()
+            .take_while(|next| next.start.row <= range.end.row)
+            .any(|next| next.overlaps(range))
+    })
 }
 
 /// Whether `expr` at `sheet`, or a defined name it reads at any depth, calls

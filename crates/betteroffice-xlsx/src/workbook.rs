@@ -3343,7 +3343,7 @@ impl Workbook {
         self.ensure_preserved_fragments_follow(&preview, &origins)?;
         let annotations_move = self.ensure_annotations_follow(&preview, &origins, &axes)?;
         let scales_move =
-            axes != self.preserved.axes && crate::conditional::has_color_scale(&preview);
+            crate::conditional::color_scales_move(&preview, &self.preserved.axes, &axes);
         if self.is_collaborative() {
             refuse_rule_growth(&self.model, &preview)?;
         }
