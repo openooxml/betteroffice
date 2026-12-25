@@ -15155,21 +15155,24 @@ fn stamp_separators_before(
     if groups.is_empty() {
         return;
     }
-    let mut texts: Vec<(i64, usize)> = prims
+    let mut texts: Vec<(i64, Option<u64>, usize)> = prims
         .iter()
         .enumerate()
-        .filter_map(|(index, primitive)| match primitive {
-            Primitive::Text(text) => text.attrs.doc_start.map(|start| (start, index)),
-            Primitive::GlyphRun(run) => run.attrs.doc_start.map(|start| (start, index)),
-            _ => None,
+        .filter_map(|(index, primitive)| {
+            let attrs = match primitive {
+                Primitive::Text(text) => &text.attrs,
+                Primitive::GlyphRun(run) => &run.attrs,
+                _ => return None,
+            };
+            Some((attrs.doc_start?, attrs.logical_order, index))
         })
         .collect();
     texts.sort_unstable();
     for (after, separator) in groups {
-        let at = texts.partition_point(|&(start, _)| start < after);
+        let at = texts.partition_point(|&(start, ..)| start < after);
         let (index, before) = match texts.get(at) {
-            Some(&(_, index)) => (index, true),
-            None if at > 0 => (texts[at - 1].1, false),
+            Some(&(.., index)) => (index, true),
+            None if at > 0 => (texts[at - 1].2, false),
             None => continue,
         };
         if let Some(attrs) = doc_attrs_mut(&mut prims[index]) {

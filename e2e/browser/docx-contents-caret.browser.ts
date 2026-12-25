@@ -10,13 +10,16 @@ const paragraph = (id: number, content: string) => `<w:p w14:paraId="0000000${id
 const entry = ([title, number]: readonly [string, string]) => `<w:hyperlink w:anchor="${title}">${text(title)}<w:r><w:tab/></w:r>${char('begin')}` +
   `<w:r><w:instrText xml:space="preserve"> PAGEREF ${title} \\h </w:instrText></w:r>${char('separate')}${text(number)}${char('end')}</w:hyperlink>`;
 
-async function fixture() {
+const contents = paragraph(1, text('Contents')) + entries.map((line, index) => paragraph(index + 2, entry(line))).join('') + paragraph(7, text('Tail'));
+
+async function fixture(content = contents) {
   const zip = new JSZip();
-  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>');
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-  zip.file('word/document.xml', `<w:document xmlns:w="${w}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>` +
-    paragraph(1, text('Contents')) + entries.map((line, index) => paragraph(index + 2, entry(line))).join('') + paragraph(7, text('Tail')) +
-    '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>');
+  zip.file('word/_rels/document.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>');
+  zip.file('word/footnotes.xml', `<w:footnotes xmlns:w="${w}"><w:footnote w:id="1"><w:p>${text('Note')}</w:p></w:footnote></w:footnotes>`);
+  zip.file('word/document.xml', `<w:document xmlns:w="${w}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><w:body>` + content +
+    '<w:sectPr><w:footnotePr><w:numStart w:val="11"/></w:footnotePr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>');
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
@@ -27,11 +30,11 @@ async function lines(page: Page) {
   return texts.map((value) => (value ?? '').replace(/[\s\u200b\ufeff]/g, ''));
 }
 
-async function open(page: Page) {
-  await page.goto('/?format=docx');
+async function open(page: Page, arm = '', content?: string) {
+  await page.goto(`/?format=docx${arm}`);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'contents.docx',
-    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await fixture() });
-  await expect(page.locator('[data-docx-worker-editor] canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await fixture(content) });
+  await expect(page.locator(`${arm ? '' : '[data-docx-worker-editor] '}canvas[data-page-index]`).first()).toBeVisible({ timeout: 60_000 });
   await expect(line(page, 7)).toContainText('Tail');
   return page.locator('.paged-editor__input');
 }
@@ -69,3 +72,15 @@ test('the end of a contents line is behind its whole page number', async ({ page
     await expectLine(id, `${title}${number}@`, 'a click right of the number');
   }
 });
+
+for (const [arm, label] of [['', 'worker'], ['&peerless=0', 'non-worker']] as const) {
+  test(`a tab before a number in Hebrew letters is read before all of it (${label})`, async ({ page }) => {
+    const rtl = (content: string) => `<w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>\u05d8</w:t></w:r><w:r><w:tab/></w:r>${content}`;
+    await open(page, arm, paragraph(1, text('Contents')) + paragraph(2, entry(['Two', '\u05d9\u05d0'])) + paragraph(3, entry(['Three', '\u05e7\u05db\u05d2'])) +
+      paragraph(4, rtl('<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>')) +
+      paragraph(5, rtl('<m:oMath><m:r><m:t>\u05d0\u05d1\u05d2</m:t></m:r></m:oMath>')) + paragraph(7, text('Tail')));
+    const read = await Promise.all([2, 3, 4, 5].map((id) => line(page, id).textContent()));
+    expect(read.map((value) => value?.replace(/[\u200b\ufeff]/g, ''))).toEqual([
+      'Two\t\u05d9\u05d0', 'Three\t\u05e7\u05db\u05d2', '\u05d8\t11', '\u05d8\t\u05d0\u05d1\u05d2']);
+  });
+}
