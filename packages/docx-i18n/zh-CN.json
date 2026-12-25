@@ -355,6 +355,25 @@
         "right": "右对齐"
       }
     },
+    "tableSort": {
+      "title": "表格排序",
+      "sortBy": "主要关键字",
+      "thenBy": "次要关键字",
+      "none": "(无)",
+      "column": "第 {number} 列",
+      "type": "类型",
+      "types": {
+        "automatic": "自动",
+        "text": "文本",
+        "number": "数字",
+        "date": "日期"
+      },
+      "order": "顺序",
+      "ascending": "升序",
+      "descending": "降序",
+      "headerRow": "首行是标题",
+      "selectedRows": "仅所选行"
+    },
     "footnoteProperties": {
       "title": "脚注和尾注属性",
       "footnotes": "脚注",
@@ -637,6 +656,11 @@
     "selectTable": "选择整个表格",
     "mergeCells": "合并单元格",
     "splitCell": "拆分单元格",
+    "sort": {
+      "ascending": "升序排序",
+      "descending": "降序排序",
+      "more": "排序..."
+    },
     "editingTools": "表格编辑工具",
     "label": "表格",
     "cellFillColor": "单元格填充颜色",
@@ -863,6 +887,13 @@
       "cannotSplitCell": "此单元格无法拆分。",
       "lastRow": "表格至少需要一行。",
       "lastColumn": "表格至少需要一列。",
+      "mergedCells": "表格中有合并的单元格。请先将其拆分。",
+      "pendingRevisions": "表格中有修订。请先接受或拒绝这些修订。",
+      "tooFewRows": "除标题外，至少需要两行才能排序。",
+      "notANumber": "某些值无法识别为数字。",
+      "ambiguousNumber": "某些数字（例如 1,250）可能表示千位分隔，也可能是小数。请不使用分隔符书写千位数。",
+      "notADate": "某些值无法识别为日期。",
+      "mixedUnits": "这些值的单位或货币不同。",
       "revisionRequired": "请将光标置于修订中。",
       "revisionNotFound": "该修订已不存在。",
       "noRevisions": "文档中没有修订。",

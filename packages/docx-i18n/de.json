@@ -355,6 +355,25 @@
         "right": "Rechts"
       }
     },
+    "tableSort": {
+      "title": "Tabelle sortieren",
+      "sortBy": "Sortieren nach",
+      "thenBy": "Dann nach",
+      "none": "(keine)",
+      "column": "Spalte {number}",
+      "type": "Typ",
+      "types": {
+        "automatic": "Automatisch",
+        "text": "Text",
+        "number": "Zahl",
+        "date": "Datum"
+      },
+      "order": "Reihenfolge",
+      "ascending": "Aufsteigend",
+      "descending": "Absteigend",
+      "headerRow": "Die erste Zeile ist eine Überschrift",
+      "selectedRows": "Nur die ausgewählten Zeilen"
+    },
     "footnoteProperties": {
       "title": "Fuß- und Endnoteneinstellungen",
       "footnotes": "Fußnoten",
@@ -637,6 +656,11 @@
     "selectTable": "Ganze Tabelle auswählen",
     "mergeCells": "Zellen zusammenführen",
     "splitCell": "Zelle teilen",
+    "sort": {
+      "ascending": "Aufsteigend sortieren",
+      "descending": "Absteigend sortieren",
+      "more": "Sortieren..."
+    },
     "editingTools": "Tabellenbearbeitungswerkzeuge",
     "label": "Tabelle:",
     "cellFillColor": "Zellenfüllfarbe",
@@ -863,6 +887,13 @@
       "cannotSplitCell": "Diese Zelle kann nicht geteilt werden.",
       "lastRow": "Eine Tabelle benötigt mindestens eine Zeile.",
       "lastColumn": "Eine Tabelle benötigt mindestens eine Spalte.",
+      "mergedCells": "Die Tabelle enthält verbundene Zellen. Teilen Sie sie zuerst.",
+      "pendingRevisions": "Die Tabelle enthält nachverfolgte Änderungen. Nehmen Sie sie zuerst an oder lehnen Sie sie ab.",
+      "tooFewRows": "Zum Sortieren sind außer der Überschrift mindestens zwei Zeilen nötig.",
+      "notANumber": "Einige Werte können nicht als Zahlen gelesen werden.",
+      "ambiguousNumber": "Einige Zahlen, z. B. 1,250, können Tausender oder Dezimalzahlen sein. Schreiben Sie Tausender ohne Trennzeichen.",
+      "notADate": "Einige Werte können nicht als Datum gelesen werden.",
+      "mixedUnits": "Die Werte haben unterschiedliche Einheiten oder Währungen.",
       "revisionRequired": "Platzieren Sie den Cursor in einer nachverfolgten Änderung.",
       "revisionNotFound": "Diese nachverfolgte Änderung ist nicht mehr vorhanden.",
       "noRevisions": "Das Dokument enthält keine nachverfolgten Änderungen.",

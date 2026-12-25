@@ -355,6 +355,25 @@
         "right": "Sağ"
       }
     },
+    "tableSort": {
+      "title": "Tabloyu sırala",
+      "sortBy": "Sıralama ölçütü",
+      "thenBy": "Sonraki ölçüt",
+      "none": "(yok)",
+      "column": "Sütun {number}",
+      "type": "Tür",
+      "types": {
+        "automatic": "Otomatik",
+        "text": "Metin",
+        "number": "Sayı",
+        "date": "Tarih"
+      },
+      "order": "Düzen",
+      "ascending": "Artan",
+      "descending": "Azalan",
+      "headerRow": "İlk satır başlıktır",
+      "selectedRows": "Yalnızca seçili satırlar"
+    },
     "footnoteProperties": {
       "title": "Dipnot ve son not özellikleri",
       "footnotes": "Dipnotlar",
@@ -637,6 +656,11 @@
     "selectTable": "Tablonun tamamını seç",
     "mergeCells": "Hücreleri birleştir",
     "splitCell": "Hücreleri Böl",
+    "sort": {
+      "ascending": "Artan düzende sırala",
+      "descending": "Azalan düzende sırala",
+      "more": "Sırala..."
+    },
     "editingTools": "Tablo düzenleme araçları",
     "label": "Tablo:",
     "cellFillColor": "Hücre dolgu rengi",
@@ -863,6 +887,13 @@
       "cannotSplitCell": "Bu hücre bölünemez.",
       "lastRow": "Bir tabloda en az bir satır olmalıdır.",
       "lastColumn": "Bir tabloda en az bir sütun olmalıdır.",
+      "mergedCells": "Tabloda birleştirilmiş hücreler var. Önce bunları bölün.",
+      "pendingRevisions": "Tabloda izlenen değişiklikler var. Önce bunları kabul edin veya reddedin.",
+      "tooFewRows": "Sıralamak için başlık dışında en az iki satır gerekir.",
+      "notANumber": "Bazı değerler sayı olarak okunamıyor.",
+      "ambiguousNumber": "1,250 gibi bazı sayılar binlik veya ondalık olabilir. Binlikleri ayırıcı kullanmadan yazın.",
+      "notADate": "Bazı değerler tarih olarak okunamıyor.",
+      "mixedUnits": "Değerlerin birimleri veya para birimleri farklı.",
       "revisionRequired": "İmleci izlenen bir değişikliğe yerleştirin.",
       "revisionNotFound": "Bu izlenen değişiklik artık yok.",
       "noRevisions": "Belgede izlenen değişiklik yok.",

@@ -70,6 +70,14 @@ export type DocxTableAction =
       };
     }
   | { type: 'openTableProperties' }
+  /** Orders rows by one to three zero-based columns; without `type` the values decide it. `header` keeps the first of the rows in place. */
+  | {
+      type: 'sortTable';
+      keys: { column: number; direction: 'ascending' | 'descending'; type?: 'text' | 'number' | 'date' }[];
+      header: boolean;
+      rows: 'all' | 'selected';
+    }
+  | { type: 'openTableSort' }
   | { type: 'applyTableStyle'; styleId: string };
 
 /**
@@ -99,6 +107,12 @@ export type DocxTableValue = {
   /** RGB hex without `#`. */
   fillColor: string | null;
   justification: string | null;
+  /** Zero-based column of the cell at the selection. */
+  columnIndex?: number;
+  columnCount?: number;
+  selectedRowCount?: number;
+  /** Whether the table formats its first row as a header. */
+  headerRow?: boolean;
 };
 
 /**

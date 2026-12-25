@@ -49,6 +49,7 @@ import type { DocxProposalRegistry, DocxProposalRegistryState, DocxProposalReque
 import type { DocxCommentPatch } from './residentReview';
 import type { DocxCellNavigationPlan } from './residentCommandCells';
 import type { DocxTableCommandTarget } from './residentCommandTables';
+import type { DocxTableSortKey } from './tableSort';
 import type { DocxPartTarget, ResidentPartTarget, ResidentPartGeometry } from './residentParts';
 import type { SectionProperties, Watermark, FootnoteProperties, EndnoteProperties } from '../types/document';
 import type { DocxSectionMargins } from './residentSections';
@@ -68,6 +69,16 @@ export interface DocxStoredMarks {
   delta: YrsInlineFormatDelta;
 }
 
+/** Orders the rows of a table by up to three columns, the first being the most important. */
+export interface DocxTableSortPatch {
+  keys: DocxTableSortKey[];
+  /** The first of the sorted rows stays where it is. Rows that repeat on every page always do. */
+  header: boolean;
+  rows: 'all' | 'selected';
+  /** Language tag that numbers, dates and letters are read in; English when omitted. */
+  language?: string;
+}
+
 export interface DocxCommandTableContext {
   story: string;
   tableIndex: number;
@@ -82,6 +93,8 @@ export interface DocxCommandTableContext {
   rowSpan?: number;
   columnSpan?: number;
   justification?: string;
+  /** Whether the table formats its first row as a header. */
+  headerRow?: boolean;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
 }
@@ -380,7 +393,10 @@ export interface DocxCommandPayloads {
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
-  setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
+  setTableProperties: DocxSelectionIntent & { expectVersion?: string } & (
+    | { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } }
+    | { op: 'sort'; patch: DocxTableSortPatch }
+  );
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };
   insertPageBreak: DocxSelectionIntent;

@@ -21,6 +21,8 @@ import type {
   YrsTextMatch,
   YrsLoc,
   YrsInlineFormatDelta,
+  YrsTableLoc,
+  YrsTableReceipt,
 } from './index';
 import type {
   CollaborationTextInsertion,
@@ -178,6 +180,8 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /** Puts the rows of a table in `order`, their current indexes in the new order. */
+  reorderTableRows(table: YrsTableLoc, order: readonly number[]): YrsTableReceipt;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
@@ -938,6 +942,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     setTableProperties: (table, patch) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.set_table_properties(JSON.stringify(table), JSON.stringify(patch)));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
+      return receipt;
+    }),
+    reorderTableRows: (table, order) => applyCommandMutation(table.story, () => {
+      const receipt = JSON.parse(session.reorder_rows(JSON.stringify(table), Uint32Array.from(order)));
+      markProjectionStories(receipt.changedStoryIds);
       return receipt;
     }),
     insertTableFragment: (at, table, author) => applyCommandMutation(at.story, () => {

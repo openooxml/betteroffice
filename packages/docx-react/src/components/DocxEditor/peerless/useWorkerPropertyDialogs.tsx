@@ -10,11 +10,12 @@ import { ImagePropertiesDialog, type ImagePropertiesData } from '../../dialogs/I
 import { ImagePositionDialog, type ImagePositionData } from '../../dialogs/ImagePositionDialog';
 import { paragraphSpacingAttrs } from '../../../commands/paragraphSpacing';
 import { ParagraphSpacingDialog, type ParagraphSpacingData } from '../../dialogs/ParagraphSpacingDialog';
-import type { DocxDeferredCommand } from '../../../commands/createDocxCommandStore';
+import type { DocxDeferredCommand, DocxPendingCommand } from '../../../commands/createDocxCommandStore';
 import { PageSetupDialog } from '../../dialogs/PageSetupDialog';
 import { SplitCellDialog } from '../../dialogs/SplitCellDialog';
+import { TableSortDialog } from '../../dialogs/TableSortDialog';
 import { TablePropertiesDialog, type TableProperties } from '../../dialogs/TablePropertiesDialog';
-import type { DocxCommandResult, DocxImageTransform } from '../../../commands/types';
+import type { DocxCommandResult, DocxImageTransform, DocxTableValue } from '../../../commands/types';
 import { WatermarkDialog } from '../../dialogs/WatermarkDialog';
 import { imageWrapTarget } from '../hooks/useDocxCommands';
 import { yrsImageTransformForProjectedNode } from '../yrsCommands';
@@ -78,8 +79,14 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     apply(props: TableProperties): Promise<DocxCommandResult> } | null>(null);
   const openTableProperties = useCallback((initial: TableProperties,
     apply: (props: TableProperties) => Promise<DocxCommandResult>) => { setTableProps({ initial, apply }); }, []);
+  const [tableSort, setTableSort] = useState<{ table: DocxTableValue; command: DocxPendingCommand<'tableAction'> } | null>(null);
+  const openTableSort = useCallback(() => {
+    const table = controller.commands.store.getState('tableAction').value;
+    if (table) setTableSort({ table, command: controller.commands.prepare('tableAction', 'selection') });
+  }, [controller]);
+  const closeTableSort = () => { setTableSort(null); controller.ref.focus(); };
   const report = (error: unknown) => props.onError?.(error instanceof Error ? error : new Error(String(error)));
-  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setParagraphSpacing(null);
+  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setParagraphSpacing(null);
     return () => { linkRequest.current++; }; },
     [closeLink, state.view?.identity.session, state.view?.identity.incarnation, state.view?.identity.epoch]);
   const openParagraphSpacing = () => {
@@ -227,7 +234,7 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     removeLinkAtCaret: () => changeLinkAtCaret(null), openNotes, openImage, openImagePosition: () => openImage(true), imagePropertiesAvailable: object?.value?.kind === 'object',
     imageState, applyImageWrap, applyImageTransform,
     pageLayout: { currentProps: page.currentProps, readCurrent: page.readCurrent, onApply: page.handlePageSetupApply },
-    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties,
+    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties, openTableSort,
     element: <>
       {page.showPageSetup && <PageSetupDialog isOpen onClose={page.close} currentProps={page.currentProps}
         unit={props.rulerUnit} onApply={page.handlePageSetupApply} />}
@@ -241,6 +248,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
       {tableProps && <TablePropertiesDialog isOpen onClose={() => setTableProps(null)}
         currentProps={tableProps.initial as Record<string, unknown>}
         onApply={(props) => { void tableProps.apply(props); setTableProps(null); }} />}
+      {tableSort && <TableSortDialog table={tableSort.table} onClose={closeTableSort}
+        onApply={(sort) => tableSort.command.execute({ type: 'sortTable', ...sort })} />}
       {split && <SplitCellDialog isOpen onClose={() => setSplit(null)} initialRows={split.defaults.initialRows}
         initialCols={split.defaults.initialCols} minRows={split.defaults.minRows} minCols={split.defaults.minCols}
         onApply={(rows, columns) => { void split.apply(rows, columns); setSplit(null); }} />}

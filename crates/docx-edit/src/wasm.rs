@@ -1782,6 +1782,16 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Puts the rows of the table `table_json` ([`TableLocator`]) names in `order`, the
+    /// current row indexes in their new order. Always a plain local edit. Errors unless
+    /// `order` holds every row once and keeps repeating header rows first, and when the
+    /// table has merged cells or suggested rows.
+    pub fn reorder_rows(&self, table_json: &str, order: &[u32]) -> Result<String, JsValue> {
+        self.core
+            .reorder_rows(table_json, order)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the preferred width, in twips, of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit. Errors unless
     /// `width_twips` is finite and positive.

@@ -1,8 +1,10 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { embedPlainText, tableAnchors, tableRowGrid, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { sortRows } from './tableSort';
 import type {
   DocxCommandIntent,
   DocxCommandSelection,
+  DocxTableSortPatch,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
 } from './residentCommandProtocol';
@@ -21,6 +23,8 @@ export interface DocxTableCommandTarget {
   range: YrsTableRange;
   table: YrsTableLoc;
   near: YrsLoc | null;
+  /** Current row indexes in their sorted order. */
+  order?: number[];
 }
 
 const TABLE_COMMANDS = {
@@ -145,8 +149,47 @@ export function preflightTableCommand(
     command.payload.expectVersion !== engine.proposalEngine.version()) {
     return { reason: 'stale-version' };
   }
+  if (command.kind === 'setTableProperties' && command.payload.op === 'sort') {
+    const order = sortedOrder(engine, resolved, command.payload.patch);
+    return typeof order === 'string' ? { reason: order } : { target: { ...resolved, near: null, order } };
+  }
   const removes = command.kind === 'deleteTable' || command.kind === 'deleteTableRow' || command.kind === 'deleteTableColumn';
   return { target: { ...resolved, near: removes ? nearTable(engine, resolved.table) : null } };
+}
+
+/** What a cell shows, without text suggested for deletion. */
+function cellText(engine: DocxWorkerCommandEngine, story: string): string {
+  return engine.geometryReader.storySegments(story).map((part) => {
+    if (part.kind === 'pilcrow') return '\n';
+    if (part.attributes.del) return '';
+    return part.kind === 'text' ? part.text : embedPlainText(engine.geometryReader, part.embedKind, part.payload);
+  }).join('').trim();
+}
+
+/** The sorted order of all rows of the table, or the reason it cannot be sorted. */
+function sortedOrder(
+  engine: DocxWorkerCommandEngine,
+  { table, range }: { table: YrsTableLoc; range: YrsTableRange },
+  { keys, header, rows: chosen, language = 'en' }: DocxTableSortPatch
+): number[] | string {
+  const payload = engine.tablePayload(table.story, table.tableIndex) as TablePayload | null;
+  if (!payload || isUnavailableTablePayload(payload) || !payload.rows?.length) return 'invalid-cell-target';
+  const { rows } = payload;
+  const columns = rows[0]!.cells.length;
+  if (rows.some((row) => row.trPr?.trIns || row.trPr?.trDel)) return 'pending-revisions';
+  if (rows.some((row) => row.cells.length !== columns || tableRowGrid(row.trPr).before || tableRowGrid(row.trPr).after) ||
+    tableAnchors(payload).anchors.some((cell) => cell.rowspan > 1 || cell.colspan > 1)) return 'merged-cells';
+  if (keys.some((key) => key.column >= columns)) return 'invalid-cell-target';
+  const [top, last] = chosen === 'all' ? [0, rows.length - 1]
+    : [Math.min(range.anchor.row, range.head.row), Math.max(range.anchor.row, range.head.row)];
+  // Rows repeated on every page have to stay first, so they are the header of the whole table.
+  let first = rows.findIndex((row) => !row.trPr?.isHeader);
+  first = first < 0 ? rows.length : Math.max(top, first);
+  if (header && first === top) first += 1;
+  if (last <= first) return 'too-few-rows';
+  const moved = sortRows(rows.slice(first, last + 1).map((row) => row.cells.map((cell) => cellText(engine, cell.story))), keys, language);
+  return typeof moved === 'string' ? moved
+    : rows.map((_, row) => row < first || row > last ? row : first + moved[row - first]!);
 }
 
 function liveAnchors(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {
@@ -312,7 +355,12 @@ export function applyTableCommand(
       engine.setCellBorders(target.range, command.payload.borders);
       break;
     case 'setTableProperties':
-      engine.setTableProperties(target.table, command.payload.patch);
+      if (command.payload.op === 'patch') {
+        engine.setTableProperties(target.table, command.payload.patch);
+      } else if (target.order?.some((from, to) => from !== to)) {
+        engine.reorderTableRows(target.table, target.order);
+        if (command.payload.patch.rows === 'all') place(caretInCellStory(engine, keep.story, keep));
+      }
       break;
   }
   if (engine.proposalEngine.version() !== version) state.storedMarks = null;

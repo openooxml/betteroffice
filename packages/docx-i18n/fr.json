@@ -355,6 +355,25 @@
         "right": "Droite"
       }
     },
+    "tableSort": {
+      "title": "Trier le tableau",
+      "sortBy": "Trier par",
+      "thenBy": "Puis par",
+      "none": "(aucune)",
+      "column": "Colonne {number}",
+      "type": "Type",
+      "types": {
+        "automatic": "Automatique",
+        "text": "Texte",
+        "number": "Nombre",
+        "date": "Date"
+      },
+      "order": "Ordre",
+      "ascending": "Croissant",
+      "descending": "Décroissant",
+      "headerRow": "La première ligne est un en-tête",
+      "selectedRows": "Uniquement les lignes sélectionnées"
+    },
     "footnoteProperties": {
       "title": "Propriétés des notes de bas de page et de fin",
       "footnotes": "Notes de bas de page",
@@ -637,6 +656,11 @@
     "selectTable": "Sélectionner le tableau entier",
     "mergeCells": "Fusionner les cellules",
     "splitCell": "Fractionner les cellules",
+    "sort": {
+      "ascending": "Trier par ordre croissant",
+      "descending": "Trier par ordre décroissant",
+      "more": "Trier..."
+    },
     "editingTools": "Outils d'édition de tableau",
     "label": "Tableau :",
     "cellFillColor": "Couleur de remplissage des cellules",
@@ -863,6 +887,13 @@
       "cannotSplitCell": "Cette cellule ne peut pas être fractionnée.",
       "lastRow": "Un tableau doit comporter au moins une ligne.",
       "lastColumn": "Un tableau doit comporter au moins une colonne.",
+      "mergedCells": "Le tableau contient des cellules fusionnées. Fractionnez-les d’abord.",
+      "pendingRevisions": "Le tableau contient des modifications suivies. Acceptez-les ou refusez-les d’abord.",
+      "tooFewRows": "Le tri nécessite au moins deux lignes en plus de l’en-tête.",
+      "notANumber": "Certaines valeurs ne peuvent pas être lues comme des nombres.",
+      "ambiguousNumber": "Certains nombres, comme 1,250, peuvent être des milliers ou des décimales. Écrivez les milliers sans séparateur.",
+      "notADate": "Certaines valeurs ne peuvent pas être lues comme des dates.",
+      "mixedUnits": "Les valeurs ont des unités ou des devises différentes.",
       "revisionRequired": "Placez le curseur dans une modification suivie.",
       "revisionNotFound": "Cette modification suivie n’existe plus.",
       "noRevisions": "Le document ne contient aucune modification suivie.",

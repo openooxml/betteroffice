@@ -355,6 +355,25 @@
         "right": "Right"
       }
     },
+    "tableSort": {
+      "title": "Sort Table",
+      "sortBy": "Sort by",
+      "thenBy": "Then by",
+      "none": "(none)",
+      "column": "Column {number}",
+      "type": "Type",
+      "types": {
+        "automatic": "Automatic",
+        "text": "Text",
+        "number": "Number",
+        "date": "Date"
+      },
+      "order": "Order",
+      "ascending": "Ascending",
+      "descending": "Descending",
+      "headerRow": "The first row is a header",
+      "selectedRows": "Only the selected rows"
+    },
     "footnoteProperties": {
       "title": "Footnote & Endnote Properties",
       "footnotes": "Footnotes",
@@ -637,6 +656,11 @@
     "selectTable": "Select entire table",
     "mergeCells": "Merge cells",
     "splitCell": "Split cell",
+    "sort": {
+      "ascending": "Sort ascending",
+      "descending": "Sort descending",
+      "more": "Sort..."
+    },
     "editingTools": "Table editing tools",
     "label": "Table:",
     "cellFillColor": "Cell Fill Color",
@@ -863,6 +887,13 @@
       "cannotSplitCell": "This cell can't be split.",
       "lastRow": "A table needs at least one row.",
       "lastColumn": "A table needs at least one column.",
+      "mergedCells": "The table has merged cells. Split them first.",
+      "pendingRevisions": "The table has tracked changes. Accept or reject them first.",
+      "tooFewRows": "Sorting needs at least two rows besides the header.",
+      "notANumber": "Some of the values can't be read as numbers.",
+      "ambiguousNumber": "Some numbers, such as 1,250, could be thousands or fractions. Write thousands without a separator.",
+      "notADate": "Some of the values can't be read as dates.",
+      "mixedUnits": "The values have different units or currencies.",
       "revisionRequired": "Place the cursor in a tracked change.",
       "revisionNotFound": "That tracked change no longer exists.",
       "noRevisions": "The document has no tracked changes.",

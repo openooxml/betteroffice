@@ -355,6 +355,25 @@
         "right": "Derecha"
       }
     },
+    "tableSort": {
+      "title": "Ordenar tabla",
+      "sortBy": "Ordenar por",
+      "thenBy": "Luego por",
+      "none": "(ninguna)",
+      "column": "Columna {number}",
+      "type": "Tipo",
+      "types": {
+        "automatic": "Automático",
+        "text": "Texto",
+        "number": "Número",
+        "date": "Fecha"
+      },
+      "order": "Orden",
+      "ascending": "Ascendente",
+      "descending": "Descendente",
+      "headerRow": "La primera fila es un encabezado",
+      "selectedRows": "Solo las filas seleccionadas"
+    },
     "footnoteProperties": {
       "title": "Propiedades de notas al pie y notas al final",
       "footnotes": "Notas al pie",
@@ -637,6 +656,11 @@
     "selectTable": "Seleccionar toda la tabla",
     "mergeCells": "Combinar celdas",
     "splitCell": "Dividir celdas",
+    "sort": {
+      "ascending": "Ordenar de forma ascendente",
+      "descending": "Ordenar de forma descendente",
+      "more": "Ordenar..."
+    },
     "editingTools": "Herramientas de edición de tablas",
     "label": "Tabla:",
     "cellFillColor": "Color de relleno de celda",
@@ -863,6 +887,13 @@
       "cannotSplitCell": "Esta celda no se puede dividir.",
       "lastRow": "Una tabla necesita al menos una fila.",
       "lastColumn": "Una tabla necesita al menos una columna.",
+      "mergedCells": "La tabla tiene celdas combinadas. Divídalas primero.",
+      "pendingRevisions": "La tabla tiene cambios con seguimiento. Acéptelos o rechácelos primero.",
+      "tooFewRows": "Para ordenar se necesitan al menos dos filas además del encabezado.",
+      "notANumber": "Algunos valores no se pueden leer como números.",
+      "ambiguousNumber": "Algunos números, como 1,250, podrían ser millares o decimales. Escriba los millares sin separador.",
+      "notADate": "Algunos valores no se pueden leer como fechas.",
+      "mixedUnits": "Los valores tienen unidades o monedas distintas.",
       "revisionRequired": "Coloque el cursor en un cambio con seguimiento.",
       "revisionNotFound": "Ese cambio con seguimiento ya no existe.",
       "noRevisions": "El documento no tiene cambios con seguimiento.",

@@ -1052,6 +1052,13 @@ export class EditSession {
      * Release display pages; an empty result means the request was superseded.
      */
     release_display_pages_frame(pages: Uint32Array, expected_frame_epoch: number): Uint8Array;
+    /**
+     * Puts the rows of the table `table_json` ([`TableLocator`]) names in `order`, the
+     * current row indexes in their new order. Always a plain local edit. Errors unless
+     * `order` holds every row once and keeps repeating header rows first, and when the
+     * table has merged cells or suggested rows.
+     */
+    reorder_rows(table_json: string, order: Uint32Array): string;
     repeat_content_control_at(story: string, index: number, remove: boolean): boolean;
     /**
      * Replaces `[start, end)` with `text` in one transaction. The inserted
@@ -2124,6 +2131,7 @@ export interface InitOutput {
     readonly editsession_register_substitute_measure_font: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly editsession_reject_change: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_release_display_pages_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly editsession_reorder_rows: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_repeat_content_control_at: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_replace_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_reset_frame_base: (a: number) => void;

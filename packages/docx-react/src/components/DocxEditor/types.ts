@@ -57,6 +57,8 @@ export interface TableContextInfo {
   canSplitCell?: boolean;
   rowSpan?: number;
   columnSpan?: number;
+  headerRow?: boolean;
+  cells?: { anchor: { row: number }; head: { row: number } };
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
 }

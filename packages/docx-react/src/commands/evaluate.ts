@@ -195,7 +195,11 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
   { wrap: 'inFront', labelKey: 'imageWrap.inFrontOfText' },
 ];
 
+/** Available only where the shell names them in `tableActions`. */
+const TABLE_SORT_ACTIONS: readonly string[] = ['sortTable', 'openTableSort'];
+
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
+  ...TABLE_SORT_ACTIONS,
   'cellFillColor',
   'borderColor',
   'borderWidth',
@@ -399,6 +403,22 @@ function validTableAction(value: unknown): boolean {
       );
     case 'tableProperties':
       return isRecord(value.props);
+    case 'sortTable':
+      return (
+        Array.isArray(value.keys) &&
+        value.keys.length > 0 &&
+        value.keys.length <= 3 &&
+        value.keys.every(
+          (key) =>
+            isRecord(key) &&
+            Number.isInteger(key.column) &&
+            (key.column as number) >= 0 &&
+            ['ascending', 'descending'].includes(String(key.direction)) &&
+            [undefined, 'text', 'number', 'date'].includes(key.type as string | undefined)
+        ) &&
+        typeof value.header === 'boolean' &&
+        (value.rows === 'all' || value.rows === 'selected')
+      );
     case 'applyTableStyle':
       return nonEmpty(value.styleId);
     default:
@@ -418,7 +438,7 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   const table = env.table;
   if (!table?.isInTable) return 'table-required';
   if (key === null) return null;
-  if (env.tableActions && !env.tableActions.has(key)) return 'unsupported-command';
+  if (env.tableActions ? !env.tableActions.has(key) : TABLE_SORT_ACTIONS.includes(key)) return 'unsupported-command';
   if (typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
     return 'unsupported-command';
   }
@@ -642,6 +662,10 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  columnIndex: table.columnIndex,
+                  columnCount: table.columnCount,
+                  selectedRowCount: table.cells ? Math.abs(table.cells.head.row - table.cells.anchor.row) + 1 : 1,
+                  headerRow: table.headerRow,
                 }
               : null
             : undefined,

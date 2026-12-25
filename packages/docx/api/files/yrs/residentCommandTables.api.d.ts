@@ -11,6 +11,8 @@ export interface DocxTableCommandTarget {
     range: YrsTableRange;
     table: YrsTableLoc;
     near: YrsLoc | null;
+    /** Current row indexes in their sorted order. */
+    order?: number[];
 }
 export declare function isTableCommandKind(kind: string): kind is TableCommandKind;
 export declare function nearTable(engine: DocxWorkerCommandEngine, table: YrsTableLoc): YrsLoc | null;

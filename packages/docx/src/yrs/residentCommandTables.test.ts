@@ -5,6 +5,7 @@ import {
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import type { YrsCellBorders } from './index';
+import { projectDocxEditState } from './residentCommandEditState';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
@@ -647,4 +648,105 @@ test('suggesting_delete_table_row_stamps_a_revision_that_reject_restores', async
   })).status).toBe('applied');
   expect(payload(arm)!.rows).toHaveLength(2);
   expect(cellText(arm, cellStory(arm, 'C'))).toBe('C');
+}, TIMEOUT);
+
+const people = paragraph('Before') + table([
+  cell('Name') + cell('Amount'), cell('Żak') + cell('5,00 zł'), cell('Łoś') + cell('1 200,00 zł'),
+  cell('Lis') + cell('5,00 zł'), cell('Ćma') + cell('30,00 zł'),
+]) + paragraph('After');
+const unsorted = ['Name', 'Żak', 'Łoś', 'Lis', 'Ćma'];
+const firstColumn = (arm: Arm) => payload(arm)!.rows.map((row) => cellText(arm, row.cells[0]!.story));
+const sortBy = (arm: Arm, patch: object, extra: object = {}) => execute(arm, tableCommand(arm, 'setTableProperties', {
+  op: 'sort', patch: { header: true, rows: 'all', language: 'pl', ...patch }, ...extra,
+}));
+
+async function reopened(arm: Arm): Promise<Arm> {
+  const saved = await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false });
+  return openCommandEngine([], { bytes: new Uint8Array(saved) });
+}
+
+test('sorting_by_two_columns_moves_whole_rows_and_undoes_in_one_step', async () => {
+  const arm = await inCell('Lis', people);
+  const before = payload(arm)!;
+  const keys = [{ column: 1, direction: 'descending', type: 'number' }, { column: 0, direction: 'ascending', type: 'text' }];
+  const applied = sortBy(arm, { keys });
+  expect(applied.status).toBe('applied');
+  expect(cellText(arm, validFocus(arm, applied).story)).toBe('Lis');
+  const order = ['Name', 'Łoś', 'Ćma', 'Lis', 'Żak'];
+  expect(firstColumn(arm)).toEqual(order);
+  expect(payload(arm)!.rows).toEqual([0, 2, 4, 3, 1].map((row) => before.rows[row]!));
+  const saved = await reopened(arm);
+  expect(payload(saved)!.rows.map((row) => row.cells.map((entry) => cellText(saved, entry.story)))).toEqual([
+    ['Name', 'Amount'], ['Łoś', '1 200,00 zł'], ['Ćma', '30,00 zł'], ['Lis', '5,00 zł'], ['Żak', '5,00 zł'],
+  ]);
+  expect(sortBy(arm, { keys }).status).toBe('noop');
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)).toEqual(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(order);
+}, TIMEOUT);
+
+test('a_sort_that_cannot_be_made_says_why_and_changes_nothing', async () => {
+  const arm = await inCell('Lis', people);
+  const by = (column: number, type?: string) => [{ column, direction: 'ascending', ...(type ? { type } : {}) }];
+  for (const [patch, reason] of [
+    [{ keys: by(1, 'number'), header: false }, 'not-a-number'], [{ keys: by(0, 'date') }, 'not-a-date'],
+    [{ keys: by(5) }, 'invalid-cell-target'], [{ keys: by(0), rows: 'selected' }, 'too-few-rows'],
+    [{ keys: [] }, 'invalid-payload'], [{ keys: [...by(0), ...by(0), ...by(0), ...by(0)] }, 'invalid-payload'],
+    [{ keys: by(0, 'color') }, 'invalid-payload'], [{ keys: by(-1) }, 'invalid-payload'],
+    [{ keys: by(0), language: 'en_US' }, 'invalid-payload'], [{ keys: by(0), rows: 'some' }, 'invalid-payload'],
+  ] as const) expect([reason, sortBy(arm, patch)]).toMatchObject([reason, { status: 'refused', reason }]);
+  const keys = by(0);
+  expect(sortBy(arm, { keys }, { suggesting: { name: 'W', date: '2026-01-01' } })).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+  expect(sortBy(arm, { keys }, { expectVersion: 'earlier' })).toMatchObject({ status: 'refused', reason: 'stale-version' });
+  expect(firstColumn(arm)).toEqual(unsorted);
+  expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below', suggesting: { name: 'W', date: '2026-01-01' } })).status).toBe('applied');
+  expect(sortBy(arm, { keys })).toMatchObject({ status: 'refused', reason: 'pending-revisions' });
+
+  const merged = await inCell('C', table([cell('A', '<w:gridSpan w:val="2"/>'), cell('B') + cell('C'), cell('D') + cell('E')]) + paragraph('After'));
+  expect(sortBy(merged, { keys })).toMatchObject({ status: 'refused', reason: 'merged-cells' });
+}, TIMEOUT);
+
+test('sorting_the_selected_rows_leaves_the_others', async () => {
+  const arm = await inCell('Żak', people);
+  selectCells(arm, [1, 0], [3, 1]);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false, rows: 'selected' }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['Name', 'Lis', 'Łoś', 'Żak', 'Ćma']);
+}, TIMEOUT);
+
+test('rows_repeated_on_every_page_stay_first', async () => {
+  const arm = await inCell('b', (table([cell('x') + cell('1'), cell('b') + cell('2'), cell('a') + cell('3')]) + paragraph('After'))
+    .replace('<w:tr>', '<w:tr><w:trPr><w:tblHeader/></w:trPr>'));
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['x', 'a', 'b']);
+}, TIMEOUT);
+
+test('sorting_keeps_the_banding_of_the_table_style_and_saves_none_of_it', async () => {
+  const stylesXml = '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:style w:type="table" w:styleId="Banded"><w:name w:val="Banded"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
+    '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="DDEEFF"/></w:tcPr></w:tblStylePr></w:style></w:styles>';
+  const own = '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>';
+  const bodyXml = table([cell('c') + cell('1'), cell('b', own) + cell('2'), cell('a') + cell('3'), cell('d') + cell('4')])
+    .replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Banded"/><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>') + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml });
+  await inCellOn(arm, 'c');
+  const fills = (from: Arm) => payload(from)!.rows.map((row) => row.cells.map((entry) => entry.tcPr?.backgroundColor ?? null));
+  expect(fills(arm)).toEqual([['DDEEFF', 'DDEEFF'], ['FF0000', null], ['DDEEFF', 'DDEEFF'], [null, null]]);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['a', 'b', 'c', 'd']);
+  const sorted = [['DDEEFF', 'DDEEFF'], ['FF0000', null], ['DDEEFF', 'DDEEFF'], [null, null]];
+  expect(fills(arm)).toEqual(sorted);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'descending' }], header: false }).status).toBe('applied');
+  expect(fills(arm).map(([, plain]) => plain)).toEqual(['DDEEFF', null, 'DDEEFF', null]);
+  const saved = await reopened(arm);
+  expect(fills(saved)).toEqual([['DDEEFF', 'DDEEFF'], [null, null], ['FF0000', 'DDEEFF'], [null, null]]);
+}, TIMEOUT);
+
+test('the_edit_state_tells_whether_the_first_row_is_formatted_as_a_header', async () => {
+  for (const [look, headerRow] of [
+    ['', true], ['<w:tblLook w:val="0400"/>', false], ['<w:tblLook w:val="0020"/>', true], ['<w:tblLook w:firstRow="0" w:noVBand="1"/>', false],
+  ] as const) {
+    const arm = await inCell('A', body.replace('<w:tblGrid>', `<w:tblPr>${look}</w:tblPr><w:tblGrid>`));
+    expect([look, projectDocxEditState(arm.engine, arm.state).tableContext?.headerRow]).toEqual([look, headerRow]);
+  }
 }, TIMEOUT);
