@@ -363,8 +363,10 @@ fn column_fills(book: &Workbook, rows: u32) -> Vec<Option<String>> {
     (0..rows)
         .map(|row| {
             list.commands.iter().find_map(|command| match command {
-                DrawCmd::FillRect { y, h, color, .. }
-                    if (y - geometry.row_y(row)).abs() < 0.5 && *h < 100.0 =>
+                DrawCmd::FillRect { x, y, h, color, .. }
+                    if (x - geometry.col_x(0)).abs() < 0.5
+                        && (y - geometry.row_y(row)).abs() < 0.5
+                        && *h < 100.0 =>
                 {
                     Some(color.to_string())
                 }
@@ -482,25 +484,22 @@ fn a_formula_stop_reads_its_own_text_and_follows_a_renamed_sheet() {
 }
 
 #[test]
-fn a_color_scale_and_its_stops_follow_row_edits_with_undo_and_redo() {
+fn a_color_scale_moved_by_a_row_edit_is_unpainted_until_undo() {
     let sheet = SheetId(0);
     let options = CalculationOptions::default();
-    let max = r#"<cfvo type="max"/>"#;
-    let absolute = r#"<cfvo type="formula" val="$A$3"/>"#;
-    let relative = r#"<cfvo type="num" val="MAX(A1:A3)"/>"#;
+    let painted = ["#000000", "#808080", "#ffffff", "", ""];
     let fills = |book: &Workbook| {
         let fills = column_fills(book, 5).into_iter();
         fills.map(Option::unwrap_or_default).collect::<Vec<_>>()
     };
-    let edited = |stop: &str, op: Op| {
+    let edited = |sqref: &str, stop: &str, op: Op| {
         let mut book = workbook(
-            &[("A1", "0"), ("A2", "5"), ("A3", "10")],
-            &rule("A1:A3", &color_scale(stop)),
+            &[("A1", "0"), ("A2", "5"), ("A3", "10"), ("B9", "1")],
+            &rule(sqref, &color_scale(stop)),
             &[],
         );
-        let painted = fills(&book);
-        assert_eq!(painted, ["#000000", "#808080", "#ffffff", "", ""]);
-        book.apply_ops(vec![op], options).unwrap();
+        assert_eq!(fills(&book), painted);
+        assert!(book.apply_ops(vec![op], options).unwrap().applied);
         let edited = fills(&book);
         book.undo(options).unwrap();
         assert_eq!(fills(&book), painted);
@@ -508,28 +507,35 @@ fn a_color_scale_and_its_stops_follow_row_edits_with_undo_and_redo() {
         assert_eq!(fills(&book), edited);
         edited
     };
-    for stop in [max, absolute, relative] {
-        let insert = |at, count| edited(stop, Op::InsertRows { sheet, at, count });
-        assert_eq!(insert(0, 2), ["", "", "#000000", "#808080", "#ffffff"]);
-        assert_eq!(insert(1, 1), ["#000000", "", "#808080", "#ffffff", ""]);
-        assert_eq!(insert(3, 1), ["#000000", "#808080", "#ffffff", "", ""]);
-        let delete = |at, count| edited(stop, Op::DeleteRows { sheet, at, count });
-        assert_eq!(delete(0, 1), ["#000000", "#ffffff", "", "", ""]);
-        assert_eq!(delete(1, 1), ["#000000", "#ffffff", "", "", ""]);
-        assert_eq!(delete(0, 3), [""; 5]);
-    }
-    let last = |at| Op::DeleteRows {
+    let insert = |at| Op::InsertRows {
         sheet,
         at,
         count: 1,
     };
-    let kept = ["#000000", "#ffffff", "", "", ""];
-    assert_eq!(edited(max, last(2)), kept);
-    assert_eq!(edited(absolute, last(2)), [""; 5]);
+    let delete = |at| Op::DeleteRows {
+        sheet,
+        at,
+        count: 1,
+    };
+    let max = r#"<cfvo type="max"/>"#;
+    for at in 0..3 {
+        assert_eq!(edited("A1:A3", max, insert(at)), [""; 5]);
+        assert_eq!(edited("A1:A3", max, delete(at)), [""; 5]);
+    }
+    assert_eq!(edited("A1:A3", max, insert(3)), painted);
+    assert_eq!(edited("A1:A3", max, delete(3)), painted);
+    let column = edited("A1:A1048576", max, insert(0));
+    assert_eq!(column, ["", "#000000", "#808080", "#ffffff", ""]);
+    for stop in [
+        r#"<cfvo type="formula" val="$A$3"/>"#,
+        r#"<cfvo type="num" val="MAX(A1:A3)"/>"#,
+    ] {
+        assert_eq!(edited("A1:A3", stop, insert(3)), [""; 5]);
+    }
 }
 
 #[test]
-fn a_color_scale_follows_edits_of_blank_rows_and_takes_numbers_typed_into_them() {
+fn an_edit_of_blank_rows_counts_when_it_moves_a_color_scale() {
     let sheet = SheetId(0);
     let options = CalculationOptions::default();
     let open = |sqref: &str| {
@@ -543,62 +549,31 @@ fn a_color_scale_follows_edits_of_blank_rows_and_takes_numbers_typed_into_them()
         let fills = column_fills(book, 8).into_iter();
         fills.map(Option::unwrap_or_default).collect::<Vec<_>>()
     };
-    let mut book = open("A1:A8");
-    let delete = Op::DeleteRows {
-        sheet,
-        at: 4,
-        count: 2,
-    };
-    assert!(book.apply_ops(vec![delete], options).unwrap().applied);
-    book.edit_cell(sheet, CellRef::new(6, 0), "20", options)
-        .unwrap();
-    let kept = ["#000000", "#808080", "#ffffff", "", "", "", "", ""];
-    assert_eq!(fills(&book), kept);
-    book.undo(options).unwrap();
-    book.undo(options).unwrap();
-    book.edit_cell(sheet, CellRef::new(6, 0), "20", options)
-        .unwrap();
-    let whole = ["#000000", "#404040", "#808080", "", "", "", "#ffffff", ""];
-    assert_eq!(fills(&book), whole);
-
-    let mut book = open("A1:A3");
     let insert = |at| Op::InsertRows {
         sheet,
         at,
         count: 1,
     };
-    let below = book.apply_ops(vec![insert(20)], options).unwrap();
-    assert!(!below.applied && !book.can_undo());
-    book.apply_ops(vec![insert(1)], options).unwrap();
-    book.edit_cell(sheet, CellRef::new(1, 0), "10", options)
-        .unwrap();
-    let widened = ["#000000", "#ffffff", "#808080", "#ffffff", "", "", "", ""];
-    assert_eq!(fills(&book), widened);
-    let delete = Op::DeleteRows {
-        sheet,
-        at: 2,
-        count: 2,
-    };
-    book.apply_ops(vec![delete], options).unwrap();
-    assert_eq!(fills(&book), [""; 8]);
-    assert_eq!(fills(&open("A1:A3 B:B")), [""; 8]);
-
-    let mut book = open("A1:A8");
     let delete = |at| Op::DeleteRows {
         sheet,
         at,
         count: 1,
     };
-    for edit in [insert(7), delete(8), insert(3), delete(7)] {
+    let painted = ["#000000", "#808080", "#ffffff", "", "", "", "", ""];
+    let mut book = open("A1:A8");
+    assert!(!book.apply_ops(vec![insert(8)], options).unwrap().applied);
+    assert_eq!(fills(&book), painted);
+    for edit in [insert(5), insert(6), delete(5)] {
         assert!(book.apply_ops(vec![edit], options).unwrap().applied);
+        assert_eq!(fills(&book), [""; 8]);
     }
-    book.edit_cell(sheet, CellRef::new(7, 0), "20", options)
-        .unwrap();
-    assert_eq!(fills(&book), [""; 8]);
+    assert!(book.apply_ops(vec![delete(5)], options).unwrap().applied);
+    assert_eq!(fills(&book), painted);
+    assert_eq!(fills(&open("A1:A3 B:B")), [""; 8]);
 }
 
 #[test]
-fn a_color_scale_reads_a_stop_on_another_sheet_whose_rows_moved() {
+fn a_color_scale_whose_stop_reads_a_cell_is_unpainted_once_a_sheet_changes() {
     let scale = color_scale(r#"<cfvo type="num" val="Data!$A$2"/>"#);
     let sheets = r#"<sheet name="Data" sheetId="2" r:id="rId3"/></sheets>"#;
     let related = r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
@@ -628,9 +603,17 @@ fn a_color_scale_reads_a_stop_on_another_sheet_whose_rows_moved() {
         at: 0,
         count: 3,
     };
-    book.apply_ops(vec![insert], CalculationOptions::default())
-        .unwrap();
-    assert_eq!(column_fills(&book, 3), painted);
+    let add = Op::AddSheet {
+        index: 2,
+        name: "Added".into(),
+    };
+    for edit in [insert, add] {
+        let options = CalculationOptions::default();
+        book.apply_ops(vec![edit], options).unwrap();
+        assert_eq!(column_fills(&book, 3), [const { None }; 3]);
+        book.undo(options).unwrap();
+        assert_eq!(column_fills(&book, 3), painted);
+    }
 }
 
 #[test]
@@ -662,9 +645,9 @@ fn a_color_scale_stays_undecidable_after_a_row_edit_and_unpainted_without_its_fi
 }
 
 #[test]
-fn a_color_scale_follows_inserted_columns() {
+fn a_color_scale_moved_by_a_column_edit_is_unpainted() {
     let sheet = SheetId(0);
-    let scale = color_scale(r#"<cfvo type="formula" val="$B$1"/>"#);
+    let scale = color_scale(r#"<cfvo type="max"/>"#);
     let mut book = workbook(
         &[("A1", "0"), ("A2", "5"), ("B1", "10")],
         &rule("A1:B2", &scale),
@@ -699,8 +682,8 @@ fn a_color_scale_follows_inserted_columns() {
             .unwrap();
         painted(&book)
     };
-    assert_eq!(insert(0), at([1, 2, 1]));
-    assert_eq!(insert(2), at([1, 3, 1]));
+    assert_eq!(insert(2), at([0, 1, 0]));
+    assert!(insert(1).is_empty());
 }
 
 #[test]

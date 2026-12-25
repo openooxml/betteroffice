@@ -3,7 +3,6 @@
 use std::ops::Range;
 
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
-use xlsx_model::{CellRange, CellRef};
 
 /// A monotone partial map from source index to current index on one axis.
 #[derive(Clone, Debug, Eq)]
@@ -108,37 +107,6 @@ impl AxisMap {
             .partition_point(|segment| segment.source + segment.len <= source.start);
         let count = self.segments[first..].partition_point(|segment| segment.source < source.end);
         Self::ranges(&self.segments[first..first + count], source)
-    }
-
-    /// The current tracks from the first to the last of a source span, empty when it was deleted;
-    /// `None` when a source track of another span lies between them, or when an edge of the span
-    /// is gone and a track without a source lies next to it, which may belong to the span or not.
-    /// The whole axis stays whole.
-    pub(crate) fn hull(&self, source: Range<u32>) -> Option<Range<u32>> {
-        if source == (0..self.limit) {
-            return Some(source);
-        }
-        let pieces = self.current_ranges_bounded(source.clone());
-        let start = pieces.iter().map(|piece| piece.start).min().unwrap_or(0);
-        let end = pieces.iter().map(|piece| piece.end).max().unwrap_or(0);
-        let kept: u32 = pieces.iter().map(|piece| piece.end - piece.start).sum();
-        let foreign = kept < end - start
-            && self.segments.iter().any(|segment| {
-                let first = segment.current.max(start);
-                let last = (segment.current + segment.len).min(end);
-                let from = segment.source + first.saturating_sub(segment.current);
-                first < last && (from < source.start || from + (last - first) > source.end)
-            });
-        let lost = |track: u32| self.current(track).is_none();
-        let inserted = |track: u32| track < self.limit && self.source(track).is_none();
-        let open = if kept == 0 {
-            let next = self.current_at_or_after(source.end).unwrap_or(self.limit);
-            next > 0 && inserted(next - 1)
-        } else {
-            (lost(source.start) && start > 0 && inserted(start - 1))
-                || (lost(source.end - 1) && inserted(end))
-        };
-        (!foreign && !open).then_some(start..end)
     }
 
     fn ranges(segments: &[Segment], source: Range<u32>) -> Vec<Range<u32>> {
@@ -361,138 +329,11 @@ impl SheetAxes {
     pub fn is_identity(&self) -> bool {
         self.rows.is_identity() && self.cols.is_identity()
     }
-
-    /// Where the source `ranges` sit now, each widened over tracks inserted inside it. A whole row
-    /// or column stays whole and a deleted range is left out; `None` when the edits leave open
-    /// where one of them ends.
-    #[doc(hidden)]
-    pub fn follow_ranges(&self, ranges: &[CellRange]) -> Option<Vec<CellRange>> {
-        if self.is_identity() {
-            return Some(ranges.to_vec());
-        }
-        let mut followed = Vec::with_capacity(ranges.len());
-        for range in ranges {
-            let rows = self.rows.hull(range.start.row..range.end.row + 1)?;
-            let cols = self.cols.hull(range.start.col..range.end.col + 1)?;
-            if !rows.is_empty() && !cols.is_empty() {
-                followed.push(CellRange::new(
-                    CellRef::new(rows.start, cols.start),
-                    CellRef::new(rows.end - 1, cols.end - 1),
-                ));
-            }
-        }
-        Some(followed)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ranges_follow_inserted_deleted_and_moved_rows() {
-        let follow = |ranges: &str, edit: fn(&mut AxisMap)| {
-            let mut axes = SheetAxes::default();
-            edit(&mut axes.rows);
-            let ranges: Vec<_> = ranges
-                .split(' ')
-                .map(|range| CellRange::parse_a1(range).unwrap())
-                .collect();
-            axes.follow_ranges(&ranges)
-                .map(|ranges| ranges.iter().map(CellRange::to_a1).collect::<Vec<_>>())
-        };
-        let at = |ranges: &[&str]| Some(ranges.iter().map(|&range| range.to_owned()).collect());
-        assert_eq!(follow("A2:B4", |rows| rows.insert(0, 2)), at(&["A4:B6"]));
-        assert_eq!(follow("A2:B4", |rows| rows.insert(2, 1)), at(&["A2:B5"]));
-        assert_eq!(follow("A2:B4", |rows| rows.insert(4, 1)), at(&["A2:B4"]));
-        assert_eq!(follow("A2:B4", |rows| rows.delete(0, 2)), at(&["A1:B2"]));
-        assert_eq!(follow("A2:B4 D9", |rows| rows.delete(1, 3)), at(&["D6"]));
-        assert_eq!(
-            follow("A1:A1048576", |rows| rows.insert(0, 1)),
-            at(&["A1:A1048576"])
-        );
-        let inside = follow("A2:B4", |rows| rows.move_block(1, 1, 4));
-        assert_eq!(inside, at(&["A2:B4"]));
-        let above = follow("A2:B4", |rows| rows.move_block(8, 1, 0));
-        assert_eq!(above, at(&["A3:B5"]));
-        let out = follow("A2:B4", |rows| rows.move_block(2, 1, 9));
-        assert_eq!(out, None);
-        let widened = follow("A2:B4", |rows| {
-            rows.insert(2, 1);
-            rows.move_block(50, 1, 60);
-        });
-        assert_eq!(widened, at(&["A2:B5"]));
-        let mixed = follow("A2:B4", |rows| {
-            rows.insert(2, 1);
-            rows.move_block(50, 1, 3);
-        });
-        assert_eq!(mixed, None);
-        let edge = |at: u32| {
-            let mut axes = SheetAxes::default();
-            axes.rows.insert(2, 1);
-            axes.rows.delete(at, 2);
-            axes.follow_ranges(&[CellRange::parse_a1("A2:B4").unwrap()])
-        };
-        assert_eq!(edge(3), None);
-        assert_eq!(edge(0), None);
-        assert_eq!(edge(4), Some(vec![CellRange::parse_a1("A2:B4").unwrap()]));
-        let replaced = follow("A2:B4", |rows| {
-            rows.insert(2, 1);
-            rows.delete(3, 2);
-            rows.delete(1, 1);
-        });
-        assert_eq!(replaced, None);
-        let to_the_end = follow("A2:A1048576", |rows| rows.insert(0, 1));
-        assert_eq!(to_the_end, at(&["A3:A1048576"]));
-        let cut = follow("A2:A1048576", |rows| {
-            rows.insert(3, 1);
-            rows.delete(4, 1_048_572);
-        });
-        assert_eq!(cut, None);
-    }
-
-    /// Every run of three inserts and deletes on a sheet of six tracks, against ranges whose edges
-    /// each edit moves in turn.
-    #[test]
-    fn a_followed_span_is_where_the_edits_leave_it_or_unknown() {
-        type Spans = Vec<(Range<u32>, Range<u32>)>;
-        const LIMIT: u32 = 6;
-        fn check(map: &AxisMap, spans: &Spans, edits: u32) {
-            for (source, now) in spans {
-                if let Some(hull) = map.hull(source.clone()) {
-                    let gone = hull.is_empty() && now.is_empty();
-                    assert!(gone || hull == *now, "{source:?} {now:?} {map:?}");
-                }
-            }
-            if edits == 0 {
-                return;
-            }
-            let moved = |start: &dyn Fn(u32) -> u32, end: &dyn Fn(u32) -> u32| -> Spans {
-                let spans = spans.iter().cloned();
-                spans
-                    .map(|(source, now)| (source, start(now.start)..end(now.end)))
-                    .collect()
-            };
-            for (at, count) in (0..LIMIT).flat_map(|at| [(at, 1), (at, 2)]) {
-                let mut longer = map.clone();
-                longer.insert(at, count);
-                let pushed = |edge: u32| LIMIT.min(edge + count);
-                let start = |edge| if at <= edge { pushed(edge) } else { edge };
-                let end = |edge| if at < edge { pushed(edge) } else { edge };
-                check(&longer, &moved(&start, &end), edits - 1);
-                if at + count <= LIMIT {
-                    let mut shorter = map.clone();
-                    shorter.delete(at, count);
-                    let pulled = |edge: u32| edge - edge.saturating_sub(at).min(count);
-                    check(&shorter, &moved(&pulled, &pulled), edits - 1);
-                }
-            }
-        }
-        let spans = (0..LIMIT).flat_map(|start| (start + 1..=LIMIT).map(move |end| start..end));
-        let spans = spans.filter(|span| *span != (0..LIMIT));
-        let spans = spans.map(|span| (span.clone(), span)).collect();
-        check(&AxisMap::identity(LIMIT), &spans, 3);
-    }
 
     #[test]
     fn insert_shifts_everything_at_and_after_the_point() {

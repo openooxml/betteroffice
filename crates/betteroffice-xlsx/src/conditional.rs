@@ -391,8 +391,7 @@ impl Cache {
     /// `epoch` is the model epoch and the date its cells were last calculated
     /// with; a change of either starts a new epoch of the cache. `limited` are
     /// the cells whose last recalculation the calc engine refused or cut
-    /// short. Color scales are painted where `axes` put the rows and columns
-    /// of their sheet, and not at all without them.
+    /// short. A color scale is painted while `axes` hold no edit that moved it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn effects(
         &mut self,
@@ -1120,10 +1119,10 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                     "uniqueValues" => Some((Test::Duplicates { unique: true }, Vec::new())),
                     "colorScale" => {
                         let (test, stops) = color_scale(model, rule)?;
-                        let followed = xlsx_parse::followed_formulas(model, axes, sheet, stops);
-                        Some(match followed {
-                            Some(stops) => (test, stops),
-                            None => (Test::Undecidable(Unknown::Unparsable), Vec::new()),
+                        Some(if stops_stay(&stops, axes) {
+                            (test, stops)
+                        } else {
+                            (Test::Undecidable(Unknown::Unparsable), Vec::new())
                         })
                     }
                     "dataBar" | "iconSet" => return None,
@@ -1216,19 +1215,33 @@ impl Scale {
     }
 }
 
-/// Where the areas of a color scale sit once the rows and columns of `sheet` moved as `axes`
-/// say, `None` when one cannot be read or placed.
+/// The areas of a color scale; `None` when one cannot be read, or when an edit in `axes` moved a
+/// row or column up to its end. Whole rows and columns stay.
 fn scale_ranges(sqref: &str, sheet: SheetId, axes: &[Option<SheetAxes>]) -> Option<Vec<CellRange>> {
-    let ranges: Option<Vec<_>> = sqref
+    let ranges = sqref
         .split_whitespace()
         .map(|range| CellRange::parse_a1(range).ok())
-        .collect();
+        .collect::<Option<Vec<_>>>()?;
     let axes = axes.get(sheet.0 as usize)?.as_ref()?;
-    axes.follow_ranges(&ranges?)
+    let stays = |now: Vec<Range<u32>>, end: u32| matches!(&now[..], [now] if *now == (0..end));
+    let stay = ranges.iter().all(|range| {
+        let (row, col) = (range.end.row + 1, range.end.col + 1);
+        let whole_cols = range.start.row == 0 && row == MAX_ROWS;
+        let whole_rows = range.start.col == 0 && col == MAX_COLS;
+        (whole_cols || stays(axes.rows.current_ranges(0..row), row))
+            && (whole_rows || stays(axes.cols.current_ranges(0..col), col))
+    });
+    stay.then_some(ranges)
 }
 
-/// Whether the areas or stops of a color scale of `model` sit elsewhere under `after` than
-/// under `before`, or nowhere certain, when each further edit may settle it.
+/// Whether stops that read `formulas` still read the cells they name: no sheet was added and no
+/// row or column of any sheet moved.
+fn stops_stay(formulas: &[String], axes: &[Option<SheetAxes>]) -> bool {
+    let unmoved = |axes: &Option<SheetAxes>| axes.as_ref().is_some_and(SheetAxes::is_identity);
+    formulas.is_empty() || axes.iter().all(unmoved)
+}
+
+/// Whether the edits that turn `before` into `after` may move a color scale of `model`.
 pub(crate) fn color_scales_move(
     model: &Workbook,
     before: &[Option<SheetAxes>],
@@ -1244,16 +1257,10 @@ pub(crate) fn color_scales_move(
                     .filter(|rule| rule.rule_type == "colorScale");
                 let mut stops = scales.filter_map(|rule| color_scale(model, rule));
                 stops.any(|(_, stops)| {
-                    let placed = |axes| {
-                        let areas = scale_ranges(&group.sqref, sheet, axes)?;
-                        let stops = stops.clone();
-                        Some((
-                            areas,
-                            xlsx_parse::followed_formulas(model, axes, sheet, stops)?,
-                        ))
-                    };
-                    let after = placed(after);
-                    after.is_none() || after != placed(before)
+                    [before, after].into_iter().any(|axes| {
+                        !stops_stay(&stops, axes)
+                            || scale_ranges(&group.sqref, sheet, axes).is_none()
+                    })
                 })
             })
         })
@@ -1343,14 +1350,10 @@ fn scale_color(stops: &[(f64, [u8; 3])], value: f64) -> Option<String> {
 }
 
 fn overlapping(ranges: &[CellRange]) -> bool {
-    let mut ranges: Vec<&CellRange> = ranges.iter().collect();
-    ranges.sort_unstable_by_key(|range| range.start.row);
-    ranges.iter().enumerate().any(|(index, range)| {
-        ranges[index + 1..]
-            .iter()
-            .take_while(|next| next.start.row <= range.end.row)
-            .any(|next| next.overlaps(range))
-    })
+    ranges
+        .iter()
+        .enumerate()
+        .any(|(index, range)| ranges[..index].iter().any(|seen| seen.overlaps(range)))
 }
 
 /// Whether `expr` at `sheet`, or a defined name it reads at any depth, calls

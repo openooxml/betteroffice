@@ -83,8 +83,8 @@ pub use styles::source_style_xml_markers;
 #[doc(hidden)]
 pub use write::{
     AlternateContentSources, FragmentFailure, FragmentFailureReason, FragmentKind,
-    PreservedFragmentFailure, followed_formulas, serialize_workbook_with_package_and_axes,
-    validate_alternate_content, validate_defined_name_edits_from_workbook_xml,
+    PreservedFragmentFailure, serialize_workbook_with_package_and_axes, validate_alternate_content,
+    validate_defined_name_edits_from_workbook_xml,
 };
 pub use write::{
     SaveEdits, SerializedParts, serialize_workbook, serialize_workbook_with_active_sheet,
