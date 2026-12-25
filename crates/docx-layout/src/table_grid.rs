@@ -915,6 +915,21 @@ fn autofit_column_widths(
     )
 }
 
+/// The widths autofit gives the columns of a table that states no widths and whose
+/// cells carry their content widths, never wider together than the text area.
+pub(crate) fn content_only_column_widths(table: &TableBlock, content_width: f64) -> Vec<f64> {
+    let count = count_table_columns(table);
+    autofit_column_widths(table, content_width, count, None, None, true).unwrap_or_else(|| {
+        let budget = table_width_budget(table, content_width);
+        let (minimums, _, _) = autofit_content_widths(table, budget, count, None, None, true);
+        let total: f64 = minimums.iter().sum();
+        minimums
+            .into_iter()
+            .map(|width| width * budget / total)
+            .collect()
+    })
+}
+
 fn table_indent(table_block: &TableBlock) -> f64 {
     if matches!(
         table_block.justification.as_deref(),

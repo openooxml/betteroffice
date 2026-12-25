@@ -99,6 +99,8 @@ export const editsession_fail_compared_docx_json: (a: number, b: number, c: numb
 export const editsession_find_content_controls_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_find_text_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_finish_compared_docx_json: (a: number, b: number, c: number) => [number, number, number, number];
+export const editsession_fit_table_columns: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const editsession_fitted_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_format_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const editsession_format_text_target_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_geometry_position_outline_json: (a: number, b: number, c: number) => [number, number, number, number];

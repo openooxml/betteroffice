@@ -20,6 +20,8 @@ import type {
   YrsStoryRange,
   YrsTextMatch,
   YrsLoc,
+  YrsTableLoc,
+  YrsTableReceipt,
   YrsInlineFormatDelta,
 } from './index';
 import type {
@@ -190,6 +192,9 @@ export type ResidentEngineSession = Pick<
    */
   typeWithCaretMarks?(range: YrsStoryRange, text: string, delta: YrsInlineFormatDelta): YrsReplaceReceipt | null;
   setUndoInputTime(span: readonly [first: number, last: number] | null): void;
+  /** Grid widths that fit a table to its content: empty when it already is, `null` until the current document is laid out. */
+  fittedColumnWidths(table: YrsTableLoc): number[] | null;
+  fitTableColumns(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
   splitSection(at: YrsLoc, properties: SectionProperties, start: NonNullable<SectionProperties['sectionStart']>): YrsLoc;
   /**
    * Display ranges of the paragraphs, tables and block controls of `root` that `ranges` touch.
@@ -937,6 +942,15 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }),
     setTableProperties: (table, patch) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.set_table_properties(JSON.stringify(table), JSON.stringify(patch)));
+      markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
+      return receipt;
+    }),
+    fittedColumnWidths: (table) => {
+      const widths = session.fitted_column_widths(JSON.stringify(table));
+      return widths ? Array.from(widths) : null;
+    },
+    fitTableColumns: (table, widths) => applyCommandMutation(table.story, () => {
+      const receipt = JSON.parse(session.fit_table_columns(JSON.stringify(table), Float64Array.from(widths)));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),

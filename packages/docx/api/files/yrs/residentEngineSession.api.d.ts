@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/residentEngineSession.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsReplaceReceipt, YrsSession, YrsStorySegment, YrsStoryRange, YrsLoc, YrsInlineFormatDelta } from './index';
+import type { YrsReplaceReceipt, YrsSession, YrsStorySegment, YrsStoryRange, YrsLoc, YrsTableLoc, YrsTableReceipt, YrsInlineFormatDelta } from './index';
 import type { DocxParagraphIdentitySnapshot } from './paragraphIdentity';
 import type { DocxSidebarReader } from './sidebarReads';
 import type { ProposalGeometryReader, ProposalGeometryRevision } from './proposalGeometry';
@@ -37,6 +37,9 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
      */
     typeWithCaretMarks?(range: YrsStoryRange, text: string, delta: YrsInlineFormatDelta): YrsReplaceReceipt | null;
     setUndoInputTime(span: readonly [first: number, last: number] | null): void;
+    /** Grid widths that fit a table to its content: empty when it already is, `null` until the current document is laid out. */
+    fittedColumnWidths(table: YrsTableLoc): number[] | null;
+    fitTableColumns(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
     splitSection(at: YrsLoc, properties: SectionProperties, start: NonNullable<SectionProperties['sectionStart']>): YrsLoc;
     /**
      * Display ranges of the paragraphs, tables and block controls of `root` that `ranges` touch.

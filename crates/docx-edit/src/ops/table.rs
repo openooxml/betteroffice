@@ -3433,6 +3433,66 @@ impl EditingDoc {
         )
     }
 
+    /// The story of the first cell of a table, which its layout blocks are named after.
+    pub(crate) fn table_identity_story(&self, locator: &TableLocator) -> OpResult<Option<String>> {
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, locator)?;
+        let data = read_table(&table, &txn)?;
+        Ok(data
+            .rows
+            .into_iter()
+            .find_map(|row| row.cells.into_iter().next())
+            .map(|cell| cell.story))
+    }
+
+    /// Gives the first columns of a table the grid `widths` in twips and leaves its width and the
+    /// widths of its cells to autofit.
+    pub fn fit_table_columns(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        widths: &[f64],
+    ) -> OpResult<TableReceipt> {
+        if !widths.iter().all(|width| width.is_finite() && *width > 0.0) {
+            return Err(OpError::InvalidFormatValue(
+                "column widths must be positive finite twip values".to_owned(),
+            ));
+        }
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let (_, columns) = anchors(&data)?;
+        if widths.len() > columns {
+            return Err(invalid(format!(
+                "{} widths do not fit {columns} columns",
+                widths.len()
+            )));
+        }
+        data.grid.splice(
+            ..widths.len().min(data.grid.len()),
+            widths.iter().copied().map(Any::Number),
+        );
+        data.tbl_pr.remove("width");
+        data.tbl_pr
+            .insert("widthType".to_owned(), Any::from("auto"));
+        if data.tbl_pr.get("tableLayout") == Some(&Any::from("fixed")) {
+            data.tbl_pr
+                .insert("tableLayout".to_owned(), Any::from("autofit"));
+        }
+        for cell in data.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            cell.tc_pr.insert("width".to_owned(), Any::Number(0.0));
+            cell.tc_pr.insert("widthType".to_owned(), Any::from("auto"));
+        }
+        write_table(&mut txn, &table, &data);
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
     pub fn set_table_properties(
         &self,
         ctx: &EditCtx,

@@ -425,6 +425,8 @@ export interface DocxCommandPayloads {
     deleteTableRow: DocxSelectionIntent;
     deleteTableColumn: DocxSelectionIntent;
     deleteTable: DocxSelectionIntent;
+    /** Fits the columns of the table to their content; refused as `layout-pending` until the current document is laid out. */
+    autoFitTable: DocxSelectionIntent;
     mergeTableCells: DocxSelectionIntent;
     splitTableCell: DocxSelectionIntent & {
         rows: number;

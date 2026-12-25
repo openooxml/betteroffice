@@ -49,6 +49,7 @@ export class WorkerReadSupersededError extends Error {}
 const OPEN_WAIT_MS = 120_000;
 const MAX_WAITING_ROUNDS = 64;
 const COMMENT_CLEANUP_MS = 400;
+const TABLE_LAYOUT_WAIT_MS = 3_000;
 const PROPOSAL_FAILURES = {
   'stale-version': true, 'missing-target': true, 'ambiguous-target': true, 'content-mismatch': true, 'overlapping-steps': true,
   'locked-target': true, 'read-only': true, 'tracked-revision-conflict': true, unsupported: true, 'invalid-step': true,
@@ -225,7 +226,7 @@ export function createPeerlessShellController(initial: Options) {
       bodyStory: (view?.workerSelection?.focus.story ?? 'body') === 'body' || view?.workerSelection?.focus.story.startsWith('body:') === true, pendingInput: false,
       supportedCommands: new Set(['zoom', 'commentsSidebar', 'tableGridlines', 'open', 'save', 'print', 'reportIssue', 'undo', 'redo', 'find', 'replace', 'editingMode', 'pageSetup', 'paragraphSpacingDialog', 'watermark', 'imageProperties', 'imageWrap', 'imageTransform', 'insertTable', 'insertImage', 'tableAction',
         'insertPageBreak', 'insertSectionBreakNextPage', 'insertSectionBreakContinuous', 'insertLink', 'reviewAccept', 'reviewReject', 'reviewNext', 'reviewPrevious', 'cut', 'copy', 'paste', 'pasteAsPlainText', 'selectAll', ...FORMATTING_COMMANDS]),
-      tableActions: new Set(['selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
+      tableActions: new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
@@ -578,6 +579,19 @@ export function createPeerlessShellController(initial: Options) {
             const preset = getBuiltinTableStyle((args as { styleId: string }).styleId);
             if (!preset?.tableBorders) return { ok: true, status: 'noop' };
             return submit({ kind: 'setTableBorders', payload: { borders: preset.tableBorders } });
+          }
+          case 'autoFitContents': {
+            const selected = snapshot.view?.workerSelection;
+            const fit = () => submit({ kind: 'autoFitTable', payload: {} });
+            const result = await fit();
+            if (result.ok || result.failure.message !== 'layout-pending') return result;
+            try {
+              await whenLayoutComplete({ timeoutMs: TABLE_LAYOUT_WAIT_MS });
+            } catch {
+              return result;
+            }
+            return selected && sameSelection(selected, snapshot.view?.workerSelection) ? fit()
+              : { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } };
           }
           case 'splitCell': {
             if (!options.openSplitCell) break;

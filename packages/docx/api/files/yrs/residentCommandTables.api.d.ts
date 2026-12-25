@@ -2,7 +2,7 @@
 // Regenerate: bun scripts/api-surface.ts --write docx
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
 import type { DocxCommandIntent, DocxCommandSelection, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
-export type TableCommandKind = 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
+export type TableCommandKind = 'autoFitTable' | 'insertTableRow' | 'insertTableColumn' | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable' | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
 export type TableCommandIntent = Extract<DocxCommandIntent, {
     kind: TableCommandKind;
 }>;
@@ -11,6 +11,8 @@ export interface DocxTableCommandTarget {
     range: YrsTableRange;
     table: YrsTableLoc;
     near: YrsLoc | null;
+    /** Grid widths that fit the content, none when the table already has them. */
+    fittedColumns?: number[];
 }
 export declare function isTableCommandKind(kind: string): kind is TableCommandKind;
 export declare function nearTable(engine: DocxWorkerCommandEngine, table: YrsTableLoc): YrsLoc | null;

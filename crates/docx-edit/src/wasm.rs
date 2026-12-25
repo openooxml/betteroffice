@@ -1791,6 +1791,23 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// The grid widths, in twips, that fit the columns of the body table `table_json`
+    /// ([`TableLocator`]) names to their content. Empty when the table already is that way,
+    /// `undefined` while the layout is not of the current document.
+    pub fn fitted_column_widths(&self, table_json: &str) -> Result<Option<Vec<f64>>, JsValue> {
+        self.core
+            .fitted_column_widths(table_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Gives the table `table_json` ([`TableLocator`]) names the grid `widths`, in twips, and
+    /// automatic table and cell widths. Always a plain local edit.
+    pub fn fit_table_columns(&self, table_json: &str, widths: &[f64]) -> Result<String, JsValue> {
+        self.core
+            .fit_table_columns(table_json, widths)
+            .map_err(JsValue::from)
+    }
+
     pub fn set_table_properties(
         &self,
         table_json: &str,

@@ -1700,6 +1700,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
+    kind === 'autoFitTable' ||
     kind === 'setTableBorders' || kind === 'setTableProperties';
 }
 

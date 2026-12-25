@@ -73,7 +73,6 @@ const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'rowHeight',
   'toggleHeaderRow',
   'distributeColumns',
-  'autoFitContents',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS = new Set([

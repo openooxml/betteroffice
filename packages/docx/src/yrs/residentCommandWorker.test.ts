@@ -1,4 +1,4 @@
-import { beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test';
+import { beforeAll, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseDocx } from '../docx/parser';
@@ -5692,6 +5692,82 @@ test('worker_table_formatting_saves_and_reopens', async () => {
     expect(JSON.stringify(tables[0]!.formatting)).toContain('2500');
   } finally { client.destroy(); }
 }, TIMEOUT);
+
+describe('autoFitTable', () => {
+  const BORDERS = '<w:tblBorders><w:left w:val="single" w:sz="4" w:color="000000"/><w:insideV w:val="single" w:sz="4" w:color="000000"/></w:tblBorders>';
+  const table = (cells: string[], layout = '<w:tblLayout w:type="fixed"/>') =>
+    `<w:tbl><w:tblPr><w:tblW w:w="2880" w:type="dxa"/>${BORDERS}${layout}</w:tblPr><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid><w:tr>${
+      cells.map((content) => `<w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr>${content}</w:tc>`).join('')}</w:tr></w:tbl>`;
+  const text = (value: string) => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
+  const body = (content: string) => `<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>${content}<w:p w14:paraId="00000002"/>`;
+  type Client = Awaited<ReturnType<typeof openWorker>>['client'];
+  const savedXml = async (client: Client) => {
+    const { bytes } = await client.save({ comments: [] });
+    return { bytes, xml: new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))['word/document.xml']!) };
+  };
+  const grid = (xml: string) => [...xml.matchAll(/<w:gridCol w:w="(\d+)"/g)].map((match) => Number(match[1]));
+  const cellWidths = (xml: string) => [...xml.matchAll(/<w:tcW [^>]*>/g)].map(([tag]) => tag);
+  const AUTO_CELL = '<w:tcW w:w="0" w:type="auto"/>';
+
+  test('fits the columns, saves automatic widths and undoes in one step', async () => {
+    const bodyXml = body(table([text('A'), text('Word')]));
+    const { client, engine } = await openWorker({ bodyXml });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const fitted = await client.edit(intent(2, 0, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const { bytes, xml } = await savedXml(client);
+      expect(xml).toContain('<w:tblW w:w="0" w:type="auto"/>');
+      expect(xml).toContain('<w:tblLayout w:type="autofit"/>');
+      expect(cellWidths(xml)).toEqual([AUTO_CELL, AUTO_CELL]);
+      const [narrow, wide] = grid(xml);
+      expect(narrow!).toBeLessThan(wide!);
+      expect(wide!).toBeLessThan(1440);
+
+      const again = await client.edit(intent(3, fitted.version, 'autoFitTable', {}));
+      expect(again.outcomes[0]?.status).toBe('noop');
+      expect(again.version).toBe(fitted.version);
+
+      const undone = await client.edit(intent(4, fitted.version, 'undo', {}));
+      const restored = (await savedXml(client)).xml;
+      expect(grid(restored)).toEqual([1440, 1440]);
+      expect(restored).toContain('<w:tblW w:w="2880" w:type="dxa"/>');
+      expect(restored).toContain('<w:tblLayout w:type="fixed"/>');
+      expect(undone.editState?.canUndo).toBe(false);
+      await client.edit(intent(5, undone.version, 'redo', {}));
+      expect(grid((await savedXml(client)).xml)).toEqual([narrow!, wide!]);
+
+      const reopened = await parseDocx(bytes, { preloadFonts: false });
+      const saved = reopened.package.document.content.find((block) => block.type === 'table');
+      expect(saved?.type === 'table' && saved.columnWidths).toEqual([narrow!, wide!]);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('fits only the innermost table holding the caret', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([`${table([text('A'), text('B')])}<w:p/>`, text('Out')])) });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      expect((await client.edit(intent(2, 0, 'autoFitTable', {}))).outcomes[0]?.status).toBe('applied');
+      const { xml } = await savedXml(client);
+      const [outerFirst, outerSecond, ...inner] = grid(xml);
+      expect([outerFirst, outerSecond]).toEqual([1440, 1440]);
+      expect(inner.every((width) => width < 1440)).toBe(true);
+      expect(cellWidths(xml).filter((tag) => tag === AUTO_CELL)).toHaveLength(2);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('is refused outside a table and in suggesting mode', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('B')])) });
+    try {
+      const refused = await client.edit(intent(1, 0, 'autoFitTable', {}));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-cell-target' });
+      expect(refused.version).toBe(0);
+      await client.edit(intent(2, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const suggested = await client.edit(intent(3, 0, 'autoFitTable', { suggesting: { name: 'W', date: '2026-01-01' } }));
+      expect(suggested.outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+});
 
 test('worker refuses table structure commands in header stories', async () => {
   const { client, engine } = await openWorker({ headersFooters: true });
