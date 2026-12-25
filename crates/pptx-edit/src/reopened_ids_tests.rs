@@ -47,7 +47,8 @@ fn number(id: &str) -> Option<u64> {
     rest.split(':').next()?.parse().ok()
 }
 
-/// Every id the deck shows, by what it names; an id that names two things fails.
+/// The ids of the slides, shapes, stories and comments the deck shows, and those this client gave
+/// to paragraphs; one that names two things fails.
 fn shown_ids(snapshot: &DeckSnapshot, label: &str) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     let mut add = |id: &str| assert!(ids.insert(id.to_owned()), "{label}: {id} names two things");
@@ -367,15 +368,6 @@ fn roll_back(session: &mut DeckSession, rng: &mut SplitMix) {
     *session = next;
 }
 
-#[derive(Default)]
-struct Tally {
-    applied: u64,
-    refused: u64,
-    /// The most ids one edit took beyond the items it wrote.
-    applied_ahead: i64,
-    refused_ahead: i64,
-}
-
 #[test]
 fn ids_stay_unique_when_a_deck_is_reopened_between_random_edits() {
     let (first, sequences) = (
@@ -387,15 +379,11 @@ fn ids_stay_unique_when_a_deck_is_reopened_between_random_edits() {
         .insert_slide(&EditCtx::local("test"), 1, None)
         .unwrap();
     let seed_state = source.encode_state_as_update_v1();
-    let mut tallies: BTreeMap<&str, Tally> = BTreeMap::new();
-    let (mut reopenings, mut behind, mut shown) = (0, 0, 0);
+    let mut applied = BTreeSet::new();
+    let (mut reopenings, mut taken_back, mut shown) = (0, 0, 0);
     let mut seed = first;
-    let complete = |tallies: &BTreeMap<&str, Tally>| {
-        let applied = |kind| tallies.get(kind).is_some_and(|it| it.applied > 0);
-        KINDS.into_iter().all(applied)
-    };
     // Goes on until every kind of edit was applied.
-    while seed < first + sequences || !complete(&tallies) {
+    while seed < first + sequences || applied.len() < KINDS.len() {
         assert!(seed < first + sequences + 500, "a kind is never applied");
         let mut rng = SplitMix(seed);
         let mut session = DeckSession::open_from_update(&seed_state, CLIENT).unwrap();
@@ -408,7 +396,6 @@ fn ids_stay_unique_when_a_deck_is_reopened_between_random_edits() {
                 0 => {
                     let stored = session.encode_state_as_update_v1();
                     let expected = session.snapshot().unwrap();
-                    behind += u64::from(counter(&session) > written(&session));
                     session = if rng.below(2) == 0 {
                         DeckSession::open_from_update(&stored, CLIENT).unwrap()
                     } else {
@@ -422,12 +409,12 @@ fn ids_stay_unique_when_a_deck_is_reopened_between_random_edits() {
                     continue;
                 }
                 1 if rng.below(3) == 0 => {
-                    let ahead = |it: &DeckSession| counter(it) as i64 - written(it) as i64;
-                    let start = ahead(&session);
                     roll_back(&mut session, &mut rng);
-                    let tally = tallies.entry("rolled_back").or_default();
-                    tally.refused += 1;
-                    tally.refused_ahead = tally.refused_ahead.max(ahead(&session) - start);
+                    assert!(
+                        counter(&session) <= written(&session),
+                        "{label}: taken back"
+                    );
+                    taken_back += 1;
                     before = shown_ids(&session.snapshot().unwrap(), &label);
                     continue;
                 }
@@ -438,25 +425,20 @@ fn ids_stay_unique_when_a_deck_is_reopened_between_random_edits() {
             } else {
                 rng.pick(&KINDS).unwrap()
             };
-            let start = (counter(&session), written(&session));
+            let start = counter(&session);
             let Some(result) = edit(&session, kind, &mut rng) else {
                 continue;
             };
             undone = kind == "undo";
-            let ahead = (counter(&session) - start.0) as i64 - (written(&session) - start.1) as i64;
-            let tally = tallies.entry(kind).or_default();
             if result.is_ok() {
-                tally.applied += 1;
-                tally.applied_ahead = tally.applied_ahead.max(ahead);
-            } else {
-                tally.refused += 1;
-                tally.refused_ahead = tally.refused_ahead.max(ahead);
+                applied.insert(kind);
             }
+            assert!(counter(&session) <= written(&session), "{label} {kind}");
             let now = shown_ids(&session.snapshot().unwrap(), &format!("{label} {kind}"));
             for id in now.difference(&before) {
                 shown += 1;
                 // Undo, and the end of a paragraph join, show an earlier id again.
-                let given = number(id).is_some_and(|number| number >= start.0);
+                let given = number(id).is_some_and(|number| number >= start);
                 assert!(
                     ever.insert(id.clone()) || !given,
                     "{label} {kind}: {id} was given out before"
@@ -474,21 +456,10 @@ fn ids_stay_unique_when_a_deck_is_reopened_between_random_edits() {
     }
     if std::env::var_os("PPTX_IDS_SEQUENCES").is_some() {
         println!(
-            "IDS sequences {} reopened {reopenings} behind {behind} new ids {shown}",
+            "IDS sequences {} reopened {reopenings} taken back {taken_back} new ids {shown}",
             seed - first
         );
-        for (kind, it) in &tallies {
-            println!(
-                "KIND {kind} applied {} ahead {} refused {} ahead {}",
-                it.applied, it.applied_ahead, it.refused, it.refused_ahead
-            );
-        }
     }
-    let ahead = tallies
-        .iter()
-        .filter(|(_, it)| it.applied_ahead > 0 || it.refused_ahead > 0)
-        .map(|(kind, _)| *kind);
-    assert_eq!(ahead.collect::<Vec<_>>(), ["rolled_back"]);
 }
 
 fn reopened(session: &DeckSession) -> DeckSession {
@@ -603,12 +574,11 @@ fn an_id_that_names_something_is_skipped() {
         let mut rng = SplitMix(1);
         let mut shown = shown_ids(&session.snapshot().unwrap(), kind).len();
         for _ in 0..2 {
-            loop {
+            let added = (0..100).any(|_| {
                 session.id_counter.store(start, Ordering::Relaxed);
-                if let Some(Ok(())) = edit(&session, kind, &mut rng) {
-                    break;
-                }
-            }
+                matches!(edit(&session, kind, &mut rng), Some(Ok(())))
+            });
+            assert!(added, "{kind} is always refused");
             let now = shown_ids(&session.snapshot().unwrap(), kind).len();
             assert!(now > shown, "{kind}: nothing was added");
             shown = now;
@@ -674,6 +644,64 @@ fn a_join_keeps_the_one_before_it_when_a_number_comes_again() {
     let paragraphs = session.story(&story).unwrap().paragraphs;
     assert_eq!(paragraphs.len(), 1);
     assert_eq!(paragraphs[0].alignment.as_deref(), Some("ctr"));
+}
+
+/// `session` after an attempt that took `ids` ids and was taken back.
+fn after_an_attempt(session: &DeckSession, ids: u64) -> DeckSession {
+    let attempt = session.fork().unwrap();
+    attempt.id_counter.fetch_add(ids, Ordering::Relaxed);
+    let next = session.fork().unwrap();
+    next.reserve_ids(&attempt);
+    next
+}
+
+#[test]
+fn a_deck_taken_back_shows_saves_and_undoes_as_before() {
+    let session = table_session(CLIENT);
+    let opened = session.snapshot().unwrap();
+    added_box(&session, "box");
+    let next = after_an_attempt(&session, 1000);
+    assert!(counter(&next) >= 1000);
+    assert!(counter(&next) <= written(&next));
+
+    let shown = session.snapshot().unwrap();
+    assert_eq!(next.snapshot().unwrap(), shown);
+    assert_eq!(next.save().unwrap(), session.save().unwrap());
+
+    let stored = session.encode_state_as_update_v1();
+    let grown = next.encode_state_as_update_v1().len() - stored.len();
+    assert!(grown < 32, "{grown} bytes");
+    let peer = DeckSession::open_from_update(&stored, 72).unwrap();
+    let update = next.encode_diff_v1(&peer.encode_state_vector_v1()).unwrap();
+    assert_eq!(peer.apply_update_v1(&update).unwrap(), shown);
+
+    assert!(next.undo());
+    assert_eq!(next.snapshot().unwrap(), opened);
+    assert!(!next.undo());
+    assert!(next.redo());
+    assert_eq!(next.snapshot().unwrap(), shown);
+}
+
+#[test]
+fn a_reply_does_not_move_to_a_later_comment() {
+    let ctx = EditCtx::local("test");
+    // A comment writes ten items: without the spent clock, the deck counts on from its number.
+    let session = after_an_attempt(&reopened(&table_session(70)), 10);
+    let root = added_comment(&session);
+    let peer = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 72).unwrap();
+    let reply = peer.reply_to_comment(&ctx, &root, "Human", "H", "reply", CREATED);
+    let reply = reply.unwrap().comment_id;
+    session.remove_comment(&ctx, &root).unwrap();
+    session
+        .apply_update_v1(&peer.encode_state_as_update_v1())
+        .unwrap();
+    let later = reopened(&session);
+    for _ in 0..20 {
+        assert_ne!(added_comment(&later), root);
+    }
+    let comments = later.snapshot().unwrap().comments;
+    let reply = comments.iter().find(|it| it.id == reply).unwrap();
+    assert_eq!(reply.parent_id, None);
 }
 
 #[test]

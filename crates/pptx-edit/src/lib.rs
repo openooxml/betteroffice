@@ -609,9 +609,8 @@ impl DeckSession {
     }
 }
 
-/// How many items `client_id` ever wrote to `doc`, deleted ones included. An edit writes at least
-/// one item for every id it takes, so counting on from here repeats none; only ids taken after
-/// [`DeckSession::reserve_ids`] can be higher.
+/// How many items `client_id` ever wrote to `doc`, deleted ones included. Every id it gave out
+/// took at least one item to write, so counting on from here gives out none of them again.
 fn written_items(doc: &Doc, client_id: u64) -> u64 {
     doc.transact()
         .state_vector()
