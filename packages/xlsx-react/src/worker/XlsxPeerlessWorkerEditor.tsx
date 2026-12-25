@@ -531,7 +531,16 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
   const limits = () => deriveLimits(sourceRef.current?.painted?.displayList ?? null,
     (scrollRef.current?.clientHeight ?? 0) / zoomRef.current);
+  const positioned = useRef<typeof run>(null);
+  const keepPosition = (index: number, selection: Selection) => {
+    const position = propsRef.current.collaboration?.position;
+    const sheet = catalogRef.current.find((entry) => entry.index === index)?.name;
+    if (position && sheet !== undefined && positioned.current === run) {
+      position.current = { sheet, index, selection: structuredClone(selection) };
+    }
+  };
   const placeSelection = (sheet: number, next: Selection) => {
+    keepPosition(sheet, next);
     const nextId = sheetId(sheet);
     const previousSheet = activeRef.current;
     const previousId = activeSheetId.current;
@@ -1825,6 +1834,16 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       return true;
     } }, sheet, true);
   };
+  useEffect(() => {
+    if (!run?.ready || positioned.current === run) return;
+    positioned.current = run;
+    const kept = propsRef.current.collaboration?.position?.current;
+    const visible = catalogRef.current.filter((entry) => !entry.hidden);
+    const sheet = kept && (visible.find((entry) => entry.name === kept.sheet) ??
+      visible.find((entry) => entry.index >= kept.index) ?? visible[visible.length - 1]);
+    if (sheet) navigate(sheet.index, kept.selection);
+    else if (selectionRef.current) keepPosition(activeRef.current, selectionRef.current);
+  }, [run, run?.ready]);
   nameNavigation.current = (cell) => { navigate(activeRef.current, selectionAt(cell)); focus(); };
   sheetNavigation.current = (sheet) => { if (sheet === activeRef.current) navigate(sheet); };
   replaceReveal.current = (cell) => {
@@ -1888,6 +1907,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     status: () => run?.ready ? 'ready' : run && !run.failure || loading ? 'loading' : 'empty',
     readOnly: () => propsRef.current.readOnly ?? false,
     allowHostProposals: () => propsRef.current.allowHostProposals ?? false, collaborative: () => propsRef.current.collaboration !== undefined,
+    structuralEdit: () => propsRef.current.collaboration?.onStructuralEdit,
     generation: () => run?.generation ?? 0, mutation: () => mutation.current,
     selection: () => selectedTarget() ?? null,
     hidden: hiddenForSheet,

@@ -277,6 +277,70 @@ describe('peerless worker XLSX commands', () => {
     expect(store.getState('deleteSheet').enabled).toBe(true);
   });
 
+  test('a collaborative workbook sends structural edits to the host', async () => {
+    const { store, bridge, view, state, sent, push } = peerlessCommands();
+    const structuralEdit = mock(async (_ops: readonly unknown[]) => {});
+    state.collaborative = true;
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    bridge.structuralEdit = () => structuralEdit;
+    view.sheet = 1;
+    push({ throughSeq: 0, version: 'v0', statuses: [], editState: { sheets } });
+    expect(await store.execute('insertRows', { position: 'below' })).toMatchObject({ ok: true });
+    expect(await store.execute('moveSheet', { direction: 'right' })).toMatchObject({ ok: true });
+    expect(await store.execute('renameSheet', { name: 'New' })).toMatchObject({ ok: true });
+    expect(structuralEdit.mock.calls.map(([ops]) => ops)).toEqual([
+      [{ type: 'insertRows', sheet: 1, at: 3, count: 3 }],
+      [{ type: 'moveSheet', from: 1, to: 4 }],
+      [{ type: 'renameSheet', sheet: 1, name: 'New' }],
+    ]);
+    expect(sent).toHaveLength(0);
+  });
+
+  test('a structural edit reaches the host after the worker applied earlier input', async () => {
+    const { store, bridge, coordinator, state, sent, ack } = peerlessCommands();
+    const structuralEdit = mock(async (_ops: readonly unknown[]) => {});
+    state.collaborative = true;
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    bridge.structuralEdit = () => structuralEdit;
+    void coordinator.command({ kind: 'editCell', payload: { args: [0, 0, 0, 'typed'],
+      target: { sheetId: 'sheet:0', range: { kind: 'rowCol', start: { row: 0, col: 0 }, end: { row: 0, col: 0 } } } } });
+    const inserting = store.execute('insertRows', { position: 'above' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent).toHaveLength(1);
+    expect(structuralEdit).not.toHaveBeenCalled();
+    ack(1);
+    expect(await inserting).toMatchObject({ ok: true });
+    expect(structuralEdit).toHaveBeenCalledTimes(1);
+  });
+
+  test('hidden rows survive a delete the host applies', async () => {
+    const { store, bridge, session, state } = peerlessCommands();
+    const structuralEdit = mock(async (_ops: readonly unknown[]) => {});
+    state.collaborative = true;
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    bridge.structuralEdit = () => structuralEdit;
+    Object.assign(session, { call: {} });
+    Object.assign(bridge, { hidden: () => ({ hasHiddenRows: () => true,
+      workerRows: async () => [{ start: 0, end: 0 }, { start: 2, end: 2 }] }) });
+    expect(await store.execute('deleteRows', null)).toMatchObject({ ok: true });
+    expect(structuralEdit.mock.calls[0]![0]).toEqual([
+      { type: 'deleteRows', sheet: 0, at: 2, count: 1 }, { type: 'deleteRows', sheet: 0, at: 0, count: 1 },
+    ]);
+  });
+
+  test('shows why the host refused a structural edit', async () => {
+    const { store, bridge, state, errors } = peerlessCommands();
+    state.collaborative = true;
+    bridge.menu = { activate() {}, beginRename() {}, clipboard: async () => {}, clear: async () => {} };
+    bridge.structuralEdit = () => async () => { throw new Error('Someone is typing.'); };
+    bridge.refuse = mock((_failure) => {});
+    expect(await store.execute('insertRows', { position: 'above' })).toEqual({
+      ok: false, failure: { code: 'edit-unsupported', message: 'Someone is typing.' },
+    });
+    expect(bridge.refuse).toHaveBeenCalledTimes(1);
+    expect(errors).toEqual([]);
+  });
+
   test('save consults the host request and honors its veto', async () => {
     const { store, bridge, session } = peerlessCommands();
     const save = spyOn(session, 'save');

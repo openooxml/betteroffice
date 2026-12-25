@@ -24,7 +24,7 @@ import { workbookEditPeerInternals } from '../../../xlsx/src/session/editPeerInt
 import { applyWorkbookCommand, createWorkbookCommandState } from '../../../xlsx/src/session/commandHandlers';
 import { workbookSessionInternals, type WorkbookReplayEnvelope, type WorkbookReplayReply } from '../../../xlsx/src/session/replay';
 import { XlsxEditor, type XlsxWorkerViewerApi } from '../XlsxEditor';
-import type { XlsxAsyncEditorApi, XlsxAsyncEditorProps } from '../index';
+import type { XlsxAsyncEditorApi, XlsxAsyncEditorProps, XlsxPosition } from '../index';
 import { EditorToolbar } from '../components/EditorToolbar';
 import { ToolbarCommandButton } from '../components/toolbar/ToolbarCommand';
 import { XlsxCommandProvider } from '../commands/XlsxCommandProvider';
@@ -3835,6 +3835,35 @@ describe('XlsxEditor async API', () => {
     await advance();
     expect(host.frame.mock.calls.length).toBe(frames);
     expect(painted).toHaveLength(paints + 1);
+  });
+
+  it('reopens on the sheet and selection it kept', async () => {
+    const position: { current: XlsxPosition | null } = { current: null };
+    const openAt = async () => {
+      const view = render(collaborativePeerlessHarness().asyncEditor({ collaboration: { clientId: 101, position } }));
+      await opened();
+      await advance();
+      return view;
+    };
+    const first = await openAt();
+    expect(position.current).toMatchObject({ sheet: 'First', index: 0 });
+    await act(async () => { fireEvent.click(first.getByRole('tab', { name: 'Second' })); });
+    await advance();
+    fireEvent.keyDown(first.getByTestId('xlsx-scroll'), { key: 'ArrowDown' });
+    await advance();
+    const kept = structuredClone(position.current!);
+    expect(kept).toMatchObject({ sheet: 'Second', index: 1, selection: { focus: { row: 1, col: 0 } } });
+    cleanup();
+
+    const second = await openAt();
+    expect(second.getByRole('tab', { name: 'Second' }).getAttribute('aria-selected')).toBe('true');
+    expect(position.current).toEqual(kept);
+    cleanup();
+
+    position.current = { ...kept, sheet: 'Deleted' };
+    const third = await openAt();
+    expect(third.getByRole('tab', { name: 'Second' }).getAttribute('aria-selected')).toBe('true');
+    expect(position.current).toEqual(kept);
   });
 
   it('presents a pipe frame covering a pending local edit without waiting for animation', async () => {

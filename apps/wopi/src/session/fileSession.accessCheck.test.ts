@@ -72,11 +72,12 @@ async function openShared(modeB: "edit" | "view" = "edit") {
 }
 
 /** Delivers the host's answers to checks of that token only on `deliver`; each answer is the one of the moment it was asked for. */
-function delayChecks(s: Awaited<ReturnType<typeof openShared>>, token: string) {
+function delayChecks(s: Awaited<ReturnType<typeof openShared>>, token: string, afterUpload = false) {
   const answer = s.h.host.fetch.bind(s.h.host);
   const waiting: Array<() => void> = [];
-  let delaying = true;
+  let delaying = !afterUpload;
   s.h.host.fetch = async (request: Request) => {
+    if (afterUpload && request.headers.get("X-WOPI-Override") === "PUT") delaying = true;
     const url = new URL(request.url);
     const response = await answer(request);
     if (delaying && request.method === "GET" && !url.pathname.endsWith("/contents") && url.searchParams.get("access_token") === token) {
@@ -453,7 +454,7 @@ describe("access is checked again while a document is open", () => {
 
   test("a save does not wait for the check of the user it was refused for", async () => {
     const s = await openShared();
-    const delayed = delayChecks(s, "tok-a");
+    const delayed = delayChecks(s, "tok-a", true);
     try {
       expect(s.type(s.a.user.id, "taken over ").accepted).toBe(true);
       s.answers["tok-a"] = "readOnly";

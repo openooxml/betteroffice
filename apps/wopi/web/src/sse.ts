@@ -1,3 +1,5 @@
+import type { XlsxStructuralOp } from "@betteroffice/xlsx-react";
+
 /** One parsed server-sent event. */
 export interface SseEvent {
   event: string;
@@ -48,6 +50,8 @@ export type SessionEvent =
   | { type: "viewOnly"; reason: string }
   | { type: "writable"; canWrite: boolean }
   | { type: "rejoinRequired"; reason: string }
+  | { type: "structurePending"; own: boolean; ops: XlsxStructuralOp[] }
+  | { type: "structureEnded" }
   | { type: "tokenExpiring"; expiresAt: number | null }
   | { type: "closed" };
 
@@ -76,6 +80,10 @@ export function toSessionEvent(raw: SseEvent): SessionEvent | null {
       return typeof data.canWrite === "boolean" ? { type: "writable", canWrite: data.canWrite } : null;
     case "rejoinRequired":
       return { type: "rejoinRequired", reason: typeof data.reason === "string" ? data.reason : "" };
+    case "structurePending":
+      return { type: "structurePending", own: data.own === true, ops: Array.isArray(data.ops) ? data.ops as XlsxStructuralOp[] : [] };
+    case "structureEnded":
+      return { type: "structureEnded" };
     case "tokenExpiring":
       return { type: "tokenExpiring", expiresAt: typeof data.expiresAt === "number" ? data.expiresAt : null };
     case "closed":

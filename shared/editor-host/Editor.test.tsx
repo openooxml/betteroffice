@@ -349,7 +349,7 @@ test.each([false, true])("xlsx Action_Save commits deferred text through version
   const loaded: Loaded = {
     config: parseWopiConfig({ sessionHandle: "xlsx-handle", format: "xlsx", fileName: "book.xlsx", canWrite: true }),
     api, bridge, file: { bytes: Uint8Array.of(0), format: "xlsx" },
-    join: { format: "xlsx", initialUpdate: Uint8Array.of(0, 0), baselineGeneration: 1, canWrite: true },
+    join: { format: "xlsx", initialUpdate: Uint8Array.of(0, 0), baselineGeneration: 1, canWrite: true, unsavedEdits: false },
     clientId: 7, actions: { views: [] },
   };
   let view: ReturnType<typeof render> | undefined;

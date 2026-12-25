@@ -17,6 +17,8 @@ import {
   type WorkbookHandle,
   type YrsSession,
 } from "./engines";
+import type { CheckFileInfo } from "../host/client";
+import { hasTooManyCells } from "./xlsxSize";
 
 export type Format = "docx" | "xlsx" | "pptx";
 
@@ -457,6 +459,17 @@ export class Replica implements ServerReplica {
   }
 }
 
+/** A file the engine cannot open. */
+export class OpenError extends Error {
+  /** What the host said about the file, for the page that reports the failure. */
+  info?: CheckFileInfo;
+
+  constructor(readonly kind: "tooLarge" | "unreadable", cause?: unknown) {
+    super(`the file is ${kind}`, { cause });
+    this.name = "OpenError";
+  }
+}
+
 /** Opens the server replica for one file. The server is the first replica. */
 export async function openServerReplica(
   format: Format,
@@ -464,6 +477,20 @@ export async function openServerReplica(
   options: { clientId: number },
 ): Promise<ServerReplica> {
   await initEngines();
+  if (format === "xlsx" && await hasTooManyCells(bytes)) throw new OpenError("tooLarge");
+  try {
+    return await openReplica(format, bytes, options);
+  } catch (error) {
+    const tooLarge = error instanceof Error && /^collaboration payload is \d+ bytes, exceeds/.test(error.message);
+    throw new OpenError(tooLarge ? "tooLarge" : "unreadable", error);
+  }
+}
+
+async function openReplica(
+  format: Format,
+  bytes: Uint8Array,
+  options: { clientId: number },
+): Promise<ServerReplica> {
   if (format === "docx") {
     const session = await openDocxReplica(bytes, options.clientId);
     return new Replica(

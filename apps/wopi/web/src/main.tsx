@@ -1,13 +1,42 @@
 import { createRoot } from "react-dom/client";
 import { configureDefaultFonts } from "@betteroffice/docx/layout";
 import { SessionApi } from "./api";
-import { displayUserName, readWopiConfig } from "./config";
+import { displayUserName, readOpenFailure, readWopiConfig, type OpenFailure } from "./config";
+import { FailurePage } from "./failure";
 import { PostMessageBridge } from "./postMessage";
 import WopiApp, { loadBaseline, wopiDebug, type Loaded } from "./page";
+import { loadTranslations, openFailureText, pageStrings } from "./translations";
 import "./styles.css";
+
+function rootElement(): HTMLElement {
+  const existing = document.getElementById("root");
+  if (existing) return existing;
+  const element = document.createElement("div");
+  element.id = "root";
+  return document.body.appendChild(element);
+}
+
+function showOpenFailure(failure: OpenFailure): void {
+  wopiDebug({ step: "openFailed", openError: failure.reason });
+  const bridge = new PostMessageBridge(window, failure.postMessageOrigin, {
+    onSave: () => Promise.reject(new Error("editorNotReady")),
+    onClose: () => bridge.uiClose(),
+    onBlurFocus: () => {},
+    onGrabFocus: () => window.focus(),
+    onGetViews: () => [],
+  });
+  bridge.start();
+  bridge.frameReady();
+  bridge.bootFailed();
+  createRoot(rootElement()).render(
+    <FailurePage config={failure} bridge={bridge} message={openFailureText(pageStrings(failure.locale), failure.reason)} />,
+  );
+}
 
 async function boot(): Promise<void> {
   wopiDebug({ step: "boot" });
+  const failure = readOpenFailure(document);
+  if (failure) return showOpenFailure(failure);
   const config = readWopiConfig(document);
   wopiDebug({ step: "config", format: config.format, postMessageOrigin: config.postMessageOrigin, canWrite: config.canWrite });
   const api = new SessionApi(config.sessionHandle);
@@ -37,23 +66,17 @@ async function boot(): Promise<void> {
   let root: ReturnType<typeof createRoot> | null = null;
   try {
     configureDefaultFonts({ load: () => import("@betteroffice/fonts"), baseUrl: "/fonts/" });
-    let rootElement = document.getElementById("root");
-    if (!rootElement) {
-      rootElement = document.createElement("div");
-      rootElement.id = "root";
-      document.body.appendChild(rootElement);
-    }
-    root = createRoot(rootElement);
-    const baseline = await loadBaseline(api);
+    root = createRoot(rootElement());
+    const [baseline, i18n] = await Promise.all([loadBaseline(api), loadTranslations(config)]);
     actions.views = [{ ViewId: baseline.clientId, UserName: displayUserName(config.userFriendlyName) }];
-    const loaded: Loaded = { config, api, bridge, ...baseline, actions };
+    const loaded: Loaded = { config, api, bridge, ...baseline, i18n, actions };
     root.render(<WopiApp loaded={loaded} />);
     wopiDebug({ step: "rendered" });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not open the document.";
     wopiDebug({ step: "bootError", bootError: message });
     bridge.bootFailed();
-    if (root) root.render(<div className="wopi-error" role="alert">{message}</div>);
+    if (root) root.render(<FailurePage config={config} bridge={bridge} message={pageStrings(config.locale).openFailed} detail={message} />);
     else document.body.textContent = message;
   }
 }

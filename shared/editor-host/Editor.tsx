@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { DocxEditor, type DocxEditorRef, type DocxErrorInfo, type TrackedChangesOptions } from "@betteroffice/docx-react";
-import { XlsxEditor, type XlsxAsyncEditorApi } from "@betteroffice/xlsx-react";
+import { XlsxEditor, type XlsxAsyncEditorApi, type XlsxPosition, type XlsxStructuralOp } from "@betteroffice/xlsx-react";
 import { PptxEditor, type PptxAsyncEditorApi } from "@betteroffice/pptx-react";
 import { configureDefaultFonts } from "@betteroffice/docx/layout";
 import { CollaborationProvider as DocxProvider, type AsyncReplicaAdapter } from "@betteroffice/docx/collaboration";
@@ -186,6 +186,10 @@ export interface EditorProps {
   onSaveRequest?: () => boolean | void | Promise<boolean | void>;
   downloadOnSave?: boolean;
   remoteFonts?: ComponentProps<typeof XlsxEditor>["remoteFonts"];
+  /** The language whose number separators a workbook uses. */
+  formatLocale?: string;
+  /** Shows the column letters and row numbers of a workbook. */
+  showSheetHeaders?: boolean;
   onChange(): void;
   onLocalUpdate?(): void;
   onError(error: Error): void;
@@ -193,6 +197,10 @@ export interface EditorProps {
   onOpen(file: File): Promise<void>;
   onStatus(status: string): void;
   onViewsChange?(views: EditorView[]): void;
+  /** Applies workbook row, column and sheet edits that collaboration refuses. */
+  onStructuralEdit?(ops: readonly XlsxStructuralOp[]): Promise<void>;
+  /** Where a workbook editor keeps its sheet and selection, and starts from. */
+  workbookPosition?: { current: XlsxPosition | null };
   i18n?: EditorTranslations;
   messages?: Partial<EditorMessages>;
 }
@@ -228,6 +236,8 @@ export default function Editor({
   onSaveRequest,
   downloadOnSave,
   remoteFonts,
+  formatLocale,
+  showSheetHeaders,
   onChange,
   onLocalUpdate,
   onError,
@@ -235,6 +245,8 @@ export default function Editor({
   onOpen,
   onStatus,
   onViewsChange,
+  onStructuralEdit,
+  workbookPosition,
   i18n,
   messages,
 }: EditorProps) {
@@ -532,6 +544,8 @@ export default function Editor({
         {...(onSaveRequest ? { onSaveRequest: requestSave } : {})}
         {...(downloadOnSave !== undefined ? { downloadOnSave } : {})}
         {...(remoteFonts !== undefined ? { remoteFonts } : {})}
+        formatLocale={formatLocale}
+        showSheetHeaders={showSheetHeaders}
         onSave={(bytes) => {
           if (serialization.current) serialization.current.bytes = bytes;
           else saveBytes(bytes);
@@ -546,6 +560,8 @@ export default function Editor({
                 clientId,
                 ...(initialUpdate ? { initialUpdate } : {}),
                 onReplica: setReplica,
+                ...(onStructuralEdit ? { onStructuralEdit } : {}),
+                ...(workbookPosition ? { position: workbookPosition } : {}),
                 provider:
                   provider instanceof XlsxProvider ? provider : undefined,
               }

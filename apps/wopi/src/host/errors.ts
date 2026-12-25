@@ -1,3 +1,5 @@
+import type { CheckFileInfo } from "./client";
+
 /** Kinds of failure a WOPI host call can report. */
 export type WopiHostErrorKind =
   | "unauthorized"
@@ -27,6 +29,8 @@ export class WopiHostError extends Error {
   readonly status?: number;
   readonly currentLock?: string | null;
   readonly reason?: string;
+  /** What the host said about the file, when it could not be opened. */
+  info?: CheckFileInfo;
 
   constructor(kind: WopiHostErrorKind, message: string, options: WopiHostErrorOptions = {}) {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined);

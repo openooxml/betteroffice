@@ -328,6 +328,18 @@ test("close respects ClosePostMessage and otherwise prefers CloseUrl", () => {
   expect(calls).toEqual(["UI_Close", "closed", "closed", "closed", "closed"]);
 });
 
+test("close leaves the page of a host that gives no way to close", async () => {
+  const calls: string[] = [];
+  const win = {
+    top: { location: { href: "" }, close() { calls.push("close tab"); } },
+    document: { referrer: "https://host.example/files/1" },
+  };
+  finishClose({ closeUrl: "" }, { enabled: false, uiClose() { calls.push("UI_Close"); } }, win, () => { calls.push("closed"); });
+  expect(calls).toEqual(["closed", "close tab"]);
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  expect(win.top.location.href).toBe("https://host.example/");
+});
+
 test("a failed close request leaves the host open", async () => {
   const h = setup();
   const blocked: boolean[] = [];

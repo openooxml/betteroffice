@@ -4,10 +4,12 @@ import type { CheckFileInfo, HostClient } from "../host/client";
 import { WopiHostError } from "../host/errors";
 import { redactText } from "../host/redact";
 import { blankDocument } from "../blank";
-import { openServerReplica, type Format, type JoinPayload, type ServerReplica } from "../replica/replica";
+import { OpenError, openServerReplica, type Format, type JoinPayload, type ServerReplica } from "../replica/replica";
 import { electLeader } from "./leader";
 import { UserSession } from "./userSession";
 import { FileJournal, type JournalData } from "./journal";
+import { applyXlsxStructure } from "../replica/engines";
+import type { StructureOp } from "./structure";
 import { noopLogger, systemScheduler, type SessionLogger, type SessionScheduler } from "./scheduler";
 
 export const LOCK_REFRESH_MS = 10 * 60 * 1000;
@@ -23,6 +25,7 @@ export const HEARTBEAT_TIMEOUT_MS = 60 * 1000;
 export const HOLD_FLUSH_MS = 30 * 60 * 1000;
 const HOLD_LAST_TRY_MS = 60 * 1000;
 export const TOKEN_EXPIRY_WARNING_MS = 5 * 60 * 1000;
+export const STRUCTURE_READY_MS = 4000;
 const TOKEN_EXPIRY_SAVE_MS = 15 * 1000;
 const ACCESS_CHECK_MS = 5 * 60 * 1000;
 const ACCESS_CHECK_JITTER_MS = 30 * 1000;
@@ -41,6 +44,8 @@ export type ViewOnlyReason = "lockedElsewhere" | "externalChange" | "lockLost" |
 /** Failure raised by the session layer. */
 export class SessionError extends Error {
   readonly kind: string;
+  /** What the host said about the file, when it could not be opened. */
+  info?: CheckFileInfo;
   constructor(kind: string, message: string) {
     super(message);
     this.name = "SessionError";
@@ -55,7 +60,9 @@ export interface FileSessionEvents {
   saveFailed: { kind: string };
   conflict: { name: string; url?: string; copyName: string; copyUrl?: string };
   viewOnly: { reason: ViewOnlyReason };
-  rejoinRequired: { reason: "sourceChanged" };
+  rejoinRequired: { reason: "sourceChanged" | "structure" };
+  structurePending: { by: string; ops: StructureOp[] };
+  structureEnded: Record<string, never>;
   writable: Record<string, never>;
   journalBroken: { kind: "writeFailed" };
   replicaUpdate: { update: Uint8Array };
@@ -180,6 +187,8 @@ export class FileSession {
   #fileSize = 0;
   #lastModifiedTime: string | null = null;
   #itemVersion: string | null = null;
+  /** Bytes sent with PutFile whose resulting version is not known. */
+  #unconfirmedBytes: Uint8Array | null = null;
   #lockHeld = false;
   #lockNeedsRecovery = false;
   #lastLockRefreshAt = 0;
@@ -216,6 +225,7 @@ export class FileSession {
   #replayStats: { accepted: number; rejected: number } | null = null;
   #applyingUpdate = false;
   #checkingSource = false;
+  #structureWait: { missing: Set<string>; done: () => void } | null = null;
 
   constructor(deps: FileSessionDeps) {
     this.#deps = deps;
@@ -280,6 +290,11 @@ export class FileSession {
 
   get viewOnly(): boolean {
     return this.#viewOnlyReason !== null;
+  }
+
+  /** Whether edits remain that the file, changed by another application, cannot take. */
+  get holdsUnsavableEdits(): boolean {
+    return this.#viewOnlyReason === "externalChange" && this.dirty;
   }
 
   get viewOnlyReason(): ViewOnlyReason | null {
@@ -389,12 +404,21 @@ export class FileSession {
     if (this.#state === "closed" || this.#state === "closing") {
       throw new SessionError("closed", "file session is closed");
     }
+    const info = await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: input.accessToken });
+    try {
+      return await this.#joinWith(input, info);
+    } catch (err) {
+      if (err instanceof OpenError || err instanceof SessionError || err instanceof WopiHostError) err.info = info;
+      throw err;
+    }
+  }
+
+  async #joinWith(input: JoinInput, info: CheckFileInfo): Promise<JoinResult> {
     const max = this.maxEditorsPerFile;
     const connectedCount = [...this.#users.values()].filter((user) => user.connected).length;
     if (connectedCount >= max) {
       throw new SessionError("tooManyEditors", "max editors per file reached");
     }
-    const info = await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: input.accessToken });
     const wantsWrite = input.mode === "edit" && mayWrite(info);
     const first = this.#replica === null;
     if (first) {
@@ -433,6 +457,9 @@ export class FileSession {
     } else {
       this.#fileName = info.BaseFileName || this.#fileName;
       this.#fileSize = info.Size;
+      if (wantsWrite && this.#viewOnlyReason === "externalChange" && !this.dirty && !this.#journalBroken) {
+        await this.#openChangedFile(input.accessToken, info);
+      }
     }
     this.#checkLockLease();
     const lockHeldBefore = this.#lockHeld;
@@ -478,7 +505,7 @@ export class FileSession {
       accessToken: input.accessToken,
       accessTokenTtl: input.accessTokenTtl,
       userId: info.UserId,
-      friendlyName: info.UserFriendlyName ?? info.UserId,
+      friendlyName: info.UserFriendlyName ?? "",
       canWrite: wantsWrite && this.#canUseSaveCredentials(),
       joinedAt: now,
       postMessageOrigin: info.PostMessageOrigin ?? "",
@@ -588,6 +615,17 @@ export class FileSession {
     this.#fileSize = info.Size;
   }
 
+  /** Moves the session to the version another application wrote, once no edit is left to keep. */
+  async #openChangedFile(accessToken: string, info: CheckFileInfo): Promise<void> {
+    await this.#openSource(await this.#host.readFile({ wopiSrc: this.wopiSrc, accessToken }), info);
+    if (this.#journalActive) this.#deps.journal?.delete();
+    this.#journalActive = false;
+    this.#unconfirmedBytes = null;
+    this.#unsavedLeavers.clear();
+    this.#viewOnlyReason = this.#lockNeedsRecovery ? "lockLost" : null;
+    if (this.#users.size > 0) this.#emit("rejoinRequired", { reason: "sourceChanged" });
+  }
+
   async #refreshSourceUnderLock(accessToken: string): Promise<void> {
     this.#checkingSource = true;
     try {
@@ -645,7 +683,7 @@ export class FileSession {
   async #activateJournal(currentVersion: string | null, accessToken: string): Promise<void> {
     const journal = this.#deps.journal;
     if (!journal || !this.#replica || !this.#format) return;
-    const existing = journal.read();
+    let existing = journal.read();
     if (existing !== null && (existing.source === null || existing.fileKey !== this.fileKey)) {
       this.#markJournalBroken();
       throw new SessionError("journalRecovery", "journal source is unavailable");
@@ -666,11 +704,17 @@ export class FileSession {
           this.#setViewOnly("externalChange");
           this.#emit("conflict", this.#copyDetails(result.name, result.url));
           this.#log("warn", "journal recovered as a conflict copy", { name: result.name });
+          return;
+        } catch (err) {
+          if (!(err instanceof WopiHostError) || (err.kind !== "notFound" && err.kind !== "notImplemented")) throw err;
+          this.#log("error", "host takes no conflict copy, unsaved edits kept on this server", { path: journal.setAside(this.#now()) });
+          existing = null;
         } finally {
           recovered.destroy();
         }
-        return;
       }
+    }
+    if (existing !== null) {
       const recovered = await this.#rebuildJournal(existing);
       this.#destroyReplica();
       this.#attachReplica(recovered);
@@ -1294,14 +1338,22 @@ export class FileSession {
     await this.#maybeCloseAfterDeparture([user]);
   }
 
-  /** Removes a user and runs the departure policy. */
-  leave(userId: string): Promise<void> {
-    return this.#enqueue(() => this.#leaveInternal(userId));
+  /**
+   * Removes a user and runs the departure policy. An editor who downloaded the edits that a changed
+   * file cannot take releases the session, so that the file can be opened again.
+   */
+  leave(userId: string, options: { downloaded?: boolean } = {}): Promise<void> {
+    return this.#enqueue(() => this.#leaveInternal(userId, options.downloaded === true));
   }
 
-  async #leaveInternal(userId: string): Promise<void> {
+  async #leaveInternal(userId: string, downloaded = false): Promise<void> {
     const user = this.#users.get(userId);
     if (!user) throw new SessionError("unknownUser", "unknown user");
+    if (downloaded && user.canWrite && this.#viewOnlyReason === "externalChange" && this.#replica) {
+      this.#savedVersion = Math.max(this.#savedVersion, this.#replica.version);
+      this.#firstDirtyAt = null;
+      this.#unsavedLeavers.clear();
+    }
     const leaderBefore = this.#leader;
     this.#users.delete(userId);
     this.#clearReconnectTimer(userId);
@@ -1341,14 +1393,115 @@ export class FileSession {
     return this.#saveInternal({ tokenUser, isAutosave: false, isExitSave: false, by: tokenUser?.id ?? null });
   }
 
+  /**
+   * Applies row, column and sheet edits outside the shared replica, then has every user rejoin on
+   * the edited workbook. Refused while another editor cannot send its pending input in time.
+   */
+  applyStructure(userId: string, baselineGeneration: number, ops: StructureOp[]): Promise<void> {
+    return this.#enqueue(async () => {
+      const user = this.#users.get(userId);
+      if (!user) throw new SessionError("unknownUser", "unknown user");
+      if (this.#state !== "open" || !this.#replica) throw new SessionError("closed", "file session is not open");
+      if (this.#format !== "xlsx") throw new SessionError("unsupportedFormat", "not a workbook");
+      if (!user.canWrite || this.viewOnly) throw new SessionError("notAllowed", "read only");
+      if (baselineGeneration !== this.#baselineGeneration) throw new SessionError("stale", "the workbook was reopened");
+      this.#emit("structurePending", { by: userId, ops });
+      let applied = false;
+      try {
+        await this.#waitForEditors(userId);
+        this.#checkingSource = true;
+        if (this.dirty) await this.#saveInternal({ tokenUser: user, isAutosave: false, isExitSave: false, by: user.id });
+        else if (await this.#changedOnHost(user)) {
+          await this.#openChangedFile(user.accessToken, await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken }));
+          await this.#activateJournal(this.#itemVersion, user.accessToken);
+          throw new SessionError("stale", "the file changed on the host");
+        }
+        if (this.dirty || this.viewOnly) throw new SessionError("saveFailed", "could not save before the edit");
+        let edited: Uint8Array;
+        try {
+          edited = applyXlsxStructure((await this.#replica.save()).bytes, ops);
+        } catch (err) {
+          throw new SessionError("editRefused", err instanceof Error ? err.message : "edit refused");
+        }
+        const open = this.#deps.openReplica ?? openServerReplica;
+        const replica = await open(this.#format, edited, { clientId: randomInt(1, 2000000000) });
+        this.#destroyReplica();
+        this.#attachReplica(replica);
+        this.#sourceBytes = edited;
+        this.#baselineGeneration += 1;
+        this.#openedClientId = replica.clientId;
+        this.#openedInitialState = replica.encodeStateAsUpdate();
+        this.#savedVersion = -1;
+        this.#firstDirtyAt = this.#now();
+        this.#lastUpdateAt = this.#now();
+        applied = true;
+        if (this.#journalActive) {
+          this.#journalActive = false;
+          this.#deps.journal?.delete();
+          await this.#activateJournal(this.#itemVersion, user.accessToken);
+        }
+      } finally {
+        this.#checkingSource = false;
+        this.#emit(applied ? "rejoinRequired" : "structureEnded", applied ? { reason: "structure" } : {});
+      }
+      await this.#saveInternal({ tokenUser: user, isAutosave: false, isExitSave: false, by: user.id });
+      if (this.dirty) this.#scheduleAutosave();
+    });
+  }
+
+  /** A user has sent all input before a structural edit and takes no more. */
+  structureReady(userId: string): void {
+    const wait = this.#structureWait;
+    if (wait?.missing.delete(userId) && wait.missing.size === 0) wait.done();
+  }
+
+  /** Waits for the editors with an open socket. A page still loading has nothing to send yet. */
+  async #waitForEditors(requester: string): Promise<void> {
+    const missing = new Set(this.#connectedEditors()
+      .filter((user) => user.id !== requester && user.connectionGeneration > 0 && !this.#reconnectTimers.has(user.id))
+      .map((user) => user.id));
+    if (missing.size === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await new Promise<void>((resolve) => {
+      this.#structureWait = { missing, done: resolve };
+      timer = this.#scheduler.setTimeout(resolve, STRUCTURE_READY_MS);
+    });
+    this.#scheduler.clearTimeout(timer!);
+    this.#structureWait = null;
+    if (missing.size > 0) throw new SessionError("othersBusy", "another editor has pending input");
+  }
+
+  async #hostHolds(user: UserSession, bytes: Uint8Array): Promise<boolean> {
+    const stored = await this.#host.readFile({ wopiSrc: this.wopiSrc, accessToken: user.accessToken });
+    const view = (data: Uint8Array) => Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    return view(stored).equals(view(bytes));
+  }
+
   async #readBackMatches(user: UserSession, bytes: Uint8Array): Promise<boolean> {
     try {
-      const stored = await this.#host.readFile({ wopiSrc: this.wopiSrc, accessToken: user.accessToken });
-      const view = (data: Uint8Array) => Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      return view(stored).equals(view(bytes));
+      return await this.#hostHolds(user, bytes);
     } catch {
       return false;
     }
+  }
+
+  /** Whether the host holds a version this session did not write. A host may accept PutFile with our lock even then. */
+  async #changedOnHost(user: UserSession): Promise<boolean> {
+    let info: CheckFileInfo;
+    try {
+      info = await this.#host.checkFileInfo({ wopiSrc: this.wopiSrc, accessToken: user.accessToken });
+    } catch {
+      // PutFile then reports the failure, or saves on a host that only fails to describe the file.
+      return false;
+    }
+    const version = info.Version;
+    if (!version || this.#itemVersion === null || version === this.#itemVersion) return false;
+    if (!this.#unconfirmedBytes || !(await this.#hostHolds(user, this.#unconfirmedBytes))) return true;
+    this.#recordWritten(version);
+    this.#itemVersion = version;
+    this.#lastModifiedTime = info.LastModifiedTime ?? this.#lastModifiedTime;
+    this.#unconfirmedBytes = null;
+    return false;
   }
 
   #recordWritten(itemVersion: string | null): void {
@@ -1384,7 +1537,6 @@ export class FileSession {
       "X-COOL-WOPI-IsAutosave": options.isAutosave ? "true" : "false",
       "X-COOL-WOPI-IsExitSave": options.isExitSave ? "true" : "false",
     };
-    if (this.#lastModifiedTime) headers["X-COOL-WOPI-Timestamp"] = this.#lastModifiedTime;
     const tried = new Set<string>();
     const refused: UserSession[] = [];
     const started = this.#now();
@@ -1407,9 +1559,12 @@ export class FileSession {
       if (this.#viewOnlyReason === "externalChange") {
         return this.#saveConflictCopy(bytes, versionAtStart, current, tried, refused);
       }
-      this.#checkLockLease();
-      if (!this.#lockHeld) return { saved: false, itemVersion: this.#itemVersion, by: current.id };
       try {
+        if (await this.#changedOnHost(current)) return this.#saveCurrentConflict(current, tried, refused);
+        this.#checkLockLease();
+        if (!this.#lockHeld) return { saved: false, itemVersion: this.#itemVersion, by: current.id };
+        this.#unconfirmedBytes = bytes;
+        if (this.#lastModifiedTime) headers["X-COOL-WOPI-Timestamp"] = this.#lastModifiedTime;
         const result = await this.#host.putFile({
           wopiSrc: this.wopiSrc,
           accessToken: current.accessToken,
@@ -1432,6 +1587,7 @@ export class FileSession {
           return this.#saveCurrentConflict(current, tried, refused);
         }
         if (result.itemVersion === null && written !== null) this.#recordWritten(written);
+        if (written !== null) this.#unconfirmedBytes = null;
         this.#itemVersion = written ?? this.#itemVersion;
         if (info?.LastModifiedTime && info.Version === written) this.#lastModifiedTime = info.LastModifiedTime;
         this.#savedVersion = Math.max(this.#savedVersion, versionAtStart);

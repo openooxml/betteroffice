@@ -62,7 +62,7 @@ export async function requestOrderedSave(
   barrier: SaveBarrier,
   options: { timeoutMs?: number; signal?: AbortSignal; relay?: Pick<CollabRelay, "appliedSequence"> } = {},
 ) {
-  const deadline = Date.now() + (options.timeoutMs ?? 5000);
+  const deadline = Date.now() + (options.timeoutMs ?? 15_000);
   for (;;) {
     if (options.signal?.aborted) throw new SaveSyncError("notSynced");
     const applied = options.relay?.appliedSequence(session, userId, barrier.connectionId);
