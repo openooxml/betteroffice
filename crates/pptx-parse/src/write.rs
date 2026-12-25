@@ -126,6 +126,8 @@ pub struct ShapePatch {
     /// spells out and the edit did not touch are left as they are.
     pub offset: Option<(i64, i64)>,
     pub extent: Option<(i64, i64)>,
+    /// Clockwise degrees, when the edit changed them.
+    pub rotation_deg: Option<f64>,
     /// Fills in transform pieces the source never spelled out.
     pub inherited: Option<InheritedTransform>,
     /// The source spells out no transform of its own, so `inherited` also
@@ -1435,6 +1437,7 @@ fn only_placeholder_edits(shapes: &[ShapeWrite]) -> bool {
         ShapeWrite::Patch { patch, .. } => {
             patch.offset.is_none()
                 && patch.extent.is_none()
+                && patch.rotation_deg.is_none()
                 && patch.inherited.is_none()
                 && !patch.materializes
                 && patch.fill.is_none()
@@ -2283,9 +2286,28 @@ fn patch_twins(
             let within_margin = dx.unsigned_abs().max(dy.unsigned_abs()) <= 36_000;
             Some(if within_margin { (dx, dy) } else { (0, 0) })
         };
+        let turned = |degrees: f64| {
+            if inherited.is_some() {
+                return Some(degrees);
+            }
+            let has_size = |transform: &&XmlElement| {
+                let extent = transform.child("ext");
+                ["cx", "cy"]
+                    .into_iter()
+                    .any(|name| numeric_attribute(extent, name).unwrap_or_default() > 0)
+            };
+            let (old, own) = (old.filter(has_size)?, own?);
+            let angle = |transform| numeric_attribute(Some(transform), "rot").unwrap_or_default();
+            let turn = (degrees * 60_000.0).round() as i64 - angle(old);
+            Some(angle(own).saturating_add(turn).rem_euclid(21_600_000) as f64 / 60_000.0)
+        };
         let same_preset = geometry.is_some() && geometry == preset(twin);
         let mut reduced = ShapePatch {
             inherited,
+            rotation_deg: patch
+                .rotation_deg
+                .filter(|_| twin.local_name() != "graphicFrame")
+                .and_then(turned),
             placeholder: patch.placeholder.clone().filter(|_| has_placeholder),
             outline: patch.outline.as_ref().filter(|_| can_outline).cloned(),
             adjust_values: patch
@@ -2343,7 +2365,7 @@ fn patch_shape_properties(
             }
         }
     }
-    if patch.offset.is_some() || patch.extent.is_some() {
+    if patch.offset.is_some() || patch.extent.is_some() || patch.rotation_deg.is_some() {
         patch_transform(element, patch, prefixes, part)?;
     }
     if let Some(fill) = &patch.fill {
@@ -2501,6 +2523,13 @@ fn patch_transform(
         }
         if inherited.flip_vertical {
             transform.set_attribute("flipV", "1");
+        }
+    }
+    if let Some(degrees) = patch.rotation_deg {
+        if degrees == 0.0 {
+            transform.attributes.remove("rot");
+        } else {
+            transform.set_attribute("rot", format_fixed(degrees * 60_000.0));
         }
     }
     if let Some((x, y)) = offset

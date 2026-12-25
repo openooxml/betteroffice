@@ -58,6 +58,10 @@ async function paragraphs(bytes: Uint8Array) {
 }
 type Snapshot = Awaited<ReturnType<typeof paragraphs>>;
 const content = (items: Snapshot) => items.map(({ text, style, runs }) => ({ text, style, runs }));
+/** Table, row, first and last column of a merge in one row. */
+type Merge = [index: number, row: number, first: number, last: number];
+const withoutMergedBlanks = (items: Snapshot, merges: Merge[]) => items.filter(({ text, table }) =>
+  text || !merges.some(([index, row, first, last]) => table?.index === index && table.row === row && table.column >= first && table.column <= last));
 
 async function edited(doc: DocxAgentDocument, edits: DocxAgentEdit[]) {
   const baseline = await doc.export();
@@ -83,14 +87,14 @@ test('merge_cells joins a header cell with the empty cell to its right, one merg
   const [first, second] = receipt.results;
   expect(first).toMatchObject({ index: 0, op: 'merge_cells', rowSpan: 1, colSpan: 2 });
   expect(first.refs![0]).toBe(region);
-  expect(first.refs!.map(ref => doc.read(ref!).text)).toEqual(['Region', '']);
-  expect(second.refs!.map(ref => doc.read(ref!).text)).toEqual(['Name', '']);
+  expect(first.refs!.map(ref => doc.read(ref!).text)).toEqual(['Region']);
+  expect(second.refs!.map(ref => doc.read(ref!).text)).toEqual(['Name']);
   expect(() => doc.read(blank)).toThrow('Paragraph missing');
   expect(doc.read(region).table).toEqual({ story: 'body', index: 1, row: 1, column: 1, rows: 5, columns: 3, colSpan: 2 });
   expect(doc.read(total)).toMatchObject({ text: 'Total', table: { story: 'body', index: 1, row: 1, column: 3, rows: 5, columns: 3 } });
   expect(doc.read(total).table).not.toHaveProperty('colSpan');
   expect(doc.read(second.refs![0]!).table).toEqual({ story: 'body', index: 2, row: 1, column: 1, rows: 2, columns: 2, colSpan: 2 });
-  expect(content(after)).toEqual(content(before));
+  expect(content(after)).toEqual(content(withoutMergedBlanks(before, [[1, 1, 1, 2], [2, 1, 1, 2]])));
 });
 
 test('merge_cells merges two filled cells of a column, keeping both cells’ paragraphs in row order', async () => {
@@ -117,10 +121,10 @@ test('merge_cells turns a group-heading row into one full-width cell', async () 
   const { receipt, before, after } = await edited(doc, [{ op: 'merge_cells', from: heading, to: at(doc, 1, 4, 3) }]);
   const [result] = receipt.results;
   expect(result).toMatchObject({ index: 0, op: 'merge_cells', rowSpan: 1, colSpan: 3 });
-  expect(result.refs!.map(ref => doc.read(ref!).text)).toEqual(['Group heading', '', '']);
+  expect(result.refs!.map(ref => doc.read(ref!).text)).toEqual(['Group heading']);
   expect(doc.read(heading).table).toEqual({ story: 'body', index: 1, row: 4, column: 1, rows: 5, columns: 3, colSpan: 3 });
-  expect(after.filter(p => p.table?.row === 4).map(p => p.table?.colSpan)).toEqual([3, 3, 3]);
-  expect(content(after)).toEqual(content(before));
+  expect(after.filter(p => p.table?.row === 4).map(p => p.table?.colSpan)).toEqual([3]);
+  expect(content(after)).toEqual(content(withoutMergedBlanks(before, [[1, 4, 1, 3]])));
 });
 
 test('merged cells save as gridSpan and vMerge and reopen without touching other content', async () => {
@@ -148,15 +152,52 @@ test('merged cells save as gridSpan and vMerge and reopen without touching other
   expect(outside(xml)).toEqual(outside(baselineXml));
   const spans = after.filter(p => p.table?.rowSpan || p.table?.colSpan).map(p => [p.text, p.table!.row, p.table!.column, p.table!.rowSpan ?? 1, p.table!.colSpan ?? 1]);
   expect(spans).toEqual([
-    ['Region', 1, 1, 1, 2], ['', 1, 1, 1, 2],
+    ['Region', 1, 1, 1, 2],
     ['Units', 2, 2, 2, 1], ['Note A', 2, 2, 2, 1],
-    ['Group heading', 4, 1, 1, 3], ['', 4, 1, 1, 3], ['', 4, 1, 1, 3],
-    ['Name', 1, 1, 1, 2], ['', 1, 1, 1, 2],
+    ['Group heading', 4, 1, 1, 3],
+    ['Name', 1, 1, 1, 2],
   ]);
   expect(after.find(p => p.text === 'Region')!.runs[0].formatting.bold).toBe(true);
   expect(after.find(p => p.text === 'Units')!.runs).toEqual(before.find(p => p.text === 'Units')!.runs);
   expect(after.find(p => p.text === 'Note A')!.runs).toEqual(before.find(p => p.text === 'Note A')!.runs);
-  expect(content(after.filter(p => p.text !== 'Note A'))).toEqual(content(before.filter(p => p.text !== 'Note A')));
+  const kept = withoutMergedBlanks(before, [[1, 1, 1, 2], [1, 4, 1, 3], [2, 1, 1, 2]]);
+  expect(content(after.filter(p => p.text !== 'Note A'))).toEqual(content(kept.filter(p => p.text !== 'Note A')));
+});
+
+test('a ref to the blank paragraph a merge drops is refused, in the same batch and later', async () => {
+  const doc = await open();
+  const outline = doc.list({ limit: 100 });
+  const baseline = await documentXml(await doc.export());
+  const blank = at(doc, 1, 1, 2);
+  const merge: DocxAgentEdit = { op: 'merge_cells', from: blank, to: at(doc, 1, 1, 3) };
+  const style: DocxAgentEdit = { op: 'set_paragraph_style', paragraph: blank, style: 'Heading2' };
+  for (const next of [style, { op: 'merge_cells', from: blank, to: at(doc, 1, 2, 3) } satisfies DocxAgentEdit]) {
+    const error = await refusal(doc.edit({ version: outline.version, edits: [merge, next] }));
+    expect(error.code).toBe('UNKNOWN_REF');
+    expect(error.message).toBe('An earlier edit in this batch removed this paragraph. No batch edits were applied.');
+    expect(error.details).toMatchObject({ failedIndex: 1 });
+    expect(doc.list({ limit: 100 })).toEqual(outline);
+    expect(await documentXml(await doc.export())).toBe(baseline);
+  }
+  const { results: [result] } = await doc.edit({ version: outline.version, edits: [merge] });
+  expect(result.refs!.map(ref => doc.read(ref!).text)).toEqual(['Total']);
+  const merged = doc.list({ limit: 100 });
+  const saved = await documentXml(await doc.export());
+  expect(() => doc.read(blank)).toThrow('Paragraph missing');
+  const error = await refusal(doc.edit({ version: merged.version, edits: [style] }));
+  expect(error.code).toBe('UNKNOWN_REF');
+  expect(error.message).toContain('Paragraph missing.');
+  expect(doc.list({ limit: 100 })).toEqual(merged);
+  expect(await documentXml(await doc.export())).toBe(saved);
+});
+
+test('merging only empty cells keeps the blank paragraph of the first one', async () => {
+  const doc = await open();
+  const [first, second] = [at(doc, 1, 4, 2), at(doc, 1, 4, 3)];
+  const { results: [result] } = await doc.edit({ version: doc.list().version, edits: [{ op: 'merge_cells', from: second, to: first }] });
+  expect(result.refs).toEqual([first]);
+  expect(doc.read(first).text).toBe('');
+  expect(() => doc.read(second)).toThrow('Paragraph missing');
 });
 
 test('merge_cells refusals name the problem and change nothing', async () => {
