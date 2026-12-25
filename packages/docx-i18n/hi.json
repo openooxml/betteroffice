@@ -571,7 +571,8 @@
     "addComment": "टिप्पणी करें",
     "resizeImage": "चित्र का आकार बदलें",
     "moveImage": "चित्र ले जाएं",
-    "columnWidth": "स्तंभ की चौड़ाई"
+    "columnWidth": "स्तंभ की चौड़ाई",
+    "updatePageNumbers": "पृष्ठ संख्याएँ अपडेट करें"
   },
   "documentOutline": {
     "ariaLabel": "दस्तावेज़ की रूपरेखा",
