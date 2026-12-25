@@ -90,6 +90,33 @@ test('XLSX canvas previews draw unbundled families with the Word last-resort fac
   expect(drawn.equals(asPowerPoint)).toBe(false);
 });
 
+test('XLSX canvas previews draw Aptos Narrow with Carlito, then Liberation Sans for the signs it lacks', async () => {
+  const complete = createFontProvider(undefined, { decoder: decodeFontFace });
+  const viewport = { x: 0, y: 0, width: 60, height: 20 };
+  const render = async (text: string, cmd: object, provider: object = complete) => Buffer.from(await renderXlsxRange({
+    sheetInfo: () => ({ activeSheet: 0 }),
+    setActiveSheet: () => {},
+    displayList: () => ({ width: 60, height: 20, commands: [{ op: 'text', x: 2, y: 14, text, fontSize: 11, color: '#000000', ...cmd }] }),
+    renderPngFonts: () => [],
+  } as never, 0, 'A1', viewport, 1, provider as never));
+  expect((await render('123456', { fontFamily: 'Calibri' })).equals(await render('123456', { fontFamily: 'Arial' }))).toBe(false);
+  for (const [text, family] of [['123456', 'Calibri'], ['▲■├', 'Arial']] as const) {
+    const cell = await render(text, { fontFamily: family });
+    expect((await render(text, { fontFamily: 'Aptos Narrow' })).equals(cell)).toBe(true);
+    const run = { fontFamily: 'Georgia', runs: [{ start: 0, end: text.length, fontFamily: 'Aptos Narrow' }] };
+    expect((await render(text, run)).equals(cell)).toBe(true);
+    const chart = await render(text, { chart: true, fontFamily: `${family}, Georgia` });
+    expect((await render(text, { chart: true, fontFamily: "'Aptos Narrow', Georgia" })).equals(chart)).toBe(true);
+  }
+  const offline = () => { throw new Error('offline'); };
+  const aptos = { fontFamily: 'Aptos Narrow' };
+  const calibri = await render('123456', { fontFamily: 'Calibri' });
+  const arial = await render('123456', { fontFamily: 'Arial' });
+  expect((await render('123456', aptos, { ...complete, resolveGlyphFallback: offline })).equals(calibri)).toBe(true);
+  expect((await render('123456', aptos, { ...complete, resolveLastResort: () => async () => offline() })).equals(arial)).toBe(true);
+  await expect(render('123456', aptos, { ...complete, resolveGlyphFallback: offline, resolveLastResort: offline })).rejects.toThrow('offline');
+});
+
 test('XLSX canvas previews in one process keep each workbook\'s faces apart', async () => {
   const base = createFontProvider(undefined, { decoder: decodeFontFace });
   const hebrew = await base.resolveFamily('Noto Sans Hebrew', false, false)!();

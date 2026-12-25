@@ -822,6 +822,10 @@ export function resolveGlyphFallbackFace(
   office: LastResortOffice = 'powerpoint',
 ): BundledFontFace | undefined {
   const primary = resolveMetricCompatFace(family, bold, italic);
+  // Calibri's face stands in front of Word's Arial, which has arrows and box lines.
+  if (office === 'word' && resolveWidthMatchedSubstitute(family)?.family === 'Calibri') {
+    return resolveMetricCompatFace('Arial', bold, italic);
+  }
   const face = primary ?? resolveBaseFace(family, bold, italic, office);
   if (face.family !== 'Selawik') return undefined;
   return primary
