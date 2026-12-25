@@ -111,6 +111,7 @@ impl Surroundings {
         }
         used.clear();
         collect_used(element, &mut used);
+        collect_named(element, &mut used);
         for (name, value) in &self.attributes {
             let needed = name == "xmlns"
                 || name
@@ -120,6 +121,27 @@ impl Surroundings {
                 element.set_attribute(name.clone(), value.clone());
             }
         }
+    }
+}
+
+/// Adds the prefixes that markup compatibility attributes name in their values.
+fn collect_named(element: &XmlElement, used: &mut HashSet<String>) {
+    for (name, value) in &element.attributes {
+        let names = name == "Requires"
+            || [":Ignorable", ":MustUnderstand", ":ProcessContent"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix));
+        if names {
+            used.extend(
+                value
+                    .split_ascii_whitespace()
+                    .filter_map(|name| name.split(':').next())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    for child in element.child_elements() {
+        collect_named(child, used);
     }
 }
 

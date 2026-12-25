@@ -876,3 +876,30 @@ fn a_shape_with_a_version_for_older_programs_keeps_both() {
     assert!(session.undo());
     assert_eq!(part(&session.save().unwrap(), SLIDE), part(&source, SLIDE));
 }
+
+#[test]
+fn an_ungrouped_shape_keeps_the_namespace_its_versions_require() {
+    let p14 = r#"xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main""#;
+    let one = GAMMA.replace(r#"id="5" name="Gamma""#, r#"id="20" name="One""#);
+    let versions = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="p14">{one}</mc:Choice><mc:Fallback>{one}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let grouped = format!(
+        r#"<p:grpSp {p14}><p:nvGrpSpPr><p:cNvPr id="30" name="Outer"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9000000" cy="6000000"/><a:chOff x="0" y="0"/><a:chExt cx="9000000" cy="6000000"/></a:xfrm></p:grpSpPr>{versions}{ALPHA}</p:grpSp>"#
+    );
+    let session = open(&deck_with(&grouped, ""));
+    let slide = slide_id(&session, 0);
+    let outer = shapes(&session)[0].id.clone();
+    session.ungroup_shapes(&ctx(), &slide, &outer).unwrap();
+    let saved = session.save().unwrap();
+    let xml = part(&saved, SLIDE);
+    let wrapper = xml
+        .split("<mc:AlternateContent")
+        .nth(1)
+        .and_then(|rest| rest.split_once("<mc:Fallback"))
+        .unwrap()
+        .0;
+    assert!(wrapper.contains(p14), "{xml}");
+    assert_eq!(xml.matches("xmlns:p14").count(), 1, "{xml}");
+    assert_eq!(names(&shapes(&open(&saved))), ["One", "Alpha"]);
+}
