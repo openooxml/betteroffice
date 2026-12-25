@@ -8,6 +8,7 @@ mod field_spans;
 pub mod foundation;
 mod note_parts;
 pub mod numbering;
+mod page_numbers;
 pub mod paragraph;
 pub mod paragraph_ids;
 pub(crate) mod paragraph_patch;
@@ -39,6 +40,8 @@ pub use foundation::{
     BorderSide, serialize_border, serialize_conditional_format_style, serialize_table_grid,
 };
 pub use numbering::serialize_numbering_xml;
+#[doc(hidden)]
+pub use page_numbers::{S13PageNumber, S13PageNumbers, numbers_in_place};
 pub use paragraph::{
     serialize_inline_sdt, serialize_paragraph, serialize_paragraph_content,
     serialize_paragraph_formatting, synthesize_sdt_properties,

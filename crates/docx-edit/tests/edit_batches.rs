@@ -4780,6 +4780,76 @@ fn restyle_field_results_follow_the_style_and_keep_direct_formatting() {
 }
 
 #[test]
+fn restyle_linked_page_numbers_like_the_title_beside_them() {
+    for numbered in [false, true] {
+        let numbering = if numbered {
+            r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="43"/></w:numPr>"#
+        } else {
+            ""
+        };
+        let direct = r#"<w:rPr><w:b w:val="0"/><w:sz w:val="24"/></w:rPr>"#;
+        let doc = open_numbered_restyle(&format!(
+            r#"<w:p w14:paraId="00000001"><w:pPr><w:pStyle w:val="Body24"/>{numbering}</w:pPr><w:hyperlink w:anchor="_Toc1"><w:r>{direct}<w:t>Chapter</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF _Toc1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r>{direct}<w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#
+        ));
+        apply(
+            &doc,
+            &UndoSession::new(),
+            vec![set_style("00000001", "Heading1")],
+        );
+        for attrs in [marks(&doc, "body", "Chapter"), embed_marks(&doc, "field")] {
+            let Some(Any::Map(size)) = attrs.get("fontSize") else {
+                panic!("missing size")
+            };
+            let expected = if numbered { 24.0 } else { 32.0 };
+            assert_eq!(number(size.get("size")), Some(expected));
+            assert_eq!(active(&attrs, "bold"), !numbered);
+        }
+    }
+}
+
+#[test]
+fn steps_replace_a_linked_page_number_with_the_text_around_it() {
+    let line = r#"<w:p w14:paraId="00000001"><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter</w:t></w:r><w:r><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF _Toc1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#;
+    let whole = || TextTarget::Paragraph(body("00000001"));
+    for (edit, left) in [
+        (replace(whole(), "New words"), "New words"),
+        (delete(whole()), ""),
+    ] {
+        for suggest in [false, true] {
+            let doc = open(line);
+            let edit = if suggest {
+                suggested(edit.clone(), "Ann")
+            } else {
+                edit.clone()
+            };
+            apply(&doc, &UndoSession::new(), vec![edit]);
+            assert_eq!(accepted(&doc), [left]);
+        }
+    }
+}
+
+#[test]
+fn a_search_target_with_a_linked_page_number_names_the_field() {
+    let line = r#"<w:p w14:paraId="00000001"><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter 😀</w:t></w:r><w:r><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF _Toc1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#;
+    let doc = open(line);
+    let undo = UndoSession::new();
+    for (text, message) in [
+        ("12", "reaches into a linked page number"),
+        ("2", "reaches into a linked page number"),
+        ("😀\t12", "reaches into a linked page number"),
+        ("13", "was not found"),
+        ("Chapter 12", "was not found"),
+    ] {
+        let failure = refuse(&doc, &undo, vec![replace(search(text, "00000001"), "x")]).failure;
+        assert_eq!(failure.code, EditFailureCode::MissingTarget, "{text}");
+        assert!(failure.message.contains(message), "{}", failure.message);
+    }
+    let number = range("00000001", 11, 12, EditTextView::Accepted);
+    apply(&doc, &undo, vec![replace(number, "x")]);
+    assert_eq!(accepted(&doc), ["Chapter 😀\tx"]);
+}
+
+#[test]
 fn restyle_comment_reference_marks_stay_unchanged() {
     for numbered in [false, true] {
         let numbering = if numbered {

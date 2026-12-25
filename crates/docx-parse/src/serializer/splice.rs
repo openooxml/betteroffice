@@ -944,6 +944,28 @@ pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str
         .collect()
 }
 
+/// The [`dropped_structure`] of a save that changes only run formatting, or the field character
+/// that fields written in front of it have passed.
+pub(crate) fn dropped_by_formatting(source: &str, written: &str) -> Vec<&'static str> {
+    let fields_ahead = |xml: &str| {
+        let (mut fields, mut link) = (0u32, false);
+        for tag in tags(xml).unwrap_or_default() {
+            match tag.name {
+                "w:hyperlink" if !tag.empty => link = !tag.end,
+                "w:fldChar" if !link => return fields,
+                "w:fldChar" | "w:fldSimple" if !tag.end => fields += 1,
+                _ => {}
+            }
+        }
+        0
+    };
+    let mut dropped = dropped_structure(source, written);
+    if dropped.is_empty() && fields_ahead(source) < fields_ahead(written) {
+        dropped.push("w:fldChar");
+    }
+    dropped
+}
+
 /// The elements a story part written from the model alone holds fewer of than its `source`: those
 /// [`reported_anywhere`], and any other lost outside paragraphs. One that only moved is not among
 /// them, and parts whose roots differ in name are not compared.
@@ -1067,7 +1089,7 @@ fn reference_revisions<'a>(xml: &'a str, tags: &[Tag<'a>]) -> Vec<ReferenceRevis
 /// `w:ins` or `w:del` of `source` whose runs hold note references and nothing else, or without
 /// such a revision, the [`base_dropped_revisions`].
 fn dropped_by_format_edit(source: &str, written: &str) -> Vec<&'static str> {
-    let mut dropped = dropped_structure(source, written);
+    let mut dropped = dropped_by_formatting(source, written);
     let source_tags = tags(source).unwrap_or_default();
     let revisions = reference_revisions(source, &source_tags);
     let names = if revisions.is_empty() {
@@ -1436,7 +1458,7 @@ pub(crate) fn format_edit<'a>(
     let source_tags = tags(source).unwrap_or_default();
     let revisions = reference_revisions(source, &source_tags);
     if revisions.is_empty() {
-        let dropped = dropped_structure(source, written);
+        let dropped = dropped_by_formatting(source, written);
         return if !dropped.is_empty() {
             Err(dropped)
         } else if !tracks_note_reference(&source_tags)
@@ -1455,7 +1477,7 @@ pub(crate) fn format_edit<'a>(
     for (range, bytes) in replacements.into_iter().rev() {
         restored.replace_range(range, &source[bytes]);
     }
-    let dropped = dropped_structure(source, &restored);
+    let dropped = dropped_by_formatting(source, &restored);
     if !dropped.is_empty() {
         return Err(dropped);
     }
@@ -5835,6 +5857,27 @@ mod tests {
             &revision("del", 1, &styled_reference("footnote")),
             &revision("del", 1, &format!("{}{text}", bare_reference("footnote"))),
         );
+    }
+
+    #[test]
+    fn format_edit_keeps_the_source_when_a_page_reference_passes_the_field_opened_before_it() {
+        let open = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
+        let link = |field: &str| {
+            format!(
+                "<w:ins w:id=\"1\" w:author=\"A\"><w:hyperlink w:anchor=\"a\">{field}</w:hyperlink></w:ins>"
+            )
+        };
+        for line in [link("<w:fldSimple w:instr=\"PAGEREF a\"/>"), link(open)] {
+            let source = format!("<w:p>{open}{line}</w:p>");
+            let written = format!("<w:p>{line}{open}</w:p>");
+            assert_eq!(format_edit(&source, &written).unwrap_err(), ["w:fldChar"]);
+            assert!(dropped_structure(&source, &written).is_empty());
+            for (head, tail) in [(open, ""), ("", open)] {
+                let source = format!("<w:p>{head}{HEAD}{line}{tail}</w:p>");
+                let written = format!("<w:p>{head}{BOLD_HEAD}{line}{tail}</w:p>");
+                assert_eq!(format_edit(&source, &written).unwrap(), written);
+            }
+        }
     }
 
     #[test]

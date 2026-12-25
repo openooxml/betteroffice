@@ -27,10 +27,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, parse_paragraph_id,
+    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, paragraph_occurrences,
+    parse_paragraph_id,
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
-use docx_parse::serializer::{ParagraphPatchSource, S13TablePatch};
+use docx_parse::serializer::{
+    ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, numbers_in_place,
+};
 use ooxml_opc::PackageBytes;
 use yrs::branch::Branch;
 use yrs::types::text::YChange;
@@ -42,6 +45,7 @@ use yrs::{
 
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
+use crate::page_references::{Shown, holds_unit, renumbered};
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
     map_string, pilcrows, story_ref,
@@ -732,6 +736,11 @@ impl SourceIndex {
             .map(|story| story.part_uri.trim_start_matches('/'))
     }
 
+    fn body_part(&self) -> Option<&SourcePart> {
+        let path = self.body_part_path()?;
+        self.parts.iter().find(|part| part.path() == path)
+    }
+
     fn part_xml(&self, part: &SourcePart) -> Option<String> {
         let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
         let position = package.parts().position(|(path, _)| path == part.path())?;
@@ -1260,7 +1269,7 @@ struct UnitState {
     segments: Option<Vec<crate::StorySegment>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct UnitProjection {
     /// The session key of the pilcrow closing the unit.
     key: Option<String>,
@@ -1363,6 +1372,28 @@ impl UnitProjection {
 struct SaveSeeds<'a> {
     stories: &'a HashMap<String, Arc<StoryState>>,
     units: &'a UnitIndex<'a>,
+}
+
+#[cfg(test)]
+impl EditingDoc {
+    /// Plans a save over story states that hold every segment, and says how many body paragraphs
+    /// have a new page number, whether the cache still waits to drop the segments it does not
+    /// need, and how many paragraphs keep theirs.
+    pub(crate) fn segments_kept_by_a_save_plan(&self) -> (usize, bool, usize) {
+        self.save_story_states.lock().unwrap().clear();
+        story_states(self);
+        let mut numbers = None;
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0, Some(&mut numbers));
+        let cache = self.save_story_states.lock().unwrap();
+        let body = &cache.entries["body"];
+        let kept = body
+            .state
+            .units
+            .iter()
+            .filter(|unit| unit.segments.is_some());
+        let numbers = numbers.map_or(0, |numbers| numbers.paragraphs.len());
+        (numbers, body.pending_trim, kept.count())
+    }
 }
 
 #[cfg(test)]
@@ -4602,7 +4633,7 @@ impl EditingDoc {
     /// exactly what it gave as seeded (see [`StoryState`]), so that its source
     /// bytes are what a save would write, IDs aside.
     pub fn paragraph_save_plan(&self) -> ParagraphSavePlan {
-        self.paragraph_save_plan_with_local_provenance(false, &mut 0)
+        self.paragraph_save_plan_with_local_provenance(false, &mut 0, None)
     }
 
     pub(crate) fn capture_comparison_save_seed(&self) {
@@ -4652,6 +4683,14 @@ impl EditingDoc {
             })
     }
 
+    /// The body paragraphs with a new page number whose source does not surely hold every number
+    /// in place.
+    pub(crate) fn unplaced_page_numbers(&self, source: &SourceIndex) -> HashSet<String> {
+        let live = story_states_within(self, &self.yrs_doc().transact(), None).unwrap_or_default();
+        let seeded = units_by_key(source.seed_states());
+        NumberEdits::read(source, &seeded, &units_by_key(&live)).unplaced
+    }
+
     /// Source ordinals of the paragraphs seeded into `story`.
     pub(crate) fn seeded_ordinals(&self, story: &str) -> BTreeSet<u32> {
         let Some(source) = self.source_index() else {
@@ -4686,13 +4725,14 @@ impl EditingDoc {
 
     #[doc(hidden)]
     pub fn paragraph_save_plan_from_records(&self) -> ParagraphSavePlan {
-        self.paragraph_save_plan_with_local_provenance(true, &mut 0)
+        self.paragraph_save_plan_with_local_provenance(true, &mut 0, None)
     }
 
     pub(crate) fn paragraph_save_plan_with_local_provenance(
         &self,
         use_local_provenance: bool,
         provenance_net: &mut u32,
+        page_numbers: Option<&mut Option<S13PageNumbers>>,
     ) -> ParagraphSavePlan {
         let Some(source) = self.source_index() else {
             return ParagraphSavePlan::default();
@@ -4752,6 +4792,16 @@ impl EditingDoc {
         };
         let seeded_units = ready_units.unwrap_or_else(|| units_by_key(seeded));
         let live_units = units_by_key(&live);
+        let edits = page_numbers
+            .as_ref()
+            .map(|_| NumberEdits::read(&source, &seeded_units, &live_units))
+            .filter(|edits| !edits.numbers.is_empty());
+        let (opened, opened_units) = (seeded, &seeded_units);
+        let states = edits.as_ref().map(|edits| edits.states(seeded, &live));
+        let states_units = states.as_ref().map(units_by_key);
+        let seeded = states.as_ref().unwrap_or(opened);
+        let seeded_units = states_units.as_ref().unwrap_or(opened_units);
+        let numbers = edits.and_then(|edits| edits.plan(&source));
         let mut equal_output: HashMap<usize, Vec<_>> = HashMap::new();
         for key in provenance.equal_output_candidates() {
             let Some(((index, ordinal), 0)) = source.view_of(key) else {
@@ -4792,6 +4842,20 @@ impl EditingDoc {
                     .as_ref()
             };
             let load_xml = || load_source().map(ParagraphPatchSource::as_str);
+            let numbers = numbers
+                .as_ref()
+                .filter(|numbers| numbers.part == part.path());
+            let numbered_source = OnceCell::new();
+            // The part with the new numbers, whose length moves the paragraphs behind them.
+            let load_numbered = |numbers: &S13PageNumbers| {
+                let read = || {
+                    let xml = numbers.write(load_xml()?.as_bytes())?;
+                    let xml = String::from_utf8(xml).ok()?;
+                    let occurrences = paragraph_occurrences(&xml)?;
+                    Some((ParagraphPatchSource::new(xml), occurrences))
+                };
+                numbered_source.get_or_init(read).as_ref()
+            };
             let mut patched_equal = Vec::new();
             let isolated = (!equal_output.contains_key(&index)
                 && !plan.assignments.iter().any(|a| a.0 == part.path()))
@@ -4805,8 +4869,12 @@ impl EditingDoc {
                 if part.as_written {
                     let inline_tail = ends_with_inline_tail(seeded, part);
                     let source_at = |ordinal| {
-                        let start = part.occurrence(ordinal)?.tag.start;
-                        Some((load_source()?, start))
+                        let Some(numbers) = numbers else {
+                            let start = part.occurrence(ordinal)?.tag.start;
+                            return Some((load_source()?, start));
+                        };
+                        let (source, occurrences) = load_numbered(numbers)?;
+                        Some((source, occurrences.get(ordinal as usize)?.tag.start))
                     };
                     let source_paragraph = |ordinal| {
                         let (source, start) = source_at(ordinal)?;
@@ -4871,6 +4939,27 @@ impl EditingDoc {
                             metadata.prepare_patch_table_styles(story, &source);
                         }
                         let paragraph = || source_paragraph(ordinal);
+                        let Some(seeded) = was.segments.as_deref() else {
+                            unavailable();
+                            continue;
+                        };
+                        let Some(live) = now
+                            .segments
+                            .as_deref()
+                            .or_else(|| was.same_projection(now).then_some(seeded))
+                        else {
+                            unavailable();
+                            continue;
+                        };
+                        let shown = (holds_unit(seeded) || holds_unit(live))
+                            .then(|| (Shown::new(seeded), Shown::new(live)));
+                        let (seeded, live) = shown.as_ref().map_or((seeded, live), |(was, now)| {
+                            (was.segments.as_slice(), now.segments.as_slice())
+                        });
+                        let markers = shown.as_ref().map(|(seeded, live)| {
+                            (seeded.markers(&was.markers), live.markers(&now.markers))
+                        });
+                        let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
                         let context = crate::paragraph_patch_plan::PatchContext {
                             ordinal,
                             package_depth: self.package_depth.get(),
@@ -4884,22 +4973,13 @@ impl EditingDoc {
                                     .strip_prefix(cell.as_str())
                                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
                             }),
-                            seeded_markers: &was.markers,
-                            live_markers: &now.markers,
-                        };
-                        let Some(seeded) = was.segments.as_deref() else {
-                            unavailable();
-                            continue;
-                        };
-                        let Some(live) = now
-                            .segments
-                            .as_deref()
-                            .or_else(|| was.same_projection(now).then_some(seeded))
-                        else {
-                            unavailable();
-                            continue;
+                            seeded_markers: markers.as_ref().map_or(&was.markers, |(was, _)| was),
+                            live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
+                            page_numbers: numbers.as_deref().unwrap_or_default(),
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
+                            let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
+                            let proof = proven.as_ref().unwrap_or(proof);
                             crate::paragraph_patch_plan::diff_recorded_paragraph(
                                 seeded,
                                 live,
@@ -5063,6 +5143,8 @@ impl EditingDoc {
         }
         crate::sort::sort_by(&mut plan.touched_parts, &|left, right| left.0.cmp(&right.0));
         drop(live_units);
+        drop(states_units);
+        drop(states);
         drop(live);
         if self
             .source_index()
@@ -5071,9 +5153,154 @@ impl EditingDoc {
             self.save_story_states
                 .lock()
                 .unwrap()
-                .retain_patch_segments(seeded, &seeded_units);
+                .retain_patch_segments(opened, opened_units);
+        }
+        if let Some(page_numbers) = page_numbers {
+            *page_numbers = numbers;
         }
         plan
+    }
+}
+
+/// The new page numbers of the body part.
+#[derive(Default)]
+struct NumberEdits {
+    /// By source ordinal, for the paragraphs whose source holds each number in place.
+    numbers: BTreeMap<u32, Vec<S13PageNumber>>,
+    /// The same paragraphs by session key, as they were seeded but with the new numbers.
+    units: HashMap<String, UnitState>,
+    /// The session keys of the others.
+    unplaced: HashSet<String>,
+}
+
+impl NumberEdits {
+    fn read(source: &SourceIndex, seeded: &UnitIndex<'_>, live: &UnitIndex<'_>) -> Self {
+        let mut edits = Self::default();
+        let Some(part) = source.body_part() else {
+            return edits;
+        };
+        let xml = OnceCell::new();
+        for (&key, &(_, now)) in live.iter() {
+            // A paragraph without segments has those it was seeded with.
+            let Some(segments) = now.segments.as_deref() else {
+                continue;
+            };
+            let Some((&(_, was), ((index, ordinal), _))) = seeded.get(key).zip(source.view_of(key))
+            else {
+                continue;
+            };
+            if was.same_projection(now) || !std::ptr::eq(part, &source.parts[index]) {
+                continue;
+            }
+            let was_segments = was.segments.as_deref();
+            let Some((numbers, renumbered)) =
+                was_segments.and_then(|was| renumbered(was, segments))
+            else {
+                continue;
+            };
+            let placed = part
+                .backed
+                .get(&ordinal)
+                .is_some_and(|keys| keys.len() == 1)
+                && xml
+                    .get_or_init(|| source.part_xml(part).map(ParagraphPatchSource::new))
+                    .as_ref()
+                    .zip(part.occurrence(ordinal))
+                    .and_then(|(xml, occurrence)| xml.paragraph_xml(occurrence.tag.start))
+                    .is_some_and(|paragraph| numbers_in_place(paragraph, &numbers).is_some());
+            if !placed {
+                edits.unplaced.insert(key.to_owned());
+                continue;
+            }
+            let unit = with_numbers(was, renumbered, now, segments);
+            edits.numbers.insert(ordinal, numbers);
+            edits.units.insert(key.to_owned(), unit);
+        }
+        edits
+    }
+
+    fn plan(self, source: &SourceIndex) -> Option<S13PageNumbers> {
+        let part = source.body_part()?;
+        Some(S13PageNumbers {
+            part: part.path().to_owned(),
+            sha256: part.sha256.clone(),
+            paragraphs: self.numbers.into_iter().collect(),
+        })
+    }
+
+    /// `seeded` with the new numbers, a story that is `live` but for them as it is there.
+    fn states(
+        &self,
+        seeded: &HashMap<String, Arc<StoryState>>,
+        live: &HashMap<String, Arc<StoryState>>,
+    ) -> HashMap<String, Arc<StoryState>> {
+        let mut states = seeded.clone();
+        for (story, state) in &mut states {
+            let renumbered = |unit: &UnitState| self.units.get(unit.key.as_deref()?);
+            if !state.units.iter().any(|unit| renumbered(unit).is_some()) {
+                continue;
+            }
+            let units = state.units.iter();
+            let units: Vec<_> = units
+                .map(|unit| renumbered(unit).unwrap_or(unit).clone())
+                .collect();
+            let same = |now: &&Arc<StoryState>| {
+                now.root == state.root
+                    && now.comments == state.comments
+                    && now.units.len() == units.len()
+                    && now
+                        .units
+                        .iter()
+                        .zip(&units)
+                        .all(|(now, was)| was.same_projection(now))
+            };
+            *state = live.get(story).filter(same).cloned().unwrap_or_else(|| {
+                Arc::new(StoryState {
+                    root: state.root.clone(),
+                    fingerprint: state.fingerprint,
+                    comments: state.comments.clone(),
+                    units,
+                })
+            });
+        }
+        states
+    }
+}
+
+/// `was` with the segments `renumbered`, digested as `now` is where they are the same.
+fn with_numbers(
+    was: &UnitState,
+    renumbered: Vec<crate::StorySegment>,
+    now: &UnitState,
+    segments: &[crate::StorySegment],
+) -> UnitState {
+    let without_section = |segments: &[crate::StorySegment]| -> Vec<Vec<u8>> {
+        let mut entry = Vec::new();
+        let sections = segments.iter().map(|segment| {
+            let mut section = Vec::new();
+            segment_canonical(segment, &mut entry, &mut section);
+            section
+        });
+        sections.collect()
+    };
+    let mut projection = (*was.projection).clone();
+    if was.markers == now.markers {
+        let content = renumbered == segments;
+        if content {
+            projection.content_digest = now.content_digest;
+        }
+        if was.blocks == now.blocks {
+            if content {
+                projection.digest = now.digest;
+            }
+            if content || without_section(&renumbered) == without_section(segments) {
+                projection.section_digest = now.section_digest;
+            }
+        }
+    }
+    UnitState {
+        projection: Arc::new(projection),
+        segments: Some(renumbered),
     }
 }
 
@@ -6705,6 +6932,7 @@ mod tests {
             let plan = doc.paragraph_save_plan_with_local_provenance(
                 use_local_provenance,
                 &mut provenance_net,
+                None,
             );
             PART_XML_READS.with(|count| assert_eq!(count.get(), 1));
             assert_eq!(provenance_net, if use_local_provenance { 3 } else { 0 });

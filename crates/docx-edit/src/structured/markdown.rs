@@ -733,6 +733,28 @@ fn breaks_only(inlines: &[Inline]) -> bool {
             .all(|inline| matches!(inline.content, InlineKind::Break { .. }))
 }
 
+/// The link around `inline`, unless everything in it carries that link itself: links do not nest.
+fn outer_link(inline: &Inline) -> Option<&Link> {
+    let link = inline.link.as_ref()?;
+    (!repeats_link(&inline.content, link)).then_some(link)
+}
+
+fn repeats_link(content: &InlineKind, link: &Link) -> bool {
+    match content {
+        InlineKind::Field {
+            cached_result: CachedResult::Inline { inlines },
+            ..
+        }
+        | InlineKind::ContentControl { inlines, .. } => {
+            inlines.iter().all(|inline| match &inline.link {
+                Some(own) => own == link,
+                None => repeats_link(&inline.content, link),
+            })
+        }
+        _ => false,
+    }
+}
+
 /// Whether a quote writes `inline`. The label of a shape is often its automatic name.
 pub(super) fn quotable(inline: &Inline) -> bool {
     match &inline.content {
@@ -1576,7 +1598,7 @@ impl<'a> Renderer<'a> {
             }
             _ => body,
         };
-        if let Some(link) = &inline.link {
+        if let Some(link) = outer_link(inline) {
             text = self.html_link(text, link);
         }
         for revision in &inline.revisions {
@@ -1768,7 +1790,7 @@ impl<'a> Renderer<'a> {
             ),
             _ => body,
         };
-        if let Some(link) = &inline.link {
+        if let Some(link) = outer_link(inline) {
             text = match link_target(&link.href) {
                 None => {
                     self.lossy(UNLINKED);
@@ -2199,6 +2221,37 @@ mod tests {
             render(runs),
             render(vec![linked("ab", "#one", RevisionKind::Insertion), c, d])
         );
+    }
+
+    #[test]
+    fn a_linked_field_and_its_result_are_one_link() {
+        let target = || link("#_Toc1", None);
+        let linked = |inlines| Inline {
+            link: target(),
+            ..field(CachedResult::Inline { inlines })
+        };
+        for inlines in [
+            vec![linked(vec![text("42", target())])],
+            vec![linked(vec![text("42", None)])],
+            vec![linked(vec![control(vec![text("42", target())])])],
+        ] {
+            let (markdown, html) = render(inlines);
+            assert_eq!(markdown, "[42](#_Toc1)");
+            assert!(
+                html.contains(r##"<p><a href="#_Toc1">42</a></p>"##),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_beside_another_link_keeps_the_link_around_both() {
+        let other = hidden(text("B", link("#other", None)));
+        let around = Inline {
+            link: link("#_Toc1", None),
+            ..control(vec![text("A", None), other])
+        };
+        assert_eq!(render(vec![around]).0, "[A](#_Toc1)");
     }
 
     #[test]

@@ -800,7 +800,48 @@ function hyperlinkKey(attributes: Attrs): string | null {
   return link ? asString(link.href) || '' : null;
 }
 
+/** Fields standing for the runs of a page reference read from a hyperlink, with those runs as they save. */
+const linkedPageReferenceRuns = new WeakMap<ComplexField, Run[]>();
+
+/**
+ * The runs a page reference in a hyperlink was read from, with the text and look it shows now. In a
+ * tracked deletion, and in a tracked change without a link, that text alone: reading drops a field there.
+ */
+function savedPageReferenceRuns({ payload, attributes }: EmbedItem, format: RunFormatter): Run[] | undefined {
+  const source = asString(payload.linkRuns);
+  if (!source) return undefined;
+  let runs: Run[];
+  try {
+    runs = JSON.parse(source) as Run[];
+    if (!linkedPageReference(runs)) return undefined;
+  } catch {
+    return undefined;
+  }
+  const shown = createTextRun(asString(payload.displayText) || '', attributes, format);
+  const deleted = !attributes.ins && attributes.del && asObject(attributes.del)?.isMovePair !== true;
+  if (deleted || (!attributes.hyperlink && (attributes.ins || attributes.del))) return [shown];
+  const holdsText = (item: RunContent) => item.type === 'text';
+  const first = runs.findIndex(run => run.content.some(holdsText));
+  return runs.flatMap((run, index): Run[] => {
+    const at = run.content.findIndex(holdsText);
+    if (at < 0) return [run];
+    const part = (content: RunContent[]): Run[] => content.length > 0 ? [{ ...run, content }] : [];
+    return [
+      ...part(run.content.slice(0, at)),
+      ...(index === first ? [shown] : []),
+      ...part(run.content.slice(at).filter(item => !holdsText(item))),
+    ];
+  });
+}
+
 function fieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleField | ComplexField {
+  const field = storedFieldFromPayload(item, format);
+  const runs = field.type === 'complexField' ? savedPageReferenceRuns(item, format) : undefined;
+  if (runs) linkedPageReferenceRuns.set(field as ComplexField, runs);
+  return field;
+}
+
+function storedFieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleField | ComplexField {
   const { payload, attributes } = item;
   const fieldData = asString(payload.fieldData);
   if (fieldData && fieldData.length <= 2_000_000) {
@@ -815,7 +856,7 @@ function fieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleField | 
       ) {
         const displayMode = asString(payload.displayMode) as 'result' | 'code' | undefined;
         if (stored.fieldTree && displayMode) stored.fieldTree.displayMode = displayMode;
-        if (stored.type === 'complexField' && payload.spanningFieldProjection !== undefined) {
+        if (stored.type === 'complexField' && (item.projectedFieldLengths || payload.spanningFieldProjection !== undefined)) {
           projectedFieldLengths.set(stored, item.projectedFieldLengths ?? { live: 1, seeded: 1 });
         }
         return stored;
@@ -1438,7 +1479,7 @@ function addToHyperlink(
   if (item.kind === 'text') child = createTextRun(item.text, item.attributes, format);
   else if (item.embedKind === 'break') {
     child = { type: 'run', content: [{ type: 'break' }] };
-  } else if (item.embedKind === 'tab') child = { type: 'run', content: [{ type: 'tab' }] };
+  } else if (item.embedKind === 'tab') child = tabRun(item.attributes, format);
   else if (item.embedKind === 'horizontalRule') {
     child = horizontalRuleRun(item.payload, item.attributes, format);
   } else if (item.embedKind === 'image') child = imageRunFromPayload(item.payload);
@@ -1476,6 +1517,63 @@ function projectionSignature(items: InlineItem[]): string {
     } else normalized.push(item);
   }
   return stableStringify(normalized);
+}
+
+const isPageReference = (item: InlineItem): item is EmbedItem =>
+  item.kind === 'embed' && item.embedKind === 'field' && item.payload.fieldType === 'PAGEREF';
+
+/** `items` with their page references showing the numbers of `live`. */
+function withPageNumbers(items: InlineItem[], live: readonly EmbedItem[]): InlineItem[] {
+  let next = 0;
+  return items.map((item) => {
+    const shown = isPageReference(item) ? live[next++] : undefined;
+    if (!shown) return item;
+    const { displayText, fieldData } = shown.payload;
+    return { ...item, payload: { ...(item as EmbedItem).payload, displayText, fieldData } } as InlineItem;
+  });
+}
+
+/** `children` as they were read, with their page references showing `numbers`; one without a number stays as it is. */
+function renumbered<T extends FieldInlineContent | HyperlinkContent>(children: readonly T[], numbers: readonly (string | undefined)[]): T[] {
+  let next = 0;
+  let end = 0;
+  let number: string | undefined;
+  let text = '';
+  const run = (source: Run): Run => ({
+    ...source,
+    content: source.content.map((item) => {
+      if (item.type !== 'text' || !item.text) return item;
+      const shown = { ...item, text };
+      text = '';
+      return shown;
+    }),
+  });
+  const runs = children as readonly HyperlinkContent[];
+  return children.map((child, index): T => {
+    const reference = index < end ? undefined : linkedPageReference(runs, index);
+    if (reference) {
+      end = index + reference.runs;
+      number = numbers[next++];
+      text = number ?? '';
+    }
+    if (index < end) return child.type === 'run' && number !== undefined ? run(child) as T : child;
+    if (child.type === 'hyperlink') {
+      if (!child.structuredChildren) return { ...child, children: renumbered(child.children, numbers) };
+      const structuredChildren = renumbered(child.structuredChildren, numbers);
+      return { ...child, children: structuredChildren.filter(isPlainLinkChild), structuredChildren };
+    }
+    if (child.type !== 'simpleField' || child.fieldType !== 'PAGEREF') return child;
+    number = numbers[next++];
+    if (number === undefined) return child;
+    text = number;
+    const content = child.content.map((entry) => entry.type === 'run' ? run(entry) : entry);
+    const inline = content as FieldInlineContent[];
+    return {
+      ...child, content,
+      ...(child.structuredResult ? { structuredResult: { ...child.structuredResult, inline } } : {}),
+      ...(child.fieldTree ? { fieldTree: { ...child.fieldTree, result: { ...child.fieldTree.result, inline } } } : {}),
+    } as T;
+  });
 }
 
 function restoreProjectedFieldResults(
@@ -1517,9 +1615,12 @@ function restoreProjectedFieldResults(
     const projection = asObject(owner.payload.resultProjection);
     const originals = Array.isArray(projection?.children) ? projection.children : [];
     const replacements = new Map<number, FieldInlineContent[]>();
+    let edited = false;
     const currentGroups = groups.get(owner);
     const units = (length: number, item: InlineItem) => length + (item.kind === 'text' ? item.text.length : 1);
-    if (marked) {
+    const linked = [...(currentGroups?.values() ?? [])].flat()
+      .some(item => item.kind === 'embed' && item.payload.linkRuns !== undefined);
+    if (marked || linked) {
       const lengths = { live: 1, seeded: 1 };
       for (const group of currentGroups?.values() ?? []) {
         lengths.live = group.reduce(units, lengths.live);
@@ -1533,9 +1634,19 @@ function restoreProjectedFieldResults(
       const lengths = owner.projectedFieldLengths;
       if (lengths) lengths.seeded = (child.items as InlineItem[]).reduce(units, lengths.seeded);
       const current = currentGroups?.get(index) ?? [];
-      if (projectionSignature(current) === projectionSignature(child.items as InlineItem[])) continue;
-      const rebuilt = fieldInlineContent(buildParagraphContent(current, recovery, format));
+      const signature = projectionSignature(current);
+      if (signature === projectionSignature(child.items as InlineItem[])) continue;
       const original = index < 0 ? stored.structuredCode?.inline?.[-index - 1] : stored.structuredResult?.inline?.[index];
+      const references = current.filter(isPageReference);
+      if (original && signature === projectionSignature(withPageNumbers(child.items as InlineItem[], references))) {
+        const seeded = (child.items as InlineItem[]).filter(isPageReference);
+        const numbers = references.map(({ payload: { displayText } }, at) =>
+          displayText === seeded[at]?.payload.displayText ? undefined : asString(displayText) ?? '');
+        replacements.set(index, renumbered([original], numbers));
+        continue;
+      }
+      edited = true;
+      const rebuilt = fieldInlineContent(withPageReferenceRuns(buildParagraphContent(current, recovery, format)));
       if (original?.type === 'hyperlink' && rebuilt.length === 1 && rebuilt[0]?.type === 'hyperlink') {
         const link = { ...original, ...rebuilt[0], structuredChildren: rebuilt[0].structuredChildren };
         rebuilt[0] = marked ? restorePageReference(link, original) : link;
@@ -1554,7 +1665,9 @@ function restoreProjectedFieldResults(
       if (code) stored.fieldTree.code = { ...stored.fieldTree.code, inline: code };
     }
     stored.fieldResult = inline.flatMap((child) => child.type === 'run' ? [child]
-      : child.type === 'hyperlink' ? child.children.filter((entry): entry is Run => entry.type === 'run') : []);
+      : child.type === 'hyperlink' ? child.children.filter((entry): entry is Run => entry.type === 'run')
+      : child.type === 'simpleField' && (!edited || child.fieldType === 'PAGEREF')
+        ? child.content.filter((entry): entry is Run => entry.type === 'run') : []);
     owner.payload = { ...owner.payload, fieldData: JSON.stringify(stored) };
   }
   return remaining;
@@ -1572,6 +1685,32 @@ function isTrackedWrapper(content: ParagraphContent | undefined): content is Tra
     content?.type === 'moveFrom' ||
     content?.type === 'moveTo'
   );
+}
+
+/** Whether `child` stands in `children` of its hyperlink too, and not only in `structuredChildren`. */
+function isPlainLinkChild(child: { type: string }): child is Hyperlink['children'][number] {
+  return ['run', 'bookmarkStart', 'bookmarkEnd', 'rawXml'].includes(child.type);
+}
+
+/** `content` with each page reference read from a hyperlink written as its runs again. */
+function withPageReferenceRuns<T extends ParagraphContent | HyperlinkContent>(content: readonly T[]): T[] {
+  return content.flatMap((child): T[] => {
+    if (child.type === 'complexField') return (linkedPageReferenceRuns.get(child) as T[] | undefined) ?? [child];
+    if (child.type === 'hyperlink') {
+      const { structuredChildren, ...link } = child;
+      if (!structuredChildren?.some(entry => entry.type === 'complexField' && linkedPageReferenceRuns.has(entry))) {
+        return [child];
+      }
+      const children = withPageReferenceRuns(structuredChildren);
+      const plain = children.filter(isPlainLinkChild);
+      return [{
+        ...link, children: plain, ...(plain.length < children.length ? { structuredChildren: children } : {}),
+      } as T];
+    }
+    return isTrackedWrapper(child as ParagraphContent) || child.type === 'inlineSdt'
+      ? [{ ...child, content: withPageReferenceRuns((child as TrackedWrapper | InlineSdt).content as ParagraphContent[]) } as T]
+      : [child];
+  });
 }
 
 function buildParagraphContent(
@@ -2215,6 +2354,19 @@ function linkChildLength(child: HyperlinkContent): number {
     : 0;
 }
 
+/** The children of a hyperlink, with the runs of a page reference that seed as one unit as one entry. */
+function linkUnits(link: Hyperlink): { child: HyperlinkContent; shown?: Run }[] {
+  const children = link.structuredChildren ?? link.children;
+  let covered = 0;
+  return children.flatMap((child, index) => {
+    if (index < covered) return [];
+    const reference = linkedPageReference(children, index);
+    if (!reference) return [{ child }];
+    covered = index + reference.runs;
+    return [{ child, shown: reference.shown }];
+  });
+}
+
 /**
  * The story units projected content spans. Fields, controls and equations
  * are one embed each, with projected complex field children seeded ahead of it.
@@ -2224,10 +2376,7 @@ function paragraphContentLength(content: ParagraphContent): number {
     case 'run':
       return runTextLength(content);
     case 'hyperlink':
-      return (content.structuredChildren ?? content.children).reduce(
-        (sum, child) => sum + linkChildLength(child),
-        0
-      );
+      return linkUnits(content).reduce((sum, { child, shown }) => sum + (shown ? 1 : linkChildLength(child)), 0);
     case 'complexField': {
       const lengths = projectedFieldLengths.get(content);
       if (lengths) return lengths.live;
@@ -2537,7 +2686,11 @@ function sourceRuns(content: readonly ParagraphContent[], intoFields = false, li
         formatting: child.formatting,
       }];
     }
-    if (child.type === 'hyperlink') return sourceRuns(child.children as ParagraphContent[], intoFields, true);
+    if (child.type === 'hyperlink') {
+      return linkUnits(child).flatMap(unit =>
+        unit.shown ? [{ text: '\ufffc', formatting: unit.shown.formatting }]
+          : isPlainLinkChild(unit.child) ? sourceRuns([unit.child], intoFields, true) : []);
+    }
     if (isTrackedWrapper(child) || child.type === 'inlineSdt' || (intoFields && child.type === 'simpleField')) {
       return sourceRuns(child.content as ParagraphContent[], intoFields, linked);
     }
@@ -2824,6 +2977,8 @@ function paragraphFromStory(
         : { type: 'bookmarkEnd', id: boundary.id, position: { offset: boundary.offset } };
     });
   }
+
+  content = withPageReferenceRuns(content);
 
   const paragraph: Paragraph = {
     type: 'paragraph',
@@ -3803,6 +3958,59 @@ export function unlinkedTocEntryRuns(field: ComplexField): Run[] | undefined {
   return undefined;
 }
 
+/**
+ * The page reference whose runs start `children` of a hyperlink: as a field, the run its result
+ * shows, and how many runs it takes. One whose result is more than text of one look stays text.
+ * @internal
+ */
+export function linkedPageReference(
+  children: readonly HyperlinkContent[],
+  start = 0
+): { field: ComplexField; shown: Run; runs: number } | undefined {
+  let code = '';
+  let stage = '';
+  let fldLock = false;
+  let dirty = false;
+  const result: Run[] = [];
+  for (let index = start; index < children.length; index += 1) {
+    const run = children[index];
+    if (run.type !== 'run' || run.propertyChanges?.length || run.directionScopes?.length) return undefined;
+    for (const item of run.content) {
+      if (stage === '' && item.type === 'fieldChar' && item.charType === 'begin' && !item.formData) {
+        stage = 'begin';
+        fldLock = item.fldLock === true;
+        dirty = item.dirty === true;
+      } else if (stage === 'begin' && item.type === 'instrText') code += item.text;
+      else if (stage === 'begin' && item.type === 'fieldChar' && item.charType === 'separate') stage = 'separate';
+      else if (stage === 'separate' && item.type === 'text' && item.text) {
+        if (result.at(-1) !== run) result.push(run);
+      } else if (stage === 'separate' && item.type === 'fieldChar' && item.charType === 'end') stage = 'end';
+      else return undefined;
+    }
+    if (stage === '') return undefined;
+    if (stage !== 'end') continue;
+    const shown = result[0];
+    if (!shown || !/^\s*\\?PAGEREF(?![a-z0-9])/i.test(code) ||
+      result.some(run => !sameJson(run.formatting, shown.formatting))) return undefined;
+    const text = result.flatMap(run => run.content.flatMap(item => item.type === 'text' ? [item.text] : [])).join('');
+    return {
+      field: {
+        type: 'complexField', instruction: code.trim(), fieldType: 'PAGEREF', fieldCode: [],
+        fieldResult: [{
+          type: 'run', content: [{ type: 'text', text }],
+          ...(shown.formatting ? { formatting: shown.formatting } : {}),
+        }],
+        fieldTree: { version: 1, displayMode: 'result' },
+        ...(fldLock ? { fldLock } : {}),
+        ...(dirty ? { dirty } : {}),
+      },
+      shown,
+      runs: index - start + 1,
+    };
+  }
+  return undefined;
+}
+
 /** Whether a field embed's payload holds a complex field spanning paragraphs. */
 function payloadSpansParagraphs(payload: Attrs): boolean {
   const data = payload.fieldData;
@@ -3932,6 +4140,7 @@ function pageReferenceTabs(children: readonly HyperlinkContent[]): number[] | un
 }
 
 function restorePageReference(link: Hyperlink, source: Hyperlink): Hyperlink {
+  if (link.children.some(child => child.type === 'run' && child.content.some(item => item.type === 'fieldChar'))) return link;
   const live = (link.structuredChildren ?? link.children).map((child): HyperlinkContent => {
     if (child.type !== 'run' || !child.content.some(item => item.type === 'text' && item.text.includes('\t'))) return child;
     return { ...child, content: child.content.flatMap((item): RunContent[] => {
@@ -3990,7 +4199,7 @@ function restoreSpanningPageReferences(
     if (current?.type !== 'paragraph') continue;
     for (const field of spanningFields(block.content)) {
       if (current.content.some(child => child.type === 'complexField' &&
-        projectedFieldLengths.has(child) && child.instruction === field.instruction)) {
+        projectedFieldLengths.has(child) && spansParagraphs(child) && child.instruction === field.instruction)) {
         end = Math.max(end, index + parsedBlockCount(field.structuredCode) + parsedBlockCount(field.structuredResult));
       }
     }
@@ -5284,12 +5493,12 @@ class SaveContext {
     }));
     // Defensive recovery for malformed/legacy stories without a final pilcrow.
     if (items.length > 0) {
-      const trailing = buildParagraphContent(
+      const trailing = withPageReferenceRuns(buildParagraphContent(
         items,
         this.recovery(storyId),
         directFormatting,
         this.revisionIds
-      );
+      ));
       if (trailing.length > 0) {
         blocks.push({ type: 'paragraph', content: breaks.length ? [...pendingBreaks, ...trailing] : trailing });
         breaks = [];
