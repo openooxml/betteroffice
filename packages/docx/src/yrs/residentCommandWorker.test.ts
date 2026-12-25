@@ -6098,6 +6098,34 @@ test('text typed with a new caret style hints once, and paged export waits for i
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+for (const [name, kind, payload] of [
+  ['a deletion', 'deleteBackward', {}],
+  ['an emptied composition', 'insertText', { text: '', replaceBefore: 'a' }],
+] as const) test(`text retyped in a caret style hints again after ${name} took the first text away`, async () => {
+  const { worker, client, point } = await openWorker();
+  const hints: unknown[] = [];
+  const receive = worker.onmessage!;
+  worker.onmessage = event => {
+    if (event.data.ok && event.data.fontRequirementsHint) hints.push(event.data.fontRequirementsHint);
+    receive(event);
+  };
+  const keys = async () => (JSON.parse(await client.fontRequirements(LAYOUT)) as { key: string }[]).map(({ key }) => key);
+  try {
+    await client.edit(intent(1, 0, 'select', { selection: { anchor: point, focus: point } }));
+    await client.edit(intent(2, 0, 'toggleMark', { mark: { type: 'bold' } } as never));
+    await keys();
+    hints.length = 0;
+    const typed = await client.edit(intent(3, 0, 'insertText', { text: 'a' }));
+    expect(hints).toHaveLength(1);
+    const removed = await client.edit(intent(4, typed.version, kind, payload as never));
+    expect((await keys()).some(key => key.endsWith('|1|0'))).toBe(false);
+    hints.length = 0;
+    await client.edit(intent(5, removed.version, 'insertText', { text: 'b' }));
+    expect(hints).toHaveLength(1);
+    expect((await keys()).some(key => key.endsWith('|1|0'))).toBe(true);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 for (const coverage of [false, true]) test(`typing a character late in a paragraph that starts with an uncovered emoji hints when its run chain lacks it${coverage ? ' (coverage-only chain)' : ''}`, async () => {
   const text = `\u{1F600}${'\u05d0'.repeat(300)}`;
   const { worker, client, engine } = await openWorker({ bodyXml:

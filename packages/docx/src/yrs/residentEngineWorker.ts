@@ -582,10 +582,12 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
     const result = await applyCommand(prepared, context);
     const marks = result.editState?.storedMarks ? JSON.stringify(result.editState.storedMarks) : undefined;
-    const types = result.status === 'applied' && (kind === 'insertText' || kind === 'replaceSelection');
+    const applied = result.status === 'applied';
+    const types = applied && (kind === 'insertText' || kind === 'replaceSelection') && (payload as { text?: string }).text !== '';
     const typesNewMarks = types && marks !== undefined && marks !== typedMarks;
-    if (types || !marks) typedMarks = marks;
-    if (!fontRequirementsHinted && (typesNewMarks || (result.status === 'applied' && commandMayNeedNewFonts(kind, payload)) ||
+    if (types) typedMarks = marks;
+    else if (applied || !marks) typedMarks = undefined;
+    if (!fontRequirementsHinted && (typesNewMarks || (applied && commandMayNeedNewFonts(kind, payload)) ||
       (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {
       fontRequirementsHinted = true;
       reply({ id: 0, ok: true, fontRequirementsHint: { session: init.session, incarnation: init.incarnation, epoch: init.epoch } });
