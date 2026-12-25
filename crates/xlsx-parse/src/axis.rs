@@ -112,8 +112,7 @@ impl AxisMap {
 
     /// The current tracks from the first to the last of a source span, empty when it was deleted;
     /// `None` when a source track of another span lies between them, or when an edge of the span
-    /// was deleted next to an inserted track, which may have been inside or outside of it. A track
-    /// that takes the place of one pushed off the sheet counts as outside.
+    /// is gone and a track without a source lies next to it, which may belong to the span or not.
     pub(crate) fn hull(&self, source: Range<u32>) -> Option<Range<u32>> {
         if source == (0..self.limit) {
             return Some(source);
@@ -129,19 +128,14 @@ impl AxisMap {
                 let from = segment.source + first.saturating_sub(segment.current);
                 first < last && (from < source.start || from + (last - first) > source.end)
             });
+        let lost = |track: u32| self.current(track).is_none();
         let inserted = |track: u32| track < self.limit && self.source(track).is_none();
         let open = if kept == 0 {
             let next = self.current_at_or_after(source.end).unwrap_or(self.limit);
             next > 0 && inserted(next - 1)
         } else {
-            let own = self
-                .segments
-                .partition_point(|segment| segment.source < source.end);
-            let last = self.segments[own - 1];
-            let lost = last.source + last.len;
-            let first_lost = self.current(source.start).is_none();
-            let last_lost = lost < source.end && !self.has_evicted(lost..lost + 1);
-            (first_lost && start > 0 && inserted(start - 1)) || (last_lost && inserted(end))
+            (lost(source.start) && start > 0 && inserted(start - 1))
+                || (lost(source.end - 1) && inserted(end))
         };
         (!foreign && !open).then_some(start..end)
     }
@@ -447,16 +441,56 @@ mod tests {
             rows.delete(1, 1);
         });
         assert_eq!(replaced, None);
-        let to_the_end = follow("A2:A1048576", |rows| {
-            rows.insert(0, 1);
-            rows.delete(5, 1);
-        });
-        assert_eq!(to_the_end, at(&["A3:A1048575"]));
+        let to_the_end = follow("A2:A1048576", |rows| rows.insert(0, 1));
+        assert_eq!(to_the_end, at(&["A3:A1048576"]));
         let cut = follow("A2:A1048576", |rows| {
             rows.insert(3, 1);
             rows.delete(4, 1_048_572);
         });
         assert_eq!(cut, None);
+    }
+
+    /// Every run of three inserts and deletes on a sheet of six tracks, against ranges whose edges
+    /// each edit moves in turn.
+    #[test]
+    fn a_followed_span_is_where_the_edits_leave_it_or_unknown() {
+        type Spans = Vec<(Range<u32>, Range<u32>)>;
+        const LIMIT: u32 = 6;
+        fn check(map: &AxisMap, spans: &Spans, edits: u32) {
+            for (source, now) in spans {
+                if let Some(hull) = map.hull(source.clone()) {
+                    let gone = hull.is_empty() && now.is_empty();
+                    assert!(gone || hull == *now, "{source:?} {now:?} {map:?}");
+                }
+            }
+            if edits == 0 {
+                return;
+            }
+            let moved = |start: &dyn Fn(u32) -> u32, end: &dyn Fn(u32) -> u32| -> Spans {
+                let spans = spans.iter().cloned();
+                spans
+                    .map(|(source, now)| (source, start(now.start)..end(now.end)))
+                    .collect()
+            };
+            for (at, count) in (0..LIMIT).flat_map(|at| [(at, 1), (at, 2)]) {
+                let mut longer = map.clone();
+                longer.insert(at, count);
+                let pushed = |edge: u32| LIMIT.min(edge + count);
+                let start = |edge| if at <= edge { pushed(edge) } else { edge };
+                let end = |edge| if at < edge { pushed(edge) } else { edge };
+                check(&longer, &moved(&start, &end), edits - 1);
+                if at + count <= LIMIT {
+                    let mut shorter = map.clone();
+                    shorter.delete(at, count);
+                    let pulled = |edge: u32| edge - edge.saturating_sub(at).min(count);
+                    check(&shorter, &moved(&pulled, &pulled), edits - 1);
+                }
+            }
+        }
+        let spans = (0..LIMIT).flat_map(|start| (start + 1..=LIMIT).map(move |end| start..end));
+        let spans = spans.filter(|span| *span != (0..LIMIT));
+        let spans = spans.map(|span| (span.clone(), span)).collect();
+        check(&AxisMap::identity(LIMIT), &spans, 3);
     }
 
     #[test]

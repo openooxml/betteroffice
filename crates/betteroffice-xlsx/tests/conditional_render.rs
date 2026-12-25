@@ -582,6 +582,19 @@ fn a_color_scale_follows_edits_of_blank_rows_and_takes_numbers_typed_into_them()
     book.apply_ops(vec![delete], options).unwrap();
     assert_eq!(fills(&book), [""; 8]);
     assert_eq!(fills(&open("A1:A3 B:B")), [""; 8]);
+
+    let mut book = open("A1:A8");
+    let delete = |at| Op::DeleteRows {
+        sheet,
+        at,
+        count: 1,
+    };
+    for edit in [insert(7), delete(8), insert(3), delete(7)] {
+        assert!(book.apply_ops(vec![edit], options).unwrap().applied);
+    }
+    book.edit_cell(sheet, CellRef::new(7, 0), "20", options)
+        .unwrap();
+    assert_eq!(fills(&book), [""; 8]);
 }
 
 #[test]
@@ -719,7 +732,7 @@ fn an_undecidable_color_scale_withholds_only_the_fill_of_cells_with_numbers() {
     for (reason, sqref, scale) in [
         ("volatile", "A1:A2", random),
         ("unparsable", "A1:A2", garbled),
-        ("overlapping", "A1:A2 A2", certain),
+        ("overlapping", "A1:A2 B1 A2", certain),
     ] {
         let book = workbook(
             &[("A1", "1"), ("A2", "text")],
