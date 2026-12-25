@@ -1137,6 +1137,9 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                 };
                 let scale = rule.rule_type == "colorScale";
                 let ranges = if scale {
+                    if ranges.len() < group.sqref.split_whitespace().count() {
+                        return None;
+                    }
                     let axes = axes.get(sheet.0 as usize)?.as_ref()?;
                     axes.follow_ranges(&ranges)?
                 } else {

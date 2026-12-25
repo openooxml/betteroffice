@@ -579,6 +579,7 @@ fn a_color_scale_follows_edits_of_blank_rows_and_takes_numbers_typed_into_them()
     };
     book.apply_ops(vec![delete], options).unwrap();
     assert_eq!(fills(&book), [""; 8]);
+    assert_eq!(fills(&open("A1:A3 B:B")), [""; 8]);
 }
 
 #[test]

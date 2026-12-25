@@ -112,7 +112,8 @@ impl AxisMap {
 
     /// The current tracks from the first to the last of a source span, empty when it was deleted;
     /// `None` when a source track of another span lies between them, or when an edge of the span
-    /// was deleted next to an inserted track, which may have been inside or outside of it.
+    /// was deleted next to an inserted track, which may have been inside or outside of it. A track
+    /// that takes the place of one pushed off the sheet counts as outside.
     pub(crate) fn hull(&self, source: Range<u32>) -> Option<Range<u32>> {
         if source == (0..self.limit) {
             return Some(source);
@@ -128,17 +129,21 @@ impl AxisMap {
                 let from = segment.source + first.saturating_sub(segment.current);
                 first < last && (from < source.start || from + (last - first) > source.end)
             });
-        let deleted = |track: u32| self.current(track).is_none();
         let inserted = |track: u32| track < self.limit && self.source(track).is_none();
-        let unclear = if kept == 0 {
+        let open = if kept == 0 {
             let next = self.current_at_or_after(source.end).unwrap_or(self.limit);
             next > 0 && inserted(next - 1)
         } else {
-            let first = start > 0 && deleted(source.start) && inserted(start - 1);
-            let last = source.end < self.limit && deleted(source.end - 1) && inserted(end);
-            first || last
+            let own = self
+                .segments
+                .partition_point(|segment| segment.source < source.end);
+            let last = self.segments[own - 1];
+            let lost = last.source + last.len;
+            let first_lost = self.current(source.start).is_none();
+            let last_lost = lost < source.end && !self.has_evicted(lost..lost + 1);
+            (first_lost && start > 0 && inserted(start - 1)) || (last_lost && inserted(end))
         };
-        (!foreign && !unclear).then_some(start..end)
+        (!foreign && !open).then_some(start..end)
     }
 
     fn ranges(segments: &[Segment], source: Range<u32>) -> Vec<Range<u32>> {
@@ -447,6 +452,11 @@ mod tests {
             rows.delete(5, 1);
         });
         assert_eq!(to_the_end, at(&["A3:A1048575"]));
+        let cut = follow("A2:A1048576", |rows| {
+            rows.insert(3, 1);
+            rows.delete(4, 1_048_572);
+        });
+        assert_eq!(cut, None);
     }
 
     #[test]
