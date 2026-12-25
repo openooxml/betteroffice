@@ -80,6 +80,7 @@ export function usePeerlessContextMenu(run: PeerlessPresentation | null, command
               (next.shapeId === hit.shapeId || hit.shapeId.startsWith(`${next.shapeId}:`));
           };
           if (!ready()) void run.store.dispatch({ kind: 'selectObject', payload: { frame: frame.frame, shapeId: hit.shapeId,
+            ...point, scale: bounds.width / frame.displayList.width,
             inputTime: performance.now(), undoGroup: 'selection' } }).catch(() => {});
         }
       } else {

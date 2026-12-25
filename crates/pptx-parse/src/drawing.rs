@@ -837,8 +837,11 @@ fn parse_shape_children(
 }
 
 /// Moves the text of a `dsp:sp` into an unpainted shape at its `dsp:txXfrm`,
-/// whose rotation adds to the shape's own.
+/// whose rotation adds to the shape's own. A vertical flip turns text by 180°.
 fn take_diagram_label(element: &XmlElement, shape: &mut Shape) -> Option<Shape> {
+    if element.name != "dsp:sp" {
+        return None;
+    }
     let mut transform = parse_transform(Some(element.child("txXfrm")?));
     if transform.width <= 0 || transform.height <= 0 {
         return None;
@@ -849,7 +852,9 @@ fn take_diagram_label(element: &XmlElement, shape: &mut Shape) -> Option<Shape> 
             .any(|paragraph| !paragraph.runs.is_empty())
     };
     let text = shape.text.take_if(has_text)?;
-    transform.rotation_deg = (transform.rotation_deg + shape.base.transform.rotation_deg) % 360.0;
+    let own = &shape.base.transform;
+    let flipped = if own.flip_v { 180.0 } else { 0.0 };
+    transform.rotation_deg = (transform.rotation_deg + own.rotation_deg + flipped) % 360.0;
     Some(Shape {
         base: ShapeBase {
             id: shape.base.id,

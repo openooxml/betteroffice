@@ -42,6 +42,7 @@ export function findShape(shapes: ShapeSnapshot[], shapeId: string): ShapeSnapsh
 
 /** The shape a drawn id belongs to. SmartArt draws its parts as `<frame id>:<index>`. */
 export function findDrawnShape(shapes: ShapeSnapshot[], shapeId: string): ShapeSnapshot | null {
+  if (typeof shapeId !== 'string') return null;
   for (const shape of shapes) {
     if (shape.id === shapeId || shape.kind === 'graphicFrame' && shapeId.startsWith(`${shape.id}:`)) return shape;
     const child = findDrawnShape(shape.children, shapeId);

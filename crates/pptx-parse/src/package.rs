@@ -2336,6 +2336,8 @@ mod tests {
                 r#"<dsp:txXfrm rot="-5400000"><a:off x="10" y="20"/><a:ext cx="300" cy="50"/></dsp:txXfrm>"#,
             ),
             shape(""),
+            shape(r#"<dsp:txXfrm><a:off x="10" y="20"/><a:ext cx="300" cy="50"/></dsp:txXfrm>"#)
+                .replace(r#"rot="5400000""#, r#"rot="10800000" flipV="1""#),
         ]
         .concat();
         for (path, bytes) in &mut parts {
@@ -2355,9 +2357,11 @@ mod tests {
             ShapeNode::Shape(body),
             ShapeNode::Shape(label),
             ShapeNode::Shape(whole),
+            _,
+            ShapeNode::Shape(flipped),
         ] = package.diagram_drawings[0].shapes.as_slice()
         else {
-            panic!("the first shape splits in two and the second stays whole");
+            panic!("the shapes with a box for their text split in two");
         };
         assert_eq!(body.base.transform.rotation_deg, 90.0);
         assert!(body.text.is_none());
@@ -2373,14 +2377,15 @@ mod tests {
         assert!(style.fill.is_none() && style.line.is_none());
         assert_eq!(label.fill.as_ref().unwrap().fill_type, "none");
         assert!(whole.text.is_some());
+        assert_eq!(flipped.base.transform.rotation_deg, 0.0);
 
-        // The label is part of its shape, so the drawing costs three shapes.
+        // A label is part of its shape, so the drawing costs four shapes.
         let slides = package.slides.iter().map(|slide| &slide.shapes);
         let layouts = package.layouts.iter().map(|layout| &layout.shapes);
         let masters = package.masters.iter().map(|master| &master.shapes);
         let around = slides.chain(layouts).chain(masters);
         let limits = ParseLimits {
-            max_shapes: around.map(|shapes| count_shapes(shapes)).sum::<usize>() + 3,
+            max_shapes: around.map(|shapes| count_shapes(shapes)).sum::<usize>() + 4,
             ..ParseLimits::default()
         };
         let package = parse_pptx_with_limits(&bytes, &limits).unwrap();

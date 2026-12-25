@@ -599,12 +599,16 @@ export function registerPresentationCommandHandlers(
     const geometry = authoritativeGeometry(slideId);
     if (!shape || shape.id !== shapeId || !geometry) return null;
     const ids = new Set<string>();
+    const artwork: string[] = [];
     function collect(shape: ShapeSnapshot): void {
       ids.add(shape.id);
+      // A frame in a group is placed by the group, so only its drawn parts tell where it is.
+      if (shape.kind === 'graphicFrame' && !slide!.shapes.includes(shape)) artwork.push(`${shape.id}:`);
       for (const child of shape.children) collect(child);
     }
     collect(shape);
-    const rectangles = geometry.hits.filter((entry) => entry.primitive.shapeId && ids.has(entry.primitive.shapeId))
+    const rectangles = geometry.hits.filter(({ primitive: { shapeId } }) => shapeId &&
+      (ids.has(shapeId) || artwork.some((prefix) => shapeId.startsWith(prefix))))
       .map((entry) => transformedRect(entry.transforms, { x: entry.primitive.x, y: entry.primitive.y,
         width: entry.primitive.w, height: entry.primitive.h }));
     const rect = effectiveShapeRect(shape);
@@ -1235,10 +1239,13 @@ export function registerPresentationCommandHandlers(
       if (composition) return 'invalid-composition';
       if ('shapeId' in command.payload) {
         if (typeof command.payload.shapeId !== 'string') return 'invalid-payload';
+        const { shapeId } = command.payload;
         const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
-        const shape = slide && findDrawnShape(slide.shapes, command.payload.shapeId);
-        const object = shape ? selectedObject(tag.slideId, shape.id) : null;
-        return object ? { kind: 'object', object, part: shape!.id !== command.payload.shapeId } : 'bad-target';
+        const shape = slide && findDrawnShape(slide.shapes, shapeId);
+        const part = shape?.id !== shapeId;
+        // Only a press, which sends its point too, reaches a frame through its SmartArt.
+        const object = shape && (!part || 'x' in command.payload) ? selectedObject(tag.slideId, shape.id) : null;
+        return object ? { kind: 'object', object, part } : 'bad-target';
       }
       const { x, y, scale } = command.payload;
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale) || scale <= 0) return 'invalid-payload';

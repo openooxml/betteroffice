@@ -150,9 +150,22 @@ test('a click on a SmartArt part selects and moves its frame', async () => {
     expect(moved.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
     expect(frame().x).toBe(x + 95250);
     const menu = await session.command(moved, 3, { kind: 'selectObject', payload: {
-      ...input, frame: moved.frame, shapeId: `${id}:0`,
+      ...input, frame: moved.frame, shapeId: `${id}:0`, x: 135, y: 320, scale: 1,
     } });
     expect(menu.selection).toMatchObject({ kind: 'object', shapeId: id });
+  } finally { await session.dispose(); }
+});
+
+test('a shape edit without an id is refused on a slide with SmartArt', async () => {
+  const session = await open(await smartArtDeck());
+  try {
+    const { slideId, shapeId } = session.story;
+    const refused = await session.command(session.state, 1, { kind: 'invoke', payload: {
+      ...input, method: 'removeShape', args: [slideId, undefined] } });
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+    const removed = await session.command(refused, 2, { kind: 'invoke', payload: {
+      ...input, method: 'removeShape', args: [slideId, shapeId] } });
+    expect(removed.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
   } finally { await session.dispose(); }
 });
 
@@ -162,7 +175,9 @@ test('SmartArt in a group and in a copied slide answers for its own object', asy
   const slide = await source.file(part)!.async('string');
   source.file(part, slide.replace('<p:graphicFrame>', `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="4" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
     <p:grpSpPr><a:xfrm><a:off x="952500" y="2857500"/><a:ext cx="2857500" cy="1905000"/><a:chOff x="952500" y="2857500"/><a:chExt cx="2857500" cy="1905000"/></a:xfrm></p:grpSpPr><p:graphicFrame>`)
-    .replace('</p:graphicFrame>', '</p:graphicFrame></p:grpSp>'));
+    .replace('</p:graphicFrame>', `</p:graphicFrame><p:sp><p:nvSpPr><p:cNvPr id="5" name="Caption"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="952500" y="4857750"/><a:ext cx="952500" cy="190500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      <a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:spPr></p:sp></p:grpSp>`));
   for (const [name, bytes] of [['Diagram', await smartArtDeck()],
     ['Group', await source.generateAsync({ type: 'uint8array' })]] as const) {
     const session = await open(bytes);
@@ -174,7 +189,10 @@ test('SmartArt in a group and in a copied slide answers for its own object', asy
       expect(copied.frame?.slideId).toBe(session.handle().snapshot().slides[1]!.id);
       const press = { ...input, x: 125, y: 320, scale: 1 };
       const copy = await session.command(copied, 2, { kind: 'selectObject', payload: { ...press, frame: copied.frame } });
-      expect(copy.selection).toMatchObject({ kind: 'object', shapeId: shape(1).id });
+      if (copy.selection?.kind !== 'object') throw new Error('Object selection required');
+      expect(copy.selection.shapeId).toBe(shape(1).id);
+      const { x, y, width, height } = copy.selection.bounds;
+      expect([x, y, width, height].map(Math.round)).toEqual([100, 300, 300, name === 'Group' ? 230 : 200]);
       const back = await session.command(copy, 3, { kind: 'activateSlide', payload: { slideId: session.story.slideId } });
       const first = await session.command(back, 4, { kind: 'selectObject', payload: { ...press, frame: back.frame } });
       expect(first.selection).toMatchObject({ kind: 'object', shapeId: original });
@@ -202,7 +220,10 @@ test('SmartArt selected by its artwork moves but does not resize, selected by it
       return state.outcomes[0];
     };
     const press = { x: 125, y: 320, scale: 1 };
-    for (const target of [press, { shapeId: `${id}:0` }]) {
+    const part = { shapeId: `${id}:0` };
+    state = await session.command(state, ++seq, { kind: 'selectObject', payload: { ...input, frame: state.frame, ...part } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'bad-target' });
+    for (const target of [press, { ...press, ...part }]) {
       const object = await select(target);
       expect(object.canResize).toBe(false);
       expect(await halve(object)).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
