@@ -333,7 +333,7 @@ fn read1_n3_reserves_ids_without_parsing_note_targets() {
         max_xml_text_bytes: 16_384,
         ..docx_parse::ParseLimits::default()
     };
-    seed_from_docx_with_generation_and_limits(&doc, &bytes, "read1-n3", &limits).unwrap();
+    seed_from_docx_with_generation_and_limits(&doc, &bytes, "read1-n3", &limits, true).unwrap();
     suggest_insertion(&doc, "41:2");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="11" w:author="Ada""#), "{xml}");
