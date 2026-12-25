@@ -65,24 +65,23 @@ pub fn parse_tab_stops_from_paragraph_properties(
     (!stops.is_empty()).then_some(stops)
 }
 
-/// Overlay stops by position, keeping clear markers that also suppress implicit stops.
+/// The stops of a paragraph or style over those it inherits: a direct entry, `clear` included,
+/// replaces only the inherited ones at its own position. Clear markers stay in the result
+/// because they also suppress implicit stops.
 pub fn cascade_tab_stops<T: Clone>(
     inherited: &[T],
     direct: &[T],
     position: impl Fn(&T) -> Option<f64>,
 ) -> Vec<T> {
-    let mut stops: Vec<_> = inherited
+    let mut own: Vec<f64> = direct.iter().filter_map(&position).collect();
+    own.sort_by(f64::total_cmp);
+    let mut stops: Vec<(f64, &T)> = inherited
         .iter()
-        .chain(direct)
-        .rev()
-        .filter_map(|tab| {
-            position(tab)
-                .filter(|p| p.is_finite())
-                .map(|pos| (pos, tab))
-        })
+        .filter_map(|tab| Some((position(tab)?, tab)))
+        .filter(|(at, _)| own.binary_search_by(|own| own.total_cmp(at)).is_err())
+        .chain(direct.iter().filter_map(|tab| Some((position(tab)?, tab))))
         .collect();
     stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-    stops.dedup_by(|a, b| a.0 == b.0);
     stops.into_iter().map(|(_, tab)| tab.clone()).collect()
 }
 

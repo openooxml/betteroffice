@@ -1714,6 +1714,20 @@ mod tests {
         assert_eq!(stops[0].position, 300.0);
         assert_eq!(stops[1].alignment, "clear");
         assert_eq!(stops[2].leader.as_deref(), Some("dot"));
+
+        let replaced =
+            parse(r#"<w:tab w:pos="4800" w:val="clear"/><w:tab w:pos="4800" w:val="decimal"/>"#);
+        let effective = merge_paragraph_formatting(Some(&parent), Some(&replaced)).unwrap();
+        let stops: Vec<_> = effective
+            .tabs
+            .iter()
+            .flatten()
+            .map(|stop| (stop.position, stop.alignment.as_str()))
+            .collect();
+        assert_eq!(
+            stops,
+            [(600.0, "left"), (4800.0, "clear"), (4800.0, "decimal")]
+        );
     }
 
     #[test]

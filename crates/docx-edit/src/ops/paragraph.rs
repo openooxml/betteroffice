@@ -923,15 +923,7 @@ impl EditingDoc {
         let Some(source) = self.source_metadata().filter(|_| !gone.is_empty()) else {
             return;
         };
-        let style = match target.map.get(txn, "pStyle") {
-            Some(Out::Any(Any::String(style))) => Some(style),
-            _ => None,
-        };
-        let styled = source
-            .story_styles(&target.story_id)
-            .paragraph_defaults(style.as_deref(), None)
-            .remove(TABS)
-            .and_then(|tabs| crate::seed::any_from_value(tabs).ok());
+        let styled = style_tab_stops(&source, txn, &target.story_id, &target.map);
         let mut cleared = tab_stop_positions(styled.as_ref());
         cleared.retain(|pos| gone.contains(pos));
         if cleared.is_empty() {
@@ -2699,6 +2691,39 @@ fn read_tab_stops<T: ReadTxn>(map: &MapRef, txn: &T) -> Vec<Any> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The tab stops the paragraph has from its style and the document defaults.
+fn style_tab_stops<T: ReadTxn>(
+    source: &crate::seed::SourceMetadata,
+    txn: &T,
+    story_id: &str,
+    map: &MapRef,
+) -> Option<Any> {
+    let style = match map.get(txn, "pStyle") {
+        Some(Out::Any(Any::String(style))) => Some(style),
+        _ => None,
+    };
+    source
+        .story_styles(story_id)
+        .paragraph_defaults(style.as_deref(), None)
+        .remove(TABS)
+        .and_then(|tabs| crate::seed::any_from_value(tabs).ok())
+}
+
+/// Lays the direct tab stops of the pilcrow over those of its style.
+pub(super) fn inherit_tab_stops(
+    source: &crate::seed::SourceMetadata,
+    txn: &mut TransactionMut<'_>,
+    story_id: &str,
+    map: &MapRef,
+) {
+    let Some(Any::Array(styled)) = style_tab_stops(source, txn, story_id, map) else {
+        return;
+    };
+    let stops =
+        docx_parse::tabs::cascade_tab_stops(&styled, &read_tab_stops(map, txn), existing_pos);
+    map.insert(txn, TABS, Any::Array(Arc::from(stops)));
 }
 
 fn sort_tab_stops(stops: &mut [Any]) {

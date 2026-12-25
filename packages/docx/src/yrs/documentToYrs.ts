@@ -39,6 +39,7 @@ import type {
 } from '../types/document';
 import { ensureHexPrefix, resolveColorToHex } from '../utils/colorResolver';
 import { resolveThemeFont } from '../utils/fontResolver';
+import { cascadeTabStops } from '../utils/paragraphFormattingMerge';
 import { mergeStyleRunFormatting, mergeTextFormatting } from '../utils/textFormattingMerge';
 import {
   cellOuterEdges,
@@ -1555,7 +1556,7 @@ function paragraphAttrs(
       : hanging ?? inheritedHanging ?? false;
     attrs.borders = formatting?.borders ?? stylePpr?.borders ?? null;
     attrs.shading = formatting?.shading ?? stylePpr?.shading ?? null;
-    attrs.tabs = formatting?.tabs ?? stylePpr?.tabs ?? null;
+    attrs.tabs = formatting?.tabs ? cascadeTabStops(stylePpr?.tabs, formatting.tabs) : stylePpr?.tabs ?? null;
     attrs.pageBreakBefore = formatting?.pageBreakBefore ?? stylePpr?.pageBreakBefore ?? null;
     attrs.keepNext = formatting?.keepNext ?? stylePpr?.keepNext ?? null;
     attrs.keepLines = formatting?.keepLines ?? stylePpr?.keepLines ?? null;
