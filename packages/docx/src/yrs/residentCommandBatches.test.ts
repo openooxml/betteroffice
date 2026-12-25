@@ -88,6 +88,49 @@ test('a page break batch refuses a table cell', async () => {
   }
 }, TIMEOUT);
 
+test('refreshPageNumbers renumbers contents entries as one undo step and then changes nothing', async () => {
+  const begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>';
+  const separate = '<w:r><w:fldChar w:fldCharType="separate"/></w:r>';
+  const end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+  const field = (value: string) => `${begin}<w:r><w:instrText xml:space="preserve"> PAGEREF Chapter \\h </w:instrText></w:r>${separate}<w:r><w:t>${value}</w:t></w:r>${end}`;
+  const simple = (value: string) => `<w:fldSimple w:instr=" PAGEREF Chapter \\h "><w:r><w:t>${value}</w:t></w:r></w:fldSimple>`;
+  const link = `<w:hyperlink w:anchor="Chapter" w:history="1"><w:r><w:t>Chapter</w:t></w:r><w:r><w:tab/></w:r>${field('99')}</w:hyperlink>`;
+  const bodyXml = `<w:p>${begin}<w:r><w:instrText xml:space="preserve"> TOC \\h </w:instrText></w:r>${separate}${link}</w:p><w:p>${simple('98')}${end}</w:p>` +
+    '<w:p><w:bookmarkStart w:id="0" w:name="Chapter"/><w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>';
+  const arm = await openCommandEngine([], { bodyXml });
+  expect(arm.engine.isInContents('body', arm.engine.paragraphs('body')[0]!.paraId)).toBe(true);
+  expect(arm.engine.isInContents('body', arm.engine.paragraphs('body')[2]!.paraId)).toBe(false);
+  const numbers = () => arm.engine.storySegments('body').flatMap((segment) =>
+    segment.kind === 'embed' && segment.payload.fieldType === 'PAGEREF' ? [segment.payload.displayText] : []);
+  expect(numbers()).toEqual(['99', '98']);
+  const refreshCommand = command(arm, 'refreshPageNumbers', {});
+  const refreshed = execute(arm, refreshCommand);
+  expect(refreshed.status).toBe('applied');
+  expect(refreshed.editState?.pageNumbers).toEqual({ seq: refreshCommand.seq, result: { ok: true, changed: 2 } });
+  expect(numbers()).toEqual(['1', '1']);
+  const version = arm.engine.proposalEngine.version();
+  const again = execute(arm, command(arm, 'refreshPageNumbers', {}));
+  expect(again.status).toBe('noop');
+  expect(again.editState?.pageNumbers?.result).toEqual({ ok: true, changed: 0 });
+  expect(arm.engine.proposalEngine.version()).toBe(version);
+  expect(snapshot(arm).canUndo).toBe(true);
+  execute(arm, command(arm, 'undo', {}));
+  expect(numbers()).toEqual(['99', '98']);
+  execute(arm, command(arm, 'redo', {}));
+  expect(numbers()).toEqual(['1', '1']);
+  const refresh = arm.engine.refreshPageNumbers;
+  arm.engine.refreshPageNumbers = () => ({ ok: false, reason: 'unsettled' });
+  const unsettled = execute(arm, command(arm, 'refreshPageNumbers', {}));
+  expect(unsettled.status).toBe('noop');
+  expect(unsettled.editState?.pageNumbers?.result).toEqual({ ok: false, reason: 'unsettled' });
+  arm.engine.refreshPageNumbers = refresh;
+  arm.state.readOnly = true;
+  const before = snapshot(arm);
+  const refused = execute(arm, command(arm, 'refreshPageNumbers', {}));
+  expect(refused).toMatchObject({ status: 'refused', reason: 'read-only' });
+  expect(snapshot(arm)).toEqual(before);
+}, TIMEOUT);
+
 test('ordered_batches_return_receipts_and_preserve_atomicity_history_and_readonly', async () => {
   const arm = await openCommandEngine(['Seed']);
   const paraId = arm.state.selection!.focus.paraId;

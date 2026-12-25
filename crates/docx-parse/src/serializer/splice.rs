@@ -944,6 +944,28 @@ pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str
         .collect()
 }
 
+/// The [`dropped_structure`] of a save that changes only run formatting, or the field character
+/// that fields written in front of it have passed.
+pub(crate) fn dropped_by_formatting(source: &str, written: &str) -> Vec<&'static str> {
+    let fields_ahead = |xml: &str| {
+        let (mut fields, mut link) = (0u32, false);
+        for tag in tags(xml).unwrap_or_default() {
+            match tag.name {
+                "w:hyperlink" if !tag.empty => link = !tag.end,
+                "w:fldChar" if !link => return fields,
+                "w:fldChar" | "w:fldSimple" if !tag.end => fields += 1,
+                _ => {}
+            }
+        }
+        0
+    };
+    let mut dropped = dropped_structure(source, written);
+    if dropped.is_empty() && fields_ahead(source) < fields_ahead(written) {
+        dropped.push("w:fldChar");
+    }
+    dropped
+}
+
 /// The elements a story part written from the model alone holds fewer of than its `source`: those
 /// [`reported_anywhere`], and any other lost outside paragraphs. One that only moved is not among
 /// them, and parts whose roots differ in name are not compared.
@@ -1067,7 +1089,7 @@ fn reference_revisions<'a>(xml: &'a str, tags: &[Tag<'a>]) -> Vec<ReferenceRevis
 /// `w:ins` or `w:del` of `source` whose runs hold note references and nothing else, or without
 /// such a revision, the [`base_dropped_revisions`].
 fn dropped_by_format_edit(source: &str, written: &str) -> Vec<&'static str> {
-    let mut dropped = dropped_structure(source, written);
+    let mut dropped = dropped_by_formatting(source, written);
     let source_tags = tags(source).unwrap_or_default();
     let revisions = reference_revisions(source, &source_tags);
     let names = if revisions.is_empty() {
@@ -1436,7 +1458,7 @@ pub(crate) fn format_edit<'a>(
     let source_tags = tags(source).unwrap_or_default();
     let revisions = reference_revisions(source, &source_tags);
     if revisions.is_empty() {
-        let dropped = dropped_structure(source, written);
+        let dropped = dropped_by_formatting(source, written);
         return if !dropped.is_empty() {
             Err(dropped)
         } else if !tracks_note_reference(&source_tags)
@@ -1455,7 +1477,7 @@ pub(crate) fn format_edit<'a>(
     for (range, bytes) in replacements.into_iter().rev() {
         restored.replace_range(range, &source[bytes]);
     }
-    let dropped = dropped_structure(source, &restored);
+    let dropped = dropped_by_formatting(source, &restored);
     if !dropped.is_empty() {
         return Err(dropped);
     }
@@ -3023,6 +3045,69 @@ pub(crate) fn splice_section_story_part(
     super::section_patch::restore_sections(source, serialized, &spliced, recorded)
 }
 
+fn cell_slots(xml: &str) -> Option<Vec<(&str, Range<usize>)>> {
+    let pos = xml_positions(xml)?;
+    let starts = |at| {
+        pos.paragraphs
+            .partition_point(|&p| pos.elements[p].1.start < at)
+    };
+    let mut slots = Vec::new();
+    for &(name, ref span, parent) in &pos.elements {
+        let parent = parent.map(|p| pos.elements[p].0);
+        match name {
+            "w:tbl" if parent == Some("w:body") => {}
+            "w:tr" if parent == Some("w:tbl") => {}
+            "w:tc" if parent == Some("w:tr") => {}
+            "w:ins" | "w:del" if parent == Some("w:trPr") => return None,
+            "w:tbl" | "w:tr" | "w:tc" | "w:cellIns" | "w:cellDel" | "w:cellMerge"
+            | "w:trPrChange" | "w:tcPrChange" | "w:gridBefore" | "w:gridAfter" | "w:gridSpan"
+            | "w:vMerge" | "w:hMerge" | "w:sdt" => return None,
+            _ => continue,
+        }
+        slots.push((name, starts(span.start)..starts(span.end)));
+    }
+    Some(slots)
+}
+
+pub(super) fn bind_cells(
+    source: &str,
+    serialized: &str,
+    part: &S13SplicedPart,
+    recorded: &mut RecordedParagraphs,
+) -> Option<()> {
+    let before = cell_slots(source)?;
+    let after = cell_slots(serialized)?;
+    if !part.table_patches.is_empty() || before.iter().map(|s| s.0).ne(after.iter().map(|s| s.0)) {
+        return None;
+    }
+    let entries = recorded_entries(serialized, recorded)?;
+    let mut keys = HashSet::new();
+    let mut wanted = part.replaced.iter().peekable();
+    let order = recorded.order.iter_mut().enumerate();
+    let additions = order.filter(|(_, ordinal)| ordinal.is_none());
+    let mut slots = additions.zip(&mut recorded.inserted);
+    for ((name, old), (_, new)) in before.into_iter().zip(after) {
+        if name == "w:tc"
+            && old.len() == 1
+            && let Some((ordinal, key)) = wanted.next_if(|p| p.0 as usize == old.start)
+        {
+            if key.is_empty() || !keys.insert(key) || new.is_empty() {
+                return None;
+            }
+            for (offset, p) in new.enumerate() {
+                let i = entries[p]?;
+                let ((_, slot), xml) = slots.find(|((at, _), _)| *at == i)?;
+                if offset == 0 {
+                    *slot = Some(*ordinal);
+                    recorded.written.insert(*ordinal, std::mem::take(xml));
+                }
+            }
+        }
+    }
+    recorded.inserted.retain(|xml| !xml.is_empty());
+    wanted.next().is_none().then_some(())
+}
+
 fn splice_story_part_inner(
     source: &str,
     serialized: &str,
@@ -3042,7 +3127,7 @@ fn splice_story_part_inner(
     let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
     let source: &str = &source;
     let inserted = placed(recorded, &part.inserted)?;
-    let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+    let mut changed: BTreeSet<u32> = part.changed.iter().copied().collect();
     let mut recording = Cow::Borrowed(recorded);
     for (&ordinal, xml) in patched {
         if !changed.contains(&ordinal) {
@@ -3062,13 +3147,18 @@ fn splice_story_part_inner(
     }
     let recorded = recording.as_ref();
     let written = &recorded.written;
-    let removed: BTreeSet<u32> = part.removed.iter().copied().collect();
-    if written.len() != part.paragraphs.len()
+    let mut removed: BTreeSet<u32> = part.removed.iter().copied().collect();
+    for (old, _) in &part.replaced {
+        if !removed.remove(old) || !changed.insert(*old) || part.format_only.contains(old) {
+            return None;
+        }
+    }
+    if written.len() != part.paragraphs.len() + part.replaced.len()
         || part
             .paragraphs
             .iter()
             .any(|ordinal| !written.contains_key(ordinal))
-        || removed.len() != part.removed.len()
+        || removed.len() + part.replaced.len() != part.removed.len()
         || removed.iter().any(|ordinal| written.contains_key(ordinal))
     {
         return None;
@@ -3927,6 +4017,7 @@ pub(crate) fn splice_source_direct(
     replace_reasons: &mut Vec<String>,
 ) -> Option<String> {
     if recorded.conflict
+        || !part.replaced.is_empty()
         || !part.table_patches.is_empty()
         || recorded.written.len() != part.paragraphs.len()
         || part
@@ -4285,6 +4376,7 @@ mod tests {
             removed: edit.removed.to_vec(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         let assignments = assignments
@@ -4479,6 +4571,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         let none = BTreeMap::new();
@@ -4708,6 +4801,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         assert_eq!(
@@ -4777,6 +4871,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         splice_source_direct(
@@ -4816,6 +4911,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         assert!(crate::xml::reads_as_written(source.as_bytes()));
@@ -4932,6 +5028,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         assert_eq!(
@@ -5368,6 +5465,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         assert_eq!(
@@ -5414,6 +5512,7 @@ mod tests {
                 removed: Vec::new(),
                 paragraph_patches: Vec::new(),
                 legacy_paragraphs: Vec::new(),
+                replaced: Vec::new(),
                 table_patches: Vec::new(),
             };
             for edge in [cell, table.as_str()] {
@@ -5498,6 +5597,7 @@ mod tests {
                 removed: Vec::new(),
                 paragraph_patches: Vec::new(),
                 legacy_paragraphs: Vec::new(),
+                replaced: Vec::new(),
                 table_patches: Vec::new(),
             };
             assert!(
@@ -5537,6 +5637,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         let mut reasons = Vec::new();
@@ -5579,6 +5680,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         let mut reasons = Vec::new();
@@ -5755,6 +5857,27 @@ mod tests {
             &revision("del", 1, &styled_reference("footnote")),
             &revision("del", 1, &format!("{}{text}", bare_reference("footnote"))),
         );
+    }
+
+    #[test]
+    fn format_edit_keeps_the_source_when_a_page_reference_passes_the_field_opened_before_it() {
+        let open = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
+        let link = |field: &str| {
+            format!(
+                "<w:ins w:id=\"1\" w:author=\"A\"><w:hyperlink w:anchor=\"a\">{field}</w:hyperlink></w:ins>"
+            )
+        };
+        for line in [link("<w:fldSimple w:instr=\"PAGEREF a\"/>"), link(open)] {
+            let source = format!("<w:p>{open}{line}</w:p>");
+            let written = format!("<w:p>{line}{open}</w:p>");
+            assert_eq!(format_edit(&source, &written).unwrap_err(), ["w:fldChar"]);
+            assert!(dropped_structure(&source, &written).is_empty());
+            for (head, tail) in [(open, ""), ("", open)] {
+                let source = format!("<w:p>{head}{HEAD}{line}{tail}</w:p>");
+                let written = format!("<w:p>{head}{BOLD_HEAD}{line}{tail}</w:p>");
+                assert_eq!(format_edit(&source, &written).unwrap(), written);
+            }
+        }
     }
 
     #[test]
@@ -6364,6 +6487,169 @@ mod tests {
             .find(|(path, _)| path == "word/document.xml")
             .unwrap();
         (String::from_utf8(xml).unwrap(), warnings)
+    }
+
+    #[test]
+    fn cell_replacement_preserves_every_byte_outside_the_paragraph() {
+        let source = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14">"#,
+            r#"<w:body>"#,
+            r#"<w:p w14:paraId="10000001" w14:textId="20000001"><w:r><w:t>Supplier questionnaire</w:t></w:r><w:r><w:rPr><w:noProof/></w:rPr><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>"#,
+            r#"<wp:anchor distT="45720" distB="45720" distL="114300" distR="114300" simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>"#,
+            r#"<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>"#,
+            r#"<wp:extent cx="2743200" cy="457200"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="1" name="Text Box 1"/>"#,
+            r#"<wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">"#,
+            r#"<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2743200" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>"#,
+            r#"<wps:txbx><w:txbxContent><w:p><w:r><w:t>Box title</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr rot="0" vert="horz" wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" anchor="t" anchorCtr="0"><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>"#,
+            r#"<mc:Fallback><w:pict><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>"#,
+            r##"<v:shape id="Text Box 1" o:spid="_x0000_s1026" type="#_x0000_t202" style="position:absolute;margin-left:0;margin-top:0;width:3in;height:36pt;z-index:251659264">"##,
+            r#"<v:textbox><w:txbxContent><w:p><w:r><w:t>Box title</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>"#,
+            r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>"#,
+            r#"<w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>"#,
+            r#"<w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
+            r#"<w:p w14:paraId="10000006" w14:textId="20000006"><w:r><w:t>Spacer.</w:t></w:r></w:p>"#,
+            r#"<w:p w14:paraId="10000005" w14:textId="20000005"><w:r><w:rPr><w:b/></w:rPr><w:lastRenderedPageBreak/><w:t>End of form.</w:t></w:r></w:p>"#,
+            r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>"#,
+            r#"</w:body>"#,
+            r#"</w:document>"#,
+        );
+        let (before, after) = source.split_once("<w:p/>").unwrap();
+        for count in [1, 3] {
+            let saved = saved_document(
+                source,
+                |blocks| {
+                    let cells = &mut blocks[1]["rows"][0]["cells"];
+                    cells[0]["content"] = json!(
+                        (0..count)
+                            .map(|n| json!({"type": "paragraph", "content": [
+                                {"type": "run", "content": [
+                                    {"type": "text", "text": format!("Answer {n}")}
+                                ]}
+                            ]}))
+                            .collect::<Vec<_>>()
+                    );
+                },
+                Some(json!({
+                    "paragraphs": [0, 4, 5], "removed": [3], "replaced": [[3, "7:1"]],
+                    "inserted": vec![S13SpliceAnchor::After(3); count - 1],
+                })),
+            );
+            let answer = saved
+                .strip_prefix(before)
+                .unwrap()
+                .strip_suffix(after)
+                .unwrap();
+            let paragraphs = paragraph_occurrences(answer).unwrap();
+            assert_eq!(paragraphs.len(), count);
+            for (n, paragraph) in paragraphs.iter().enumerate() {
+                let xml = &answer[paragraph_span(answer, paragraph).unwrap()];
+                assert!(xml.contains(&format!(">Answer {n}</w:t>")), "{xml}");
+            }
+        }
+    }
+
+    #[test]
+    fn cell_replacements_patch_the_corresponding_cells_in_order() {
+        let source = body(concat!(
+            r#"<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/><w:gridCol/></w:tblGrid>"#,
+            r#"<w:tr w:rsidR='00112233'><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc>"#,
+            r#"<w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>"#,
+            r#"<w:tc><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        ));
+        for columns in [&[0usize][..], &[1], &[2], &[0, 2]] {
+            let mut expected = source.clone();
+            let mut replaced = Vec::new();
+            for &column in columns {
+                let text = ["A", "B", "C"][column];
+                let old = format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+                expected = expected.replace(&old, &format!("{{{text}}}"));
+                replaced.push((column, format!("1:{column}")));
+            }
+            let kept: Vec<_> = (0..3).filter(|n| !columns.contains(n)).collect();
+            let mut saved = saved_document(
+                &source,
+                |blocks| {
+                    for &column in columns {
+                        let p = &mut blocks[0]["rows"][0]["cells"][column]["content"][0];
+                        *p = new_paragraph(p, &format!("1000000{column}"), &format!("New{column}"));
+                    }
+                },
+                Some(json!({"paragraphs": kept, "removed": columns, "replaced": replaced})),
+            );
+            for &column in columns.iter().rev() {
+                let p = &paragraph_occurrences(&saved).unwrap()[column];
+                let span = paragraph_span(&saved, p).unwrap();
+                assert!(saved[span.clone()].contains(&format!(">New{column}</w:t>")));
+                saved.replace_range(span, ["{A}", "{B}", "{C}"][column]);
+            }
+            assert_eq!(saved, expected);
+        }
+    }
+
+    #[test]
+    fn invalid_cell_replacements_write_the_whole_part() {
+        let source = body(concat!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid>"#,
+            r#"<w:tr w:rsidR='00112233'><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p>"#,
+            r#"</w:tc></w:tr></w:tbl>"#,
+        ));
+        let edit = |blocks: &mut Vec<serde_json::Value>| {
+            let p = &mut blocks[0]["rows"][0]["cells"][0]["content"][0];
+            *p = new_paragraph(p, "00000010", "new");
+        };
+        let plan = json!({"removed": [0], "replaced": [[0, "7:1"]]});
+        let whole = saved_document(&source, edit, None);
+        for bad in [
+            json!({"removed": [0], "replaced": [[1, "7:1"]]}),
+            json!({"removed": [0], "replaced": [[0, "7:1"], [0, "7:2"]]}),
+            json!({"removed": [0], "replaced": [[0, ""]]}),
+            json!({"removed": [0], "replaced": [[0, "7:1"]], "formatOnly": [0]}),
+            json!({"replaced": [[0, "7:1"]]}),
+        ] {
+            assert_eq!(saved_document(&source, edit, Some(bad)), whole);
+        }
+        for (at, extra) in [
+            (
+                "<w:tr w:rsidR='00112233'>",
+                "<w:trPr><w:ins w:id='2'/></w:trPr>",
+            ),
+            (
+                "<w:tr w:rsidR='00112233'>",
+                "<w:trPr><w:gridBefore w:val='1'/></w:trPr>",
+            ),
+            ("<w:tc>", "<w:tcPr><w:cellIns w:id='1'/></w:tcPr>"),
+            ("<w:tc>", "<w:tcPr><w:gridSpan w:val='2'/></w:tcPr>"),
+            ("<w:tc>", "<w:tcPr><w:vMerge w:val='restart'/></w:tcPr>"),
+            ("</w:p>", "<w:p/>"),
+            (
+                "</w:p>",
+                "<w:sdt><w:sdtContent><w:p/></w:sdtContent></w:sdt>",
+            ),
+            ("</w:p>", "<w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"),
+            ("<w:tc>", "<!-- retained -->"),
+        ] {
+            let xml = source.replace(at, &format!("{at}{extra}"));
+            assert_eq!(
+                saved_document(&xml, edit, Some(plan.clone())),
+                saved_document(&xml, edit, None),
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_splice_plans_omit_empty_replacements() {
+        let part: S13SplicedPart = serde_json::from_value(json!({
+            "part": "word/document.xml", "sha256": "", "paragraphs": [0]
+        }))
+        .unwrap();
+        assert!(
+            serde_json::to_value(part)
+                .unwrap()
+                .get("replaced")
+                .is_none()
+        );
     }
 
     /// A body paragraph, then a table whose first column merges its two rows, then a paragraph:
@@ -7043,6 +7329,7 @@ mod tests {
             removed: removed.to_vec(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         let patched: BTreeMap<u32, String> = patched
@@ -7786,6 +8073,7 @@ mod tests {
             removed: Vec::new(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         [
@@ -8810,6 +9098,7 @@ mod tests {
             removed: removed.to_vec(),
             paragraph_patches: Vec::new(),
             legacy_paragraphs: Vec::new(),
+            replaced: Vec::new(),
             table_patches: Vec::new(),
         };
         let none = BTreeMap::new();

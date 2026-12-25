@@ -2209,8 +2209,13 @@ pub(crate) fn escape_stray_ampersands(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> 
     // Stray ampersands are repaired only in UTF-8 or ASCII input.
     let mut output: Option<Vec<u8>> = None;
     let mut start = 0;
+    let mut semicolon = 0;
     for index in memchr::memchr_iter(b'&', xml) {
-        if is_entity_reference(&xml[index..]) {
+        if semicolon <= index {
+            semicolon =
+                memchr::memchr(b';', &xml[index..]).map_or(xml.len(), |offset| index + offset);
+        }
+        if semicolon < xml.len() && is_entity_body(&xml[index + 1..semicolon]) {
             continue;
         }
         let output = output.get_or_insert_with(|| Vec::with_capacity(xml.len()));
@@ -2231,17 +2236,8 @@ pub(crate) fn is_legal_xml_character(character: char) -> bool {
         || matches!(character as u32, 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
 }
 
-fn is_entity_reference(input: &[u8]) -> bool {
-    if input.len() < 3 || input[0] != b'&' {
-        return false;
-    }
-    let Some(end) = input.iter().position(|byte| *byte == b';') else {
-        return false;
-    };
-    if end < 2 {
-        return false;
-    }
-    let body = &input[1..end];
+/// The bytes between `&` and `;`.
+fn is_entity_body(body: &[u8]) -> bool {
     if let Some(decimal) = body.strip_prefix(b"#") {
         if let Some(hex) = decimal
             .strip_prefix(b"x")
@@ -2251,7 +2247,7 @@ fn is_entity_reference(input: &[u8]) -> bool {
         }
         return !decimal.is_empty() && decimal.iter().all(u8::is_ascii_digit);
     }
-    body[0].is_ascii_alphabetic()
+    body.first().is_some_and(u8::is_ascii_alphabetic)
         && body
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':'))
@@ -2918,11 +2914,37 @@ mod tests {
         assert_eq!(properties.children_named("w", "shadow").count(), 2);
     }
 
+    fn is_entity_reference_scalar(input: &[u8]) -> bool {
+        if input.len() < 3 || input[0] != b'&' {
+            return false;
+        }
+        let Some(end) = input.iter().position(|byte| *byte == b';') else {
+            return false;
+        };
+        if end < 2 {
+            return false;
+        }
+        let body = &input[1..end];
+        if let Some(decimal) = body.strip_prefix(b"#") {
+            if let Some(hex) = decimal
+                .strip_prefix(b"x")
+                .or_else(|| decimal.strip_prefix(b"X"))
+            {
+                return !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit);
+            }
+            return !decimal.is_empty() && decimal.iter().all(u8::is_ascii_digit);
+        }
+        body[0].is_ascii_alphabetic()
+            && body.iter().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b':')
+            })
+    }
+
     fn escape_stray_ampersands_scalar(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         let mut output: Option<Vec<u8>> = None;
         let mut index = 0;
         while index < xml.len() {
-            if xml[index] != b'&' || is_entity_reference(&xml[index..]) {
+            if xml[index] != b'&' || is_entity_reference_scalar(&xml[index..]) {
                 if let Some(output) = &mut output {
                     output.push(xml[index]);
                 }
@@ -2934,6 +2956,32 @@ mod tests {
             index += 1;
         }
         output.map_or(std::borrow::Cow::Borrowed(xml), std::borrow::Cow::Owned)
+    }
+
+    #[test]
+    fn ampersand_repair_matches_scalar_on_token_combinations() {
+        const TOKENS: [&[u8]; 13] = [
+            b"&", b";", b"#", b"&#", b"&#x", b"&#X", b"&a;", b"a", b"1", b"g", b".", b" ", b"\xff",
+        ];
+        for length in 0..=4 {
+            for number in 0..TOKENS.len().pow(length) {
+                let mut rest = number;
+                let mut bytes = Vec::new();
+                for _ in 0..length {
+                    bytes.extend_from_slice(TOKENS[rest % TOKENS.len()]);
+                    rest /= TOKENS.len();
+                }
+                let repaired = escape_stray_ampersands(&bytes);
+                let scalar = escape_stray_ampersands_scalar(&bytes);
+                let text = String::from_utf8_lossy(&bytes);
+                assert_eq!(repaired, scalar, "{text:?}");
+                assert_eq!(
+                    matches!(repaired, std::borrow::Cow::Borrowed(_)),
+                    matches!(scalar, std::borrow::Cow::Borrowed(_)),
+                    "{text:?}"
+                );
+            }
+        }
     }
 
     #[test]
