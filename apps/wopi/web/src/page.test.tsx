@@ -48,7 +48,7 @@ mock.module("../../../../shared/editor-host/Editor", () => ({
       transport.connect();
       const api: EditorApi = {
         hasPendingUpdates: () => hasPendingUpdates(), flushPendingInput: (options) => flush(options), whenReady: () => whenReady(),
-        encodeStateVector: async () => Uint8Array.of(0), serialize: () => serialize(),
+        encodeStateVector: async () => Uint8Array.of(7), encodeStateAsUpdate: async () => Uint8Array.of(8), serialize: () => serialize(),
         focus() {}, print() {},
       };
       props.onReady(api);
@@ -1673,7 +1673,7 @@ test("another person's structural edit is announced ready only after local input
   const h = await mount(false, "xlsx");
   let flushed!: () => void;
   flush = () => new Promise((resolve) => { flushed = resolve; });
-  await act(async () => { h.send("structurePending", { own: false }); await flushEvents(); });
+  await act(async () => { h.send("structurePending", { own: false, attempt: 1 }); await flushEvents(); });
   expect(h.calls.filter((path) => path.endsWith("/structure-ready"))).toHaveLength(0);
   await act(async () => { flushed(); await flushEvents(); });
   expect(h.calls.filter((path) => path.endsWith("/structure-ready"))).toHaveLength(1);
@@ -1711,9 +1711,31 @@ test("Close leaves an editor that stopped, unless the server misses edits", asyn
   }
 });
 
+test("Close first warns when an editor stopped after input it may not have turned into an edit", async () => {
+  const h = await mount(false, "xlsx");
+  const main = h.view.container.querySelector("main")!;
+  const stop = () => act(async () => { mounts[0]!.onError(Object.assign(new Error("stopped"), { code: "worker-session-failed" })); await flushEvents(); });
+  main.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  await stop();
+  await act(async () => { await expect(h.loaded.actions.close!()).rejects.toThrow("inputMayBeLost"); });
+  expect(h.view.getByRole("alert").textContent).toMatch(/typed last may not be saved/);
+  expect(h.calls.some((path) => path.endsWith("/close"))).toBe(false);
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+});
+
+test("Close does not warn about input that a save has sent", async () => {
+  const h = await mount(false, "xlsx");
+  h.view.container.querySelector("main")!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  await act(async () => { await h.loaded.actions.save!(); });
+  await act(async () => { mounts[0]!.onError(Object.assign(new Error("stopped"), { code: "worker-session-failed" })); await flushEvents(); });
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+});
+
 test("an edit made after the server had everything is kept as a copy", async () => {
   const h = await mount(false, "xlsx");
-  await act(async () => { h.send("structurePending", { own: false, ops: [{ type: "insertRows", sheet: 0, at: 0, count: 1 }] }); await flushEvents(); });
+  await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops: [{ type: "insertRows", sheet: 0, at: 0, count: 1 }] }); await flushEvents(); });
   expect(h.calls.filter((path) => path.endsWith("/structure-ready"))).toHaveLength(1);
   await act(async () => { mounts[0]!.onLocalUpdate!(); publish(Uint8Array.of(0, 0)); await flushEvents(); });
   await act(async () => { h.send("rejoinRequired", { reason: "structure" }); await flushEvents(); });
@@ -1726,7 +1748,7 @@ test("a reconnection ends the wait for someone else's structural edit", async ()
   const main = h.view.container.querySelector("main")!;
   const cell = { row: 4, col: 0 };
   mounts[0]!.workbookPosition!.current = { sheet: "Data", index: 0, selection: { anchor: cell, focus: cell } };
-  await act(async () => { h.send("structurePending", { own: false, ops: [{ type: "insertRows", sheet: 0, at: 0, count: 1 }] }); await flushEvents(); });
+  await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops: [{ type: "insertRows", sheet: 0, at: 0, count: 1 }] }); await flushEvents(); });
   expect(main.inert).toBe(true);
   await act(async () => { h.snapshotEvent(true, null); await flushEvents(); });
   expect(main.inert).toBe(false);
@@ -1808,6 +1830,25 @@ test("a file that did not open shows why, with a Close button", async () => {
   expect(messages).toEqual(["UI_Close"]);
 });
 
+test("a page that failed after joining leaves the session before it closes", async () => {
+  const h = await mount(false, "xlsx");
+  h.failSource();
+  await act(async () => { h.send("rejoinRequired", { reason: "sourceChanged" }); await flushEvents(); });
+  await act(flushEvents);
+  expect(h.view.getByRole("alert").textContent).toContain("503");
+  let left!: () => void;
+  h.setCloseRequest(() => new Promise((resolve) => { left = () => resolve(Response.json({ closed: true })); }));
+  const uiClose = () => h.messages.filter((message) => message.MessageId === "UI_Close").length;
+  await act(async () => { h.view.getByRole("button", { name: "Close" }).click(); await flushEvents(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+  expect(uiClose()).toBe(0);
+  await act(async () => { left(); await flushEvents(); });
+  expect(uiClose()).toBe(1);
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+  expect(uiClose()).toBe(2);
+});
+
 test("a file taken by another application offers the edits as a download once, and then closes", async () => {
   const h = await mount(false, "xlsx");
   const serialized = mock(async () => Uint8Array.of(5));
@@ -1826,7 +1867,7 @@ test("a file taken by another application offers the edits as a download once, a
     expect(h.calls.some((path) => path.endsWith("/close"))).toBe(false);
     await act(async () => { await h.loaded.actions.close!(); });
     expect(serialized).toHaveBeenCalledTimes(1);
-    expect(h.closeBodies).toEqual([{ downloaded: true }]);
+    expect(h.closeBodies).toEqual([{ downloaded: { stateVector: "Bw==", deletions: "CA==" } }]);
   } finally {
     click.mockRestore();
   }
@@ -1857,7 +1898,7 @@ test("another person's structural edit waits for a typing pause, then moves the 
     const ops = [{ type: "insertRows", sheet: 0, at: 2, count: 1 }];
     const press = () => main.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     press();
-    await act(async () => { h.send("structurePending", { own: false, ops }); await flushEvents(); });
+    await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops }); await flushEvents(); });
     now += 1400;
     press();
     now += 100;
@@ -1871,7 +1912,7 @@ test("another person's structural edit waits for a typing pause, then moves the 
     expect(ready()).toBe(0);
     expect(main.inert).toBe(false);
 
-    await act(async () => { h.send("structurePending", { own: false, ops }); await flushEvents(); });
+    await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops }); await flushEvents(); });
     expect(ready()).toBe(1);
     expect(main.inert).toBe(true);
     await act(async () => { h.send("rejoinRequired", { reason: "structure" }); await flushEvents(); });

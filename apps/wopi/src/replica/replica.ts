@@ -17,6 +17,7 @@ import {
   type WorkbookHandle,
   type YrsSession,
 } from "./engines";
+import type { CopyState } from "../baseline";
 import type { CheckFileInfo } from "../host/client";
 import { hasTooManyCells } from "./xlsxSize";
 
@@ -39,6 +40,8 @@ export interface ServerReplica {
   encodeStateVector(): Uint8Array;
   encodeStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
   applyUpdate(update: Uint8Array): ApplyResult;
+  /** Whether a copy of the document in `state` has every edit of this replica. */
+  isContainedIn(state: CopyState): boolean;
   joinPayload(): JoinPayload;
   save(): Promise<SaveResult>;
   onLocalUpdate(listener: (update: Uint8Array) => void): () => void;
@@ -306,6 +309,21 @@ export class Replica implements ServerReplica {
     this.#assertAlive();
     if (update.length === 0) return { accepted: true };
     return this.#applyNow(stripFingerprint(update));
+  }
+
+  isContainedIn(state: CopyState): boolean {
+    this.#assertAlive();
+    try {
+      const known = decodeStateVector(state.stateVector.slice());
+      const deleted = decodeUpdate(stripFingerprint(state.deletions.slice())).ds.clients;
+      const { vector, deletions } = this.#checkpoint();
+      for (const [client, clock] of decodeStateVector(vector.slice())) {
+        if ((known.get(client) ?? 0) < clock) return false;
+      }
+      return residualDeletions(deletions, [deleted]).size === 0;
+    } catch {
+      return false;
+    }
   }
 
   #applyNow(update: Uint8Array): ApplyResult {

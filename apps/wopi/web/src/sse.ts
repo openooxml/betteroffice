@@ -50,7 +50,7 @@ export type SessionEvent =
   | { type: "viewOnly"; reason: string }
   | { type: "writable"; canWrite: boolean }
   | { type: "rejoinRequired"; reason: string }
-  | { type: "structurePending"; own: boolean; ops: XlsxStructuralOp[] }
+  | { type: "structurePending"; own: boolean; ops: XlsxStructuralOp[]; attempt: number }
   | { type: "structureEnded" }
   | { type: "tokenExpiring"; expiresAt: number | null }
   | { type: "closed" };
@@ -81,7 +81,9 @@ export function toSessionEvent(raw: SseEvent): SessionEvent | null {
     case "rejoinRequired":
       return { type: "rejoinRequired", reason: typeof data.reason === "string" ? data.reason : "" };
     case "structurePending":
-      return { type: "structurePending", own: data.own === true, ops: Array.isArray(data.ops) ? data.ops as XlsxStructuralOp[] : [] };
+      return typeof data.attempt === "number"
+        ? { type: "structurePending", own: data.own === true, ops: Array.isArray(data.ops) ? data.ops as XlsxStructuralOp[] : [], attempt: data.attempt }
+        : null;
     case "structureEnded":
       return { type: "structureEnded" };
     case "tokenExpiring":

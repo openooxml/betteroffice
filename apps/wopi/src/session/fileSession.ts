@@ -4,6 +4,7 @@ import type { CheckFileInfo, HostClient } from "../host/client";
 import { WopiHostError } from "../host/errors";
 import { redactText } from "../host/redact";
 import { blankDocument } from "../blank";
+import type { CopyState } from "../baseline";
 import { OpenError, openServerReplica, type Format, type JoinPayload, type ServerReplica } from "../replica/replica";
 import { electLeader } from "./leader";
 import { UserSession } from "./userSession";
@@ -61,7 +62,7 @@ export interface FileSessionEvents {
   conflict: { name: string; url?: string; copyName: string; copyUrl?: string };
   viewOnly: { reason: ViewOnlyReason };
   rejoinRequired: { reason: "sourceChanged" | "structure" };
-  structurePending: { by: string; ops: StructureOp[] };
+  structurePending: { by: string; ops: StructureOp[]; attempt: number };
   structureEnded: Record<string, never>;
   writable: Record<string, never>;
   journalBroken: { kind: "writeFailed" };
@@ -226,6 +227,8 @@ export class FileSession {
   #applyingUpdate = false;
   #checkingSource = false;
   #structureWait: { missing: Set<string>; done: () => void } | null = null;
+  /** Numbers the structural edits, so that a late answer to one does not count for the next. */
+  #structureAttempt = 0;
 
   constructor(deps: FileSessionDeps) {
     this.#deps = deps;
@@ -1339,17 +1342,17 @@ export class FileSession {
   }
 
   /**
-   * Removes a user and runs the departure policy. An editor who downloaded the edits that a changed
-   * file cannot take releases the session, so that the file can be opened again.
+   * Removes a user and runs the departure policy. An editor who downloaded all the edits that a
+   * changed file cannot take releases the session, so that the file can be opened again.
    */
-  leave(userId: string, options: { downloaded?: boolean } = {}): Promise<void> {
-    return this.#enqueue(() => this.#leaveInternal(userId, options.downloaded === true));
+  leave(userId: string, options: { downloaded?: CopyState | null } = {}): Promise<void> {
+    return this.#enqueue(() => this.#leaveInternal(userId, options.downloaded));
   }
 
-  async #leaveInternal(userId: string, downloaded = false): Promise<void> {
+  async #leaveInternal(userId: string, downloaded?: CopyState | null): Promise<void> {
     const user = this.#users.get(userId);
     if (!user) throw new SessionError("unknownUser", "unknown user");
-    if (downloaded && user.canWrite && this.#viewOnlyReason === "externalChange" && this.#replica) {
+    if (downloaded && user.canWrite && this.#viewOnlyReason === "externalChange" && this.#replica?.isContainedIn(downloaded)) {
       this.#savedVersion = Math.max(this.#savedVersion, this.#replica.version);
       this.#firstDirtyAt = null;
       this.#unsavedLeavers.clear();
@@ -1405,7 +1408,8 @@ export class FileSession {
       if (this.#format !== "xlsx") throw new SessionError("unsupportedFormat", "not a workbook");
       if (!user.canWrite || this.viewOnly) throw new SessionError("notAllowed", "read only");
       if (baselineGeneration !== this.#baselineGeneration) throw new SessionError("stale", "the workbook was reopened");
-      this.#emit("structurePending", { by: userId, ops });
+      this.#structureAttempt += 1;
+      this.#emit("structurePending", { by: userId, ops, attempt: this.#structureAttempt });
       let applied = false;
       try {
         await this.#waitForEditors(userId);
@@ -1449,8 +1453,9 @@ export class FileSession {
     });
   }
 
-  /** A user has sent all input before a structural edit and takes no more. */
-  structureReady(userId: string): void {
+  /** A user has sent all input before structural edit `attempt` and takes no more. */
+  structureReady(userId: string, attempt: number): void {
+    if (attempt !== this.#structureAttempt) return;
     const wait = this.#structureWait;
     if (wait?.missing.delete(userId) && wait.missing.size === 0) wait.done();
   }

@@ -25,9 +25,10 @@ async function open(h: Harness, tokens: string[]) {
   for (const { user } of joined) session.connect(user.id);
   const events: string[] = [];
   session.on("rejoinRequired", (event) => events.push(`rejoin ${event.reason}`));
-  session.on("structurePending", () => events.push("pending"));
+  const attempts: number[] = [];
+  session.on("structurePending", (event) => { events.push("pending"); attempts.push(event.attempt); });
   session.on("structureEnded", () => events.push("ended"));
-  return { session, users: joined.map((entry) => entry.user.id), joined, events };
+  return { session, users: joined.map((entry) => entry.user.id), joined, events, attempts };
 }
 
 function type(session: FileSession, userId: string, text: string, clientId: number): Promise<void> {
@@ -50,12 +51,12 @@ function savedCell(h: Harness, row: number): string {
 
 test("a row insert keeps unsaved edits, is saved and makes everyone rejoin", async () => {
   const h = makeHarness();
-  const { session, users, events } = await open(h, ["ann", "bob"]);
+  const { session, users, events, attempts } = await open(h, ["ann", "bob"]);
   await type(session, users[1]!, "typed by bob", 71);
   const generation = session.baselineGeneration;
   const edit = session.applyStructure(users[0]!, generation, INSERT);
   await h.clock.flush();
-  session.structureReady(users[1]!);
+  session.structureReady(users[1]!, attempts[0]!);
   await edit;
   expect(events).toEqual(["pending", "rejoin structure"]);
   expect(session.baselineGeneration).toBe(generation + 1);
@@ -78,6 +79,22 @@ test("an editor who has not sent everything blocks the edit", async () => {
   expect(events).toEqual(["pending", "ended"]);
   expect(session.sourceBytes).toBe(before);
   await type(session, users[1]!, "still works", 73);
+});
+
+test("a late answer to one edit does not let the next one through", async () => {
+  const h = makeHarness();
+  const { session, users, attempts } = await open(h, ["ann", "bob"]);
+  const start = () => session.applyStructure(users[0]!, session.baselineGeneration, INSERT).catch((error) => error.kind);
+  const first = start();
+  await h.clock.flush();
+  await h.clock.advance(STRUCTURE_READY_MS);
+  expect(await first).toBe("othersBusy");
+  const second = start();
+  await h.clock.flush();
+  session.structureReady(users[1]!, attempts[0]!);
+  await h.clock.advance(STRUCTURE_READY_MS);
+  expect(await second).toBe("othersBusy");
+  expect(attempts[1]).not.toBe(attempts[0]);
 });
 
 test("refused and stale edits change nothing", async () => {

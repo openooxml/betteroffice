@@ -76,7 +76,8 @@ async function boot(): Promise<void> {
     const message = error instanceof Error ? error.message : "Could not open the document.";
     wopiDebug({ step: "bootError", bootError: message });
     bridge.bootFailed();
-    if (root) root.render(<FailurePage config={config} bridge={bridge} message={pageStrings(config.locale).openFailed} detail={message} />);
+    if (root) root.render(<FailurePage config={config} bridge={bridge} message={pageStrings(config.locale).openFailed} detail={message}
+      actions={actions} release={() => api.close(AbortSignal.timeout(10_000))} />);
     else document.body.textContent = message;
   }
 }

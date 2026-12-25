@@ -1,4 +1,5 @@
 import type { FileSession } from "./session/fileSession";
+import type { CopyState } from "./baseline";
 import type { JoinPayload } from "./replica/replica";
 import type { CollabRelay } from "./relay/relay";
 import { isSocketSaveBarrier, type SaveBarrier } from "./relay/sequence";
@@ -25,6 +26,17 @@ export function encodeJoinPayload(payload: JoinPayload): EncodedJoinPayload {
 /** Decodes a join payload from JSON transport. */
 export function decodeJoinPayload(payload: EncodedJoinPayload): JoinPayload {
   return { format: payload.format, initialUpdate: fromBase64(payload.initialUpdate) };
+}
+
+/** Reads what the copy a user downloaded contains from the body of a close request. */
+export function decodeDownloaded(body: Uint8Array): CopyState | null {
+  try {
+    const { downloaded } = JSON.parse(new TextDecoder().decode(body)) as { downloaded?: { stateVector?: unknown; deletions?: unknown } };
+    if (typeof downloaded?.stateVector !== "string" || typeof downloaded.deletions !== "string") return null;
+    return { stateVector: fromBase64(downloaded.stateVector), deletions: fromBase64(downloaded.deletions) };
+  } catch {
+    return null;
+  }
 }
 
 const CONTENT_TYPES: Record<string, string> = {

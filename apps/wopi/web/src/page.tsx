@@ -4,6 +4,7 @@ import Editor, { prepareFile, type EditorApi, type EditorTranslations, type Edit
 import { SessionEndedError, StructureError, type SessionApi, type JoinResponse } from "./api";
 import { displayUserName, randomClientId, type WopiPageConfig } from "./config";
 import type { XlsxPosition, XlsxStructuralOp } from "@betteroffice/xlsx-react";
+import type { CopyState } from "../../src/baseline";
 import type { PostMessageBridge, SaveOptions, WopiView } from "./postMessage";
 import { closeDocument, finishClose, flushDocumentInput, recoverDocument, saveDocument } from "./documentActions";
 import { FailurePage } from "./failure";
@@ -101,7 +102,8 @@ export default function WopiApp({ loaded }: { loaded: Loaded }) {
   }, [current, loaded]);
 
   if (current) return <WopiEditor loaded={current} onRejoin={rejoin} onNotice={setNotice} notice={notice} recoveryName={recoveryName} position={position} />;
-  if (error) return <FailurePage config={loaded.config} bridge={loaded.bridge} message={pageStrings(loaded.config.locale).openFailed} detail={error} />;
+  if (error) return <FailurePage config={loaded.config} bridge={loaded.bridge} message={pageStrings(loaded.config.locale).openFailed} detail={error}
+    actions={loaded.actions} release={() => loaded.api.close(AbortSignal.timeout(10_000))} />;
   return (
     <div className="wopi-shell">
       <header className="wopi-bar">
@@ -145,6 +147,8 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
   const [localRecovery, setLocalRecovery] = useState<{ bytes: Uint8Array; name: string } | null>(null);
   const closeRecovery = useRef<"pending" | "downloaded" | null>(null);
   const recoveryVersion = useRef(0);
+  /** What the document offered for download contains. */
+  const recoveryState = useRef<CopyState | null>(null);
   const downloadedVersion = useRef(0);
   const [recoveryFailed, setRecoveryFailed] = useState(false);
   const [saveProblem, setSaveProblem] = useState<"refused" | "failing" | null>(null);
@@ -174,6 +178,9 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
   const settled = useRef<number | null>(null);
   const hostChanged = useRef<"changed" | "offered" | null>(null);
   const lastKeyAt = useRef(-Infinity);
+  /** The editor may hold input that it has not turned into an edit yet. */
+  const inputPending = useRef(false);
+  const inputLossShown = useRef(false);
   const othersEdit = useRef<readonly XlsxStructuralOp[] | null>(null);
   const recoveryController = useRef<AbortController | null>(null);
   const handleClosed = useMemo(() => {
@@ -252,11 +259,15 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
         if (mounted.current && readOnlyPending.current && !writable.current && !sessionEnded.current && !rejoining.current) void applyReadOnly().catch(() => {});
       });
     };
-    const key = () => { lastKeyAt.current = performance.now(); };
+    const input = () => { if (writable.current) inputPending.current = true; };
+    const key = () => { lastKeyAt.current = performance.now(); input(); };
+    const inputs = ["pointerdown", "paste", "cut", "drop", "compositionstart"] as const;
+    for (const type of inputs) container.addEventListener(type, input, true);
     container.addEventListener("keydown", key, true);
     container.addEventListener("compositionstart", start, true);
     container.addEventListener("compositionend", end, true);
     return () => {
+      for (const type of inputs) container.removeEventListener(type, input, true);
       container.removeEventListener("keydown", key, true);
       container.removeEventListener("compositionstart", start, true);
       container.removeEventListener("compositionend", end, true);
@@ -264,7 +275,7 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
     };
   }, [applyReadOnly, closed]);
 
-  /** Whether closing loses no local edit. A stopped editor holds nothing beyond what the server has. */
+  /** Whether closing loses no edit the editor made. A stopped editor makes no more, and `close` warns about its input. */
   const localWorkKept = useCallback((): boolean =>
     localVersion.current <= Math.max(savedLocalVersion.current, downloadedVersion.current)
       || (editorFailed.current && transportRef.current?.hasUnacknowledgedUpdates() === false), []);
@@ -302,6 +313,7 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
       });
       if (closing.current || closeRecovery.current) return;
       recoveryVersion.current = localVersion.current;
+      recoveryState.current = result!.state;
       offerLocalRecovery(result!.bytes, text.unsavable);
     } catch {
       hostChanged.current = "changed";
@@ -413,7 +425,7 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
   }, [lifetime]);
 
   /** Lets someone else's structural edit through once typing pauses. The server refuses the edit if that takes too long. */
-  const yieldTo = useCallback(async (ops: readonly XlsxStructuralOp[]): Promise<void> => {
+  const yieldTo = useCallback(async (ops: readonly XlsxStructuralOp[], attempt: number): Promise<void> => {
     othersEdit.current = ops;
     const over = () => othersEdit.current !== ops;
     try {
@@ -423,7 +435,7 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
       }
       await settle(true);
       if (over()) unsettle();
-      else await api.structureReady();
+      else await api.structureReady(attempt);
     } catch {
       unsettle();
     }
@@ -470,6 +482,7 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
           const barrier = transportRef.current?.captureSaveBarrier() ?? null;
           version = changeVersion.current;
           local = localVersion.current;
+          if (!options.DontTerminateEdit) inputPending.current = false;
           return barrier;
         },
         onProgress: wopiDebug,
@@ -510,12 +523,17 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
     }
     if (lifetime.signal.aborted) return Promise.reject(lifetime.signal.reason);
     if (closing.current) return closing.current;
+    if (editorFailed.current && inputPending.current && !inputLossShown.current && localWorkKept()) {
+      inputLossShown.current = true;
+      setBanner(text.inputMayBeLost);
+      return Promise.reject(new Error("inputMayBeLost"));
+    }
     setSaveState("saving");
     let local = localVersion.current;
     let saveCaptured = false;
     const closeApi = {
       save: (...args: Parameters<typeof api.save>) => api.save(...args),
-      close: (signal?: AbortSignal) => api.close(signal, closeRecovery.current === "downloaded" && recoveryVersion.current === localVersion.current),
+      close: (signal?: AbortSignal) => api.close(signal, closeRecovery.current === "downloaded" && recoveryVersion.current === localVersion.current ? recoveryState.current : null),
     };
     const pending = closeDocument(editorApi.current, closeApi, {
       signal: lifetime.signal,
@@ -544,6 +562,7 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
         lifetime.signal.throwIfAborted();
         if (!result) return true;
         recoveryVersion.current = localVersion.current;
+        recoveryState.current = result.state;
         closeRecovery.current = "pending";
         offerLocalRecovery(result.bytes, text.downloadToClose);
         setSaveState("idle");
@@ -638,7 +657,7 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
       } else if (event.type === "rejoinRequired") {
         rejoin();
       } else if (event.type === "structurePending") {
-        if (!event.own) void yieldTo(event.ops);
+        if (!event.own) void yieldTo(event.ops, event.attempt);
       } else if (event.type === "structureEnded") {
         othersEdit.current = null;
         unsettle();
@@ -813,7 +832,10 @@ function WopiEditor({ loaded, onRejoin, onNotice, notice, recoveryName, position
           }}
           onReady={(ready) => {
             if (!ready) compositionActive.current = false;
-            else editorFailed.current = false;
+            else {
+              editorFailed.current = false;
+              inputLossShown.current = false;
+            }
             if (lifetime.signal.aborted) return;
             wopiDebug({ onReadyCalled: true, onReadyHasApi: ready !== null });
             editorApi.current = ready;

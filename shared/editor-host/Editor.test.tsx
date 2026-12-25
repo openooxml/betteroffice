@@ -418,6 +418,7 @@ test("the remote font source a host turns off reaches the spreadsheet editor, an
 test("pptx state vector comes from the live replica", async () => {
   const { api } = await mount("pptx", true);
   expect(await api.encodeStateVector()).toEqual(Uint8Array.of(1));
+  expect(await api.encodeStateAsUpdate()).toEqual(Uint8Array.of(2));
 });
 
 test("docx ordered saves read the worker replica through its async API", async () => {

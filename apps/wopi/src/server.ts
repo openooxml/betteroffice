@@ -16,8 +16,8 @@ import { OpenError } from "./replica/replica";
 import { SessionError } from "./session/fileSession";
 import { SessionRegistry } from "./session/registry";
 import { parseStructureOps } from "./session/structure";
-import { decodeSaveBarrier, encodeJoinPayload, requestOrderedSave, SaveSyncError, sourceContentType } from "./sessionApi";
-import { BASELINE_GENERATION_HEADER, BASELINE_GENERATION_PROTOCOL, parseBaselineGeneration } from "./baseline";
+import { decodeDownloaded, decodeSaveBarrier, encodeJoinPayload, requestOrderedSave, SaveSyncError, sourceContentType } from "./sessionApi";
+import { BASELINE_GENERATION_HEADER, BASELINE_GENERATION_PROTOCOL, MAX_CLOSE_BODY_BYTES, parseBaselineGeneration } from "./baseline";
 
 export interface WopiServerDeps {
   config: WopiConfig;
@@ -430,21 +430,25 @@ export function createHandler(deps: WopiServerDeps): WopiHandler {
     }
     if (path === "/api/session/structure-ready") {
       if (request.method !== "POST") return typedError("methodNotAllowed", 405);
-      session.structureReady(user.id);
+      const body = await readLimited(request, MAX_JSON_BODY_BYTES);
+      if (body === null) return typedError("tooLarge", 413);
+      if (!isSessionUserAuthorized(session, user)) return typedError("unauthorized", 401);
+      let input: { attempt?: unknown } | null = null;
+      try {
+        input = JSON.parse(new TextDecoder().decode(body));
+      } catch {}
+      if (typeof input?.attempt !== "number") return typedError("invalidStructure", 400);
+      session.structureReady(user.id, input.attempt);
       return json({ ready: true }, 200, { "Cache-Control": "no-store" });
     }
     if (path === "/api/session/close") {
       if (request.method !== "POST") return typedError("methodNotAllowed", 405);
-      const body = await readLimited(request, MAX_JSON_BODY_BYTES);
+      const body = await readLimited(request, MAX_CLOSE_BODY_BYTES);
       if (body === null) return typedError("tooLarge", 413);
       if (!isSessionUserAuthorized(session, user)) return typedError("unauthorized", 401);
-      let input: { downloaded?: unknown } | null = null;
-      try {
-        input = JSON.parse(new TextDecoder().decode(body));
-      } catch {}
       rememberClosed(user.id);
       try {
-        await session.leave(user.id, { downloaded: input?.downloaded === true });
+        await session.leave(user.id, { downloaded: decodeDownloaded(body) });
       } catch (err) {
         if (err instanceof SessionError && err.kind !== "unknownUser") return typedError(err.kind, 502);
       } finally {
@@ -584,7 +588,7 @@ function eventsResponse(session: import("./session/fileSession").FileSession, us
         session.on("conflict", (p) => send("conflict", { name: p.name, copyName: p.copyName })),
         session.on("viewOnly", (p) => send("viewOnly", { reason: p.reason })),
         session.on("writable", () => send("writable", { canWrite: session.getUser(userId)?.canWrite === true && !session.viewOnly })),
-        session.on("structurePending", (p) => send("structurePending", { own: p.by === userId, ops: p.ops })),
+        session.on("structurePending", (p) => send("structurePending", { own: p.by === userId, ops: p.ops, attempt: p.attempt })),
         session.on("structureEnded", () => send("structureEnded", {})),
         session.on("rejoinRequired", (p) => {
           send("rejoinRequired", { reason: p.reason });

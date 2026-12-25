@@ -157,6 +157,7 @@ export interface EditorApi {
   hasPendingUpdates(): boolean;
   whenReady(): Promise<void>;
   encodeStateVector(): Promise<Uint8Array>;
+  encodeStateAsUpdate(stateVector?: Uint8Array): Promise<Uint8Array>;
   serialize(flushed?: () => void): Promise<Uint8Array>;
   focus(): void;
   print(): void;
@@ -416,6 +417,17 @@ export default function Editor({
       if (!active || !api || ref.current !== api) throw disposed;
       return api;
     };
+    const collaboration = async () => {
+      if (!active) throw disposed;
+      const docxReplica = replicas.current.replica;
+      const current = file.format === "docx"
+        ? docxReplica && ("async" in docxReplica ? docxReplica.async : docxReplica)
+        : file.format === "xlsx"
+          ? (await whenReady(xlsx)).collaboration
+          : replicas.current.presentationReplica;
+      if (!current) throw new Error("The collaboration replica is not ready.");
+      return current;
+    };
     callbacks.current.onReady({
       hasPendingUpdates() {
         if (!active) throw disposed;
@@ -438,17 +450,10 @@ export default function Editor({
         if (!active) throw disposed;
       },
       async encodeStateVector() {
-        if (!active) throw disposed;
-        if (file.format === "docx") {
-          const current = replicas.current.replica;
-          if (!current) throw new Error("The collaboration replica is not ready.");
-          return await ("async" in current ? current.async : current).encodeStateVector();
-        }
-        const current = file.format === "xlsx"
-          ? (await whenReady(xlsx)).collaboration
-          : replicas.current.presentationReplica;
-        if (!current) throw new Error("The collaboration replica is not ready.");
-        return await current.encodeStateVector();
+        return await (await collaboration()).encodeStateVector();
+      },
+      async encodeStateAsUpdate(stateVector) {
+        return await (await collaboration()).encodeStateAsUpdate(stateVector);
       },
       print() {
         if (file.format === "docx") docx.current?.print();

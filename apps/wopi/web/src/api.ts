@@ -1,6 +1,6 @@
 import { SseParser, toSessionEvent, type SessionEvent } from "./sse";
 import type { SaveBarrier } from "../../src/relay/sequence";
-import { BASELINE_GENERATION_HEADER, parseBaselineGeneration } from "../../src/baseline";
+import { BASELINE_GENERATION_HEADER, MAX_CLOSE_BODY_BYTES, parseBaselineGeneration, type CopyState } from "../../src/baseline";
 
 /** Join payload as served by /api/session/join. */
 export interface JoinResponse {
@@ -17,6 +17,12 @@ function fromBase64(value: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
 }
 
 /** Decodes the base64 join payload from the session API. */
@@ -139,13 +145,22 @@ export class SessionApi {
     throw new StructureError(kind === "othersBusy" || kind === "stale" ? kind : "notApplied");
   }
 
-  async structureReady(signal?: AbortSignal): Promise<void> {
-    await this.#fetch("/api/session/structure-ready", { method: "POST", headers: this.#headers(), signal });
+  async structureReady(attempt: number, signal?: AbortSignal): Promise<void> {
+    await this.#fetch("/api/session/structure-ready", {
+      method: "POST",
+      headers: { ...this.#headers(), "Content-Type": "application/json" },
+      body: JSON.stringify({ attempt }),
+      signal,
+    });
   }
 
-  /** Leaves the session. `downloaded` tells that the user has the edits the file cannot take. */
-  async close(signal?: AbortSignal, downloaded = false): Promise<void> {
-    const body = downloaded ? JSON.stringify({ downloaded }) : undefined;
+  /** Leaves the session. `downloaded` tells which edits that the file cannot take the user has. */
+  async close(signal?: AbortSignal, downloaded: CopyState | null = null): Promise<void> {
+    let body = downloaded
+      ? JSON.stringify({ downloaded: { stateVector: toBase64(downloaded.stateVector), deletions: toBase64(downloaded.deletions) } })
+      : undefined;
+    // Without it the server keeps the edits for the next editor.
+    if (body && body.length > MAX_CLOSE_BODY_BYTES) body = undefined;
     const response = await this.#fetch("/api/session/close", { method: "POST", headers: this.#headers(), body, signal });
     if ([401, 404, 410].includes(response.status)) return;
     if (!response.ok) throw new Error(`Close failed (${response.status}).`);

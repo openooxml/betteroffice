@@ -1,4 +1,5 @@
 import type { SaveOptions } from "./postMessage";
+import type { CopyState } from "../../src/baseline";
 import type { SaveBarrier, SocketSaveBarrier } from "../../src/relay/sequence";
 
 interface InputEditor {
@@ -103,22 +104,37 @@ export async function flushDocumentInput(
   } while (options.hasActiveComposition?.());
 }
 
+interface RecoverableEditor extends InputEditor {
+  serialize(): Promise<Uint8Array>;
+  encodeStateVector(): Promise<Uint8Array>;
+  encodeStateAsUpdate(stateVector: Uint8Array): Promise<Uint8Array>;
+}
+
+async function copyState(editor: RecoverableEditor): Promise<CopyState> {
+  const stateVector = await editor.encodeStateVector();
+  return { stateVector, deletions: await editor.encodeStateAsUpdate(stateVector) };
+}
+
+/** `state` is what `bytes` has at least, or null when the editor does not tell. */
 export async function recoverDocument(
-  editor: (InputEditor & { serialize(): Promise<Uint8Array> }) | null,
+  editor: RecoverableEditor | null,
   options: RecoveryOptions,
-): Promise<{ bytes: Uint8Array; copyName?: string } | null> {
+): Promise<{ bytes: Uint8Array; state: CopyState | null; copyName?: string } | null> {
   const controller = new AbortController();
   try {
     if (!editor) throw new Error("The editor is not ready to preserve local work.");
     await flushDocumentInput(editor, options, "Recovery composition timed out. Finish typing, then retry recovery.", "Recovery input flush timed out.");
     options.onFlushed?.();
     if (!options.hasUnsavedLocalChanges?.() && !editor.hasPendingUpdates() && !options.hasUnacknowledgedUpdates()) return null;
+    const state = options.upload ? null
+      : await bounded(() => copyState(editor), INPUT_TIMEOUT_MS, "Recovery state timed out.", options.signal).catch(() => null);
+    options.signal?.throwIfAborted();
     const bytes = await bounded(() => editor.serialize(), SAVE_TIMEOUT_MS, "Recovery serialization timed out.", options.signal);
     options.signal?.throwIfAborted();
-    if (!options.upload) return { bytes };
+    if (!options.upload) return { bytes, state };
     const result = await bounded(() => options.upload!(bytes, controller.signal), SAVE_TIMEOUT_MS, "Recovery upload timed out.", options.signal);
     options.signal?.throwIfAborted();
-    return { bytes, copyName: result.copyName };
+    return { bytes, state, copyName: result.copyName };
   } finally {
     controller.abort();
   }

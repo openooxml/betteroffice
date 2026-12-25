@@ -729,6 +729,12 @@ describe("session API", () => {
     expect(big.status).toBe(413);
     await tracked(s, big);
 
+    for (const [body, status] of [["", 400], ["null", 400], ['{"attempt":1}', 200]] as const) {
+      const ready = await fetch(`${s.base}/api/session/structure-ready`, { method: "POST", headers: auth(config), body });
+      expect(ready.status).toBe(status);
+      await tracked(s, ready);
+    }
+
     const close = await fetch(`${s.base}/api/session/close`, { method: "POST", headers: auth(config) });
     expect(close.status).toBe(200);
     await tracked(s, close);
