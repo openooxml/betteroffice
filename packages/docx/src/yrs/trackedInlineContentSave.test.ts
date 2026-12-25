@@ -555,7 +555,7 @@ describe('nested deletion in another author’s insertion', () => {
     expect(count(editedXml, EMPTY_RUN)).toBe(0);
     expect(editedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:br w:type="page"\/><\/w:r><\/w:del><\/w:ins>/);
     const paragraphs = editedXml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
-    expect(render(paragraphs[0]!)).toBe('XA[br]BInSdt');
+    expect(render(paragraphs[0]!)).toBe('XA[br]BIn[br]Sdt');
 
     const reopened = await opened(edited);
     const deletion = reopened.listRevisions().find(r => r.kind === 'deletion' && r.author === 'Bob');
@@ -741,6 +741,34 @@ describe('nested deletion in another author’s insertion', () => {
       expect(xml).toMatch(/<w:del\b(?:(?!<\/w:del>).)*<w:br\b[^>]*w:type="page"/);
     });
   }
+
+  const control = (inner: string) => `<w:sdt><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+  const inserted = (inner: string) => `<w:ins w:id="12" w:author="Alice">${inner}</w:ins>`;
+  for (const [name, inner] of Object.entries({
+    'in an inserted control': inserted(control(PAGE)),
+    'between text of an inserted control': inserted(control(t('a') + PAGE + t('b'))),
+    'inserted in a control': control(inserted(PAGE)),
+    'with a nested deletion in a control': control(t('a') + struckBreak + t('b')),
+  })) {
+    for (const [edited, paraId] of [['its', '10000001'], ['the next', '10000002'], ['another', '10000003']] as const) {
+      it(`keeps a page break ${name} once when ${edited} paragraph is edited`, async () => {
+        const source = docx(
+          numbered(1, t('One') + inner + t('end')) + numbered(2, t('Two')) + numbered(3, t('Three'))
+        );
+        const xml = part(await typedInto(source, 'x', paraId), 'word/document.xml');
+        expect(count(xml, /<w:br\b[^>]*w:type="page"/g)).toBe(1);
+        expect(xml.match(/<w:sdtContent>[\s\S]*<\/w:sdtContent>/)![0]).toContain('w:type="page"');
+      });
+    }
+  }
+
+  it('keeps the formatting of a control that holds a page break', async () => {
+    const formatted = `<w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r>`;
+    const source = numbered(1, t('One') + inserted(control(t('a') + PAGE + formatted))) + numbered(2, t('Two'));
+    const xml = part(await typedInto(docx(source), 'x', '10000001'), 'word/document.xml');
+    expect(count(xml, /<w:b\/>/g)).toBe(1);
+    expect(count(xml, /<w:br\b[^>]*w:type="page"/g)).toBe(1);
+  });
 
   for (const edit of ['split heading', 'suggest deletion']) {
     it(edit, async () => {

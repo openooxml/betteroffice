@@ -2407,6 +2407,79 @@ function holdsKeptWordInline(content: readonly ParagraphContent[]): boolean {
   );
 }
 
+function inlineControls(content: readonly ParagraphContent[]): InlineSdt[] {
+  return content.flatMap((child) =>
+    child.type === 'inlineSdt' ? [child]
+      : isTrackedWrapper(child) ? inlineControls(child.content as ParagraphContent[])
+        : []
+  );
+}
+
+/** The content of a control as its live copy has it: without page and column breaks, like runs joined. */
+function withoutFlowBreaks(content: readonly ParagraphContent[]): ParagraphContent[] {
+  const result: ParagraphContent[] = [];
+  for (const child of content) {
+    if (child.type === 'run') {
+      const kept = child.content
+        .filter((entry) => entry.type !== 'break' || (entry.breakType !== 'page' && entry.breakType !== 'column'))
+        .map((entry): RunContent => entry.type === 'text' ? { type: 'text', text: entry.text } : entry);
+      if (kept.length === 0) continue;
+      const { formatting, ...rest } = child;
+      const run: Run = { ...rest, ...(formatting ? { formatting } : {}), content: kept };
+      const previous = result.at(-1);
+      const last = previous?.type === 'run' ? previous.content.at(-1) : undefined;
+      const first = kept[0]!;
+      if (
+        previous?.type === 'run' && last?.type === 'text' && first.type === 'text' &&
+        sameJson({ ...previous, content: [] }, { ...run, content: [] })
+      ) {
+        run.content = [
+          ...previous.content.slice(0, -1),
+          { type: 'text', text: last.text + first.text },
+          ...kept.slice(1),
+        ];
+        result.pop();
+      }
+      result.push(run);
+    } else if (isTrackedWrapper(child) || child.type === 'inlineSdt') {
+      const inner = withoutFlowBreaks(child.content as ParagraphContent[]);
+      if (inner.length > 0 || child.type === 'inlineSdt') {
+        result.push({ ...child, content: inner } as ParagraphContent);
+      }
+    } else result.push(child);
+  }
+  return result;
+}
+
+/** Puts the breaks of unchanged source controls back, while the story still holds each of them. */
+function restoreControlBreaks(
+  paragraph: Paragraph,
+  baseParagraph: Paragraph | undefined,
+  live: LiveParagraphBreaks
+): Paragraph {
+  const source = inlineControls(baseParagraph?.content ?? []);
+  if (!source.some((control) => flowTokens(control.content as ParagraphContent[])
+    .some((token) => token !== 'visible'))) return paragraph;
+  const controls = inlineControls(paragraph.content);
+  if (controls.length !== source.length) return paragraph;
+  const restored = new Map<InlineSdt, InlineSdt>();
+  controls.forEach((control, index) => {
+    const content = source[index]!.content;
+    if (sameJson(
+      withoutFlowBreaks(content as ParagraphContent[]),
+      withoutFlowBreaks(control.content as ParagraphContent[])
+    )) restored.set(control, { ...control, content });
+  });
+  const place = (content: readonly ParagraphContent[]): ParagraphContent[] => content.map((child) =>
+    child.type === 'inlineSdt' ? restored.get(child) ?? child
+      : isTrackedWrapper(child)
+        ? { ...child, content: place(child.content as ParagraphContent[]) } as TrackedWrapper
+        : child
+  );
+  const content = place(paragraph.content);
+  return paragraphBreaksAreLive(content, live) ? cloneProjectedParagraph(paragraph, { content }) : paragraph;
+}
+
 function restoreRecordedBreaks(
   content: ParagraphContent[],
   items: InlineItem[],
@@ -5735,19 +5808,24 @@ class SaveContext {
           const snapshot = inputs.map((input, index) =>
             index === 4 ? (input as InlineItem[]).map((item) => ({ ...item })) : input
           );
-          paragraph = markCreatedListParagraph(paragraphFromStory(
+          const live = {
+            leading: breaks,
+            trailing: liveTrailing,
+            leadingPage: segment.properties.pageBreakBeforeRun === true,
+          };
+          paragraph = restoreControlBreaks(markCreatedListParagraph(paragraphFromStory(
             savedParaId,
             baseParagraph ? segment.properties : this.copiedParagraphProperties(storyId, segment.properties, items, precedingBaseParagraphs),
             items,
             boundaries,
             rawMarks,
             baseParagraph,
-            { leading: breaks, trailing: liveTrailing, leadingPage: segment.properties.pageBreakBeforeRun === true },
+            live,
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
             this.revisionIds,
             this.inheritedFormatting(storyId, segment.properties, baseParagraph)
-          ), segment.properties);
+          ), segment.properties), baseParagraph, live);
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);
           const leading = leadingBlockBreaks(paragraph);
