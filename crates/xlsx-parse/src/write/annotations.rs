@@ -104,7 +104,8 @@ pub(super) fn followed_validations(
 }
 
 /// `formula` of `sheet` in source coordinates, naming the same cells after the row and column
-/// edits in `sheet_axes`; `None` when it cannot be read or a move tore a range apart.
+/// edits in `sheet_axes`; `None` when it cannot be read or written back unchanged, or a move tore
+/// a range apart.
 #[doc(hidden)]
 pub fn followed_formula(
     wb: &Workbook,
@@ -125,8 +126,14 @@ pub fn followed_formula(
         before: origin,
         after: origin,
     };
-    let moved = follower.formula(formula, anchors).ok()?;
-    Some(moved.unwrap_or_else(|| formula.to_owned()))
+    let mut changed = false;
+    let expr = parse_formula_for_rewrite(formula).ok()?;
+    let moved = follower.follow(&expr, anchors, &mut changed).ok()?;
+    if !changed {
+        return Some(formula.to_owned());
+    }
+    let text = moved.to_formula();
+    (parse_formula_for_rewrite(&text).ok()? == moved).then_some(text)
 }
 
 /// The comment, threaded comment and VML parts of `sheet` whose anchors `axes` moves, patched.
@@ -219,7 +226,7 @@ fn cannot_follow(part: &str) -> ParseError {
     ))
 }
 
-/// Moves validation ranges and rebases their formulas.
+/// Moves validation ranges and rebases their formulas and the stops of color scales.
 struct Follower<'a> {
     axes: Option<&'a SheetAxes>,
     sheets: &'a SheetAxesByName<'a>,
@@ -717,6 +724,9 @@ impl FormulaAxis<'_> {
         (first, abs_first): (u32, bool),
         (last, abs_last): (u32, bool),
     ) -> Result<Option<(u32, u32)>, Refusal> {
+        if (first, last) == (0, self.limit - 1) {
+            return Ok(Some((first, last)));
+        }
         let reversed = first > last;
         let first = self.source(first, abs_first);
         let last = self.source(last, abs_last);
@@ -1091,6 +1101,27 @@ mod tests {
         axis.move_block(4, 1, 10);
         assert!(span(&axis, 2, 6).is_err());
         assert_eq!(span(&axis, 20, 30).unwrap(), Some((20, 30)));
+    }
+
+    #[test]
+    fn a_stop_formula_follows_its_cells_or_is_unknown() {
+        let mut wb = Workbook::default();
+        wb.sheets.push(xlsx_model::Sheet::new("Data"));
+        wb.sheets.push(xlsx_model::Sheet::new("Lists"));
+        let axes = [Some(rows_inserted(0, 1)), Some(SheetAxes::default())];
+        let followed = |formula: &str| followed_formula(&wb, &axes, SheetId(0), formula);
+        for (formula, after) in [
+            ("$A$3", "$A$4"),
+            ("SUM(A1:A3)/2", "SUM(A2:A4)/2"),
+            ("Data!B1+Lists!B1", "Data!B2+Lists!B1"),
+            ("MAX($A$1:$A$1048576)", "MAX($A$1:$A$1048576)"),
+            ("5", "5"),
+        ] {
+            assert_eq!(followed(formula).as_deref(), Some(after), "{formula}");
+        }
+        for formula in ["SUM(1,", "IF($C$1>0,$C$1,)", "SUM(Data:Lists!A1)"] {
+            assert_eq!(followed(formula), None, "{formula}");
+        }
     }
 
     #[test]

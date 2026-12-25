@@ -16,6 +16,16 @@ fn workbook(values: &[(&str, &str)], formats: &str, dxfs: &[&str]) -> Workbook {
 /// [`workbook`] whose workbook part also holds `names`, a `definedNames`
 /// element or nothing.
 fn workbook_named(values: &[(&str, &str)], formats: &str, dxfs: &[&str], names: &str) -> Workbook {
+    let parts = package(values, formats, dxfs, names);
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+fn package(
+    values: &[(&str, &str)],
+    formats: &str,
+    dxfs: &[&str],
+    names: &str,
+) -> Vec<(String, Vec<u8>)> {
     let cells: String = values
         .iter()
         .map(|(at, value)| {
@@ -28,13 +38,12 @@ fn workbook_named(values: &[(&str, &str)], formats: &str, dxfs: &[&str], names: 
         })
         .collect();
     let dxfs: String = dxfs.iter().map(|dxf| format!("<dxf>{dxf}</dxf>")).collect();
-    let parts: Vec<(String, Vec<u8>)> = vec![
+    vec![
         ("xl/workbook.xml".into(), format!(r#"<workbook><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>{names}</workbook>"#).into_bytes()),
         ("xl/_rels/workbook.xml.rels".into(), br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_vec()),
         ("xl/worksheets/sheet1.xml".into(), format!("<worksheet><sheetData>{cells}</sheetData>{formats}</worksheet>").into_bytes()),
         ("xl/styles.xml".into(), format!(r#"<styleSheet><cellXfs count="1"><xf/></cellXfs><dxfs count="{}">{dxfs}</dxfs></styleSheet>"#, dxfs.len()).into_bytes()),
-    ];
-    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    ]
 }
 
 fn fill(color: &str) -> String {
@@ -473,7 +482,7 @@ fn a_formula_stop_reads_its_own_text_and_follows_a_renamed_sheet() {
 }
 
 #[test]
-fn a_color_scale_and_its_stops_follow_row_and_column_edits() {
+fn a_color_scale_and_its_stops_follow_row_edits_with_undo_and_redo() {
     let sheet = SheetId(0);
     let options = CalculationOptions::default();
     let max = r#"<cfvo type="max"/>"#;
@@ -508,13 +517,6 @@ fn a_color_scale_and_its_stops_follow_row_and_column_edits() {
         assert_eq!(delete(0, 1), ["#000000", "#ffffff", "", "", ""]);
         assert_eq!(delete(1, 1), ["#000000", "#ffffff", "", "", ""]);
         assert_eq!(delete(0, 3), [""; 5]);
-        let out = Op::MoveRows {
-            sheet,
-            row: 1,
-            count: 1,
-            before: 5,
-        };
-        assert_eq!(edited(stop, out), [""; 5]);
     }
     let last = |at| Op::DeleteRows {
         sheet,
@@ -527,7 +529,117 @@ fn a_color_scale_and_its_stops_follow_row_and_column_edits() {
 }
 
 #[test]
-fn a_color_scale_follows_columns_and_leaves_the_inserted_one_blank() {
+fn a_color_scale_follows_edits_of_blank_rows_and_takes_numbers_typed_into_them() {
+    let sheet = SheetId(0);
+    let options = CalculationOptions::default();
+    let open = |sqref: &str| {
+        workbook(
+            &[("A1", "0"), ("A2", "5"), ("A3", "10")],
+            &rule(sqref, &color_scale(r#"<cfvo type="max"/>"#)),
+            &[],
+        )
+    };
+    let fills = |book: &Workbook| {
+        let fills = column_fills(book, 8).into_iter();
+        fills.map(Option::unwrap_or_default).collect::<Vec<_>>()
+    };
+    let mut book = open("A1:A8");
+    let delete = Op::DeleteRows {
+        sheet,
+        at: 4,
+        count: 2,
+    };
+    assert!(book.apply_ops(vec![delete], options).unwrap().applied);
+    book.edit_cell(sheet, CellRef::new(6, 0), "20", options)
+        .unwrap();
+    let kept = ["#000000", "#808080", "#ffffff", "", "", "", "", ""];
+    assert_eq!(fills(&book), kept);
+    book.undo(options).unwrap();
+    book.undo(options).unwrap();
+    book.edit_cell(sheet, CellRef::new(6, 0), "20", options)
+        .unwrap();
+    let whole = ["#000000", "#404040", "#808080", "", "", "", "#ffffff", ""];
+    assert_eq!(fills(&book), whole);
+
+    let mut book = open("A1:A3");
+    let insert = Op::InsertRows {
+        sheet,
+        at: 1,
+        count: 1,
+    };
+    book.apply_ops(vec![insert], options).unwrap();
+    book.edit_cell(sheet, CellRef::new(1, 0), "10", options)
+        .unwrap();
+    let widened = ["#000000", "#ffffff", "#808080", "#ffffff", "", "", "", ""];
+    assert_eq!(fills(&book), widened);
+}
+
+#[test]
+fn a_color_scale_reads_a_stop_on_another_sheet_whose_rows_moved() {
+    let scale = color_scale(r#"<cfvo type="num" val="Data!$A$2"/>"#);
+    let sheets = r#"<sheet name="Data" sheetId="2" r:id="rId3"/></sheets>"#;
+    let related = r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let mut parts = package(
+        &[("A1", "0"), ("A2", "5"), ("A3", "10")],
+        &rule("A1:A3", &scale),
+        &[],
+        "",
+    );
+    for (path, bytes) in &mut parts {
+        let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+        *bytes = match &**path {
+            "xl/workbook.xml" => text.replace("</sheets>", sheets),
+            "xl/_rels/workbook.xml.rels" => text.replace("</Relationships>", related),
+            _ => text,
+        }
+        .into_bytes();
+    }
+    let data =
+        r#"<worksheet><sheetData><row r="2"><c r="A2"><v>10</v></c></row></sheetData></worksheet>"#;
+    parts.push(("xl/worksheets/sheet2.xml".into(), data.into()));
+    let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let painted = ["#000000", "#808080", "#ffffff"].map(|color| Some(color.to_owned()));
+    assert_eq!(column_fills(&book, 3), painted);
+    let insert = Op::InsertRows {
+        sheet: SheetId(1),
+        at: 0,
+        count: 3,
+    };
+    book.apply_ops(vec![insert], CalculationOptions::default())
+        .unwrap();
+    assert_eq!(column_fills(&book, 3), painted);
+}
+
+#[test]
+fn a_color_scale_stays_undecidable_after_a_row_edit_and_unpainted_without_its_file() {
+    let scale = |stop: &str| color_scale(&format!(r#"<cfvo type="formula" val="{stop}"/>"#));
+    let open = |stop: &str| {
+        workbook(
+            &[("A1", "1")],
+            &rule("A1", &(scale(stop) + &expression(2, "TRUE"))),
+            &[&fill(RED)],
+        )
+    };
+    let mut garbled = open("SUM(1,");
+    assert_eq!(column_fills(&garbled, 1), [None]);
+    let insert = Op::InsertRows {
+        sheet: SheetId(0),
+        at: 5,
+        count: 1,
+    };
+    garbled
+        .apply_ops(vec![insert], CalculationOptions::default())
+        .unwrap();
+    assert_eq!(column_fills(&garbled, 1), [None]);
+
+    let opened = open("5");
+    assert_eq!(column_fills(&opened, 1), [Some("#000000".into())]);
+    let bare = Workbook::from_model(opened.model().clone()).unwrap();
+    assert_eq!(column_fills(&bare, 1), [Some(RED.into())]);
+}
+
+#[test]
+fn a_color_scale_follows_inserted_columns() {
     let sheet = SheetId(0);
     let scale = color_scale(r#"<cfvo type="formula" val="$B$1"/>"#);
     let mut book = workbook(

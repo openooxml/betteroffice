@@ -3342,6 +3342,8 @@ impl Workbook {
         self.ensure_charts_follow(&preview, &inverse)?;
         self.ensure_preserved_fragments_follow(&preview, &origins)?;
         let annotations_move = self.ensure_annotations_follow(&preview, &origins, &axes)?;
+        let scales_move =
+            axes != self.preserved.axes && crate::conditional::has_color_scale(&preview);
         if self.is_collaborative() {
             refuse_rule_growth(&self.model, &preview)?;
         }
@@ -3362,7 +3364,10 @@ impl Workbook {
             apply: StagedApply::new(preview, inverse),
             origins,
             axes,
-            auxiliary_changed: proposals_changed || drawings_move || annotations_move,
+            auxiliary_changed: proposals_changed
+                || drawings_move
+                || annotations_move
+                || scales_move,
         })
     }
 

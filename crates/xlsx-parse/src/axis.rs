@@ -110,6 +110,26 @@ impl AxisMap {
         Self::ranges(&self.segments[first..first + count], source)
     }
 
+    /// The current tracks from the first to the last of a source span, empty when it was deleted;
+    /// `None` when a track of another span now lies between them.
+    fn hull(&self, source: Range<u32>) -> Option<Range<u32>> {
+        if source == (0..self.limit) {
+            return Some(source);
+        }
+        let pieces = self.current_ranges_bounded(source.clone());
+        let start = pieces.iter().map(|piece| piece.start).min().unwrap_or(0);
+        let end = pieces.iter().map(|piece| piece.end).max().unwrap_or(0);
+        let kept: u32 = pieces.iter().map(|piece| piece.end - piece.start).sum();
+        let foreign = kept < end - start
+            && self.segments.iter().any(|segment| {
+                let first = segment.current.max(start);
+                let last = (segment.current + segment.len).min(end);
+                let from = segment.source + first.saturating_sub(segment.current);
+                first < last && (from < source.start || from + (last - first) > source.end)
+            });
+        (!foreign).then_some(start..end)
+    }
+
     fn ranges(segments: &[Segment], source: Range<u32>) -> Vec<Range<u32>> {
         let mut ranges: Vec<Range<u32>> = Vec::new();
         let mut cursor = source.start;
@@ -332,26 +352,17 @@ impl SheetAxes {
     }
 
     /// Where the source `ranges` sit now, each widened over tracks inserted inside it. A whole row
-    /// or column stays whole and a deleted range is left out; `None` when a move tore one apart.
+    /// or column stays whole and a deleted range is left out; `None` when a move left tracks from
+    /// outside a range between its own.
     #[doc(hidden)]
     pub fn follow_ranges(&self, ranges: &[CellRange]) -> Option<Vec<CellRange>> {
         if self.is_identity() {
             return Some(ranges.to_vec());
         }
-        let follow = |axis: &AxisMap, first: u32, last: u32| {
-            if first == 0 && last + 1 == axis.limit {
-                return Some(first..axis.limit);
-            }
-            let pieces = axis.current_ranges(first..last + 1);
-            let start = pieces.iter().map(|piece| piece.start).min().unwrap_or(0);
-            let end = pieces.iter().map(|piece| piece.end).max().unwrap_or(0);
-            let kept: u32 = pieces.iter().map(|piece| piece.end - piece.start).sum();
-            (axis.is_monotone() || kept == end - start).then_some(start..end)
-        };
         let mut followed = Vec::with_capacity(ranges.len());
         for range in ranges {
-            let rows = follow(&self.rows, range.start.row, range.end.row)?;
-            let cols = follow(&self.cols, range.start.col, range.end.col)?;
+            let rows = self.rows.hull(range.start.row..range.end.row + 1)?;
+            let cols = self.cols.hull(range.start.col..range.end.col + 1)?;
             if !rows.is_empty() && !cols.is_empty() {
                 followed.push(CellRange::new(
                     CellRef::new(rows.start, cols.start),
@@ -395,6 +406,16 @@ mod tests {
         assert_eq!(above, at(&["A3:B5"]));
         let out = follow("A2:B4", |rows| rows.move_block(2, 1, 9));
         assert_eq!(out, None);
+        let widened = follow("A2:B4", |rows| {
+            rows.insert(2, 1);
+            rows.move_block(50, 1, 60);
+        });
+        assert_eq!(widened, at(&["A2:B5"]));
+        let mixed = follow("A2:B4", |rows| {
+            rows.insert(2, 1);
+            rows.move_block(50, 1, 3);
+        });
+        assert_eq!(mixed, None);
     }
 
     #[test]

@@ -1120,11 +1120,14 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                     "uniqueValues" => Some((Test::Duplicates { unique: true }, Vec::new())),
                     "colorScale" => {
                         let (test, stops) = color_scale(model, rule)?;
-                        let stops = stops
+                        let followed: Option<_> = stops
                             .iter()
                             .map(|stop| xlsx_parse::followed_formula(model, axes, sheet, stop))
-                            .collect::<Option<_>>()?;
-                        Some((test, stops))
+                            .collect();
+                        Some(match followed {
+                            Some(stops) => (test, stops),
+                            None => (Test::Undecidable(Unknown::Unparsable), Vec::new()),
+                        })
                     }
                     "dataBar" | "iconSet" => return None,
                     _ => None,
@@ -1215,6 +1218,16 @@ impl Scale {
             Scale::Percentile => Stop::Percentile(value),
         }
     }
+}
+
+/// Whether a sheet holds a color scale from its file, which row and column edits move.
+pub(crate) fn has_color_scale(model: &Workbook) -> bool {
+    model
+        .sheets
+        .iter()
+        .flat_map(|sheet| &sheet.conditional_formats)
+        .flat_map(|group| &group.rules)
+        .any(|rule| rule.rule_type == "colorScale" && rule.raw_xml.is_some())
 }
 
 /// The color scale of `rule` and the formulas its stops read. A renamed sheet is renamed in
