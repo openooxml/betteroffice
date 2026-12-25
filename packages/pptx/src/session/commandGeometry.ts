@@ -192,10 +192,17 @@ export function selectionGeometry(index: CommandGeometryIndex, selection: Presen
   return { caret, selectionRects };
 }
 
+/** Artwork a slide shows from its layout or master, which no slide edit can reach. */
+function isInheritedArtwork(shapeId: string | undefined): boolean {
+  return shapeId !== undefined && /^(?:master|layout):/.test(shapeId);
+}
+
 export function hitGeometry(index: Pick<CommandHitGeometryIndex, 'hits'>, point: { x: number; y: number },
-  target?: PresentationCommandSelection | null, borderScale?: number): (HitTestResult & { affinity?: PresentationCommandSelection['affinity'] }) | null {
+  target?: PresentationCommandSelection | null, borderScale?: number,
+  inheritedArtwork = false): (HitTestResult & { affinity?: PresentationCommandSelection['affinity'] }) | null {
   for (let i = index.hits.length - 1; i >= 0; i -= 1) {
     const entry = index.hits[i];
+    if (!inheritedArtwork && isInheritedArtwork(entry.primitive.shapeId)) continue;
     let local = point;
     let clipped = false;
     for (const primitive of entry.transforms) {

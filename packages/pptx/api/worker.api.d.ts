@@ -789,7 +789,7 @@ export declare function selectionGeometry(index: CommandGeometryIndex, selection
 export declare function hitGeometry(index: Pick<CommandHitGeometryIndex, 'hits'>, point: {
     x: number;
     y: number;
-}, target?: PresentationCommandSelection | null, borderScale?: number): (HitTestResult & {
+}, target?: PresentationCommandSelection | null, borderScale?: number, inheritedArtwork?: boolean): (HitTestResult & {
     affinity?: PresentationCommandSelection['affinity'];
 }) | null;
 interface CellHit {

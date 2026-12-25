@@ -2324,6 +2324,57 @@ mod tests {
     }
 
     #[test]
+    fn smartart_labels_take_their_own_box_and_rotation() {
+        let mut parts = ooxml_opc::unzip_parts(&smartart_deck(1, 1)).unwrap();
+        let shape = |label: &str| {
+            format!(
+                r#"<dsp:sp modelId="{{1}}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr><dsp:spPr><a:xfrm rot="5400000"><a:off x="100" y="200"/><a:ext cx="400" cy="600"/></a:xfrm><a:prstGeom prst="round2SameRect"><a:avLst/></a:prstGeom></dsp:spPr><dsp:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></dsp:style><dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Label</a:t></a:r></a:p></dsp:txBody>{label}</dsp:sp>"#
+            )
+        };
+        let shapes = [
+            shape(
+                r#"<dsp:txXfrm rot="-5400000"><a:off x="10" y="20"/><a:ext cx="300" cy="50"/></dsp:txXfrm>"#,
+            ),
+            shape(""),
+        ]
+        .concat();
+        for (path, bytes) in &mut parts {
+            if path == "ppt/diagrams/drawing0.xml" {
+                *bytes = String::from_utf8(bytes.clone())
+                    .unwrap()
+                    .replace("</dsp:spTree>", &format!("{shapes}</dsp:spTree>"))
+                    .into_bytes();
+            }
+        }
+
+        let package = parse_pptx(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+
+        let [
+            _,
+            ShapeNode::Shape(body),
+            ShapeNode::Shape(label),
+            ShapeNode::Shape(whole),
+        ] = package.diagram_drawings[0].shapes.as_slice()
+        else {
+            panic!("the first shape splits in two and the second stays whole");
+        };
+        assert_eq!(body.base.transform.rotation_deg, 90.0);
+        assert!(body.text.is_none());
+        let place = &label.base.transform;
+        assert_eq!(
+            (place.x, place.y, place.width, place.height),
+            (10, 20, 300, 50)
+        );
+        assert_eq!(place.rotation_deg, 0.0);
+        assert!(label.text.is_some());
+        let style = label.style.as_ref().unwrap();
+        assert!(style.font_color.is_some());
+        assert!(style.fill.is_none() && style.line.is_none());
+        assert_eq!(label.fill.as_ref().unwrap().fill_type, "none");
+        assert!(whole.text.is_some());
+    }
+
+    #[test]
     fn cached_diagram_ignores_malformed_data() {
         let mut parts = ooxml_opc::unzip_parts(&smartart_deck(1, 1)).unwrap();
         parts.push(("ppt/diagrams/data0.xml".to_owned(), b"<broken>".to_vec()));

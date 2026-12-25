@@ -4107,7 +4107,8 @@ impl<'a> LayoutBuilder<'a> {
             text_shadow,
             object_id,
             shape_id: Some(shape_id.to_owned()),
-            story_id: Some(story_id.clone()),
+            // A SmartArt label belongs to no story an edit could reach.
+            story_id: self.active_drawings.is_empty().then(|| story_id.clone()),
             placeholder_type,
             placeholder_prompt,
             x: text_rect.x,

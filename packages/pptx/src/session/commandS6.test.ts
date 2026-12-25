@@ -112,6 +112,46 @@ test('worker selectObject admits a rotated connector detour and rejects its empt
   } finally { await session.dispose(); }
 });
 
+test('a click on a SmartArt part selects and moves its frame', async () => {
+  const source = await JSZip.loadAsync(await deck(['alpha']));
+  const dgm = 'http://schemas.openxmlformats.org/drawingml/2006/diagram';
+  const slidePart = 'ppt/slides/slide1.xml';
+  const slide = await source.file(slidePart)!.async('string');
+  source.file(slidePart, slide.replace('</p:spTree>', `<p:graphicFrame>
+    <p:nvGraphicFramePr><p:cNvPr id="3" name="Diagram"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+    <p:xfrm><a:off x="952500" y="2857500"/><a:ext cx="2857500" cy="1905000"/></p:xfrm>
+    <a:graphic><a:graphicData uri="${dgm}"><dgm:relIds xmlns:dgm="${dgm}" r:dm="rId1" r:lo="" r:qs="" r:cs=""/></a:graphicData></a:graphic>
+  </p:graphicFrame></p:spTree>`));
+  source.file('ppt/slides/_rels/slide1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    <Relationship Id="rId1" Type="${rel}/diagramData" Target="../diagrams/data1.xml"/>
+    <Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/></Relationships>`);
+  source.file('ppt/diagrams/data1.xml', `<dgm:dataModel xmlns:dgm="${dgm}"/>`);
+  source.file('ppt/diagrams/drawing1.xml', `<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" ${ns}><dsp:spTree>
+    <dsp:sp modelId="{1}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr>
+    <dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2857500" cy="1905000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+    <a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></dsp:spPr>
+    <dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"/><a:t>Label</a:t></a:r></a:p></dsp:txBody>
+    <dsp:txXfrm><a:off x="0" y="0"/><a:ext cx="2857500" cy="1905000"/></dsp:txXfrm></dsp:sp></dsp:spTree></dsp:drawing>`);
+  const session = await open(await source.generateAsync({ type: 'uint8array' }));
+  try {
+    const frame = () => session.handle().snapshot().slides[0]!.shapes.find((shape) => shape.name === 'Diagram')!;
+    const { id, x } = frame();
+    const selected = await session.command(session.state, 1, { kind: 'selectObject', payload: {
+      ...input, frame: session.state.frame, x: 125, y: 320, scale: 1,
+    } });
+    expect(selected.selection).toMatchObject({ kind: 'object', shapeId: id, canMove: true });
+    const moved = await session.command(selected, 2, { kind: 'moveShape', payload: {
+      ...input, at: { source: 'afterSeq', seq: 1 }, frame: selected.frame, shapeId: `${id}:0`, delta: { x: 10, y: 0 },
+    } }, 1);
+    expect(moved.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(frame().x).toBe(x + 95250);
+    const menu = await session.command(moved, 3, { kind: 'selectObject', payload: {
+      ...input, frame: moved.frame, shapeId: `${id}:0`,
+    } });
+    expect(menu.selection).toMatchObject({ kind: 'object', shapeId: id });
+  } finally { await session.dispose(); }
+});
+
 test('stale_target_removed_or_replaced', async () => {
   for (const replacement of [false, true]) {
     const session = await open();

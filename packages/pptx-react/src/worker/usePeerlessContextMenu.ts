@@ -75,7 +75,9 @@ export function usePeerlessContextMenu(run: PeerlessPresentation | null, command
           target = 'shape';
           ready = () => {
             const next = run.store.getSnapshot().selection;
-            return next?.kind === 'object' && next.slideId === frame.frame.slideId && next.shapeId === hit.shapeId;
+            // SmartArt draws its parts as `<frame id>:<index>`.
+            return next?.kind === 'object' && next.slideId === frame.frame.slideId &&
+              (next.shapeId === hit.shapeId || hit.shapeId.startsWith(`${next.shapeId}:`));
           };
           if (!ready()) void run.store.dispatch({ kind: 'selectObject', payload: { frame: frame.frame, shapeId: hit.shapeId,
             inputTime: performance.now(), undoGroup: 'selection' } }).catch(() => {});

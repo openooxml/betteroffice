@@ -90,6 +90,18 @@ test('hitGeometry enters text editing anywhere inside an empty editable placehol
   });
 });
 
+test('artwork from the layout or master is not a click target', () => {
+  const list = displayListWithEmptyBoxes();
+  list.primitives[0]!.shapeId = 'master:ppt/slideMasters/slideMaster1.xml:0';
+  list.primitives[1]!.shapeId = 'layout:ppt/slideLayouts/slideLayout1.xml:0';
+  for (const index of [indexHitGeometry(list), indexGeometry(list)]) {
+    for (const point of [{ x: 400, y: 420 }, { x: 200, y: 100 }]) {
+      expect(hitGeometry(index, point, undefined, 1)).toBeNull();
+      expect(hitGeometry(index, point, undefined, 1, true)).not.toBeNull();
+    }
+  }
+});
+
 test('hitGeometry hits stroked horizontal and vertical connectors in full and compact indexes while rejecting off-line points', () => {
   const horizontal: ShapePrimitive = {
     kind: 'shape',

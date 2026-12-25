@@ -40,11 +40,18 @@ export function findShape(shapes: ShapeSnapshot[], shapeId: string): ShapeSnapsh
   return null;
 }
 
-export function findTopLevelShape(slide: SlideSnapshot, shapeId: string): ShapeSnapshot | null {
-  for (const shape of slide.shapes) {
-    if (shape.id === shapeId || findShape(shape.children, shapeId)) return shape;
+/** The shape a drawn id belongs to. SmartArt draws its parts as `<frame id>:<index>`. */
+export function findDrawnShape(shapes: ShapeSnapshot[], shapeId: string): ShapeSnapshot | null {
+  for (const shape of shapes) {
+    if (shape.id === shapeId || shape.kind === 'graphicFrame' && shapeId.startsWith(`${shape.id}:`)) return shape;
+    const child = findDrawnShape(shape.children, shapeId);
+    if (child) return child;
   }
   return null;
+}
+
+export function findTopLevelShape(slide: SlideSnapshot, shapeId: string): ShapeSnapshot | null {
+  return slide.shapes.find((shape) => findDrawnShape([shape], shapeId)) ?? null;
 }
 
 export function effectiveShapeRect(shape: ShapeSnapshot): ShapeRect | null {

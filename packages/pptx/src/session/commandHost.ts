@@ -24,7 +24,7 @@ import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
 import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
-  canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, hasValidShapeSize,
+  canMoveShape, canResizeShape, effectiveShapeRect, findDrawnShape, findShape, findTopLevelShape, hasValidShapeSize,
   isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
 } from './commandShapes';
 import {
@@ -1232,7 +1232,9 @@ export function registerPresentationCommandHandlers(
       if (composition) return 'invalid-composition';
       if ('shapeId' in command.payload) {
         if (typeof command.payload.shapeId !== 'string') return 'invalid-payload';
-        const object = selectedObject(tag.slideId, command.payload.shapeId);
+        const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
+        const shape = slide && findDrawnShape(slide.shapes, command.payload.shapeId);
+        const object = shape ? selectedObject(tag.slideId, shape.id) : null;
         return object ? { kind: 'object', object } : 'bad-target';
       }
       const { x, y, scale } = command.payload;
@@ -1254,7 +1256,10 @@ export function registerPresentationCommandHandlers(
         !relative.delta || !Number.isFinite(relative.delta.x) || !Number.isFinite(relative.delta.y) ||
         relativeResize &&
         !['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].includes(relativeResize.handle))) return 'invalid-payload';
-      const resolvedTarget = relative ? objectSelection?.shapeId === relative.shapeId
+      const slide = relative && objectSelection
+        && presentation().snapshot().slides.find((slide) => slide.id === objectSelection!.slideId);
+      const resolvedTarget = relative ? objectSelection && (objectSelection.shapeId === relative.shapeId ||
+        slide && findTopLevelShape(slide, relative.shapeId)?.id === objectSelection.shapeId)
         ? resolveTransformTarget(objectSelection) : null : 'target' in command.payload ? resolveTransformTarget(command.payload.target) : null;
       if (!resolvedTarget) return 'bad-target';
       const { object, allowZeroAxis } = resolvedTarget;
