@@ -9191,6 +9191,7 @@ pub(crate) fn replica_source(
         roots,
         &relationships,
         std::mem::take(&mut context.paragraphs),
+        true,
     );
     Ok((
         SourceMetadata {
@@ -9362,6 +9363,7 @@ impl PackageIds {
 
 /// Indexes the package's paragraph identities: every story part with the
 /// root stories seeded from it, and the IDs `ids` read from the whole package.
+#[allow(clippy::too_many_arguments)]
 fn build_source_index(
     bytes: PackageBytes,
     digest: String,
@@ -9370,6 +9372,7 @@ fn build_source_index(
     roots: Vec<SourceRoot>,
     relationships: &[(String, docx_parse::Relationship)],
     paragraphs: Vec<SeededParagraph>,
+    local_defaults: bool,
 ) -> SourceIndex {
     use crate::structured::source::{COMMENTS_PART, ENDNOTES_PART, FOOTNOTES_PART};
     let document_path = &parts.document;
@@ -9415,6 +9418,7 @@ fn build_source_index(
         inputs,
         ids.comment_references,
         paragraphs,
+        local_defaults,
     )
 }
 
@@ -9478,6 +9482,7 @@ pub(crate) fn source_index(
             lowered.roots,
             &lowered.relationships,
             lowered.context.paragraphs,
+            false,
         ))
     })
 }
@@ -9495,6 +9500,7 @@ pub(crate) fn seed_parsed_docx(
     media: SeedMedia<'_>,
     depth: usize,
     limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<SeededFonts, String> {
     let ids = PackageIds::scan(&parts);
     let parts = SourceParts::new(parts);
@@ -9507,6 +9513,7 @@ pub(crate) fn seed_parsed_docx(
         std::mem::take(&mut lowered.roots),
         &lowered.relationships,
         std::mem::take(&mut lowered.context.paragraphs),
+        local_open && *limits == docx_parse::ParseLimits::default(),
     );
     index.parse_limits = limits.clone();
     seed_lowered(document, lowered, Some(index), media, true)
@@ -9541,11 +9548,12 @@ pub fn seed_from_docx_with_generation_and_limits(
     bytes: &[u8],
     generation: &str,
     limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<(), String> {
     let fresh_seed = document.holds_nothing();
     if fresh_seed && document.client_id() != 1 {
         let base = EditingDoc::new(1);
-        seed_stories_with_limits(&base, bytes, limits)?;
+        seed_package(&base, bytes, limits, local_open)?;
         begin_seeded_opening(&base, Some(generation), true);
         let source = base.source.lock().unwrap().take().expect("DOCX source");
         let metadata = base.metadata.lock().unwrap().take().expect("DOCX metadata");
@@ -9564,7 +9572,7 @@ pub fn seed_from_docx_with_generation_and_limits(
         document.mark_seeded();
         return Ok(());
     }
-    seed_stories_with_limits(document, bytes, limits)?;
+    seed_package(document, bytes, limits, local_open)?;
     begin_seeded_opening(document, Some(generation), fresh_seed);
     Ok(())
 }
@@ -9597,6 +9605,7 @@ pub fn seed_from_parsed_docx(
         SeedMedia::AsParsed,
         depth,
         &docx_parse::ParseLimits::default(),
+        false,
     )?;
     document.begin_opening(None);
     Ok(())
@@ -9775,6 +9784,7 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
         },
         depth,
         &docx_parse::ParseLimits::default(),
+        true,
     )?;
     document.install_media(media);
     begin_seeded_opening(document, None, fresh_seed);
@@ -9782,13 +9792,22 @@ pub(crate) fn seed_with_layout_tokens(document: &EditingDoc, bytes: &[u8]) -> Re
 }
 
 pub(crate) fn seed_stories(document: &EditingDoc, bytes: &[u8]) -> Result<(), String> {
-    seed_stories_with_limits(document, bytes, &docx_parse::ParseLimits::default())
+    seed_package(document, bytes, &docx_parse::ParseLimits::default(), true)
 }
 
 pub(crate) fn seed_stories_with_limits(
     document: &EditingDoc,
     bytes: &[u8],
     limits: &docx_parse::ParseLimits,
+) -> Result<(), String> {
+    seed_package(document, bytes, limits, false)
+}
+
+fn seed_package(
+    document: &EditingDoc,
+    bytes: &[u8],
+    limits: &docx_parse::ParseLimits,
+    local_open: bool,
 ) -> Result<(), String> {
     let digest = package_digest(bytes);
     let bytes = PackageBytes::from(bytes);
@@ -9808,6 +9827,7 @@ pub(crate) fn seed_stories_with_limits(
             },
             depth,
             limits,
+            local_open,
         )?;
         document.install_media(media);
         Ok(())
@@ -10284,6 +10304,7 @@ mod tests {
                 bytes,
                 "fixed",
                 &docx_parse::ParseLimits::default(),
+                true,
             )
             .unwrap();
             doc

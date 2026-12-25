@@ -263,6 +263,41 @@ const spanningCode = spanningCodeParagraphs.map((content, index) =>
   `<w:p w14:paraId="1000000${index}">${content}</w:p>`).join('');
 const afterSpanningCode = paragraph(textRun('After the field')) + '<!-- x -->' + paragraph(textRun(BODY_NEXT));
 
+for (const changeMargin of [false, true]) {
+  const name = 'deletion after a table in an open field preserves the following IF on a whole save';
+  test(changeMargin ? `${name} with a margin change` : name, async () => {
+    const box = paragraph(`<w:r><w:pict><v:shape><v:textbox><w:txbxContent>${
+      paragraph(textRun('Box title'))
+    }</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`);
+    const section = '<w:p w14:paraId="10000004"><w:pPr><w:sectPr><w:pgMar w:left="1440"/></w:sectPr></w:pPr>' +
+      textRun('Cover') + '</w:p>';
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>' +
+      paragraph(textRun('Cell')) + '</w:tc></w:tr></w:tbl>';
+    const notes = `<w:p w14:paraId="10000006">${textRun('Notes.')}</w:p>`;
+    const code = spanningCodeParagraphs.map(paragraph).join('');
+    const source = box + section + paragraph(fieldStart('QUOTE "Form"')) + table + notes +
+      paragraph(textRun('End of form.')) + paragraph(fieldChar('end')) + code;
+    const edit = (session: YrsSession) => {
+      if (changeMargin) session.setSectionProperties('10000004', { margins: { left: 1800 } });
+      const result = session.applyEdits({
+        expectVersion: session.version(),
+        steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: '10000006', lastParaId: '10000006' }],
+      });
+      expect(result.ok).toBe(true);
+      const plan = session.paragraphSavePlan();
+      const parts = [...(plan.splicedParts ?? []), ...(plan.sectionSplicedParts ?? []), ...plan.patchedParts];
+      expect(parts.map(({ part }) => part)).not.toContain(DOCUMENT_PART);
+    };
+    const xml = await editAndSave(source, edit);
+    const whole = await editAndSave(source.replace(table, '<!-- x -->' + table), edit);
+    expect(xml).toBe(whole);
+    expect(xml).not.toContain('Notes.');
+    expect(xml).toContain('End of form.');
+    expect(xml).toContain(code);
+    expect(xml).toContain(`w:left="${changeMargin ? 1800 : 1440}"`);
+  }, 30_000);
+}
+
 for (const [location, withParagraphIds] of [['body', true], ['table cell', true], ['body', false], ['table cell', false]] as const) {
   const name = `whole-body save preserves field code spanning paragraphs in the ${location}`;
   test(withParagraphIds ? name : `${name} without paragraph ids`, async () => {
