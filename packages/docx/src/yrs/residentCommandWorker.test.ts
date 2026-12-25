@@ -6187,6 +6187,58 @@ test('stand-in styles leave the exported font set and the staleness check alone'
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+for (const [name, bodyXml, text, family] of [
+  ['a tab typed into a bold paragraph', '<w:p w14:paraId="00000001"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr></w:p>', '\t'],
+  ['a space typed into a bold paragraph', '<w:p w14:paraId="00000001"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr></w:p>', ' '],
+  ['text typed in a family chosen at the caret', '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>', 'a', 'Georgia'],
+  ['bold set by an edit', '<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>', null],
+] as const) test(`${name} hints for its face, again after it was gone when the fonts were read`, async () => {
+  const { worker, client, engine, initial } = await openWorker({ bodyXml });
+  let hints = 0;
+  const receive = worker.onmessage!;
+  worker.onmessage = event => {
+    if (event.data.ok && event.data.fontRequirementsHint) hints += 1;
+    receive(event);
+  };
+  const face = family ? 'georgia|0|0' : 'liberation sans|1|0';
+  let version = initial.version;
+  let seq = 0;
+  const edit = async (kind: string, payload: unknown) => {
+    const ack = await client.edit(intent(++seq, version, kind, payload as never));
+    expect(ack.outcomes[0]?.status).toMatch(/applied|noop/);
+    version = ack.version;
+  };
+  const bold = async (on: boolean) => {
+    const read = engine.proposalEngine.readParagraphs({ view: 'accepted' });
+    if (!read.ok) throw new Error(read.failure.message);
+    const target = { kind: 'paragraph', story: 'body', paraId: engine.paragraphs('body')[0]!.paraId };
+    await edit('applyEdits', { request: { expectVersion: read.version, steps: [{ op: 'formatText', target, set: { bold: on } }] } });
+  };
+  const style = async () => {
+    if (text === null) { await bold(true); return; }
+    if (family) await edit('formatSelection', { delta: { fontFamily: { ascii: family, hAnsi: family } } });
+    await client.fontRequirements(LAYOUT);
+    hints = 0;
+    await edit('insertText', { text });
+  };
+  const fonts = () => client.fontRequirements(LAYOUT);
+  try {
+    await edit('setFontEnvironment', {
+      faces: [{ family: 'Liberation Sans', data: new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/fonts/assets/LiberationSans-Regular.ttf'))) }],
+      chains: { 'liberation sans|0|0': [0] }, families: ['Liberation Sans'],
+    });
+    expect(hints).toBe(0);
+    await style();
+    expect(hints).toBe(1);
+    await (text === null ? bold(false) : edit('deleteBackward', {}));
+    expect(await fonts()).not.toContain(face);
+    hints = 0;
+    await style();
+    expect(hints).toBe(1);
+    expect(await fonts()).toContain(face);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 for (const coverage of [false, true]) test(`typing a character late in a paragraph that starts with an uncovered emoji hints when its run chain lacks it${coverage ? ' (coverage-only chain)' : ''}`, async () => {
   const text = `\u{1F600}${'\u05d0'.repeat(300)}`;
   const { worker, client, engine } = await openWorker({ bodyXml:
