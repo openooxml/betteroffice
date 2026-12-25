@@ -717,7 +717,7 @@ fn prepare_tab_run(
         .font_family
         .as_deref()
         .unwrap_or(&input.defaults.font_family);
-    let chain = input.chain_for(store, family, run.bold, run.italic)?;
+    let chain = input.chain_for(family, run.bold, run.italic)?;
     validate_chain(store, &chain)?;
     Ok(PreparedTab {
         font_size_pt,
@@ -835,7 +835,7 @@ fn prepare_field_run(
         .font_family
         .as_deref()
         .unwrap_or(&input.defaults.font_family);
-    let chain = input.chain_for(store, family, run.bold, run.italic)?;
+    let chain = input.chain_for(family, run.bold, run.italic)?;
     validate_chain(store, &chain)?;
     // Missing and empty field fallbacks measure as `"1"`.
     let fallback = match run.fallback.as_deref() {
@@ -1048,13 +1048,13 @@ pub fn run_character_faces(
         }
         let family = family_for_slot(run, slot, &defaults.font_family);
         let entry = chains[slot.index()].get_or_insert_with(|| {
-            let resolved = match font_chains.chain_for(store, family, run.bold, run.italic) {
+            let resolved = match font_chains.chain_for(family, run.bold, run.italic) {
                 // as measurement: text can reach a script slot after its fonts were collected
                 Err(_) if slot == FontSlot::EastAsia => {
                     let base = family_for_slot(run, FontSlot::HAnsi, &defaults.font_family);
                     font_chains
-                        .chain_for(store, base, run.bold, run.italic)
-                        .or_else(|_| font_chains.chain_for(store, base, false, false))
+                        .chain_for(base, run.bold, run.italic)
+                        .or_else(|_| font_chains.chain_for(base, false, false))
                         .ok()?
                 }
                 resolved => resolved.ok()?,
@@ -1133,14 +1133,14 @@ fn scan_base_latin_coverage(store: &FontStore, input: &MeasureRequest<'_>) {
                 run.italic
             };
             let chain = chains[slot.index()].get_or_insert_with(|| {
-                match input.chain_for(store, family, bold, italic) {
+                match input.chain_for(family, bold, italic) {
                     Err(_) if matches!(slot, FontSlot::EastAsia | FontSlot::Cs) => {
                         let base =
                             family_for_slot(run, FontSlot::HAnsi, &input.defaults.font_family);
                         input
-                            .chain_for(store, base, bold, italic)
-                            .or_else(|_| input.chain_for(store, base, run.bold, run.italic))
-                            .or_else(|_| input.chain_for(store, base, false, false))
+                            .chain_for(base, bold, italic)
+                            .or_else(|_| input.chain_for(base, run.bold, run.italic))
+                            .or_else(|_| input.chain_for(base, false, false))
                             .unwrap_or_default()
                     }
                     chain => chain.unwrap_or_default(),
@@ -1375,15 +1375,15 @@ fn prepare_text_run(
             // Release the previous rebuilt chain before allocating the next, so
             // a run never holds two of them at once.
             oversized = Vec::new();
-            let resolved = match input.chain_for(store, family, bold, italic) {
+            let resolved = match input.chain_for(family, bold, italic) {
                 // Text can reach a script slot after its fonts were collected
                 // (a resident edit); it measures with the run's own family.
                 Err(_) if matches!(slot, FontSlot::EastAsia | FontSlot::Cs) => {
                     let base = family_for_slot(run, FontSlot::HAnsi, &input.defaults.font_family);
                     input
-                        .chain_for(store, base, bold, italic)
-                        .or_else(|_| input.chain_for(store, base, run.bold, run.italic))
-                        .or_else(|_| input.chain_for(store, base, false, false))?
+                        .chain_for(base, bold, italic)
+                        .or_else(|_| input.chain_for(base, run.bold, run.italic))
+                        .or_else(|_| input.chain_for(base, false, false))?
                 }
                 resolved => resolved?,
             };
@@ -1634,7 +1634,7 @@ fn prepare_text_run(
                 .as_deref()
                 .unwrap_or(&input.defaults.font_family);
             let own = input
-                .chain_for(store, family, run.bold, run.italic)
+                .chain_for(family, run.bold, run.italic)
                 .map(|chain| chain[0]);
             if !own.as_ref().is_ok_and(|id| store.metrics(*id).is_ok())
                 && let Some(font) = input.empty_run_fallback(store)

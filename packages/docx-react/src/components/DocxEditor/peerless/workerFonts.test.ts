@@ -238,3 +238,26 @@ test('a second document using the same face gets it whole after the first went t
     expect(copy).not.toHaveBeenCalled();
   } finally { create.mockRestore(); }
 });
+
+test('the worker draws a missing family with its hinted one and keeps the faces the app supplies', async () => {
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  const app = new Uint8Array(readFileSync(new URL('../../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)));
+  const drawn = async (family: string, alternates?: string[], supplied?: string) => {
+    const environment = await prepareWorkerFontEnvironment({
+      fonts: supplied ? [{ family: supplied, data: app }] : undefined, embedded: [],
+      requirements: [{ key: `${family.toLowerCase()}|0|0`, family, bold: false, italic: false, ...(alternates && { alternates }) }],
+      families: [family], provider: undefined, compat: undefined, signal: new AbortController().signal,
+    });
+    const head = environment.faces[environment.chains[`${family.toLowerCase()}|0|0`]![0]!]!;
+    const base = 'substituteOf' in head ? environment.faces[head.substituteOf]! : head;
+    if (!('data' in base)) throw new Error('A chain head needs font bytes');
+    return base.data;
+  };
+  try {
+    const calibri = await drawn('Calibri');
+    expect(await drawn('Garden')).not.toEqual(calibri);
+    expect(await drawn('Garden', ['Calibri'])).toEqual(calibri);
+    expect(await drawn('Garden', ['Calibri'], 'Garden')).toEqual(app);
+    expect(await drawn('Calibri', ['Arial'], 'Arial')).toEqual(calibri);
+  } finally { warn.mockRestore(); }
+});

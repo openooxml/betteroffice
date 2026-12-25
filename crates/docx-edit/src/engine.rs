@@ -3486,8 +3486,6 @@ pub struct EngineSession {
     /// Body heading levels by paragraph id, for the document version they were read at.
     /// The body's headings, by the document version and body revision they were read at.
     page_text_headings: RefCell<Option<(PageTextHeadingsRead, Rc<HashMap<String, u8>>)>>,
-    /// Whether the host already resolved font-table alternates in `fontChains`.
-    host_resolved_font_alternates: Cell<bool>,
     #[cfg(test)]
     preview_refresh: Cell<bool>,
 }
@@ -6971,103 +6969,7 @@ struct PreviewLocality {
     local_ids: BTreeSet<String>,
 }
 
-fn use_alternate_faces(
-    chains: &mut BTreeMap<String, Vec<u32>>,
-    alternatives: &BTreeMap<String, String>,
-    store: &ooxml_text::FontStore,
-) -> bool {
-    let registered = chains
-        .get(ooxml_text::measure::REGISTERED_FACES)
-        .cloned()
-        .unwrap_or_default();
-    let mut changed = false;
-    for (name, alt) in alternatives {
-        for style in ["0|0", "0|1", "1|0", "1|1"] {
-            let key = format!("{name}|{style}");
-            let Some(current) = chains.get(&key).and_then(|ids| ids.first()) else {
-                continue;
-            };
-            if registered.contains(current) {
-                continue;
-            }
-            let primary = ooxml_text::FontId::from_u32(*current);
-            let Some(ids) = chains.get(&format!("{alt}|{style}")) else {
-                continue;
-            };
-            let Some(first) = ids.first() else {
-                continue;
-            };
-            let local = ooxml_text::FontId::from_u32(*first);
-            if primary == local {
-                continue;
-            }
-            let declares = |id, target: &str| {
-                store
-                    .declared_families(id)
-                    .is_ok_and(|names| names.iter().any(|family| family.to_lowercase() == target))
-            };
-            let local_backstop =
-                !registered.contains(first) && store.backstop_style(local).is_some();
-            if (store.backstop_style(primary).is_some()
-                || (!declares(primary, name) && declares(local, alt)))
-                && !local_backstop
-                && store.metrics(local).is_ok()
-            {
-                chains.insert(key, ids.clone());
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
 impl EngineSession {
-    /// The document's alternate family for a requested font.
-    pub fn font_table_alternate(&self, family: &str) -> Option<String> {
-        self.doc
-            .source_metadata()?
-            .font_alternates()
-            .get(&family.trim().to_lowercase())
-            .cloned()
-    }
-
-    /// Marks `fontChains` passed to layout and display construction as already
-    /// carrying the host's font-table alternate decisions, so the engine leaves
-    /// them untouched.
-    pub fn set_host_resolved_font_alternates(&self, resolved: bool) {
-        self.host_resolved_font_alternates.set(resolved);
-    }
-
-    fn alternate_chains(&self, chains: &mut BTreeMap<String, Vec<u32>>) -> bool {
-        if self.host_resolved_font_alternates.get() {
-            return false;
-        }
-        let Some(source) = self.doc.source_metadata() else {
-            return false;
-        };
-        let aliases = source.font_alternates();
-        !aliases.is_empty()
-            && docx_layout::with_measure_fonts_ref(|store| {
-                use_alternate_faces(chains, aliases, store)
-            })
-    }
-
-    fn alternate_display_input(&self, extras: &str) -> Option<String> {
-        if self.host_resolved_font_alternates.get()
-            || self.doc.source_metadata()?.font_alternates().is_empty()
-        {
-            return None;
-        }
-        let mut data: serde_json::Value = serde_json::from_str(extras).ok()?;
-        let chains = data.get_mut("fontChains")?;
-        let mut ids = serde_json::from_value(chains.take()).ok()?;
-        if !self.alternate_chains(&mut ids) {
-            return None;
-        }
-        *chains = serde_json::to_value(ids).ok()?;
-        serde_json::to_string(&data).ok()
-    }
-
     pub fn new(client_id: u64) -> Self {
         Self::from_doc(EditingDoc::new(client_id))
     }
@@ -7149,7 +7051,6 @@ impl EngineSession {
             partial_document: Cell::new(false),
             local_lowering: Cell::new(false),
             page_text_headings: RefCell::new(None),
-            host_resolved_font_alternates: Cell::new(false),
             #[cfg(test)]
             preview_refresh: Cell::new(true),
         }
@@ -9385,14 +9286,13 @@ impl EngineSession {
             collector.collect_watermark(watermark);
         }
         let mut requirements = collector.finish();
-        if let Some(source) = self.doc.source_metadata()
-            && !source.font_alternates().is_empty()
-        {
-            docx_layout::measure_blocks::add_font_alternates(
-                &mut requirements,
-                source.font_alternates(),
-            );
-        }
+        docx_layout::measure_blocks::name_font_alternates(
+            &mut requirements,
+            self.doc
+                .source_metadata()
+                .as_deref()
+                .map(crate::seed::SourceMetadata::font_alternates),
+        );
         let preview_superset_safe = stable_markers
             && requirements
                 .values()
@@ -9950,9 +9850,7 @@ impl EngineSession {
         } else {
             self.skip_missing_header_footer_refs(&mut request.regions)
         };
-        let (mut input, mut regions, notes, mut measurement, render_env, body_story) =
-            request.split();
-        self.alternate_chains(&mut measurement.font_chains);
+        let (mut input, mut regions, notes, measurement, render_env, body_story) = request.split();
         if body_story.as_deref() == Some("body") {
             self.remove_inherited_first_ref_copies(&mut regions);
         }
@@ -14670,8 +14568,6 @@ impl EngineSession {
         expected_frame_epoch: u64,
         observe_display_phase: &mut impl FnMut(),
     ) -> Result<Vec<u8>, String> {
-        let replaced = self.alternate_display_input(extras_json);
-        let extras_json = replaced.as_deref().unwrap_or(extras_json);
         let extras_fingerprint = hash_bytes(extras_json.as_bytes());
         let (incremental_build, rebuilt_display_pages, rebuilt_pages, shifts) = {
             let pagination = self.pagination.borrow();
@@ -15334,18 +15230,9 @@ impl EngineSession {
             .as_ref()
             .ok_or_else(|| "resident layout is not built".to_owned())?;
         let regions = self.regions.borrow();
-        let mut chains = Cow::Borrowed(font_chains);
-        if !self.host_resolved_font_alternates.get()
-            && self
-                .doc
-                .source_metadata()
-                .is_some_and(|s| !s.font_alternates().is_empty())
-        {
-            self.alternate_chains(chains.to_mut());
-        }
         let extras = serde_json::json!({
             "headersFooters": regions.as_ref().and_then(|state| state.headers_footers.as_ref()),
-            "fontChains": chains.as_ref(),
+            "fontChains": font_chains,
         });
         docx_layout::build_resident_display_list_partial_observed(
             input,
@@ -16167,235 +16054,6 @@ mod tests {
     mod note_anchor_tests;
     mod note_keystroke_tests;
     mod note_pass_tests;
-
-    #[test]
-    fn font_table_alternate_replaces_only_the_last_resort_style() {
-        let mut store = ooxml_text::FontStore::new();
-        let base = store
-            .register_slice(include_bytes!(
-                "../../base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf"
-            ))
-            .unwrap();
-        let proxy = store
-            .register_named_substitute(base, "Silver Lantern")
-            .unwrap()
-            .to_u32();
-        let face = store.register_slice(lowering_pages::FONT).unwrap().to_u32();
-        let mut chains = BTreeMap::from([
-            ("silver lantern|0|0".to_owned(), vec![proxy]),
-            ("silver lantern|1|0".to_owned(), vec![proxy]),
-            ("silver lantern|0|1".to_owned(), vec![face, proxy]),
-            ("orchard|0|0".to_owned(), vec![face]),
-            ("orchard|0|1".to_owned(), vec![face]),
-        ]);
-        let aliases = BTreeMap::from([("silver lantern".to_owned(), "orchard".to_owned())]);
-        assert!(use_alternate_faces(&mut chains, &aliases, &store));
-        assert_eq!(chains["silver lantern|0|0"], [face]);
-        assert_eq!(chains["silver lantern|1|0"], [proxy]);
-        assert_eq!(chains["silver lantern|0|1"], [face, proxy]);
-        assert!(!use_alternate_faces(&mut chains, &aliases, &store));
-        let actual = store
-            .declared_families(ooxml_text::FontId::from_u32(face))
-            .unwrap()
-            .remove(0)
-            .to_lowercase();
-        let unrelated = store
-            .register_slice(include_bytes!(
-                "../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf"
-            ))
-            .unwrap()
-            .to_u32();
-        chains.insert("silver lantern|0|0".into(), vec![unrelated]);
-        chains.insert(format!("{actual}|0|0"), vec![face]);
-        let aliases = BTreeMap::from([("silver lantern".to_owned(), actual)]);
-        assert!(use_alternate_faces(&mut chains, &aliases, &store));
-        assert_eq!(chains["silver lantern|0|0"], [face]);
-    }
-
-    #[test]
-    fn registered_backstop_face_is_preserved_by_font_table_alternates() {
-        const BASE_LATIN: &[u8] =
-            include_bytes!("../../base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf");
-        const ORCHARD: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
-
-        // Unit check on use_alternate_faces: explicitly registered faces are
-        // preserved regardless of their bytes (built-in Latin or non-declaring).
-        let mut store = ooxml_text::FontStore::new();
-        let garden = store.register_slice(BASE_LATIN).unwrap().to_u32();
-        let orchard = store.register_slice(ORCHARD).unwrap().to_u32();
-        let unrelated = store
-            .register_slice(include_bytes!(
-                "../../ooxml-text/tests/fonts/NotoSansKR-Subset.otf"
-            ))
-            .unwrap()
-            .to_u32();
-        let orchard_declared = store
-            .declared_families(ooxml_text::FontId::from_u32(orchard))
-            .unwrap()
-            .remove(0)
-            .to_lowercase();
-        let aliases = BTreeMap::from([("garden".to_owned(), "orchard".to_owned())]);
-        let mut chains = BTreeMap::from([
-            ("garden|0|0".to_owned(), vec![garden]),
-            ("orchard|0|0".to_owned(), vec![orchard]),
-            (
-                ooxml_text::measure::REGISTERED_FACES.to_owned(),
-                vec![garden, orchard],
-            ),
-        ]);
-        assert!(!use_alternate_faces(&mut chains, &aliases, &store));
-        assert_eq!(chains["garden|0|0"], [garden]);
-
-        // Even when the alternate declares its own family name, a non-declaring
-        // explicitly registered primary face stays intact.
-        let declared_aliases = BTreeMap::from([("garden".to_owned(), orchard_declared.clone())]);
-        let mut declared_chains = BTreeMap::from([
-            ("garden|0|0".to_owned(), vec![unrelated]),
-            (format!("{orchard_declared}|0|0"), vec![orchard]),
-            (
-                ooxml_text::measure::REGISTERED_FACES.to_owned(),
-                vec![unrelated, orchard],
-            ),
-        ]);
-        assert!(!use_alternate_faces(
-            &mut declared_chains,
-            &declared_aliases,
-            &store
-        ));
-        assert_eq!(declared_chains["garden|0|0"], [unrelated]);
-
-        // Unregistered Garden still takes the Orchard alternate.
-        chains.insert(
-            ooxml_text::measure::REGISTERED_FACES.to_owned(),
-            vec![orchard],
-        );
-        assert!(use_alternate_faces(&mut chains, &aliases, &store));
-        assert_eq!(chains["garden|0|0"], [orchard]);
-
-        // An explicitly registered Orchard carrying Base Latin bytes is usable
-        // as an alternate for an unregistered Garden.
-        let unreg_backstop = store.register_slice(BASE_LATIN).unwrap().to_u32();
-        let mut reverse = BTreeMap::from([
-            ("garden|0|0".to_owned(), vec![unreg_backstop]),
-            ("orchard|0|0".to_owned(), vec![garden]),
-            (
-                ooxml_text::measure::REGISTERED_FACES.to_owned(),
-                vec![garden],
-            ),
-        ]);
-        assert!(use_alternate_faces(&mut reverse, &aliases, &store));
-        assert_eq!(reverse["garden|0|0"], [garden]);
-
-        // End-to-end EngineSession check: layout measurement and retained
-        // display list both preserve registered Garden and substitute when
-        // Garden is unregistered.
-        let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Garden" w:hAnsi="Garden"/></w:rPr><w:t>Silver lanterns in the courtyard</w:t></w:r></w:p>"#;
-        let font_table = format!(
-            r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Orchard"/></w:font></w:fonts>"#,
-            lowering_fixture::NS
-        );
-        let bytes = lowering_fixture::Package::new(body)
-            .part(
-                "fontTable.xml",
-                "rIdFonts",
-                "fontTable",
-                "fontTable",
-                &font_table,
-            )
-            .bytes();
-        let (parsed, parts, depth, _) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
-            &bytes,
-            docx_parse::S9ParseOptions {
-                detect_variables: false,
-                source_ordinals: true,
-                ..Default::default()
-            },
-            &docx_parse::xml::ParseLimits::default(),
-            |_| None,
-        )
-        .unwrap();
-        let package = serde_json::to_value(&parsed.document.package).unwrap();
-
-        docx_layout::with_private_measure_fonts(|| {
-            let garden_id = docx_layout::register_measure_font_bytes(BASE_LATIN).unwrap();
-            let orchard_id = docx_layout::register_measure_font_bytes(ORCHARD).unwrap();
-
-            let measure_with = |chains: BTreeMap<String, Vec<u32>>| -> (f64, u32) {
-                let engine = EngineSession::new(71);
-                crate::seed_from_parsed_docx(
-                    engine.doc(),
-                    parsed.clone(),
-                    parts.clone(),
-                    &bytes,
-                    depth,
-                )
-                .unwrap();
-                let mut request = crate::layout_request::region_layout_request(&package, 24.0);
-                request["measurement"] = crate::layout_request::measurement(&package);
-                request["measurement"]["fontChains"] = json!(chains);
-                let output: serde_json::Value = serde_json::from_str(
-                    &engine
-                        .layout_document_with_regions_json(&request.to_string())
-                        .unwrap(),
-                )
-                .unwrap();
-                let width = output["measured"][0]["measure"]["lines"][0]["width"]
-                    .as_f64()
-                    .unwrap();
-                let (display, _) = engine
-                    .retained_pages_display_list(&chains, &|_| true)
-                    .unwrap();
-                let font_id = display.pages[0]
-                    .primitives
-                    .iter()
-                    .find_map(|p| match p {
-                        docx_layout::display_list::Primitive::GlyphRun(run) => Some(run.font_id),
-                        _ => None,
-                    })
-                    .unwrap();
-                (width, font_id)
-            };
-
-            let (garden_only_width, garden_only_font) =
-                measure_with(BTreeMap::from([("garden|0|0".to_owned(), vec![garden_id])]));
-            let (orchard_only_width, orchard_only_font) = measure_with(BTreeMap::from([(
-                "garden|0|0".to_owned(),
-                vec![orchard_id],
-            )]));
-            assert_eq!(garden_only_font, garden_id);
-            assert_eq!(orchard_only_font, orchard_id);
-            assert!(
-                (garden_only_width - orchard_only_width).abs() > 1.0,
-                "expected distinct line widths: garden={garden_only_width}, orchard={orchard_only_width}"
-            );
-
-            // Registered Garden (with Base Latin bytes) stays Garden in both
-            // measurement and display list.
-            let (registered_width, registered_font) = measure_with(BTreeMap::from([
-                ("garden|0|0".to_owned(), vec![garden_id]),
-                ("orchard|0|0".to_owned(), vec![orchard_id]),
-                (
-                    ooxml_text::measure::REGISTERED_FACES.to_owned(),
-                    vec![garden_id, orchard_id],
-                ),
-            ]));
-            assert_eq!(registered_font, garden_id);
-            assert!((registered_width - garden_only_width).abs() < 0.01);
-
-            // Unregistered Garden (backstop) uses Orchard in both measurement
-            // and display list.
-            let (fallback_width, fallback_font) = measure_with(BTreeMap::from([
-                ("garden|0|0".to_owned(), vec![garden_id]),
-                ("orchard|0|0".to_owned(), vec![orchard_id]),
-                (
-                    ooxml_text::measure::REGISTERED_FACES.to_owned(),
-                    vec![orchard_id],
-                ),
-            ]));
-            assert_eq!(fallback_font, orchard_id);
-            assert!((fallback_width - orchard_only_width).abs() < 0.01);
-        });
-    }
 
     #[test]
     fn the_paragraph_mark_face_leaves_the_font_set_fingerprint_alone() {
@@ -31395,6 +31053,59 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(requirements[0].get("blocks").is_none());
         assert_eq!(engine.stats().layout_epoch, 0);
         assert_eq!(engine.stats().retained_measured_blocks, 0);
+    }
+
+    #[test]
+    fn region_font_preflight_names_alternates_without_asking_for_them() {
+        let run = |family: &str| {
+            format!(
+                r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr><w:t>Silver</w:t></w:r></w:p>"#
+            )
+        };
+        let font_table = format!(
+            r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Orchard, Willow"/></w:font></w:fonts>"#,
+            lowering_fixture::NS
+        );
+        let bytes = lowering_fixture::Package::new(&(run("Garden") + &run("Aptos Narrow")))
+            .part(
+                "fontTable.xml",
+                "rIdFonts",
+                "fontTable",
+                "fontTable",
+                &font_table,
+            )
+            .bytes();
+        let engine = EngineSession::new(1372);
+        crate::seed::seed_stories(engine.doc(), &bytes).unwrap();
+        let requirements: Vec<serde_json::Value> = serde_json::from_str(
+            &engine
+                .layout_font_requirements_json(r#"{"bodyStory":"body","renderEnv":{}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let named: Vec<_> = requirements
+            .iter()
+            .filter(|requirement| requirement["family"] != "Calibri")
+            .map(|requirement| {
+                json!([
+                    requirement["key"],
+                    requirement["alternates"],
+                    requirement["exactAlternates"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                json!(["aptos narrow|0|0", ["Calibri"], true]),
+                json!(["garden|0|0", ["Orchard", "Willow"], null]),
+            ]
+        );
+        assert!(
+            requirements
+                .iter()
+                .all(|requirement| requirement["family"] != "Orchard")
+        );
     }
 
     #[test]

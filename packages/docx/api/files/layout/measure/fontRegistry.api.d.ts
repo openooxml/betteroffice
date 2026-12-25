@@ -203,6 +203,8 @@ export declare class TextMeasureFontRegistry {
     getCachedFontIdChain(family: string, bold: boolean, italic: boolean, consumeRetryable?: boolean): readonly number[] | undefined;
     /** The settled head of a family's chain when it is the family's own face: an embedded or app face, or the face the provider resolves it to; never a last-resort or glyph fallback face. */
     getCachedFamilyFace(family: string, bold: boolean, italic: boolean): number | undefined;
+    /** Whether the settled own face of a family is an embedded or app face. */
+    isFamilyFaceSupplied(family: string, bold: boolean, italic: boolean): boolean;
     coverageOf(id: number): FontCoverage | undefined;
     /** Characters the base Latin tier settled for `key`, without those whose face failed to load. */
     settledBaseLatinCharacters(key: string): Set<string>;

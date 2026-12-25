@@ -10,8 +10,8 @@ Office without the originals installed.
 ## Resolution order
 
 DOCX layout resolves a face in this order: fonts embedded in the document, fonts your app
-configures, the bundled packs, then a last resort fallback. Office families with no bundled
-face are looked up in one substitution table shared by every package
+configures, the bundled packs, the alternates the document's font table names, then a last resort
+fallback. Office families with no bundled face are looked up in one substitution table shared by every package
 (`resolveWordFamilySubstitute` in `@betteroffice/fonts/remote`, mirrored in Rust and as
 `font_substitute` in Python). Each entry names a freely licensed look-alike and a generic family.
 

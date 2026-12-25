@@ -926,7 +926,7 @@ mod tests {
     }
 
     #[test]
-    fn review_case_peer_font_alternate() {
+    fn peer_metadata_keeps_the_font_table_alternates() {
         use crate::seed::fixture;
         let fonts = format!(
             r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Arial"/></w:font></w:fonts>"#,
@@ -947,7 +947,7 @@ mod tests {
         let metadata = doc.encode_peer_metadata().unwrap();
         let decoded = decode(&metadata, source, &digest).unwrap();
         let original = doc.source_metadata().unwrap();
-        assert!(original.font_alternates().contains_key("garden"));
+        assert_eq!(original.font_alternates()["garden"], ["Arial"]);
         assert_eq!(decoded.source.font_alternates(), original.font_alternates());
     }
 

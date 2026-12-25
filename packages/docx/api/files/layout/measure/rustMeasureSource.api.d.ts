@@ -27,6 +27,10 @@ export interface ResidentFontRequirement {
     scripts?: FontScript[];
     characters?: string[];
     characterBits?: string;
+    /** Families that draw this one, in order of preference, when it has no face of its own. */
+    alternates?: string[];
+    /** Whether only an embedded or app face of an alternate may be used, not a stand-in for it. */
+    exactAlternates?: boolean;
 }
 /** @internal */
 export declare function fontRequirementCharacters(requirement: ResidentFontRequirement): string[];

@@ -193,12 +193,7 @@ pub(super) fn marker_ascent(store: &FontStore, input: &MeasureRequest<'_>) -> Op
         .unwrap_or(input.defaults.font_size);
     super::input::validate_pt_size(size_pt, "attrs.listMarkerFontSize").ok()?;
     let chain = input
-        .chain_for(
-            store,
-            family,
-            attrs.list_marker_bold,
-            attrs.list_marker_italic,
-        )
+        .chain_for(family, attrs.list_marker_bold, attrs.list_marker_italic)
         .ok()?;
     let metrics = store
         .line_metrics(chain[0], &crate::word_metrics::CompatFlags::default())
@@ -237,12 +232,7 @@ fn marker_text_width(
     super::input::validate_pt_size(size_pt, "attrs.listMarkerFontSize")?;
     let size_px = pt_to_px(size_pt);
 
-    let chain = input.chain_for(
-        store,
-        family,
-        attrs.list_marker_bold,
-        attrs.list_marker_italic,
-    )?;
+    let chain = input.chain_for(family, attrs.list_marker_bold, attrs.list_marker_italic)?;
     super::prepare::validate_chain(store, &chain)?;
     // Marker text under the paragraph's base direction (`w:bidi` → RTL);
     // like everywhere else, direction affects segmentation, never the sum.

@@ -383,7 +383,7 @@ pub(crate) enum Restoration {
 #[serde(deny_unknown_fields)]
 struct SourceStructure {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    font_alternates: BTreeMap<String, String>,
+    font_alternates: BTreeMap<String, Vec<String>>,
     /// Source block order of the stories that hold raw XML blocks.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
     blocks: HashMap<String, Vec<SourceBlock>>,
@@ -818,7 +818,8 @@ impl CellTextStyle {
 }
 
 impl SourceMetadata {
-    pub(crate) fn font_alternates(&self) -> &BTreeMap<String, String> {
+    /// The families the font table offers for a missing one, by lowercase family.
+    pub(crate) fn font_alternates(&self) -> &BTreeMap<String, Vec<String>> {
         &self.structure.font_alternates
     }
 
@@ -8380,27 +8381,35 @@ fn condensed_face(font: &docx_parse::FontInfo) -> Option<&'static str> {
     }
 }
 
-fn table_alternate(font: &docx_parse::FontInfo) -> Option<(String, String)> {
+/// The families `font` may be drawn with, in order: those `w:altName` lists,
+/// then the condensed one its typeface hints describe.
+fn table_alternates(font: &docx_parse::FontInfo) -> Option<(String, Vec<String>)> {
     let name = font.name.trim();
-    if name.is_empty() || name.contains('|') {
+    if name.is_empty()
+        || name.contains('|')
+        || ooxml_text::word_fonts::requested_line_metrics(name).is_some()
+    {
         return None;
     }
-    let declared = font
+    let mut alternates: Vec<String> = Vec::new();
+    for family in font
         .alt_name
-        .as_deref()
+        .iter()
+        .flat_map(|names| names.split(','))
+        .chain(condensed_face(font))
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let alias = ooxml_text::word_fonts::missing_face_alias(name);
-    if alias.is_none() && ooxml_text::word_fonts::requested_line_metrics(name).is_some() {
-        return None;
+    {
+        if !family.is_empty()
+            && !family.contains('|')
+            && !name.eq_ignore_ascii_case(family)
+            && !alternates
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(family))
+        {
+            alternates.push(family.to_owned());
+        }
     }
-    let other = declared
-        .filter(|candidate| alias.is_none_or(|known| known.eq_ignore_ascii_case(candidate)))
-        .or_else(|| condensed_face(font))?;
-    if other.contains('|') || name.eq_ignore_ascii_case(other) {
-        return None;
-    }
-    Some((name.to_lowercase(), other.to_lowercase()))
+    (!alternates.is_empty()).then(|| (name.to_lowercase(), alternates))
 }
 
 fn collect_font_table_fonts(envelope: &docx_parse::S9WireEnvelope, fonts: &mut BTreeSet<String>) {
@@ -8876,7 +8885,7 @@ fn lower_docx_with(
         .font_table
         .fonts
         .iter()
-        .filter_map(table_alternate)
+        .filter_map(table_alternates)
         .collect();
     let mut script_fonts = ScriptFontUse::new(depth);
     script_fonts.font_table(&envelope.document.package.font_table.fonts);
@@ -10047,9 +10056,9 @@ mod tests {
         const VERY_CONDENSED: &str = "020F0508020204030204";
         const REGULAR: &str = "020F0503020204030204";
         let latin = ("variable", "00");
-        let calibri = Some("calibri");
-        let cambria = Some("cambria");
-        let arial = Some("arial");
+        let calibri: &[&str] = &["Calibri"];
+        let cambria: &[&str] = &["Cambria"];
+        let none: &[&str] = &[];
         for (face, alternate, family, panose, (pitch, charset), expected) in [
             ("Garden", "", "swiss", SWISS, latin, calibri),
             ("Orchard", "", "roman", ROMAN, latin, cambria),
@@ -10059,22 +10068,29 @@ mod tests {
                 "swiss",
                 "020f0506020204030204",
                 latin,
-                arial,
+                &["Arial", "Calibri"],
             ),
-            ("Aptos Narrow", "Calibri", "swiss", "", latin, calibri),
-            ("Aptos Narrow", "Arial", "swiss", SWISS, latin, calibri),
-            ("Aptos Narrow", "Arial", "", "", latin, None),
+            (
+                "Garden",
+                "Willow, Orch Sans ,,garden,WILLOW",
+                "",
+                "",
+                latin,
+                &["Willow", "Orch Sans"],
+            ),
+            ("Garden", "calibri", "swiss", SWISS, latin, &["calibri"]),
+            ("Aptos Narrow", "Arial", "swiss", SWISS, latin, none),
             ("Garden", "", "roman", SWISS, latin, cambria),
             ("Garden", "", "swiss", ROMAN, latin, calibri),
             ("Garden", "", "swiss", VERY_CONDENSED, latin, calibri),
-            ("Narrow street", "", "swiss", REGULAR, latin, None),
-            ("Garden", "", "swiss", "020F0506", latin, None),
-            ("Garden", "", "swiss", "020F05060202040302zz", latin, None),
-            ("Garden", "", "swiss", SWISS, ("fixed", "00"), None),
-            ("Garden", "", "swiss", SWISS, ("variable", "02"), None),
-            ("Garden", "", "decorative", SWISS, latin, None),
-            ("Garden", "", "swiss", "050F0506020204030204", latin, None),
-            ("Garden", "Willow|0|1", "swiss", SWISS, latin, None),
+            ("Narrow street", "", "swiss", REGULAR, latin, none),
+            ("Garden", "", "swiss", "020F0506", latin, none),
+            ("Garden", "", "swiss", "020F05060202040302zz", latin, none),
+            ("Garden", "", "swiss", SWISS, ("fixed", "00"), none),
+            ("Garden", "", "swiss", SWISS, ("variable", "02"), none),
+            ("Garden", "", "decorative", SWISS, latin, none),
+            ("Garden", "", "swiss", "050F0506020204030204", latin, none),
+            ("Garden", "Willow|0|1", "swiss", SWISS, latin, calibri),
         ] {
             let body = format!(
                 r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{face}" w:hAnsi="{face}"/></w:rPr><w:t>Silver lanterns</w:t></w:r></w:p>"#
@@ -10099,7 +10115,7 @@ mod tests {
                 source
                     .font_alternates()
                     .get(&face.to_lowercase())
-                    .map(String::as_str),
+                    .map_or(&[][..], Vec::as_slice),
                 expected,
                 "{face} {family} {panose} {pitch} {charset}"
             );

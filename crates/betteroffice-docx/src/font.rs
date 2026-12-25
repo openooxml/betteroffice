@@ -1,8 +1,8 @@
+#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 #[cfg(feature = "fonts")]
 use std::collections::HashSet;
-#[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
 
 #[cfg(feature = "fonts")]
@@ -35,9 +35,6 @@ pub(crate) struct FontRegistry {
     /// application faces and the face the font manager resolves it to.
     #[cfg(feature = "fonts")]
     own: HashSet<(String, ooxml_text::FontId)>,
-    /// Font ids explicitly supplied by the document (embedded) or caller
-    /// (`Document::register_font` / `OpenOptions::fonts`).
-    registered: BTreeSet<u32>,
     registrations: usize,
 }
 
@@ -93,9 +90,8 @@ impl FontRegistry {
     }
 
     fn insert(&mut self, key: String, id: ooxml_text::FontId, priority: u8) -> u32 {
+        #[cfg(feature = "fonts")]
         if priority < 2 {
-            self.registered.insert(id.to_u32());
-            #[cfg(feature = "fonts")]
             self.own.insert((key.clone(), id));
         }
         let chain = self.chains.entry(key.clone()).or_default();
@@ -230,48 +226,94 @@ impl FontRegistry {
             });
     }
 
+    /// The chain under `key` when it starts with the family's own face.
     #[cfg(any(feature = "raster", feature = "pdf"))]
-    fn family_chain(&self, key: &str) -> Option<&[ooxml_text::FontId]> {
-        let chain = self.chains.get(key)?.as_slice();
-        if chain.is_empty() {
-            return None;
-        }
+    fn own_chain(&self, key: &str) -> Option<&[ooxml_text::FontId]> {
+        let chain = self.chains.get(key)?;
+        let head = *chain.first()?;
         #[cfg(feature = "fonts")]
-        if !self.own.contains(&(key.to_owned(), chain[0])) {
+        if !self.own.contains(&(key.to_owned(), head)) {
             return None;
         }
+        #[cfg(not(feature = "fonts"))]
+        let _ = head;
         Some(chain)
     }
 
+    /// The alternate drawn for `need`, with its chain key, when the family has no own face.
     #[cfg(any(feature = "raster", feature = "pdf"))]
-    pub(crate) fn table_aliases(
-        &self,
-        engine: &docx_edit::EngineSession,
+    fn alternate_of<'a>(&self, need: &'a FontRequirement) -> Option<(&'a str, String)> {
+        if self
+            .own_chain(&chain_key(&need.family, need.bold, need.italic))
+            .is_some()
+        {
+            return None;
+        }
+        need.alternates.iter().find_map(|family| {
+            let key = chain_key(family, need.bold, need.italic);
+            let usable = self.own_chain(&key).is_some()
+                && (!need.exact_alternates || self.stand_in_for(&key).is_none());
+            usable.then_some((family.as_str(), key))
+        })
+    }
+
+    /// The face standing in for the family of `key`, unless a caller supplied the family.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn stand_in_for(&self, key: &str) -> Option<&Substituted> {
+        let supplied = self.embedded.get(key).copied().unwrap_or(0)
+            + self.application.get(key).copied().unwrap_or(0);
+        self.substituted.get(key).filter(|_| supplied == 0)
+    }
+
+    /// Registers, for every family without a face of its own, its alternates up to the one drawn.
+    #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
+    pub(crate) fn resolve_alternates(
+        &mut self,
+        manager: &FontManager,
         needs: &[FontRequirement],
-        aliases: &mut BackstopFonts,
-    ) {
+    ) -> Result<()> {
         for need in needs {
-            let Some(used) = engine.font_table_alternate(&need.family) else {
+            let key = chain_key(&need.family, need.bold, need.italic);
+            if need.alternates.is_empty() || self.own_chain(&key).is_some() {
+                continue;
+            }
+            for family in &need.alternates {
+                let alternate = FontRequirement {
+                    key: chain_key(family, need.bold, need.italic),
+                    family: family.clone(),
+                    alternates: Vec::new(),
+                    ..need.clone()
+                };
+                self.resolve(manager, &[alternate])?;
+                if self.alternate_of(need).is_some() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws every family without a face of its own with its first available alternate.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    pub(crate) fn alternates(&self, needs: &[FontRequirement], aliases: &mut BackstopFonts) {
+        for need in needs {
+            let Some((family, alternate)) = self.alternate_of(need) else {
                 continue;
             };
-            let key = chain_key(&need.family, need.bold, need.italic);
-            if self.family_chain(&key).is_some() {
-                continue;
-            }
-            let alternate = chain_key(&used, need.bold, need.italic);
-            if let Some(chain) = self.family_chain(&alternate) {
-                aliases.insert(
-                    key,
-                    (
-                        chain.to_vec(),
-                        Substituted {
-                            requested: need.family.clone(),
-                            used,
-                            reason: SubstitutionReason::Fallback,
-                        },
-                    ),
-                );
-            }
+            let used = self
+                .stand_in_for(&alternate)
+                .map_or(family, |stand_in| stand_in.used.as_str());
+            aliases.insert(
+                chain_key(&need.family, need.bold, need.italic),
+                (
+                    self.chains[&alternate].clone(),
+                    Substituted {
+                        requested: need.family.trim().to_owned(),
+                        used: used.to_owned(),
+                        reason: SubstitutionReason::Fallback,
+                    },
+                ),
+            );
         }
     }
 
@@ -351,14 +393,12 @@ impl FontRegistry {
         merged.into_values().collect()
     }
 
-    /// Every chain as layout reads it, including explicitly supplied font ids
-    /// and (with `fonts`) the face of the tracked paragraph mark when
-    /// `requirements` name the default family and its chain starts with that
-    /// family's own face.
-    #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
+    /// Every chain as layout reads it, plus the face of the tracked paragraph
+    /// mark when `requirements` name the default family and its chain starts
+    /// with that family's own face.
+    #[cfg(feature = "fonts")]
     pub(crate) fn layout_chains(
         &self,
-        #[cfg_attr(not(feature = "fonts"), allow(unused_variables))]
         requirements: &[FontRequirement],
     ) -> BTreeMap<String, Vec<u32>> {
         let mut chains: BTreeMap<String, Vec<u32>> = self
@@ -366,27 +406,18 @@ impl FontRegistry {
             .iter()
             .map(|(key, ids)| (key.clone(), ids.iter().map(|id| id.to_u32()).collect()))
             .collect();
-        if !self.registered.is_empty() {
-            chains.insert(
-                ooxml_text::measure::REGISTERED_FACES.to_owned(),
-                self.registered.iter().copied().collect(),
-            );
-        }
-        #[cfg(feature = "fonts")]
+        let key = chain_key(DEFAULT_LAYOUT_FAMILY, false, false);
+        let named = requirements.iter().any(|requirement| {
+            chain_key(&requirement.family, requirement.bold, requirement.italic) == key
+        });
+        if let Some(&head) = self.chains.get(&key).and_then(|chain| chain.first())
+            && named
+            && self.own.contains(&(key, head))
         {
-            let key = chain_key(DEFAULT_LAYOUT_FAMILY, false, false);
-            let named = requirements.iter().any(|requirement| {
-                chain_key(&requirement.family, requirement.bold, requirement.italic) == key
-            });
-            if let Some(&head) = self.chains.get(&key).and_then(|chain| chain.first())
-                && named
-                && self.own.contains(&(key, head))
-            {
-                chains.insert(
-                    docx_layout::display_list::PARAGRAPH_MARK_FACE.to_owned(),
-                    vec![head.to_u32()],
-                );
-            }
+            chains.insert(
+                docx_layout::display_list::PARAGRAPH_MARK_FACE.to_owned(),
+                vec![head.to_u32()],
+            );
         }
         chains
     }
@@ -587,6 +618,8 @@ fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option
         scripts: text_scripts(run),
         characters: Default::default(),
         runs: 0,
+        alternates: Vec::new(),
+        exact_alternates: false,
     })
 }
 
@@ -630,6 +663,8 @@ mod tests {
             scripts: Vec::new(),
             characters: Default::default(),
             runs: 0,
+            alternates: Vec::new(),
+            exact_alternates: false,
         };
         let mut empty = FontRegistry::default();
         empty.resolve(&manager, &[requirement("")]).unwrap();
@@ -671,6 +706,8 @@ mod tests {
                     scripts: scripts.clone(),
                     characters: Default::default(),
                     runs: 0,
+                    alternates: Vec::new(),
+                    exact_alternates: false,
                 }],
             )
             .unwrap();

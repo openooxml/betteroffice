@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Use a declared alternate or the condensed Latin typeface and family hints in the DOCX font table to find a local replacement for a missing font. Preserve installed faces, styling and the original font references.
+When a font is missing, DOCX layout and rendering use the alternate names in the document's font table, then Calibri or Cambria for condensed faces. Supplied faces and metric-compatible stand-ins stay. Aptos Narrow uses a supplied Calibri.

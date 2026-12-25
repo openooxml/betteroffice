@@ -182,6 +182,8 @@ interface ChainResolution {
   retryable: boolean;
   /** The head of `ids` when it is the family's own face: an embedded or app face, or the face the provider resolves it to. */
   own?: number;
+  /** Whether `own` is an embedded or app face, not one the provider resolved. */
+  supplied?: boolean;
 }
 
 interface ScriptResolution {
@@ -387,6 +389,11 @@ export class TextMeasureFontRegistry {
     return this.chainResults.get(chainKey(family, bold, italic))?.own;
   }
 
+  /** Whether the settled own face of a family is an embedded or app face. */
+  isFamilyFaceSupplied(family: string, bold: boolean, italic: boolean): boolean {
+    return this.chainResults.get(chainKey(family, bold, italic))?.supplied === true;
+  }
+
   coverageOf(id: number): FontCoverage | undefined {
     return this.coverage.get(id);
   }
@@ -581,6 +588,7 @@ export class TextMeasureFontRegistry {
       }
     }
 
+    const supplied = ids.length > 0;
     const bundled = await this.bundled();
     if (bundled === undefined && typeof this.bundledSource === 'function') retryable = true;
     let loader: BundledFontLoader | undefined;
@@ -661,7 +669,7 @@ export class TextMeasureFontRegistry {
       );
     }
 
-    return own === undefined ? { ids, retryable } : { ids, retryable, own };
+    return own === undefined ? { ids, retryable } : { ids, retryable, own, supplied };
   }
 
   private warnStandIn(family: string): void {

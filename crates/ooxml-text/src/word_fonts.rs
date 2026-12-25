@@ -329,14 +329,6 @@ pub fn requested_line_metrics_styled(family: &str, bold: bool) -> Option<Request
         .or_else(|| requested_line_metrics(key))
 }
 
-/// Compatibility mapping for an unresolved family without a usable font-table choice.
-pub fn missing_face_alias(family: &str) -> Option<&'static str> {
-    family
-        .trim()
-        .eq_ignore_ascii_case("Aptos Narrow")
-        .then_some("Calibri")
-}
-
 /// Vertical metrics Word measures `family` with, or `None` for a family this
 /// table does not cover. Matching is case-insensitive and trimmed, the same
 /// normalization hosts apply to a `w:rFonts` name.
