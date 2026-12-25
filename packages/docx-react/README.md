@@ -82,6 +82,9 @@ Queued work that cannot run is refused with the exported `DocxCommandAdmissionEr
 Use `readPositionAtPoint(clientX, clientY)` for a versioned text target at viewport coordinates.
 Use `scrollToParagraph(paraId)` for async paragraph navigation. Both support the default worker
 runtime. There, a paragraph inside a header, footer, footnote or endnote returns `false`.
+Use `refreshPageNumbers()` to update the page numbers in the table of contents as one undoable
+edit. It returns the number of changed page numbers, and `skipped` lists the lines with a page
+number that was not updated.
 
 `getPositionAtPoint` and `scrollToParaId` throw `DocxSyncApiError` on the default editor; use
 `readPositionAtPoint` and `scrollToParagraph`.

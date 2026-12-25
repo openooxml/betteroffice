@@ -571,7 +571,8 @@
     "addComment": "Nhận xét",
     "resizeImage": "Đổi kích cỡ hình ảnh",
     "moveImage": "Di chuyển hình ảnh",
-    "columnWidth": "Độ rộng cột"
+    "columnWidth": "Độ rộng cột",
+    "updatePageNumbers": "Cập nhật số trang"
   },
   "documentOutline": {
     "ariaLabel": "Dàn ý tài liệu",

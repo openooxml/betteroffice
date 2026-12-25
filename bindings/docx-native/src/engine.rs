@@ -3198,6 +3198,20 @@ impl EditSession {
         Ok(self.document(env)?.part_metadata_json())
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "refreshPageNumbers")]
+    pub fn refresh_page_numbers(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.refresh_page_numbers())
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "isInContents")]
+    pub fn is_in_contents(&self, env: Env, story: String, paragraph_id: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.is_in_contents(&story, &paragraph_id))
+    }
+
     #[napi(catch_unwind, js_name = "persist_paragraph_ids")]
     pub fn persist_paragraph_ids(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);

@@ -88,7 +88,8 @@ function formattingRangeContainsContainer(
       }
     }
     return Object.hasOwn(segment.attributes, 'fieldResult') || segment.kind === 'embed' &&
-      (segment.embedKind === 'sdt' || segment.embedKind === 'field' && segment.payload.modelKind === 'field');
+      (segment.embedKind === 'sdt' || segment.embedKind === 'field' && segment.payload.modelKind === 'field' &&
+        segment.payload.linkRuns === undefined);
   }
   const spans = engine.geometryReader.paragraphSpans(range.story);
   const first = spans.findIndex(span => span.paraId === range.start.paraId);
@@ -320,6 +321,7 @@ const DOCX_COMMAND_POLICIES = {
   collabPipe: { keys: ['provider', 'ops'], exact: true, session: 'collaboration', origin: 'remote',
     payload: (payload) => validPipePayload(payload, MAX_FRAME_BYTES, PIPE_SHAPE) },
   applyEdits: { keys: ['request', 'suggesting'], exact: true },
+  refreshPageNumbers: { keys: [], exact: true },
   setFontEnvironment: { keys: ['faces', 'chains', 'families', 'progressive'], exact: true },
   setContentControlValue: { keys: [] }, addRepeatingItem: { keys: [] }, removeRepeatingItem: { keys: [] },
   openPart: { keys: [] }, ensurePart: { keys: [] }, removePart: { keys: [] },
@@ -887,6 +889,10 @@ export function preflightDocxCommand(
       return { status: 'ready', prepared: { command: structuredClone(command), selection, range, cells } };
     }
   }
+  if (command.kind === 'refreshPageNumbers') {
+    if (readOnly) return refuse('read-only');
+    return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
+  }
   if (command.kind === 'applyEdits') {
     if (readOnly) return refuse('read-only');
     const validation = engine.proposalEngine.validateEdits(commandBatchRequest(command.payload));
@@ -1232,16 +1238,19 @@ const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList',
 
 type TabStops = ReturnType<typeof nativeTabStops>;
 
-/** The paragraphs of `ranges`, each with its own tab stops. */
+/** The paragraphs of `ranges` with their tab stops; neighbours with the same stops are one range. */
 function paragraphTabStops(engine: DocxWorkerCommandEngine, ranges: readonly YrsStoryRange[]): { at: YrsStoryRange; tabs: TabStops }[] {
   return ranges.flatMap(({ story, start: from, end: to }) => {
     const paragraphs = engine.paragraphs(story);
     const start = paragraphs.findIndex(paragraph => paragraph.paraId === from.paraId);
     const end = paragraphs.findIndex(paragraph => paragraph.paraId === to.paraId);
-    return paragraphs.slice(start, end + 1).map(({ paraId, properties }) => {
-      const at = { paraId, offset: 0 };
-      return { at: { story, start: at, end: at }, tabs: nativeTabStops(properties.tabs) };
-    });
+    const groups: { at: YrsStoryRange; tabs: TabStops }[] = [];
+    for (const { paraId, properties } of paragraphs.slice(start, end + 1)) {
+      const at = { paraId, offset: 0 }, tabs = nativeTabStops(properties.tabs), last = groups.at(-1);
+      if (last && JSON.stringify(last.tabs) === JSON.stringify(tabs)) last.at.end = at;
+      else groups.push({ at: { story, start: at, end: at }, tabs });
+    }
+    return groups;
   });
 }
 
@@ -1326,6 +1335,20 @@ function applyPreparedDocxCommand(
         : retainReservationOwners(reservations, environment?.getLayoutReservations?.() ?? null) }
       : rest, reservations ? (current ? { version: reservations.version, key: reservations.key ?? null } : null) : undefined);
     return result('noop');
+  }
+  if (command.kind === 'refreshPageNumbers') {
+    engine.beginUndoCapture();
+    engine.addUndoBoundary();
+    let refreshed: ReturnType<DocxWorkerCommandEngine['refreshPageNumbers']>;
+    try {
+      refreshed = engine.refreshPageNumbers();
+    } finally {
+      engine.addUndoBoundary();
+    }
+    const projected = result(refreshed.ok && refreshed.changed ? 'applied' : 'noop');
+    // A refused status would cancel the text typed behind this command.
+    projected.editState!.pageNumbers = { seq: command.seq, result: refreshed };
+    return projected;
   }
   if (command.kind === 'applyEdits') {
     const applied = applyCommandBatch(engine, state, command.payload);
@@ -1630,10 +1653,11 @@ function applyPreparedDocxCommand(
   switch (command.kind) {
     case 'setTabStops': {
       const { tabs } = command.payload;
-      if (prepared.cellRanges && tabs) {
-        const [caretParagraph] = paragraphTabStops(engine, [range]);
+      if (tabs && (prepared.cellRanges || range.start.paraId !== range.end.paraId)) {
+        const { focus } = selection;
+        const [shown] = paragraphTabStops(engine, [{ story: focus.story, start: focus, end: focus }]);
         for (const { at, tabs: own } of paragraphTabStops(engine, ranges)) {
-          const next = withTabStopChange(own, caretParagraph!.tabs, tabs);
+          const next = withTabStopChange(own, shown!.tabs, tabs);
           if (JSON.stringify(next) !== JSON.stringify(own)) engine.setParagraphAttrs(at, { tabs: next });
         }
       } else for (const target of ranges) engine.setParagraphAttrs(target, { tabs });

@@ -9,8 +9,8 @@ use ooxml_drawingml::{
     resolve_color_value_to_hex_with_theme,
 };
 use pptx_parse::{
-    ChartAxis, ChartSpace, GraphicFrameData, Placeholder, PptxPackage, ShapeBase, ShapeNode, Slide,
-    SlideLayout, TextAutofit,
+    ChartAxis, ChartSpace, GraphicFrameData, Placeholder, PptxPackage, ShapeBase, ShapeNode,
+    ShapeTransform, Slide, SlideLayout, TextAutofit,
 };
 #[cfg(any(feature = "engine", test))]
 use serde::Serialize;
@@ -34,9 +34,9 @@ use crate::{
     ConnectorSide, DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META,
     MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
-    ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
-    SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets,
-    TextStyle, TextVerticalAnchor, TransformReceipt,
+    ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot,
+    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
@@ -1464,6 +1464,51 @@ impl DeckSession {
         })
     }
 
+    /// Turns a shape around its center to `degrees` clockwise. Tables and other
+    /// graphic frames have no rotation.
+    pub fn set_shape_rotation(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+        degrees: f64,
+    ) -> EditResult<ShapeRotationReceipt> {
+        let after = normalize_rotation(degrees)?;
+        let mut txn = self.transact_for(context);
+        require_shape_membership(&txn, slide_id, shape_id)?;
+        let shape = shape_ref(&txn, shape_id)?;
+        if required_string(&shape, &txn, "kind")? == "graphicFrame" {
+            return Err(EditError::InvalidGeometry(
+                "graphic frames cannot be rotated".to_owned(),
+            ));
+        }
+        let source = self.layout_source(&txn, slide_id, &shape)?;
+        let rect = shape_rect(&shape, &txn)?;
+        if source.is_none() && rect.width <= 0 && rect.height <= 0 {
+            return Err(EditError::InvalidGeometry(
+                "a shape without a size cannot be rotated".to_owned(),
+            ));
+        }
+        let before = normalize_rotation(match source {
+            Some((transform, true)) => transform.rotation_deg,
+            _ => map_number(&shape, &txn, "rotationDeg").unwrap_or_default(),
+        })?;
+        if before != after {
+            self.materialize_inherited(&mut txn, slide_id, &shape)?;
+            if let Some((transform, _)) = source {
+                shape.insert(&mut txn, "x", transform.x as f64);
+                shape.insert(&mut txn, "y", transform.y as f64);
+            }
+            shape.insert(&mut txn, "rotationDeg", after);
+        }
+        Ok(ShapeRotationReceipt {
+            slide_id: slide_id.to_owned(),
+            shape_id: shape_id.to_owned(),
+            before,
+            after,
+        })
+    }
+
     pub fn remove_shape(
         &self,
         context: &EditCtx,
@@ -1682,9 +1727,32 @@ impl DeckSession {
         slide_id: &str,
         shape: &MapRef,
     ) -> EditResult<()> {
+        let Some((transform, whole)) = self.layout_source(txn, slide_id, shape)? else {
+            return Ok(());
+        };
+        if whole {
+            shape.insert(txn, "x", transform.x as f64);
+            shape.insert(txn, "y", transform.y as f64);
+            shape.insert(txn, "rotationDeg", transform.rotation_deg);
+            shape.insert(txn, "flipH", transform.flip_h);
+            shape.insert(txn, "flipV", transform.flip_v);
+        }
+        shape.insert(txn, "width", transform.width as f64);
+        shape.insert(txn, "height", transform.height as f64);
+        Ok(())
+    }
+
+    /// The layout transform a shape without an extent is drawn at, and whether
+    /// it inherits all of it rather than only the rectangle.
+    fn layout_source<T: ReadTxn>(
+        &self,
+        txn: &T,
+        slide_id: &str,
+        shape: &MapRef,
+    ) -> EditResult<Option<(&ShapeTransform, bool)>> {
         let rect = shape_rect(shape, txn)?;
         if rect.width > 0 && rect.height > 0 {
-            return Ok(());
+            return Ok(None);
         }
         let placeholder: Option<Placeholder> = optional_json(shape, txn, "placeholderJson")?;
         let source_id = required_u32(shape, txn, "sourceId")?;
@@ -1696,22 +1764,10 @@ impl DeckSession {
             source_part_path.as_deref(),
             layout_part_path.as_deref(),
         );
-        if let Some(transform) = inherited_transform(&context, source_id, placeholder.as_ref()) {
-            shape.insert(txn, "x", transform.x as f64);
-            shape.insert(txn, "y", transform.y as f64);
-            shape.insert(txn, "width", transform.width as f64);
-            shape.insert(txn, "height", transform.height as f64);
-            shape.insert(txn, "rotationDeg", transform.rotation_deg);
-            shape.insert(txn, "flipH", transform.flip_h);
-            shape.insert(txn, "flipV", transform.flip_v);
-        } else if let Some(transform) = placeholder
-            .as_ref()
-            .and_then(|placeholder| layout_transform(&context, placeholder))
-        {
-            shape.insert(txn, "width", transform.width as f64);
-            shape.insert(txn, "height", transform.height as f64);
-        }
-        Ok(())
+        let whole = inherited_transform(&context, source_id, placeholder.as_ref()).is_some();
+        Ok(placeholder
+            .and_then(|placeholder| layout_transform(&context, &placeholder))
+            .map(|transform| (transform, whole)))
     }
 }
 
@@ -3937,6 +3993,19 @@ fn entry_is_deleted<T: ReadTxn>(entries: &MapRef, txn: &T, id: &str) -> bool {
         .is_some_and(|entry| !entry.contains_key(txn, "id"))
 }
 
+/// Whole 60000ths of a degree in 0..360, as the file stores them.
+pub(crate) fn normalize_rotation(degrees: f64) -> EditResult<f64> {
+    if !degrees.is_finite() {
+        return Err(EditError::InvalidGeometry(
+            "rotation must be finite".to_owned(),
+        ));
+    }
+    Ok(((degrees % 360.0) * 60_000.0)
+        .round()
+        .rem_euclid(21_600_000.0)
+        / 60_000.0)
+}
+
 fn require_shape_kind<T: ReadTxn>(shape: &MapRef, txn: &T) -> EditResult<()> {
     if required_string(shape, txn, "kind")? == "shape" {
         Ok(())
@@ -4277,11 +4346,12 @@ fn validate_coordinate(value: i64) -> EditResult<()> {
 }
 
 /// Guides are fractions of 100000. The arc angles are in 60000ths of a degree
-/// instead, so just under a full turn is 215.99999.
+/// instead, so just under a full turn is 215.99999. `hf` and `vf` reach 1.1547.
 pub(crate) fn clamp_adjustment(geometry: &str, name: &str, value: f64) -> f64 {
     let maximum = match (geometry, name) {
         ("roundRect", "adj") => 0.5,
         ("arc" | "blockArc" | "chord" | "pie", "adj1" | "adj2") => 215.999_99,
+        (_, "hf" | "vf") => 2.0,
         _ => 1.0,
     };
     value.clamp(0.0, maximum)
@@ -4309,7 +4379,7 @@ pub(crate) fn validate_adjustments(adjustments: &BTreeMap<String, f64>) -> EditR
 }
 
 fn valid_adjustment_name(name: &str) -> bool {
-    if name == "adj" {
+    if matches!(name, "adj" | "hf" | "vf") {
         return true;
     }
     let Some(index) = name.strip_prefix("adj") else {
