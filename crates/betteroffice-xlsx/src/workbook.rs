@@ -3343,6 +3343,8 @@ impl Workbook {
         self.ensure_charts_follow(&preview, &inverse)?;
         self.ensure_preserved_fragments_follow(&preview, &origins)?;
         let annotations_move = self.ensure_annotations_follow(&preview, &origins, &axes)?;
+        let scales_move =
+            crate::conditional::color_scales_move(&preview, &self.preserved.axes, &axes);
         if self.is_collaborative() {
             refuse_rule_growth(&self.model, &preview)?;
         }
@@ -3363,7 +3365,10 @@ impl Workbook {
             apply: StagedApply::new(preview, inverse),
             origins,
             axes,
-            auxiliary_changed: proposals_changed || drawings_move || annotations_move,
+            auxiliary_changed: proposals_changed
+                || drawings_move
+                || annotations_move
+                || scales_move,
         })
     }
 
@@ -8490,6 +8495,7 @@ impl Workbook {
         let (mut formats, pending) = cache.effects(
             (self.model_epoch, self.calculated_now),
             &self.last_calculation.limited_cells,
+            &self.preserved.axes,
             &self.model,
             sheet,
             rows,

@@ -7,14 +7,14 @@ use quick_xml::events::{BytesStart, Event};
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::ColumnRuns;
 use xlsx_model::{
-    Cell, CellRange, CellRef, CellValue, ColStyle, ConditionalFormatRule, ConditionalFormatting,
-    DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane, Hyperlink, Sheet,
-    SheetFormat, SheetId, Stylesheet, Table, Workbook,
+    Cell, CellRange, CellRef, CellValue, ColStyle, Color, ConditionalFormatRule,
+    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
+    Hyperlink, Sheet, SheetFormat, SheetId, Stylesheet, Table, Workbook,
 };
 
 use crate::formula::SharedFormulas;
 use crate::merges::normalize_merges;
-use crate::styles::parse_stylesheet;
+use crate::styles::{parse_color, parse_stylesheet};
 use crate::table_style::TableStyleInfo;
 use crate::xml::{
     PartNames, attr, collect_text, find_entry, find_exact, find_part, local_name, next_event,
@@ -1275,6 +1275,45 @@ pub fn cf_rule_attribute(raw_xml: &str, name: &str) -> Option<String> {
         Event::Start(e) if local_name(&e) == b"cfRule" => attr(&e, name.as_bytes()).ok()?,
         _ => None,
     }
+}
+
+/// One `<cfvo>` of a color scale with the color at it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorScaleStop {
+    /// `min`, `max`, `num`, `percent`, `percentile` or `formula`.
+    pub kind: String,
+    pub value: Option<String>,
+    pub color: Color,
+}
+
+/// The stops of the `<colorScale>` a rule's `raw_xml` holds, when it has two
+/// or three with a color each.
+pub fn cf_color_scale(raw_xml: &str) -> Option<Vec<ColorScaleStop>> {
+    let mut reader = reader(raw_xml.as_bytes());
+    let mut depth = 0;
+    let mut values = Vec::new();
+    let mut colors = Vec::new();
+    let mut inside = false;
+    while values.len() <= 3 && colors.len() <= 3 {
+        match next_event(&mut reader, &mut depth).ok()? {
+            Event::Start(e) if local_name(&e) == b"colorScale" => inside = true,
+            Event::End(e) if e.name().local_name().as_ref() == b"colorScale" => break,
+            Event::Start(e) | Event::Empty(e) if inside => match local_name(&e).as_slice() {
+                b"cfvo" => values.push((attr(&e, b"type").ok()??, attr(&e, b"val").ok()?)),
+                b"color" => colors.push(parse_color(&e).ok()??),
+                _ => {}
+            },
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+    (matches!(values.len(), 2 | 3) && values.len() == colors.len()).then(|| {
+        values
+            .into_iter()
+            .zip(colors)
+            .map(|((kind, value), color)| ColorScaleStop { kind, value, color })
+            .collect()
+    })
 }
 
 fn record_array_formula(
