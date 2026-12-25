@@ -1801,7 +1801,8 @@ fn remap_range(range: CellRange, op: &Op) -> Option<CellRange> {
     Some(CellRange::new(start, end))
 }
 
-/// The workbook's tables after a row or column insert or delete, `None` when none changes.
+/// The workbook's tables after a row or column insert or delete, `None` when it is past them all.
+/// A table can keep its range and still be touched, so its undo has to restore that range.
 /// An edit that would add or drop a table column, its header row, its totals row or its last
 /// data row is refused.
 fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError> {
@@ -1813,7 +1814,11 @@ fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError>
         _ => return Ok(None),
     };
     let mut tables = wb.tables.clone();
-    for table in tables.iter_mut().filter(|table| table.sheet == sheet) {
+    let mut touched = vec![false; tables.len()];
+    for (table, touched) in tables.iter_mut().zip(&mut touched) {
+        if table.sheet != sheet {
+            continue;
+        }
         let refuse = |what: &str| {
             Err(OpError::InvalidTable(format!(
                 "Table {} {what}. Edit it in another application.",
@@ -1834,10 +1839,18 @@ fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError>
                 return refuse("cannot gain columns here yet");
             }
             let limit = if rows { MAX_ROWS } else { MAX_COLS };
-            match (
-                insert_axis(start, at, count, limit),
-                insert_axis(end, at, count, limit),
-            ) {
+            let new_start = insert_axis(start, at, count, limit);
+            // The empty rows of a table that reaches the last row of the grid leave it.
+            let last = || {
+                let first_data = new_start? + table.header_rows;
+                let used = wb.sheet(sheet)?.used_range()?;
+                (rows
+                    && table.totals_rows == 0
+                    && first_data < limit
+                    && used.end.row.checked_add(count)? < limit)
+                    .then_some(limit - 1)
+            };
+            match (new_start, insert_axis(end, at, count, limit).or_else(last)) {
                 (Some(start), Some(end)) => (start, end),
                 _ => return refuse("would leave the sheet grid"),
             }
@@ -1867,8 +1880,23 @@ fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError>
             table.range.start.col = new_start;
             table.range.end.col = new_end;
         }
+        *touched = true;
     }
-    Ok((tables != wb.tables).then_some(tables))
+    if !touched.contains(&true) {
+        return Ok(None);
+    }
+    let mut names = HashMap::with_capacity(tables.len());
+    for (table, touched) in tables.iter().zip(touched) {
+        if let Some(other) = names.insert(table.name.to_lowercase(), touched)
+            && (touched || other)
+        {
+            return Err(OpError::InvalidTable(format!(
+                "Table {} shares its name with another table. Edit it in another application.",
+                table.name
+            )));
+        }
+    }
+    Ok(Some(tables))
 }
 
 fn with_tables(mut undo: InvertedOp, wb: &mut Workbook, tables: Option<Vec<Table>>) -> InvertedOp {

@@ -437,6 +437,74 @@ fn an_edit_that_would_break_a_table_is_refused() {
     }
 }
 
+/// No save can tell two tables of one name apart, so neither of them moves.
+#[test]
+fn a_table_that_shares_its_name_stays_where_it_is() {
+    let mut parts = ooxml_opc::unzip_parts(&book()).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/tables/table2.xml" {
+            *bytes = table(2, "AMOUNTS", "A1:A3", "Price").into_bytes();
+        }
+        if name == "xl/worksheets/sheet4.xml" {
+            *bytes = worksheet("", "").into_bytes();
+        }
+    }
+    let book = ooxml_opc::rezip_parts(&parts).unwrap();
+    for sheet in [SheetId(1), SheetId(2)] {
+        let insert = |at| Op::InsertRows {
+            sheet,
+            at,
+            count: 1,
+        };
+        let mut workbook = Workbook::open(&book).unwrap();
+        let before = workbook.model().clone();
+        let error = edit(&mut workbook, insert(1)).unwrap_err();
+        assert!(error.contains("shares its name"), "{error}");
+        assert_eq!(workbook.model(), &before);
+        edit(&mut workbook, insert(3)).unwrap();
+        assert_eq!(workbook.model().tables, before.tables);
+    }
+}
+
+/// A table over whole columns still takes rows while the last rows of the sheet are empty.
+#[test]
+fn a_table_that_reaches_the_last_row_takes_rows() {
+    let sheet = SheetId(1);
+    let insert = |at| Op::InsertRows {
+        sheet,
+        at,
+        count: 2,
+    };
+    let book = book_with_table(&table(1, "Amounts", "A1:A1048576", "Amt"));
+    for (at_row, expected) in [(3, "A1:A1048576"), (0, "A3:A1048576")] {
+        let options = CalculationOptions::default();
+        let mut workbook = Workbook::open_recalculated(&book, options).unwrap();
+        edit(&mut workbook, insert(at_row)).unwrap();
+        assert_eq!(range(&workbook), expected);
+        assert_eq!(value(&workbook, "A1"), number(21.0), "{expected}");
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(range(&reopened), expected);
+        workbook.undo(options).unwrap();
+        assert_eq!(range(&workbook), "A1:A1048576", "undo of {expected}");
+        assert_eq!(value(&workbook, "A1"), number(21.0), "undo of {expected}");
+
+        let cell = betteroffice_xlsx::CellState {
+            value: number(5.0),
+            ..Default::default()
+        };
+        let last = Op::SetCell {
+            sheet,
+            at: at("A1048575"),
+            cell,
+        };
+        edit(&mut workbook, last).unwrap();
+        let before = workbook.model().clone();
+        let error = edit(&mut workbook, insert(at_row)).unwrap_err();
+        assert!(error.contains("would discard content"), "{error}");
+        assert_eq!(workbook.model(), &before);
+    }
+}
+
 /// Excel writes `<f ca="1"/>` for a cell filled by the array formula of another cell.
 #[test]
 fn an_empty_formula_does_not_block_a_row_insert() {

@@ -426,7 +426,7 @@ fn patch_ranges(
         };
         let sort = match element.local_name().as_ref() {
             b"table" | b"autoFilter" => false,
-            b"sortState" | b"sortCondition" => true,
+            b"sortState" | b"sortCondition" | b"richSortCondition" => true,
             _ => continue,
         };
         let Some(attribute) = element.try_get_attribute(b"ref").map_err(xml_err)? else {
@@ -686,6 +686,28 @@ mod tests {
         let error =
             patch_table_parts(&parsed.workbook, package, &changes, &[], &mut parts).unwrap_err();
         assert!(error.to_string().contains("multiple destinations"));
+    }
+
+    /// Excel writes a sort by icon or by the field of a rich value as an extension of its state.
+    #[test]
+    fn a_sort_by_a_rich_value_follows_its_rows() {
+        let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+        let mut axes = SheetAxes::default();
+        axes.rows.insert(0, 2);
+        let part = |table: &str, sort: &str| {
+            format!(
+                r#"<table ref="{table}"><sortState ref="{sort}"><extLst><ext uri="u" xmlns:xlrd2="r"><xlrd2:richSortCondition ref="{sort}" richSortKey="k"/></ext></extLst></sortState></table>"#
+            )
+        };
+        let moved = patch_ranges(
+            "t",
+            part("A1:B9", "A3:A4").as_bytes(),
+            range("A1:B9"),
+            range("A3:B11"),
+            Some(&axes),
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8(moved).unwrap(), part("A3:B11", "A5:A6"));
     }
 
     #[test]
