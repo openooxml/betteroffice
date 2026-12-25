@@ -586,18 +586,26 @@ impl UnusualSpots {
             span.end = tag.range.end;
             ordinals.end = count;
         }
+        // Indices into `paragraphs`, so that many spots at one paragraph add its ordinals once.
+        let (mut inside, mut beside) = (BTreeSet::new(), BTreeSet::new());
         for spot in spots {
             let next = paragraphs.partition_point(|(span, _)| span.start <= spot);
-            let before = next.checked_sub(1).map(|at| &paragraphs[at]);
-            if let Some((_, ordinals)) = before.filter(|(span, _)| span.contains(&spot)) {
-                found.inside.extend(ordinals.clone());
+            let before = next.checked_sub(1);
+            if let Some(at) = before.filter(|at| paragraphs[*at].0.contains(&spot)) {
+                inside.insert(at);
             } else {
                 found.outside = true;
-                for (_, ordinals) in before.into_iter().chain(paragraphs.get(next)) {
-                    found.beside.extend(ordinals.clone());
-                }
+                beside.extend(before);
+                beside.extend((next < paragraphs.len()).then_some(next));
             }
         }
+        let ordinals = |held: BTreeSet<usize>| {
+            held.into_iter()
+                .flat_map(|at| paragraphs[at].1.clone())
+                .collect()
+        };
+        found.inside = ordinals(inside);
+        found.beside = ordinals(beside);
         Some(found)
     }
 
@@ -618,6 +626,18 @@ impl UnusualSpots {
                 .into_iter()
                 .any(|ordinal| self.beside.contains(&ordinal))
     }
+}
+
+/// How many comments, processing instructions and CDATA sections `xml` holds, where
+/// [`UnusualSpots::find`] accepts it: none of them holds a `<` then.
+pub fn count_asides(xml: &str) -> usize {
+    xml.matches("<!").count() + xml.matches("<?").count()
+}
+
+/// Whether `xml` holds one of [`count_asides`] or an element outside the `w` prefix.
+pub fn holds_foreign_content(xml: &str) -> bool {
+    count_asides(xml) > 0
+        || tags(xml).is_none_or(|tags| tags.iter().any(|tag| !tag.name.starts_with("w:")))
 }
 
 /// Unnested tables outside drawings, textboxes and content controls, merged and
@@ -876,6 +896,27 @@ mod tests {
         }
         for body in ["<w:p>&nbsp;</w:p>", "<w:p>a & b</w:p>", "<!-- <w:p/> -->"] {
             assert!(UnusualSpots::find(&body_document(body)).is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn many_unusual_spots_at_many_nested_paragraphs_are_found_in_linear_time() {
+        const COUNT: usize = 20_000;
+        let nested = format!(
+            "<w:p><w:r><w:txbxContent>{}</w:txbxContent></w:r></w:p>",
+            "<w:p/>".repeat(COUNT)
+        );
+        let comments = "<!---->".repeat(COUNT);
+        for body in [
+            nested.replace("</w:r></w:p>", &format!("</w:r>{comments}</w:p>")),
+            format!("{nested}{comments}"),
+        ] {
+            let xml = body_document(&body);
+            let started = std::time::Instant::now();
+            let spots = UnusualSpots::find(&xml).unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(spots.inside.len() + spots.beside.len(), COUNT + 1);
+            assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
         }
     }
 

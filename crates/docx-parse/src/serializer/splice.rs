@@ -125,6 +125,16 @@ fn breaks_on_own_runs(xml: &str) -> Option<bool> {
     Some(true)
 }
 
+/// The page or column break `tag`, a `w:br`, makes; like the parser, an unprefixed `type` counts.
+fn break_kind(xml: &str, tag: &Tag<'_>) -> Option<&'static str> {
+    let value = attribute(tag, "w:type").or_else(|| attribute(tag, "type"))?;
+    match unescaped(xml, value)?.as_str() {
+        "page" => Some("page"),
+        "column" => Some("column"),
+        _ => None,
+    }
+}
+
 /// The page and column breaks at the start of `paragraph`'s content, in order, before any
 /// text or other run content but Word's page marker; `None` when it is not a plain `w:p`.
 fn leading_breaks(paragraph: &str) -> Option<Vec<&'static str>> {
@@ -151,16 +161,10 @@ fn leading_breaks(paragraph: &str) -> Option<Vec<&'static str>> {
                 continue;
             }
             (["w:p", "w:r"], "w:lastRenderedPageBreak") => {}
-            (["w:p", "w:r"], "w:br") => {
-                match attribute(&tag, "w:type")
-                    .and_then(|range| unescaped(paragraph, range))
-                    .as_deref()
-                {
-                    Some("page") => kinds.push("page"),
-                    Some("column") => kinds.push("column"),
-                    _ => break,
-                }
-            }
+            (["w:p", "w:r"], "w:br") => match break_kind(paragraph, &tag) {
+                Some(kind) => kinds.push(kind),
+                None => break,
+            },
             ([], _) => return None,
             _ => break,
         }
@@ -354,10 +358,7 @@ fn marks(xml: &str) -> Option<Marks> {
             offset += 1;
         }
         if own_run && tag.name == "w:br" {
-            match attribute(&tag, "w:type")
-                .and_then(|range| unescaped(xml, range))
-                .as_deref()
-            {
+            match break_kind(xml, &tag) {
                 Some("page") => marks.page_breaks += 1,
                 Some("column") => marks.column_breaks += 1,
                 _ => {}
@@ -999,6 +1000,15 @@ pub(crate) fn dropped_from_paragraph<'n>(
         .copied()
         .filter(|name| all(&after, name) < all(&before, name))
         .collect()
+}
+
+/// See [`super::s13::drops_markup`].
+pub(crate) fn drops_markup(source: &str, written: &str) -> bool {
+    let (before, after) = (story_counts(source).1, story_counts(written).1);
+    before.into_iter().any(|(name, (all, _))| {
+        !matches!(name, "w:r" | "w:rPr" | "w:t")
+            && after.get(name).is_none_or(|(written, _)| *written < all)
+    })
 }
 
 /// The name of the first element of `xml`, and how many of each element it holds, in all and
@@ -7276,6 +7286,20 @@ mod tests {
             splice(&nested, &[(0, unmodelled)], &[]),
             Some(nested.clone())
         );
+    }
+
+    #[test]
+    fn an_unprefixed_break_type_counts_as_the_break_the_model_holds() {
+        let edited = "<w:p><w:r><w:t>ax</w:t></w:r></w:p>";
+        for kind in ["page", "column"] {
+            let rest = format!("<w:p><w:r><w:br type=\"{kind}\"/><w:t>b</w:t></w:r></w:p>");
+            let model = rest.replace(" type", " w:type");
+            let source = body(&format!("<w:p><w:r><w:t>a</w:t></w:r></w:p>{rest}"));
+            assert_eq!(
+                splice(&source, &[(0, edited), (1, &model)], &[0]),
+                Some(body(&format!("{edited}{rest}")))
+            );
+        }
     }
 
     #[test]

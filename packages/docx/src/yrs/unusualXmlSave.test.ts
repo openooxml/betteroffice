@@ -126,6 +126,13 @@ describe('saving a body with XML the model cannot hold', () => {
     });
   }
 
+  for (const kind of ['page', 'column']) {
+    it(`copies a ${kind} break with an unprefixed type`, async () => {
+      const rest = `<w:p><w:r><w:br type="${kind}"/><w:t>Break</w:t></w:r></w:p>${FRAGILE}${LAST}`;
+      await expectOneRewritten(`${FIRST}${rest}`, 'First', ['<w:body>', rest]);
+    });
+  }
+
   for (const spot of BETWEEN) {
     it(`copies ${spot} between paragraphs, beside the edited one too`, async () => {
       const rest = `${spot}${FRAGILE}${LAST}`;
