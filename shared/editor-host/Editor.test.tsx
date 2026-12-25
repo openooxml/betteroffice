@@ -301,6 +301,17 @@ test.each(["xlsx", "pptx"] as const)("%s commits pending input through its publi
   expect(flush).toHaveBeenCalledTimes(1);
 });
 
+test("text dropped from a protected cell does not stop the flush, other refusals do", async () => {
+  const { api } = await mount("xlsx");
+  const refuse = (code: string) => flushWorkbookInput.mockImplementationOnce(async () => { throw Object.assign(new Error(code), { code }); });
+  flushWorkbookInput.mockClear();
+  refuse("sheet-protected");
+  await api.flushPendingInput();
+  expect(flushWorkbookInput).toHaveBeenCalledTimes(2);
+  refuse("input-failed");
+  await expect(api.flushPendingInput()).rejects.toThrow("input-failed");
+});
+
 test.each([false, true])("xlsx Action_Save commits deferred text through version with DontTerminateEdit=%s", async (DontTerminateEdit) => {
   const document = new Doc();
   let deferredText = "";

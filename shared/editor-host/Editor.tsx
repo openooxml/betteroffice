@@ -197,6 +197,16 @@ export interface EditorProps {
   messages?: Partial<EditorMessages>;
 }
 
+/** Lands typed text. The editor drops text typed in a protected cell and says so once: the rest still has to land. */
+async function flushWorkbook(api: XlsxAsyncEditorApi): Promise<void> {
+  try {
+    await api.version();
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "sheet-protected") throw error;
+    await api.version();
+  }
+}
+
 function viewsFromPeers(peers: readonly unknown[]): EditorView[] {
   const views: EditorView[] = [];
   for (const peer of peers) {
@@ -415,7 +425,7 @@ export default function Editor({
           if (!active || !docx.current) throw new Error(text.current.documentDisposed);
           await docx.current.flushPendingInput();
         } else if (file.format === "xlsx") {
-          await (await whenReady(xlsx)).version();
+          await flushWorkbook(await whenReady(xlsx));
         } else {
           await (await whenReady(pptx)).flushPendingInput();
         }
@@ -456,7 +466,7 @@ export default function Editor({
           serialization.current = current;
           try {
             if (file.format === "docx") await docx.current?.flushPendingInput();
-            else if (file.format === "xlsx") await (await whenReady(xlsx)).version();
+            else if (file.format === "xlsx") await flushWorkbook(await whenReady(xlsx));
             flushed?.();
             const bytes =
               file.format === "docx"

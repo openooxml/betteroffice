@@ -456,8 +456,8 @@ export function createPeerlessWorkerInputCoordinator(
       entry.ticket.failure = { error };
       if (boundary === entry.ticket) boundary = undefined;
       if (last === entry.ticket) last = undefined;
-      if (status.status === 'refused' && entry.draft) {
-        if (error.code === 'sheet-protected') refusals.set(entry.draft, error);
+      // Text refused by sheet protection can never be written: it is dropped, so it does not block later saves.
+      if (status.status === 'refused' && entry.draft && error.code !== 'sheet-protected') {
         rejected = [...rejected.filter((value) => !sameCell(value, entry.draft!)), entry.draft].slice(-maxQueued);
         if (!draft) draft = entry.draft;
       }
