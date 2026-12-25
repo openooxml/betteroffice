@@ -8487,7 +8487,7 @@ fn three_d_charts_read_as_their_flat_families() {
         };
         let flat = crate::chart_space(part(flat_plot, "").as_bytes(), &Default::default())
             .expect("flat chart");
-        let deep = crate::chart_space(
+        let mut deep = crate::chart_space(
             part(
                 deep_plot,
                 r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/></c:view3D>"#,
@@ -8496,7 +8496,38 @@ fn three_d_charts_read_as_their_flat_families() {
             &Default::default(),
         )
         .expect("3-D chart");
+        if deep_plot == "pie3DChart" {
+            let group = &mut deep.plot_groups[0];
+            assert_eq!(group.pie_tilt.take(), Some(15.0));
+            assert_eq!(group.first_slice_angle.take(), Some(20.0));
+        }
         assert_eq!(deep, flat, "{deep_plot}");
+    }
+}
+
+#[test]
+fn a_three_d_pie_without_an_elevation_has_the_one_of_office() {
+    for (view, tilt) in [
+        ("", 15.0),
+        (r#"<c:view3D><c:perspective val="30"/></c:view3D>"#, 15.0),
+        (r#"<c:view3D><c:rotX val="40"/></c:view3D>"#, 40.0),
+        (
+            r#"<c:extLst><c:ext><c:view3D><c:rotX val="70"/></c:view3D></c:ext></c:extLst>"#,
+            15.0,
+        ),
+    ] {
+        let part = format!(
+            concat!(
+                r#"<c:chartSpace xmlns:c="c"><c:chart>{view}<c:plotArea><c:pie3DChart>"#,
+                r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>S!$A$1</c:f>"#,
+                r#"<c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache>"#,
+                r#"</c:numRef></c:val></c:ser></c:pie3DChart></c:plotArea></c:chart></c:chartSpace>"#,
+            ),
+            view = view,
+        );
+        let space = crate::chart_space(part.as_bytes(), &Default::default()).expect("3-D pie");
+        assert_eq!(space.plot_groups[0].pie_tilt, Some(tilt), "{view}");
+        assert_eq!(space.plot_groups[0].first_slice_angle, None);
     }
 }
 

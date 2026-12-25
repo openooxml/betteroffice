@@ -2814,6 +2814,8 @@ struct ChartPlotGroupIn {
     #[serde(default)]
     hole_size: Option<f64>,
     #[serde(default)]
+    pie_tilt: Option<f64>,
+    #[serde(default)]
     first_slice_angle: Option<f64>,
     #[serde(default)]
     vary_colors: bool,
@@ -11959,6 +11961,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
                 overlap: group.overlap,
                 gap_width: group.gap_width,
                 hole_size: group.hole_size,
+                pie_tilt: group.pie_tilt,
                 first_slice_angle: group.first_slice_angle,
                 vary_colors: group.vary_colors,
                 scatter_style: group.scatter_style.as_deref(),
