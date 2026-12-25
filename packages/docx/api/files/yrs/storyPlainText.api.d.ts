@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/storyPlainText.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsTableRange } from './index';
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
 /** @internal */
@@ -48,6 +48,18 @@ export declare function tableAnchors(payload: TablePayload): {
     anchors: TableCellAnchor[];
     columns: number;
 };
+/** @internal The rows and columns `range` covers once grown over every merged cell it touches; ends are exclusive. */
+export declare function expandedCellRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+};
+/**
+ * @internal Whether merging `range` moves text between rows with different pending insertions or deletions.
+ * Resolving one of those rows would then keep or drop text of the other.
+ */
+export declare function mergeMixesRowSuggestions(payload: TablePayload, range: YrsTableRange): boolean;
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */
 export declare function storyOffsetForLoc(reader: Pick<YrsSession, 'locateParagraph'>, loc: YrsLoc): number;
 export {};

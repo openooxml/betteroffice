@@ -23,6 +23,23 @@ beforeAll(async () => {
 afterEach(cleanup);
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
+test('in-thread suggesting refuses to merge a row with a suggested one', async () => {
+  const ref = createRef<DocxEditorRef>();
+  render(<DocxEditor {...{ [LEGACY_SYNC_API_PROP]: true }} ref={ref} experimentalWorkerOpen={false} mode="suggesting" author="Ada"
+    documentBuffer={orphanedCommentDocument({ multiRange: true })} />);
+  await until(() => !!ref.current?.getEditorRef()?.getYrsSession() && ref.current.getComments().some(({ id }) => id === 0));
+  const editor = ref.current!.getEditorRef()!;
+  const session = editor.getYrsSession()!;
+  await act(async () => {
+    expect(editor.scrollToCommentId(0)).toBe(true);
+    expect(editor.applyYrsCommand({ type: 'tableInsertRow', side: 'below' })).toBe(true);
+    expect(editor.applyYrsCommand({ type: 'tableSelect', target: 'table' })).toBe(true);
+    const before = JSON.stringify(session.tablePayload('body', 0));
+    expect(editor.applyYrsCommand({ type: 'tableMergeCells' })).toBe(false);
+    expect(JSON.stringify(session.tablePayload('body', 0))).toBe(before);
+  });
+}, 20_000);
+
 for (const [name, commands] of [
   ['the table', [{ type: 'tableDelete' }]],
   ['every column', [{ type: 'tableSelect', target: 'table' }, { type: 'tableDeleteColumn' }]],

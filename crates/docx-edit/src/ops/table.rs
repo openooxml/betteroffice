@@ -1863,6 +1863,12 @@ fn remove_row_at(
     Ok(())
 }
 
+fn rows_without_deletion(data: &TableData) -> Vec<usize> {
+    (0..data.rows.len())
+        .filter(|&row| matching_row_revision(data.rows[row].tr_pr.get(TR_DEL), None).is_none())
+        .collect()
+}
+
 pub(crate) fn table_removed_in_view<T: ReadTxn>(table: &MapRef, txn: &T, accept: bool) -> bool {
     let Ok(data) = read_table(table, txn) else {
         return false;
@@ -2747,7 +2753,8 @@ impl EditingDoc {
         receipt(locator, Some(&data), created, Vec::new(), new_para_ids)
     }
 
-    /// Marks `rows` deleted under one revision, leaving their content in place.
+    /// Marks `rows` deleted under one revision, leaving their content in place. Without rows
+    /// nothing changes and the receipt names no revision.
     fn suggest_row_deletion(
         &self,
         ctx: &EditCtx,
@@ -2755,12 +2762,17 @@ impl EditingDoc {
         locator: TableLocator,
         table: &MapRef,
         mut data: TableData,
-        rows: Range<usize>,
+        rows: Vec<usize>,
     ) -> OpResult<TableReceipt> {
+        if rows.is_empty() {
+            return receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new());
+        }
         let revision_id = self.next_id(txn);
         let revision = revision_value(&revision_id, &ctx.revision_author());
-        for row in &mut data.rows[rows] {
-            row.tr_pr.insert(TR_DEL.to_owned(), revision.clone());
+        for row in rows {
+            data.rows[row]
+                .tr_pr
+                .insert(TR_DEL.to_owned(), revision.clone());
         }
         write_table(txn, table, &data);
         let mut receipt = receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())?;
@@ -2779,7 +2791,7 @@ impl EditingDoc {
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         if ctx.is_suggesting() {
-            let rows = rect.top..rect.bottom;
+            let rows = (rect.top..rect.bottom).collect();
             return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
         }
         if rect.top == 0 && rect.bottom == data.rows.len() {
@@ -2833,7 +2845,7 @@ impl EditingDoc {
         let (_, columns) = anchors(&data)?;
         if rect.left == 0 && rect.right == columns {
             if ctx.is_suggesting() {
-                let rows = 0..data.rows.len();
+                let rows = rows_without_deletion(&data);
                 return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
             }
             return delete_table_in_txn(
@@ -2890,8 +2902,9 @@ impl EditingDoc {
     }
 
     /// Removes the structural embed and every cell story reachable beneath it.
-    /// While suggesting, every row is marked deleted instead, as Word does; a
-    /// table without readable rows cannot carry the marks and is refused.
+    /// While suggesting, every row is marked deleted instead, as Word does, except
+    /// rows with a pending deletion, which keep it as a change of its own; a table
+    /// without readable rows cannot carry the marks and is refused.
     pub fn delete_table(&self, ctx: &EditCtx, locator: &TableLocator) -> OpResult<TableReceipt> {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
@@ -2904,7 +2917,7 @@ impl EditingDoc {
             read => read?,
         };
         if ctx.is_suggesting() {
-            let rows = 0..data.rows.len();
+            let rows = rows_without_deletion(&data);
             return self.suggest_row_deletion(ctx, &mut txn, locator.clone(), &table, data, rows);
         }
         delete_table_in_txn(&mut txn, locator, &parent_story, table_story_index, &data)
@@ -4343,6 +4356,99 @@ mod tests {
             } else {
                 doc.reject_change(&direct(), &target).unwrap();
                 assert_eq!(table_value(&doc), before);
+            }
+        }
+    }
+
+    #[test]
+    fn suggested_table_deletion_leaves_an_earlier_row_deletion_apart() {
+        let every_column = TableRange::new(cell(0, 0), cell(0, 1));
+        let marks = |doc: &EditingDoc| -> Vec<Option<String>> {
+            let (_, _, rows) = table_value(doc);
+            let author = |row: &serde_json::Value| {
+                let mark = &row["trPr"][TR_DEL];
+                mark["author"].as_str().map(str::to_owned)
+            };
+            rows.as_array().unwrap().iter().map(author).collect()
+        };
+        for earlier in ["Bob", "Ada"] {
+            for whole_table in [true, false] {
+                let suggest = |doc: &EditingDoc| {
+                    if whole_table {
+                        doc.delete_table(&suggesting(), &cell(0, 0).table())
+                    } else {
+                        doc.delete_column(&suggesting(), &every_column)
+                    }
+                    .unwrap()
+                };
+                // Each step resolves the table's or the row's deletion; `None` is an unmarked row.
+                for (steps, expected) in [
+                    (
+                        [("table", false), ("row", true)],
+                        [vec![None, Some(earlier)], vec![None]],
+                    ),
+                    (
+                        [("table", false), ("row", false)],
+                        [vec![None, Some(earlier)], vec![None, None]],
+                    ),
+                    (
+                        [("row", false), ("table", false)],
+                        [vec![Some("Ada"), None], vec![None, None]],
+                    ),
+                    (
+                        [("row", false), ("table", true)],
+                        [vec![Some("Ada"), None], vec![None]],
+                    ),
+                    (
+                        [("row", true), ("table", false)],
+                        [vec![Some("Ada")], vec![None]],
+                    ),
+                    (
+                        [("table", true), ("row", false)],
+                        [vec![Some(earlier)], vec![None]],
+                    ),
+                    (
+                        [("table", true), ("row", true)],
+                        [vec![Some(earlier)], vec![]],
+                    ),
+                    (
+                        [("row", true), ("table", true)],
+                        [vec![Some("Ada")], vec![]],
+                    ),
+                ] {
+                    let doc = seed_table();
+                    let author = EditCtx::local(earlier, "2026-01-02T00:00:00Z").suggesting();
+                    let row = doc
+                        .delete_row(&author, &TableRange::cell(cell(1, 0)))
+                        .unwrap();
+                    let table = suggest(&doc);
+                    assert_eq!(marks(&doc), [Some("Ada".into()), Some(earlier.into())]);
+                    let before = table_value(&doc);
+                    assert!(suggest(&doc).revision_ids.is_empty());
+                    assert_eq!(table_value(&doc), before);
+
+                    for ((which, accept), expected) in steps.into_iter().zip(expected) {
+                        let receipt = if which == "row" { &row } else { &table };
+                        let target = crate::ChangeTarget::Revision(receipt.revision_ids[0].clone());
+                        if accept {
+                            doc.accept_change(&direct(), &target).unwrap();
+                        } else {
+                            doc.reject_change(&direct(), &target).unwrap();
+                        }
+                        if expected.is_empty() {
+                            let items = project_story(&doc, "body").unwrap();
+                            let is_table =
+                                |item: &CanonicalItem| matches!(item, CanonicalItem::Table { .. });
+                            assert!(!items.iter().any(is_table), "{steps:?}");
+                        } else {
+                            let expected: Vec<_> = expected
+                                .iter()
+                                .map(|mark| mark.map(str::to_owned))
+                                .collect();
+                            assert_eq!(marks(&doc), expected, "{steps:?}");
+                        }
+                    }
+                }
             }
         }
     }

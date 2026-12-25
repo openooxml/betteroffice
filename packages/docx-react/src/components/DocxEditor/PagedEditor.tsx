@@ -152,6 +152,7 @@ import {
   yrsImageGeometryForProjectedNode,
   yrsImageTransformForProjectedNode,
   yrsHyperlinkAtSelection,
+  yrsMergeMixesRowSuggestions,
   yrsSelectionNearTable,
   yrsTableSelectionRange,
   type YrsEditorCommand,
@@ -1509,6 +1510,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               ) {
                 return false;
               }
+              if (structuralAuthor && yrsMergeMixesRowSuggestions(session, target.range)) return false;
               session.mergeCells(target.range);
               const surviving = session.cellSelection()?.anchor ?? target.range.anchor;
               setYrsSelectionInCell(session, surviving);
