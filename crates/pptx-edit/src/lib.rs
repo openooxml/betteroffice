@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pptx_parse::PptxPackage;
-use sha2::{Digest, Sha256};
 use yrs::updates::decoder::{Decode, Decoder, DecoderV1};
 use yrs::updates::encoder::Encode;
 use yrs::{
@@ -36,6 +35,7 @@ mod reopened_ids_tests;
 mod replay;
 mod save;
 mod search;
+mod sha256;
 mod source_run_properties;
 mod staging;
 mod story;
@@ -168,7 +168,7 @@ impl DeckSession {
         let fingerprint = {
             let bytes = pptx_parse::write_pptx(&package)
                 .map_err(|error| EditError::Parse(error.to_string()))?;
-            format!("{:x}", Sha256::digest(bytes))
+            format!("{:x}", sha256::digest(bytes))
         };
         Self::from_package_with_fingerprint(package, fingerprint, client_id)
     }
@@ -180,7 +180,7 @@ impl DeckSession {
         source: &[u8],
         client_id: u64,
     ) -> EditResult<Self> {
-        let fingerprint = format!("{:x}", Sha256::digest(source));
+        let fingerprint = format!("{:x}", sha256::digest(source));
         Self::from_package_with_fingerprint(package, fingerprint, client_id)
     }
 
@@ -283,7 +283,7 @@ impl DeckSession {
 
     /// Whether `source` hashes to the fingerprint recorded in the update.
     pub(crate) fn seeded_from(&self, source: &[u8]) -> EditResult<bool> {
-        Ok(deck::fingerprint_from_doc(&self.doc)? == format!("{:x}", Sha256::digest(source)))
+        Ok(deck::fingerprint_from_doc(&self.doc)? == format!("{:x}", sha256::digest(source)))
     }
 
     /// Re-attaches the matching source, importing what the stored package lacks.
