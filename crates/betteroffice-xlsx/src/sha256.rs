@@ -42,10 +42,21 @@ mod tests {
             PIECE - 1,
             PIECE,
             PIECE + 1,
+            2 * PIECE,
             3 * PIECE + 17,
         ] {
             let bytes: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
             assert_eq!(digest(&bytes), Sha256::digest(&bytes), "{length}");
         }
+    }
+
+    #[test]
+    fn pieces_continue_a_started_hash() {
+        let bytes: Vec<u8> = (0..PIECE + 65).map(|at| (at % 251) as u8).collect();
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes[..63]);
+        update(&mut hasher, &bytes[63..PIECE + 64]);
+        hasher.update(&bytes[PIECE + 64..]);
+        assert_eq!(hasher.finalize(), Sha256::digest(&bytes));
     }
 }

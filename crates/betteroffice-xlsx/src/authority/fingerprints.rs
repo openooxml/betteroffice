@@ -445,7 +445,7 @@ impl Data {
         hash_u64(&mut hasher, self.sheets.len() as u64);
         for sheet in &self.sheets {
             hasher.feed(&sheet.shared);
-            hasher.update(sheet.dimensions[usize::from(legacy)].as_ref().as_ref());
+            hasher.feed(sheet.dimensions[usize::from(legacy)].as_ref().as_ref());
             if version >= FREEZE_PANE_SCHEMA_VERSION {
                 hasher.update(&sheet.freeze_pane);
             }
