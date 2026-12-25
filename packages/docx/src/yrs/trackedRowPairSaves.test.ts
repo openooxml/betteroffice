@@ -256,6 +256,29 @@ for (const action of ['reject deletion', 'accept insertion', 'undo', 'redo', 'ac
   });
 }
 
+for (const route of ['minimal', 'full'] as const) {
+  for (const action of ['accept', 'reject'] as const) {
+    test(`a suggested table deletion survives a ${route} save and ${action}s after reopening`, async () => {
+      const session = await open(source(table([false, true, false])));
+      session.deleteTable({ story: 'body', tableIndex: 0 }, carol);
+      const saved = route === 'minimal' ? (await save(session)).bytes : new Uint8Array(await saveEditorDocument(session,
+        { ...yrsToDocument(session, session.materializeDocx()!), originalBuffer: undefined }, []));
+      expectRows(saved, ['D', 'ID', 'D']);
+      for (const id of [10, 11, 12]) expect(xml(saved)).toContain(`Text ${id}`);
+
+      const reopened = await open(saved);
+      const deletions = reopened.listRevisions().filter(r => r.kind === 'trDel' || r.kind === 'tableDel');
+      expect(new Set(deletions.map(r => r.author))).toEqual(new Set(['Carol']));
+      for (const revisionId of new Set(deletions.map(r => r.revisionId))) {
+        reopened[action === 'accept' ? 'acceptChange' : 'rejectChange']({ revisionId });
+      }
+      const resolved = (await save(reopened)).bytes;
+      if (action === 'accept') expect(xml(resolved)).not.toMatch(/<w:tbl>|Text 1[012]/);
+      else expectRows(resolved, ['-', 'I', '-']);
+    });
+  }
+}
+
 test('a pair already in the source opens and saves with both authors', async () => {
   const original = table([true, false]).replace('</w:trPr>', '<w:del w:author="Carol" w:id="33"/></w:trPr>');
   const session = await open(source(original));

@@ -188,6 +188,10 @@ mod tests {
             Some(vec![TableLocator::new("body", 0)]),
             "the inner table is out of reach once its parent lost its rows"
         );
+        assert!(matches!(
+            doc.delete_table(&ctx().suggesting(), &TableLocator::new("body", 0)),
+            Err(crate::op::OpError::TableUnavailable)
+        ));
         doc.delete_table(&ctx(), &TableLocator::new("body", 0))
             .unwrap();
         assert_eq!(doc.unavailable_tables(), Some(Vec::new()));

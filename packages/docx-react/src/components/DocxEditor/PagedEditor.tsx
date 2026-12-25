@@ -1492,7 +1492,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
                 setYrsSelectionInCell(session, surviving);
               }
             } else if (command.type === 'tableDeleteColumn') {
-              const receipt = session.deleteColumn(target.range);
+              const receipt = session.deleteColumn(target.range, structuralAuthor);
               if (receipt.deletedTable) {
                 if (nearTable) session.setSelection(nearTable);
               } else {
@@ -1500,8 +1500,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
                 setYrsSelectionInCell(session, surviving);
               }
             } else if (command.type === 'tableDelete') {
-              session.deleteTable(table);
-              if (nearTable) session.setSelection(nearTable);
+              const receipt = session.deleteTable(table, structuralAuthor);
+              if (receipt.deletedTable && nearTable) session.setSelection(nearTable);
             } else if (command.type === 'tableMergeCells') {
               if (
                 target.range.anchor.row === target.range.head.row &&

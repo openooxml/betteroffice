@@ -28,6 +28,12 @@ const TABLE_COMMANDS = {
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
 } satisfies Record<TableCommandKind, true>;
 
+/** Word tracks inserted and deleted rows and deleted tables, and changes columns and merged cells directly. */
+const SUGGESTED_TABLE_COMMANDS: ReadonlySet<TableCommandKind> = new Set<TableCommandKind>([
+  'insertTableRow', 'deleteTableRow', 'deleteTable',
+  'insertTableColumn', 'deleteTableColumn', 'mergeTableCells', 'splitTableCell',
+]);
+
 export function isTableCommandKind(kind: string): kind is TableCommandKind {
   return Object.hasOwn(TABLE_COMMANDS, kind);
 }
@@ -121,12 +127,11 @@ export function preflightTableCommand(
   if (!resolved) {
     const held = unavailableTableHolding(engine, selection.focus.story);
     if (held === undefined) return { reason: 'invalid-cell-target' };
-    if (command.kind !== 'deleteTable' || !held) return { reason: 'table-unavailable' };
+    if (command.kind !== 'deleteTable' || command.payload.suggesting !== undefined || !held) return { reason: 'table-unavailable' };
     resolved = { focused: held.cell, range: { anchor: held.cell, head: held.cell }, table: held.table };
   }
   if (rootOf(resolved.table.story) !== 'body') return { reason: 'invalid-selection' };
-  if (command.payload.suggesting !== undefined &&
-    command.kind !== 'insertTableRow' && command.kind !== 'deleteTableRow') {
+  if (command.payload.suggesting !== undefined && !SUGGESTED_TABLE_COMMANDS.has(command.kind)) {
     return { reason: 'unsupported-suggesting' };
   }
   if (command.kind === 'mergeTableCells' &&
@@ -280,7 +285,7 @@ export function applyTableCommand(
     case 'deleteTableColumn': {
       const receipt = command.kind === 'deleteTableRow'
         ? engine.deleteRow(target.range, command.payload.suggesting)
-        : engine.deleteColumn(target.range);
+        : engine.deleteColumn(target.range, command.payload.suggesting);
       if (receipt.deletedTable) {
         place(target.near);
         break;
@@ -290,8 +295,8 @@ export function applyTableCommand(
       break;
     }
     case 'deleteTable':
-      engine.deleteTable(target.table);
-      place(target.near);
+      place(engine.deleteTable(target.table, command.payload.suggesting).deletedTable
+        ? target.near : caretInCellStory(engine, keep.story, keep));
       break;
     case 'mergeTableCells': {
       engine.mergeCells(target.range);

@@ -103,11 +103,11 @@ export declare class EditSession {
   compare_docx_json(original: Uint8Array, revised: Uint8Array, options: string): string
   content_control_targets_json(): string
   create_story(storyId: string, initialText: string, pStyle: string, alignment: string): string
-  delete_column(rangeJson: string): string
+  delete_column(rangeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_row(rangeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_story(storyId: string): void
-  delete_table(tableJson: string): string
+  delete_table(tableJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   document_properties_json(): string
   drain_update_event(): Uint8Array
   edit_text_resident(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, text?: string | undefined | null): string
