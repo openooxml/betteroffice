@@ -47,6 +47,9 @@ mod style_derivation;
 mod tables;
 mod views;
 
+#[doc(hidden)]
+pub use tables::table_names_cells;
+
 /// A saved workbook's parts: generated entries are owned, entries the source
 /// package already held are borrowed from it.
 #[doc(hidden)]

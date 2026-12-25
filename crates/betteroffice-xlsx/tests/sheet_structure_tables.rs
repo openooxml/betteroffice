@@ -4,7 +4,10 @@
 //! becomes `#REF!`, as Excel saves it. Undo brings the tables and the
 //! formulas back.
 
-use betteroffice_xlsx::{CalculationOptions, CellRef, CellValue, Op, Workbook};
+use betteroffice_xlsx::{
+    CalculationOptions, CellRef, CellValue, EditHistory, EditOperation, EditRequest, EditStep, Op,
+    RangeAddress, RangeTarget, Workbook,
+};
 use xlsx_model::{CellProvider, ErrorValue, SheetId};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -593,6 +596,102 @@ fn a_sort_range_keeps_its_own_rows() {
         let undone = table_part(&workbook.save().unwrap());
         assert_eq!(undone, source, "undo of {op:?}");
     }
+}
+
+/// A save leaves the formula a table keeps for new rows as it is. While another formula reads the
+/// table, an edit that would strand its addresses is refused, as every such edit was before.
+#[test]
+fn a_table_that_keeps_a_formula_on_cells_stays_while_a_formula_reads_it() {
+    let part = |formula: &str| {
+        table(1, "Amounts", "A1:A7", "Amt").replace(
+            r#"name="Amt"/>"#,
+            &format!(r#"name="Amt">{formula}</tableColumn>"#),
+        )
+    };
+    let calculated = |formula: &str| {
+        part(&format!(
+            "<calculatedColumnFormula>{formula}</calculatedColumnFormula>"
+        ))
+    };
+    let insert = |sheet| Op::InsertRows {
+        sheet: SheetId(sheet),
+        at: 0,
+        count: 1,
+    };
+    for source in [
+        calculated("B2*$D$20"),
+        calculated("SUM(B:B)"),
+        calculated("B2*("),
+        part("<totalsRowFormula>SUM(Later!2:2)</totalsRowFormula>"),
+    ] {
+        let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+        let before = workbook.model().clone();
+        for sheet in [0, 1] {
+            let error = edit(&mut workbook, insert(sheet)).unwrap_err();
+            assert!(
+                error.contains("keeps a formula that names cells"),
+                "{error}"
+            );
+            assert_eq!(workbook.model(), &before);
+        }
+        assert_eq!(table_part(&workbook.save().unwrap()), source);
+
+        let later = other(&workbook);
+        let write = |address, formula: Option<&str>| Op::SetCell {
+            sheet: later,
+            at: at(address),
+            cell: betteroffice_xlsx::CellState {
+                formula: formula.map(str::to_owned),
+                ..Default::default()
+            },
+        };
+        let clear = [write("A1", None), write("A2", None)];
+        let read = write("A1", Some("SUM(Amounts[Amt])"));
+        let shift = [clear.to_vec(), vec![insert(1), read.clone()]].concat();
+        let options = CalculationOptions::default();
+        workbook.apply_ops(clear.to_vec(), options).unwrap();
+        let late = workbook.apply_ops(vec![read, insert(1)], options);
+        assert!(late.is_err());
+        workbook.undo(options).unwrap();
+        workbook.apply_ops(shift, options).unwrap();
+        assert_eq!(range(&workbook), "A2:A8");
+
+        for undone in [false, true] {
+            let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+            workbook.apply_ops(clear.to_vec(), options).unwrap();
+            edit(&mut workbook, insert(1)).unwrap();
+            if undone {
+                workbook.undo(options).unwrap();
+            }
+            let request = EditRequest {
+                expect_version: workbook.version(),
+                source: Default::default(),
+                history: EditHistory::None,
+                calculation: Default::default(),
+                steps: vec![EditStep::new(EditOperation::SetFormulas {
+                    target: RangeTarget {
+                        sheet_id: "sheet:3".into(),
+                        range: RangeAddress::A1 { a1: "A1".into() },
+                    },
+                    formulas: vec![vec!["SUM(Amounts[Amt])".into()]],
+                })],
+            };
+            workbook.apply_edits(&request).unwrap().unwrap();
+            let before = workbook.model().clone();
+            let step = if undone {
+                workbook.redo(options)
+            } else {
+                workbook.undo(options)
+            };
+            assert!(step.is_err());
+            assert_eq!(workbook.model(), &before);
+        }
+    }
+    let source = calculated("Amounts[[#This Row],[Amt]]*2");
+    let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+    edit(&mut workbook, insert(1)).unwrap();
+    let saved = table_part(&workbook.save().unwrap());
+    assert_eq!(saved, source.replace("A1:A7", "A2:A8"));
 }
 
 /// Only the names of the columns need the column list, so a part that lists its columns twice, for

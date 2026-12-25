@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use quick_xml::Reader;
 use quick_xml::events::Event;
-use xlsx_calc::lexer::{may_reference_table_column, rewrite_table_columns};
+use xlsx_calc::lexer::{
+    TokKind, lex_for_rewrite, may_reference_table_column, rewrite_table_columns,
+};
 use xlsx_model::{CellRange, CellRef, CellValue, Table, Workbook};
 
 use crate::ParseError;
@@ -214,6 +216,60 @@ fn caption_renames<'a>(
         }
     }
     renames
+}
+
+impl PreservedPackage {
+    /// The name of a table whose part [`table_names_cells`].
+    #[doc(hidden)]
+    pub fn table_with_cell_formula(&self) -> Option<&str> {
+        let index = self.cell_formula_table.get_or_init(|| {
+            let mut parts = self.table_parts.iter();
+            parts.position(|path| self.part_bytes(path).is_some_and(table_names_cells))
+        });
+        let table = self.original_workbook.tables.get((*index)?)?;
+        Some(&table.name)
+    }
+}
+
+/// Whether a table part keeps a formula that names cells, or one that does not read. A save leaves
+/// such a formula as it is.
+#[doc(hidden)]
+pub fn table_names_cells(part: &[u8]) -> bool {
+    formulas_name_cells(part).unwrap_or(true)
+}
+
+fn formulas_name_cells(part: &[u8]) -> Result<bool, ParseError> {
+    let mut xml = reader(part);
+    let mut depth = 0;
+    loop {
+        match next_event(&mut xml, &mut depth)? {
+            Event::Start(element)
+                if matches!(
+                    element.local_name().as_ref(),
+                    b"calculatedColumnFormula" | b"totalsRowFormula"
+                ) =>
+            {
+                let formula = collect_text(&mut xml, &mut depth)?;
+                let names_cells = lex_for_rewrite(&formula).map_or(true, |tokens| {
+                    tokens.iter().any(|token| {
+                        matches!(
+                            token.kind,
+                            TokKind::Ref { .. }
+                                | TokKind::Range { .. }
+                                | TokKind::ColumnRange { .. }
+                                | TokKind::RowRange { .. }
+                                | TokKind::ThreeDRef { .. }
+                        )
+                    })
+                });
+                if names_cells {
+                    return Ok(true);
+                }
+            }
+            Event::Eof => return Ok(false),
+            _ => {}
+        }
+    }
 }
 
 fn patch_formulas(

@@ -480,6 +480,22 @@ impl Relationship {
     }
 }
 
+/// The table parts the sheet at `sheet_path` relates to, from its relationship part's bytes; `None`
+/// when the part cannot be read.
+#[doc(hidden)]
+pub fn sheet_table_targets(rels: &[u8], sheet_path: &str) -> Option<Vec<String>> {
+    let base = sheet_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let relationships = parse_rels(rels).ok()?;
+    let tables = relationships
+        .values()
+        .filter(|relationship| !relationship.external && relationship.is_table());
+    Some(
+        tables
+            .map(|relationship| resolve_part_name(base, &relationship.target))
+            .collect(),
+    )
+}
+
 /// map relationship id -> relationship metadata from a `.rels` part.
 fn parse_rels(data: &[u8]) -> Result<BTreeMap<String, Relationship>, ParseError> {
     let mut reader = reader(data);

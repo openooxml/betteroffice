@@ -67,7 +67,7 @@ pub use page_setup::{
 pub use patch::{keeps_source, keeps_source_conditional_formats};
 pub use pictures::sheet_pictures;
 #[doc(hidden)]
-pub use read::{ColorScaleStop, cf_color_scale, styles_part_name};
+pub use read::{ColorScaleStop, cf_color_scale, sheet_table_targets, styles_part_name};
 pub use read::{
     LegacySheetDimensions, SharedStringCells, SourceCellFacts, cf_rule_attribute, parse_workbook,
     workbook_calculation_settings, workbook_full_precision, workbook_iterate,
@@ -84,8 +84,8 @@ pub use styles::source_style_xml_markers;
 #[doc(hidden)]
 pub use write::{
     AlternateContentSources, FragmentFailure, FragmentFailureReason, FragmentKind,
-    PreservedFragmentFailure, serialize_workbook_with_package_and_axes, validate_alternate_content,
-    validate_defined_name_edits_from_workbook_xml,
+    PreservedFragmentFailure, serialize_workbook_with_package_and_axes, table_names_cells,
+    validate_alternate_content, validate_defined_name_edits_from_workbook_xml,
 };
 pub use write::{
     SaveEdits, SerializedParts, serialize_workbook, serialize_workbook_with_active_sheet,

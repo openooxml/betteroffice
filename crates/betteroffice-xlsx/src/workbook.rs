@@ -3261,6 +3261,7 @@ impl Workbook {
             }
             self.ensure_references_stay_valid(&names, op)?;
             refuse_created_table_shift(staged, op)?;
+            self.ensure_table_formulas_stay(staged, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
@@ -3574,6 +3575,7 @@ impl Workbook {
         let Some(ops) = self.undo.next_undo().map(<[Op]>::to_vec) else {
             return Ok(MutationResult::default());
         };
+        self.ensure_table_formulas_history(&ops)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
@@ -3687,6 +3689,7 @@ impl Workbook {
         let Some(ops) = self.undo.next_redo().map(<[Op]>::to_vec) else {
             return Ok(MutationResult::default());
         };
+        self.ensure_table_formulas_history(&ops)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
@@ -4971,6 +4974,40 @@ impl Workbook {
             Ok(true) if copied => Err(refused(package.drawing_part(*origin).unwrap_or_default())),
             Ok(moves) => Ok(moves),
         }
+    }
+
+    /// Refuses to shift cells while a cell formula of `model` names a table and a source table keeps
+    /// a formula with cell addresses, which a save leaves as it is.
+    fn ensure_table_formulas_stay(&self, model: &WorkbookModel, op: &Op) -> Result<()> {
+        match &self.source_package {
+            Some(slot)
+                if shifts_cells(op) && slot.tables_may_name_cells() && names_a_table(model) =>
+            {
+                let table = slot.materialize()?.table_with_cell_formula();
+                table.map_or(Ok(()), |table| {
+                    Err(Error::InvalidOperation(format!(
+                        "Table {table} keeps a formula that names cells. Edit it in another application."
+                    )))
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses a history step that an edit would be refused for, before it changes anything.
+    fn ensure_table_formulas_history(&self, ops: &[Op]) -> Result<()> {
+        let slot = self.source_package.as_ref();
+        if !ops.iter().any(shifts_cells) || !slot.is_some_and(PackageSlot::tables_may_name_cells) {
+            return Ok(());
+        }
+        let mut preview = self.model.clone();
+        let mut batch =
+            xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
+        for op in ops {
+            self.ensure_table_formulas_stay(batch.workbook(), op)?;
+            batch.apply(op)?;
+        }
+        Ok(())
     }
 
     /// Refuses row and column edits that leave a comment or data validation of a source sheet
@@ -7849,6 +7886,30 @@ pub(crate) fn entered_formula(
 
 fn validate_cell_state(state: &CellState) -> Result<()> {
     validate_cell_input_state(state, false)
+}
+
+fn shifts_cells(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::InsertRows { .. }
+            | Op::DeleteRows { .. }
+            | Op::InsertCols { .. }
+            | Op::DeleteCols { .. }
+    )
+}
+
+/// Whether a formula in a cell of `model` reads a table.
+fn names_a_table(model: &WorkbookModel) -> bool {
+    let formulas = model.sheets.iter().flat_map(|sheet| {
+        sheet
+            .iter_cells()
+            .filter_map(|(_, cell)| cell.formula.as_deref())
+    });
+    formulas
+        .filter(|formula| formula.contains('['))
+        .filter_map(|formula| xlsx_calc::lexer::lex_for_rewrite(formula).ok())
+        .flatten()
+        .any(|token| matches!(token.kind, xlsx_calc::lexer::TokKind::TableRef { .. }))
 }
 
 fn validate_cell_input_state(state: &CellState, table_header: bool) -> Result<()> {
