@@ -106,6 +106,8 @@ export type PptxEditStep =
   | { op: 'setShapeAdjust'; target: PptxShapeTarget; adjustments: Record<string, number> }
   /** Adds a table on top of the slide's shapes; its receipt targets the new shape. */
   | { op: 'addTable'; target: PptxSlideTarget; draft: TableDraft }
+  /** Clockwise degrees around the shape's center. */
+  | { op: 'setShapeRotation'; target: PptxShapeTarget; degrees: number }
   | {
       op: 'setShapeFill';
       target: PptxShapeTarget;

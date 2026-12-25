@@ -743,6 +743,17 @@ function propertyChanges(changes: unknown[]): unknown[] {
   });
 }
 
+/** The change with the stops of the style that the paragraph had cleared before it: rejecting it must not bring them back. */
+function withClearedTabStops(change: unknown): unknown {
+  const value = asObject(change);
+  const previous = value?.previousFormatting as (ParagraphFormatting & Pick<ParagraphSaveAttrs, '_originalFormatting'>) | undefined;
+  const stops = previous?.tabs ?? [];
+  const cleared = previous?._originalFormatting?.tabs?.filter(({ alignment, position }) =>
+    alignment === 'clear' && !stops.some(stop => stop.position === position)) ?? [];
+  if (!cleared.length) return change;
+  return { ...value, previousFormatting: { ...previous, tabs: [...stops, ...cleared].sort((a, b) => a.position - b.position) } };
+}
+
 /** Serialized ids for a session revision's deletion and insertion. */
 export interface RevisionNumbers {
   insertion?: number;
@@ -2830,7 +2841,7 @@ function paragraphFromStory(
   if (pPrIns) paragraph.pPrIns = pPrIns;
   if (pPrDel) paragraph.pPrDel = pPrDel;
   if (Array.isArray(properties.pPrChange) && properties.pPrChange.length > 0) {
-    paragraph.propertyChanges = propertyChanges(properties.pPrChange) as Paragraph['propertyChanges'];
+    paragraph.propertyChanges = propertyChanges(properties.pPrChange).map(withClearedTabStops) as Paragraph['propertyChanges'];
   }
   if (properties.sectPr) {
     paragraph.sectionProperties = properties.sectPr as Paragraph['sectionProperties'];
