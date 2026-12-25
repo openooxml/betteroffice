@@ -1476,8 +1476,7 @@ function trackedContentForItem(
   const isMovePair = raw?.isMovePair === true;
   if (item.attributes.ins) {
     const del = item.attributes.del;
-    const textRun = item.kind === 'text' || item.embedKind === 'tab' || item.embedKind === 'break';
-    if (textRun && !isMovePair && del && asObject(del)?.isMovePair !== true) {
+    if (!isMovePair && del && asObject(del)?.isMovePair !== true) {
       const deletion = trackedInfo(del, false, mappedRevisionId(del, 'deletion', revisionIds));
       if (deletion) child = { type: 'deletion', info: deletion, content: [child] };
     }
@@ -2115,21 +2114,14 @@ function trackedSpanBoundary(
   for (const child of wrapper.content as ParagraphContent[]) {
     if (child.type === 'run') {
       for (const entry of child.content) {
-        if (entry.type === 'text') text += entry.text;
-        else if (entry.type === 'commentReference' || entry.type === 'tab') text += '\uFFFC';
-        else if (entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column')) {
+        if (entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column')) {
           breaks.push({ offset: text.length, type: entry.breakType, revisions: next });
-        } else if (
-          entry.type === 'break' &&
-          (entry.breakType === undefined || entry.breakType === 'textWrapping')
-        ) {
-          text += '\uFFFC';
-        } else return null;
+          continue;
+        }
+        const span = runEntryText(entry);
+        if (span === null) return null;
+        text += span;
       }
-    } else if (child.type === 'hyperlink') {
-      const linkText = plainRunsText(child.structuredChildren ?? child.children);
-      if (linkText === null) return null;
-      text += linkText;
     } else if (wrapper.type === 'insertion' && child.type === 'deletion') {
       const nested = trackedSpanBoundary(child, next);
       if (!nested) return null;
@@ -2138,7 +2130,9 @@ function trackedSpanBoundary(
       }
       text += nested.text;
     } else {
-      return null;
+      const span = inlineSpanText(child);
+      if (span === null) return null;
+      text += span;
     }
   }
   return { text, ...(breaks.length ? { breaks } : {}), inline: true };
@@ -2174,15 +2168,26 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
     let text = '';
     const breaks: RecordedBreak[] = [];
     for (const entry of child.content) {
-      if (entry.type === 'text') text += entry.text;
-      else if (entry.type === 'commentReference') text += '\uFFFC';
-      else if (entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column')) {
+      if (entry.type === 'break' && (entry.breakType === 'page' || entry.breakType === 'column')) {
         breaks.push({ offset: text.length, type: entry.breakType });
-      } else return [];
+        continue;
+      }
+      const span = runEntryText(entry);
+      if (span === null) return [];
+      text += span;
     }
     boundaries.push({ text, breaks });
   }
   return boundaries;
+}
+
+/** The live text a run entry projects to, or null for one that has no known place in the story. */
+function runEntryText(entry: RunContent): string | null {
+  if (entry.type === 'text') return entry.text;
+  if (entry.type === 'softHyphen') return '\u00ad';
+  if (entry.type === 'noBreakHyphen') return '\u2011';
+  if (entry.type === 'instrText' || entry.type === 'symbol') return null;
+  return runContentLength(entry) === 1 ? '\uFFFC' : null;
 }
 
 function inlineSpanText(child: ParagraphContent): string | null {
@@ -2216,8 +2221,9 @@ function plainRunsText(children: readonly unknown[]): string | null {
   for (const child of children as ParagraphContent[]) {
     if (child.type !== 'run') return null;
     for (const entry of child.content) {
-      if (entry.type !== 'text') return null;
-      text += entry.text;
+      const span = runEntryText(entry);
+      if (span === null) return null;
+      text += span;
     }
   }
   return text;

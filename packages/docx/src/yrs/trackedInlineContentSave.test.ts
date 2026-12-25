@@ -35,6 +35,9 @@ const BREAK = run('<w:br/>');
 const COMMENT_REFERENCE = run('<w:commentReference w:id="5"/>');
 const SIMPLE_FIELD = `<w:fldSimple w:instr=" PAGE ">${t('1')}</w:fldSimple>`;
 const MATH = '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>';
+const FOOTNOTE_REFERENCE = run('<w:footnoteReference w:id="2"/>');
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0));
+const IMAGE = run('<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Picture"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImage"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>');
 const COMMENTED = '<w:commentRangeStart w:id="5"/><w:r><w:t>noted</w:t></w:r><w:commentRangeEnd w:id="5"/>';
 
 const textFor = (change: Change) => (change.kind === 'deletion' ? dt : t);
@@ -43,9 +46,11 @@ const documentXml = (body: string) => `<w:document ${NAMESPACES}><w:body>${body}
 
 function docx(body: string): Uint8Array {
   return new Uint8Array(rezipPartsToArrayBuffer(new Map([
-    ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${OFFICE_DOC}.wordprocessingml.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="${OFFICE_DOC}.wordprocessingml.comments+xml"/></Types>`)],
+    ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/footnotes.xml" ContentType="${OFFICE_DOC}.wordprocessingml.footnotes+xml"/><Override PartName="/word/document.xml" ContentType="${OFFICE_DOC}.wordprocessingml.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="${OFFICE_DOC}.wordprocessingml.comments+xml"/></Types>`)],
     ['_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`)],
-    ['word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdComments" Type="${R}/comments" Target="comments.xml"/></Relationships>`)],
+    ['word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdComments" Type="${R}/comments" Target="comments.xml"/><Relationship Id="rIdFootnotes" Type="${R}/footnotes" Target="footnotes.xml"/><Relationship Id="rIdImage" Type="${R}/image" Target="media/image1.png"/></Relationships>`)],
+    ['word/footnotes.xml', toBytes(`<w:footnotes xmlns:w="${W}"><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>footnote</w:t></w:r></w:p></w:footnote></w:footnotes>`)],
+    ['word/media/image1.png', PNG],
     ['word/comments.xml', toBytes(`<w:comments xmlns:w="${W}"><w:comment w:id="5" w:author="Lin" w:date="2025-03-04T05:06:07Z" w:initials="L"><w:p><w:r><w:t>note body</w:t></w:r></w:p></w:comment></w:comments>`)],
     ['word/document.xml', toBytes(documentXml(body))],
   ])));
@@ -637,6 +642,105 @@ describe('nested deletion in another author’s insertion', () => {
     expect(xml).toMatch(/<w:p\b(?:(?!<\/w:p>).)*<w:bookmarkStart\b(?:(?!<\/w:p>).)*First<\/w:t><\/w:r><\/w:p><w:p\b(?:(?!<\/w:p>).)* heading<\/w:t><\/w:r><w:bookmarkEnd\b/);
     expect(count(xml, /<w:bookmark(?:Start|End)\b/g)).toBe(2);
   });
+
+  const EMBEDS = { image: IMAGE, 'footnote reference': FOOTNOTE_REFERENCE, 'comment reference': COMMENT_REFERENCE };
+  const acceptAll = (session: YrsSession) => {
+    for (const id of new Set(session.listRevisions().map((r) => r.revisionId))) {
+      if (session.listRevisions().some((r) => r.revisionId === id)) session.acceptChange({ revisionId: id });
+    }
+  };
+  const typedInto = async (bytes: Uint8Array, typed: string, paraId: string) => {
+    const session = await opened(bytes);
+    session.insertText({ story: 'body', paraId, offset: 0 }, typed);
+    return save(session);
+  };
+  const embeds = (xml: string) => count(xml, /<w:(?:drawing|footnoteReference|commentReference)\b/g);
+
+  for (const [name, embed] of Object.entries(EMBEDS)) {
+    it(`keeps a deleted ${name} as written when another paragraph is edited`, async () => {
+      const kept = paragraph(nested.replace(dt('struck'), dt('a') + embed + dt('b')));
+      const saved = await typedInto(docx(heading + kept), 'X', '10000001');
+      expect(part(saved, 'word/document.xml')).toContain(kept);
+    });
+
+    it(`writes a deleted ${name} inside its deletion when its paragraph is edited`, async () => {
+      const saved = await typedAndSaved(docx(paragraph(nested.replace(dt('struck'), dt('a') + embed + dt('b')))), 'X');
+      const xml = part(saved, 'word/document.xml');
+      expect(embeds(xml)).toBe(1);
+      expect(count(xml, /<w:del\b/g)).toBe(1);
+      expect(embeds(xml.match(/<w:del\b[\s\S]*?<\/w:del>/)![0])).toBe(1);
+      const reopened = await opened(saved);
+      acceptAll(reopened);
+      expect(embeds(part(await save(reopened), 'word/document.xml'))).toBe(0);
+    });
+
+    it(`writes a suggested deletion of an inserted ${name}`, async () => {
+      const session = await opened(docx(paragraph(tracked(INS, t('a') + embed + t('b')))));
+      const paraId = '1A2B3C01';
+      session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 7 } }, SUGGESTER);
+      const saved = await save(session);
+      expect(trackedContent(part(saved, 'word/document.xml'), INS).raw).toMatch(/^<w:del [^>]*w:author="Ada"/);
+      const reopened = await opened(saved);
+      acceptAll(reopened);
+      const accepted = part(await save(reopened), 'word/document.xml');
+      expect(embeds(accepted)).toBe(0);
+      expect(render(body(accepted))).toBe('Head tail');
+    });
+  }
+
+  const PAGE = run('<w:br w:type="page"/>');
+  const COLUMN = run('<w:br w:type="column"/>');
+  const numbered = (id: number, inner: string) => `<w:p w14:paraId="1000000${id}">${inner}</w:p>`;
+  const MARKED = `<w:p w14:paraId="1A2B3C03"><w:pPr><w:rPr><w:sz w:val="24"/><w:rPrChange w:id="14" w:author="Alice"><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrChange></w:rPr></w:pPr>${t('Marked')}</w:p>`;
+  const at = (id: number, offset: number) => ({ paraId: `1000000${id}`, offset });
+  const saveDeleting = async (inner: string[], start: ReturnType<typeof at>, end: ReturnType<typeof at>) => {
+    const session = await opened(docx(inner.map((text, index) => numbered(index + 1, text)).join('') + MARKED));
+    session.deleteRange({ story: 'body', start, end });
+    return part(await save(session), 'word/document.xml');
+  };
+  const DELETIONS = [
+    ['a paragraph up to its page break', [t('One'), t('Two') + PAGE, t('Three')], at(2, 0), at(3, 0), 'One[br]Three'],
+    ['a paragraph with its page break', [t('One'), t('Two') + PAGE, t('Three')], at(2, 0), at(3, 1), 'OneThree'],
+    ['a page break alone', [t('One'), t('Two') + PAGE, t('Three')], at(3, 0), at(3, 1), 'OneTwoThree'],
+    ['the end of a paragraph across its page break', [t('One'), t('Two') + PAGE, t('Three')], at(2, 3), at(3, 1), 'OneTwoThree'],
+    ['a paragraph that holds only a page break', [t('One'), PAGE, t('Three')], at(2, 0), at(3, 1), 'OneThree'],
+    ['the paragraph before a column break', [t('One'), t('Two'), COLUMN + t('Three')], at(2, 0), at(3, 0), 'One[br]Three'],
+    ['the end of a paragraph and all text before its page break', [t('One'), t('Two') + PAGE, t('Three')], at(1, 3), at(2, 3), 'One[br]Three'],
+  ] as const;
+  for (const [name, inner, start, end, text] of DELETIONS) {
+    it(`keeps the other paragraphs as written after deleting ${name}`, async () => {
+      const xml = await saveDeleting([...inner], start, end);
+      expect(render(body(xml))).toBe(`${text}Marked`);
+      expect(xml).toContain(MARKED);
+    });
+  }
+
+  const struckBreak = nested.replace(dt('struck'), PAGE);
+  for (const [name, inner] of Object.entries({
+    'after a tab': t('One') + run('<w:tab/>') + struckBreak + t('end'),
+    'after a line break': t('One') + BREAK + struckBreak + t('end'),
+    'after a footnote reference': t('One') + FOOTNOTE_REFERENCE + struckBreak + t('end'),
+    'after an image': t('One') + IMAGE + struckBreak + t('end'),
+    'beside an image in the deletion': t('One') + nested.replace(dt('struck'), dt('a') + PAGE + IMAGE + dt('b')) + t('end'),
+  })) {
+    it(`does not copy a nested deleted page break ${name} into the next paragraph`, async () => {
+      const first = numbered(1, inner);
+      const once = await typedInto(docx(first + numbered(2, t('Two'))), 'x', '10000002');
+      const twice = await typedInto(once, 'y', '10000002');
+      for (const saved of [once, twice]) {
+        const xml = part(saved, 'word/document.xml');
+        expect(xml).toContain(first);
+        expect(count(xml, /<w:br\b[^>]*w:type="page"/g)).toBe(1);
+      }
+    });
+
+    it(`keeps a nested deleted page break ${name} when its paragraph is edited`, async () => {
+      const saved = await typedInto(docx(numbered(1, inner) + numbered(2, t('Two'))), 'X', '10000001');
+      const xml = part(saved, 'word/document.xml');
+      expect(count(xml, /<w:br\b[^>]*w:type="page"/g)).toBe(1);
+      expect(xml).toMatch(/<w:del\b(?:(?!<\/w:del>).)*<w:br\b[^>]*w:type="page"/);
+    });
+  }
 
   for (const edit of ['split heading', 'suggest deletion']) {
     it(edit, async () => {
