@@ -11,8 +11,8 @@ use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events, PathSegment}
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, Assoc, ClientID, Doc, ID, IndexedSequence, Observable, Out, ReadTxn, StateVector,
-    StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
+    Any, Assoc, ClientID, Doc, ID, IndexedSequence, MapRef, Observable, Out, ReadTxn, Snapshot,
+    StateVector, StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::{GENERATION, SESSION};
@@ -632,7 +632,98 @@ pub(crate) struct ProvenEdit {
     pub(crate) to: u32,
     pub(crate) live_from: u32,
     pub(crate) live_to: u32,
-    pub(crate) donor: DonorV1,
+    /// The recorded donor, or none where only the position is known.
+    pub(crate) donor: Option<DonorV1>,
+}
+
+fn story_offset(txn: &impl ReadTxn, story: &TextRef, id: ID) -> Option<u32> {
+    let offset = StickyIndex::from_id(id, Assoc::After).get_offset(txn)?;
+    (offset.branch.id() == AsRef::<Branch>::as_ref(story).id()).then_some(offset.index)
+}
+
+/// The edits of a seeded paragraph, read from which of its seeded units are left and where.
+pub(crate) fn positioned_edits(
+    txn: &impl ReadTxn,
+    snapshot: &Snapshot,
+    story: &TextRef,
+    (clock, len): (u32, u32),
+    pilcrow: &MapRef,
+    (seed_width, live_width): (u32, u32),
+) -> Option<Proof> {
+    let BranchID::Nested(origin) = AsRef::<Branch>::as_ref(story).id() else {
+        return None;
+    };
+    let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(pilcrow).id() else {
+        return None;
+    };
+    let first = mark.clock.checked_sub(seed_width)?;
+    if mark.client != origin.client
+        || origin.clock >= clock
+        || first < clock
+        || mark.clock >= clock.checked_add(len)?
+    {
+        return None;
+    }
+    let start = story_offset(txn, story, mark)?.checked_sub(live_width)?;
+    let live_offset =
+        |clock| story_offset(txn, story, ID::new(mark.client, clock))?.checked_sub(start);
+    let mut deleted: Vec<_> = snapshot
+        .delete_set
+        .get(&mark.client)
+        .into_iter()
+        .flat_map(|deleted| deleted.ranges())
+        .filter(|range| range.start < mark.clock && first < range.end)
+        .map(|range| (range.start, range.end))
+        .collect();
+    deleted.sort_unstable();
+    deleted.push((mark.clock, mark.clock));
+    let mut edits = Vec::new();
+    let mut previous = (0, 0);
+    let mut edit = |previous: (u32, u32), from: u32, live_from: u32| {
+        if from < previous.0 || live_from < previous.1 {
+            return None;
+        }
+        if (from, live_from) != previous {
+            edits.push(ProvenEdit {
+                from: previous.0,
+                to: from,
+                live_from: previous.1,
+                live_to: live_from,
+                donor: None,
+            });
+        }
+        Some(())
+    };
+    let mut at = first;
+    for (from, to) in deleted {
+        while at < from {
+            let live = live_offset(at)?;
+            // Text typed between two units only moves them apart, so the search can halve.
+            let adjoins = |clock: u32| live_offset(clock) == live.checked_add(clock - at);
+            let (mut last, mut end) = (at, from);
+            if adjoins(end - 1) {
+                last = end - 1;
+            }
+            while end - last > 1 {
+                let middle = last + (end - last) / 2;
+                if adjoins(middle) {
+                    last = middle;
+                } else {
+                    end = middle;
+                }
+            }
+            edit(previous, at - first, live)?;
+            previous = (last + 1 - first, live + (last + 1 - at));
+            at = last + 1;
+        }
+        at = at.max(to);
+    }
+    edit(previous, seed_width, live_width)?;
+    Some(Proof {
+        seed_width,
+        live_width,
+        edits,
+    })
 }
 
 impl Provenance {
@@ -699,7 +790,7 @@ impl Provenance {
                 to,
                 live_from,
                 live_to: live_at.checked_sub(bounds.start)?,
-                donor: splice.donor.clone(),
+                donor: Some(splice.donor.clone()),
             });
             seed_at = to;
         }

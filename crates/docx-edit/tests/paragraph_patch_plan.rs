@@ -2685,12 +2685,16 @@ fn unknown_other_key_is_legacy() {
 }
 
 #[test]
-fn field_paragraph_is_legacy() {
-    let doc = open(
-        r#"<w:r><w:t>abc</w:t></w:r><w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
-    );
+fn text_replaced_before_a_simple_field_patches() {
+    let content = r#"<w:r><w:t>abc</w:t></w:r><w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#;
+    let doc = open(content);
     replace(&doc, 0, 1, "X");
-    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "field:");
+    let (saved, warnings) = save_paragraph(&doc, content, |_| {});
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(
+        saved.contains(&content.replace(">abc<", ">Xbc<")),
+        "{saved}"
+    );
 }
 
 const PAGE_REFERENCE: &str = concat!(
@@ -2752,18 +2756,37 @@ fn typing_after_a_complex_field_patches_and_keeps_the_field_bytes() {
 }
 
 #[test]
-fn typing_at_either_edge_of_a_complex_field_is_legacy() {
-    for at in [3, 4] {
-        let doc = open(&text_around_page_reference());
-        doc.insert_text(
-            &ctx(),
-            Position::new("body", at),
-            "X",
-            FormatPolicy::Inherit,
-        )
-        .unwrap();
-        assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "field:");
+fn typing_at_either_edge_of_a_field_patches_and_keeps_the_field_bytes() {
+    const SIMPLE: &str = r#"<w:fldSimple w:instr="PAGE"><w:r><w:rPr><w:noProof/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>"#;
+    for field in [PAGE_REFERENCE, SIMPLE] {
+        let content = text_around_page_reference().replace(PAGE_REFERENCE, field);
+        for (at, after) in [
+            (1, content.replace(">abc<", ">aXbc<")),
+            (3, content.replace(">abc<", ">abcX<")),
+            (
+                4,
+                content.replace(field, &format!("{field}<w:r><w:t>X</w:t></w:r>")),
+            ),
+        ] {
+            assert_typing_beside_a_field_patches(&content, at, &content, &after);
+        }
     }
+}
+
+#[test]
+fn typing_at_a_field_that_shares_a_run_with_text_is_written_from_the_model() {
+    let content = PAGE_REFERENCE.replace(
+        r#"w:fldCharType="end"/>"#,
+        r#"w:fldCharType="end"/><w:t>abc</w:t>"#,
+    );
+    let doc = open(&content);
+    doc.insert_text(&ctx(), Position::new("body", 1), "X", FormatPolicy::Inherit)
+        .unwrap();
+    let (_, warnings) = save_paragraph(&doc, &content, |_| {});
+    assert_eq!(
+        warnings,
+        ["DOCX_MINIMAL_PATCH replace counts {\"ambiguous\":1}"]
+    );
 }
 
 #[test]
@@ -2821,17 +2844,6 @@ fn typing_beside_a_field_continued_in_the_next_paragraph_is_legacy() {
         r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>entry</w:t></w:r></w:p>"#,
         r#"<w:p w14:paraId="00000003"><w:r><w:t>more</w:t></w:r>"#,
         r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
-    ));
-    doc.insert_text(&ctx(), Position::new("body", 1), "X", FormatPolicy::Inherit)
-        .unwrap();
-    assert_legacy(&doc, PatchErrorCode::UnsupportedStructure, "field:");
-}
-
-#[test]
-fn typing_beside_a_simple_field_is_legacy() {
-    let doc = open(concat!(
-        r#"<w:r><w:t>abc</w:t></w:r>"#,
-        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
     ));
     doc.insert_text(&ctx(), Position::new("body", 1), "X", FormatPolicy::Inherit)
         .unwrap();
@@ -4771,7 +4783,7 @@ fn a_projected_sender_without_seed_identities_cannot_certify_a_transfer() {
 }
 
 #[test]
-fn editor_save_uses_alignment_for_ambiguous_single_typing() {
+fn editor_save_positions_typing_that_content_cannot_align() {
     let source =
         package(r#"<w:r><w:rPr><w14:cntxtAlts w14:val="false"/></w:rPr><w:t>fi ti</w:t></w:r>"#);
     let host = Host::new(Arc::new(|| 0), Arc::new(|| 0), Arc::new(|| 0.0));
@@ -4783,10 +4795,8 @@ fn editor_save_uses_alignment_for_ambiguous_single_typing() {
     let editor = session
         .paragraph_save_plan_with_local_provenance(false)
         .unwrap();
-    assert!(
-        editor.contains("ambiguous: nonunique content alignment"),
-        "{editor}"
-    );
+    assert!(editor.contains(r#""from":1,"insert""#), "{editor}");
+    assert!(!editor.contains("ambiguous"), "{editor}");
 }
 
 #[test]

@@ -278,6 +278,7 @@ pub(super) fn write(
     let mut ranges = Vec::new();
     let mut replay: BTreeMap<u32, Vec<UnitV1>> = BTreeMap::new();
     let mut empty_insert = None;
+    let mut field_inserts = Vec::new();
     for edit in &patch.text_edits {
         if edit
             .insert
@@ -341,6 +342,11 @@ pub(super) fn write(
         if scopes.len() > 1 {
             return Err(Failure::structure("hyperlink: text edit crosses a wrapper"));
         }
+        if let Some((at, run)) = beside_field(lowered, edit, current)? {
+            replay.insert(edit.from, inserted_units(edit));
+            field_inserts.push((at..at, run));
+            continue;
+        }
         let donor = choose_donor(lowered, edit, &covered)?;
         if donor.is_some_and(|cell| cell.retained) {
             return Err(Failure::structure("field: insertion uses retained content"));
@@ -349,17 +355,7 @@ pub(super) fn write(
         if let Some(donor) = donor {
             text_runs.insert(donor.run);
         }
-        let units = edit
-            .insert
-            .iter()
-            .flat_map(|insert| {
-                flatten(&[UnitV1::Text {
-                    text: insert.text.clone(),
-                    attrs: insert.attrs.clone(),
-                }])
-            })
-            .collect();
-        replay.insert(edit.from, units);
+        replay.insert(edit.from, inserted_units(edit));
         match (donor, &edit.donor) {
             (Some(donor), DonorV1::At { at }) => {
                 let named = lowered
@@ -480,11 +476,77 @@ pub(super) fn write(
         let replacement = write_run(source, lowered, run, &cells, &inserts)?;
         writes.push((run, replacement));
     }
-    let mut output = apply_bytes(source, coalesce_edits(source, lowered, &writes, &text_runs))?;
+    let mut edits = coalesce_edits(source, lowered, &writes, &text_runs);
+    edits.extend(field_inserts);
+    let mut output = apply_bytes(source, edits)?;
     if let Some(edit) = empty_insert {
         output = write_empty(source, lowered, edit, patch)?;
     }
     Ok((output, result_units))
+}
+
+fn inserted_units(edit: &TextEditV1) -> Vec<UnitV1> {
+    edit.insert
+        .iter()
+        .flat_map(|insert| {
+            flatten(&[UnitV1::Text {
+                text: insert.text.clone(),
+                attrs: insert.attrs.clone(),
+            }])
+        })
+        .collect()
+}
+
+/// The runs that hold text inserted beside the field `edit` names as its donor, and their place.
+fn beside_field(
+    lowered: &Lowered,
+    edit: &TextEditV1,
+    current: bool,
+) -> Result<Option<(usize, String)>, Failure> {
+    let DonorV1::At { at: donor } = edit.donor else {
+        return Ok(None);
+    };
+    let field = lowered.cells.partition_point(|cell| cell.to <= donor);
+    let Some(cell) = lowered.cells.get(field).filter(|cell| {
+        edit.from == edit.to
+            && cell.from == donor
+            && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "field")
+    }) else {
+        return Ok(None);
+    };
+    let span = lowered
+        .field_spans
+        .get(&field)
+        .ok_or_else(|| Failure::structure("field: field shares a run"))?;
+    let at = if edit.from == cell.to {
+        span.end
+    } else if edit.from == 0 && cell.from == 0 {
+        span.start
+    } else {
+        return Err(donor_error("plan names a different donor"));
+    };
+    let style = unit_attrs(&cell.unit)
+        .get("runStyle")
+        .and_then(|style| style.get("styleId"))
+        .and_then(Value::as_str)
+        .map(|id| format!("<w:rPr><w:rStyle w:val=\"{}\"/></w:rPr>", escape_xml(id)))
+        .unwrap_or_default();
+    let mut runs = String::new();
+    for insert in &edit.insert {
+        let mut deltas = attr_deltas(&insert.inherit, &insert.attrs);
+        deltas.retain(|delta| match delta.path[0].as_str() {
+            key @ ("boldCs" | "italicCs") => insert.attrs.contains_key(key),
+            key @ ("hyperlink" | "runStyle") => {
+                insert.attrs.get(key) != unit_attrs(&cell.unit).get(key)
+            }
+            _ => true,
+        });
+        let properties =
+            properties::run_properties(&style, &deltas, &insert.inherit, &insert.attrs, current)?;
+        let text = text_xml(&insert.text, |raw, text| Ok(generated_text(raw, text)))?;
+        runs.push_str(&format!("<w:r>{properties}{text}</w:r>"));
+    }
+    Ok(Some((at, runs)))
 }
 
 struct Fragment {

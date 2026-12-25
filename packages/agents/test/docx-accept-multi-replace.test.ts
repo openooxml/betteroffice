@@ -201,7 +201,7 @@ for (const tail of ['efgh', 'efghk']) {
       const { baseBytes, basePatched, localPatched } = await compareWithBaseExport(doc, [untouched]);
       if (tail === 'efghk') expect(basePatched).toContain(1);
       expect(localPatched).toContain(1);
-      expect(runsOf(await documentXml(baseBytes))).not.toContain(untouched);
+      expect(runsOf(await documentXml(baseBytes)).includes(untouched)).toBe(tail === 'efgh');
     } finally { doc.close(); }
   }, 30_000);
 }

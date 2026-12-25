@@ -443,8 +443,16 @@ fn visible(source: &str, lowered: &Lowered) -> Result<Vec<(String, Option<u32>)>
             && !node.empty
             && node.parent.is_some_and(|run| runs.contains(&run))
         {
+            // Field result text stands where its field does.
+            let offset = lowered
+                .cells
+                .partition_point(|cell| cell.raw.start <= node.span.start)
+                .checked_sub(1)
+                .map(|at| &lowered.cells[at])
+                .filter(|cell| matches!(cell.unit, UnitV1::Atom { .. }))
+                .map(|cell| cell.from);
             for (text, _) in decoded_scalars(source, node.open.end..node.close.start)? {
-                result.push((text, None));
+                result.push((text, offset));
             }
         }
     }

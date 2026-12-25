@@ -6,9 +6,10 @@ const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
 const OFFICE = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
 const TARGET = '0E100001';
 const TEXT = 'word word';
-/** Repeats the last word, so the edit has no unique token alignment and the paragraph is written from the model. */
 const APPENDED = ' word';
 export const EDITED_TEXT = `${TEXT}${APPENDED}`;
+/** Marks the paragraph's own mark as inserted, which has no paragraph patch, so an edited paragraph is written from the model. */
+const TRACKED_MARK = '<w:rPr><w:ins w:id="1" w:author="Writer" w:date="2026-01-01T00:00:00Z"/></w:rPr>';
 
 export type OnOffScope = 'paragraph' | 'run';
 export type OnOffCase = 'off' | 'absent' | 'on';
@@ -55,7 +56,7 @@ async function packageOf(styles: string, pPr: string, rPr: string): Promise<Uint
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>', { date });
   zip.file('word/_rels/document.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>', { date });
   zip.file('word/styles.xml', `<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>${styles}</w:styles>`, { date });
-  zip.file('word/document.xml', `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>${plain('0E100000', 'Lead')}<w:p w14:paraId="${TARGET}">${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t>${TEXT}</w:t></w:r></w:p>${plain('0E100002', 'Tail')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`, { date });
+  zip.file('word/document.xml', `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>${plain('0E100000', 'Lead')}<w:p w14:paraId="${TARGET}"><w:pPr>${pPr}${TRACKED_MARK}</w:pPr><w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t>${TEXT}</w:t></w:r></w:p>${plain('0E100002', 'Tail')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`, { date });
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
@@ -101,7 +102,7 @@ function savePath(session: Session): 'replaced' | 'patched' | 'unchanged' {
   return body.changed.some((ordinal) => patched.has(ordinal)) ? 'patched' : 'replaced';
 }
 
-/** Runs `edits` over the paragraph's text, appends a repeated word and saves. */
+/** Runs `edits` over the paragraph's text, appends a word and saves. */
 export async function appendAndSave(yrs: typeof Yrs, bytes: Uint8Array, ...edits: Edit[]): Promise<{ path: string; xml: string }> {
   const session = await yrs.createYrsSession();
   try {

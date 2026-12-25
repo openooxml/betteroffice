@@ -759,20 +759,52 @@ fn homogeneous_replacement(before: &[Token], after: &[Token]) -> bool {
         && !subsequence(after, before)
 }
 
+/// Whether `inserted` gets the same run properties from each source run it may continue: those of
+/// the text it replaces at `range`, and the one before it where that has its formatting.
+fn replaces_one_format(
+    old: &[Token],
+    mut range: Range<usize>,
+    inserted: &[Token],
+    context: &PatchContext<'_>,
+) -> bool {
+    if let Some(before) = range.start.checked_sub(1).and_then(|at| old.get(at))
+        && before.is_text()
+        && inserted
+            .iter()
+            .any(|token| same_attrs(&before.attrs, &token.attrs))
+    {
+        range.start -= 1;
+    }
+    context
+        .source_paragraph
+        .and_then(|load| load())
+        .is_some_and(|source| homogeneous_source_replacement(source, old, range))
+}
+
 fn homogeneous_source_replacement(
     source: &str,
     before: &[Token],
     range: std::ops::Range<usize>,
 ) -> bool {
+    #[derive(Default)]
+    struct Walk<'a> {
+        cursor: usize,
+        field_depth: usize,
+        properties: Option<&'a str>,
+    }
     fn visit<'a>(
         source: &'a str,
         element: &docx_parse::XmlElement,
         path: &mut Vec<u32>,
         before: &[Token],
         range: &std::ops::Range<usize>,
-        cursor: &mut usize,
-        properties: &mut Option<&'a str>,
+        walk: &mut Walk<'a>,
     ) -> Option<()> {
+        let Walk {
+            cursor,
+            field_depth,
+            properties,
+        } = walk;
         if *cursor >= range.end {
             return Some(());
         }
@@ -780,7 +812,7 @@ fn homogeneous_source_replacement(
             "w:p" | "w:hyperlink" | "w:smartTag" | "w:dir" | "w:bdo" => {
                 for (index, child) in element.child_elements().enumerate() {
                     path.push(index as u32);
-                    visit(source, child, path, before, range, cursor, properties)?;
+                    visit(source, child, path, before, range, walk)?;
                     path.pop();
                 }
             }
@@ -792,6 +824,23 @@ fn homogeneous_source_replacement(
                     }
                     let text = match child.name.as_str() {
                         "w:rPr" => continue,
+                        "w:fldChar" => {
+                            match child.attribute(Some("w"), "fldCharType") {
+                                Some("begin") => {
+                                    if *field_depth == 0 {
+                                        if !field_atom(before.get(*cursor)?) {
+                                            return None;
+                                        }
+                                        *cursor += 1;
+                                    }
+                                    *field_depth += 1;
+                                }
+                                Some("end") => *field_depth = field_depth.checked_sub(1)?,
+                                _ => {}
+                            }
+                            continue;
+                        }
+                        _ if *field_depth > 0 => continue,
                         "w:t" => child.text_content(),
                         "w:tab" => "\t".to_owned(),
                         "w:softHyphen" => "\u{ad}".to_owned(),
@@ -841,6 +890,12 @@ fn homogeneous_source_replacement(
                     *properties = Some(raw);
                 }
             }
+            "w:fldSimple" if *field_depth == 0 => {
+                if !field_atom(before.get(*cursor)?) {
+                    return None;
+                }
+                *cursor += 1;
+            }
             "w:pPr"
             | "w:proofErr"
             | "w:smartTagPr"
@@ -862,18 +917,9 @@ fn homogeneous_source_replacement(
     let Some(root) = document.root() else {
         return false;
     };
-    let mut cursor = 0;
-    let matched = visit(
-        source,
-        root,
-        &mut Vec::new(),
-        before,
-        &range,
-        &mut cursor,
-        &mut None,
-    )
-    .is_some();
-    matched && cursor == range.end
+    let mut walk = Walk::default();
+    visit(source, root, &mut Vec::new(), before, &range, &mut walk).is_some()
+        && walk.cursor == range.end
 }
 
 fn middle_alignment(before: &[Token], after: &[Token]) -> Option<Vec<(usize, usize)>> {
@@ -1014,7 +1060,7 @@ fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<
                         });
                 let exempt = comment
                     || (control && control_fill)
-                    || (atom_kind == "field" && closed_complex_field(payload, depth));
+                    || (atom_kind == "field" && closed_field(payload, depth));
                 if !matches!(
                     atom_kind.as_str(),
                     "break"
@@ -1060,13 +1106,17 @@ fn unsupported(snapshot: &Snapshot, depth: usize, control_fill: bool) -> Option<
     None
 }
 
-fn closed_complex_field(payload: &Attrs, depth: usize) -> bool {
+/// Whether the field lies in the paragraph and stands there as one unit.
+fn closed_field(payload: &Attrs, depth: usize) -> bool {
     let data = payload
         .get("fieldData")
         .and_then(Value::as_str)
         .and_then(|data| docx_parse::json::reparse_scanned_model::<Value>(data, depth).ok());
     payload.get("modelKind").and_then(Value::as_str) == Some("field")
-        && payload.get("fieldKind").and_then(Value::as_str) == Some("complex")
+        && matches!(
+            payload.get("fieldKind").and_then(Value::as_str),
+            Some("complex" | "simple")
+        )
         && ![
             "fieldCodeMarks",
             "fieldCodeTarget",
@@ -1081,7 +1131,7 @@ fn closed_complex_field(payload: &Attrs, depth: usize) -> bool {
         })
 }
 
-fn complex_field(token: &Token) -> bool {
+fn field_atom(token: &Token) -> bool {
     matches!(&token.content, Content::Atom(kind, payload)
         if kind == "field" && payload.get("modelKind").and_then(Value::as_str) == Some("field"))
 }
@@ -1462,12 +1512,31 @@ pub(crate) fn diff_paragraph_v1(
     live: &[StorySegment],
     context: PatchContext<'_>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
+    diff_paragraph(seeded, live, context, None)
+}
+
+/// Plans `live` from the positions of its edits, for text the content alone cannot align.
+pub(crate) fn diff_positioned_paragraph(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: PatchContext<'_>,
+    proof: &Proof,
+) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
+    diff_paragraph(seeded, live, context, Some(proof))
+}
+
+fn diff_paragraph(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    context: PatchContext<'_>,
+    proof: Option<&Proof>,
+) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
     let widened = Cell::new(false);
-    plan_paragraph(seeded, live, context, RunRules::Full, &widened, None).map_err(|legacy| {
+    plan_paragraph(seeded, live, context, RunRules::Full, &widened, proof).map_err(|legacy| {
         if !widened.get() {
             return legacy;
         }
-        plan_paragraph(seeded, live, context, RunRules::Basic, &widened, None)
+        plan_paragraph(seeded, live, context, RunRules::Basic, &widened, proof)
             .err()
             .unwrap_or(legacy)
     })
@@ -1511,7 +1580,7 @@ pub(crate) fn diff_recorded_paragraph<'a>(
 struct RecordedEdit {
     old_end: usize,
     new_end: usize,
-    donor: DonorV1,
+    donor: Option<DonorV1>,
 }
 
 fn recorded_pairs(
@@ -1553,6 +1622,17 @@ fn recorded_pairs(
             return None;
         }
         keep(i, j, old_start, new_start)?;
+        // Text deleted and brought back by an undo is still the source text.
+        if edit.donor.is_none()
+            && old[old_start..old_end]
+                .iter()
+                .map(|token| &token.content)
+                .eq(new[new_start..new_end].iter().map(|token| &token.content))
+        {
+            keep(old_start, new_start, old_end, new_end)?;
+            (i, j) = (old_end, new_end);
+            continue;
+        }
         edits.push(RecordedEdit {
             old_end,
             new_end,
@@ -1881,7 +1961,7 @@ fn plan_paragraph_inner(
                 {
                     return Err(unproven_paragraph(context.ordinal));
                 }
-                (edit.old_end, edit.new_end, Some(edit.donor))
+                (edit.old_end, edit.new_end, edit.donor)
             } else {
                 (i, j, None)
             };
@@ -1891,19 +1971,10 @@ fn plan_paragraph_inner(
             let inserted = new
                 .get(previous.1..j)
                 .ok_or_else(|| unproven_paragraph(context.ordinal))?;
-            if removed.iter().chain(inserted).any(complex_field) {
+            if removed.iter().chain(inserted).any(field_atom) {
                 return Err(context.legacy(
                     PatchErrorCode::UnsupportedStructure,
                     "field: edit touches a field",
-                ));
-            }
-            if i == previous.0
-                && (old[..i].last().is_some_and(complex_field)
-                    || old.get(i).is_some_and(complex_field))
-            {
-                return Err(context.legacy(
-                    PatchErrorCode::UnsupportedStructure,
-                    "field: insertion at field edge",
                 ));
             }
             if removed.iter().chain(inserted).any(|token| !token.is_text()) {
@@ -1912,7 +1983,22 @@ fn plan_paragraph_inner(
                     "marker: edit touches an atom",
                 ));
             }
-            let donor = donors.donor(previous.0, i, &context)?;
+            // Text typed right after a field, or before one that opens the paragraph.
+            let beside_field = Some(i.saturating_sub(1))
+                .filter(|&at| i == previous.0 && old.get(at).is_some_and(field_atom));
+            let donor_at = beside_field.or_else(|| donors.text_donor(previous.0, i));
+            let donor = match beside_field {
+                Some(at) => DonorV1::At { at: offsets[at] },
+                None => donors.donor(previous.0, i, &context)?,
+            };
+            if recorded.is_some()
+                && recorded_donor.is_none()
+                && !removed.is_empty()
+                && !inserted.is_empty()
+                && !replaces_one_format(&old, previous.0..i, inserted, &context)
+            {
+                return Err(unproven_paragraph(context.ordinal));
+            }
             let donor = if let Some(recorded) = recorded_donor {
                 if recorded != donor {
                     return Err(unproven_paragraph(context.ordinal));
@@ -1922,9 +2008,7 @@ fn plan_paragraph_inner(
                 donor
             };
             let mark_attrs = mark_attrs(&before);
-            let donor_attrs = donors
-                .text_donor(previous.0, i)
-                .map_or(&mark_attrs, |at| old[at].attrs.as_ref());
+            let donor_attrs = donor_at.map_or(&mark_attrs, |at| old[at].attrs.as_ref());
             if removed
                 .iter()
                 .any(|token| token.attrs.get("hyperlink") != donor_attrs.get("hyperlink"))
@@ -1951,9 +2035,8 @@ fn plan_paragraph_inner(
                 let same_run = previous_insert
                     .is_some_and(|previous| Rc::ptr_eq(&inserted[previous].attrs, &token.attrs));
                 if !same_run {
-                    let donor_inherit = donors
-                        .text_donor(previous.0, i)
-                        .map_or(&seeded_mark, |at| old_inherit[at].as_ref());
+                    let donor_inherit =
+                        donor_at.map_or(&seeded_mark, |at| old_inherit[at].as_ref());
                     if token.attrs.get("runStyle") != donor_attrs.get("runStyle")
                         || (!patchable_restyle && inherit.as_ref() != donor_inherit)
                     {
@@ -2097,7 +2180,7 @@ fn plan_paragraph_inner(
     }
     validate_markers(&before, &after, &text_edits, &context).map_err(|legacy| {
         // A field paragraph declines as one so the save keeps its source.
-        if old.iter().any(complex_field) {
+        if old.iter().any(field_atom) {
             context.legacy(
                 PatchErrorCode::UnsupportedStructure,
                 "field: markers around a field",
@@ -2322,10 +2405,10 @@ mod tests {
             ])
         };
         let closed = json!({"structuredResult": {"inline": []}});
-        assert!(closed_complex_field(&payload(closed), 0));
+        assert!(closed_field(&payload(closed), 0));
         for key in ["structuredCode", "structuredResult"] {
             let spanning = json!({ key: {"inline": [], "blockCount": 1} });
-            assert!(!closed_complex_field(&payload(spanning), 0), "{key}");
+            assert!(!closed_field(&payload(spanning), 0), "{key}");
         }
     }
 
@@ -2443,7 +2526,7 @@ mod tests {
                 to: 6,
                 live_from: 0,
                 live_to: 6,
-                donor: DonorV1::At { at: 0 },
+                donor: Some(DonorV1::At { at: 0 }),
             }],
         }
     }
@@ -2555,7 +2638,7 @@ mod tests {
                 to: 0,
                 live_from: 1,
                 live_to: 0,
-                donor: DonorV1::At { at: 0 },
+                donor: Some(DonorV1::At { at: 0 }),
             }],
         };
         let error =
@@ -2580,7 +2663,7 @@ mod tests {
                 to: 2,
                 live_from: 1,
                 live_to: 2,
-                donor: DonorV1::At { at: 0 },
+                donor: Some(DonorV1::At { at: 0 }),
             }],
         };
         let base = diff_paragraph_v1(&seeded, &live, context()).unwrap();

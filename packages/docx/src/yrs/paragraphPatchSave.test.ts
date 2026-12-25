@@ -124,7 +124,7 @@ it('logs replacement counts per source-opened Yrs save alongside a patched neigh
   )));
   await preloadOpcWasm();
   const source = bodySource(
-    '<w:p><w:r><w:t xml:space="preserve">Field </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>' +
+    '<w:p><w:bookmarkStart w:id="1" w:name="mark"/><w:r><w:t xml:space="preserve">Field </w:t></w:r><w:bookmarkEnd w:id="1"/><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>' +
     '<w:p><w:r><w:t>Neighbour</w:t></w:r></w:p>'
   );
   const session = await createYrsSession();
