@@ -120,14 +120,14 @@ export declare const pptxEditSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
         height: z.ZodNumber;
     }, z.core.$strict>;
     geometry: z.ZodEnum<{
+        line: "line";
         rect: "rect";
         roundRect: "roundRect";
         ellipse: "ellipse";
         triangle: "triangle";
-        line: "line";
+        diamond: "diamond";
         rightArrow: "rightArrow";
         chevron: "chevron";
-        diamond: "diamond";
     }>;
     fill: z.ZodOptional<z.ZodNullable<z.ZodString>>;
 }, z.core.$strict>, z.ZodObject<{
@@ -315,14 +315,14 @@ export declare const pptxBatchSchema: z.ZodObject<{
             height: z.ZodNumber;
         }, z.core.$strict>;
         geometry: z.ZodEnum<{
+            line: "line";
             rect: "rect";
             roundRect: "roundRect";
             ellipse: "ellipse";
             triangle: "triangle";
-            line: "line";
+            diamond: "diamond";
             rightArrow: "rightArrow";
             chevron: "chevron";
-            diamond: "diamond";
         }>;
         fill: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     }, z.core.$strict>, z.ZodObject<{
@@ -438,8 +438,8 @@ export declare const pptxProposalSlideEditSchema: z.ZodDiscriminatedUnion<[z.Zod
     slideId: z.ZodString;
     background: z.ZodNullable<z.ZodObject<{
         type: z.ZodEnum<{
-            none: "none";
             solid: "solid";
+            none: "none";
             gradient: "gradient";
         }>;
         color: z.ZodOptional<z.ZodObject<{
@@ -687,8 +687,8 @@ export declare const pptxProposalEditSchema: z.ZodDiscriminatedUnion<[z.ZodObjec
     slideId: z.ZodString;
     background: z.ZodNullable<z.ZodObject<{
         type: z.ZodEnum<{
-            none: "none";
             solid: "solid";
+            none: "none";
             gradient: "gradient";
         }>;
         color: z.ZodOptional<z.ZodObject<{
