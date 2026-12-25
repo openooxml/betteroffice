@@ -387,7 +387,7 @@ fn write_package(
     if let Some(ids) = &mut request.paragraph_ids {
         let patched_parts = &ids.patched_parts;
         ids.spliced_parts.retain(|part| {
-            part.table_patches.is_empty()
+            (part.table_patches.is_empty() && part.replaced.is_empty())
                 || (request.selective.is_none()
                     && part.part != COMMENTS_PART
                     && !patched_parts
@@ -1876,7 +1876,7 @@ impl StoryParts<'_> {
         let empty = BTreeMap::new();
         let assignments = self.assignments.get(path).unwrap_or(&empty);
         let strict = self.strict && path == package.document_path;
-        if part.table_patches.is_empty() {
+        if part.table_patches.is_empty() && part.replaced.is_empty() {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
@@ -2192,6 +2192,10 @@ impl StoryParts<'_> {
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
+        if !written.conflict && !part.replaced.is_empty() {
+            written.conflict =
+                super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
+        }
         if strict && written.conflict {
             return Err(save_error("section splice conflict"));
         }
@@ -2272,7 +2276,7 @@ impl StoryParts<'_> {
         if strict && !formatting_alone {
             return Err(save_error("unsafe section paragraph splice"));
         }
-        if !part.table_patches.is_empty() {
+        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
             return Ok(StoryWrite {
                 xml: serialized,
                 spliced: false,

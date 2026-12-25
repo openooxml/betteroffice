@@ -1578,6 +1578,562 @@ fn inserted_paragraphs_keep_existing_identities_and_use_style_defaults() {
 }
 
 #[test]
+fn replacing_single_paragraph_cells_keeps_seeded_keys_and_undo_restores_the_plan() {
+    let bytes = docx(concat!(
+        r#"<w:p w14:paraId="00000001"/><w:tbl><w:tblGrid>"#,
+        r#"<w:gridCol w:w="1000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/>"#,
+        r#"</w:tblGrid><w:tr w:rsidR='00112233'><w:tc><w:p/></w:tc>"#,
+        r#"<w:tc><w:p w14:paraId="00000003"/></w:tc>"#,
+        r#"<w:tc><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        r#"<w:p w14:paraId="00000005"/>"#,
+    ));
+    let doc = open_package(&bytes);
+    let before = doc.paragraph_save_plan();
+    for columns in [&[0u32][..], &[1], &[2], &[0, 2]] {
+        let undo = UndoSession::new();
+        let mut insert = Vec::new();
+        let mut delete = Vec::new();
+        for &column in columns {
+            let story = format!("body:t0:r0c{column}");
+            let key = doc.paragraphs(&story).unwrap()[0].para_id.clone();
+            insert.push(step(EditOperation::InsertParagraphs {
+                target: para(&story, &key),
+                at: TargetEdge::Start,
+                paragraphs: vec![new_paragraph("First", None), new_paragraph("Next", None)],
+            }));
+            delete.push(step(EditOperation::DeleteParagraphs {
+                story,
+                first_para_id: key.clone(),
+                last_para_id: key,
+            }));
+        }
+        let added = apply(&doc, &undo, insert);
+        let inserted = doc.paragraph_save_plan();
+        apply(&doc, &undo, delete);
+        let plan = doc.paragraph_save_plan();
+        let part = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == "word/document.xml")
+            .expect("cell replacements must splice the body");
+        let expected: Vec<_> = columns
+            .iter()
+            .zip(added.receipts)
+            .map(|(column, receipt)| (column + 1, receipt.new_paragraphs[0].para_id.clone()))
+            .collect();
+        assert_eq!(part.paragraphs.len(), 5 - columns.len());
+        assert_eq!(
+            part.removed,
+            expected.iter().map(|p| p.0).collect::<Vec<_>>()
+        );
+        for (ordinal, key) in &expected {
+            assert!(
+                part.paragraphs
+                    .iter()
+                    .all(|(i, k)| i != ordinal && k != key)
+            );
+        }
+        assert_eq!(
+            part.inserted,
+            expected
+                .iter()
+                .map(|p| docx_edit::SpliceAnchor::After(p.0))
+                .collect::<Vec<_>>()
+        );
+        let writer = docx_parse::serializer::S13ParagraphIds::from(plan);
+        let wire = serde_json::to_value(writer).unwrap();
+        let body = wire["splicedParts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["part"] == "word/document.xml")
+            .unwrap();
+        assert_eq!(body["replaced"], serde_json::json!(expected));
+        let [_, (_, saved)] = save_numbered_insertion(&doc, &bytes, columns.len());
+        let (_, xml) = ooxml_opc::unzip_parts(&saved)
+            .unwrap()
+            .into_iter()
+            .find(|(part, _)| part == "word/document.xml")
+            .unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains("<w:tr w:rsidR='00112233'>"));
+        assert_eq!(xml.matches(">First</w:t>").count(), columns.len());
+        assert_eq!(xml.matches(">Next</w:t>").count(), columns.len());
+        assert!(undo.undo());
+        assert_eq!(doc.paragraph_save_plan(), inserted);
+        assert!(undo.undo());
+        assert_eq!(doc.paragraph_save_plan(), before);
+    }
+}
+
+const ANSWER_CELL: &str = "body:t0:r0c0";
+
+fn replace_answer(input: ParagraphInput) -> (EditingDoc, Vec<u8>, ParaSelector) {
+    let bytes = docx(concat!(
+        r#"<w:p w14:paraId="00000001"><w:bookmarkStart w:id="7" w:name="target"/>"#,
+        r#"<w:r><w:t>Form</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p>"#,
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid>"#,
+        r#"<w:tr w:rsidR='00112233'><w:tc><w:p w14:paraId="00000002"/></w:tc></w:tr></w:tbl>"#,
+        r#"<w:p w14:paraId="00000003"/>"#,
+    ));
+    let doc = open_package(&bytes);
+    let undo = UndoSession::new();
+    let key = doc.paragraphs(ANSWER_CELL).unwrap()[0].para_id.clone();
+    let added = apply(
+        &doc,
+        &undo,
+        vec![step(EditOperation::InsertParagraphs {
+            target: para(ANSWER_CELL, &key),
+            at: TargetEdge::End,
+            paragraphs: vec![input],
+        })],
+    );
+    apply(
+        &doc,
+        &undo,
+        vec![step(EditOperation::DeleteParagraphs {
+            story: ANSWER_CELL.into(),
+            first_para_id: key.clone(),
+            last_para_id: key,
+        })],
+    );
+    let id = added.receipts[0].new_paragraphs[0].para_id.clone();
+    (doc, bytes, ParaSelector::One(id))
+}
+
+fn assert_saved_answer(doc: &EditingDoc, bytes: &[u8], expected: &str) {
+    let [_, (_, saved)] = save_numbered_insertion(doc, bytes, 0);
+    let (_, xml) = ooxml_opc::unzip_parts(&saved)
+        .unwrap()
+        .into_iter()
+        .find(|(part, _)| part == "word/document.xml")
+        .unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    let (_, cell) = xml.split_once("<w:tr w:rsidR='00112233'><w:tc>").unwrap();
+    let (answer, _) = cell.split_once("</w:tc>").unwrap();
+    assert!(answer.contains(">Answer</w:t>"), "{answer}");
+    assert!(answer.contains(expected), "{expected} in {answer}");
+}
+
+#[test]
+fn cell_replacement_splices_plain_run_formatting() {
+    use serde_json::json;
+    for (marks, expected) in [
+        (json!({"bold": true}), "<w:b/>"),
+        (json!({"italic": true}), "<w:i/>"),
+        (json!({"underline": true}), r#"<w:u w:val="single"/>"#),
+        (json!({"color": "123456"}), r#"<w:color w:val="123456"/>"#),
+        (
+            json!({"color": {"themeColor": "accent1"}}),
+            r#"w:themeColor="accent1""#,
+        ),
+        (
+            json!({"highlight": "yellow"}),
+            r#"<w:highlight w:val="yellow"/>"#,
+        ),
+        (
+            json!({"fontFamily": "Arial"}),
+            r#"<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>"#,
+        ),
+        (
+            json!({"fontSizePt": 14}),
+            r#"<w:sz w:val="28"/><w:szCs w:val="28"/>"#,
+        ),
+    ] {
+        let (doc, bytes, _) = replace_answer(ParagraphInput {
+            runs: Some(vec![TextRun {
+                text: "Answer".into(),
+                marks: Some(marks.as_object().unwrap().clone()),
+            }]),
+            ..new_paragraph("", None)
+        });
+        assert_saved_answer(&doc, &bytes, expected);
+    }
+}
+
+#[test]
+fn cell_replacement_splices_plain_paragraph_formatting() {
+    use docx_edit::Patch::Set;
+    let first_line = |hanging| ParaAttrDelta {
+        indent_first_line: Set(240.0),
+        other: [
+            ("hangingIndent".into(), Some(Any::Bool(hanging))),
+            ("_originalFormatting".into(), None),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    for (delta, expected) in [
+        (ParaAttrDelta::default(), r#"<w:pStyle w:val="Normal"/>"#),
+        (
+            ParaAttrDelta {
+                alignment: Set("center".into()),
+                ..Default::default()
+            },
+            r#"<w:jc w:val="center"/>"#,
+        ),
+        (
+            ParaAttrDelta {
+                line_spacing: Set(300.0),
+                line_spacing_rule: Set("exact".into()),
+                ..Default::default()
+            },
+            r#"w:line="300" w:lineRule="exact""#,
+        ),
+        (
+            ParaAttrDelta {
+                space_before: Set(180.0),
+                ..Default::default()
+            },
+            r#"w:before="180" w:beforeLines="0" w:beforeAutospacing="0""#,
+        ),
+        (
+            ParaAttrDelta {
+                space_after: Set(240.0),
+                ..Default::default()
+            },
+            r#"w:after="240" w:afterLines="0" w:afterAutospacing="0""#,
+        ),
+        (
+            ParaAttrDelta {
+                indent_left: Set(360.0),
+                indent_right: Set(720.0),
+                ..Default::default()
+            },
+            r#"w:left="360" w:right="720""#,
+        ),
+        (first_line(false), r#"w:firstLine="240""#),
+        (first_line(true), r#"w:hanging="240""#),
+    ] {
+        let (doc, bytes, selector) = replace_answer(new_paragraph("Answer", Some("Normal")));
+        doc.set_paragraph_attrs(&EditCtx::local("", ""), &selector, &delta)
+            .unwrap();
+        assert_saved_answer(&doc, &bytes, expected);
+    }
+}
+
+#[test]
+fn cell_replacement_splices_the_formatting_new_paragraphs_inherit() {
+    use serde_json::json;
+    let ctx = EditCtx::local("", "");
+    let fonts = json!({"ascii":"Arial", "hAnsi":"Arial", "eastAsia":"Batang", "cs":"David",
+        "eastAsiaTheme":"minorEastAsia", "csTheme":"minorBidi"});
+    let language = json!({"latin":"en-US", "eastAsia":"ja-JP", "bidi":"ar-SA"});
+    for (key, value, expected) in [
+        (
+            "widowControl",
+            json!(false),
+            "<w:widowControl w:val=\"0\"/>",
+        ),
+        ("snapToGrid", json!(false), ">Answer</w:t>"),
+        (
+            "defaultTextFormatting",
+            json!({"fontFamily":fonts, "fontSize":28, "fontSizeCs":28, "language":language}),
+            ">Answer</w:t>",
+        ),
+    ] {
+        let (doc, bytes, selector) = replace_answer(new_paragraph("Answer", None));
+        let mut delta = ParaAttrDelta::default();
+        let value = Any::from_json(&value.to_string()).unwrap();
+        delta.other.insert(key.into(), Some(value));
+        doc.set_paragraph_attrs(&ctx, &selector, &delta).unwrap();
+        assert_saved_answer(&doc, &bytes, expected);
+    }
+    for (key, value, expected) in [
+        ("fontFamily", fonts, "w:eastAsiaTheme=\"minorEastAsia\""),
+        ("fontSize", json!({"size":28}), "<w:sz w:val=\"28\"/>"),
+    ] {
+        let (doc, bytes, _) = replace_answer(new_paragraph("Answer", None));
+        let mut delta = docx_edit::InlineFormatDelta::default();
+        let value = Any::from_json(&value.to_string()).unwrap();
+        delta.other.insert(key.into(), Some(value));
+        doc.format_range(&ctx, StoryRange::new(ANSWER_CELL, 0, 6), &delta)
+            .unwrap();
+        assert_saved_answer(&doc, &bytes, expected);
+    }
+}
+
+#[test]
+fn cell_replacement_accepts_tabs_and_only_plain_breaks() {
+    let (doc, _, _) = replace_answer(new_paragraph("A\tB", None));
+    let ctx = EditCtx::local("", "");
+    doc.insert_hard_break(&ctx, Position::new(ANSWER_CELL, 1))
+        .unwrap();
+    doc.insert_embed(&ctx, Position::new(ANSWER_CELL, 0), "tab", vec![])
+        .unwrap();
+    let plan = doc.paragraph_save_plan();
+    let part = plan
+        .spliced_parts
+        .iter()
+        .find(|part| part.part == "word/document.xml")
+        .unwrap();
+    assert_eq!(part.replaced.len(), 1);
+    for (kind, payload) in [
+        ("break", vec![("type".into(), Any::from("page"))]),
+        ("tab", vec![("extra".into(), Any::Bool(true))]),
+        ("unknown", vec![]),
+    ] {
+        let (doc, _, _) = replace_answer(new_paragraph("Answer", None));
+        doc.insert_embed(&ctx, Position::new(ANSWER_CELL, 0), kind, payload)
+            .unwrap();
+        assert_no_body_splice(&doc);
+    }
+}
+
+fn assert_no_body_splice(doc: &EditingDoc) {
+    let plan = doc.paragraph_save_plan();
+    let body = "word/document.xml";
+    assert!(plan.spliced_parts.iter().all(|p| p.part != body));
+    assert!(plan.section_spliced_parts.iter().all(|p| p.part != body));
+}
+
+#[test]
+fn cell_replacements_reject_ranges_unknown_keys_and_malformed_formatting() {
+    use serde_json::json;
+    let ctx = EditCtx::local("", "");
+    let start = |id| json!({"kind":"start", "id":id, "name":"new", "offset":0});
+    let end = |id| json!({"kind":"end", "id":id, "offset":6});
+    for (key, value) in [
+        ("bookmarks", json!([start(8), end(8)])),
+        ("bookmarks", json!([start(8)])),
+        ("bookmarks", json!([start(7), end(7)])),
+        ("unknown", json!(true)),
+        ("numPr", json!({"numId":1, "ilvl":0})),
+        ("alignment", json!({"value":"center"})),
+        ("spaceBefore", json!("180")),
+        ("hangingIndent", json!(240)),
+        ("widowControl", json!("off")),
+        ("defaultTextFormatting", json!({"unknown":true})),
+        ("defaultTextFormatting", json!({"fontSize":"28"})),
+        (
+            "defaultTextFormatting",
+            json!({"fontFamily":{"ascii":"Arial"}}),
+        ),
+        ("_originalFormatting", json!({"bookmarks":[start(8)]})),
+        ("_originalFormatting", json!({"spaceAfter":360})),
+        ("_originalFormatting", json!([])),
+    ] {
+        let (doc, _, selector) = replace_answer(new_paragraph("Answer", None));
+        let mut delta = ParaAttrDelta::default();
+        let value = Any::from_json(&value.to_string()).unwrap();
+        delta.other.insert(key.into(), Some(value));
+        doc.set_paragraph_attrs(&ctx, &selector, &delta).unwrap();
+        assert_no_body_splice(&doc);
+    }
+    let range = || StoryRange::new(ANSWER_CELL, 0, 6);
+    for (key, value) in [
+        ("unknown", json!(true)),
+        ("bold", json!("yes")),
+        ("underline", json!({"style":"single", "extra":true})),
+        ("fontFamily", json!({"ascii":"Arial"})),
+        (
+            "fontFamily",
+            json!({"ascii":"Arial", "hAnsi":"Arial", "hint":"eastAsia"}),
+        ),
+        ("fontSize", json!({"size":"28", "sizeCs":28})),
+        ("fontSize", json!({"size":28, "sizeCs":"28"})),
+        ("fontSize", json!({"sizeCs":28})),
+        ("highlight", json!({"color":false})),
+        ("textColor", json!({"rgb":"123456", "themeColor":"accent1"})),
+    ] {
+        let (doc, _, _) = replace_answer(new_paragraph("Answer", None));
+        let mut delta = docx_edit::InlineFormatDelta::default();
+        let value = Any::from_json(&value.to_string()).unwrap();
+        delta.other.insert(key.into(), Some(value));
+        doc.format_range(&ctx, range(), &delta).unwrap();
+        assert_no_body_splice(&doc);
+    }
+    let (doc, _, _) = replace_answer(new_paragraph("Answer", None));
+    let link = Any::from_json(r##"{"href":"#target"}"##).unwrap();
+    doc.set_hyperlink(&ctx, range(), Some(link)).unwrap();
+    assert_no_body_splice(&doc);
+}
+
+#[test]
+fn cell_replacements_splice_only_when_they_are_the_only_body_changes() {
+    #[derive(Debug)]
+    enum Change {
+        Cells(&'static [&'static str], usize),
+        Text,
+        Section(&'static str),
+        Insert,
+        Delete,
+        Transfer,
+        PersistIds,
+        InferredSpan,
+    }
+    use Change::*;
+
+    const FIRST: &str = "body:t0:r0c0";
+    let table = concat!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid>"#,
+        "<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+    );
+    let middle = p(
+        "00000001",
+        r#"<w:pPr><w:sectPr><w:pgSz w:w="11000" w:h="15840"/></w:sectPr></w:pPr>"#,
+    );
+    let text = p("00000002", &r("Text"));
+    let notes = p("00000003", &r("Notes"));
+    let end = p("00000004", &r("End"));
+    for change in [
+        Cells(&[FIRST], 1),
+        Cells(&[FIRST, "body:t0:r0c1"], 1),
+        Cells(&[FIRST, "body:t1:r0c0"], 1),
+        Cells(&[FIRST], 3),
+        Text,
+        Section("00000001"),
+        Section("final"),
+        Insert,
+        Delete,
+        Transfer,
+        PersistIds,
+        InferredSpan,
+    ] {
+        let last = if matches!(change, InferredSpan) {
+            table.replacen("<w:tc><w:p/></w:tc>", "", 1)
+        } else {
+            table.to_owned()
+        };
+        let doc = open(&format!("{middle}{text}{table}{notes}{end}{last}<w:p/>"));
+        let undo = UndoSession::new();
+        let (stories, count) = match change {
+            Cells(stories, count) => (stories, count),
+            Transfer => (&["body:t1:r0c0"][..], 1),
+            _ => (&[FIRST][..], 1),
+        };
+        for &story in stories {
+            let key = doc.paragraphs(story).unwrap()[0].para_id.clone();
+            apply(
+                &doc,
+                &undo,
+                vec![step(EditOperation::InsertParagraphs {
+                    target: para(story, &key),
+                    at: TargetEdge::End,
+                    paragraphs: vec![new_paragraph("Answer", None); count],
+                })],
+            );
+            apply(
+                &doc,
+                &undo,
+                vec![step(EditOperation::DeleteParagraphs {
+                    story: story.into(),
+                    first_para_id: key.clone(),
+                    last_para_id: key,
+                })],
+            );
+        }
+        let extra = match change {
+            Cells(..) | InferredSpan => None,
+            Text => Some(insert(
+                TextTarget::Paragraph(body("00000002")),
+                TargetEdge::End,
+                "!",
+            )),
+            Section(section) => Some(step(EditOperation::SetSectionProperties {
+                section: section.into(),
+                properties: serde_json::json!({"pageWidth": 12000}),
+            })),
+            Insert => Some(insert_paragraphs(
+                "00000002",
+                TargetEdge::End,
+                vec![new_paragraph("Added", None)],
+            )),
+            Delete => Some(delete_paragraphs("00000002", "00000002")),
+            Transfer => Some(delete_paragraphs("00000003", "00000003")),
+            PersistIds => {
+                assert!(!doc.persist_paragraph_ids().unwrap().assignments.is_empty());
+                None
+            }
+        };
+        if let Some(extra) = extra {
+            apply(&doc, &undo, vec![extra]);
+        }
+        let plan = doc.paragraph_save_plan_from_records();
+        let body = "word/document.xml";
+        let splice = plan.spliced_parts.iter().find(|part| part.part == body);
+        assert!(plan.section_spliced_parts.iter().all(|p| p.part != body));
+        assert_eq!(splice.is_some(), matches!(change, Cells(..)), "{change:?}");
+        if let Some(part) = splice {
+            assert_eq!(part.replaced.len(), stories.len());
+            assert_eq!(part.inserted.len(), stories.len() * (count - 1));
+            let replaced: Vec<_> = part.replaced.iter().map(|entry| entry.0).collect();
+            assert_eq!(part.removed, replaced);
+            assert!(part.changed.is_empty());
+            assert!(!plan.assignments.iter().any(|entry| entry.0 == body));
+        }
+    }
+}
+
+#[test]
+fn cell_replacement_requires_an_unambiguous_table_and_story() {
+    let table = concat!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid>"#,
+        r#"<w:tr><w:tc><w:p w14:paraId="00000003"/></w:tc></w:tr></w:tbl>"#,
+    );
+    let check = |doc: EditingDoc, story: &str, part: &str| {
+        let undo = UndoSession::new();
+        let key = doc.paragraphs(story).unwrap()[0].para_id.clone();
+        apply(
+            &doc,
+            &undo,
+            vec![step(EditOperation::InsertParagraphs {
+                target: para(story, &key),
+                at: TargetEdge::End,
+                paragraphs: vec![new_paragraph("Answer", None)],
+            })],
+        );
+        apply(
+            &doc,
+            &undo,
+            vec![step(EditOperation::DeleteParagraphs {
+                story: story.to_owned(),
+                first_para_id: key.clone(),
+                last_para_id: key,
+            })],
+        );
+        let plan = doc.paragraph_save_plan();
+        assert!(plan.spliced_parts.iter().all(|p| p.part != part));
+        assert!(plan.section_spliced_parts.iter().all(|p| p.part != part));
+    };
+    for (xml, story) in [
+        (
+            table.replace("<w:tc>", "<w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr>"),
+            "body:t0:r0c0",
+        ),
+        (
+            table.replace("<w:tr>", "<w:tr><w:trPr><w:gridAfter w:val='1'/></w:trPr>"),
+            "body:t0:r0c0",
+        ),
+        (
+            format!("<w:sdt><w:sdtPr/><w:sdtContent>{table}</w:sdtContent></w:sdt>"),
+            "body:sdt0:t0:r0c0",
+        ),
+        (
+            format!("<w:tbl><w:tr><w:tc>{table}<w:p/></w:tc></w:tr></w:tbl>"),
+            "body:t0:r0c0:t0:r0c0",
+        ),
+        (format!("<!--keep-->{table}"), "body:t0:r0c0"),
+    ] {
+        check(open(&xml), story, "word/document.xml");
+    }
+    let mut parts = ooxml_opc::unzip_parts(&docx(&p("00000001", NOTE_REFERENCE))).unwrap();
+    let notes = parts
+        .iter_mut()
+        .find(|(path, _)| path == "word/footnotes.xml")
+        .unwrap();
+    notes.1 = format!(
+        r#"<w:footnotes {NS}><w:footnote w:id="1">{table}</w:footnote><w:footnote w:id="2"><w:p/></w:footnote></w:footnotes>"#
+    )
+    .into_bytes();
+    check(
+        open_package(&ooxml_opc::rezip_parts(&parts).unwrap()),
+        "fn:1:t0:r0c0",
+        "word/footnotes.xml",
+    );
+}
+
+#[test]
 fn deleted_paragraphs_donate_nothing_to_their_neighbours() {
     let doc = basic();
     let survivor = properties(&doc, "00000004");
@@ -2084,6 +2640,47 @@ fn inserted_numbered_styles_match_seeded_and_reopened_marks() {
     }
 }
 
+fn project_cell_paragraphs(doc: &EditingDoc, story: &str) -> Vec<docx_parse::BlockContent> {
+    let host = open("<w:p/>");
+    let mut ids = doc.story_paragraph_ids(story).unwrap().into_iter().rev();
+    let mut ops = Vec::new();
+    for segment in doc.story_segments(story).unwrap().into_iter().rev() {
+        let attrs = segment
+            .attributes
+            .into_iter()
+            .map(|(key, value)| (key.into(), value))
+            .collect();
+        ops.push(match segment.content {
+            SegmentContent::Text(text) => RawOp::Insert {
+                index: 0,
+                text,
+                attrs,
+            },
+            SegmentContent::Pilcrow(p) => {
+                let mut payload: Vec<_> = p.values.into_iter().collect();
+                payload.push(("paraId".into(), Any::from(p.para_id)));
+                let id = ids.next().unwrap().unwrap();
+                payload.push(("ooxmlParaId".into(), Any::from(id)));
+                RawOp::InsertEmbed {
+                    index: 0,
+                    kind: "pilcrow".into(),
+                    payload,
+                    attrs,
+                }
+            }
+            _ => panic!("unexpected embed in cell"),
+        });
+    }
+    host.apply_raw_ops("body", ops, &EditCtx::local("", ""))
+        .unwrap();
+    let mut blocks = host
+        .project_story("body", &Default::default())
+        .unwrap()
+        .blocks;
+    blocks.pop().unwrap();
+    blocks
+}
+
 fn save_numbered_insertion(
     doc: &EditingDoc,
     bytes: &[u8],
@@ -2099,7 +2696,7 @@ fn save_numbered_insertion(
         .unwrap()
         .document
         .package;
-    let body = package.document;
+    let mut body = package.document;
     let plan = doc.paragraph_save_plan();
     let part = plan
         .spliced_parts
@@ -2107,6 +2704,19 @@ fn save_numbered_insertion(
         .find(|part| part.part == "word/document.xml")
         .unwrap();
     assert_eq!(part.inserted.len(), inserted_count);
+    if !part.replaced.is_empty() {
+        let docx_parse::BlockContent::Table(table) = &mut body.content[1] else {
+            panic!("expected a table after the first paragraph");
+        };
+        for (column, cell) in Arc::make_mut(table).rows[0].cells.iter_mut().enumerate() {
+            let story = format!("body:t0:r0c{column}");
+            let paragraphs = doc.paragraphs(&story).unwrap();
+            let key = &paragraphs[0].para_id;
+            if part.replaced.iter().any(|(_, id)| id == key) {
+                cell.content = project_cell_paragraphs(doc, &story);
+            }
+        }
+    }
     let paragraph_ids = S13ParagraphIds {
         spliced_parts: vec![S13SplicedPart {
             part: part.part,
@@ -2126,6 +2736,7 @@ fn save_numbered_insertion(
                 })
                 .collect(),
             removed: part.removed,
+            replaced: part.replaced,
             paragraph_patches: part.paragraph_patches,
             legacy_paragraphs: part.legacy_paragraphs,
             table_patches: part.table_patches,
