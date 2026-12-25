@@ -571,7 +571,8 @@
     "addComment": "コメントを追加",
     "resizeImage": "画像のサイズ変更",
     "moveImage": "画像の移動",
-    "columnWidth": "列の幅"
+    "columnWidth": "列の幅",
+    "updatePageNumbers": "ページ番号を更新"
   },
   "documentOutline": {
     "ariaLabel": "ドキュメントのアウトライン",

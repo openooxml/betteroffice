@@ -571,7 +571,8 @@
     "addComment": "Tambahkan Komentar",
     "resizeImage": "Ubah ukuran gambar",
     "moveImage": "Pindahkan gambar",
-    "columnWidth": "Lebar kolom"
+    "columnWidth": "Lebar kolom",
+    "updatePageNumbers": "Perbarui nomor halaman"
   },
   "documentOutline": {
     "ariaLabel": "Struktur dokumen",

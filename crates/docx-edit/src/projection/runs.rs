@@ -705,6 +705,13 @@ fn field_hyperlink_width(link: &Hyperlink) -> usize {
         .sum()
 }
 
+fn holds_field_char(content: &[InlineNode]) -> bool {
+    content.iter().any(|node| {
+        matches!(node, InlineNode::Run(run)
+            if run.content.iter().any(|item| matches!(item, RunContent::FieldChar { .. })))
+    })
+}
+
 fn source_runs(paragraph: &Paragraph) -> Vec<SourceRun<'_>> {
     fn inline_run<'a>(node: &'a InlineNode, runs: &mut Vec<SourceRun<'a>>) {
         let units = match node {
@@ -740,8 +747,32 @@ fn source_runs(paragraph: &Paragraph) -> Vec<SourceRun<'_>> {
                 return;
             }
             InlineNode::Hyperlink(link) => {
-                for child in &link.children {
-                    inline_run(child, runs);
+                let children = link.structured_children.as_ref().unwrap_or(&link.children);
+                let values = holds_field_char(children)
+                    .then(|| serde_json::to_value(children).ok())
+                    .flatten();
+                let values = values.as_ref().and_then(Value::as_array);
+                let mut index = 0;
+                while let Some(child) = children.get(index) {
+                    let reference =
+                        values.and_then(|v| crate::seed::linked_page_reference(&v[index..]));
+                    if let Some((_, shown, covered)) = reference
+                        && let Some(InlineNode::Run(shown)) = children.get(index + shown)
+                    {
+                        runs.push(("\u{fffc}".to_owned(), shown.formatting.as_ref()));
+                        index += covered;
+                        continue;
+                    }
+                    if matches!(
+                        child,
+                        InlineNode::Run(_)
+                            | InlineNode::BookmarkStart(_)
+                            | InlineNode::BookmarkEnd(_)
+                            | InlineNode::RawXml(_)
+                    ) {
+                        inline_run(child, runs);
+                    }
+                    index += 1;
                 }
                 return;
             }

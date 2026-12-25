@@ -4,6 +4,7 @@
 //! and re-emit unchanged markup, so every byte outside an explicitly changed
 //! paragraph remains authored exactly as it appeared in the source package.
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -39,7 +40,7 @@ use super::note_parts::{
     with_separators,
 };
 use super::numbering::serialize_numbering_xml;
-use super::paragraph::serialize_paragraph;
+use super::paragraph::{Within, link_writes, serialize_paragraph, written_link_children};
 use super::paragraph_ids::{
     COMMENTS_PART, S13ParagraphIds, S13SplicedPart, S13TouchedPart, S13WholePart,
     apply_assignments, comment_companions, model_paragraph_ids, patch_comment_parts, patch_part,
@@ -53,7 +54,7 @@ use super::parts::{
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
-use super::splice::changes_comment_references;
+use super::splice::{changes_comment_references, dropped_by_formatting, dropped_structure};
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -301,8 +302,61 @@ impl From<ParseError> for WriteError {
     }
 }
 
+/// Writes the planned page numbers into the source part they stand in, which the rest of the plan
+/// then names by its new digest.
+fn numbered_source(
+    ids: &mut S13ParagraphIds,
+    package: &Package<'_>,
+) -> Result<Option<(usize, Vec<u8>)>, ParseError> {
+    let Some(numbers) = ids.page_numbers.take() else {
+        return Ok(None);
+    };
+    let error = |code, detail: &str| paragraph_patch_save_error(&numbers.part, None, code, detail);
+    let index = package.positions.get(package.resolve_path(&numbers.part));
+    let (index, (_, source)) = index
+        .and_then(|index| Some((*index, package.original.get(*index)?)))
+        .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let was = digest(source);
+    if was != numbers.sha256.to_ascii_lowercase() {
+        // Over another package the part is written from the model, which holds the numbers.
+        let patched = &ids.patched_parts;
+        if !patched.iter().any(|part| part.part == numbers.part) {
+            return Ok(None);
+        }
+        return Err(error(
+            PatchErrorCode::SourceDigestMismatch,
+            "source part digest differs",
+        ));
+    }
+    let bytes = numbers.write(source).ok_or_else(|| {
+        error(
+            PatchErrorCode::InvalidPlan,
+            "page number is not in the source",
+        )
+    })?;
+    let now = digest(&bytes);
+    let spliced = ids.spliced_parts.iter_mut();
+    let named = spliced.map(|part| (&part.part, &mut part.sha256)).chain(
+        ids.whole_parts
+            .iter_mut()
+            .map(|part| (&part.part, &mut part.sha256)),
+    );
+    for (part, sha256) in named {
+        if *part == numbers.part && sha256.to_ascii_lowercase() == was {
+            sha256.clone_from(&now);
+        }
+    }
+    if let Some(sections) = &mut ids.section_edits
+        && sections.sha256.to_ascii_lowercase() == was
+    {
+        sections.sha256 = now;
+    }
+    Ok(Some((index, bytes)))
+}
+
 fn write_parts(
-    request: S13SaveRequest,
+    mut request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
     limits: crate::ParseLimits,
@@ -313,7 +367,7 @@ fn write_parts(
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
-    let package = Package::new(original_parts, document_path);
+    let mut package = Package::new(original_parts, document_path);
     let commented = |ids: &S13ParagraphIds| {
         ids.spliced_parts.iter().any(|part| {
             part.part != COMMENTS_PART
@@ -326,6 +380,13 @@ fn write_parts(
     };
     let retry = (mode.complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
         .then(|| Box::new(request.clone()));
+    let numbered = request
+        .paragraph_ids
+        .as_mut()
+        .map_or(Ok(None), |ids| numbered_source(ids, &package))?;
+    package.numbered = numbered
+        .as_ref()
+        .map(|(index, bytes)| (*index, bytes.as_slice()));
     match write_package(
         request,
         package,
@@ -387,7 +448,7 @@ fn write_package(
     if let Some(ids) = &mut request.paragraph_ids {
         let patched_parts = &ids.patched_parts;
         ids.spliced_parts.retain(|part| {
-            part.table_patches.is_empty()
+            (part.table_patches.is_empty() && part.replaced.is_empty())
                 || (request.selective.is_none()
                     && part.part != COMMENTS_PART
                     && !patched_parts
@@ -729,7 +790,7 @@ fn write_package(
                     &context.field_spans.paragraphs,
                     projected,
                     ordinals,
-                    || crate::s9::source_body_blocks(original_parts, source, limits),
+                    || crate::s9::source_body_blocks(&package.numbered_parts(), source, limits),
                 );
             }
         }
@@ -1136,38 +1197,45 @@ fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
 
 /// Authored chart placements in one story part, keyed by relationship id.
 fn chart_drawings_in_part(xml: &str) -> HashMap<String, String> {
-    let drawing_prefix = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w");
-    let chart_prefix = declared_prefix(xml, &CHART_URIS, "c");
-    let open = format!("<{drawing_prefix}:drawing");
-    let close = format!("</{drawing_prefix}:drawing>");
-    let chart_open = format!("<{chart_prefix}:chart");
     let mut drawings = HashMap::new();
-    let mut cursor = 0;
-    while let Some(relative) = xml[cursor..].find(&open) {
-        let start = cursor + relative;
-        let boundary = xml.as_bytes().get(start + open.len()).copied();
-        if !matches!(boundary, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
-            cursor = start + open.len();
+    let drawing_name = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w") + ":drawing";
+    let chart_name = declared_prefix(xml, &CHART_URIS, "c") + ":chart";
+    if !xml.contains(&chart_name) {
+        return drawings;
+    }
+    let Some(tags) = crate::paragraph_identity::tags(xml) else {
+        return drawings;
+    };
+    let mut open = None;
+    for (index, tag) in tags.iter().enumerate() {
+        if tag.name != drawing_name || tag.empty {
             continue;
         }
-        let Some(tag_end) = find_tag_end(xml.as_bytes(), start) else {
-            break;
-        };
-        cursor = tag_end + 1;
-        if xml.as_bytes()[start..tag_end].ends_with(b"/") {
+        if !tag.end {
+            open = Some(index);
             continue;
         }
-        let Some(relative_close) = xml[cursor..].find(&close) else {
+        // a chart belongs to the innermost drawing around it
+        let Some(first) = open.take() else {
             continue;
         };
-        let span = &xml[start..cursor + relative_close + close.len()];
-        let Some(chart) = prefixed_tag(span, &chart_open) else {
-            continue;
-        };
-        if let Some(id) = xml_attribute(chart, "r:id").or_else(|| xml_attribute(chart, "id")) {
+        let id = tags[first..index]
+            .iter()
+            .find(|tag| !tag.end && tag.name == chart_name)
+            .and_then(|chart| {
+                let named = |wanted: fn(&str) -> bool| {
+                    chart.attributes.iter().find(|(name, _)| wanted(name))
+                };
+                named(|name| name == "r:id").or_else(|| {
+                    named(|name| {
+                        name == "id" || (name.ends_with(":id") && !name.starts_with("xmlns:"))
+                    })
+                })
+            });
+        if let Some((_, id)) = id {
             drawings
-                .entry(id.to_owned())
-                .or_insert_with(|| span.to_owned());
+                .entry(xml[id.clone()].to_owned())
+                .or_insert_with(|| xml[tags[first].range.start..tag.range.end].to_owned());
         }
     }
     drawings
@@ -1253,22 +1321,6 @@ fn root_tag_end(xml: &str) -> Option<usize> {
     }
 }
 
-/// First opening tag starting with `open`, requiring a tag-name boundary.
-fn prefixed_tag<'a>(xml: &'a str, open: &str) -> Option<&'a str> {
-    let mut cursor = 0;
-    while let Some(relative) = xml[cursor..].find(open) {
-        let start = cursor + relative;
-        let boundary = xml.as_bytes().get(start + open.len()).copied();
-        if !matches!(boundary, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
-            cursor = start + open.len();
-            continue;
-        }
-        let end = find_tag_end(xml.as_bytes(), start)?;
-        return Some(&xml[start..=end]);
-    }
-    None
-}
-
 fn update_core_part(options: &S13SaveOptions, package: &mut Package, now: &str) {
     if (options.update_modified_date || options.modified_by.is_some())
         && let Some(core_xml) = package.text("docProps/core.xml")
@@ -1295,6 +1347,8 @@ fn rezip_package(package: &Package, source: Option<&[u8]>) -> Result<Vec<u8>, Pa
 #[derive(Debug)]
 struct Package<'a> {
     original: &'a [(String, Vec<u8>)],
+    /// The original entry this save reads and writes with new page numbers.
+    numbered: Option<(usize, &'a [u8])>,
     appended: Vec<(String, Vec<u8>)>,
     overrides: HashMap<usize, Vec<u8>>,
     /// Maps a part path to an index into `original` followed by `appended`.
@@ -1314,6 +1368,7 @@ impl<'a> Package<'a> {
             crate::relationships::relationship_part_path(&document_path);
         Self {
             original,
+            numbered: None,
             appended: Vec::new(),
             overrides: HashMap::new(),
             positions,
@@ -1339,7 +1394,7 @@ impl<'a> Package<'a> {
         Some(if index < self.original.len() {
             self.overrides
                 .get(&index)
-                .map_or(self.original[index].1.as_slice(), Vec::as_slice)
+                .map_or(self.source(index)?, Vec::as_slice)
         } else {
             self.appended[index - self.original.len()].1.as_slice()
         })
@@ -1352,8 +1407,23 @@ impl<'a> Package<'a> {
 
     /// The part as the source package holds it, ignoring this save's edits.
     fn original_bytes(&self, path: &str) -> Option<&'a [u8]> {
-        let index = *self.positions.get(self.resolve_path(path))?;
-        self.original.get(index).map(|(_, bytes)| bytes.as_slice())
+        self.source(*self.positions.get(self.resolve_path(path))?)
+    }
+
+    /// The original entries, with the new page numbers.
+    fn numbered_parts(&self) -> Cow<'a, [(String, Vec<u8>)]> {
+        let mut parts = Cow::Borrowed(self.original);
+        if let Some((index, bytes)) = self.numbered {
+            parts.to_mut()[index].1 = bytes.to_vec();
+        }
+        parts
+    }
+
+    fn source(&self, index: usize) -> Option<&'a [u8]> {
+        match self.numbered {
+            Some((numbered, bytes)) if numbered == index => Some(bytes),
+            _ => self.original.get(index).map(|(_, bytes)| bytes.as_slice()),
+        }
     }
 
     fn has_comment_markers(&self, path: &str) -> bool {
@@ -1394,10 +1464,8 @@ impl<'a> Package<'a> {
     fn refs(&self) -> Vec<(String, &[u8])> {
         let mut entries = Vec::with_capacity(self.original.len() + self.appended.len());
         for (index, (path, bytes)) in self.original.iter().enumerate() {
-            let bytes = self
-                .overrides
-                .get(&index)
-                .map_or(bytes.as_slice(), Vec::as_slice);
+            let bytes = self.source(index).unwrap_or(bytes);
+            let bytes = self.overrides.get(&index).map_or(bytes, Vec::as_slice);
             entries.push((path.clone(), bytes));
         }
         entries.extend(
@@ -1843,7 +1911,7 @@ impl StoryParts<'_> {
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
                 && format!("{:x}", Sha256::digest(source.as_bytes()))
                     == whole.sha256.to_ascii_lowercase()
-                && let dropped = dropped_names(source, &xml)
+                && let dropped = dropped_names(dropped_by_formatting(source, &xml), source, &xml)
                 && !dropped.is_empty()
             {
                 let kept = KeptSource::new(source);
@@ -1876,7 +1944,7 @@ impl StoryParts<'_> {
         let empty = BTreeMap::new();
         let assignments = self.assignments.get(path).unwrap_or(&empty);
         let strict = self.strict && path == package.document_path;
-        if part.table_patches.is_empty() {
+        if part.table_patches.is_empty() && part.replaced.is_empty() {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
@@ -1949,7 +2017,7 @@ impl StoryParts<'_> {
         let from_story = if self.unplanned {
             super::splice::dropped_from_story(source, xml)
         } else {
-            dropped_names(source, xml)
+            dropped_names(dropped_structure(source, xml), source, xml)
         };
         if from_story.is_empty() {
             return;
@@ -2192,6 +2260,10 @@ impl StoryParts<'_> {
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
+        if !written.conflict && !part.replaced.is_empty() {
+            written.conflict =
+                super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
+        }
         if strict && written.conflict {
             return Err(save_error("section splice conflict"));
         }
@@ -2272,7 +2344,7 @@ impl StoryParts<'_> {
         if strict && !formatting_alone {
             return Err(save_error("unsafe section paragraph splice"));
         }
-        if !part.table_patches.is_empty() {
+        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
             return Ok(StoryWrite {
                 xml: serialized,
                 spliced: false,
@@ -2322,7 +2394,11 @@ impl StoryParts<'_> {
                 whole: false,
             });
         }
-        let dropped = dropped_names(source, &serialized);
+        let dropped = dropped_names(
+            dropped_by_formatting(source, &serialized),
+            source,
+            &serialized,
+        );
         if formatting_alone && !dropped.is_empty() {
             for &ordinal in &part.changed {
                 record_kept(
@@ -2386,12 +2462,10 @@ fn without_spans(xml: &str, mut spans: Vec<std::ops::Range<usize>>) -> String {
     kept
 }
 
-/// The names of the elements a whole write of a part changing only formatting would lose.
-fn dropped_names(source: &str, written: &str) -> Vec<String> {
-    let mut dropped: Vec<String> = super::splice::dropped_structure(source, written)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+/// The names in `dropped` and those of the elements a whole write of a part would lose outside
+/// its paragraphs.
+fn dropped_names(dropped: Vec<&str>, source: &str, written: &str) -> Vec<String> {
+    let mut dropped: Vec<String> = dropped.into_iter().map(str::to_owned).collect();
     for name in super::splice::dropped_outside_paragraphs(source, written) {
         if !dropped.contains(&name) {
             dropped.push(name);
@@ -2962,13 +3036,15 @@ fn visit_opaque_drawings(blocks: &[BlockContent], visit: &mut impl FnMut(&str)) 
     fn visit_inline(node: &InlineNode, visit: &mut impl FnMut(&str)) {
         match node {
             InlineNode::Run(run) => visit_run(run, visit),
-            InlineNode::Hyperlink(hyperlink) => {
-                for child in hyperlink
-                    .children
-                    .iter()
-                    .chain(hyperlink.structured_children.iter().flatten())
-                {
-                    visit_inline(child, visit);
+            InlineNode::Hyperlink(link) => {
+                for child in written_link_children(link, Within::default()) {
+                    if let InlineNode::SimpleField(field) = child {
+                        for run in &field.content {
+                            visit_run(run, visit);
+                        }
+                    } else {
+                        visit_inline(child, visit);
+                    }
                 }
             }
             _ => {}
@@ -3420,12 +3496,13 @@ fn run_has_drawing_image(run: &Run) -> bool {
 fn inline_has_drawing_image(node: &InlineNode, control: bool, revision: bool) -> bool {
     match node {
         InlineNode::Run(run) => control && revision && run_has_drawing_image(run),
-        InlineNode::Hyperlink(link) => link
-            .structured_children
-            .as_ref()
-            .unwrap_or(&link.children)
-            .iter()
-            .any(|child| inline_has_drawing_image(child, control, revision)),
+        InlineNode::Hyperlink(link) => {
+            let within = Within::new(control, revision);
+            written_link_children(link, within).any(|child| match child {
+                InlineNode::SimpleField(field) => field.content.iter().any(run_has_drawing_image),
+                _ => inline_has_drawing_image(child, control, revision),
+            })
+        }
         InlineNode::InlineSdt(sdt) => sdt
             .content
             .iter()
@@ -3574,10 +3651,19 @@ fn visit_inline_images(
             }
             return Ok(());
         }
-        InlineNode::Hyperlink(link) => link
-            .structured_children
-            .as_mut()
-            .unwrap_or(&mut link.children),
+        InlineNode::Hyperlink(link) => {
+            let within = Within::new(control, revision);
+            for child in within.link_children_mut(link) {
+                if let InlineNode::SimpleField(field) = child {
+                    for run in &mut field.content {
+                        visit_run_images(run, visit)?;
+                    }
+                } else if link_writes(child, within) {
+                    visit_inline_images(child, visit, control, revision)?;
+                }
+            }
+            return Ok(());
+        }
         InlineNode::InlineSdt(sdt) => {
             control = true;
             &mut sdt.content
@@ -4343,22 +4429,9 @@ impl<'a> SelectiveParagraphIndex<'a> {
     }
 
     fn hyperlink(&mut self, hyperlink: &Hyperlink) -> Option<()> {
-        let expanded = self.in_control && self.in_revision;
-        let nested = hyperlink.structured_children.as_ref().filter(|children| {
-            expanded
-                || children
-                    .iter()
-                    .any(|child| child.has_tracked_control(false, self.in_revision))
-        });
-        for child in nested.unwrap_or(&hyperlink.children) {
-            match child {
-                _ if expanded => self.inline(child)?,
-                InlineNode::Run(run) => self.run(run)?,
-                InlineNode::InlineSdt(_) if child.has_tracked_control(false, self.in_revision) => {
-                    self.inline(child)?
-                }
-                _ => {}
-            }
+        let within = Within::new(self.in_control, self.in_revision);
+        for child in written_link_children(hyperlink, within) {
+            self.inline(child)?;
         }
         Some(())
     }
@@ -6926,6 +6999,46 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_inside_another_drawing_resolves_to_its_own_placement() {
+        let inner = "<w:drawing><c:chart r:id=\"rId5\"/></w:drawing>";
+        let xml = format!(
+            "<w:document><w:body><w:p><w:r><w:drawing><wps:txbx>{inner}</wps:txbx></w:drawing></w:r></w:p></w:body></w:document>"
+        );
+        assert_eq!(
+            chart_drawings_in_part(&xml).get("rId5").map(String::as_str),
+            Some(inner)
+        );
+    }
+
+    #[test]
+    fn unclosed_drawings_do_not_multiply_the_text_kept_for_charts() {
+        let open: String = (0..2_000)
+            .map(|id| format!("<w:drawing><c:chart r:id=\"rId{id}\"/>"))
+            .collect();
+        let drawings = chart_drawings_in_part(&format!("<w:document>{open}</w:drawing>"));
+        assert_eq!(
+            drawings,
+            HashMap::from([(
+                "rId1999".to_owned(),
+                "<w:drawing><c:chart r:id=\"rId1999\"/></w:drawing>".to_owned()
+            )])
+        );
+    }
+
+    #[test]
+    fn a_comment_neither_ends_nor_holds_a_chart_placement() {
+        let drawing =
+            "<w:drawing><c:chart r:id='rId5'/><!-- <w:drawing/> </w:drawing> --></w:drawing >";
+        let xml = format!(
+            "<w:document><!-- <w:drawing><c:chart r:id=\"rId6\"/></w:drawing> -->{drawing}</w:document>"
+        );
+        assert_eq!(
+            chart_drawings_in_part(&xml),
+            HashMap::from([("rId5".to_owned(), drawing.to_owned())])
+        );
+    }
+
+    #[test]
     fn removed_new_header_footer_relationships_are_not_registered() {
         let original = base_package(
             "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
@@ -7256,6 +7369,28 @@ mod tests {
 
     fn hyperlink_value() -> serde_json::Value {
         json!({ "type": "hyperlink", "anchor": "top", "children": [] })
+    }
+
+    #[test]
+    fn selective_save_counts_paragraphs_in_a_linked_simple_field() {
+        let drawing = json!({"type": "run", "content": [{
+            "type": "opaqueDrawing", "kind": "pict",
+            "xml": "<w:pict><v:shape><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict>"
+        }]});
+        let mut link = hyperlink_value();
+        link["structuredChildren"] = json!([{
+            "type": "simpleField", "instruction": " QUOTE x ", "fieldType": "QUOTE",
+            "content": [drawing]
+        }]);
+        let paragraph: Arc<Paragraph> =
+            serde_json::from_value(json!({"type": "paragraph", "content": [link]})).unwrap();
+        let mut index = SelectiveParagraphIndex::new(&[]);
+        index.paragraph(&paragraph).unwrap();
+        let settings = serde_json::from_value(determinism()).unwrap();
+        let mut context = SerializerContext::new(&settings).unwrap();
+        let saved = serialize_paragraph(&paragraph, &mut context).unwrap();
+        assert_eq!(index.count, 2);
+        assert_eq!(count_paragraph_elements(&saved), Some(index.count));
     }
 
     #[test]
