@@ -112,7 +112,7 @@ thread_local! {
 }
 
 /// Use the Word UI's exact built-in Normal name for synchronous imports on this thread.
-/// An empty name disables localized matching. Outside this scope the optional build
+/// Only the font size of the style with that name is taken over. An empty name disables localized matching. Outside this scope the optional build
 /// setting `BETTEROFFICE_DOCX_NORMAL_STYLE_NAME` supplies the host default.
 pub fn with_localized_normal_name<T>(name: &str, parse: impl FnOnce() -> T) -> T {
     struct Restore(Option<String>);
@@ -124,6 +124,17 @@ pub fn with_localized_normal_name<T>(name: &str, parse: impl FnOnce() -> T) -> T
 
     let _restore = Restore(LOCALIZED_NORMAL.replace(Some(name.to_owned())));
     parse()
+}
+
+/// The name localized matching uses on this thread now, empty when it is off.
+pub fn localized_normal_name() -> String {
+    LOCALIZED_NORMAL.with_borrow(|local| {
+        local
+            .as_deref()
+            .or(option_env!("BETTEROFFICE_DOCX_NORMAL_STYLE_NAME"))
+            .unwrap_or_default()
+            .to_owned()
+    })
 }
 
 fn matches_localized_normal(name: Option<&str>) -> bool {

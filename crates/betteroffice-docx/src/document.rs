@@ -99,6 +99,8 @@ pub struct Document {
     generation: u64,
     dirty: Dirty,
     pub(crate) parse_limits: ParseLimits,
+    /// The localized Normal name in effect at open, for every later parse of this document.
+    localized_normal: String,
     default_limits: bool,
     #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
     pub(crate) fonts: Arc<Mutex<crate::font::FontRegistry>>,
@@ -238,6 +240,7 @@ impl Document {
                 generation: 0,
                 dirty: Dirty::Clean,
                 parse_limits: limits.clone(),
+                localized_normal: docx_parse::styles::localized_normal_name(),
                 default_limits: *limits == ParseLimits::default(),
                 model: ModelSlot(Some(model)),
                 nesting_depth,
@@ -318,6 +321,7 @@ impl Document {
             generation: self.generation,
             dirty: self.dirty,
             parse_limits: self.parse_limits.clone(),
+            localized_normal: self.localized_normal.clone(),
             default_limits: self.default_limits,
             #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
             fonts: Arc::clone(&self.fonts),
@@ -350,6 +354,11 @@ impl Document {
     /// Whether the model is unchanged since an open under the default limits.
     pub(crate) fn renders_from_model(&self) -> bool {
         self.dirty == Dirty::Clean && self.default_limits
+    }
+
+    /// Runs `parse` with the localized Normal name this document was opened with.
+    pub(crate) fn parse_as_opened<T>(&self, parse: impl FnOnce() -> T) -> T {
+        docx_parse::styles::with_localized_normal_name(&self.localized_normal, parse)
     }
 
     pub(crate) fn source_bytes(&self) -> &[u8] {
@@ -920,13 +929,15 @@ impl Document {
         let session = EditingDoc::new(1);
         #[cfg(test)]
         session_save_tests::count_session_seed();
-        let seeded = seed_from_docx_with_generation_and_limits(
-            &session,
-            &self.source,
-            &self.seed[..32],
-            &self.parse_limits,
-            false,
-        );
+        let seeded = self.parse_as_opened(|| {
+            seed_from_docx_with_generation_and_limits(
+                &session,
+                &self.source,
+                &self.seed[..32],
+                &self.parse_limits,
+                false,
+            )
+        });
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());
         if seeded.is_err() {

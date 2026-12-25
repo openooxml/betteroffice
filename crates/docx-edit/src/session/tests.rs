@@ -944,3 +944,25 @@ fn ensured_list_attributes_are_written_with_nested_keys_sorted() {
     assert!(json.contains(r#""listDef":{"key":""#), "{json}");
     assert!(json.contains(r#""numPr":{"ilvl":"#), "{json}");
 }
+
+#[test]
+fn later_edits_keep_the_imported_localized_size() {
+    let styles = format!(
+        r#"<w:styles {NS}><w:style w:type="paragraph" w:styleId="Base" w:default="1"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Alternate"><w:name w:val="Normalny"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/></w:style></w:styles>"#
+    );
+    let bytes = Package::new("<w:p/>")
+        .part("styles.xml", "rIdStyles", "styles", "styles", &styles)
+        .bytes();
+    let session = core(1);
+    docx_parse::styles::with_localized_normal_name("Normalny", || {
+        session.seed_from_docx(&bytes, None)
+    })
+    .unwrap();
+    docx_parse::styles::with_localized_normal_name("", || {
+        let resolver = session.paragraph_style_resolver().unwrap();
+        assert_eq!(
+            resolver.as_ref().unwrap().run_attrs(Some("Child"), None)["fontSize"]["size"].as_f64(),
+            Some(20.)
+        );
+    });
+}

@@ -1199,13 +1199,15 @@ impl Document {
     }
 
     fn seed_replica(&self, seeded: &EditingDoc) -> Result<()> {
-        seed_from_docx_with_generation_and_limits(
-            seeded,
-            &self.source,
-            &self.seed[..32],
-            &self.parse_limits,
-            true,
-        )
+        self.parse_as_opened(|| {
+            seed_from_docx_with_generation_and_limits(
+                seeded,
+                &self.source,
+                &self.seed[..32],
+                &self.parse_limits,
+                true,
+            )
+        })
         .map_err(invalid_sync)
     }
 
