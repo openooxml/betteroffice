@@ -26,6 +26,8 @@ const originalProposals = {
   "geometryValues": "{before} → {after} pt",
   "layoutChanged": "Layout changed",
   "backgroundChanged": "Background changed",
+  "slideHidden": "Slide hidden",
+  "slideShown": "Slide shown",
   "rowInserted": "Row inserted",
   "rowDeleted": "Row deleted",
   "columnInserted": "Column inserted",

@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "版面配置已變更",
     "backgroundChanged": "背景已變更",
+    "slideHidden": "已隱藏投影片",
+    "slideShown": "已顯示投影片",
     "rowInserted": "已插入列",
     "rowDeleted": "已刪除列",
     "columnInserted": "已插入欄",

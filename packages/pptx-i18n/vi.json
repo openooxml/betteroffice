@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Đã thay đổi bố cục",
     "backgroundChanged": "Đã thay đổi nền",
+    "slideHidden": "Đã ẩn trang chiếu",
+    "slideShown": "Đã hiện trang chiếu",
     "rowInserted": "Đã chèn hàng",
     "rowDeleted": "Đã xóa hàng",
     "columnInserted": "Đã chèn cột",

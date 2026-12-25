@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "הפריסה השתנתה",
     "backgroundChanged": "הרקע השתנה",
+    "slideHidden": "השקופית הוסתרה",
+    "slideShown": "השקופית הוצגה",
     "rowInserted": "נוספה שורה",
     "rowDeleted": "נמחקה שורה",
     "columnInserted": "נוספה עמודה",

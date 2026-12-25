@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Düzen değiştirildi",
     "backgroundChanged": "Arka plan değiştirildi",
+    "slideHidden": "Slayt gizlendi",
+    "slideShown": "Slayt gösterildi",
     "rowInserted": "Satır eklendi",
     "rowDeleted": "Satır silindi",
     "columnInserted": "Sütun eklendi",

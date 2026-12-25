@@ -6,6 +6,7 @@ import { initWasm, openPresentation } from '@betteroffice/pptx';
 import type { ProposalDiffSlide, TextParagraphDraft } from '@betteroffice/pptx';
 import { createT, en, de, deepMerge, type LocaleStrings } from '@betteroffice/pptx-i18n';
 import { ProposalChangeDetails } from './ProposalDetails';
+import { proposalSlideLabels } from './proposalLabels';
 import { ProposalSlideStrip } from './ProposalSlideStrip';
 import { ProposalCanvasOverlay, useProposalCanvas } from './ProposalCanvas';
 import { LocaleProvider } from '../i18n/LocaleContext';
@@ -285,4 +286,21 @@ test('z-order review labels resolve both refs and preserve every edit in the sel
   expect(view.getAllByText('In den Hintergrund verschoben')).toHaveLength(1);
   expect(view.getByText('Eine Ebene nach vorne gebracht')).toBeTruthy();
   expect(view.getByText('Eine Ebene nach hinten verschoben')).toBeTruthy();
+});
+
+test('a proposal that hides or shows a slide says so', () => {
+  const handle = openPresentation(fixture, { clientId: 991 });
+  try {
+    const slideId = handle.snapshot().slides[0]!.id;
+    for (const [hidden, label] of [[true, 'Slide hidden'], [false, 'Slide shown']] as const) {
+      const proposal = handle.propose('agent', null, [{ type: 'setSlideHidden', slideId, hidden }]);
+      expect(proposal.changes).toHaveLength(1);
+      expect(proposalSlideLabels(proposal.changes[0]!, proposal, createT(en))).toEqual([label]);
+    }
+    const removed = handle.propose('agent', null, [
+      { type: 'setSlideHidden', slideId, hidden: true }, { type: 'deleteSlide', slideId },
+    ]);
+    const deleted = removed.changes.find((change) => change.kind === 'deleted')!;
+    expect(proposalSlideLabels(deleted, removed, createT(en))).toEqual([]);
+  } finally { handle.dispose(); }
 });

@@ -343,7 +343,7 @@ fn write_deck(
                     &mut sink,
                     &mut budget,
                 )?;
-                if (layout_part_path.is_some() || has_placeholder_patch(shapes))
+                if (layout_part_path.is_some() || hidden.is_some() || has_placeholder_patch(shapes))
                     && background.is_none()
                     && only_placeholder_edits(shapes)
                 {

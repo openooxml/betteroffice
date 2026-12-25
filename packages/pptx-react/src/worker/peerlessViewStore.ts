@@ -1002,7 +1002,7 @@ function isLocalSelection(intent: PresentationCommandIntent): boolean {
 
 function preservesSelection(intent: PresentationCommandIntent): boolean {
   if (intent.kind === 'collabPipe') return !isTextMutation(intent);
-  return intent.kind === 'invoke' && ['setSlideNotes', 'addComment', 'replyToComment', 'setCommentStatus',
+  return intent.kind === 'invoke' && ['setSlideNotes', 'setSlideHidden', 'addComment', 'replyToComment', 'setCommentStatus',
     'setCommentPosition', 'removeComment', 'setCommentFlavor'].includes(intent.payload.method);
 }
 

@@ -214,11 +214,14 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
   private slideChanges(proposal: Proposal): SlideTextChange[] {
     const slides = new Map(this.handle.proposalSlideStrip(proposal.id).map(entry =>
       [entry.slideId, (entry.previewIndex ?? entry.liveIndex ?? 0) + 1] as const));
-    return proposal.changes.map(change => ({
-      ref: change.shapeId ?? change.slideId, slide: change.shapeId ? slides.get(change.slideId) ?? 1 : (change.afterIndex ?? change.beforeIndex ?? 0) + 1,
-      story: '', start: 0, oldText: change.oldText, newText: change.newText,
-      kind: change.kind, slideId: change.slideId, beforeIndex: change.beforeIndex, afterIndex: change.afterIndex,
-    }));
+    return proposal.changes.map(change => {
+      const index = change.shapeId ? null : change.afterIndex ?? change.beforeIndex ?? null;
+      return {
+        ref: change.shapeId ?? change.slideId, slide: index === null ? slides.get(change.slideId) ?? 1 : index + 1,
+        story: '', start: 0, oldText: change.oldText, newText: change.newText,
+        kind: change.kind, slideId: change.slideId, beforeIndex: change.beforeIndex, afterIndex: change.afterIndex,
+      };
+    });
   }
 
   private stageSlideProposal(input: { author: string; note?: string }, edits: ProposalEdit[], version: string): AgentProposal<SlideTextChange> {

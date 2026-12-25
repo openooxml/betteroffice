@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout geändert",
     "backgroundChanged": "Hintergrund geändert",
+    "slideHidden": "Folie ausgeblendet",
+    "slideShown": "Folie eingeblendet",
     "rowInserted": "Zeile eingefügt",
     "rowDeleted": "Zeile gelöscht",
     "columnInserted": "Spalte eingefügt",

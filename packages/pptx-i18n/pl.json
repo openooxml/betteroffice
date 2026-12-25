@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Zmieniono układ",
     "backgroundChanged": "Zmieniono tło",
+    "slideHidden": "Ukryto slajd",
+    "slideShown": "Pokazano slajd",
     "rowInserted": "Wstawiono wiersz",
     "rowDeleted": "Usunięto wiersz",
     "columnInserted": "Wstawiono kolumnę",

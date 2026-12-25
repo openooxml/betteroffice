@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Diseño cambiado",
     "backgroundChanged": "Fondo cambiado",
+    "slideHidden": "Diapositiva ocultada",
+    "slideShown": "Diapositiva mostrada",
     "rowInserted": "Fila insertada",
     "rowDeleted": "Fila eliminada",
     "columnInserted": "Columna insertada",

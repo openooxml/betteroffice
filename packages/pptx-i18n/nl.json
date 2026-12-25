@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Indeling gewijzigd",
     "backgroundChanged": "Achtergrond gewijzigd",
+    "slideHidden": "Dia verborgen",
+    "slideShown": "Dia weergegeven",
     "rowInserted": "Rij ingevoegd",
     "rowDeleted": "Rij verwijderd",
     "columnInserted": "Kolom ingevoegd",

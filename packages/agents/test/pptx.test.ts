@@ -925,6 +925,11 @@ test('PPTX slide property proposals expose layout mappings, backgrounds, refs an
     expect(handle.snapshot().slides[0]!.background).toEqual(background);
     handle.undo();
     expect(handle.snapshot()).toEqual(before);
+    const second = handle.duplicateSlide(slide.id, 1);
+    const hiding = deck.propose({ author: 'agent', edits: [{ type: 'setSlideHidden', slideId: second.slideId, hidden: true }] });
+    expect(hiding.changes.map(change => change.slide)).toEqual([2]);
+    deck.reject(hiding.id);
+    handle.undo();
     const rejected = deck.propose({ author: 'agent', edits: [{ type: 'setSlideBackground', slideId: slide.id, background: null }] });
     deck.reject(rejected.id);
     expect(handle.snapshot()).toEqual(before);

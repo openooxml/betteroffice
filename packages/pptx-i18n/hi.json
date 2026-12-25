@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "लेआउट बदला गया",
     "backgroundChanged": "पृष्ठभूमि बदली गई",
+    "slideHidden": "स्लाइड छिपाई गई",
+    "slideShown": "स्लाइड दिखाई गई",
     "rowInserted": "पंक्ति जोड़ी गई",
     "rowDeleted": "पंक्ति हटाई गई",
     "columnInserted": "स्तंभ जोड़ा गया",

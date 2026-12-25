@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} пт",
     "layoutChanged": "Макет изменён",
     "backgroundChanged": "Фон изменён",
+    "slideHidden": "Слайд скрыт",
+    "slideShown": "Слайд показан",
     "rowInserted": "Строка вставлена",
     "rowDeleted": "Строка удалена",
     "columnInserted": "Столбец вставлен",

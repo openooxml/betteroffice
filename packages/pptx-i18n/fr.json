@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Disposition modifiée",
     "backgroundChanged": "Arrière-plan modifié",
+    "slideHidden": "Diapositive masquée",
+    "slideShown": "Diapositive affichée",
     "rowInserted": "Ligne insérée",
     "rowDeleted": "Ligne supprimée",
     "columnInserted": "Colonne insérée",

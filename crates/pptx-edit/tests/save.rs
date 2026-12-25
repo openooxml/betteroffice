@@ -1214,6 +1214,77 @@ fn hiding_a_slide_changes_only_its_show_attribute() {
 }
 
 #[test]
+fn hiding_and_showing_again_keeps_how_the_file_said_it() {
+    let part = slide_part(&open_fixture(), 0);
+    for (show, hidden) in [("1", false), ("true", false), ("0", true), ("false", true)] {
+        let mut source = parts(FIXTURE);
+        let xml = String::from_utf8(source[&part].clone()).unwrap();
+        let xml = xml.replacen("<p:sld ", &format!("<p:sld show=\"{show}\" "), 1);
+        source.insert(part.clone(), xml.into_bytes());
+        let entries: Vec<_> = source.clone().into_iter().collect();
+        let session = DeckSession::open(&ooxml_opc::rezip_parts(&entries).unwrap(), 8).unwrap();
+        let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+        assert_eq!(hidden_slides(&session)[0], Some(hidden));
+        session
+            .set_slide_hidden(&context(), &slide_id, !hidden)
+            .unwrap();
+        assert_eq!(hidden_slides(&reopen(&session))[0], Some(!hidden));
+        session
+            .set_slide_hidden(&context(), &slide_id, hidden)
+            .unwrap();
+        assert_eq!(parts(&session.save().unwrap()), source, "show={show}");
+    }
+}
+
+#[test]
+fn hiding_a_slide_leaves_its_namespaces_alone() {
+    const RELATIONSHIPS: &str =
+        r#" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    let part = slide_part(&open_fixture(), 0);
+    let source = String::from_utf8(parts(FIXTURE)[&part].clone()).unwrap();
+    assert_eq!(source.matches(RELATIONSHIPS).count(), 1);
+    let below_the_root = source.replacen(RELATIONSHIPS, "", 1).replacen(
+        "<p:cSld",
+        &format!("<p:cSld{RELATIONSHIPS}"),
+        1,
+    );
+    let strict = source
+        .replace(
+            "http://schemas.openxmlformats.org/presentationml/2006/main",
+            "http://purl.oclc.org/ooxml/presentationml/main",
+        )
+        .replace(
+            "http://schemas.openxmlformats.org/drawingml/2006/main",
+            "http://purl.oclc.org/ooxml/drawingml/main",
+        )
+        .replace(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        );
+    for xml in [below_the_root, strict] {
+        assert_ne!(xml, source);
+        let mut entries = parts(FIXTURE);
+        entries.insert(part.clone(), xml.clone().into_bytes());
+        let entries: Vec<_> = entries.into_iter().collect();
+        let session = DeckSession::open(&ooxml_opc::rezip_parts(&entries).unwrap(), 8).unwrap();
+        let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+        session
+            .set_slide_hidden(&context(), &slide_id, true)
+            .unwrap();
+        let hidden = session.save().unwrap();
+        let written = String::from_utf8(parts(&hidden)[&part].clone()).unwrap();
+        assert_eq!(written.matches(" show=\"0\"").count(), 1);
+        assert_eq!(written.replacen(" show=\"0\"", "", 1), xml);
+        let reopened = DeckSession::open(&hidden, 9).unwrap();
+        reopened
+            .set_slide_hidden(&context(), &slide_id, false)
+            .unwrap();
+        let shown = parts(&reopened.save().unwrap());
+        assert_eq!(String::from_utf8(shown[&part].clone()).unwrap(), xml);
+    }
+}
+
+#[test]
 fn hiding_a_slide_undoes_syncs_and_follows_copies() {
     let session = open_fixture();
     let before = session.snapshot().unwrap();

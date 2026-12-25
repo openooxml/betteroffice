@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "تم تغيير التخطيط",
     "backgroundChanged": "تم تغيير الخلفية",
+    "slideHidden": "تم إخفاء الشريحة",
+    "slideShown": "تم إظهار الشريحة",
     "rowInserted": "تم إدراج صف",
     "rowDeleted": "تم حذف صف",
     "columnInserted": "تم إدراج عمود",

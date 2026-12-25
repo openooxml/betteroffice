@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} пт",
     "layoutChanged": "Макет змінено",
     "backgroundChanged": "Тло змінено",
+    "slideHidden": "Слайд приховано",
+    "slideShown": "Слайд показано",
     "rowInserted": "Рядок вставлено",
     "rowDeleted": "Рядок видалено",
     "columnInserted": "Стовпець вставлено",

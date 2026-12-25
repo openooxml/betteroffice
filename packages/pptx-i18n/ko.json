@@ -184,6 +184,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "레이아웃 변경됨",
     "backgroundChanged": "배경 변경됨",
+    "slideHidden": "슬라이드 숨겨짐",
+    "slideShown": "슬라이드 표시됨",
     "rowInserted": "행 삽입됨",
     "rowDeleted": "행 삭제됨",
     "columnInserted": "열 삽입됨",
