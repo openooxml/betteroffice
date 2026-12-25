@@ -403,7 +403,16 @@ fn a_color_scale_reads_its_percentiles_from_cells_in_any_order() {
 
 #[test]
 fn a_color_scale_with_a_stop_that_is_no_number_leaves_the_other_rules_alone() {
-    for value in ["$A$2", "RAND()", "SUM(1,", "Data!$A$2", "NaN", "Inf", "1e999", ""] {
+    for value in [
+        "$A$2",
+        "RAND()",
+        "SUM(1,",
+        "Data!$A$2",
+        "NaN",
+        "Inf",
+        "1e999",
+        "",
+    ] {
         for kind in ["num", "percent", "percentile", "formula"] {
             let scale = color_scale(&format!(r#"<cfvo type="{kind}" val="{value}"/>"#));
             let book = workbook(
