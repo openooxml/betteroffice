@@ -1238,13 +1238,19 @@ pub(crate) fn color_scales_move(
         && model.sheets.iter().enumerate().any(|(index, owner)| {
             let sheet = SheetId(index as u32);
             owner.conditional_formats.iter().any(|group| {
-                let scales = group.rules.iter().filter(|rule| rule.rule_type == "colorScale");
+                let scales = group
+                    .rules
+                    .iter()
+                    .filter(|rule| rule.rule_type == "colorScale");
                 let mut stops = scales.filter_map(|rule| color_scale(model, rule));
                 stops.any(|(_, stops)| {
                     let placed = |axes| {
                         let areas = scale_ranges(&group.sqref, sheet, axes)?;
                         let stops = stops.clone();
-                        Some((areas, xlsx_parse::followed_formulas(model, axes, sheet, stops)?))
+                        Some((
+                            areas,
+                            xlsx_parse::followed_formulas(model, axes, sheet, stops)?,
+                        ))
                     };
                     let after = placed(after);
                     after.is_none() || after != placed(before)
