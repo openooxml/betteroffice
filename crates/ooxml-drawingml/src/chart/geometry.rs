@@ -3853,7 +3853,7 @@ const PIE_LABEL_RADIUS_SCALE: f64 = 0.865;
 /// Height of a 3-D pie seen from the side, for each unit of its radius.
 const PIE_WALL: f64 = 0.25;
 /// Slices beyond which a 3-D pie is drawn without its side, which would take ops
-/// from the slices, and no wider than a flat pie.
+/// from the slices.
 const MAX_DETAILED_PIE_SLICES: usize = 4_096;
 /// Inside-end rim clearance from PowerPoint and Excel measurements, in pixels.
 const PIE_LABEL_INSIDE_GAP: f64 = 10.0;
@@ -5205,6 +5205,10 @@ fn emit_pie<S: PlotSink + ?Sized>(
             None | Some("bestFit") | Some("outEnd")
         ) && point_label(family, series, *index, total).is_some_and(|text| !text.trim().is_empty())
     });
+    let mut r = (width.min(height) * 0.45).max(10.0_f64.min(width.min(height) / 2.0).max(0.0));
+    if automatic_labels {
+        r *= PIE_LABEL_RADIUS_SCALE;
+    }
     let group = family.group;
     // A tilted pie is an ellipse, `flat` high for each unit of width, on a wall
     // `PIE_WALL` high for each unit of radius.
@@ -5214,45 +5218,16 @@ fn emit_pie<S: PlotSink + ?Sized>(
         .map(|tilt| tilt.clamp(10.0, 90.0).to_radians());
     let flat = tilt.map_or(1.0, fmath::sin);
     let wall = tilt.map_or(0.0, |tilt| PIE_WALL * fmath::cos(tilt));
-    let start = -std::f64::consts::FRAC_PI_2
-        + group
-            .and_then(|group| group.first_slice_angle)
-            .filter(|angle| angle.is_finite())
-            .unwrap_or(0.0)
-            .rem_euclid(360.0)
-            .to_radians();
-    let room = width.min(height / (flat + wall / 2.0));
-    let mut r = (room * 0.45).max(10.0_f64.min(room / 2.0).max(0.0));
-    if automatic_labels {
-        r *= PIE_LABEL_RADIUS_SCALE;
-    }
-    let detailed = wedges.len() <= MAX_DETAILED_PIE_SLICES;
+    let flat_r = r;
     if tilt.is_some() {
         let farthest = wedges
             .iter()
             .map(|(index, _)| series.explosion(*index))
             .fold(0.0, f64::max);
-        r /= 1.0 + farthest / 100.0;
-        if automatic_labels {
-            // Labels outside it may narrow a tilted pie down to the width of a flat one.
-            let mut most = r;
-            r = r.min(r * (width.min(height) / room));
-            if detailed {
-                let labels = outline_pie_labels(ops, family, series, &wedges, total, start);
-                let fits = |r: f64| labels.iter().all(|label| label.fits(r, flat, width));
-                if fits(most) {
-                    r = most;
-                }
-                for _ in 0..8 {
-                    let between = (r + most) / 2.0;
-                    if fits(between) {
-                        r = between;
-                    } else {
-                        most = between;
-                    }
-                }
-            }
-        }
+        // With its side, a steep pie would be a little higher than a flat one.
+        let room = width.min(height / (flat + wall / 2.0));
+        r *= (room / width.min(height)).min(1.0);
+        r = r.min(room / 2.0 / (1.0 + farthest / 100.0));
     }
     let depth = r * wall;
     let cx = x + width / 2.0;
@@ -5267,8 +5242,15 @@ fn emit_pie<S: PlotSink + ?Sized>(
     } else {
         0.0
     };
+    let start = -std::f64::consts::FRAC_PI_2
+        + group
+            .and_then(|group| group.first_slice_angle)
+            .filter(|angle| angle.is_finite())
+            .unwrap_or(0.0)
+            .rem_euclid(360.0)
+            .to_radians();
     // Seen from straight above, rounding leaves a sliver of a wall.
-    if depth > 0.1 && detailed {
+    if depth > 0.1 && wedges.len() <= MAX_DETAILED_PIE_SLICES {
         let mut angle = start;
         let slices: Vec<_> = wedges
             .iter()
@@ -5324,52 +5306,39 @@ fn emit_pie<S: PlotSink + ?Sized>(
                 width: 1.0,
             }),
         });
-        if let Some(label) = measured_pie_label(ops, family, series, index, total) {
-            let PieLabel {
-                lines,
-                style,
-                step,
-                text_width: label_width,
-                key_width,
-                height: label_height,
-                position,
-            } = label;
-            let box_width = label_width + key_width;
-            let (across, along, outside) = if tilt.is_some() {
-                let outline = PieLabelOutline {
-                    half: (box_width / 2.0, label_height / 2.0),
-                    middle,
-                    sweep,
-                    pulled_out: series.explosion(index) / 100.0,
-                    position,
-                };
-                outline.place(r, flat, width)
-            } else {
-                let reach = pie_label_reach(
-                    position,
-                    r,
-                    (family.chart_type == "doughnut").then_some(inner_r),
-                    (box_width / 2.0, label_height / 2.0),
-                    middle,
-                    sweep,
-                );
-                (
-                    reach * fmath::cos(middle),
-                    reach * fmath::sin(middle),
-                    false,
-                )
-            };
-            let left = ox + across - box_width / 2.0 + key_width;
-            // A label outside the front rim clears the wall under it, unless it
-            // stands beside the pie.
-            let clear = if outside && along > 0.0 {
-                let gap = PIE_LABEL_OUTSIDE_GAP + PIE_LABEL_OUTSIDE_RADIUS_GAP * r;
-                let beside = across.abs() - box_width / 2.0 - r;
-                depth * (1.0 - beside / gap).clamp(0.0, 1.0)
+        if let Some(text) = point_label(family, series, index, total) {
+            let spec = point_label_spec(series, index);
+            let style = family.scoped(spec.map(|labels| labels.text).unwrap_or_default());
+            let lines: Vec<String> = text
+                .split('\n')
+                .map(|line| line.trim().chars().take(MAX_LABEL_CHARS).collect())
+                .collect();
+            let mut label_width = 1.0_f64;
+            for line in &lines {
+                if ops.exhausted() {
+                    break;
+                }
+                label_width = label_width.max(text_width(line, &style, ops));
+            }
+            let step = style.font.size_px * 1.2;
+            let label_height = style.font.size_px * 1.22 + step * (lines.len() - 1) as f64;
+            let key_width = if spec.is_some_and(|labels| labels.show_legend_key) {
+                10.0
             } else {
                 0.0
             };
-            let baseline = oy + along * flat + clear + style.font.size_px * 0.34;
+            let box_width = label_width + key_width;
+            let position = spec.and_then(|labels| labels.position);
+            let half = (box_width / 2.0, label_height / 2.0);
+            let (across, down) = if tilt.is_some() {
+                tilted_label_center(position, (r, flat_r), (flat, wall), half, middle, sweep)
+            } else {
+                let inner_r = (family.chart_type == "doughnut").then_some(inner_r);
+                let reach = pie_label_reach(position, r, inner_r, half, middle, sweep);
+                (reach * fmath::cos(middle), reach * fmath::sin(middle))
+            };
+            let left = ox + across - box_width / 2.0 + key_width;
+            let baseline = oy + down + style.font.size_px * 0.34;
             push_legend_key(ops, series, index, index, left, baseline);
             let top = baseline - step * (lines.len() - 1) as f64 / 2.0;
             for (line, text) in lines.iter().enumerate() {
@@ -5388,136 +5357,43 @@ fn emit_pie<S: PlotSink + ?Sized>(
     }
 }
 
-struct PieLabel<'a> {
-    lines: Vec<String>,
-    style: ResolvedText,
-    step: f64,
-    text_width: f64,
-    key_width: f64,
-    height: f64,
-    position: Option<&'a str>,
-}
-
-fn measured_pie_label<'a, S: PlotSink + ?Sized>(
-    ops: &mut Emitter<'_, S>,
-    family: PlotFamily<'a>,
-    series: &SeriesView<'a>,
-    index: usize,
-    total: f64,
-) -> Option<PieLabel<'a>> {
-    let text = point_label(family, series, index, total)?;
-    let spec = point_label_spec(series, index);
-    let style = family.scoped(spec.map(|labels| labels.text).unwrap_or_default());
-    let lines: Vec<String> = text
-        .split('\n')
-        .map(|line| line.trim().chars().take(MAX_LABEL_CHARS).collect())
-        .collect();
-    let mut width = 1.0_f64;
-    for line in &lines {
-        if ops.exhausted() {
-            break;
-        }
-        width = width.max(text_width(line, &style, ops));
-    }
-    let step = style.font.size_px * 1.2;
-    Some(PieLabel {
-        height: style.font.size_px * 1.22 + step * (lines.len() - 1) as f64,
-        lines,
-        style,
-        step,
-        text_width: width,
-        key_width: if spec.is_some_and(|labels| labels.show_legend_key) {
-            10.0
-        } else {
-            0.0
-        },
-        position: spec.and_then(|labels| labels.position),
-    })
-}
-
-/// What decides where a label of a tilted pie stands. Lengths along the depth
-/// of the pie are those before it is flattened.
-struct PieLabelOutline<'a> {
+/// A label's centre from the tip of its slice on a tilted pie of radius `r`: as
+/// far to the side as on a flat pie, and inside its slice where the flat pie of
+/// radius `flat_r` has it inside.
+fn tilted_label_center(
+    position: Option<&str>,
+    (r, flat_r): (f64, f64),
+    (flat, wall): (f64, f64),
     half: (f64, f64),
     middle: f64,
     sweep: f64,
-    /// Share of the radius that the slice is pulled out by.
-    pulled_out: f64,
-    position: Option<&'a str>,
-}
-
-impl PieLabelOutline<'_> {
-    fn reach(&self, position: Option<&str>, r: f64, flat: f64) -> f64 {
-        let half = (self.half.0, self.half.1 / flat);
-        pie_label_reach(position, r, None, half, self.middle, self.sweep)
+) -> (f64, f64) {
+    let (sin, cos) = fmath::sin_cos(middle);
+    let reach_at = |position, r| pie_label_reach(position, r, None, half, middle, sweep);
+    let mut reach = reach_at(position, r);
+    if reach > r && reach_at(position, flat_r) <= flat_r {
+        reach = reach_at(Some("inEnd"), r);
     }
-
-    /// Distance to the side at which the label stands outside a flat pie.
-    fn beside_flat_pie(&self, r: f64) -> f64 {
-        self.reach(Some("outEnd"), r, 1.0) * fmath::cos(self.middle).abs()
+    let across = reach * cos;
+    if reach <= r {
+        return (across, reach * sin * flat);
     }
-
-    /// Distance to the side at which the label still ends inside `width`.
-    fn room(&self, r: f64, width: f64) -> f64 {
-        width / 2.0 - self.half.0 - r * self.pulled_out * fmath::cos(self.middle).abs()
+    let gap = PIE_LABEL_OUTSIDE_GAP + PIE_LABEL_OUTSIDE_RADIUS_GAP * r;
+    let beside = across.abs() - half.0;
+    let mut along = reach * sin.abs();
+    // Behind or in front of the pie, not beside it: its box stays off the rim.
+    if along > half.1 {
+        let (clear, inner) = (r + gap, beside.max(0.0));
+        let rim = (clear * clear - inner * inner).max(0.0).sqrt();
+        along = along.max(rim + half.1 / flat);
     }
-
-    fn fits(&self, r: f64, flat: f64, width: f64) -> bool {
-        self.reach(self.position, r, flat) <= r || self.beside_flat_pie(r) <= self.room(r, width)
-    }
-
-    /// The label's centre from the tip of its slice, to the side and to the
-    /// front, and whether it stands outside the pie.
-    fn place(&self, r: f64, flat: f64, width: f64) -> (f64, f64, bool) {
-        let (sin, cos) = fmath::sin_cos(self.middle);
-        let reach = self.reach(self.position, r, flat);
-        if reach <= r {
-            return (reach * cos, reach * sin, false);
-        }
-        let (room, nearest) = (self.room(r, width), self.beside_flat_pie(r));
-        if nearest > room && self.reach(self.position, r, 1.0) <= r {
-            let reach = self.reach(Some("inEnd"), r, flat);
-            return (reach * cos, reach * sin, false);
-        }
-        let mut along = reach * sin.abs();
-        let across = (reach * cos.abs()).min(room.max(nearest));
-        // Moved in from the edge, it keeps its distance from the rim.
-        let clear = r + PIE_LABEL_OUTSIDE_GAP + PIE_LABEL_OUTSIDE_RADIUS_GAP * r;
-        let beside = (across - self.half.0).max(0.0);
-        if across < reach * cos.abs() && beside < clear {
-            along = along.max((clear * clear - beside * beside).sqrt() + self.half.1 / flat);
-        }
-        (across.copysign(cos), along.copysign(sin), true)
-    }
-}
-
-fn outline_pie_labels<'a, S: PlotSink + ?Sized>(
-    ops: &mut Emitter<'_, S>,
-    family: PlotFamily<'a>,
-    series: &SeriesView<'a>,
-    wedges: &[(usize, f64)],
-    total: f64,
-    start: f64,
-) -> Vec<PieLabelOutline<'a>> {
-    let mut angle = start;
-    let mut labels = Vec::new();
-    for &(index, value) in wedges {
-        let sweep = (value / total) * std::f64::consts::TAU;
-        if let Some(label) = measured_pie_label(ops, family, series, index, total) {
-            labels.push(PieLabelOutline {
-                half: (
-                    (label.text_width + label.key_width) / 2.0,
-                    label.height / 2.0,
-                ),
-                middle: angle + sweep / 2.0,
-                sweep,
-                pulled_out: series.explosion(index) / 100.0,
-                position: label.position,
-            });
-        }
-        angle += sweep;
-    }
-    labels
+    // In front of the pie it also clears the wall.
+    let under = if sin > 0.0 {
+        r * wall * (1.0 - (beside - r) / gap).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (across, along.copysign(sin) * flat + under)
 }
 
 struct PieSlice {
@@ -9135,7 +9011,7 @@ mod tests {
     fn labelled_pie(
         values: &[f64],
         labels: PlotDataLabels<'_>,
-        (name, tilt, turn): (&str, Option<f64>, f64),
+        (name, tilt, turn, explosion): (&str, Option<f64>, f64, f64),
         area: PlotRect,
     ) -> LabelledPie {
         let data = Source {
@@ -9147,6 +9023,11 @@ mod tests {
             show_category_name: true,
             ..labels
         });
+        plotted.points = vec![PlotPoint {
+            index: Some(0),
+            explosion: Some(explosion),
+            ..PlotPoint::default()
+        }];
         let mut group = group("pie", vec![plotted]);
         group.pie_tilt = tilt;
         group.first_slice_angle = Some(turn);
@@ -9190,34 +9071,54 @@ mod tests {
     }
 
     #[test]
-    fn a_tilted_pie_cuts_no_label_that_a_flat_one_shows() {
+    fn a_tilted_pie_has_its_labels_as_far_to_the_side_as_a_flat_one() {
         let narrow = PlotRect {
             w: 260.0,
             h: 270.0,
             ..rect()
         };
-        for area in [rect(), narrow] {
-            let cut = |line: &(f64, f64, f64, f64)| (-line.0).max(line.1 - area.w).max(0.0);
-            for values in [&[3.0, 2.0, 4.0, 1.0][..], &[17.0, 83.0]] {
-                for position in [Some("outEnd"), None] {
+        let low = PlotRect {
+            w: 700.0,
+            h: 225.0,
+            ..rect()
+        };
+        let names = [
+            "North",
+            "North and South\nWest",
+            "Sales and Trading in the North",
+            "North\nSouth\nWest",
+        ];
+        for area in [rect(), narrow, low] {
+            let beside = |line: &(f64, f64, f64, f64)| (-line.0).max(line.1 - area.w).max(0.0);
+            let above = |line: &(f64, f64, f64, f64)| (-line.2).max(line.3 - area.h).max(0.0);
+            for values in [&[3.0, 2.0, 4.0, 1.0][..], &[17.0, 83.0], &[1.0, 1.0]] {
+                for position in [Some("outEnd"), None, Some("ctr"), Some("inEnd")] {
                     for turn in [0.0, 40.0, 59.0, 80.0, 200.0] {
-                        for name in ["North", "North and South", "Sales and Trading in the North"] {
+                        for (name, explosion) in names
+                            .iter()
+                            .flat_map(|name| [0.0, 25.0, 100.0].map(|explosion| (name, explosion)))
+                        {
                             let draw = |tilt| {
                                 let labels = PlotDataLabels {
                                     position,
                                     ..Default::default()
                                 };
-                                labelled_pie(values, labels, (name, tilt, turn), area)
+                                labelled_pie(values, labels, (name, tilt, turn, explosion), area)
                             };
                             let flat = draw(None);
-                            for tilt in [15.0, 30.0] {
+                            for tilt in [15.0, 30.0, 55.0] {
                                 let tilted = draw(Some(tilt));
-                                assert!(tilted.r > flat.r * 0.98);
                                 assert_eq!(tilted.lines.len(), flat.lines.len());
+                                if explosion == 0.0 {
+                                    assert!((tilted.r - flat.r).abs() < 0.01);
+                                }
                                 for (tilted, flat) in tilted.lines.iter().zip(&flat.lines) {
                                     assert!(
-                                        cut(tilted) <= cut(flat) + 0.01,
-                                        "{name} {position:?}, tilt {tilt} turn {turn}: {tilted:?} against {flat:?}"
+                                        beside(tilted) <= beside(flat) + 0.01
+                                            && above(tilted) <= above(flat) + 0.01
+                                            && (explosion > 0.0
+                                                || (tilted.0 - flat.0).abs() < 0.01),
+                                        "{name} {position:?} {explosion}, tilt {tilt} turn {turn}: {tilted:?} against {flat:?}"
                                     );
                                 }
                             }
@@ -9226,19 +9127,10 @@ mod tests {
                 }
             }
         }
-        let short = |tilt| {
-            labelled_pie(
-                &[3.0, 2.0, 4.0, 1.0],
-                PlotDataLabels::default(),
-                ("North", tilt, 0.0),
-                rect(),
-            )
-        };
-        assert!(short(Some(15.0)).r > short(None).r * 1.2);
     }
 
     #[test]
-    fn a_tall_label_moved_in_from_the_edge_stays_clear_of_a_tilted_pie() {
+    fn a_tall_label_stays_clear_of_a_tilted_pie() {
         let area = PlotRect { w: 240.0, ..rect() };
         let name = ["Region number 12"; 3].join("\n");
         for turn in (0..90).step_by(5) {
@@ -9246,7 +9138,7 @@ mod tests {
                 position: Some("outEnd"),
                 ..Default::default()
             };
-            let place = (name.as_str(), Some(15.0), f64::from(turn));
+            let place = (name.as_str(), Some(15.0), f64::from(turn), 0.0);
             let pie = labelled_pie(&[1.0; 4], labels, place, area);
             assert_eq!(pie.lines.len(), 12);
             for (left, right, top, bottom) in pie.lines {
@@ -9258,6 +9150,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_tall_label_beside_a_tilted_pie_is_not_moved_off_it() {
+        let name = ["Region number 12"; 3].join("\n");
+        let mut beside = 0;
+        for turn in (0..90).step_by(5) {
+            let draw = |tilt| {
+                let labels = PlotDataLabels {
+                    position: Some("outEnd"),
+                    ..Default::default()
+                };
+                let place = (name.as_str(), tilt, f64::from(turn), 0.0);
+                labelled_pie(&[1.0; 4], labels, place, rect())
+            };
+            let (flat, tilted) = (draw(None), draw(Some(15.0)));
+            let depth = tilted.r * PIE_WALL * 15.0_f64.to_radians().cos();
+            for (before, after) in flat.lines.chunks(3).zip(tilted.lines.chunks(3)) {
+                let below = |lines: &[(f64, f64, f64, f64)], pie: &LabelledPie| {
+                    (lines[0].2 + lines[2].3) / 2.0 - pie.center.1
+                };
+                let (from, to) = (below(before, &flat), below(after, &tilted));
+                if from.abs() >= (before[2].3 - before[0].2) / 2.0 {
+                    continue;
+                }
+                beside += 1;
+                let side = if from > 0.0 { depth } else { 0.0 };
+                assert!(
+                    to.abs() <= from.abs() + side + 0.5,
+                    "turn {turn}: {from} to {to}"
+                );
+            }
+        }
+        assert!(beside > 0);
     }
 
     struct PiePath {
@@ -9361,6 +9287,19 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_tilted_pie_with_its_side_is_no_higher_than_a_flat_one() {
+        let height = |tilt: f64| {
+            let paths = tilted_paths(&[1.0, 2.0], (tilt, 0.0, 0.0), rect());
+            let heights = || paths.iter().flat_map(|path| &path.points).map(|(_, y)| *y);
+            heights().fold(f64::MIN, f64::max) - heights().fold(f64::MAX, f64::min)
+        };
+        let flat = height(90.0);
+        for tilt in [15.0, 60.0, 75.0, 82.0, 88.0] {
+            assert!(height(tilt) <= flat + 1e-6, "{tilt}: {}", height(tilt));
         }
     }
 
