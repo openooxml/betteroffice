@@ -159,6 +159,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             &mut legacy,
             &mut facts,
             &styles.dxfs,
+            meta.date_system,
         )?;
         sheet.charts = crate::chart::parse_sheet_charts(parts, &path, &mut declined_parts)?;
         if included.is_none() {
@@ -881,6 +882,7 @@ fn parse_worksheet(
     legacy: &mut LegacySheetDimensions,
     facts: &mut WorksheetCellFacts,
     dxfs: &[DifferentialFormat],
+    date_system: DateSystem,
 ) -> Result<Sheet, ParseError> {
     let mut reader = reader(data);
     let mut depth = 0;
@@ -1083,6 +1085,7 @@ fn parse_worksheet(
                                 &columns,
                                 shared_string_cells,
                                 facts,
+                                date_system,
                             )?;
                         }
                         col_cursor += 1;
@@ -1439,6 +1442,7 @@ fn finalize_cell(
     columns: &ColumnRuns,
     shared_string_cells: &mut SharedStringCells,
     facts: &mut WorksheetCellFacts,
+    date_system: DateSystem,
 ) -> Result<(), ParseError> {
     let addr = match c.addr {
         Some(a) => a,
@@ -1499,13 +1503,18 @@ fn finalize_cell(
             },
         },
         _ => match c.value_text.as_deref() {
-            Some(v) if !v.trim().is_empty() => {
-                let n = v
-                    .trim()
-                    .parse::<f64>()
-                    .map_err(|_| ParseError::Malformed(format!("bad number {v:?}")))?;
-                CellValue::Number { value: n }
-            }
+            Some(v) if !v.trim().is_empty() => match v.trim().parse::<f64>() {
+                Ok(value) => CellValue::Number { value },
+                Err(_) if c.ty.as_deref() == Some("d") => {
+                    match crate::iso_date::serial(v.trim(), date_system) {
+                        Some(value) => CellValue::Number { value },
+                        None => CellValue::Text {
+                            value: v.to_owned(),
+                        },
+                    }
+                }
+                Err(_) => return Err(ParseError::Malformed(format!("bad number {v:?}"))),
+            },
             _ => CellValue::Empty,
         },
     };

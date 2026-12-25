@@ -1539,6 +1539,91 @@ fn honors_1904_date_system() {
 }
 
 #[test]
+fn reads_iso_dates_as_serial_numbers() {
+    let read = |text: &str, date1904: bool| {
+        let body =
+            format!(r#"<sheetData><row r="1"><c r="A1" t="d"><v>{text}</v></c></row></sheetData>"#);
+        cell_at(
+            &parse_workbook(&package(&body, &[], date1904)).unwrap(),
+            "A1",
+        )
+        .value
+    };
+    for (text, value) in [
+        ("2023-03-20", 45_005.0),
+        (" 2023-03-20Z ", 45_005.0),
+        ("2023-03-20T12:00", 45_005.5),
+        ("2023-03-20T06:00:00", 45_005.25),
+        ("2023-03-20T18:00:00.000Z", 45_005.75),
+        ("2024-02-29", 45_351.0),
+        ("9999-12-31", 2_958_465.0),
+    ] {
+        assert_eq!(read(text, false), CellValue::Number { value }, "{text}");
+        let value = value - 1_462.0;
+        assert_eq!(read(text, true), CellValue::Number { value }, "{text}");
+    }
+    for (text, value) in [
+        ("06:00", 0.25),
+        ("12:00:00Z", 0.5),
+        ("00:00:00.5", 0.5 / 86_400.0),
+        ("45005", 45_005.0),
+    ] {
+        for date1904 in [false, true] {
+            assert_eq!(read(text, date1904), CellValue::Number { value }, "{text}");
+        }
+    }
+    for (text, date1904, value) in [
+        ("12:34:59.999999999999999", false, 45_300.0 / 86_400.0),
+        ("23:59:59.99999999999999999", false, 1_f64.next_down()),
+        ("2023-03-20T23:59:59.9999999", false, 45_006_f64.next_down()),
+        (
+            "9999-12-31T23:59:59.9999999Z",
+            false,
+            2_958_466_f64.next_down(),
+        ),
+        ("1899-12-31T12:00:00", false, 0.5),
+        ("1900-01-01", false, 1.0),
+        ("1900-02-28", false, 59.0),
+        ("1900-02-29", false, 60.0),
+        ("1900-03-01", false, 61.0),
+        ("1904-01-01", true, 0.0),
+        ("1904-02-29", true, 59.0),
+    ] {
+        assert_eq!(read(text, date1904), CellValue::Number { value }, "{text}");
+    }
+    assert_eq!(read("", false), CellValue::Empty);
+}
+
+#[test]
+fn keeps_an_unreadable_iso_date_as_text() {
+    for (text, date1904) in [
+        ("2023-02-29", false),
+        ("2023-13-01", false),
+        ("2023-3-20", false),
+        ("2023-03-20T", false),
+        ("2023-03-20T24:00:00", false),
+        ("2023-03-20T10:00:60", false),
+        ("2023-03-20T10:00:00.", false),
+        ("2023-03-20T14:28:07+01:00", false),
+        ("2023-03-20 10:00:00", false),
+        ("1899-12-30", false),
+        ("1900-02-29", true),
+        ("1903-12-31", true),
+        ("soon", false),
+    ] {
+        let body = format!(
+            r#"<sheetData><row r="1"><c r="A1" t="d"><v>{text}</v></c><c r="B1"><v>1</v></c></row></sheetData>"#
+        );
+        let workbook = parse_workbook(&package(&body, &[], date1904)).unwrap();
+        assert_eq!(cell_at(&workbook, "A1").value, text_cell(text).value);
+        assert_eq!(
+            cell_at(&workbook, "B1").value,
+            CellValue::Number { value: 1.0 }
+        );
+    }
+}
+
+#[test]
 fn parses_and_round_trips_frozen_sheet_views() {
     let body = r#"
         <sheetViews>
