@@ -1139,6 +1139,7 @@ function populateParagraphBlock(
   el.setAttribute('role', chart ? 'img' : 'paragraph');
   if (chart?.label) el.setAttribute('aria-label', chart.label);
   let open: HTMLElement | null = null;
+  let last: DisplayPrimitive | null = null;
   for (const p of inLogicalOrder(prims)) {
     const child = renderMirrorPrimitive(p, doc, offsetY, ctx);
     const textRun = p.kind === 'glyphRun' || p.kind === 'text';
@@ -1147,7 +1148,10 @@ function populateParagraphBlock(
       el.appendChild(doc.createTextNode(separator));
       open = null;
     }
-    const joined = textRun && open && (joinTextRunElement(open, child) || joinListMarker(open, child));
+    // the drawn pieces of a page number in a link or of a note mark all carry its one position
+    const samePosition = p.docStart !== p.docEnd && p.docStart === last?.docStart && p.docEnd === last?.docEnd;
+    const joined = textRun && open && (joinTextRunElement(open, child, samePosition) || joinListMarker(open, child));
+    if (textRun) last = p;
     if (!joined) {
       el.appendChild(child);
       if (textRun) open = child;
@@ -1248,15 +1252,18 @@ function coversItsText(run: HTMLElement, text: Text): boolean {
  * one text node: screen readers otherwise hear each positioned cluster as its
  * own word. Returns false, touching nothing, when they differ.
  */
-function joinTextRunElement(open: HTMLElement, next: HTMLElement): boolean {
+function joinTextRunElement(open: HTMLElement, next: HTMLElement, samePosition: boolean): boolean {
   if (open.tagName !== next.tagName || open.id || next.id) return false;
   const openText = open.firstChild;
   const nextText = next.firstChild;
   if (open.childNodes.length !== 1 || next.childNodes.length !== 1) return false;
   if (openText?.nodeType !== 3 || nextText?.nodeType !== 3) return false;
   const end = open.dataset.docEnd;
-  if (end === undefined || end !== next.dataset.docStart || next.dataset.docEnd === undefined) return false;
-  if (!coversItsText(open, openText as Text) || !coversItsText(next, nextText as Text)) return false;
+  if (end === undefined || next.dataset.docEnd === undefined) return false;
+  if (!samePosition) {
+    if (end !== next.dataset.docStart) return false;
+    if (!coversItsText(open, openText as Text) || !coversItsText(next, nextText as Text)) return false;
+  }
   if (!joinTouchingBox(open, next)) return false;
   (openText as Text).appendData((nextText as Text).data);
   open.dataset.docEnd = next.dataset.docEnd;

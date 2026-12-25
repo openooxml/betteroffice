@@ -6,4 +6,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Saving a document with a long contents is faster. A heading edited after an update of the page numbers saves natively, and a new address for a contents link keeps its page number a field without a worker.
+The end of a contents line is behind its whole page number again, not on the next line. Saving a long contents is faster. A heading edited after a page number update saves natively, and a new link address keeps the number a field.
