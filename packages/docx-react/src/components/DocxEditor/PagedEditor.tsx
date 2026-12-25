@@ -151,6 +151,7 @@ import {
   yrsEmbedIdForProjectedNode,
   yrsImageGeometryForProjectedNode,
   yrsImageTransformForProjectedNode,
+  keepsLinkedPageNumber,
   yrsHyperlinkAtSelection,
   yrsSelectionNearTable,
   yrsTableSelectionRange,
@@ -1329,7 +1330,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
             const displayText = command.displayText || (collapsed ? command.href : undefined);
-            if ((collapsed || existing) && displayText && docxInputText(displayText)) {
+            const keepsText = existing && displayText && keepsLinkedPageNumber(session, existing, displayText);
+            if ((collapsed || existing) && displayText && !keepsText && docxInputText(displayText)) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,
