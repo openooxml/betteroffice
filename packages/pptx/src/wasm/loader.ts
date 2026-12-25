@@ -82,6 +82,7 @@ import type {
   ShapeFillReceipt,
   ShapeReceipt,
   ShapeRect,
+  ShapeRotationReceipt,
   ShapeStroke,
   ShapeStrokeReceipt,
   ShapeZOrderReceipt,
@@ -284,6 +285,8 @@ export interface PresentationHandle extends CollaborationReplica {
   groupShapes(slideId: string, shapeIds: string[]): ShapeReceipt;
   /** Puts the shapes of a group back on the slide, where the group drew them. */
   ungroupShapes(slideId: string, shapeId: string): UngroupReceipt;
+  /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
+  setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
   /** Moves a shape to the top of its slide's paint order (drawn last). */
   bringShapeToFront(slideId: string, shapeId: string): ShapeZOrderReceipt;
@@ -361,7 +364,7 @@ const replayMethods = [
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
   'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
-  'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
+  'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
   'addUndoBoundary', 'undo', 'redo',
@@ -1264,6 +1267,12 @@ function openPresentationInternal(
     },
     ungroupShapes(slideId, shapeId): UngroupReceipt {
       return jsonWasmCall(() => doc.ungroupShapesJson(JSON.stringify({ slideId, shapeId })), true);
+    },
+    setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
+      return jsonWasmCall(
+        () => doc.setShapeRotationJson(JSON.stringify({ slideId, shapeId, degrees })),
+        true
+      );
     },
     removeShape(slideId, shapeId): ShapeReceipt {
       return jsonWasmCall(

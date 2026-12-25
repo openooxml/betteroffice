@@ -933,6 +933,7 @@ for (const route of ['worker', 'in-thread'] as const) {
           setShapeFill: [slide.id, shapeId, '#abcd'],
           setShapeStroke: [slide.id, shapeId, { widthPt: -1 }],
           setShapeAdjust: [slide.id, shapeId, { 'invalid-name': 1 }],
+          setShapeRotation: [slide.id, shapeId, Number.NaN],
           removeShape: [slide.id, 'missing-shape'],
           groupShapes: [slide.id, [shapeId]],
           ungroupShapes: [slide.id, 'missing-shape'],

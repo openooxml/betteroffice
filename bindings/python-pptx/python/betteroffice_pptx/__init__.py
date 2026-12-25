@@ -25,6 +25,7 @@ from .edits import (
     PptxReadResult,
     PptxGroupShapesStep,
     PptxShapeAdjustStep,
+    PptxShapeRotationStep,
     PptxSlideBackgroundStep,
     PptxUngroupShapesStep,
     PptxShapeTarget,
@@ -66,6 +67,7 @@ from ._betteroffice_pptx import (
     decode_font_face,
     font_substitute,
     AdjustEdit,
+    RotationEdit,
     CaretAnchor,
     CollaborativeStateError,
     Comment,
@@ -113,9 +115,11 @@ __all__ = [
     "decode_font_face",
     "font_substitute",
     "AdjustEdit",
+    "RotationEdit",
     "CaretAnchor",
     "PptxGroupShapesStep",
     "PptxShapeAdjustStep",
+    "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
     "PptxUngroupShapesStep",
     "CollaborativeStateError",
@@ -606,6 +610,12 @@ class Presentation:
 
     def ungroup_shapes(self, slide: SlideKey, shape_id: str) -> "list[str]":
         return self._inner.ungroup_shapes(slide, shape_id)
+
+    def set_shape_rotation(
+        self, slide: SlideKey, shape_id: str, degrees: float
+    ) -> RotationEdit:
+        """Turn a shape around its center to ``degrees`` clockwise."""
+        return self._inner.set_shape_rotation(slide, shape_id, degrees)
 
     def remove_shape(self, slide: SlideKey, shape_id: str) -> ShapeEdit:
         return self._inner.remove_shape(slide, shape_id)

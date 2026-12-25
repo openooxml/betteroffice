@@ -903,3 +903,41 @@ fn an_ungrouped_shape_keeps_the_namespace_its_versions_require() {
     assert_eq!(xml.matches("xmlns:p14").count(), 1, "{xml}");
     assert_eq!(names(&shapes(&open(&saved))), ["One", "Alpha"]);
 }
+
+#[test]
+fn turned_shapes_and_groups_keep_their_angle_through_grouping_and_ungrouping() {
+    let source = deck();
+    let session = open(&source);
+    let slide = slide_id(&session, 0);
+    let gamma = ids(&shapes(&session), &["Gamma"]).remove(0);
+    session
+        .set_shape_rotation(&ctx(), &slide, &gamma, 30.0)
+        .unwrap();
+    let made = group(&session, &["Alpha", "Gamma"]);
+    session
+        .set_shape_rotation(&ctx(), &slide, &made, 90.0)
+        .unwrap();
+    let find = |shapes: &[ShapeSnapshot], name: &str| {
+        let shape = shapes.iter().find(|shape| shape.name == name).unwrap();
+        (shape.rotation_deg, frame(shape))
+    };
+    let turned = shapes(&open(&session.save().unwrap()));
+    let outer = turned
+        .iter()
+        .find(|shape| shape.kind == ShapeKind::Group)
+        .unwrap();
+    assert_eq!(outer.rotation_deg, 90.0);
+    assert_eq!(find(&outer.children, "Alpha").0, 0.0);
+    assert_eq!(find(&outer.children, "Gamma").0, 30.0);
+
+    session.ungroup_shapes(&ctx(), &slide, &made).unwrap();
+    let apart = shapes(&session);
+    assert_eq!(find(&apart, "Alpha").0, 90.0);
+    assert_eq!(find(&apart, "Gamma").0, 120.0);
+    let reopened = shapes(&open(&session.save().unwrap()));
+    for name in ["Alpha", "Gamma", "Beta"] {
+        assert_eq!(find(&reopened, name), find(&apart, name), "{name}");
+    }
+    while session.undo() {}
+    assert_eq!(part(&session.save().unwrap(), SLIDE), part(&source, SLIDE));
+}
