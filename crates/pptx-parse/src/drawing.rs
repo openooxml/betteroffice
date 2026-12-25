@@ -802,9 +802,6 @@ fn parse_shape_children(
             "sp" | "cxnSp" => {
                 let mut shape = parse_shape(child, relationships, part, budget, patterns)?;
                 let label = take_diagram_label(child, &mut shape);
-                if label.is_some() {
-                    budget.charge_shape(part)?;
-                }
                 shapes.push(ShapeNode::Shape(shape));
                 label.map(ShapeNode::Shape)
             }

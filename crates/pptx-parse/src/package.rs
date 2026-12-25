@@ -2347,7 +2347,8 @@ mod tests {
             }
         }
 
-        let package = parse_pptx(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        let package = parse_pptx(&bytes).unwrap();
 
         let [
             _,
@@ -2372,6 +2373,18 @@ mod tests {
         assert!(style.fill.is_none() && style.line.is_none());
         assert_eq!(label.fill.as_ref().unwrap().fill_type, "none");
         assert!(whole.text.is_some());
+
+        // The label is part of its shape, so the drawing costs three shapes.
+        let slides = package.slides.iter().map(|slide| &slide.shapes);
+        let layouts = package.layouts.iter().map(|layout| &layout.shapes);
+        let masters = package.masters.iter().map(|master| &master.shapes);
+        let around = slides.chain(layouts).chain(masters);
+        let limits = ParseLimits {
+            max_shapes: around.map(|shapes| count_shapes(shapes)).sum::<usize>() + 3,
+            ..ParseLimits::default()
+        };
+        let package = parse_pptx_with_limits(&bytes, &limits).unwrap();
+        assert_eq!(package.diagram_drawings.len(), 1);
     }
 
     #[test]

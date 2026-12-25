@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { ShapePrimitive, SlideDisplayList } from '../types';
+import { hitEditable } from '../../../../shared/pptxEditableHit';
 import { hitGeometry, indexGeometry, indexHitGeometry } from './commandGeometry';
 
 function displayListWithEmptyBoxes(): SlideDisplayList {
@@ -90,15 +91,22 @@ test('hitGeometry enters text editing anywhere inside an empty editable placehol
   });
 });
 
-test('artwork from the layout or master is not a click target', () => {
-  const list = displayListWithEmptyBoxes();
-  list.primitives[0]!.shapeId = 'master:ppt/slideMasters/slideMaster1.xml:0';
-  list.primitives[1]!.shapeId = 'layout:ppt/slideLayouts/slideLayout1.xml:0';
-  for (const index of [indexHitGeometry(list), indexGeometry(list)]) {
+test('an edit hits no layout or master artwork, and inherited text as its shape', () => {
+  const inherited = displayListWithEmptyBoxes();
+  inherited.primitives[0]!.shapeId = 'master:ppt/slideMasters/slideMaster1.xml:0';
+  inherited.primitives[1]!.shapeId = 'layout:ppt/slideLayouts/slideLayout1.xml:0';
+  const smartArt = displayListWithEmptyBoxes();
+  const label = smartArt.primitives.find((primitive) => primitive.kind === 'textBox')!;
+  if (label.kind === 'textBox') label.storyId = `inherited:${label.shapeId}`;
+  for (const index of [indexHitGeometry, indexGeometry]) {
     for (const point of [{ x: 400, y: 420 }, { x: 200, y: 100 }]) {
-      expect(hitGeometry(index, point, undefined, 1)).toBeNull();
-      expect(hitGeometry(index, point, undefined, 1, true)).not.toBeNull();
+      const hit = (hits: Parameters<typeof hitGeometry>[0]) => hitGeometry(hits, point, undefined, 1);
+      expect(hit(index(inherited))).not.toBeNull();
+      expect(hitEditable(index(inherited), hit)).toBeNull();
     }
+    const hit = (hits: Parameters<typeof hitGeometry>[0]) => hitGeometry(hits, { x: 400, y: 420 }, undefined, 1);
+    expect(hit(index(smartArt))).toMatchObject({ kind: 'text', storyId: `inherited:${label.shapeId}` });
+    expect(hitEditable(index(smartArt), hit)).toEqual({ kind: 'shape', shapeId: label.shapeId! });
   }
 });
 

@@ -51,12 +51,10 @@ function coveredByArtwork(list: SlideDisplayList, path: readonly SlidePrimitive[
 export function slideLinkAt(list: SlideDisplayList, point: SlidePoint): TextLinkTarget | null {
   if (point.x < 0 || point.y < 0 || point.x > list.width || point.y > list.height) return null;
   const index = pluginGeometryIndex(list);
-  const hit = hitGeometry(index, point, undefined, undefined, true);
-  if (!hit) return null;
-  // A SmartArt label has no story, so its text is hit as a shape.
-  const storyId = hit.kind === 'text' ? hit.storyId : undefined;
+  const hit = hitGeometry(index, point);
+  if (hit?.kind !== 'text') return null;
   for (const { primitive, transforms } of index.hits) {
-    if (primitive.kind !== 'textBox' || primitive.shapeId !== hit.shapeId || primitive.storyId !== storyId) continue;
+    if (primitive.kind !== 'textBox' || primitive.shapeId !== hit.shapeId || primitive.storyId !== hit.storyId) continue;
     const target = boxLinkAt(primitive, transforms.reduce((local, transform) => localPoint(transform, local), point));
     if (target) return coveredByArtwork(list, transforms, point) ? null : target;
   }
