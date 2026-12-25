@@ -626,6 +626,18 @@ describe('nested deletion in another author’s insertion', () => {
     expect(xml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:delText[^>]*>struck<\/w:delText><\/w:r><\/w:del><\/w:ins>/);
   });
 
+  it('keeps the other paragraphs as written when a bookmarked heading is split', async () => {
+    const mark = '<w:pPr><w:rPr><w:sz w:val="24"/><w:rPrChange w:id="14" w:author="Alice"><w:rPr><w:sz w:val="20"/></w:rPr></w:rPrChange></w:rPr></w:pPr>';
+    const untouched = `<w:p w14:paraId="1A2B3C03">${mark}${t('Marked')}</w:p>` +
+      `<w:p w14:paraId="1A2B3C04">${t('Noted')}<w:commentRangeStart w:id="5"/><w:commentRangeEnd w:id="5"/>${COMMENT_REFERENCE}</w:p>`;
+    const session = await opened(docx(heading + paragraph(nested) + untouched));
+    session.splitParagraph({ story: 'body', paraId: '10000001', offset: 5 });
+    const xml = part(await save(session), 'word/document.xml');
+    expect(xml).toContain(paragraph(nested) + untouched);
+    expect(xml).toMatch(/<w:p\b(?:(?!<\/w:p>).)*<w:bookmarkStart\b(?:(?!<\/w:p>).)*First<\/w:t><\/w:r><\/w:p><w:p\b(?:(?!<\/w:p>).)* heading<\/w:t><\/w:r><w:bookmarkEnd\b/);
+    expect(count(xml, /<w:bookmark(?:Start|End)\b/g)).toBe(2);
+  });
+
   for (const edit of ['split heading', 'suggest deletion']) {
     it(edit, async () => {
       const session = await opened(source());

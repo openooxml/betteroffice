@@ -1634,6 +1634,23 @@ fn keeps_ranges(source: &str, written: &str) -> Option<bool> {
     Some(unwrapped(source)? && unwrapped(written)? && crossing(source)? == crossing(written)?)
 }
 
+/// Whether `written`, a paragraph split into it and the `pieces` around it, keeps the ranges of
+/// `source` as [`keeps_ranges`] has it, though a range may now start in one piece and end in another.
+fn split_keeps_ranges<'x>(
+    source: &str,
+    written: &'x str,
+    pieces: impl Iterator<Item = (S13SpliceAnchor, &'x str)>,
+) -> Option<bool> {
+    let (before, after): (Vec<_>, Vec<_>) =
+        pieces.partition(|(anchor, _)| matches!(anchor, S13SpliceAnchor::Before(_)));
+    let texts = |pieces: Vec<(S13SpliceAnchor, &'x str)>| pieces.into_iter().map(|(_, xml)| xml);
+    let whole: String = texts(before)
+        .chain(std::iter::once(written))
+        .chain(texts(after))
+        .collect();
+    keeps_ranges(source, &whole)
+}
+
 fn without_field_characters(xml: &str, local_only: bool) -> Option<String> {
     let mut depth = 0usize;
     let mut cursor = 0;
@@ -3286,6 +3303,7 @@ fn splice_story_part_inner(
             || (!removed.contains(ordinal)
                 && layout.parents.get(ordinal) == Some(&BLOCK_CONTROL_CONTENT))
     };
+    let mut split = BTreeSet::new();
     for ordinal in replaced.iter().chain(&removed) {
         let paragraph = &source[spans[ordinal].clone()];
         let admitted = match written.get(ordinal) {
@@ -3312,8 +3330,18 @@ fn splice_story_part_inner(
                     )?
                 } else if legacy {
                     keeps_local_field_ranges(paragraph, xml)?
+                } else if keeps_ranges(paragraph, xml)? {
+                    true
                 } else {
-                    keeps_ranges(paragraph, xml)?
+                    let pieces = inserted
+                        .iter()
+                        .enumerate()
+                        .filter(|(at, (anchor, _))| {
+                            anchor.ordinal() == *ordinal && !rows.inserted.contains(at)
+                        })
+                        .map(|(_, piece)| *piece);
+                    split.insert(*ordinal);
+                    split_keeps_ranges(paragraph, xml, pieces)?
                 }
             }
             None if recorded.moved_field_ends.contains(ordinal) => {
@@ -3334,7 +3362,7 @@ fn splice_story_part_inner(
                 .edges
                 .get(&anchor.ordinal())
                 .is_some_and(|edges| edges.admit(*anchor))
-            || !simple(xml)?
+            || !(split.contains(&anchor.ordinal()) || simple(xml)?)
         {
             return None;
         }
@@ -6415,6 +6443,38 @@ mod tests {
             ),
             Some(body(&format!("{split}{new}\n\n  {last}")))
         );
+    }
+
+    #[test]
+    fn a_split_paragraph_may_hold_a_range_across_its_pieces() {
+        let start = "<w:bookmarkStart w:id=\"1\" w:name=\"_Toc1\"/>";
+        let end = "<w:bookmarkEnd w:id=\"1\"/>";
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let heading = format!("<w:p>{start}{}{end}</w:p>", run("First heading"));
+        let kept = format!("<w:p w:rsidR=\"00AB12CD\">{}</w:p>", run("kept"));
+        let written_kept = format!("<w:p>{}</w:p>", run("kept"));
+        let source = body(&format!("{heading}{kept}"));
+        let split = |first: &str, second: &str| {
+            splice_written(
+                &source,
+                &[(Some(0), first), (None, second), (Some(1), &written_kept)],
+                Edit {
+                    changed: &[0],
+                    inserted: &[S13SpliceAnchor::After(0)],
+                    ..Edit::default()
+                },
+                &[],
+                ("", ""),
+            )
+        };
+        let first = format!("<w:p>{start}{}</w:p>", run("First"));
+        let second = format!("<w:p>{}{end}</w:p>", run(" heading"));
+        assert_eq!(
+            split(&first, &second),
+            Some(body(&format!("{first}{second}{kept}")))
+        );
+        let lost = format!("<w:p>{}</w:p>", run(" heading"));
+        assert_eq!(split(&first, &lost), None);
     }
 
     #[test]
