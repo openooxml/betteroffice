@@ -119,6 +119,8 @@ export interface ChartPlotGroup {
     varyColors?: boolean;
     firstSliceAngle?: number;
     holeSize?: number;
+    /** `c:view3D/c:rotX` of a 3-D pie, in degrees; 90 looks straight down on it. */
+    pieTilt?: number;
     showDataLabels?: boolean;
     /** `c:scatterStyle`. */
     scatterStyle?: 'none' | 'line' | 'lineMarker' | 'marker' | 'smooth' | 'smoothMarker';

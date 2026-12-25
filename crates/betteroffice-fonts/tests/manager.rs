@@ -217,6 +217,43 @@ fn provider_managers_offer_only_faces_of_found_packs() {
 }
 
 #[test]
+fn word_draws_aptos_narrow_by_its_stand_in_and_other_families_by_their_glyph_fallback_first() {
+    let root = tempfile::tempdir().unwrap();
+    deploy_flat(root.path());
+    let latin =
+        BundledFonts::from_pack_directories(vec![(FontPack::Latin, root.path().into())]).unwrap();
+    let manager = FontManager::new(
+        &FontSource::Provider(Arc::new(latin)),
+        FontLoading::OnDemand,
+    )
+    .unwrap();
+    let chain = |family, office| {
+        let faces = manager.resolve(family, false, false, &[], office);
+        let names: Vec<_> = faces.into_iter().map(|face| face.family).collect();
+        names.join(", ")
+    };
+    for (family, word, powerpoint) in [
+        ("Aptos Narrow", "Carlito, Liberation Sans", "Carlito"),
+        ("Verdana", "Montserrat", "Montserrat"),
+        (
+            "Segoe UI Black",
+            "Liberation Sans, Selawik",
+            "Carlito, Selawik",
+        ),
+        (
+            "Segoe UI Medium",
+            "Liberation Sans, Selawik",
+            "Carlito, Selawik",
+        ),
+        ("Segoe UI", "Selawik, Liberation Sans", "Selawik, Carlito"),
+        ("Aptos", "Liberation Sans", "Carlito"),
+    ] {
+        assert_eq!(chain(family, LastResortOffice::Word), word, "{family}");
+        assert_eq!(chain(family, LastResortOffice::PowerPoint), powerpoint);
+    }
+}
+
+#[test]
 fn flat_pack_directories_reject_duplicate_packs_and_empty_paths() {
     let root = tempfile::tempdir().unwrap();
     assert!(matches!(

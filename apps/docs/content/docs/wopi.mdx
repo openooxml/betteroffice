@@ -5,14 +5,15 @@ description: Self-host the BetterOffice WOPI app for OpenCloud, Nextcloud and Se
 
 The WOPI app exposes BetterOffice as a WOPI client. A WOPI host (your file
 platform) opens documents in BetterOffice, and BetterOffice reads and writes
-the files back through the host. The app is a single Bun server shipped as a
-container image. It serves discovery at `GET /hosting/discovery`, capabilities
-at `GET /hosting/capabilities`, a health check at `GET /healthz`, and the
-editor page the host embeds in an iframe.
+the files back through the host. The app is a single Bun server that runs in
+a container you build from the repository. It serves discovery at
+`GET /hosting/discovery`, capabilities at `GET /hosting/capabilities`, a
+health check at `GET /healthz`, and the editor page the host embeds in an
+iframe.
 
-**Status: alpha.** The label covers the WOPI app only: its configuration options and the host setup
-steps on this page may change between releases. The editors and engines it serves are the same ones
-the `@betteroffice/*` packages ship.
+The app is tested end to end with Nextcloud 35.0.4 and Nextcloud Office 12.0.4.
+The steps for OpenCloud and Seafile follow the manuals of those products and
+have not been run end to end with this version.
 
 Supported formats are DOCX, XLSX and PPTX. Supported actions are `view`,
 `edit` and `editnew`, where `editnew` opens a 0-byte file as a blank document
@@ -31,8 +32,9 @@ All editors of one file share one file session in one app process:
   autosave.
 - The app holds the WOPI lock for the session. A save leader (the earliest
   connected editor whose token can write and stays valid) signs host calls
-  such as lock refresh and save. Leadership hands over when the leader leaves
-  or their token nears expiry.
+  such as lock refresh and save. Leadership hands over when the leader leaves,
+  when their token nears expiry, or when the host refuses their save and
+  accepts another editor's.
 - When the last editor leaves, the app flushes pending edits before it
   unlocks. A crash loses at most the edits since the last autosave, unless
   the optional journal is on (see Security).
@@ -48,6 +50,21 @@ All editors of one file share one file session in one app process:
 - No disk cache of documents. File bytes live in memory for the session,
   except for the opt-in journal.
 
+## Known limits
+
+- Presentations with more than about 12 MB of pictures cannot be edited. The
+  editor receives the whole content of a PPTX file as one message, the page
+  takes at most 16 MiB, and pictures grow by about a third on the way. The
+  session then ends at once and the page offers the document as a download.
+  DOCX files with such pictures are not affected.
+- When one person makes several very large changes in quick succession, the
+  pages of the others can lose their connection, because a page takes at most
+  16 MiB that it has not worked through yet. Pasting three pictures of 9 MB
+  within half a second is an example. The page then says that it has lost its
+  connection and that new text is not saved: copy what you need and reload the
+  page. Changes the server has accepted stay in the document and are saved as
+  usual.
+
 ## Running it
 
 Build the image from the repo root (the build context is the repo root):
@@ -55,8 +72,6 @@ Build the image from the repo root (the build context is the repo root):
 ```bash
 docker build -f apps/wopi/Dockerfile -t betteroffice-wopi .
 ```
-
-The published container image is `ghcr.io/<repository-owner>/betteroffice-wopi`, tagged with the `@betteroffice/wopi` package version (for example `0.1.0`) and `latest`. A release starts the publish, and a maintainer can start one by hand. Pull requests and ordinary pushes to main never publish. Publishing also needs the repository variable `WOPI_IMAGE_PUBLISH` set to `true` and a reviewer's approval of the `ghcr-wopi-image` environment.
 
 Run it behind a TLS reverse proxy. `WOPI_PUBLIC_URL` is the public HTTPS
 origin browsers and the host use to reach the app:
@@ -78,7 +93,9 @@ and check `https://office.example.com/healthz` returns `{"status":"ok"}`.
 The proxy terminates TLS for the app, so configure TLS there and have the
 proxy send an HSTS header (`Strict-Transport-Security`) on its responses;
 the app itself speaks plain HTTP on its port and builds every URL from
-`WOPI_PUBLIC_URL`, so it needs no forwarded-header handling.
+`WOPI_PUBLIC_URL`, so it needs no forwarded-header handling. The proxy must
+pass WebSocket upgrades on `/collab`, including the `Sec-WebSocket-Protocol`
+header, and must not buffer the response of `/api/session/events`.
 
 Notes:
 
@@ -175,7 +192,21 @@ opens the editor. It is held in server memory for the session and sent to
 the host as the `access_token` query parameter on WOPI calls. It is never
 put in app URLs or page HTML, never written to disk, and log output redacts
 it from URLs. Do not add proxies that log request bodies between the host
-and the app.
+and the app. After a user leaves, the server uses their token only until the
+edits open at that moment are saved and the file is unlocked. When no other
+editor is there, it repeats that save for up to 30 minutes, even if the host
+refuses it at first, as long as the token is valid.
+
+If no connected editor can write for longer, the server tries to save
+pending edits five minutes and again 15 seconds before access expires.
+After expiry, reopen the document from the host to continue editing.
+
+Access is checked again while a document is open. Every five minutes, and
+after a reconnect, the app asks the host about each user with that user's
+own token. A user the host refuses for two minutes is out: the text stays on
+screen and unsaved edits can be downloaded. A user who may only read becomes
+a viewer, until the host allows writing again. If the host fails to answer,
+nothing changes.
 
 Journal: `WOPI_JOURNAL_DIR` is off by default because it keeps document
 data at rest on the app server. When set, the journal for a file stores
@@ -193,7 +224,10 @@ reason `externalChange`, displaying the host's current file. The original
 file is not overwritten. If recovery or the upload fails, opening fails
 and the journal stays on disk for a later retry. A normally recovered
 journal is deleted on clean session close once no unsaved edits remain;
-a broken journal is kept. Only enable it if you accept document data on
+a broken journal is kept. Set it on a server that several people use:
+without it, edits the host has not stored yet are lost when the app
+restarts, or when the host takes no save for 30 minutes after the last
+editor has left. Only enable it if you accept document data on
 that volume, protect the volume like the documents themselves, and delete
 journal data with the same retention rules as the files.
 
@@ -252,6 +286,9 @@ end to end with this app.
 1. Run this app with a public HTTPS URL (above). In `WOPI_HOSTS`, add one
    entry for Nextcloud with `wopiSrcOrigins` and `frameOrigins` both set
    to your Nextcloud origin, for example `https://files.example.com`.
+   If you set a callback URL in Nextcloud Office
+   (`occ richdocuments:activate-config --callback-url=...`), WOPISrc URLs
+   use its origin, so list that origin in `wopiSrcOrigins` instead.
 2. Install and enable the Nextcloud Office app (`richdocuments`).
 3. In Settings, Administration, Nextcloud Office, set the WOPI (Collabora
    Online) server URL to the public URL of this app, for example
@@ -271,25 +308,36 @@ end to end with this app.
    remote servers or Nextcloud refuses the connection:
    `occ config:system:set allow_local_remote_servers --value=true --type=boolean`.
    Leave it off when the app is reachable at a public address.
-6. Open a DOCX, XLSX or PPTX file and check viewing, editing, save and a
-   second user joining.
+6. After setting the URLs, run `occ richdocuments:activate-config`.
+   Nextcloud caches discovery, so rerun the command after changing the
+   app's address or version.
+7. Open a DOCX, XLSX or PPTX file and check that you can view, edit and
+   save it, that a second user can join and that Close returns you to the
+   file list.
 
 Known limitations versus a Collabora server:
 
 - `richdocuments` is built and tested against Collabora, and Nextcloud
-  states other WOPI editors are not its tested target. Core view, edit and
-  co-editing are expected to work; treat anything Collabora-specific as
-  unverified until you have exercised it.
+  states other WOPI editors are not its tested target. Viewing, editing,
+  co-editing and saving are tested with the versions named at the top; treat
+  anything Collabora-specific as unverified until you have exercised it.
 - Collabora-only extras are absent: for example document previews through
   convert-to and the Collabora admin console have no equivalent here
   (unverified, based on the design notes for this integration).
 - New-file and template flows go through the host's own flow and then open
   with `editnew`; check your templates after setup (unverified).
+- When a share is changed to read-only in Nextcloud, that takes effect the
+  next time the user opens the file. Until then Nextcloud answers saves made
+  with that user's token with a server error. The automatic save may use this
+  token for everybody, so the whole document can stay unsaved until that user
+  closes it or another editor saves it. The page says so after the second
+  failed save, usually about a minute after the last change, and offers Save
+  now, which first tries the access of the person who presses it.
 
 The compose file in `apps/wopi/deploy/nextcloud.compose.yml` wires a
-throwaway Nextcloud plus this app for a smoke test. It does not automate
-the richdocuments settings above; apply them in the admin UI after first
-start.
+throwaway Nextcloud plus this app for a smoke test. After first start,
+run the richdocuments commands in `apps/wopi/deploy/README.md` and set
+the allow list for WOPI requests manually in the admin UI.
 
 The editor needs a secure browser context: serve it over HTTPS. The smoke
 stacks use plain HTTP on `*.localhost` host names, which browsers treat as
@@ -323,10 +371,9 @@ WOPI_ACCESS_TOKEN_EXPIRATION = 30 * 60  # seconds
      those are the only formats this app opens, and listing more offers
      users files that then fail to open.
    - `WOPI_ACCESS_TOKEN_EXPIRATION` is in seconds; the manual's example is
-     30 minutes. Keep it at or above that while users edit: when a token
-     expires the app hands save leadership to another editor with a valid
-     token, and a lone editor whose token expired cannot save until they
-     reopen the file.
+     30 minutes. Keep it at or above that while users edit. As expiry
+     approaches, another eligible editor takes over saving if available.
+     Once their token expires, users must reopen the file from Seafile.
 3. Restart Seafile (restart the Seahub service or container) and open a
    DOCX, XLSX or PPTX file to check view and edit.
 

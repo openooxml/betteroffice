@@ -4,7 +4,7 @@ use serde_json::json;
 use super::{EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::content_controls::{ContentControlQuery, ContentControlsOptions};
-use crate::structured::ExportOptions;
+use crate::structured::{ExportOptions, Resolved};
 
 pub fn snapshot_json<T: Serialize>(
     outcome: Result<T, crate::structured::ExportError>,
@@ -21,14 +21,30 @@ pub fn snapshot_json<T: Serialize>(
 
 pub fn export_docx_structured_json(bytes: &[u8], options: &str) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-    crate::structured::with_exported_docx(bytes, &options, snapshot_json)
+    crate::structured::with_exported_docx(bytes, Resolved::new(&options), |result| {
+        snapshot_json(result.map(|doc| doc.structure))
+    })
 }
 
+/// Only direct Markdown export includes the text of text boxes and the state
+/// of empty checkbox and drop-down fields and empty checkbox controls.
 pub fn export_docx_markdown_json(bytes: &[u8], options: &str) -> EngineResult<String> {
+    export_docx_markdown_json_with_options(bytes, options, "{}")
+}
+
+/// [`export_docx_markdown_json`] with `MarkdownOptions` JSON.
+pub fn export_docx_markdown_json_with_options(
+    bytes: &[u8],
+    options: &str,
+    markdown_options: &str,
+) -> EngineResult<String> {
     let options: ExportOptions = serde_json::from_str(options).map_err(EngineError::message)?;
-    crate::structured::with_exported_docx(bytes, &options, |content| {
-        snapshot_json(crate::structured::markdown_snapshot(content, &options))
-    })
+    let markdown_options = serde_json::from_str(markdown_options).map_err(EngineError::message)?;
+    snapshot_json(crate::structured::export_docx_markdown_with_options(
+        bytes,
+        &options,
+        &markdown_options,
+    ))
 }
 
 pub fn list_docx_content_controls_json(bytes: &[u8], options: &str) -> EngineResult<String> {

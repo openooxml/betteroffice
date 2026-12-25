@@ -43,7 +43,7 @@ pub(crate) struct FontRegistry {
 
 /// The stand-in a chain key draws instead of the family it names.
 #[cfg(any(feature = "raster", feature = "pdf"))]
-#[cfg_attr(feature = "pdf", derive(Clone))]
+#[derive(Clone)]
 pub(crate) struct Substituted {
     requested: String,
     used: String,
@@ -467,7 +467,7 @@ impl Document {
         bytes: &[u8],
     ) -> Result<u32> {
         self.fonts
-            .get_mut()
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .register(family, bold, italic, bytes, 1)
     }
@@ -489,7 +489,7 @@ impl Document {
         for font in fonts {
             match self
                 .fonts
-                .get_mut()
+                .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .register(&font.family, font.bold, font.italic, &font.data, 0)
             {
@@ -756,6 +756,19 @@ mod tests {
             bundled_chain("Segoe UI Black", false, &["hebrew"]),
             [
                 "Selawik bold view",
+                "Liberation Sans regular view",
+                "Noto Sans Hebrew regular raw"
+            ]
+        );
+    }
+
+    #[cfg(all(feature = "fonts-latin", feature = "fonts-cjk"))]
+    #[test]
+    fn aptos_narrow_chains_its_stand_in_then_the_word_base_face_then_hebrew() {
+        assert_eq!(
+            bundled_chain("Aptos Narrow", false, &["hebrew"]),
+            [
+                "Carlito regular view",
                 "Liberation Sans regular view",
                 "Noto Sans Hebrew regular raw"
             ]

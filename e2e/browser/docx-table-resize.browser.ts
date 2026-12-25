@@ -29,7 +29,7 @@ async function open(page: Page, arm: Arm, borders = true, rowCount = 3): Promise
   await page.goto('/?format=docx' + arm.query);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'table-resize.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  await expect(page.locator('.canvas-page canvas, .paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   const input = page.locator('[data-testid=yrs-input], .paged-editor__input');
   await input.focus();
   await expect(input).toBeEditable();
@@ -86,8 +86,10 @@ async function rowCenters(page: Page) {
 }
 
 async function pageBox(page: Page) {
-  const box = await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().boundingBox();
+  const box = await page.locator('.canvas-page').first().boundingBox();
+  const canvas = await page.locator('canvas[data-page-index]').first().boundingBox();
   expect(box).not.toBeNull();
+  for (const key of ['x', 'y', 'width', 'height'] as const) expect(Math.abs(canvas![key] - box![key])).toBeLessThan(1);
   return box!;
 }
 
@@ -180,7 +182,7 @@ for (const arm of ARMS) {
         await expect(page.locator(COLUMN_HANDLE)).toHaveCount(2);
         const [border] = await centers(page, COLUMN_HANDLE);
         const box = await pageBox(page);
-        await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
+        await page.locator('.canvas-page').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
         await page.keyboard.type('Q');
         await expect.poll(async () => (await savedTable(page, info, 'click')).texts.flat().filter((text) => text.includes('Q')).length).toBe(1);
         const saved = await savedTable(page, info, 'click-grid');
@@ -193,7 +195,7 @@ for (const arm of ARMS) {
         await expect(page.locator(ROW_HANDLE)).toHaveCount(3);
         const [border] = await rowCenters(page);
         const box = await pageBox(page);
-        await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
+        await page.locator('.canvas-page').first().click({ position: { x: border!.x - box.x, y: border!.y - box.y } });
         await page.keyboard.type('Q');
         await expect.poll(async () => (await savedTable(page, info, 'row-click')).texts.flat().filter((text) => text.includes('Q')).length).toBe(1);
         expect((await savedTable(page, info, 'row-click-height')).rowHeights).toEqual([null, null, null]);

@@ -3,11 +3,12 @@
 
 use std::sync::atomic::Ordering;
 
-use yrs::{ReadTxn, StateVector, Transact, Update};
+use yrs::{Any, Array, ClientID, ID, IdSet, ReadTxn, StateVector, Transact, Update, WriteTxn};
 
+use crate::batch::mint_nonce;
 use crate::{
-    DeckSession, DeckSnapshot, EditError, EditResult, decode_update_v1, doc_with_client_id,
-    hydrate_doc, session_doc,
+    DeckSession, DeckSnapshot, EditError, EditResult, SLIDE_ORDER, collect_garbage,
+    decode_update_v1, doc_with_client_id, hydrate_doc, session_doc, written_items,
 };
 
 /// Origin of adoptions that stay out of local undo history.
@@ -22,6 +23,8 @@ thread_local! {
 /// How an adoption enters local undo history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Adoption {
+    #[cfg(feature = "engine")]
+    Typing,
     /// A tracked step bounded only where the capture mode closes groups by itself.
     Proposal,
     /// Exactly one tracked step, whatever the capture mode.
@@ -47,7 +50,63 @@ impl DeckSession {
             0,
         )?;
         stage.collaborative.set(self.is_collaborative());
+        stage.typing_link.replace(self.typing_link.borrow().clone());
         Ok(stage)
+    }
+
+    /// A copy that can take this session's place: same ids, pending proposals and undo history,
+    /// its own version.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork(&self) -> EditResult<DeckSession> {
+        let mut copy = self.stage()?;
+        copy.undo
+            .get_mut()
+            .adopt_history(&copy.doc, &self.undo.borrow())?;
+        copy.table_edits = self.table_edits.clone();
+        copy.discarded_tables = self.discarded_tables.clone();
+        copy.proposals = self.proposals.borrow().fork().into();
+        copy.version_nonce = mint_nonce(self.client_id, self.epoch()).into();
+        if self.epoch() != self.baseline_epoch {
+            copy.baseline_epoch = u64::MAX;
+        }
+        Ok(copy)
+    }
+
+    /// Never gives out an id that `other` gave out.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn reserve_ids(&self, other: &DeckSession) {
+        let used = other.id_counter.load(Ordering::Relaxed);
+        self.id_counter.fetch_max(used, Ordering::Relaxed);
+        self.raise_clock(used);
+        let (proposals, _) = other.proposals.borrow().counters();
+        let mut own = self.proposals.borrow_mut();
+        let proposals = proposals.max(own.counters().0);
+        own.adopt_counter(proposals);
+    }
+
+    /// Spends the clock up to `count` on one deleted run of items, because a reopened deck
+    /// counts its ids on from the clock.
+    fn raise_clock(&self, count: u64) {
+        let missing = count.saturating_sub(written_items(&self.doc, self.client_id)) as u32;
+        if missing == 0 {
+            return;
+        }
+        let client = ClientID::new(self.client_id);
+        let start = self.doc.transact().state_vector().get(&client);
+        let mut txn = self.doc.transact_mut_with(HOST_ORIGIN);
+        let order = txn.get_or_insert_array(SLIDE_ORDER);
+        let end = order.len(&txn);
+        order.insert_range(&mut txn, end, (0..missing).map(|_| Any::Null));
+        order.remove_range(&mut txn, end, missing);
+        drop(txn);
+        let spent = self.doc.transact().state_vector().get(&client) - start;
+        let mut run = IdSet::new();
+        run.insert(ID::new(client, start), spent);
+        collect_garbage(&self.doc, Some(&run));
     }
 
     pub(crate) fn validated_snapshot(&self) -> EditResult<DeckSnapshot> {
@@ -103,16 +162,19 @@ impl DeckSession {
         adoption: Adoption,
     ) -> EditResult<()> {
         let boundary = || match adoption {
+            #[cfg(feature = "engine")]
+            Adoption::Typing => {}
             Adoption::Proposal => self.automatic_undo_barrier(),
             Adoption::Tracked | Adoption::Untracked => self.add_undo_barrier(),
         };
         boundary();
         match adoption {
             Adoption::Untracked => self.doc.transact_mut_with(HOST_ORIGIN),
-            Adoption::Proposal | Adoption::Tracked => self.doc.transact_mut_with(self.client_id),
+            _ => self.doc.transact_mut_with(self.client_id),
         }
         .apply_update(update)
         .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        self.typing_link.replace(stage.typing_link.borrow().clone());
         self.undo.borrow_mut().adopt_tables(&stage.undo.borrow());
         for (shape_id, generations) in stage.table_edits.borrow().iter() {
             self.table_edits

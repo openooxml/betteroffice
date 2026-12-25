@@ -75,7 +75,7 @@ export function usePeerlessTextSelection(store: PeerlessViewStore | null, {
     const at = peerlessInputReference(store, true);
     let extend = drag;
     if (!drag) {
-      const hit = peerlessPositionAtPoint(presentation, canvas.current, event.clientX, event.clientY);
+      const hit = peerlessPositionAtPoint(presentation, canvas.current, event.clientX, event.clientY, true);
       if (!hit) {
         recent.current = null;
         event.preventDefault();

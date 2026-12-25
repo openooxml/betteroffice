@@ -543,6 +543,10 @@
     "tableDeleted": "Menghapus tabel"
   },
   "pasteOptions": {
+    "menu": "Opsi tempel",
+    "pasteTextOnly": "Tempel teks saja",
+    "clipboardUnsupported": "Browser ini tidak dapat membaca papan klip.",
+    "clipboardDenied": "Izin membaca papan klip ditolak.",
     "button": "Opsi Tempel (Ctrl)",
     "keepSource": "Pertahankan Pemformatan Sumber",
     "merge": "Gabungkan Pemformatan",
@@ -567,7 +571,8 @@
     "addComment": "Tambahkan Komentar",
     "resizeImage": "Ubah ukuran gambar",
     "moveImage": "Pindahkan gambar",
-    "columnWidth": "Lebar kolom"
+    "columnWidth": "Lebar kolom",
+    "updatePageNumbers": "Perbarui nomor halaman"
   },
   "documentOutline": {
     "ariaLabel": "Struktur dokumen",

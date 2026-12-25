@@ -830,6 +830,13 @@ impl Workbook {
     pub fn restore_recovery_checkpoint(
         bytes: &[u8],
     ) -> Result<(Self, u64, Option<CalculationOptions>, bool)> {
+        Self::restore_recovery(bytes, None)
+    }
+
+    pub(super) fn restore_recovery(
+        bytes: &[u8],
+        calculation: Option<&CalculationResult>,
+    ) -> Result<(Self, u64, Option<CalculationOptions>, bool)> {
         if bytes.len() < 41 || &bytes[..8] != MAGIC || bytes[8] != CODEC_VERSION {
             return Err(invalid("Unsupported workbook recovery codec"));
         }
@@ -962,14 +969,21 @@ impl Workbook {
         workbook.rand_seed = header.rand_seed;
         workbook.version_nonce = header.version_nonce;
         workbook.committed_changes = header.committed_changes;
-        workbook.last_calculation = CalculationResult {
-            changed: Vec::new(),
-            cycle_cells: header.last_calculation.cycle_cells,
-            limited_cells: header.last_calculation.limited_cells,
-            budget_exhausted: header.last_calculation.budget_exhausted,
-            unevaluated_cells: Vec::new(),
-        };
-        workbook.derive_unevaluated(header.calculation_context);
+        if let Some(calculation) = calculation {
+            workbook.last_calculation = calculation.clone();
+            if let Some(graph) = &workbook.graph {
+                assume_unevaluated(graph, calculation);
+            }
+        } else {
+            workbook.last_calculation = CalculationResult {
+                changed: Vec::new(),
+                cycle_cells: header.last_calculation.cycle_cells,
+                limited_cells: header.last_calculation.limited_cells,
+                budget_exhausted: header.last_calculation.budget_exhausted,
+                unevaluated_cells: Vec::new(),
+            };
+            workbook.derive_unevaluated(header.calculation_context);
+        }
         workbook.proposals = ProposalSet::with_id_counter(checkpoint.proposal_id_counter);
         for proposal in checkpoint.proposals {
             workbook.proposals.add(proposal);
@@ -1066,6 +1080,83 @@ mod tests {
         assert_eq!(restored.save().unwrap(), saved);
         assert!(!restored.history_state().can_undo);
         assert!(!restored.history_state().can_redo);
+    }
+
+    #[test]
+    fn recovery_checkpoint_preserves_created_tables() {
+        let options = CalculationOptions::default();
+        let sheet = SheetId(0);
+        let add = |range: &str, name: &str, style: Option<&str>| Op::AddTable {
+            sheet,
+            range: CellRange::parse_a1(range).unwrap(),
+            name: name.into(),
+            header_row: true,
+            totals_row: false,
+            style: style.map(str::to_owned),
+        };
+        let mut source = Workbook::from_model(model()).unwrap();
+        for (at, input) in [
+            ("A1", "Region"),
+            ("B1", "Amount"),
+            ("B2", "10"),
+            ("B3", "5"),
+        ] {
+            source
+                .edit_cell(sheet, CellRef::parse_a1(at).unwrap(), input, options)
+                .unwrap();
+        }
+        let plain = source.save().unwrap();
+        let existing = add("F1:G3", "Existing", Some("TableStyleDark1"));
+        source.apply_ops(vec![existing], options).unwrap();
+        let mixed = source.save().unwrap();
+        for (file, history) in [(&plain, false), (&mixed, true)] {
+            for style in [None, Some("TableStyleMedium2")] {
+                let mut live = Workbook::open(file).unwrap();
+                let sales = add("A1:B3", "Sales", style);
+                live.apply_ops(vec![sales], options).unwrap();
+                let d1 = CellRef::new(0, 3);
+                live.edit_cell(sheet, d1, "=SUM(Sales[Amount])", options)
+                    .unwrap();
+                let bytes = live
+                    .recovery_checkpoint_with_history(2, None, history)
+                    .unwrap();
+                let (mut restored, ..) = Workbook::restore_recovery_checkpoint(&bytes).unwrap();
+                assert_eq!(restored.model, live.model);
+                let saved = restored.save().unwrap();
+                assert_eq!(saved, live.save().unwrap());
+                let reopened = Workbook::open(&saved).unwrap();
+                let mut expected = live.model.tables.clone();
+                expected.last_mut().unwrap().created = None;
+                assert_eq!(reopened.model.tables, expected);
+                assert_eq!(
+                    reopened.model.sheets[0].cell(d1).unwrap().value,
+                    CellValue::Number { value: 15.0 }
+                );
+
+                for workbook in [&mut live, &mut restored] {
+                    workbook
+                        .edit_cell(sheet, CellRef::new(1, 1), "20", options)
+                        .unwrap();
+                }
+                assert_eq!(restored.model, live.model);
+                assert_eq!(
+                    restored.model.sheets[0].cell(d1).unwrap().value,
+                    CellValue::Number { value: 25.0 }
+                );
+                assert_eq!(restored.save().unwrap(), live.save().unwrap());
+                if history {
+                    for _ in 0..3 {
+                        assert!(live.undo(options).unwrap().applied);
+                        assert!(restored.undo(options).unwrap().applied);
+                        assert_eq!(restored.model, live.model);
+                    }
+                    assert!(restored.model.table("Sales").is_none());
+                    assert!(live.redo(options).unwrap().applied);
+                    assert!(restored.redo(options).unwrap().applied);
+                    assert_eq!(restored.save().unwrap(), live.save().unwrap());
+                }
+            }
+        }
     }
 
     #[test]

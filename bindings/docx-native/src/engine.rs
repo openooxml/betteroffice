@@ -2466,10 +2466,16 @@ impl EditSession {
     }
 
     #[napi(catch_unwind, js_name = "export_markdown_json")]
-    pub fn export_markdown_json(&self, env: Env, options: String) -> Result<String> {
+    pub fn export_markdown_json(
+        &self,
+        env: Env,
+        options: String,
+        markdown_options: Option<String>,
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
         self.document(env)?
-            .export_markdown_json(&options)
+            .export_markdown_json_with_options(&options, markdown_options)
             .map_err(|error| map_error(env, error))
     }
 
@@ -3161,6 +3167,20 @@ impl EditSession {
     pub fn part_metadata_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.part_metadata_json())
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "refreshPageNumbers")]
+    pub fn refresh_page_numbers(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.refresh_page_numbers())
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "isInContents")]
+    pub fn is_in_contents(&self, env: Env, story: String, paragraph_id: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.is_in_contents(&story, &paragraph_id))
     }
 
     #[napi(catch_unwind, js_name = "persist_paragraph_ids")]
@@ -4320,9 +4340,16 @@ pub fn export_docx_structured_json(env: Env, bytes: Uint8Array, options: String)
 }
 
 #[napi(catch_unwind, js_name = "export_docx_markdown_json")]
-pub fn export_docx_markdown_json(env: Env, bytes: Uint8Array, options: String) -> Result<String> {
+pub fn export_docx_markdown_json(
+    env: Env,
+    bytes: Uint8Array,
+    options: String,
+    markdown_options: Option<String>,
+) -> Result<String> {
     let _call = EngineCall::function(env);
-    docx_engine::export_docx_markdown_json(&bytes, &options).map_err(|error| map_error(env, error))
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    docx_engine::export_docx_markdown_json_with_options(&bytes, &options, markdown_options)
+        .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "list_docx_content_controls_json")]

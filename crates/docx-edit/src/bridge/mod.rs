@@ -55,6 +55,7 @@ use yrs::{Any, Map, MapRef, OffsetKind, Out, ReadTxn, Text, Transact};
 use super::{COMMENTS, DEL, EditError, EditingDoc, INS, decode_anchor, is_pilcrow, story_ref};
 use crate::list_definitions::{effective_list_state, resolve_list_identity, written_numbering};
 use crate::list_marker::{ListState, compute_list_marker};
+use crate::ops::table::bare_story_id;
 use crate::seed::{RAW_INLINE_KIND, synthesized_cell_width};
 use crate::sticky_positions::sticky_offset;
 
@@ -929,6 +930,79 @@ fn can_omit_trailing_body_page_break<T: ReadTxn>(
         })
 }
 
+/// Adds the number a linked page reference shows, and returns whether its size is the link
+/// style's. Kept out of the walks that add it, whose frames repeat for every nesting level.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn push_linked_number(
+    runs: &mut Vec<RawRun>,
+    number: Option<String>,
+    attributes: Option<&Attrs>,
+    comments: &[CommentInterval],
+    story_index: u32,
+    pm_start: u32,
+    widget: Option<&Value>,
+    env: &RenderEnv,
+) -> bool {
+    let mut formatting = lower_run_formatting(attributes, env);
+    formatting.comment_ids = comment_ids_over(comments, story_index, story_index + 1);
+    let inherited_hyperlink = inherited_hyperlink_style(attributes, env);
+    runs.push(RawRun {
+        kind: RawRunKind::Text(number.unwrap_or_default()),
+        formatting,
+        story_start: story_index,
+        story_end: story_index + 1,
+        pm_start,
+        pm_end: pm_start + 1,
+        inherited_hyperlink,
+        hyperlink_size_inherited: false,
+        inline_sdt_widget: widget.cloned(),
+        atom: true,
+        revision_hidden: env.revision_hidden(attributes),
+    });
+    inherited_hyperlink.2
+}
+
+/// Adds a page or column break. A section end's own page break ends its page before the next
+/// section starts. Kept out of `walk_story_chunks`, whose frame repeats for every nesting level.
+#[inline(never)]
+fn push_break(
+    blocks: &mut Vec<LayoutBlock>,
+    kind: &str,
+    id: BlockId,
+    pm_cursor: u64,
+    section_mark_ineligible: bool,
+) {
+    let (pm_start, pm_end) = (Some(pm_cursor as f64), Some((pm_cursor + 1) as f64));
+    if kind == "columnBreak" {
+        blocks.push(LayoutBlock::ColumnBreak(ColumnBreakBlock {
+            sdt_groups: None,
+            id,
+            pm_start,
+            pm_end,
+        }));
+        return;
+    }
+    let own_break = matches!(
+        blocks.as_slice(),
+        [.., LayoutBlock::Paragraph(mark), LayoutBlock::SectionBreak(section)]
+            if section.columns.as_ref().is_none_or(|cols| cols.count <= 1.0)
+                && mark.runs.is_empty()
+                && mark.pm_end == pm_start
+                && mark.attrs.as_ref().and_then(|attrs| attrs.has_source_content) != Some(true)
+    );
+    blocks.insert(
+        blocks.len() - usize::from(own_break),
+        LayoutBlock::PageBreak(PageBreakBlock {
+            section_mark_ineligible: section_mark_ineligible.then_some(true),
+            sdt_groups: None,
+            id,
+            pm_start,
+            pm_end,
+        }),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_story_chunks<T: ReadTxn>(
     txn: &T,
@@ -1004,6 +1078,7 @@ fn walk_story_chunks<T: ReadTxn>(
     let mut paragraph_chunk_start = 0;
     let mut paragraph_at_unit_start = at_unit_boundary;
     let mut paragraph_has_hyperlink_size = false;
+    let mut linked_numbers = Vec::new();
     let mut paragraph_has_toc_field = false;
     let mut cell_paragraph: Option<Option<cell_text::CellParagraph>> = None;
     for (chunk_index, diff) in chunks.iter().enumerate() {
@@ -1011,6 +1086,7 @@ fn walk_story_chunks<T: ReadTxn>(
             paragraph_chunk_start = chunk_index;
             paragraph_at_unit_start = at_unit_boundary;
             paragraph_has_hyperlink_size = false;
+            linked_numbers.clear();
             paragraph_has_toc_field = false;
             cell_paragraph = None;
         }
@@ -1047,21 +1123,27 @@ fn walk_story_chunks<T: ReadTxn>(
             _ => 0,
         };
         local.observe(&mut plain, diff, txn, story_id, chunk_index, width);
+        let linked_number = match &diff.insert {
+            Out::YMap(field) if field.contains_key(txn, crate::seed::LINK_RUNS) => {
+                shared_map_string(field, txn, "displayText")
+            }
+            _ => None,
+        };
+        let styled = local
+            .cell_text
+            .as_ref()
+            .filter(|cell| cell.story == story_id && (width > 0 || linked_number.is_some()))
+            .and_then(|cell| {
+                cell_paragraph
+                    .get_or_insert_with(|| {
+                        next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
+                    })
+                    .as_ref()?
+                    .run_attrs(cell, attributes)
+            });
         match &diff.insert {
             Out::Any(Any::String(text)) => {
                 let text = text.as_ref();
-                let styled = local
-                    .cell_text
-                    .as_ref()
-                    .filter(|cell| cell.story == story_id)
-                    .and_then(|cell| {
-                        cell_paragraph
-                            .get_or_insert_with(|| {
-                                next_cell_paragraph(cell, story_id, &chunks[chunk_index..], txn)
-                            })
-                            .as_ref()?
-                            .run_attrs(cell, attributes)
-                    });
                 paragraph_has_hyperlink_size |= push_text_chunks(
                     &mut paragraph_runs,
                     text,
@@ -1118,7 +1200,8 @@ fn walk_story_chunks<T: ReadTxn>(
                     )
                 {
                     for run in &mut paragraph_runs {
-                        run.hyperlink_size_inherited = run.inherited_hyperlink.2 && !run.atom;
+                        run.hyperlink_size_inherited = run.inherited_hyperlink.2
+                            && (!run.atom || linked_numbers.contains(&run.story_start));
                     }
                 }
                 let reserved = env.reservations.paragraph(story_id, &para_id);
@@ -1465,9 +1548,13 @@ fn walk_story_chunks<T: ReadTxn>(
                 }
                 let kind = shared_map_string(page_break, txn, "_kind").unwrap_or_default();
                 let hidden = env.revision_hidden(attributes);
+                let preceding = match blocks.as_mut_slice() {
+                    [before @ .., LayoutBlock::SectionBreak(_)] => before,
+                    blocks => blocks,
+                };
                 if kind == "pageBreak"
                     && !hidden
-                    && let Some(LayoutBlock::Paragraph(paragraph)) = blocks.last_mut()
+                    && let Some(LayoutBlock::Paragraph(paragraph)) = preceding.last_mut()
                     && paragraph.runs.is_empty()
                     && paragraph.pm_end == Some(pm_cursor as f64)
                     && paragraph.pm_end == paragraph.pm_start.map(|start| start + 2.0)
@@ -1485,31 +1572,16 @@ fn walk_story_chunks<T: ReadTxn>(
                     && story_index + 1 == story.len(txn)
                     && can_omit_trailing_body_page_break(txn, chunks, starts_at_boundary, local);
                 if !hidden && !terminal {
-                    let (pm_start, pm_end) = (Some(pm_cursor as f64), Some((pm_cursor + 1) as f64));
-                    blocks.push(if kind == "columnBreak" {
-                        LayoutBlock::ColumnBreak(ColumnBreakBlock {
-                            sdt_groups: None,
-                            id,
-                            pm_start,
-                            pm_end,
-                        })
-                    } else {
-                        LayoutBlock::PageBreak(PageBreakBlock {
-                            section_mark_ineligible: section_mark_ineligible(
-                                txn,
-                                chunks,
-                                (chunk_index, story_index),
-                                local.source.upgrade().as_deref(),
-                                story_id,
-                                &mut section_mark_breaks,
-                            )
-                            .then_some(true),
-                            sdt_groups: None,
-                            id,
-                            pm_start,
-                            pm_end,
-                        })
-                    });
+                    let ineligible = kind != "columnBreak"
+                        && section_mark_ineligible(
+                            txn,
+                            chunks,
+                            (chunk_index, story_index),
+                            local.source.upgrade().as_deref(),
+                            story_id,
+                            &mut section_mark_breaks,
+                        );
+                    push_break(&mut blocks, &kind, id, pm_cursor, ineligible);
                 }
                 story_index += 1;
                 paragraph_start = story_index;
@@ -1610,18 +1682,7 @@ fn walk_story_chunks<T: ReadTxn>(
                 } else {
                     formatting.endnote_ref_id = Some(id);
                 }
-                let mut comment_ids: Vec<f64> = comments
-                    .iter()
-                    .filter(|interval| {
-                        interval.start <= story_index && story_index + 1 <= interval.end
-                    })
-                    .map(|interval| interval.id)
-                    .collect();
-                comment_ids.sort_by(f64::total_cmp);
-                comment_ids.dedup_by(|a, b| a.total_cmp(b).is_eq());
-                if !comment_ids.is_empty() {
-                    formatting.comment_ids = Some(comment_ids);
-                }
+                formatting.comment_ids = comment_ids_over(comments, story_index, story_index + 1);
                 paragraph_runs.push(RawRun {
                     kind: RawRunKind::Text(note_ref_label(id)),
                     formatting,
@@ -1635,6 +1696,22 @@ fn walk_story_chunks<T: ReadTxn>(
                     atom: true,
                     revision_hidden: env.revision_hidden(attributes),
                 });
+                story_index += 1;
+                paragraph_pm_units += 1;
+                at_block_boundary = false;
+            }
+            Out::YMap(_) if linked_number.is_some() => {
+                paragraph_has_hyperlink_size |= push_linked_number(
+                    &mut paragraph_runs,
+                    linked_number,
+                    styled.as_ref().or(attributes),
+                    comments,
+                    story_index,
+                    paragraph_pm_units,
+                    None,
+                    env,
+                );
+                linked_numbers.push(story_index);
                 story_index += 1;
                 paragraph_pm_units += 1;
                 at_block_boundary = false;
@@ -1812,6 +1889,7 @@ fn walk_story_chunks<T: ReadTxn>(
                 let omml = shared_map_string(math, txn, "ommlXml").unwrap_or_default();
                 let display = shared_map_string(math, txn, "display").as_deref() == Some("block");
                 let font_size = math_run_size(&omml);
+                let formatting = lower_run_formatting(attributes, env);
                 paragraph_runs.push(RawRun {
                     kind: RawRunKind::Math {
                         omml,
@@ -1823,6 +1901,12 @@ fn walk_story_chunks<T: ReadTxn>(
                         font_family: Some("Cambria Math".to_owned()),
                         font_size,
                         hidden: mark_bool(attributes, "hidden"),
+                        is_insertion: formatting.is_insertion,
+                        is_deletion: formatting.is_deletion,
+                        change_revision_id: formatting.change_revision_id,
+                        revision_paint: formatting.revision_paint,
+                        change_author: formatting.change_author,
+                        change_date: formatting.change_date,
                         // Sentinel consumed by `stamp_logical_order`: a
                         // math fallback run gets no logical order.
                         logical_order: Some(u64::MAX),
@@ -1919,6 +2003,7 @@ fn walk_story_chunks<T: ReadTxn>(
                         inline_shape: Some(Box::new(block)),
                         inline_chart: None,
                         inline_math: None,
+                        deleted_math: false,
                         baseline_depth: None,
                         horizontal_rule: None,
                         is_insertion: formatting.is_insertion,
@@ -2709,22 +2794,8 @@ fn lower_table<T: ReadTxn>(
     let table_margins = tbl_pr.get("cellMargins").and_then(any_map);
     let source = local.source.upgrade();
     let default_margins = style_cell_margins(tbl_pr, env, source.as_deref());
-    let style_source = source.as_ref().filter(|_| original.is_none());
-    let style = style_source.map(|source| {
-        let theme = (!env.theme_colors.is_empty())
-            .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
-        source.unseeded_table_style(unseeded_style_table(tbl_pr, grid, row_values), theme)
-    });
-    let mut cell_text = style
-        .as_ref()
-        .filter(|style| style.styled())
-        .and(style_source.cloned())
-        .map(|source| {
-            cell_text::CellText::new(
-                crate::seed::CellTextStyle::new(source),
-                env.font_theme.as_ref(),
-            )
-        });
+    let mut style = None;
+    let mut cell_text = None;
     let inside_cell = parent_edges.inside_cell;
     let cell_edges = CellEdges::for_cell(parent_edges.spacing);
     let grid_widths: Vec<Option<f64>> = grid.iter().map(any_number).collect();
@@ -2751,6 +2822,13 @@ fn lower_table<T: ReadTxn>(
             )
         })?;
         let row_formatting = tr_pr.get("_originalFormatting").and_then(any_map);
+        let row_margins_value = row_formatting
+            .and_then(|formatting| formatting.get("cellMargins"))
+            .and_then(any_json);
+        let row_margins = crate::seed::cell_margin_sides(
+            row_margins_value.as_ref(),
+            map_bool(tbl_pr, "bidi") == Some(true),
+        );
         let grid_count = |key| {
             row_formatting
                 .and_then(|value| map_number(value, key))
@@ -2825,17 +2903,40 @@ fn lower_table<T: ReadTxn>(
                 vertical_merge_end = vertical_merge_end.max(row_index.saturating_add(rowspan));
             }
             let colspan = col_span.unwrap_or(1.0) as usize;
-            let outer_cell_text = cell_text
-                .take()
-                .zip(style.as_ref())
-                .map(|(mut text, style)| {
-                    let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
-                    text.enter(
-                        cell_story.clone(),
-                        style.cell_text(row_index, start, start + colspan),
-                    );
-                    local.cell_text.replace(text)
-                });
+            let unseeded = original.is_none() || bare_story_id(&cell_story) != cell_story;
+            if unseeded
+                && style.is_none()
+                && let Some(source) = &source
+            {
+                let theme = (!env.theme_colors.is_empty())
+                    .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
+                let mut table = unseeded_style_table(tbl_pr, grid, row_values);
+                for key in ["styleRowBandSize", "styleColBandSize"] {
+                    if let Some(size) = original.and_then(|props| map_number(props, key)) {
+                        table["formatting"][key] = Value::from(size);
+                    }
+                }
+                let resolved = source.unseeded_table_style(table, theme);
+                cell_text = Some(cell_text::CellText::new(
+                    crate::seed::CellTextStyle::new(Arc::clone(source)),
+                    env.font_theme.as_ref(),
+                    resolved.styled(),
+                    original.is_some(),
+                ));
+                style = Some(resolved);
+            }
+            let outer_cell_text =
+                cell_text
+                    .take_if(|_| unseeded)
+                    .zip(style.as_ref())
+                    .map(|(mut text, style)| {
+                        let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
+                        text.enter(
+                            cell_story.clone(),
+                            style.cell_text(row_index, start, start + colspan),
+                        );
+                        local.cell_text.replace(text)
+                    });
             let lowered = if crate::story_text(txn, &cell_story).is_some() {
                 lower_story_with_preview(
                     txn,
@@ -2891,7 +2992,8 @@ fn lower_table<T: ReadTxn>(
                     }
                 }
             }
-            let style_cell = style.as_ref().map(|style| {
+            let table_style = style.as_ref().filter(|_| original.is_none());
+            let style_cell = table_style.map(|style| {
                 let start = column.saturating_sub(grid_before.unwrap_or(0) as usize);
                 style.cell(
                     row_index,
@@ -2974,7 +3076,12 @@ fn lower_table<T: ReadTxn>(
                     Some(merged) => lower_cell_borders(merged, env),
                     None => lower_cell_borders(tc_pr, env),
                 },
-                padding: Some(lower_cell_padding(tc_pr, table_margins, default_margins)),
+                padding: Some(lower_cell_padding(
+                    tc_pr,
+                    row_margins,
+                    table_margins,
+                    default_margins,
+                )),
                 no_wrap: (map_bool(tc_pr, "noWrap") == Some(true)).then_some(true),
                 tracked_marker: tc_pr.get("cellMarker").and_then(any_json),
                 merge_continuation: (v_merge == Some("continue")).then_some(true),
@@ -3413,6 +3520,7 @@ fn lower_image_values(
         inline_shape: None,
         inline_chart: None,
         inline_math: None,
+        deleted_math: false,
         baseline_depth: None,
         horizontal_rule: map_bool(values, "horizontalRule").filter(|rule| *rule),
         is_insertion: formatting.is_insertion,
@@ -3610,6 +3718,7 @@ fn lower_shape_block<T: ReadTxn>(
     let text_box = map_bool(&values, "textBox") == Some(true) || shape_type == "textBox";
     Ok(Some((
         ShapeBlock {
+            is_deletion: false,
             sdt_groups: None,
             id: BlockId::Str(format!("shape:{pm_start}")),
             shape_type,
@@ -3857,6 +3966,7 @@ fn lower_chart_block(
         env,
     );
     Ok(Some(ChartBlock {
+        is_deletion: false,
         sdt_groups: None,
         id: BlockId::Str(
             pm_start
@@ -4148,6 +4258,20 @@ fn lower_inline_sdt_values(
                     });
                 }
             }
+            "field"
+                if payload.is_some_and(|payload| payload.contains_key(crate::seed::LINK_RUNS)) =>
+            {
+                push_linked_number(
+                    runs,
+                    payload.and_then(|payload| map_string(payload, "displayText")),
+                    Some(&attrs),
+                    &[],
+                    story_index,
+                    child_pm_start,
+                    widget.as_ref(),
+                    env,
+                );
+            }
             "field" => {
                 let field_type = payload
                     .and_then(|payload| map_string(payload, "fieldType"))
@@ -4315,15 +4439,26 @@ fn lower_floating_table(value: &std::collections::HashMap<String, Any>) -> Float
 
 fn lower_cell_padding(
     tc_pr: &std::collections::HashMap<String, Any>,
+    row_margins: [Option<f64>; 4],
     table_margins: Option<&std::collections::HashMap<String, Any>>,
     default_margins: DefaultCellMargins,
 ) -> BoxEdges {
     let cell_margins = tc_pr.get("margins").and_then(any_map);
+    let row_side = |key: &str| {
+        match key {
+            "top" => row_margins[0],
+            "right" => row_margins[1],
+            "bottom" => row_margins[2],
+            _ => row_margins[3],
+        }
+        .map(twips_to_pixels)
+    };
     let side = |key: &str| {
         cell_margins
             .and_then(|margins| map_number(margins, key))
             .map(twips_to_pixels)
             .filter(|value| *value >= 0.0)
+            .or_else(|| row_side(key))
             .or_else(|| {
                 table_margins
                     .and_then(|margins| map_number(margins, key))
@@ -4388,7 +4523,7 @@ fn style_cell_margins(
     DefaultCellMargins(sides.map(|side| side.unwrap_or(0.0)))
 }
 
-/// A table the seed never projected, in the parsed model shape its style resolution reads.
+/// The current table grid and properties used to resolve cell styles.
 fn unseeded_style_table(
     tbl_pr: &std::collections::HashMap<String, Any>,
     grid: &[Any],
@@ -4727,6 +4862,18 @@ fn resolve_comment_intervals<T: ReadTxn>(
     })
 }
 
+/// The comments whose range holds the story units `start..end`.
+fn comment_ids_over(comments: &[CommentInterval], start: u32, end: u32) -> Option<Vec<f64>> {
+    let mut ids: Vec<f64> = comments
+        .iter()
+        .filter(|interval| interval.start <= start && end <= interval.end)
+        .map(|interval| interval.id)
+        .collect();
+    ids.sort_by(f64::total_cmp);
+    ids.dedup_by(|a, b| a.total_cmp(b).is_eq());
+    (!ids.is_empty()).then_some(ids)
+}
+
 /// Splits one formatted text chunk into runs. Cuts land at every comment
 /// interval boundary inside the chunk, so a run's comment set is uniform, and
 /// around each tab, which becomes a run of its own.
@@ -4774,16 +4921,7 @@ fn push_text_chunks(
             _ => RawRunKind::Text(value),
         };
         let mut formatting = lower_run_formatting(attributes, env);
-        let mut comment_ids: Vec<f64> = comments
-            .iter()
-            .filter(|interval| interval.start <= start && end <= interval.end)
-            .map(|interval| interval.id)
-            .collect();
-        comment_ids.sort_by(f64::total_cmp);
-        comment_ids.dedup_by(|a, b| a.total_cmp(b).is_eq());
-        if !comment_ids.is_empty() {
-            formatting.comment_ids = Some(comment_ids);
-        }
+        formatting.comment_ids = comment_ids_over(comments, start, end);
         runs.push(RawRun {
             kind,
             formatting,
@@ -4807,8 +4945,14 @@ fn retain_visible_drawings(
     env: &RenderEnv,
     opaque_sequences: &mut BTreeSet<String>,
 ) {
-    drawings.retain(|drawing| {
+    drawings.retain_mut(|drawing| {
         if drawing.visible(env) {
+            let deleted = drawing.formatting.is_deletion == Some(true);
+            match &mut drawing.block {
+                LayoutBlock::Shape(shape) => shape.is_deletion = deleted,
+                LayoutBlock::Chart(chart) => chart.is_deletion = deleted,
+                _ => {}
+            }
             return true;
         }
         if !drawing.revision_hidden
@@ -4990,6 +5134,7 @@ fn inline_drawing_run(drawing: DrawingMarker, show_hidden_text: bool) -> RawRun 
         inline_shape,
         inline_chart,
         inline_math: None,
+        deleted_math: false,
         baseline_depth: None,
         horizontal_rule: None,
         is_insertion: formatting.is_insertion,
@@ -5379,6 +5524,9 @@ fn flush_paragraph(
                 std::mem::take(fallback),
                 run.formatting.font_size,
             );
+            if let RawRunKind::Image(image) = &mut run.kind {
+                image.deleted_math = run.formatting.is_deletion == Some(true);
+            }
         }
     }
     if toc_entry {
@@ -5452,7 +5600,7 @@ fn flush_paragraph(
     paragraph
 }
 
-/// The styled cell paragraph whose pilcrow is the first one in `chunks`.
+/// The cell paragraph whose pilcrow is the first one in `chunks`.
 fn next_cell_paragraph<T: ReadTxn>(
     cell: &cell_text::CellText,
     story_id: &str,
@@ -5806,7 +5954,11 @@ fn raw_run_to_layout(raw: RawRun, paragraph_pm_start: u64) -> Run {
             width: None,
             leader_glyphs: None,
         }),
-        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun { pm_start, pm_end }),
+        RawRunKind::LineBreak => Run::LineBreak(LineBreakRun {
+            is_deletion: raw.formatting.is_deletion == Some(true),
+            pm_start,
+            pm_end,
+        }),
         RawRunKind::Image(mut image) => {
             image.pm_start = pm_start;
             image.pm_end = pm_end;
@@ -6803,6 +6955,7 @@ fn lower_math_kind(
         inline_shape: None,
         inline_chart: None,
         inline_math: Some(Box::new(layout)),
+        deleted_math: false,
         baseline_depth: Some(depth),
         horizontal_rule: None,
         is_insertion: None,
@@ -8177,7 +8330,8 @@ mod tests {
             ("left".to_owned(), Any::Number(108.0)),
             ("right".to_owned(), Any::Number(108.0)),
         ]);
-        let padding = lower_cell_padding(&cell, Some(&table), DefaultCellMargins([0.0; 4]));
+        let padding =
+            lower_cell_padding(&cell, [None; 4], Some(&table), DefaultCellMargins([0.0; 4]));
         assert_eq!(padding.left, 0.0);
         assert!((padding.right - 7.2).abs() < 1e-10);
     }
@@ -8186,7 +8340,7 @@ mod tests {
     fn unset_cell_sides_take_the_resolved_default_margins() {
         let empty = std::collections::HashMap::new();
         let normal_table = DefaultCellMargins([0.0, 108.0, 0.0, 108.0]);
-        let padding = lower_cell_padding(&empty, None, normal_table);
+        let padding = lower_cell_padding(&empty, [None; 4], None, normal_table);
         assert!((padding.left - 7.2).abs() < 1e-10);
         assert!((padding.right - 7.2).abs() < 1e-10);
         assert_eq!((padding.top, padding.bottom), (0.0, 0.0));
@@ -8194,13 +8348,14 @@ mod tests {
             ("left".to_owned(), Any::Number(0.0)),
             ("top".to_owned(), Any::Number(60.0)),
         ]);
-        let padding = lower_cell_padding(&empty, Some(&table), normal_table);
+        let padding = lower_cell_padding(&empty, [None; 4], Some(&table), normal_table);
         assert_eq!(padding.left, 0.0);
         assert!((padding.right - 7.2).abs() < 1e-10);
         assert!((padding.top - 4.0).abs() < 1e-10);
         assert_eq!(padding.bottom, 0.0);
         let padding = lower_cell_padding(
             &empty,
+            [None; 4],
             None,
             style_cell_margins(&empty, &RenderEnv::default(), None),
         );

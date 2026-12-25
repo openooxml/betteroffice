@@ -2,6 +2,7 @@ import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { createElement } from 'react';
 import type { Direction, Selection } from '@betteroffice/xlsx';
+import type { FormatConventions } from '../formatLocale';
 import type { PeerlessWorkerInputCoordinator, PeerlessWorkerPendingInput } from '../commands/peerlessWorkerInputCoordinator';
 import { WorkerDraftController, type WorkerNativeDraft } from './WorkerDraftController';
 
@@ -19,12 +20,14 @@ function setup(defer?: (task: () => void, pendingOnly?: boolean) => boolean,
   const prefill = mock(() => new Promise<string>((done) => { resolve = done; }));
   const edits: WorkerNativeDraft[] = [];
   const state = { navigation: 0, identity: 'book', sheet: 0, throughSeq: 0, pending: false, valueRevision: 'v1',
+    separators: undefined as FormatConventions | undefined,
     selection: { anchor: { row: 0, col: 0 }, focus: { row: 0, col: 0 } } as Selection };
   const select = mock((_sheet: number, _cell: { row: number; col: number }, _move?: Direction) => {});
   const focus = mock(() => {});
   const controller = new WorkerDraftController({
     defer,
     generation: () => 1, identity: () => state.identity, valueRevision: () => state.valueRevision, navigation: () => state.navigation,
+    formatConventions: () => state.separators,
     selection: () => state.selection, sheet: () => state.sheet,
     target: () => ({ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }),
     resolveSheet: reads.resolveSheet ?? (() => 0), editable: () => true, prefill, select,
@@ -196,9 +199,12 @@ describe('loading cell input', () => {
     });
   }
 
-  for (const changed of ['identity', 'navigation', 'sheet', 'anchor', 'value'] as const) {
+  for (const changed of ['identity', 'navigation', 'sheet', 'anchor', 'value', 'month names'] as const) {
     test(`discards the focused input preview after ${changed} changes`, () => {
       const { controller, state } = setup();
+      const inLanguage = (language: string, month: string): FormatConventions => ({ decimal: ',', group: '.', dates: {
+        language, shortDate: 'dd/mm/yyyy', longDate: 'd mmmm yyyy', time: 'hh:mm:ss', months: Array(12).fill(month) } });
+      state.separators = inLanguage('it', 'maggio');
       controller.focusedCellInput = {
         identity: controller.focusedCellIdentity,
         value: 'stale',
@@ -207,7 +213,8 @@ describe('loading cell input', () => {
       else if (changed === 'navigation') state.navigation++;
       else if (changed === 'sheet') state.sheet++;
       else if (changed === 'anchor') state.selection.anchor = { row: 1, col: 0 };
-      else state.valueRevision = 'v2';
+      else if (changed === 'value') state.valueRevision = 'v2';
+      else state.separators = inLanguage('pt', 'maio');
       controller.open();
       expect(controller.getSnapshot().cell?.value).toBe('');
     });
@@ -670,4 +677,52 @@ test('retains an IME completion value while selection resolution is pending', as
   pending = false;
   for (const task of tasks) { task(); await Promise.resolve(); }
   expect(edits.map(({ row, col, value }) => ({ row, col, value }))).toEqual([{ row: 99, col: 3, value: '変' }]);
+});
+
+for (const [typed, after, expected] of [
+  [{ decimal: ',', group: '.' }, undefined, { decimal: ',', group: '.' }],
+  [undefined, { decimal: ',', group: '.' }, undefined],
+] as const) {
+  test(`deferred formula change keeps ${typed ? 'de-DE' : 'no'} separators when the option ${after ? 'arrives' : 'is removed'}`, () => {
+    const tasks: (() => void)[] = [];
+    let pending = true;
+    const { controller, edits, state } = setup((task) => {
+      if (!pending) return false;
+      tasks.push(task); return true;
+    });
+    const input = document.createElement('input');
+    controller.formulaInput = input;
+    state.separators = typed;
+    input.value = '1,234';
+    controller.change('formula', input.value, input);
+    state.separators = after;
+    pending = false;
+    for (const task of tasks) task();
+    controller.commit('formula');
+    expect(edits).toHaveLength(1);
+    expect(edits[0]!.value).toBe('1,234');
+    expect(edits[0]!.formatConventions).toEqual(expected);
+  });
+}
+
+test('a composition finished while its start waits keeps the separators it began with', async () => {
+  const tasks: (() => void)[] = [];
+  let pending = true;
+  const { controller, edits, state } = setup((task) => {
+    if (!pending) return false;
+    tasks.push(task); return true;
+  });
+  const input = document.createElement('input');
+  input.value = '1';
+  controller.formulaInput = input;
+  state.separators = { decimal: ',', group: '.' };
+  controller.start('formula');
+  input.value = '1,234';
+  controller.end(undefined, input.value);
+  state.separators = undefined;
+  pending = false;
+  for (const task of tasks) { task(); await Promise.resolve(); }
+  expect(edits.map(({ value, formatConventions }) => ({ value, formatConventions }))).toEqual([
+    { value: '1,234', formatConventions: { decimal: ',', group: '.' } },
+  ]);
 });

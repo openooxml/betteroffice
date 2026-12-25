@@ -96,6 +96,8 @@ pub mod layout_request;
 mod list_definitions;
 mod list_marker;
 pub mod media;
+mod page_numbers;
+mod page_references;
 mod paragraph_facts;
 mod resident_font;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
@@ -105,6 +107,7 @@ mod style_languages;
 pub use resident_font::{ResidentFontError, decode_resident_font};
 mod op;
 mod ops;
+pub mod page_read;
 mod paragraph_patch_plan;
 mod part_metadata;
 mod peer_bootstrap;
@@ -456,6 +459,8 @@ pub struct ParagraphSnapshot {
     pub para_id: ParagraphId,
     pub text: String,
     pub properties: BTreeMap<String, Any>,
+    /// The UTF-16 ranges of `text` that are page numbers in links, each one story unit.
+    pub(crate) page_numbers: Vec<[u32; 2]>,
 }
 
 /// One paragraph of a [`EditingDoc::seed_story`] batch.
@@ -1018,15 +1023,22 @@ struct WorkCounts {
     provenance_story_scans: AtomicU64,
 }
 
+#[derive(Clone, Default)]
+struct SavedRevisionIds {
+    ledger: BTreeMap<u32, Option<String>>,
+    held_version: Option<DocumentVersion>,
+}
+
 /// A single yrs replica of the DOCX editing model.
 pub struct EditingDoc {
     doc: Doc,
+    page_numbers: Arc<page_numbers::Fields>,
     pub(crate) package_depth: Cell<usize>,
     client_id: u64,
-    joined_seed_clients: OnceCell<BTreeSet<u64>>,
+    joined_seed_clients: OnceCell<BTreeMap<u64, u32>>,
     ids: session_ids::SessionIds,
     checkpoint_ids: Mutex<std::collections::BTreeMap<u64, Arc<session_ids::SessionIds>>>,
-    saved_revision_ids: Mutex<Option<(DocumentVersion, BTreeMap<u32, String>)>>,
+    saved_revision_ids: Mutex<SavedRevisionIds>,
     direct_batches: AtomicBool,
     direct_batches_applied: AtomicU64,
     host_edit_depth: Arc<AtomicU32>,
@@ -1170,6 +1182,7 @@ impl EditingDoc {
         let seen_subs = identity::observe_seen(&doc, &seen);
         Self {
             doc,
+            page_numbers: Arc::default(),
             package_depth: Cell::new(0),
             client_id,
             joined_seed_clients: OnceCell::new(),
@@ -2410,6 +2423,14 @@ impl EditingDoc {
         }
     }
 
+    pub(crate) fn has_notes(&self) -> bool {
+        let revisions = self.story_revisions.lock().unwrap();
+        revisions
+            .live_projection_roots
+            .keys()
+            .any(|root| root.starts_with("fn:") || root.starts_with("en:"))
+    }
+
     /// The story revision of the last commit that changed `story_id` by more
     /// than inserting plain text, if any did.
     pub(crate) fn story_mark(&self, story_id: &str) -> Option<u64> {
@@ -2574,6 +2595,7 @@ impl EditingDoc {
     pub fn paragraphs(&self, story_id: &str) -> EditResult<Vec<ParagraphSnapshot>> {
         let mut paragraphs = Vec::new();
         let mut text = String::new();
+        let mut page_numbers = Vec::new();
         for segment in self.story_segments(story_id)? {
             match segment.content {
                 SegmentContent::Text(value) => text.push_str(&value),
@@ -2582,9 +2604,16 @@ impl EditingDoc {
                         para_id: properties.para_id,
                         text: std::mem::take(&mut text),
                         properties: properties.values,
+                        page_numbers: std::mem::take(&mut page_numbers),
                     });
                 }
-                SegmentContent::OtherEmbed { .. } => {}
+                SegmentContent::OtherEmbed { payload, .. } => {
+                    if let Some(number) = search::linked_number(&payload) {
+                        let start = text.encode_utf16().count() as u32;
+                        text.push_str(number);
+                        page_numbers.push([start, start + number.encode_utf16().count() as u32]);
+                    }
+                }
             }
         }
         Ok(paragraphs)
@@ -2656,8 +2685,8 @@ impl EditingDoc {
     }
 
     fn decode_remote_state_vector_v1(&self, bytes: &[u8]) -> EditResult<StateVector> {
-        if self.joined_seed_clients.get().is_some() {
-            update_chunks::validate_peer_state_vector(bytes)?;
+        if let Some(seed_clients) = self.joined_seed_clients.get() {
+            update_chunks::validate_peer_state_vector(bytes, seed_clients)?;
         }
         StateVector::decode_v1(bytes)
             .map_err(|error| EditError::InvalidStateVector(error.to_string()))
@@ -2689,6 +2718,16 @@ impl EditingDoc {
             .iter()
             .map(|chunk| self.decode_remote_update_v1(chunk.as_ref()))
             .collect::<EditResult<Vec<_>>>()?;
+        if let Some(seed_clients) = self.joined_seed_clients.get().filter(|_| chunks.len() > 1) {
+            let whole = yrs::merge_updates_v1(chunks)
+                .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+            update_chunks::validate_peer_update(
+                &whole,
+                seed_clients,
+                self.client_id,
+                self.own_clock(),
+            )?;
+        }
         self.integrate_updates(updates, UpdateOrigin::Remote)
     }
 

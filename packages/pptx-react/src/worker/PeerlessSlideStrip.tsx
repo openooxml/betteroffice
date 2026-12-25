@@ -6,6 +6,7 @@ import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
 import { pptxContextMenuEntries } from '../contextMenu/menus';
 import type { PptxCommandStore } from '../commands/types';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
+import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
 import type { SlideFit } from '../fitSlideScale';
 import { useTranslation } from '../i18n';
 import { useMenuTranslation } from '../i18n/useMenuTranslation';
@@ -14,6 +15,7 @@ import type { PeerlessConfirmedFrame, PeerlessViewSnapshot } from './peerlessVie
 import { peerlessDeleteSlide, peerlessInsertSlide, peerlessMoveSlide } from './peerlessSlideCommands';
 import { activatePeerlessSlide, jumpPeerlessSlide, peerlessSlideKeyJump } from './peerlessNavigation';
 import { slideTitle } from './slideMirror';
+import { takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
 import { peerlessPainterFactories, type PeerlessPresentation } from './usePeerlessPresentation';
 
 const SLIDE_PREVIEW_SETTLE_MS = 400;
@@ -185,8 +187,8 @@ function SlideActions({ run, active, disabled }: { run: PeerlessPresentation; ac
   </div>;
 }
 
-export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, commands, previewFit, current, onNavigate, proposalId, previewSlideId, onPreviewSlide, orientation = 'vertical' }: {
-  run: PeerlessPresentation; commands: PptxCommandStore; previewFit(frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null;
+export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, commands, onPicturePaste, previewFit, current, onNavigate, proposalId, previewSlideId, onPreviewSlide, orientation = 'vertical' }: {
+  run: PeerlessPresentation; commands: PptxCommandStore; onPicturePaste?: (event: ClipboardEvent) => boolean; previewFit(frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null;
   current(token: SlideFit, run: PeerlessPresentation): boolean;
   onNavigate(): void;
   proposalId?: string | null;
@@ -269,7 +271,16 @@ export const PeerlessSlideStrip = memo(function PeerlessSlideStrip({ run, comman
   const readStrip = useCallback((id: string) => client.access!('proposalSlideStrip', id), [client, view]);
   const loadProposalSlide = useCallback((slideId: string) => peerlessProposalFrameSource(run, proposalId!, slideId), [run, proposalId, view]);
   return <div data-pptx-slide-strip="" style={horizontal ? { ...styles.strip, ...styles.horizontalStrip } : styles.strip}>
-    <aside ref={strip} style={horizontal ? styles.horizontalThumbnails : styles.verticalThumbnails} aria-label={t('slides.panelLabel')}>
+    <aside ref={strip} style={horizontal ? styles.horizontalThumbnails : styles.verticalThumbnails} aria-label={t('slides.panelLabel')}
+      onPaste={(event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        const focused = (event.currentTarget.getRootNode() as Document | ShadowRoot).activeElement;
+        if (event.defaultPrevented || !target || !event.currentTarget.contains(target) ||
+          !focused?.matches('button[data-slide-id]') || !event.currentTarget.contains(focused) || pluginEventStore(event.nativeEvent) ||
+          [target, focused].some((element) => inPluginChrome(element) || element.closest('textarea, input, select, [contenteditable]')) ||
+          takeClipboardGesture(focused) !== null) return;
+        onPicturePaste?.(event.nativeEvent);
+      }}>
       {proposalId && onPreviewSlide ? <AsyncProposalSlideStrip id={proposalId} read={readStrip}
         load={loadProposalSlide} fontCoverage={run.fontCoverage?.thumbnails}
         selectedSlideId={previewSlideId ?? view.active} onSelect={onPreviewSlide} horizontal={horizontal} activeButtonRef={revealSlide} />

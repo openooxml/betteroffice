@@ -43,7 +43,8 @@ wb.save_path("budget-out.xlsx")
 
 This prints `42.0` and `SUM(B1:B2)`. Editing a cell recalculates its dependents;
 other cells retain their cached results. Use `Workbook.open_recalculated` or
-`recalculate()` to evaluate the whole workbook.
+`recalculate()` to evaluate the whole workbook. `Workbook.new()` starts a
+workbook with one empty sheet, `Sheet1`.
 
 Cell values are returned as `None`, `float`, `str`, `bool`, or `CellError`. Errors
 remain distinct from text values such as the string `"#DIV/0!"`.
@@ -139,6 +140,27 @@ DOCX files while preserving unsupported package content.
 fonts and any registered with `register_font`; `render_display_list_png` renders a
 page from an existing layout.
 
+`read_pages` tells what stands on each page without drawing it: text, tables,
+pictures and chart values, with header, footer and notes in their own fields.
+
+```python
+from betteroffice_docx import Document
+
+document = Document.open_path("report.docx")
+pages = document.read_pages(start=0, limit=10)
+print(pages.page_count)
+for page in pages:
+    print(page.index, page.text)
+    for chart in page.charts:
+        print(chart.title, chart.categories, [series.values for series in chart.series])
+```
+
+Every call lays the whole document out once, so read the pages you need in one call.
+A font that is neither bundled nor registered is measured with another one, which can
+move page breaks. Each call then gives one `RuntimeWarning` that names the missing fonts;
+`register_font` adds them. Symbol and maths fonts, such as Symbol, Wingdings and Cambria
+Math, are not named.
+
 `export_structured` returns anchored content in the shared camelCase schema;
 `export_markdown` renders Markdown:
 
@@ -150,6 +172,8 @@ content = document.export_structured(revision_view="accepted", stories=["body", 
 markdown = document.export_markdown(revision_view="markup")["markdown"]
 ```
 
+Text inlines keep the stored `text` for offsets. When a symbol font changes
+what a reader sees, Markdown uses the inline's `displayText`.
 Omitted and unsupported content is listed in `diagnostics`; unusable limits raise
 `ExportError`. Python exports do not generate page maps; the JavaScript
 packages attach them from a layout of the current document.
@@ -191,6 +215,8 @@ structured content or Markdown with the version it was read at, and
 `export_pptx_structured(data)` reads bytes as a snapshot. Records carry anchors
 and source provenance, hidden slides and shapes, notes and comments are keyword
 options, and every omission is listed in `diagnostics`.
+When a symbol font changes what a reader sees, Markdown uses the run's
+`displayText`.
 
 `comments()` returns the deck's comments, and `comment_flavor` identifies the
 legacy or modern format. Modern comments support replies and resolved status in

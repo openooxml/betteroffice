@@ -8,6 +8,7 @@
 //! in that same transaction.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -883,6 +884,7 @@ fn validate_fragment_segment(
                     "{detail} text must be non-empty without line breaks"
                 )));
             }
+            let text = super::text::xml_text(text);
             let mut merged = attrs;
             if let Some(format) = object.get("format") {
                 let map = format
@@ -903,8 +905,8 @@ fn validate_fragment_segment(
                         lowered
                             .get("complexScript")
                             .or_else(|| merged.get("complexScript")),
-                        text,
-                        (0, utf16_len(text)),
+                        &text,
+                        (0, utf16_len(&text)),
                     );
                     lowered.insert(Arc::from("fontFamily"), fonts);
                 }
@@ -916,8 +918,11 @@ fn validate_fragment_segment(
                     }
                 }
             }
+            if text.is_empty() {
+                return Ok(None);
+            }
             Ok(Some(FragmentSegment::Text(FragmentText {
-                text: text.to_owned(),
+                text: text.into_owned(),
                 attrs: merged,
             })))
         }
@@ -1069,6 +1074,63 @@ fn omitted_columns(row: &RowData, key: &str) -> OpResult<usize> {
         return Err(invalid(format!("invalid {key}")));
     }
     Ok(count as usize)
+}
+
+fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
+    let mut ends = vec![0; rows];
+    for anchor in anchors {
+        for end in &mut ends[anchor.row..anchor.row + anchor.rowspan] {
+            *end = (*end).max(anchor.column + anchor.colspan);
+        }
+    }
+    ends
+}
+
+fn resize_omissions(
+    row: &mut RowData,
+    end: usize,
+    range: Range<usize>,
+    replacement: usize,
+    grid: &[Any],
+) -> OpResult<()> {
+    let skips = [
+        ("gridBefore", "widthBefore", 0),
+        ("gridAfter", "widthAfter", end),
+    ];
+    for (key, width, start) in skips {
+        let count = omitted_columns(row, key)?;
+        let left = range.start.max(start);
+        let overlap = range.end.min(start + count).saturating_sub(left);
+        if overlap == 0 || (replacement > 0 && overlap != range.len()) {
+            continue;
+        }
+        let count = count - overlap + replacement;
+        let mut fmt = match row.tr_pr.remove("_originalFormatting") {
+            Some(Any::Map(map)) => (*map).clone(),
+            _ => HashMap::new(),
+        };
+        row.tr_pr.remove(key);
+        let measurement = row.tr_pr.remove(width).or(fmt.remove(width));
+        fmt.remove(key);
+        if count > 0 {
+            fmt.insert(key.to_owned(), Any::Number(count as f64));
+            // A split leaves the omission as wide as it was, a deletion does not.
+            if let Some(Any::Map(mut value)) = measurement
+                && (replacement > 0 || value.get("type") != Some(&Any::from("pct")))
+            {
+                if value.get("type") == Some(&Any::from("dxa")) {
+                    let first = start.min(range.start);
+                    let widths = &grid[first..first + count];
+                    let sum = widths.iter().filter_map(|w| any_number(Some(w))).sum();
+                    Arc::make_mut(&mut value).insert("value".to_owned(), Any::Number(sum));
+                }
+                fmt.insert(width.to_owned(), Any::Map(value));
+            }
+        }
+        row.tr_pr
+            .insert("_originalFormatting".into(), to_any_map(fmt));
+    }
+    Ok(())
 }
 
 fn anchors(data: &TableData) -> OpResult<(Vec<CellAnchor>, usize)> {
@@ -1338,7 +1400,7 @@ fn story_ids<T: ReadTxn>(txn: &T) -> HashSet<String> {
     ids
 }
 
-fn bare_story_id(id: &str) -> &str {
+pub(crate) fn bare_story_id(id: &str) -> &str {
     let Some((bare, client)) = id.rsplit_once('~') else {
         return id;
     };
@@ -1570,6 +1632,155 @@ fn append_story(txn: &mut TransactionMut<'_>, destination: &TextRef, chunks: &[S
             }
         }
     }
+}
+
+/// Paragraph properties a merge may drop with an empty paragraph. Numbering, revisions and
+/// unknown properties are not among them.
+fn presentation_only(key: &str) -> bool {
+    matches!(
+        key,
+        "defaultTextFormatting"
+            | "hangingIndent"
+            | "lineSpacing"
+            | "lineSpacingRule"
+            | "spaceAfter"
+            | "spaceBefore"
+            | "spacingExplicit"
+            | "widowControl"
+            | "alignment"
+            | "pStyle"
+            | "styleId"
+            | "indentLeft"
+            | "indentRight"
+            | "indentFirstLine"
+            | "contextualSpacing"
+            | "keepNext"
+            | "keepLines"
+            | "snapToGrid"
+            | "tabs"
+            | "cnfStyle"
+            | "beforeAutospacing"
+            | "afterAutospacing"
+            | "bidi"
+            | "spaceBeforeLines"
+            | "spaceAfterLines"
+            | "suppressAutoHyphens"
+            | "indentLeftChars"
+            | "indentRightChars"
+            | "indentFirstLineChars"
+            | "hangingIndentChars"
+            | "textAlignment"
+            | "adjustRightInd"
+            | "autoSpaceDE"
+            | "autoSpaceDN"
+    )
+}
+
+fn plain_run(value: &Any) -> bool {
+    matches!(value, Any::Map(run) if run.keys().all(|key| matches!(key.as_str(),
+        "language" | "bold" | "italic" | "color" | "fontSize" | "fontFamily" | "fonts"
+        | "boldCs" | "italicCs" | "fontSizeCs" | "styleId" | "rtl" | "cs" | "noProof"
+        | "strike" | "doubleStrike" | "smallCaps" | "allCaps" | "kerning" | "underline"
+        | "spacing" | "highlight" | "fontFamilyCs" | "characterSpacing"
+    )))
+}
+
+fn plain_paragraph_format(value: &Out) -> bool {
+    matches!(value, Out::Any(Any::Map(fields)) if fields.iter().all(|(key, value)| {
+        presentation_only(key) || (key == "runProperties" && plain_run(value))
+    }))
+}
+
+/// The written width of a cell in twips. One in percent, which a cell without a written width
+/// also has, is left as it is.
+fn written_width(cell: &CellData) -> Option<f64> {
+    let twips = cell.tc_pr.get("widthType") == Some(&Any::from("dxa"));
+    any_number(cell.tc_pr.get("width")).filter(|width| twips && *width > 0.0)
+}
+
+/// Leaves a piece of a split cell its columns' share of the written width.
+fn share_written_width(piece: &mut CellAnchor, grid: &[Any], split: Range<usize>) {
+    let sum = |columns: Range<usize>| -> Option<f64> {
+        let widths = grid.get(columns)?.iter();
+        widths
+            .map(|width| any_number(Some(width)).filter(|width| *width > 0.0))
+            .sum()
+    };
+    let end = piece.column + piece.colspan;
+    if let Some(width) = written_width(&piece.cell)
+        && let Some(whole) = sum(split.clone())
+        && let Some(left) = sum(split.start..piece.column)
+        && let Some(right) = sum(split.start..end)
+    {
+        let share = (width * right / whole).round() - (width * left / whole).round();
+        piece
+            .cell
+            .tc_pr
+            .insert("width".to_owned(), Any::Number(share.max(1.0)));
+    }
+}
+
+/// The stories a comment or a raw inline mark points into.
+fn anchored_stories<T: ReadTxn>(txn: &T) -> HashSet<String> {
+    let mut stories = HashSet::new();
+    let mut add = |anchor: &Any| {
+        if let Any::Map(fields) = anchor
+            && let Some(Any::String(story)) = fields.get("story")
+        {
+            stories.insert(story.to_string());
+        }
+    };
+    if let Some(comments) = txn.get_map(crate::COMMENTS) {
+        for (_, value) in comments.iter(txn) {
+            if let Out::YMap(comment) = value
+                && let Some(Out::Any(Any::Array(anchors))) = comment.get(txn, "anchors")
+            {
+                anchors.iter().for_each(&mut add);
+            }
+        }
+    }
+    if let Some(marks) = txn.get_map(crate::RAW_INLINES) {
+        for (_, value) in marks.iter(txn) {
+            if let Out::Any(mark) = value {
+                add(&mark);
+            }
+        }
+    }
+    stories
+}
+
+/// The ID of the paragraph of a cell story that is only the empty one every cell needs.
+fn blank_cell_paragraph<T: ReadTxn>(story: &TextRef, txn: &T) -> Option<String> {
+    if story.len(txn) != 1 {
+        return None;
+    }
+    let diffs = story.diff(txn, YChange::identity);
+    let diff = diffs.first()?;
+    let Out::YMap(map) = &diff.insert else {
+        return None;
+    };
+    let plain = diff
+        .attributes
+        .as_ref()
+        .is_none_or(|attrs| attrs.is_empty())
+        && is_pilcrow(map, txn)
+        && map.iter(txn).all(|(key, value)| {
+            is_identity_key(key)
+                || presentation_only(key)
+                || (key == "_originalFormatting" && plain_paragraph_format(&value))
+                || (key == "_originalRunBoundaries" && only_empty_runs(&value))
+        });
+    plain.then(|| map_string(map, txn, PARA_ID).unwrap_or_default())
+}
+
+fn only_empty_runs(value: &Out) -> bool {
+    matches!(value, Out::Any(Any::Array(runs)) if runs.iter().all(|run| {
+        matches!(run, Any::Map(fields)
+            if matches!(fields.get("text"), Some(Any::String(text)) if text.is_empty())
+                && fields.iter().all(|(key, value)| {
+                    key == "text" || (key == "formatting" && plain_run(value))
+                }))
+    }))
 }
 
 fn ensure_grid(data: &mut TableData, columns: usize) {
@@ -2358,7 +2569,18 @@ impl EditingDoc {
         } else {
             target.row
         };
-        let template_row = target.row.min(data.rows.len() - 1);
+        let skips = |row: usize| -> OpResult<[usize; 2]> {
+            let row = &data.rows[row];
+            Ok([
+                omitted_columns(row, "gridBefore")?,
+                omitted_columns(row, "gridAfter")?,
+            ])
+        };
+        let mut template_row = target.row.min(data.rows.len() - 1);
+        if after && skips(template_row)? != [0, 0] {
+            template_row = boundary - 1;
+        }
+        let [skip_before, skip_after] = skips(template_row)?;
         let mut tr_pr = fresh_row_properties(data.rows[template_row].tr_pr.clone());
         tr_pr.remove(TR_INS);
         tr_pr.remove(TR_DEL);
@@ -2385,7 +2607,7 @@ impl EditingDoc {
             }
         }
 
-        for column in 0..columns {
+        for column in skip_before..columns - skip_after {
             let covered_by_crossing_span = cell_anchors.iter().any(|anchor| {
                 anchor.row < boundary
                     && boundary < anchor.row + anchor.rowspan
@@ -2605,6 +2827,7 @@ impl EditingDoc {
         }
         let removed_columns = rect.right - rect.left;
         let (cell_anchors, _) = anchors(&data)?;
+        let ends = row_cell_ends(data.rows.len(), &cell_anchors);
         let mut kept = Vec::new();
         let mut deleted = Vec::new();
         for mut anchor in cell_anchors {
@@ -2626,9 +2849,23 @@ impl EditingDoc {
                 kept.push(anchor);
             }
         }
+        let remaining = row_cell_ends(data.rows.len(), &kept);
         data.rows = reconstruct_rows(data.rows, kept)?;
         ensure_grid(&mut data, columns);
         data.grid.drain(rect.left..rect.right);
+        for (i, end) in ends.into_iter().enumerate().rev() {
+            let row = &mut data.rows[i];
+            let skips = omitted_columns(row, "gridBefore")? + omitted_columns(row, "gridAfter")?;
+            if skips > 0 && end > 0 && remaining[i] == 0 {
+                data.rows.remove(i);
+            } else {
+                resize_omissions(row, end, rect.left..rect.right, 0, &data.grid)?;
+            }
+        }
+        if data.rows.is_empty() {
+            parent_story.remove_range(&mut txn, table_story_index, 1);
+            return receipt(locator, None, Vec::new(), deleted, Vec::new());
+        }
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), Vec::new(), deleted, Vec::new())
     }
@@ -2694,11 +2931,34 @@ impl EditingDoc {
             .skip(1)
             .map(|anchor| anchor.cell.story.clone())
             .collect();
+        let anchored = anchored_stories(&txn);
+        let mut blank = HashMap::new();
+        for id in selected.iter().map(|anchor| &anchor.cell.story) {
+            let story = story_ref(&txn, id).map_err(OpError::from)?;
+            if !anchored.contains(id)
+                && let Some(paragraph) = blank_cell_paragraph(&story, &txn)
+            {
+                blank.insert(id.clone(), paragraph);
+            }
+        }
+        if !blank.is_empty()
+            && let Some(source) = self.source_index()
+        {
+            source.retain_modelled(&mut blank);
+        }
+        let blank_target = blank.contains_key(&target.cell.story);
         let mut sources = Vec::new();
         let mut offsets = HashMap::new();
-        let mut offset = destination.len(&txn);
+        let mut offset = if blank_target {
+            0
+        } else {
+            destination.len(&txn)
+        };
         for source in selected.iter().skip(1) {
             let source_story = story_ref(&txn, &source.cell.story).map_err(OpError::from)?;
+            if blank.contains_key(&source.cell.story) {
+                continue;
+            }
             sources.push(snapshot_story(&source_story, &txn)?);
             offsets.insert(source.cell.story.clone(), offset);
             offset = offset
@@ -2706,6 +2966,9 @@ impl EditingDoc {
                 .ok_or_else(|| invalid("merged story exceeds the length limit"))?;
         }
         let comments = merged_comments(&txn, &offsets)?;
+        if blank_target && !sources.is_empty() {
+            destination.remove_range(&mut txn, 0, 1);
+        }
         for chunks in sources {
             append_story(&mut txn, &destination, &chunks);
         }
@@ -2725,6 +2988,12 @@ impl EditingDoc {
         survivor.column = rect.left;
         survivor.rowspan = rect.bottom - rect.top;
         survivor.colspan = rect.right - rect.left;
+        let top_row = selected.iter().filter(|anchor| anchor.row == rect.top);
+        let widths = top_row.map(|anchor| written_width(&anchor.cell));
+        if let Some(width) = widths.sum::<Option<f64>>() {
+            let tc_pr = &mut survivor.cell.tc_pr;
+            tc_pr.insert("width".to_owned(), Any::Number(width));
+        }
         data.rows = reconstruct_rows(data.rows, kept)?;
         write_table(&mut txn, &table, &data);
         let mut receipt = receipt(locator, Some(&data), Vec::new(), deleted, Vec::new())?;
@@ -2783,6 +3052,7 @@ impl EditingDoc {
         let delta_columns = requested_columns - target.colspan;
         let target_row_end = target.row + target.rowspan;
         let target_column_end = target.column + target.colspan;
+        let ends = row_cell_ends(data.rows.len(), &cell_anchors);
         let mut next_anchors =
             Vec::with_capacity(cell_anchors.len() - 1 + requested_rows * requested_columns);
         for (index, mut anchor) in cell_anchors.into_iter().enumerate() {
@@ -2799,10 +3069,14 @@ impl EditingDoc {
             if anchor.column >= target_column_end {
                 anchor.column += delta_columns;
             }
-            if delta_rows > 0 && row_intersects && !column_intersects {
+            if delta_rows > 0 && row_intersects && row_end >= target_row_end && !column_intersects {
                 anchor.rowspan += delta_rows;
             }
-            if delta_columns > 0 && column_intersects && !row_intersects {
+            if delta_columns > 0
+                && column_intersects
+                && column_end >= target_column_end
+                && !row_intersects
+            {
                 anchor.colspan += delta_columns;
             }
             next_anchors.push(anchor);
@@ -2860,19 +3134,43 @@ impl EditingDoc {
             .collect();
 
         ensure_grid(&mut data, existing_columns);
-        let split_width: f64 = data.grid[target.column..target_column_end]
-            .iter()
-            .filter_map(|width| any_number(Some(width)))
-            .sum();
-        let segment_width = (split_width / requested_columns as f64).floor();
-        let remainder = split_width - segment_width * requested_columns as f64;
-        let replacement = (0..requested_columns)
-            .map(|index| {
-                Any::Number(segment_width + if (index as f64) < remainder { 1.0 } else { 0.0 })
-            })
-            .collect::<Vec<_>>();
-        data.grid
-            .splice(target.column..target_column_end, replacement);
+        // Keep as many existing borders as possible while allowing one twip per segment.
+        if delta_columns > 0 {
+            let last = target_column_end - 1;
+            let mut first = last;
+            let mut count = delta_columns + 1;
+            let mut width = any_number(Some(&data.grid[last])).unwrap_or_default();
+            while first > target.column && width.round() < count as f64 {
+                first -= 1;
+                count += 1;
+                width += any_number(Some(&data.grid[first])).unwrap_or_default();
+            }
+            let width = width.round().max(count as f64);
+            let segment = (width / count as f64).floor();
+            let remainder = width - segment * count as f64;
+            let replacement = (0..count).map(|index| {
+                Any::Number(segment + if (index as f64) < remainder { 1.0 } else { 0.0 })
+            });
+            data.grid.splice(first..target_column_end, replacement);
+            for (i, end) in ends.into_iter().enumerate() {
+                let i = if i < target_row_end {
+                    i
+                } else {
+                    i + delta_rows
+                };
+                let range = last..target_column_end;
+                resize_omissions(&mut data.rows[i], end, range, delta_columns + 1, &data.grid)?;
+            }
+        }
+        for anchor in &mut next_anchors {
+            if requested_columns > 1
+                && (target.row..target.row + requested_rows).contains(&anchor.row)
+                && (target.column..target.column + requested_columns).contains(&anchor.column)
+            {
+                let split = target.column..target_column_end + delta_columns;
+                share_written_width(anchor, &data.grid, split);
+            }
+        }
         data.rows = reconstruct_rows(data.rows, next_anchors)?;
         anchors(&data)?;
         for story_id in &created {
@@ -3376,6 +3674,224 @@ mod tests {
                 .map(|paragraph| paragraph.text.as_str())
                 .collect::<Vec<_>>(),
             ["A", "B", "C", "D"]
+        );
+    }
+
+    fn offset_xml(before: usize, after: usize, leading: i32, trailing: i32) -> String {
+        let mut counts = String::new();
+        let mut widths = String::new();
+        let sides = [("Before", before, leading), ("After", after, trailing)];
+        for (side, count, width) in sides {
+            if count > 0 {
+                counts.push_str(&format!(r#"<w:grid{side} w:val="{count}"/>"#));
+                widths.push_str(&format!(r#"<w:w{side} w:w="{width}" w:type="dxa"/>"#));
+            }
+        }
+        if counts.is_empty() {
+            return String::new();
+        }
+        format!("<w:trPr>{counts}{widths}</w:trPr>")
+    }
+
+    fn offset_table(before: usize, after: usize, cells: usize) -> EditingDoc {
+        let widths = [1000, 2000, 3000, 4000];
+        let grid: String = widths
+            .iter()
+            .map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#))
+            .collect();
+        let leading = widths[..before].iter().sum();
+        let trailing = widths[4 - after..].iter().sum();
+        let props = offset_xml(before, after, leading, trailing);
+        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid><w:tr>{}</w:tr>\
+             <w:tr>{props}{}</w:tr></w:tbl>",
+            tc.repeat(4),
+            tc.repeat(cells),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc
+    }
+
+    fn row_properties_xml(doc: &EditingDoc, row: usize) -> String {
+        let value = table_value(doc).2[row]["trPr"]["_originalFormatting"].clone();
+        let fmt: Option<docx_parse::formatting::TableRowFormatting> =
+            serde_json::from_value(value).unwrap();
+        docx_parse::serializer::serialize_table_row_formatting(fmt.as_ref(), None, None)
+    }
+
+    #[test]
+    fn insert_row_keeps_only_explicit_grid_offsets() {
+        for (before, after, cells) in [(1, 0, 3), (0, 1, 3), (1, 1, 2), (0, 0, 4), (0, 0, 2)] {
+            for below in [false, true] {
+                let doc = offset_table(before, after, cells);
+                let receipt = doc.insert_row(&direct(), &cell(1, 1), below).unwrap();
+                assert_eq!(receipt.columns, 4);
+                assert_eq!(receipt.created_story_ids.len(), 4 - before - after);
+                let xml = row_properties_xml(&doc, if below { 2 } else { 1 });
+                assert_eq!(xml, offset_xml(before, after, 1000, 4000));
+            }
+        }
+    }
+
+    #[test]
+    fn insert_row_below_a_merged_cell_takes_the_offsets_of_the_row_above_it() {
+        let tc = |merge: &str| format!("<w:tc><w:tcPr>{merge}</w:tcPr><w:p/></w:tc>");
+        let (start, more) = (tc(r#"<w:vMerge w:val="restart"/>"#), tc("<w:vMerge/>"));
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}{}{start}</w:tr>\
+             <w:tr>{}{more}{start}</w:tr><w:tr>{}{}{more}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(3),
+            offset_xml(0, 1, 0, 1000),
+            tc(""),
+            tc(""),
+            tc(""),
+            tc(""),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let receipt = doc.insert_row(&direct(), &cell(0, 1), true).unwrap();
+        assert_eq!((receipt.rows, receipt.columns), (4, 3));
+        assert_eq!(receipt.created_story_ids.len(), 2);
+        assert_eq!(row_properties_xml(&doc, 2), "");
+    }
+
+    #[test]
+    fn delete_column_shrinks_only_overlapping_grid_offsets() {
+        for (before, after, left, right, leading, trailing) in [
+            (1, 1, 0, 0, 0, 1),
+            (1, 1, 3, 3, 1, 0),
+            (1, 1, 1, 1, 1, 1),
+            (2, 0, 1, 2, 1, 0),
+            (0, 2, 1, 2, 0, 1),
+        ] {
+            let doc = offset_table(before, after, 2);
+            let range = TableRange::new(cell(0, left), cell(0, right));
+            let receipt = doc.delete_column(&direct(), &range).unwrap();
+            assert_eq!(receipt.columns, 4 - (right - left + 1));
+            let xml = row_properties_xml(&doc, 1);
+            assert_eq!(xml, offset_xml(leading, trailing, 1000, 4000));
+        }
+    }
+
+    #[test]
+    fn split_cell_grid_expands_offsets_in_other_rows() {
+        for (row, column, before, after) in [(0, 0, 3, 1), (0, 3, 1, 3), (1, 1, 1, 1)] {
+            let doc = offset_table(1, 1, 2);
+            let receipt = doc
+                .split_cell_grid(&direct(), &cell(row, column), Some(2), Some(3))
+                .unwrap();
+            assert_eq!(receipt.columns, 6);
+            let xml = row_properties_xml(&doc, 2);
+            assert_eq!(xml, offset_xml(before, after, 1000, 4000));
+        }
+    }
+
+    #[test]
+    fn delete_column_drops_an_empty_offset_row_but_keeps_a_merge_continuation() {
+        for merged in [false, true] {
+            let doc = offset_table(1, 1, 2);
+            if merged {
+                doc.merge_cells(&direct(), &TableRange::new(cell(0, 1), cell(1, 1)))
+                    .unwrap();
+            }
+            let range = TableRange::new(cell(0, if merged { 2 } else { 1 }), cell(0, 2));
+            let receipt = doc.delete_column(&direct(), &range).unwrap();
+            assert_eq!(receipt.rows, if merged { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn undo_restores_the_offset_row_a_column_deletion_removed() {
+        let doc = offset_table(1, 1, 2);
+        doc.insert_text(
+            &direct(),
+            Position::new("body:t0:r1c1", 0),
+            "Kept",
+            crate::FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let state = || {
+            (
+                project_story(&doc, "body").unwrap(),
+                doc.story_ids_for_test(),
+            )
+        };
+        let before = state();
+        let mut undo = doc.undo_manager();
+        let range = TableRange::new(cell(0, 1), cell(0, 2));
+        assert_eq!(doc.delete_column(&direct(), &range).unwrap().rows, 1);
+        let after = state();
+        assert!(undo.undo());
+        assert_eq!(state(), before);
+        assert_eq!(doc.paragraphs("body:t0:r1c1").unwrap()[0].text, "Kept");
+        assert!(undo.redo());
+        assert_eq!(state(), after);
+    }
+
+    #[test]
+    fn delete_column_removes_a_table_whose_rows_all_lose_their_cells() {
+        let row = format!(
+            "<w:tr>{}<w:tc><w:tcPr/><w:p/></w:tc></w:tr>",
+            offset_xml(1, 0, 1000, 0)
+        );
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid>{}</w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(2),
+            row.repeat(2),
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let state = || {
+            (
+                project_story(&doc, "body").unwrap(),
+                doc.story_ids_for_test(),
+            )
+        };
+        let before = state();
+        let mut undo = doc.undo_manager();
+        let range = TableRange::new(cell(0, 1), cell(0, 1));
+        assert!(doc.delete_column(&direct(), &range).unwrap().deleted_table);
+        assert_ne!(state(), before);
+        assert!(undo.undo());
+        assert_eq!(state(), before);
+    }
+
+    #[test]
+    fn delete_column_leaves_no_outdated_percentage_width() {
+        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr>{}{tc}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/>"#.repeat(3),
+            tc.repeat(3),
+            r#"<w:trPr><w:gridBefore w:val="2"/><w:wBefore w:w="3333" w:type="pct"/></w:trPr>"#,
+        );
+        let doc = EditingDoc::new(73);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let range = TableRange::new(cell(0, 0), cell(0, 0));
+        doc.delete_column(&direct(), &range).unwrap();
+        assert_eq!(
+            row_properties_xml(&doc, 1),
+            r#"<w:trPr><w:gridBefore w:val="1"/></w:trPr>"#
+        );
+    }
+
+    #[test]
+    fn splitting_a_cell_keeps_the_percentage_width_of_skipped_columns() {
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr>{}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="1000"/><w:gridCol w:w="2000"/>"#,
+            r#"<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc>"#,
+            r#"<w:trPr><w:gridAfter w:val="1"/><w:wAfter w:w="3333" w:type="pct"/></w:trPr><w:tc><w:p/></w:tc>"#,
+        );
+        let doc = EditingDoc::new(76);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc.split_cell_grid(&direct(), &cell(0, 0), Some(1), Some(3))
+            .unwrap();
+        assert_eq!(
+            row_properties_xml(&doc, 1),
+            r#"<w:trPr><w:gridAfter w:val="2"/><w:wAfter w:w="3333" w:type="pct"/></w:trPr>"#
         );
     }
 
@@ -4041,6 +4557,34 @@ mod tests {
         yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
     }
 
+    #[test]
+    fn splitting_a_merged_cell_further_keeps_the_borders_of_the_other_rows() {
+        let row = "<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid>{}</w:tbl>",
+            r#"<w:gridCol w:w="1000"/><w:gridCol w:w="3000"/><w:gridCol w:w="5000"/>"#,
+            row.repeat(3)
+        );
+        let doc = EditingDoc::new(75);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc.merge_cells(&direct(), &TableRange::new(cell(0, 0), cell(1, 1)))
+            .unwrap();
+        let split = doc
+            .split_cell_grid(&direct(), &cell(0, 0), Some(3), Some(3))
+            .unwrap();
+        assert_eq!((split.rows, split.columns), (4, 4));
+        let (_, grid, rows) = table_value(&doc);
+        assert_eq!(grid, serde_json::json!([1000, 1500, 1500, 5000]));
+        let spans = |row: usize, key: &str| -> Vec<Value> {
+            let cells = rows[row]["cells"].as_array().unwrap().iter();
+            cells.map(|cell| cell["tcPr"][key].clone()).collect()
+        };
+        assert_eq!(spans(3, "colspan"), [1, 2, 1]);
+        assert_eq!(spans(0, "rowspan"), [1, 1, 1, 1]);
+        assert_eq!(spans(1, "rowspan"), [1, 1, 1, 2]);
+        yrs_doc_to_layout_blocks(&doc, "body", &RenderEnv::default()).unwrap();
+    }
+
     fn row_source_attributes(doc: &EditingDoc) -> Vec<Option<Value>> {
         let payload = doc.table_payload(&TableLocator::new("body", 0)).unwrap();
         let rows = serde_json::to_value(&payload["rows"]).unwrap();
@@ -4466,6 +5010,27 @@ mod tests {
         );
         assert_eq!(project_story(doc, "body").unwrap(), before);
         assert_eq!(doc.story_ids_for_test(), stories);
+    }
+
+    #[test]
+    fn fragment_filters_text_before_inserting_cell_runs() {
+        let doc = fragment_doc();
+        let mut undo = doc.undo_manager();
+        let fragment = fragment_table(vec![
+            fragment_cell("A\u{1}\u{c}😀\u{ffff}"),
+            fragment_cell("\u{8}\u{fffe}"),
+        ]);
+        let receipt = doc
+            .insert_table_fragment(&direct(), Position::new("body", 0), &fragment)
+            .unwrap();
+        let cells = &receipt.created_story_ids;
+        assert_eq!(fragment_texts(&doc, &cells[0]), ["A😀"]);
+        assert_eq!(doc.story_len(&cells[0]).unwrap(), 4);
+        assert!(fragment_texts(&doc, &cells[1]).is_empty());
+        assert_eq!(doc.story_len(&cells[1]).unwrap(), 1);
+        assert!(undo.undo());
+        assert_eq!(doc.story_ids_for_test(), ["body"]);
+        assert_fragment_refused(&doc, &fragment_table(vec![fragment_cell("a\u{b}b")]));
     }
 
     #[test]

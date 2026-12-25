@@ -15,7 +15,7 @@ pub struct SnapshotGraphBuilder {
     reverse_growth: MapGrowth<SheetId, SheetEdges>,
     volatile_growth: SetGrowth<NodeKey>,
     spills_growth: MapGrowth<NodeKey, CellRange>,
-    spill_sheets_growth: MapGrowth<SheetId, Vec<(NodeKey, CellRange)>>,
+    spill_sheets_growth: MapGrowth<SheetId, SheetSpills>,
     asts_growth: MapGrowth<String, Arc<Expr>>,
     migrated_entries: usize,
     phase: u8,
@@ -384,8 +384,16 @@ impl SnapshotGraphBuilder {
                         continue;
                     };
                     if self.table.is_none() {
+                        let style = table
+                            .created
+                            .as_ref()
+                            .and_then(|created| created.style.as_ref());
                         let bytes = admit(
-                            table.name.len().saturating_add(size_of::<Table>()),
+                            table
+                                .name
+                                .len()
+                                .saturating_add(style.map_or(0, String::len))
+                                .saturating_add(size_of::<Table>()),
                             max_bytes,
                         )?;
                         let mut columns = Vec::new();
@@ -400,6 +408,7 @@ impl SnapshotGraphBuilder {
                             totals_rows: table.totals_rows,
                             columns,
                             style: Vec::new(),
+                            created: table.created.clone(),
                         });
                         self.column = 0;
                         return Ok((false, 1, bytes));
@@ -509,7 +518,8 @@ impl SnapshotGraphBuilder {
                                 .spills
                                 .pop_first()
                                 .ok_or_else(|| "snapshot spill edges are missing".to_owned())?;
-                            self.graph.spills_by_sheet.insert(sheet, edges.finish()?);
+                            let spills = self.graph.spills_by_sheet.entry(sheet).or_default();
+                            *spills.edges_mut() = edges.finish()?;
                         }
                         return Ok((false, 1, bytes));
                     }

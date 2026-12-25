@@ -270,6 +270,10 @@ type Note = { id: number; author: string; date: string; content: unknown[]; done
 const note = (id: number, text: string, extra: Partial<Note> = {}): Note => ({ id, author: 'A', date: '2026-01-01T00:00:00Z',
   content: [{ type: 'paragraph', formatting: {}, content: [{ type: 'run', formatting: {}, content: [{ type: 'text', text }] }] }], ...extra });
 
+/** The story units of `text`: a contents line shows its page number as one. */
+const units = (text: string) => text.replace(/\t42$/, '\t\uFFFC');
+const inserted = (selectedText: string) => ({ paraId: 'p', selectedText, paragraphText: units(selectedText), before: '', after: '' });
+
 function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mode?: 'viewing' } = {}) {
   const range = { story: 'body', start: { paraId: 'p', offset: 3 }, end: { paraId: 'p', offset: 7 } };
   const selection = { anchor: { story: 'body', paraId: 'p', offset: 7 }, focus: { story: 'body', paraId: 'p', offset: 3 } };
@@ -289,11 +293,12 @@ function sidebarFixture(options: { hostComments?: Note[]; readOnly?: boolean; mo
     request.kind === 'readRevisions' ? sites :
     request.kind === 'clipboardSlice' ? { text: siteText ?? sites.find(entry => entry.kind === 'deletion')?.preview ?? '' } :
     request.kind === 'searchText' ? { matches: sites.filter(entry => entry.kind === 'deletion' && !holdsObject && (siteText ?? entry.preview) === request.query)
-      .map(({ range: { story, start } }) => ({ story, paraId: start.paraId, start: start.offset })), carried: -1 } :
+      .map(({ range: { story, start } }) => ({ story, paraId: start.paraId, start: start.offset,
+        displayFrom: start.offset, displayTo: start.offset + units(request.query!).length })), carried: -1 } :
     request.kind === 'sidebar' ? { revisions: sites.map(entry => ({ key: `revision-${entry.revisionId}`, start: null })),
       trackedChanges: { entries: [{ type: 'replacement', text: 'newer', deletedText: 'old', from: 1, to: 9, revisionId: 9, insertionRevisionId: 10 }] } } :
-    request.kind === 'rawSelectionInfo' ? { selectedText: siteText ?? sites.find(entry => entry.kind === 'insertion' &&
-      entry.range.start.offset === (request.selection as typeof selection).anchor.offset)?.preview ?? '' } :
+    request.kind === 'rawSelectionInfo' ? inserted(siteText ?? sites.find(entry => entry.kind === 'insertion' &&
+      entry.range.start.offset === (request.selection as typeof selection).anchor.offset)?.preview ?? '') :
     request.kind === 'reviewTarget' ? projected.some(comment => comment.id === request.target!.id) ? { id: `n${request.target!.id}`, ranges: [range] } : null :
     request.kind === 'reviewSnapshot' ? { comments: [], uiComments: structuredClone(projected), commentIds: {}, frameEpoch: 1, layoutRevision: 1 } : null }));
   const submit = mock((intent: { kind: string; payload: { id?: string; body?: string; parentId?: string; patch?: { done: boolean }; ranges?: unknown; author?: string; expectVersion?: string } }) => {
@@ -378,6 +383,8 @@ test('a reply covers only the first unbroken run of changed text', async () => {
     [[site('deletion', 'ab', 1, 3)], 1, 3],
     [[site('deletion', long, 0, 80)], 0, 80],
     [[site('deletion', long, 0, 500)], 0, 500, 'x'.repeat(500)],
+    [[site('insertion', 'Intro\t42', 0, 7)], 0, 7],
+    [[site('deletion', 'Intro\t42', 0, 7)], 0, 7],
   ] as [Site[], number, number, string?][]) {
     const { controller, submit, track } = sidebarFixture();
     track(sites, text);
@@ -417,6 +424,7 @@ test('a reply to any other tracked change is refused with a message and adds not
     [[site('deletion', 'inner', 0, 1)]],
     [[site('deletion', 'x', 0, 1)], 'x', true],
     [[site('deletion', 'x'.repeat(80), 0, 95)], 'x'.repeat(94)],
+    [[site('insertion', 'inner', 0, 1)]],
     [[site('insertion', '', 0, 0)]],
   ] as [Site[], string?, boolean?][]) {
     const { controller, submit, events, track } = sidebarFixture();
