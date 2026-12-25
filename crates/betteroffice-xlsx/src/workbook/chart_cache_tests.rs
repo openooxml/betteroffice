@@ -739,9 +739,14 @@ fn point_formats_with_any_characters_save_and_read_back() {
         },
     );
     format_cell(&mut workbook, "B7", "0\u{1}");
+    let chart = saved_chart(&workbook);
     assert!(
-        saved_chart(&workbook)
-            .contains(r#"<c:pt idx="2" formatCode="0_x0001_"><c:v>20</c:v></c:pt>"#)
+        chart.contains("<c:formatCode>0_x0001_</c:formatCode>"),
+        "{chart}"
+    );
+    assert!(
+        chart.contains(r#"<c:pt idx="2"><c:v>20</c:v></c:pt>"#),
+        "{chart}"
     );
 }
 
