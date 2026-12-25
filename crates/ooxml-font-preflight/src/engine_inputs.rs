@@ -182,6 +182,10 @@ pub(crate) const XLSX: &[(&str, Answer, &[&str])] = &[
     ("pivotTable", NotPainted, &[]),
     ("pivotCacheRecords", NotPainted, &[]),
     ("xl/calcChain.xml", NotPainted, &[]),
+    ("xl/metadata.xml", NotPainted, &[]),
+    ("xl/richData/rdrichvalue.xml", NotPainted, &[]),
+    ("xl/richData/rdrichvaluestructure.xml", NotPainted, &[]),
+    ("xl/richData/richValueRel.xml", NotPainted, &[]),
 ];
 
 pub(crate) const DOCX: &[(&str, Answer, &[&str])] = &[

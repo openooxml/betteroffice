@@ -1,6 +1,7 @@
 //! charts anchored to a worksheet: where the drawing pins them to the grid and
 //! which ranges their `c:f` references name.
 
+use ooxml_drawingml::chart::{ChartShapeText, ChartUserShape};
 use serde::{Deserialize, Serialize};
 
 use crate::addr::{ColId, RowId};
@@ -180,19 +181,85 @@ pub struct PictureCrop {
     pub bottom: i64,
 }
 
-/// a raster picture (`xdr:pic`) a worksheet drawing anchors. Not held by the
+/// What a [`SheetPicture`] draws.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PictureContent {
+    /// `media` is the package path of the image part the blip embeds.
+    Image {
+        media: String,
+        crop: PictureCrop,
+    },
+    /// An image that is a cell's value, `size` pixels wide and high.
+    CellImage {
+        media: String,
+        size: (u32, u32),
+    },
+    /// Text boxes, shapes and lines, placed in fractions of the anchor's box.
+    Shapes(Vec<ChartUserShape>),
+    Control(SheetControl),
+    BoxPlot(BoxPlot),
+}
+
+/// A form control that holds a state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetControl {
+    /// An option button; a check box otherwise.
+    pub radio: bool,
+    /// `None` is a check box in its mixed state.
+    pub checked: Option<bool>,
+    /// The cell that holds the state.
+    pub link: Option<String>,
+    pub label: Option<ChartShapeText>,
+}
+
+/// A `cx:` box and whisker chart.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BoxPlot {
+    pub title: Option<String>,
+    pub series: Vec<BoxPlotSeries>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BoxPlotSeries {
+    pub name: Option<String>,
+    pub name_formula: Option<String>,
+    pub formula: Option<String>,
+    /// The cached values, for a formula that does not resolve.
+    pub values: Vec<f64>,
+    /// The group of each value: a box is drawn for each group.
+    pub category_formula: Option<String>,
+    pub categories: Vec<String>,
+    /// `#rrggbb`.
+    pub color: String,
+    /// Quartiles leave the median out of both halves.
+    pub exclusive: bool,
+    pub mean_marker: bool,
+    pub outliers: bool,
+}
+
+/// something a worksheet drawing anchors besides charts. Not held by the
 /// sheet: read from the source package when a frame is drawn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SheetPicture {
-    /// package path of the image part the blip embeds.
-    pub media: String,
+    pub content: PictureContent,
     /// package path of the `xdr:wsDr` part that anchors it.
     pub drawing: String,
     /// position among the drawing's anchors, as [`SheetChart::anchor_index`]
     /// counts them; the drawing stacks its anchors in this order.
     pub anchor_index: usize,
     pub anchor: ChartAnchor,
-    pub crop: PictureCrop,
+}
+
+impl SheetPicture {
+    /// package path of the image this draws, if it draws one.
+    pub fn media(&self) -> Option<&str> {
+        match &self.content {
+            PictureContent::Image { media, .. } | PictureContent::CellImage { media, .. } => {
+                Some(media)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

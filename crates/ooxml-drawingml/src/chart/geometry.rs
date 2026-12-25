@@ -10,6 +10,8 @@ use super::model::{ChartSpace, ChartUserShape};
 
 mod user_shapes;
 
+pub use user_shapes::plot_shapes_into;
+
 pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
 pub const CHART_TEXT_COLOR: &str = "#222222";

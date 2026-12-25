@@ -2,8 +2,10 @@
 //! every byte as attacker-controlled with depth and collection caps.
 
 mod axis;
+mod cell_pictures;
 mod chart;
 mod drawing_anchors;
+mod drawing_objects;
 mod facts_codec;
 mod formula;
 mod future_functions;
@@ -32,11 +34,12 @@ mod write;
 mod xml;
 
 pub use axis::SheetAxes;
+pub use cell_pictures::{CELL_PICTURE_PARTS, cell_picture_media, sheet_cell_pictures};
 pub use chart::{
     ChartMetadata, ChartRefresh, ChartRefreshPlan, ChartSeriesInfo, agreed_chart_bytes,
     chart_bytes, chart_metadata, chart_references, chart_space, chart_user_shapes,
     conflicting_drawing_anchor, edit_chart, edited_chart_space, is_unwritable_chart_reference,
-    preserved_chart_space,
+    preserved_chart_space, reference_values,
 };
 #[cfg(feature = "test-counters")]
 pub use chart::{chart_counters, chart_save_counters, reset_chart_counters};
@@ -65,7 +68,7 @@ pub use page_setup::{
     parse_page_setup, parse_print_ranges,
 };
 pub use patch::{keeps_source, keeps_source_conditional_formats};
-pub use pictures::sheet_pictures;
+pub use pictures::{picture_source_parts, sheet_pictures};
 #[doc(hidden)]
 pub use read::styles_part_name;
 pub use read::{

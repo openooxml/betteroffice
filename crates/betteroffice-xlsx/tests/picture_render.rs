@@ -1,6 +1,6 @@
 use betteroffice_xlsx::{
-    CalculationOptions, CellRange, DisplayList, DrawCmd, GridGeometry, Op, PrintMetrics, SheetId,
-    Viewport, Workbook,
+    CalculationOptions, CellRange, CellRef, DisplayList, DrawCmd, GridGeometry, Op, PrintMetrics,
+    SheetId, Viewport, Workbook,
 };
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -207,6 +207,189 @@ fn a_printed_page_draws_the_picture_anchored_inside_it() {
         images(&printed),
         [(x, y, geometry.col_x(3) - x, geometry.row_y(4) - y)]
     );
+}
+
+/// `package` with `cells` as the sheet's data and `parts` added or replaced.
+fn package_with(anchors: &str, cells: &str, extra: &[(&str, String)]) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&package(anchors)).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            let (head, rest) = text.split_once("<sheetData>").unwrap();
+            let (_, tail) = rest.split_once("</sheetData>").unwrap();
+            *bytes = format!("{head}<sheetData>{cells}</sheetData>{tail}").into_bytes();
+        }
+    }
+    for (name, text) in extra {
+        parts.retain(|(existing, _)| existing != name);
+        parts.push(((*name).to_owned(), text.clone().into_bytes()));
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+fn set(workbook: &mut Workbook, cell: &str, input: &str) {
+    workbook
+        .edit_cell(
+            SheetId(0),
+            CellRef::parse_a1(cell).unwrap(),
+            input,
+            CalculationOptions::default(),
+        )
+        .unwrap();
+}
+
+fn paths(workbook: &Workbook) -> Vec<DrawCmd> {
+    let list = workbook.display_list(&VIEWPORT).unwrap();
+    list.commands
+        .into_iter()
+        .filter(|command| matches!(command, DrawCmd::Path { .. }))
+        .collect()
+}
+
+#[test]
+fn a_check_box_shows_the_cell_it_is_linked_to() {
+    let anchor = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="a14"><xdr:twoCellAnchor>{}{}<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="3" name="C" hidden="1"><a:extLst><a:ext uri="u"><a14:compatExt xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" spid="s1"/></a:ext></a:extLst></xdr:cNvPr></xdr:nvSpPr><xdr:spPr/></xdr:sp></xdr:twoCellAnchor></mc:Choice></mc:AlternateContent>"#,
+        marker("from", 1, 1),
+        marker("to", 3, 4)
+    );
+    let bytes = package_with(
+        &anchor,
+        r#"<row r="1"><c r="A1" t="b"><v>1</v></c></row>"#,
+        &[
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                relationships(&[
+                    ("rIdDrawing", "drawing", "../drawings/drawing1.xml"),
+                    ("rIdVml", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+                ]),
+            ),
+            (
+                "xl/drawings/vmlDrawing1.vml",
+                r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="s1"><x:ClientData ObjectType="Checkbox"><x:FmlaLink>$A$1</x:FmlaLink></x:ClientData></v:shape></xml>"#.to_owned(),
+            ),
+        ],
+    );
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    assert_eq!(paths(&workbook).len(), 2);
+    set(&mut workbook, "A1", "FALSE");
+    assert_eq!(paths(&workbook).len(), 1);
+    set(&mut workbook, "A1", "TRUE");
+    let insert = Op::InsertRows {
+        sheet: SheetId(0),
+        at: 0,
+        count: 1,
+    };
+    workbook
+        .apply_ops(vec![insert], CalculationOptions::default())
+        .unwrap();
+    assert_eq!(paths(&workbook).len(), 2);
+}
+
+#[test]
+fn a_picture_in_a_cell_follows_its_cell_until_the_value_changes() {
+    let cells = r#"<row r="2"><c r="B2" t="e" vm="1"><v>#VALUE!</v></c></row><row r="3"><c r="B3" t="e"><v>#VALUE!</v></c></row>"#;
+    let bytes = package_with(
+        "",
+        cells,
+        &[
+            (
+                "xl/metadata.xml",
+                r#"<metadata><metadataTypes><metadataType name="XLRICHVALUE"/></metadataTypes><futureMetadata name="XLRICHVALUE"><bk><extLst><ext><rvb i="0"/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t="1" v="0"/></bk></valueMetadata></metadata>"#.to_owned(),
+            ),
+            (
+                "xl/richData/rdrichvalue.xml",
+                r#"<rvData><rv s="0"><v>0</v><v>5</v></rv></rvData>"#.to_owned(),
+            ),
+            (
+                "xl/richData/rdrichvaluestructure.xml",
+                r#"<rvStructures><s t="_localImage"><k n="_rvRel:LocalImageIdentifier" t="i"/><k n="CalcOrigin" t="i"/></s></rvStructures>"#.to_owned(),
+            ),
+            (
+                "xl/richData/richValueRel.xml",
+                format!(r#"<richValueRels xmlns:r="{DOC_RELS}"><rel r:id="rId1"/></richValueRels>"#),
+            ),
+            (
+                "xl/richData/_rels/richValueRel.xml.rels",
+                relationships(&[("rId1", "image", "../media/image1.png")]),
+            ),
+        ],
+    );
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    assert_eq!(workbook.media_bytes(MEDIA).unwrap(), red_png());
+    let [(_, before, width, height)] = images(&workbook.display_list(&VIEWPORT).unwrap())[..]
+    else {
+        panic!("expected one picture");
+    };
+    assert_eq!(width, height);
+    // A row inserted right below the cell must not stretch the picture.
+    for (at, moved) in [(2, 0.0), (0, geometry(&workbook).row_y(1))] {
+        workbook
+            .apply_ops(
+                vec![Op::InsertRows {
+                    sheet: SheetId(0),
+                    at,
+                    count: 1,
+                }],
+                CalculationOptions::default(),
+            )
+            .unwrap();
+        let [(_, y, _, same)] = images(&workbook.display_list(&VIEWPORT).unwrap())[..] else {
+            panic!("expected one picture");
+        };
+        assert_eq!((y, same), (before + moved, height));
+    }
+    set(&mut workbook, "B3", "7");
+    assert!(images(&workbook.display_list(&VIEWPORT).unwrap()).is_empty());
+
+    // The error below a deleted picture does not take the picture over.
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let delete = Op::DeleteRows {
+        sheet: SheetId(0),
+        at: 1,
+        count: 1,
+    };
+    workbook
+        .apply_ops(vec![delete], CalculationOptions::default())
+        .unwrap();
+    assert!(images(&workbook.display_list(&VIEWPORT).unwrap()).is_empty());
+}
+
+#[test]
+fn a_box_plot_follows_the_cells_a_defined_name_gives_it() {
+    let anchor = format!(
+        r#"<xdr:twoCellAnchor>{}{}<xdr:graphicFrame><a:graphic><a:graphicData><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="rIdBox"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor>"#,
+        marker("from", 1, 1),
+        marker("to", 6, 18)
+    );
+    let cells: String = (1..=9)
+        .map(|row| format!(r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c></row>"#))
+        .collect();
+    let bytes = package_with(
+        &anchor,
+        &cells,
+        &[
+            (
+                "xl/workbook.xml",
+                format!(
+                    r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC_RELS}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlchart.v1.0" hidden="1">Data!$A$1:$A$9</definedName></definedNames></workbook>"#
+                ),
+            ),
+            (
+                "xl/drawings/_rels/drawing1.xml.rels",
+                relationships(&[("rIdBox", "chartEx", "../charts/chartEx1.xml")]),
+            ),
+            (
+                "xl/charts/chartEx1.xml",
+                r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:f>_xlchart.v1.0</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#.to_owned(),
+            ),
+        ],
+    );
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    // The frame and the box, then an outlier too.
+    assert_eq!(paths(&workbook).len(), 2);
+    set(&mut workbook, "A9", "400");
+    assert_eq!(paths(&workbook).len(), 3);
 }
 
 #[test]

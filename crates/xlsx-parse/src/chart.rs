@@ -16,13 +16,15 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use ooxml_drawingml::chart::{
-    ChartSpace, ChartUserShape, ChartXml, parse_chart_space, parse_chart_user_shapes,
+    ChartSpace, ChartUserShape, ChartXml, ShapeFormula, ShapeFormulaItem, parse_chart_space,
+    parse_chart_user_shapes,
 };
 use ooxml_drawingml::{
     ColorTransform, ColorValue, Theme as DrawingTheme, parse_color_value,
     resolve_color_value_alpha, resolve_color_value_to_hex_with_theme,
     resolve_color_value_to_rgba_hex,
 };
+use ooxml_text::math::MathItem;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::numfmt::{builtin_format_code, format_value};
 use xlsx_model::sheet_qualifier::is_path_qualifier;
@@ -50,7 +52,7 @@ pub(crate) const NS_PACKAGE_RELATIONSHIPS: &str =
 /// classic `c:chartSpace`.
 const NS_CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 /// `cx:chartSpace`, whose reference syntax and caches are their own vocabulary.
-const NS_CHART_EX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
+pub(crate) const NS_CHART_EX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 /// The 2012 chart extensions, whose `f` and `sqref` hold more references: a
 /// data label range, the full range behind a filtered series.
 const NS_CHART_2012: &str = "http://schemas.microsoft.com/office/drawing/2012/chart";
@@ -580,22 +582,37 @@ fn names_a_foreign_vocabulary(part: &[u8]) -> bool {
 
 /// A chart element with the workbook theme bound to it, so scheme colors
 /// resolve against this workbook rather than the Office defaults.
-struct ChartNode<'a> {
+pub(crate) struct ChartNode<'a> {
     element: &'a Element,
     theme: &'a DrawingTheme,
+    /// The part `element` is read from, for an element read as markup.
+    source: Option<&'a Part>,
     children: Vec<ChartNode<'a>>,
 }
 
 impl<'a> ChartNode<'a> {
     fn new(element: &'a Element, theme: &'a DrawingTheme) -> Self {
+        Self::within(element, theme, None)
+    }
+
+    pub(crate) fn within(
+        element: &'a Element,
+        theme: &'a DrawingTheme,
+        source: Option<&'a Part>,
+    ) -> Self {
         Self {
             element,
             theme,
+            source,
             children: element
                 .child_elements()
-                .map(|child| ChartNode::new(child, theme))
+                .map(|child| ChartNode::within(child, theme, source))
                 .collect(),
         }
+    }
+
+    pub(crate) fn element(&self) -> &'a Element {
+        self.element
     }
 
     /// An `a:srgbClr`, `a:schemeClr`, `a:sysClr` or `a:prstClr` with its
@@ -655,6 +672,46 @@ impl ChartXml for ChartNode<'_> {
             resolve_color_value_to_hex_with_theme(Some(&color), Some(self.theme))
         }
     }
+
+    fn formula(&self, size_pt: f64) -> Option<ShapeFormula> {
+        let math = self.element.child_elements().next()?;
+        let markup = self.source?.element_markup(math).ok()?;
+        let layout = ooxml_text::math::layout_omml(&markup, size_pt as f32, true)?;
+        Some(ShapeFormula {
+            width: layout.width.into(),
+            ascent: layout.ascent.into(),
+            depth: layout.depth.into(),
+            items: layout
+                .items
+                .into_iter()
+                .map(|item| match item {
+                    MathItem::Glyph {
+                        text,
+                        x,
+                        y,
+                        size,
+                        width,
+                        italic,
+                        bold,
+                    } => ShapeFormulaItem::Text {
+                        text,
+                        x: x.into(),
+                        y: y.into(),
+                        size: size.into(),
+                        width: width.into(),
+                        italic,
+                        bold,
+                    },
+                    MathItem::Rule { x, y, w, h } => ShapeFormulaItem::Rule {
+                        x: x.into(),
+                        y: y.into(),
+                        w: w.into(),
+                        h: h.into(),
+                    },
+                })
+                .collect(),
+        })
+    }
 }
 
 fn preset_color(name: &str) -> Option<&'static str> {
@@ -682,7 +739,7 @@ fn scheme_slot(slot: &str) -> &str {
     }
 }
 
-fn drawing_theme(theme: &Theme) -> DrawingTheme {
+pub(crate) fn drawing_theme(theme: &Theme) -> DrawingTheme {
     const SLOTS: [&str; 12] = [
         "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5",
         "accent6", "hlink", "folHlink",
@@ -1617,6 +1674,34 @@ fn reference_inputs<'a>(
     })
 }
 
+/// The values of the cells `formula` names, row by row. `formula` is one area of `workbook` or a
+/// defined name for one; `owner` is the sheet an unqualified area is on.
+pub fn reference_values(
+    formula: &str,
+    workbook: &xlsx_model::Workbook,
+    owner: &str,
+) -> Option<Vec<CellValue>> {
+    let formula = workbook
+        .defined_names
+        .iter()
+        .find(|defined| defined.name.eq_ignore_ascii_case(formula.trim()))
+        .map_or(formula, |defined| defined.formula.as_str());
+    resolve_reference_with(
+        formula,
+        workbook,
+        owner,
+        MAX_CACHE_POINTS as usize,
+        ReferenceShape::Rectangular,
+        |sheet, at| {
+            sheet
+                .cell(at)
+                .map(|cell| cell.value.clone())
+                .unwrap_or_default()
+        },
+    )
+    .ok()
+}
+
 fn resolve_reference_with<'a, T>(
     formula: &str,
     workbook: &'a xlsx_model::Workbook,
@@ -2462,14 +2547,17 @@ mod tests {
                         color: Some("#D9D9D9".to_owned()),
                         ..ChartTextProperties::default()
                     },
+                    formula: None,
                 },
                 ChartShapeRun {
                     text: "\n".to_owned(),
                     style: base.clone(),
+                    formula: None,
                 },
                 ChartShapeRun {
                     text: "end".to_owned(),
                     style: base,
+                    formula: None,
                 },
             ]
         );
