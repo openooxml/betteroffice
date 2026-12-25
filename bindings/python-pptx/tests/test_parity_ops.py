@@ -6,7 +6,13 @@ from xml.etree import ElementTree as ET
 import pytest
 
 import betteroffice_pptx as bo
-    (, ), PptxGroupShapesStep, PptxShapeAdjustStep, PptxShapeRotationStep, PptxSlideBackgroundStep, PptxUngroupShapesStep, betteroffice_pptx.edits, from, import,
+from betteroffice_pptx.edits import (
+    PptxGroupShapesStep,
+    PptxShapeAdjustStep,
+    PptxShapeRotationStep,
+    PptxSlideBackgroundStep,
+    PptxUngroupShapesStep,
+)
 
 
 PNG = base64.b64decode(
