@@ -16,16 +16,6 @@ fn workbook(values: &[(&str, &str)], formats: &str, dxfs: &[&str]) -> Workbook {
 /// [`workbook`] whose workbook part also holds `names`, a `definedNames`
 /// element or nothing.
 fn workbook_named(values: &[(&str, &str)], formats: &str, dxfs: &[&str], names: &str) -> Workbook {
-    let parts = package(values, formats, dxfs, names);
-    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
-}
-
-fn package(
-    values: &[(&str, &str)],
-    formats: &str,
-    dxfs: &[&str],
-    names: &str,
-) -> Vec<(String, Vec<u8>)> {
     let cells: String = values
         .iter()
         .map(|(at, value)| {
@@ -38,12 +28,13 @@ fn package(
         })
         .collect();
     let dxfs: String = dxfs.iter().map(|dxf| format!("<dxf>{dxf}</dxf>")).collect();
-    vec![
+    let parts: Vec<(String, Vec<u8>)> = vec![
         ("xl/workbook.xml".into(), format!(r#"<workbook><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>{names}</workbook>"#).into_bytes()),
         ("xl/_rels/workbook.xml.rels".into(), br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_vec()),
         ("xl/worksheets/sheet1.xml".into(), format!("<worksheet><sheetData>{cells}</sheetData>{formats}</worksheet>").into_bytes()),
         ("xl/styles.xml".into(), format!(r#"<styleSheet><cellXfs count="1"><xf/></cellXfs><dxfs count="{}">{dxfs}</dxfs></styleSheet>"#, dxfs.len()).into_bytes()),
-    ]
+    ];
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
 }
 
 fn fill(color: &str) -> String {
@@ -399,24 +390,6 @@ fn a_color_scale_blends_between_its_stops() {
             Some("#0000aa".into())
         ]
     );
-    let formula = r#"<cfvo type="min"/><cfvo type="formula" val="$A$1*2"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#;
-    assert_eq!(
-        scale_fills(&["10", "15", "30"], formula),
-        [
-            Some("#000000".into()),
-            Some("#808080".into()),
-            Some("#ffffff".into())
-        ]
-    );
-    let percent = r#"<cfvo type="min"/><cfvo type="percent" val="$A$3"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#;
-    assert_eq!(
-        scale_fills(&["0", "25", "50"], percent),
-        [
-            Some("#000000".into()),
-            Some("#ffffff".into()),
-            Some("#ffffff".into())
-        ]
-    );
 }
 
 #[test]
@@ -429,27 +402,18 @@ fn a_color_scale_reads_its_percentiles_from_cells_in_any_order() {
 }
 
 #[test]
-fn a_color_scale_reads_a_formula_stop_once_for_all_its_cells() {
-    let scale = r#"<cfvo type="num" val="0"/><cfvo type="formula" val="ROW()*10"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#;
-    assert_eq!(
-        scale_fills(&["5", "5", "5"], scale),
-        ["#808080"; 3].map(|color| Some(color.into()))
-    );
-}
-
-#[test]
-fn a_blank_stop_is_zero_and_a_stop_that_is_no_finite_number_paints_nothing() {
-    let painted = |value: &str| {
-        let scale = format!(
-            r#"<cfvo type="num" val="{value}"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#
-        );
-        scale_fills(&["10", "20", "40"], &scale)
-    };
-    let zero = ["#404040", "#808080", "#ffffff"].map(|color| Some(color.into()));
-    assert_eq!(painted("0"), zero);
-    assert_eq!(painted("$B$4"), zero);
-    for value in ["NaN", "Inf", "-inf", "1e999", "1/0"] {
-        assert_eq!(painted(value), [None, None, None], "{value}");
+fn a_color_scale_with_a_stop_that_is_no_number_leaves_the_other_rules_alone() {
+    for value in ["$A$2", "RAND()", "SUM(1,", "Data!$A$2", "NaN", "Inf", "1e999", ""] {
+        for kind in ["num", "percent", "percentile", "formula"] {
+            let scale = color_scale(&format!(r#"<cfvo type="{kind}" val="{value}"/>"#));
+            let book = workbook(
+                &[("A1", "10"), ("A2", "20")],
+                &rule("A1:A2", &(scale + &expression(2, "TRUE"))),
+                &[&fill(RED)],
+            );
+            let red = [Some(RED.to_owned()), Some(RED.to_owned())];
+            assert_eq!(column_fills(&book, 2), red, "{kind} {value}");
+        }
     }
 }
 
@@ -460,27 +424,6 @@ fn a_color_scale_with_more_than_three_stops_is_not_painted() {
     };
     assert_eq!(scale_fills(&["5"], &stops(3)), [Some("#000000".into())]);
     assert_eq!(scale_fills(&["5"], &stops(4)), [None]);
-}
-
-#[test]
-fn a_formula_stop_reads_its_own_text_and_follows_a_renamed_sheet() {
-    let mut book = workbook(
-        &[("A1", "10"), ("A2", "20"), ("A3", "30"), ("B4", "100")],
-        &rule(
-            "A1:A3",
-            r#"<cfRule type="colorScale" priority="1"><formula>$B$4</formula><colorScale><cfvo type="min"/><cfvo type="formula" val="Sheet1!$A$3"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#,
-        ),
-        &[],
-    );
-    let painted = ["#000000", "#808080", "#ffffff"].map(|color| Some(color.to_owned()));
-    assert_eq!(column_fills(&book, 3), painted);
-    let rename = Op::RenameSheet {
-        sheet: SheetId(0),
-        name: "New Name".into(),
-    };
-    book.apply_ops(vec![rename], CalculationOptions::default())
-        .unwrap();
-    assert_eq!(column_fills(&book, 3), painted);
 }
 
 #[test]
@@ -526,12 +469,6 @@ fn a_color_scale_moved_by_a_row_edit_is_unpainted_until_undo() {
     assert_eq!(edited("A1:A3", max, delete(3)), painted);
     let column = edited("A1:A1048576", max, insert(0));
     assert_eq!(column, ["", "#000000", "#808080", "#ffffff", ""]);
-    for stop in [
-        r#"<cfvo type="formula" val="$A$3"/>"#,
-        r#"<cfvo type="num" val="MAX(A1:A3)"/>"#,
-    ] {
-        assert_eq!(edited("A1:A3", stop, insert(3)), [""; 5]);
-    }
 }
 
 #[test]
@@ -573,75 +510,15 @@ fn an_edit_of_blank_rows_counts_when_it_moves_a_color_scale() {
 }
 
 #[test]
-fn a_color_scale_whose_stop_reads_a_cell_is_unpainted_once_a_sheet_changes() {
-    let scale = color_scale(r#"<cfvo type="num" val="Data!$A$2"/>"#);
-    let sheets = r#"<sheet name="Data" sheetId="2" r:id="rId3"/></sheets>"#;
-    let related = r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
-    let mut parts = package(
-        &[("A1", "0"), ("A2", "5"), ("A3", "10")],
-        &rule("A1:A3", &scale),
+fn a_color_scale_is_unpainted_without_its_file() {
+    let opened = workbook(
+        &[("A1", "1")],
+        &rule("A1", &color_scale(r#"<cfvo type="max"/>"#)),
         &[],
-        "",
     );
-    for (path, bytes) in &mut parts {
-        let text = String::from_utf8(std::mem::take(bytes)).unwrap();
-        *bytes = match &**path {
-            "xl/workbook.xml" => text.replace("</sheets>", sheets),
-            "xl/_rels/workbook.xml.rels" => text.replace("</Relationships>", related),
-            _ => text,
-        }
-        .into_bytes();
-    }
-    let data =
-        r#"<worksheet><sheetData><row r="2"><c r="A2"><v>10</v></c></row></sheetData></worksheet>"#;
-    parts.push(("xl/worksheets/sheet2.xml".into(), data.into()));
-    let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
-    let painted = ["#000000", "#808080", "#ffffff"].map(|color| Some(color.to_owned()));
-    assert_eq!(column_fills(&book, 3), painted);
-    let insert = Op::InsertRows {
-        sheet: SheetId(1),
-        at: 0,
-        count: 3,
-    };
-    let add = Op::AddSheet {
-        index: 2,
-        name: "Added".into(),
-    };
-    for edit in [insert, add] {
-        let options = CalculationOptions::default();
-        book.apply_ops(vec![edit], options).unwrap();
-        assert_eq!(column_fills(&book, 3), [const { None }; 3]);
-        book.undo(options).unwrap();
-        assert_eq!(column_fills(&book, 3), painted);
-    }
-}
-
-#[test]
-fn a_color_scale_stays_undecidable_after_a_row_edit_and_unpainted_without_its_file() {
-    let scale = |stop: &str| color_scale(&format!(r#"<cfvo type="formula" val="{stop}"/>"#));
-    let open = |stop: &str| {
-        workbook(
-            &[("A1", "1")],
-            &rule("A1", &(scale(stop) + &expression(2, "TRUE"))),
-            &[&fill(RED)],
-        )
-    };
-    let mut garbled = open("SUM(1,");
-    assert_eq!(column_fills(&garbled, 1), [None]);
-    let insert = Op::InsertRows {
-        sheet: SheetId(0),
-        at: 5,
-        count: 1,
-    };
-    garbled
-        .apply_ops(vec![insert], CalculationOptions::default())
-        .unwrap();
-    assert_eq!(column_fills(&garbled, 1), [None]);
-
-    let opened = open("5");
     assert_eq!(column_fills(&opened, 1), [Some("#000000".into())]);
     let bare = Workbook::from_model(opened.model().clone()).unwrap();
-    assert_eq!(column_fills(&bare, 1), [Some(RED.into())]);
+    assert_eq!(column_fills(&bare, 1), [None]);
 }
 
 #[test]
@@ -709,23 +586,15 @@ fn a_color_scale_paints_between_the_rules_above_and_below_it() {
 
 #[test]
 fn an_undecidable_color_scale_withholds_only_the_fill_of_cells_with_numbers() {
-    let random = color_scale(r#"<cfvo type="formula" val="RAND()"/>"#);
-    let garbled = color_scale(r#"<cfvo type="formula" val="SUM(1,"/>"#);
-    let certain = color_scale(r#"<cfvo type="max"/>"#);
-    for (reason, sqref, scale) in [
-        ("volatile", "A1:A2", random),
-        ("unparsable", "A1:A2", garbled),
-        ("overlapping", "A1:A2 B1 A2", certain),
-    ] {
-        let book = workbook(
-            &[("A1", "1"), ("A2", "text")],
-            &rule(sqref, &(scale + &expression(2, "TRUE"))),
-            &[&format!("<font><b/></font>{}", fill(RED))],
-        );
-        assert_eq!(fills(&book, &viewport(0.0)), red(&[1]), "{reason}");
-        assert!(texts(&book).iter().all(|text| text.2), "{reason}");
-        assert_eq!(withheld(&book, reason), 1, "{reason}");
-    }
+    let scale = color_scale(r#"<cfvo type="max"/>"#);
+    let book = workbook(
+        &[("A1", "1"), ("A2", "text")],
+        &rule("A1:A2 A2", &(scale + &expression(2, "TRUE"))),
+        &[&format!("<font><b/></font>{}", fill(RED))],
+    );
+    assert_eq!(fills(&book, &viewport(0.0)), red(&[1]));
+    assert!(texts(&book).iter().all(|text| text.2));
+    assert_eq!(withheld(&book, "overlapping"), 1);
 }
 
 #[test]
@@ -1209,18 +1078,13 @@ fn each_edit_starts_the_whole_range_budget_again() {
 
 #[test]
 fn a_color_scale_leaves_the_other_rules_their_edit_budget() {
-    for stop in [
-        r#"<cfvo type="max"/>"#,
-        r#"<cfvo type="formula" val="COUNTIF($A$1:$A$50000,A1)"/>"#,
-    ] {
-        let rules = [
-            rule("A1:A2", &color_scale(stop)),
-            rule(&band(WHOLE_RANGE_BUDGET), &duplicates(2)),
-        ];
-        let workbook = budget_book(["9", "9"], &[], &rules);
-        assert_eq!(sorted_fills(&workbook), red_at(&[(0, 2), (1, 2)]), "{stop}");
-        assert_eq!(workbook.conditional_stats().withheld_refused, 0, "{stop}");
-    }
+    let rules = [
+        rule("A1:A2", &color_scale(r#"<cfvo type="max"/>"#)),
+        rule(&band(WHOLE_RANGE_BUDGET), &duplicates(2)),
+    ];
+    let workbook = budget_book(["9", "9"], &[], &rules);
+    assert_eq!(sorted_fills(&workbook), red_at(&[(0, 2), (1, 2)]));
+    assert_eq!(workbook.conditional_stats().withheld_refused, 0);
 }
 
 #[test]

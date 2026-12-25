@@ -282,15 +282,6 @@ enum Stop {
     Number(f64),
     Percent(f64),
     Percentile(f64),
-    /// The value of the rule's formula at this index, which `Scale` reads.
-    Formula(usize, Scale),
-}
-
-#[derive(Clone, Copy)]
-enum Scale {
-    Number,
-    Percent,
-    Percentile,
 }
 
 /// A cell's conditional format, or a whole-range build the frame has no
@@ -334,11 +325,11 @@ struct Aggregate {
     bases: Vec<Option<Arc<Expr>>>,
     /// Each formula's count tables, in `Formula::counts` order.
     tables: Vec<Vec<Option<CountTable>>>,
-    /// Whether the calc engine refused a constant call or a stop for size, or the last
+    /// Whether the calc engine refused a constant call for size, or the last
     /// recalculation of a cell a whole-range rule reads, or a whole-range
     /// build would pass the epoch's budget and was not made.
     refused: bool,
-    /// Whether a constant call, count table or stop reached a calc engine gap.
+    /// Whether a constant call or count table reached a calc engine gap.
     gap: bool,
 }
 
@@ -906,7 +897,6 @@ impl Cache {
             return Arc::clone(aggregate);
         }
         let mut aggregate = Aggregate::default();
-        let mut numbers = Vec::new();
         let mut built = false;
         if rule.test.reads_whole_range() {
             let bound = statistics_cells(model, sheet, rule);
@@ -918,9 +908,13 @@ impl Cache {
             if used.saturating_add(bound) > WHOLE_RANGE_BUDGET {
                 aggregate.refused = true;
             } else {
-                let read = if rule.scale {
+                let read = if let Test::ColorScale(stops) = &rule.test {
                     let cells = range_values(model, sheet, rule);
-                    numbers.extend(cells.iter().copied().filter_map(number));
+                    let mut numbers: Vec<f64> = cells.iter().copied().filter_map(number).collect();
+                    let values = stops
+                        .iter()
+                        .map(|&(stop, color)| Some((stop_value(stop, &mut numbers)?, color)));
+                    aggregate.stats = Some(Stats::Scale(values.collect()));
                     cells.len() as u64
                 } else {
                     let (stats, read) = stats(model, sheet, rule);
@@ -984,34 +978,6 @@ impl Cache {
             aggregate.bases.push(base);
             aggregate.constants.push(values);
             aggregate.tables.push(tables);
-        }
-        if let Test::ColorScale(stops) = &rule.test
-            && !aggregate.refused
-        {
-            context.restart();
-            context.cell = Some(rule.anchor);
-            let stops = stops
-                .iter()
-                .map(|&(stop, color)| {
-                    let stop = match stop {
-                        Stop::Formula(slot, scale) => {
-                            match self.formula(rule, slot, &aggregate, rule.anchor, context)? {
-                                CellValue::Number { value } if value.is_finite() => {
-                                    scale.stop(value)
-                                }
-                                CellValue::Empty => scale.stop(0.0),
-                                _ => return None,
-                            }
-                        }
-                        stop => stop,
-                    };
-                    Some((stop_value(stop, &mut numbers)?, color))
-                })
-                .collect();
-            aggregate.stats = Some(Stats::Scale(stops));
-            *spent += MAX_EVALUATION_CELL_VISITS.saturating_sub(context.remaining_cells());
-            aggregate.refused |= context.exhausted();
-            aggregate.gap |= context.has_unhandled_unsupported_function();
         }
         self.stats.aggregate_builds += u64::from(built);
         let aggregate = Arc::new(aggregate);
@@ -1117,14 +1083,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                     )),
                     "duplicateValues" => Some((Test::Duplicates { unique: false }, Vec::new())),
                     "uniqueValues" => Some((Test::Duplicates { unique: true }, Vec::new())),
-                    "colorScale" => {
-                        let (test, stops) = color_scale(model, rule)?;
-                        Some(if stops_stay(&stops, axes) {
-                            (test, stops)
-                        } else {
-                            (Test::Undecidable(Unknown::Unparsable), Vec::new())
-                        })
-                    }
+                    "colorScale" => Some((color_scale(model, rule)?, Vec::new())),
                     "dataBar" | "iconSet" => return None,
                     _ => None,
                 };
@@ -1142,7 +1101,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                     ranges.clone()
                 };
                 let anchor = ranges.first()?.start;
-                let mut formulas: Vec<Formula> = sources
+                let formulas: Vec<Formula> = sources
                     .iter()
                     .map(|source| {
                         compile(source, anchor, |text| {
@@ -1150,13 +1109,6 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                         })
                     })
                     .collect();
-                if scale {
-                    // A stop is read once, at the anchor.
-                    for formula in &mut formulas {
-                        formula.relative = false;
-                        formula.counts.clear();
-                    }
-                }
                 let reads_volatile = formulas.iter().any(|formula| {
                     formula
                         .base
@@ -1168,8 +1120,6 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                     Test::Undecidable(Unknown::Volatile)
                 } else if whole_range && overlapping(&ranges) {
                     Test::Undecidable(Unknown::Overlapping)
-                } else if scale && formulas.iter().any(|formula| formula.base.is_none()) {
-                    Test::Undecidable(Unknown::Unparsable)
                 } else {
                     test
                 };
@@ -1205,16 +1155,6 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
     rules.into_iter().map(|(_, rule)| rule).collect()
 }
 
-impl Scale {
-    fn stop(self, value: f64) -> Stop {
-        match self {
-            Scale::Number => Stop::Number(value),
-            Scale::Percent => Stop::Percent(value),
-            Scale::Percentile => Stop::Percentile(value),
-        }
-    }
-}
-
 /// The areas of a color scale; `None` when one cannot be read, or when an edit in `axes` moved a
 /// row or column up to its end. Whole rows and columns stay.
 fn scale_ranges(sqref: &str, sheet: SheetId, axes: &[Option<SheetAxes>]) -> Option<Vec<CellRange>> {
@@ -1234,13 +1174,6 @@ fn scale_ranges(sqref: &str, sheet: SheetId, axes: &[Option<SheetAxes>]) -> Opti
     stay.then_some(ranges)
 }
 
-/// Whether stops that read `formulas` still read the cells they name: no sheet was added and no
-/// row or column of any sheet moved.
-fn stops_stay(formulas: &[String], axes: &[Option<SheetAxes>]) -> bool {
-    let unmoved = |axes: &Option<SheetAxes>| axes.as_ref().is_some_and(SheetAxes::is_identity);
-    formulas.is_empty() || axes.iter().all(unmoved)
-}
-
 /// Whether the edits that turn `before` into `after` may move a color scale of `model`.
 pub(crate) fn color_scales_move(
     model: &Workbook,
@@ -1251,28 +1184,18 @@ pub(crate) fn color_scales_move(
         && model.sheets.iter().enumerate().any(|(index, owner)| {
             let sheet = SheetId(index as u32);
             owner.conditional_formats.iter().any(|group| {
-                let scales = group
-                    .rules
-                    .iter()
-                    .filter(|rule| rule.rule_type == "colorScale");
-                let mut stops = scales.filter_map(|rule| color_scale(model, rule));
-                stops.any(|(_, stops)| {
-                    [before, after].into_iter().any(|axes| {
-                        !stops_stay(&stops, axes)
-                            || scale_ranges(&group.sqref, sheet, axes).is_none()
+                let moved = |axes| scale_ranges(&group.sqref, sheet, axes).is_none();
+                (moved(before) || moved(after))
+                    && group.rules.iter().any(|rule| {
+                        rule.rule_type == "colorScale" && color_scale(model, rule).is_some()
                     })
-                })
             })
         })
 }
 
-/// The color scale of `rule` and the formulas its stops read. A renamed sheet is renamed in
-/// `formula` stops; a reference in another stop stays as written.
-fn color_scale(
-    model: &Workbook,
-    rule: &xlsx_model::ConditionalFormatRule,
-) -> Option<(Test, Vec<String>)> {
-    let mut sources = Vec::new();
+/// The color scale of `rule`; `None` when a stop reads a formula, whose references would have to
+/// follow edits.
+fn color_scale(model: &Workbook, rule: &xlsx_model::ConditionalFormatRule) -> Option<Test> {
     let stops = xlsx_parse::cf_color_scale(rule.raw_xml.as_deref()?)?
         .into_iter()
         .map(|stop| {
@@ -1284,24 +1207,15 @@ fn color_scale(
             let position = match (stop.kind.as_str(), number) {
                 ("min", _) => Stop::Min,
                 ("max", _) => Stop::Max,
+                ("num" | "formula", Some(number)) => Stop::Number(number),
                 ("percent", Some(number)) => Stop::Percent(number),
                 ("percentile", Some(number)) => Stop::Percentile(number),
-                ("num", Some(number)) => Stop::Number(number),
-                (kind, _) => {
-                    let scale = match kind {
-                        "percent" => Scale::Percent,
-                        "percentile" => Scale::Percentile,
-                        "num" | "formula" => Scale::Number,
-                        _ => return None,
-                    };
-                    sources.push(stop.value?);
-                    Stop::Formula(sources.len() - 1, scale)
-                }
+                _ => return None,
             };
             Some((position, rgb(&model.styles.resolve_color(&stop.color)?)?))
         })
         .collect::<Option<Vec<_>>>()?;
-    Some((Test::ColorScale(stops), sources))
+    Some(Test::ColorScale(stops))
 }
 
 fn rgb(hex: &str) -> Option<[u8; 3]> {
@@ -1310,8 +1224,7 @@ fn rgb(hex: &str) -> Option<[u8; 3]> {
     Some([red, green, blue])
 }
 
-/// The value a stop other than a formula stands for among `numbers`, which it
-/// may reorder.
+/// The value a stop stands for among `numbers`, which it may reorder.
 fn stop_value(stop: Stop, numbers: &mut [f64]) -> Option<f64> {
     let min = numbers.iter().copied().reduce(f64::min)?;
     let max = numbers.iter().copied().reduce(f64::max)?;
@@ -1327,7 +1240,6 @@ fn stop_value(stop: Stop, numbers: &mut [f64]) -> Option<f64> {
             let next = above.iter().copied().reduce(f64::min).unwrap_or(below);
             below + (next - below) * rank.fract()
         }
-        Stop::Formula(..) => return None,
     })
 }
 
