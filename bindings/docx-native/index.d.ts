@@ -243,6 +243,7 @@ export declare class EditSession {
   set_image_geometry_at(story: string, paraId: string, offset: number, geometryJson: string): void
   set_image_geometry(embedId: string, geometryJson: string): void
   set_media_tokens(enabled: boolean): void
+  set_localized_normal_name(name: string): void
   set_paragraph_attr(paraId: string, key: string, valueJson: string): void
   set_paragraph_attrs(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, attrsJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void
   set_part_metadata(json: string, removeJson: string): boolean

@@ -224,6 +224,6 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     /** @internal */
     save(source: Uint8Array, hostJson: string, host: Document | undefined, comments: Comment[], record: ResidentSaveRecord, stories?: readonly string[], yieldSave?: () => Promise<void>): Promise<ArrayBuffer>;
 };
-export declare function createResidentEngineSession(heapLimitBytes?: number, clientId?: number): Promise<ResidentEngineSession>;
+export declare function createResidentEngineSession(heapLimitBytes?: number, clientId?: number, localizedNormalName?: string): Promise<ResidentEngineSession>;
 export declare function createResidentSaveWarmupSession(): ResidentEngineSession;
 export declare function readLegacyProposalRevisions(reader: ProposalGeometryReader, ids: readonly string[]): ProposalGeometryRevision[];

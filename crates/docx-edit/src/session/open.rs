@@ -218,8 +218,9 @@ impl EditSessionCore {
             Some(digest) => checked_package_digest(digest).map_err(EngineError::message)?,
             None => crate::seed::package_digest(&source),
         };
-        let (envelope, parts, media, depth) =
-            crate::seed::parse_docx_package_with_depth(source.clone(), digest.clone(), &limits)?;
+        let (envelope, parts, media, depth) = self.parse_opening(|| {
+            crate::seed::parse_docx_package_with_depth(source.clone(), digest.clone(), &limits)
+        })?;
         self.engine.depth.set(depth.max(self.engine.depth.get()));
         self.on_stack(|| {
             let host_envelope = thin_docx_envelope(&envelope);
@@ -317,8 +318,10 @@ impl EditSessionCore {
                 "a preview opens only into an empty session",
             ));
         }
-        let Some((envelope, media, budget_stopped, document_path, connectors, depth)) =
-            crate::seed::parse_docx_preview(bytes.into(), blocks, paragraph_budget)?
+        let Some((envelope, media, budget_stopped, document_path, connectors, depth)) = self
+            .parse_opening(|| {
+                crate::seed::parse_docx_preview(bytes.into(), blocks, paragraph_budget)
+            })?
         else {
             return Ok(None);
         };

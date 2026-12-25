@@ -53,6 +53,7 @@ All props below are optional. Omit the document source to show the placeholder.
 | `showHiddenText` | `boolean` | Include hidden text in layout; defaults to `false`. |
 | `trackedChanges.appearance` | `'default' \| 'word'` | Set to `'word'` for Word’s All Markup view with author colors, underlined insertions, struck deletions, and margin change bars. Defaults to `'default'`. |
 | `previewFirstPage` | `boolean` | Paint a display-only first page while the document opens; off by default and ignored with collaboration. |
+| `localizedNormalName` | `string` | Exact name of the localized Normal style, such as `Normalny`, whose font size the built-in Normal takes over when a `documentBuffer` opens; off by default. |
 | `onFirstPagePainted` | `() => void` | Called once per document when its first pages paint. |
 | `onReady` | `(api: DocxEditorRef) => void` | Worker editor: called once per document after its first page has painted, on a later turn, with the api the ref exposes, and never after the editor has unmounted or the file has changed. |
 | `pageMirror` | `'full' \| 'text'` | Accessible page DOM; defaults to `'full'`. |

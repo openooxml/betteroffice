@@ -552,7 +552,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
    */
   async open(
     bytes: Uint8Array,
-    options: { digest?: string; generation?: string; heapLimitBytes?: number } = {}
+    options: { digest?: string; generation?: string; heapLimitBytes?: number; localizedNormalName?: string } = {}
   ): Promise<ResidentEngineWorkerOpened> {
     if (this.openedHeapLimit || this.bootstrapped) {
       throw new ResidentWorkerFailureError('Document worker already holds a document');
@@ -569,6 +569,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
           ...(options.digest !== undefined ? { digest: options.digest } : {}),
           ...(options.generation !== undefined ? { generation: options.generation } : {}),
           ...(options.heapLimitBytes !== undefined ? { heapLimitBytes: options.heapLimitBytes } : {}),
+          ...(options.localizedNormalName !== undefined ? { localizedNormalName: options.localizedNormalName } : {}),
         },
         [copy.buffer]
       );
@@ -592,7 +593,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
   async openPreview(
     bytes: Uint8Array,
     blocks: number,
-    options: { heapLimitBytes?: number; paragraphBudget?: number } = {}
+    options: { heapLimitBytes?: number; paragraphBudget?: number; localizedNormalName?: string } = {}
   ): Promise<ResidentEngineWorkerOpened | null> {
     if (this.openedHeapLimit || this.bootstrapped) {
       throw new ResidentWorkerFailureError('Document worker already holds a document');
@@ -611,6 +612,7 @@ export class ResidentEngineWorkerClient implements DocxCommandClient {
             ? { previewParagraphBudget: options.paragraphBudget }
             : {}),
           ...(options.heapLimitBytes !== undefined ? { heapLimitBytes: options.heapLimitBytes } : {}),
+          ...(options.localizedNormalName !== undefined ? { localizedNormalName: options.localizedNormalName } : {}),
         },
         [copy.buffer]
       );

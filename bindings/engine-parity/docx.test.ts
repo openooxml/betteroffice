@@ -2986,6 +2986,24 @@ const rows: Row<Docx>[] = [
       return { unset, on, off, toggled };
     },
   },
+  defineRow({
+    method: 'EditSession.set_localized_normal_name',
+    setup: () => buildFixture({
+      'word/styles.xml': `<w:styles ${ROOT}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="40"/></w:rPr></w:style>` +
+        '<w:style w:type="paragraph" w:styleId="Local"><w:name w:val="Normalny"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>',
+    }),
+    call: ({ fresh }: Docx, bytes) => {
+      const opened = (name?: string) => {
+        const f = fresh();
+        if (name !== undefined) f.set_localized_normal_name(name);
+        return { host: f.open_docx(bytes, true, GENERATION), materialized: f.materialize_docx() };
+      };
+      const [unset, on, off, other] = [opened(), opened('Normalny'), opened(''), opened('Standard')];
+      if (unset.host === on.host || unset.materialized === on.materialized) throw new Error('the localized Normal size was not taken over');
+      if (off.host !== unset.host || other.host !== unset.host) throw new Error('a name that does not match changed the styles');
+      return { unset, on, off, other };
+    },
+  }),
   {
     method: 'EditSession.rebuild_media_sources',
     call: ({ engine, fresh }) => {

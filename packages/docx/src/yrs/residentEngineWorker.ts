@@ -1367,7 +1367,7 @@ let commandShownText: (() => ShownTextSettings) | null = null;
 const REQUIREMENTS_CACHE_INPUTS = 8;
 /** Set while the session holds the document `open` seeded, with the heap limit it used. */
 let openedDocument: { heapLimitBytes?: number } | null = null;
-let openedSource: { bytes: ArrayBuffer; hostJson: string } | null = null;
+let openedSource: { bytes: ArrayBuffer; hostJson: string; localizedNormalName?: string } | null = null;
 let openedViaSource = false;
 let openedParsed = false;
 let saveWasmPreloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1958,12 +1958,12 @@ async function handle(request: ScheduledRequest): Promise<void> {
     try {
       const pinned = source.collaboration;
       const reseeded = pinned?.clientClock !== undefined && pinned.initialUpdate === undefined;
-      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId);
+      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId, source.localizedNormalName);
       let opened = adoptResidentSource(opening, source);
       if (opened && !reseeded && pinned?.clientClock !== undefined &&
         stateVectorClock(opening.encodeStateVector(), opening.clientId) < pinned.clientClock) {
         destroySession(true);
-        opening = await createResidentEngineSession(source.heapLimitBytes);
+        opening = await createResidentEngineSession(source.heapLimitBytes, undefined, source.localizedNormalName);
         opened = adoptResidentSource(opening, source);
       }
       if (!opened) {
@@ -2007,7 +2007,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     openedSource = null;
     editorSaves = { full: false };
     saveSeedStatesPrimed = false;
-    const opening = await createResidentEngineSession(request.heapLimitBytes);
+    const opening = await createResidentEngineSession(request.heapLimitBytes, undefined, request.localizedNormalName);
     let hostJson: string | null;
     try {
       if (request.previewBlocks === undefined) opening.setDirectBatches(true);
@@ -2035,7 +2035,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     openedDocument = { heapLimitBytes: request.heapLimitBytes };
     previewing = request.previewBlocks !== undefined;
     if (!previewing) {
-      openedSource = { bytes: request.bytes, hostJson };
+      openedSource = { bytes: request.bytes, hostJson, localizedNormalName: request.localizedNormalName };
     }
     const stateVector = exactBuffer(session.encodeStateVector());
     reply({ id: request.id, ok: true, hostJson, stateVector }, [stateVector]);
@@ -2058,7 +2058,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
       // makes a fast structural input race overlap one client's clock range and
       // corrupt the update; a fresh id lets yrs merge queued/local operations
       // safely while the main replica applies worker updates with local origin.
-      session = await createResidentEngineSession(request.heapLimitBytes);
+      session = await createResidentEngineSession(request.heapLimitBytes, undefined, source?.localizedNormalName);
       if (source) session.openDocx(new Uint8Array(source.bytes), undefined, undefined, false);
     } else if (!session || !openedDocument) {
       throw new Error('Document worker has no opened document');
@@ -3919,7 +3919,7 @@ function adoptResidentSource(
   openedCut = source.cut ? source : null;
   openedParsed = source.document !== undefined;
   openedParsedToolbar = source.document ? parsedToolbar(source.document) : null;
-  openedSource = source.bytes && hostJson && !source.cut ? { bytes: exactBuffer(source.bytes), hostJson } : null;
+  openedSource = source.bytes && hostJson && !source.cut ? { bytes: exactBuffer(source.bytes), hostJson, localizedNormalName: source.localizedNormalName } : null;
   editorSaves = { full: false };
   saveSeedStatesPrimed = false;
   return { document, hostJson, embeddedFontFaces };
@@ -3927,7 +3927,7 @@ function adoptResidentSource(
 
 /** Restores a cut whose whole source failed to open, so the worker still holds the document its preview shows. */
 async function reopenSourceCut(source: DocxSourceOpenRequest): Promise<boolean> {
-  const opening = await createResidentEngineSession(source.heapLimitBytes);
+  const opening = await createResidentEngineSession(source.heapLimitBytes, undefined, source.localizedNormalName);
   try {
     if (adoptResidentSource(opening, source)) return true;
     opening.destroy();

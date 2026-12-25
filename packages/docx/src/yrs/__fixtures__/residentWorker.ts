@@ -33,7 +33,7 @@ const TURN_RESCUE_MS = 100;
 const STUBS: Record<string, string> = {
   '../wasm/loadWasmAsset': 'export const WASM32_MEMORY_LIMIT_BYTES = 2 ** 32; export const wasmModuleMemories = () => testHarness.wasmModuleMemories();',
   './residentEngineSession':
-    'export const createResidentEngineSession = (heapLimitBytes, clientId) => testHarness.createSession(heapLimitBytes, clientId);',
+    'export const createResidentEngineSession = (...args) => testHarness.createSession(...args);',
   './wasm/index': `
     export const preloadEditWasm = () => testHarness.preload();
     export const preloadEditWasmFrom = (source) => testHarness.preloadFrom(source);
@@ -274,8 +274,8 @@ export async function residentWorkerFactory(options: { transferBuffers?: boolean
       },
       {
         encodeDisplayListFrameExtras, loadRustDisplayListQueryEngine, loadedRustDisplayListQueryEngine,
-        createSession: async (heapLimitBytes?: number, requested?: number) => {
-          const session = await createResidentEngineSession(heapLimitBytes, clientId ?? requested);
+        createSession: async (heapLimitBytes?: number, requested?: number, localizedNormalName?: string) => {
+          const session = await createResidentEngineSession(heapLimitBytes, clientId ?? requested, localizedNormalName);
           worker.sessions.push(session);
           if (terminated) session.destroy();
           return session;

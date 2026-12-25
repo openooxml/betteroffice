@@ -126,6 +126,8 @@ pub struct EditSessionCore {
     compared: RefCell<Option<(Box<CompareApplied>, CompareLimits)>>,
     /// Seed images as `media:{n}` tokens rather than `data:` URLs.
     media_tokens: Cell<bool>,
+    /// The localized Normal name of every parse here: the one set, else the first opening's.
+    localized_normal: RefCell<Option<String>>,
     /// The last content-control targets answer, while it still holds.
     pub(crate) control_targets: RefCell<Option<controls::ControlTargets>>,
 }
@@ -163,6 +165,7 @@ impl EditSessionCore {
             resident_text_edit: RefCell::new(None),
             compared: RefCell::new(None),
             media_tokens: Cell::new(false),
+            localized_normal: RefCell::new(None),
             control_targets: RefCell::new(None),
         };
         session.engine.doc().rotate_version(host.entropy());
@@ -170,7 +173,25 @@ impl EditSessionCore {
     }
 
     fn on_stack<R>(&self, f: impl FnOnce() -> R) -> R {
-        docx_parse::nesting::with_nesting_stack(self.engine.depth.get(), f)
+        docx_parse::nesting::with_nesting_stack(self.engine.depth.get(), || {
+            self.with_localized_normal(f)
+        })
+    }
+
+    /// Parses a package being opened; later parses here use the same localized Normal name.
+    fn parse_opening<R>(&self, parse: impl FnOnce() -> R) -> R {
+        self.localized_normal
+            .borrow_mut()
+            .get_or_insert_with(docx_parse::styles::localized_normal_name);
+        self.with_localized_normal(parse)
+    }
+
+    fn with_localized_normal<R>(&self, f: impl FnOnce() -> R) -> R {
+        let name = self.localized_normal.borrow().clone();
+        match name {
+            Some(name) => docx_parse::styles::with_localized_normal_name(&name, f),
+            None => f(),
+        }
     }
 
     pub fn client_id(&self) -> f64 {
