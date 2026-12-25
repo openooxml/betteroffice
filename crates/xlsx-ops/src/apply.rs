@@ -8,7 +8,7 @@ use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::{DEFINED_NAME_ENTRY_BYTES, MAX_DEFINED_NAME_BYTES, defined_names_bytes};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ColId, ConditionalFormatRule, ConditionalFormatting,
-    DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Workbook,
+    DefinedName, DifferentialFormat, Hyperlink, RowId, Sheet, SheetId, Table, Workbook,
 };
 
 use crate::add_table::{NewTable, add_table, validate_restore};
@@ -949,10 +949,38 @@ fn apply_in_place_with_cell_restoration(
             Ok(InvertedOp(vec![undone]))
         }
         Op::RestoreTableColumn { .. } => Ok(InvertedOp(vec![restore_table_column(wb, op)?])),
-        Op::InsertRows { sheet, at, count } => insert_rows(wb, *sheet, *at, *count, op),
-        Op::DeleteRows { sheet, at, count } => delete_rows(wb, *sheet, *at, *count, op),
-        Op::InsertCols { sheet, at, count } => insert_cols(wb, *sheet, *at, *count, op),
-        Op::DeleteCols { sheet, at, count } => delete_cols(wb, *sheet, *at, *count, op),
+        Op::InsertRows { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                insert_rows(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::DeleteRows { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                delete_rows(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::InsertCols { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                insert_cols(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
+        Op::DeleteCols { sheet, at, count } => {
+            let tables = shifted_tables(wb, op)?;
+            Ok(with_tables(
+                delete_cols(wb, *sheet, *at, *count, op)?,
+                wb,
+                tables,
+            ))
+        }
         Op::MoveRows {
             sheet,
             row,
@@ -1771,6 +1799,85 @@ fn remap_range(range: CellRange, op: &Op) -> Option<CellRange> {
     let start = remap_ref(range.start, op)?;
     let end = remap_ref(range.end, op)?;
     Some(CellRange::new(start, end))
+}
+
+/// The workbook's tables after a row or column insert or delete, `None` when none changes.
+/// An edit that would add or drop a table column, its header row, its totals row or its last
+/// data row is refused.
+fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError> {
+    let (sheet, at, count, rows, insert) = match *op {
+        Op::InsertRows { sheet, at, count } => (sheet, at, count, true, true),
+        Op::DeleteRows { sheet, at, count } => (sheet, at, count, true, false),
+        Op::InsertCols { sheet, at, count } => (sheet, at, count, false, true),
+        Op::DeleteCols { sheet, at, count } => (sheet, at, count, false, false),
+        _ => return Ok(None),
+    };
+    let mut tables = wb.tables.clone();
+    for table in tables.iter_mut().filter(|table| table.sheet == sheet) {
+        let refuse = |what: &str| {
+            Err(OpError::InvalidTable(format!(
+                "Table {} {what}. Edit it in another application.",
+                table.name
+            )))
+        };
+        let range = table.range;
+        let (start, end) = if rows {
+            (range.start.row, range.end.row)
+        } else {
+            (range.start.col, range.end.col)
+        };
+        if at > end || count == 0 {
+            continue;
+        }
+        let (new_start, new_end) = if insert {
+            if !rows && at > start {
+                return refuse("cannot gain columns here yet");
+            }
+            let limit = if rows { MAX_ROWS } else { MAX_COLS };
+            match (
+                insert_axis(start, at, count, limit),
+                insert_axis(end, at, count, limit),
+            ) {
+                (Some(start), Some(end)) => (start, end),
+                _ => return refuse("would leave the sheet grid"),
+            }
+        } else {
+            let past = at.saturating_add(count);
+            let before = start.saturating_sub(at).min(count);
+            let removed = past.min(end + 1).saturating_sub(at.max(start));
+            if removed > 0 {
+                if !rows {
+                    return refuse("cannot lose columns here yet");
+                }
+                let first_data = start + table.header_rows;
+                let past_data = (end + 1).saturating_sub(table.totals_rows);
+                if at.max(start) < first_data || past.min(end + 1) > past_data {
+                    return refuse("cannot lose its header or totals row");
+                }
+                if removed >= past_data - first_data {
+                    return refuse("needs at least one data row");
+                }
+            }
+            (start - before, end - before - removed)
+        };
+        if rows {
+            table.range.start.row = new_start;
+            table.range.end.row = new_end;
+        } else {
+            table.range.start.col = new_start;
+            table.range.end.col = new_end;
+        }
+    }
+    Ok((tables != wb.tables).then_some(tables))
+}
+
+fn with_tables(mut undo: InvertedOp, wb: &mut Workbook, tables: Option<Vec<Table>>) -> InvertedOp {
+    if let Some(tables) = tables {
+        undo.0.push(Op::SetTables {
+            tables: std::mem::replace(&mut wb.tables, tables),
+        });
+    }
+    undo
 }
 
 /// index shift under an insert at `p` of `count`. indices at or after `p` move

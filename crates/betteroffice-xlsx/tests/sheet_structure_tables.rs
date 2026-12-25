@@ -313,3 +313,146 @@ fn undo_restores_the_table_and_the_structured_reference() {
     );
     assert_eq!(value(&workbook, "A1"), number(3.0));
 }
+
+fn edit(workbook: &mut Workbook, op: Op) -> Result<(), String> {
+    workbook
+        .apply_ops(vec![op], CalculationOptions::default())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn range(workbook: &Workbook) -> String {
+    workbook.model().tables[0].range.to_a1()
+}
+
+/// A table follows the rows and columns around it, in the saved part too, and
+/// the structured references to it keep their values.
+#[test]
+fn a_table_follows_inserted_and_deleted_rows_and_columns() {
+    let sheet = SheetId(1);
+    let cases = [
+        (
+            Op::InsertRows {
+                sheet,
+                at: 0,
+                count: 2,
+            },
+            "A3:A5",
+            3.0,
+        ),
+        (
+            Op::InsertRows {
+                sheet,
+                at: 1,
+                count: 1,
+            },
+            "A1:A4",
+            3.0,
+        ),
+        (
+            Op::InsertRows {
+                sheet,
+                at: 3,
+                count: 1,
+            },
+            "A1:A3",
+            3.0,
+        ),
+        (
+            Op::DeleteRows {
+                sheet,
+                at: 1,
+                count: 1,
+            },
+            "A1:A2",
+            2.0,
+        ),
+        (
+            Op::DeleteRows {
+                sheet,
+                at: 2,
+                count: 5,
+            },
+            "A1:A2",
+            1.0,
+        ),
+        (
+            Op::InsertCols {
+                sheet,
+                at: 0,
+                count: 1,
+            },
+            "B1:B3",
+            3.0,
+        ),
+        (
+            Op::DeleteCols {
+                sheet,
+                at: 1,
+                count: 1,
+            },
+            "A1:A3",
+            3.0,
+        ),
+    ];
+    for (op, expected, sum) in cases {
+        let mut workbook = Workbook::open(&book()).unwrap();
+        let opened = workbook.model().tables.clone();
+        edit(&mut workbook, op.clone()).unwrap();
+        assert_eq!(range(&workbook), expected, "{op:?}");
+        assert_eq!(value(&workbook, "A1"), number(sum), "{op:?}");
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(range(&reopened), expected, "saved after {op:?}");
+        workbook.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(workbook.model().tables, opened, "undo of {op:?}");
+        assert_eq!(value(&workbook, "A1"), number(3.0), "undo of {op:?}");
+    }
+}
+
+#[test]
+fn an_edit_that_would_break_a_table_is_refused() {
+    let sheet = SheetId(1);
+    for op in [
+        Op::DeleteRows {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+        Op::DeleteRows {
+            sheet,
+            at: 1,
+            count: 2,
+        },
+        Op::DeleteCols {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+    ] {
+        let mut workbook = Workbook::open(&book()).unwrap();
+        let before = workbook.model().clone();
+        let error = edit(&mut workbook, op.clone()).unwrap_err();
+        assert!(error.contains("Table Amounts"), "{op:?}: {error}");
+        assert_eq!(workbook.model(), &before, "{op:?}");
+    }
+}
+
+/// Excel writes `<f ca="1"/>` for a cell filled by the array formula of another cell.
+#[test]
+fn an_empty_formula_does_not_block_a_row_insert() {
+    let mut workbook = Workbook::open(&book_with(
+        r#"<row r="3"><c r="A3"><f ca="1"/><v>5</v></c></row>"#,
+    ))
+    .unwrap();
+    let sheet = other(&workbook);
+    edit(
+        &mut workbook,
+        Op::InsertRows {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+    )
+    .unwrap();
+    assert_eq!(value(&workbook, "A4"), number(5.0));
+}

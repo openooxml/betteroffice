@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use xlsx_calc::lexer::{may_reference_table_column, rewrite_table_columns};
-use xlsx_model::{CellRef, CellValue, Table, Workbook};
+use xlsx_model::{CellRange, CellRef, CellValue, Table, Workbook};
 
 use crate::ParseError;
 use crate::package::{PreservedPackage, normalized_part_name};
@@ -31,13 +31,14 @@ pub(super) fn changed_tables<'a>(
                         == Some(source.sheet.0 as usize)
                         && table.name == source.name
                         && table.columns == source.columns
+                        && table.range == source.range
                 }))
     {
         return Vec::new();
     }
     table_pairs(workbook, package, origins)
         .into_iter()
-        .filter(|(table, source, _)| table.columns != source.columns)
+        .filter(|(table, source, _)| table.columns != source.columns || table.range != source.range)
         .collect()
 }
 
@@ -309,8 +310,11 @@ pub(super) fn patch_table_parts(
     }
     let mut names = HashMap::new();
     for &(table, source, path) in changes {
-        let (destination, bytes) =
-            package.validate_table_change(workbook, table, source, path, &table.columns, None)?;
+        let (destination, bytes) = if table.columns == source.columns {
+            package.table_part_destination(path, &table.name)?
+        } else {
+            package.validate_table_change(workbook, table, source, path, &table.columns, None)?
+        };
         names.insert(
             normalized_part_name(path),
             (destination, bytes, source, table),
@@ -319,17 +323,80 @@ pub(super) fn patch_table_parts(
     let renames = caption_renames(package, changes, None);
     package.patch_table_formulas(&renames, |path, mut bytes| {
         if let Some((_, _, source, table)) = names.remove(&normalized_part_name(path)) {
-            bytes = patch_names(path, &bytes, &source.columns, &table.columns)?;
+            bytes = patch_table(path, &bytes, source, table)?;
         }
         parts.set(path.to_owned(), bytes)
     })?;
     for (_, (path, bytes, source, table)) in names {
-        parts.set(
-            path.to_owned(),
-            patch_names(path, bytes, &source.columns, &table.columns)?,
-        )?;
+        parts.set(path.to_owned(), patch_table(path, bytes, source, table)?)?;
     }
     Ok(())
+}
+
+fn patch_table(
+    path: &str,
+    bytes: &[u8],
+    source: &Table,
+    table: &Table,
+) -> Result<Vec<u8>, ParseError> {
+    let bytes = patch_names(path, bytes, &source.columns, &table.columns)?;
+    if source.range == table.range {
+        return Ok(bytes);
+    }
+    patch_ranges(path, &bytes, source.range, table.range)
+}
+
+/// Moves every `ref` of the table part, its filter and sort ranges included, as the table moved.
+/// A sort range shorter than the table is kept inside it.
+fn patch_ranges(
+    path: &str,
+    source: &[u8],
+    old: CellRange,
+    new: CellRange,
+) -> Result<Vec<u8>, ParseError> {
+    let invalid = || ParseError::UnsupportedEdit(format!("cannot move a range in {path}"));
+    let shift = |value: u32, old: u32, new: u32, (first, last): (u32, u32)| {
+        let moved = i64::from(value) + i64::from(new) - i64::from(old);
+        moved.clamp(first.into(), last.into()) as u32
+    };
+    let rows = (new.start.row, new.end.row);
+    let cols = (new.start.col, new.end.col);
+    let mut reader = Reader::from_reader(source);
+    let mut output = Vec::with_capacity(source.len());
+    let mut cursor = 0;
+    loop {
+        let element = match reader.read_event().map_err(xml_err)? {
+            Event::Start(element) | Event::Empty(element) => element,
+            Event::Eof => break,
+            _ => continue,
+        };
+        if !matches!(
+            element.local_name().as_ref(),
+            b"table" | b"autoFilter" | b"sortState" | b"sortCondition"
+        ) {
+            continue;
+        }
+        let Some(attribute) = element.try_get_attribute(b"ref").map_err(xml_err)? else {
+            continue;
+        };
+        let text = std::str::from_utf8(&attribute.value).map_err(|_| invalid())?;
+        let range = CellRange::parse_a1(text).map_err(|_| invalid())?;
+        let start = CellRef::new(
+            shift(range.start.row, old.start.row, new.start.row, rows),
+            shift(range.start.col, old.start.col, new.start.col, cols),
+        );
+        let end = CellRef::new(
+            shift(range.end.row, old.end.row, new.end.row, rows).max(start.row),
+            shift(range.end.col, old.end.col, new.end.col, cols).max(start.col),
+        );
+        let moved = CellRange::new(start, end);
+        let start = attribute.value.as_ptr().addr() - source.as_ptr().addr();
+        output.extend_from_slice(&source[cursor..start]);
+        output.extend_from_slice(moved.to_a1().as_bytes());
+        cursor = start + attribute.value.len();
+    }
+    output.extend_from_slice(&source[cursor..]);
+    Ok(output)
 }
 
 fn reject_shared_part(
@@ -552,6 +619,18 @@ mod tests {
         let changes = changed_tables(&parsed.workbook, package, &[Some(0)]);
         let error = patch_table_parts(&parsed.workbook, package, &changes, &mut parts).unwrap_err();
         assert!(error.to_string().contains("multiple destinations"));
+    }
+
+    #[test]
+    fn a_sort_range_shorter_than_its_table_stays_inside_it() {
+        let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+        let part =
+            br#"<table ref="A1:B100"><autoFilter ref="A1:B100"/><sortState ref="A2:B3"/></table>"#;
+        let moved = patch_ranges("t", part, range("A1:B100"), range("A1:B90")).unwrap();
+        assert_eq!(
+            String::from_utf8(moved).unwrap(),
+            r#"<table ref="A1:B90"><autoFilter ref="A1:B90"/><sortState ref="A2:B2"/></table>"#
+        );
     }
 
     #[test]
