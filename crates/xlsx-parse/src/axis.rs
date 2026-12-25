@@ -111,8 +111,9 @@ impl AxisMap {
     }
 
     /// The current tracks from the first to the last of a source span, empty when it was deleted;
-    /// `None` when a track of another span now lies between them.
-    fn hull(&self, source: Range<u32>) -> Option<Range<u32>> {
+    /// `None` when a source track of another span lies between them, or when an edge of the span
+    /// was deleted next to an inserted track, which may have been inside or outside of it.
+    pub(crate) fn hull(&self, source: Range<u32>) -> Option<Range<u32>> {
         if source == (0..self.limit) {
             return Some(source);
         }
@@ -127,7 +128,17 @@ impl AxisMap {
                 let from = segment.source + first.saturating_sub(segment.current);
                 first < last && (from < source.start || from + (last - first) > source.end)
             });
-        (!foreign).then_some(start..end)
+        let deleted = |track: u32| self.current(track).is_none();
+        let inserted = |track: u32| track < self.limit && self.source(track).is_none();
+        let unclear = if kept == 0 {
+            let next = self.current_at_or_after(source.end).unwrap_or(self.limit);
+            next > 0 && inserted(next - 1)
+        } else {
+            let first = start > 0 && deleted(source.start) && inserted(start - 1);
+            let last = source.end < self.limit && deleted(source.end - 1) && inserted(end);
+            first || last
+        };
+        (!foreign && !unclear).then_some(start..end)
     }
 
     fn ranges(segments: &[Segment], source: Range<u32>) -> Vec<Range<u32>> {
@@ -352,8 +363,8 @@ impl SheetAxes {
     }
 
     /// Where the source `ranges` sit now, each widened over tracks inserted inside it. A whole row
-    /// or column stays whole and a deleted range is left out; `None` when a move left tracks from
-    /// outside a range between its own.
+    /// or column stays whole and a deleted range is left out; `None` when the edits leave open
+    /// where one of them ends.
     #[doc(hidden)]
     pub fn follow_ranges(&self, ranges: &[CellRange]) -> Option<Vec<CellRange>> {
         if self.is_identity() {
@@ -416,6 +427,26 @@ mod tests {
             rows.move_block(50, 1, 3);
         });
         assert_eq!(mixed, None);
+        let edge = |at: u32| {
+            let mut axes = SheetAxes::default();
+            axes.rows.insert(2, 1);
+            axes.rows.delete(at, 2);
+            axes.follow_ranges(&[CellRange::parse_a1("A2:B4").unwrap()])
+        };
+        assert_eq!(edge(3), None);
+        assert_eq!(edge(0), None);
+        assert_eq!(edge(4), Some(vec![CellRange::parse_a1("A2:B4").unwrap()]));
+        let replaced = follow("A2:B4", |rows| {
+            rows.insert(2, 1);
+            rows.delete(3, 2);
+            rows.delete(1, 1);
+        });
+        assert_eq!(replaced, None);
+        let to_the_end = follow("A2:A1048576", |rows| {
+            rows.insert(0, 1);
+            rows.delete(5, 1);
+        });
+        assert_eq!(to_the_end, at(&["A3:A1048575"]));
     }
 
     #[test]

@@ -82,7 +82,11 @@ pub(super) fn followed_validations(
     {
         return Ok(None);
     }
-    let follower = Follower { axes, sheets };
+    let follower = Follower {
+        axes,
+        sheets,
+        certain: false,
+    };
     let mut patched = None;
     for (index, child) in template.children.iter().enumerate() {
         let in_extension = match child.local_name.as_str() {
@@ -103,37 +107,41 @@ pub(super) fn followed_validations(
     Ok(patched)
 }
 
-/// `formula` of `sheet` in source coordinates, naming the same cells after the row and column
-/// edits in `sheet_axes`; `None` when it cannot be read or written back unchanged, or a move tore
-/// a range apart.
+/// `formulas` of `sheet` in source coordinates, naming the same cells after the row and column
+/// edits in `sheet_axes`; `None` when one cannot be read or written back, or the edits leave open
+/// where one of its ranges ends.
 #[doc(hidden)]
-pub fn followed_formula(
+pub fn followed_formulas(
     wb: &Workbook,
     sheet_axes: &[Option<SheetAxes>],
     sheet: SheetId,
-    formula: &str,
-) -> Option<String> {
-    if sheet_axes.iter().flatten().all(SheetAxes::is_identity) {
-        return Some(formula.to_owned());
+    formulas: Vec<String>,
+) -> Option<Vec<String>> {
+    if formulas.is_empty() || sheet_axes.iter().flatten().all(SheetAxes::is_identity) {
+        return Some(formulas);
     }
     let sheets = sheet_axes_by_name(wb, sheet_axes);
     let follower = Follower {
         axes: sheet_axes.get(sheet.0 as usize)?.as_ref(),
         sheets: &sheets,
+        certain: true,
     };
     let origin = CellRef::new(0, 0);
     let anchors = Anchors {
         before: origin,
         after: origin,
     };
-    let mut changed = false;
-    let expr = parse_formula_for_rewrite(formula).ok()?;
-    let moved = follower.follow(&expr, anchors, &mut changed).ok()?;
-    if !changed {
-        return Some(formula.to_owned());
-    }
-    let text = moved.to_formula();
-    (parse_formula_for_rewrite(&text).ok()? == moved).then_some(text)
+    let follow = |formula: String| {
+        let expr = parse_formula_for_rewrite(&formula).ok()?;
+        let mut changed = false;
+        let moved = follower.follow(&expr, anchors, &mut changed).ok()?;
+        if !changed {
+            return Some(formula);
+        }
+        let written = parse_formula_for_rewrite(&expr.to_formula()).ok()?;
+        (written == expr).then(|| moved.to_formula())
+    };
+    formulas.into_iter().map(follow).collect()
 }
 
 /// The comment, threaded comment and VML parts of `sheet` whose anchors `axes` moves, patched.
@@ -230,6 +238,8 @@ fn cannot_follow(part: &str) -> ParseError {
 struct Follower<'a> {
     axes: Option<&'a SheetAxes>,
     sheets: &'a SheetAxesByName<'a>,
+    /// Whether a range whose end the edits leave open is refused.
+    certain: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -548,11 +558,13 @@ impl Follower<'_> {
                 map: axes.map(|axes| &axes.rows),
                 offset: anchors.after.row as i32 - anchors.before.row as i32,
                 limit: MAX_ROWS,
+                certain: self.certain,
             },
             cols: FormulaAxis {
                 map: axes.map(|axes| &axes.cols),
                 offset: anchors.after.col as i32 - anchors.before.col as i32,
                 limit: MAX_COLS,
+                certain: self.certain,
             },
         })
     }
@@ -700,6 +712,7 @@ struct FormulaAxis<'a> {
     map: Option<&'a AxisMap>,
     offset: i32,
     limit: u32,
+    certain: bool,
 }
 
 impl FormulaAxis<'_> {
@@ -734,6 +747,11 @@ impl FormulaAxis<'_> {
             return Ok(None);
         };
         let moved = match self.map {
+            Some(map) if self.certain => {
+                let source = first.min(last)..first.max(last) + 1;
+                let hull = map.hull(source).ok_or(Refusal::Unreadable)?;
+                (!hull.is_empty()).then(|| (hull.start, hull.end - 1))
+            }
             Some(map) => span(map, first, last)?,
             None => Some((first.min(last), first.max(last))),
         };
@@ -1108,18 +1126,33 @@ mod tests {
         let mut wb = Workbook::default();
         wb.sheets.push(xlsx_model::Sheet::new("Data"));
         wb.sheets.push(xlsx_model::Sheet::new("Lists"));
-        let axes = [Some(rows_inserted(0, 1)), Some(SheetAxes::default())];
-        let followed = |formula: &str| followed_formula(&wb, &axes, SheetId(0), formula);
+        let mut lists = SheetAxes::default();
+        lists.rows.insert(5, 1);
+        lists.rows.delete(6, 2);
+        lists.rows.delete(1, 1);
+        let axes = [Some(rows_inserted(0, 1)), Some(lists)];
+        let followed = |formula: &str| {
+            let formulas = vec![formula.to_owned()];
+            followed_formulas(&wb, &axes, SheetId(0), formulas).map(|formulas| formulas.concat())
+        };
         for (formula, after) in [
             ("$A$3", "$A$4"),
             ("SUM(A1:A3)/2", "SUM(A2:A4)/2"),
             ("Data!B1+Lists!B1", "Data!B2+Lists!B1"),
             ("MAX($A$1:$A$1048576)", "MAX($A$1:$A$1048576)"),
+            ("MAX(Lists!$A$1:$A$2)", "MAX(Lists!$A$1)"),
+            ("MAX(Lists!$A$1:$A$9)", "MAX(Lists!$A$1:$A$7)"),
+            ("Lists!$A$2", "#REF!"),
             ("5", "5"),
         ] {
             assert_eq!(followed(formula).as_deref(), Some(after), "{formula}");
         }
-        for formula in ["SUM(1,", "IF($C$1>0,$C$1,)", "SUM(Data:Lists!A1)"] {
+        for formula in [
+            "SUM(1,",
+            "IF($C$1>0,$C$1,)",
+            "SUM(Data:Lists!A1)",
+            "MAX(Lists!$A$1:$A$6)",
+        ] {
             assert_eq!(followed(formula), None, "{formula}");
         }
     }
@@ -1131,6 +1164,7 @@ mod tests {
         let follower = Follower {
             axes: Some(&axes),
             sheets: &sheets,
+            certain: false,
         };
         let anchors = Anchors {
             before: CellRef::new(4, 2),
@@ -1157,6 +1191,7 @@ mod tests {
         let follower = Follower {
             axes: Some(&axes),
             sheets: &Vec::new(),
+            certain: false,
         };
         let anchors = Anchors {
             before: CellRef::new(4, 2),
@@ -1204,6 +1239,7 @@ mod tests {
                 let follower = Follower {
                     axes: Some(axes),
                     sheets: &sheets,
+                    certain: false,
                 };
                 let moved = follower
                     .fragment(xml.as_bytes(), in_extension)
@@ -1230,6 +1266,7 @@ mod tests {
         let follower = Follower {
             axes: Some(&axes),
             sheets: &Vec::new(),
+            certain: false,
         };
         let moved = follower.fragment(xml.as_bytes(), false).unwrap().unwrap();
         assert_eq!(
@@ -1246,6 +1283,7 @@ mod tests {
         let follower = Follower {
             axes: Some(&axes),
             sheets: &Vec::new(),
+            certain: false,
         };
         for (sqref, formula) in [("C3 C1:C2", "SUM($B$2:B3)"), ("C3 C6:C7", "SUM(4:$5)")] {
             let xml = format!(
@@ -1270,6 +1308,7 @@ mod tests {
             let follower = Follower {
                 axes: own,
                 sheets: &sheets,
+                certain: false,
             };
             for formula in [
                 "$A$1#",
@@ -1301,6 +1340,7 @@ mod tests {
         let follower = Follower {
             axes: Some(&axes),
             sheets: &Vec::new(),
+            certain: false,
         };
         for (in_extension, xml) in [(false, standard), (true, extended)] {
             let moved = follower.fragment(xml.as_bytes(), in_extension).unwrap();
@@ -1325,6 +1365,7 @@ mod tests {
         let follower = Follower {
             axes: Some(&axes),
             sheets: &Vec::new(),
+            certain: false,
         };
         let moved = follower.fragment(xml.as_bytes(), true).unwrap().unwrap();
         assert_eq!(
@@ -1342,6 +1383,7 @@ mod tests {
         let follower = Follower {
             axes: Some(&axes),
             sheets: &Vec::new(),
+            certain: false,
         };
         let comments = concat!(
             "\u{feff}<comments><commentList>",

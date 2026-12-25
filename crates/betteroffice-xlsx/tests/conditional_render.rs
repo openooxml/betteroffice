@@ -572,6 +572,13 @@ fn a_color_scale_follows_edits_of_blank_rows_and_takes_numbers_typed_into_them()
         .unwrap();
     let widened = ["#000000", "#ffffff", "#808080", "#ffffff", "", "", "", ""];
     assert_eq!(fills(&book), widened);
+    let delete = Op::DeleteRows {
+        sheet,
+        at: 2,
+        count: 2,
+    };
+    book.apply_ops(vec![delete], options).unwrap();
+    assert_eq!(fills(&book), [""; 8]);
 }
 
 #[test]

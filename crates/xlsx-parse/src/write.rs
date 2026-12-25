@@ -40,7 +40,7 @@ use crate::xml::{
 
 mod annotations;
 #[doc(hidden)]
-pub use annotations::followed_formula;
+pub use annotations::followed_formulas;
 mod app_titles;
 mod created_tables;
 mod fragment_rename;
