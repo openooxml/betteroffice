@@ -316,10 +316,81 @@ fn an_unsupported_rule_withholds_every_format_on_the_cells_it_covers() {
             "{unsupported}"
         );
     }
-    let scale = r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/></colorScale></cfRule>"#;
+    let bar = r#"<cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/></dataBar></cfRule>"#;
     assert_eq!(
-        fills(&book(scale.to_owned() + &positive(2)), &viewport(0.0)),
+        fills(&book(bar.to_owned() + &positive(2)), &viewport(0.0)),
         red(&[0, 1])
+    );
+}
+
+/// The fill of A1, A2... in a sheet whose column A holds `values`.
+fn scale_fills(values: &[&str], scale: &str) -> Vec<Option<String>> {
+    let cells: Vec<(String, &str)> = values
+        .iter()
+        .enumerate()
+        .map(|(row, value)| (format!("A{}", row + 1), *value))
+        .collect();
+    let cells: Vec<(&str, &str)> = cells.iter().map(|(at, value)| (&**at, *value)).collect();
+    let rules = format!(
+        r#"<cfRule type="colorScale" priority="1"><colorScale>{scale}</colorScale></cfRule>"#
+    );
+    let book = workbook(&cells, &rule("A1:A9", &rules), &[]);
+    let geometry = GridGeometry::new(book.sheet(SheetId(0)).unwrap(), &book.model().styles);
+    let list = book.display_list(&viewport(0.0)).unwrap();
+    (0..values.len() as u32)
+        .map(|row| {
+            list.commands.iter().find_map(|command| match command {
+                DrawCmd::FillRect { y, h, color, .. }
+                    if (y - geometry.row_y(row)).abs() < 0.5 && *h < 100.0 =>
+                {
+                    Some(color.to_string())
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_color_scale_blends_between_its_stops() {
+    let two =
+        r#"<cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FF00FF00"/>"#;
+    assert_eq!(
+        scale_fills(&["0", "5", "10", "text"], two),
+        [
+            Some("#ff0000".into()),
+            Some("#808000".into()),
+            Some("#00ff00".into()),
+            None
+        ]
+    );
+    let three = r#"<cfvo type="num" val="2"/><cfvo type="percentile" val="50"/><cfvo type="percent" val="80"/><color rgb="FF000000"/><color rgb="FF0000FF"/><color rgb="FFFFFFFF"/>"#;
+    assert_eq!(
+        scale_fills(&["0", "4", "10", "3"], three),
+        [
+            Some("#000000".into()),
+            Some("#1c1cff".into()),
+            Some("#ffffff".into()),
+            Some("#0000aa".into())
+        ]
+    );
+    let formula = r#"<cfvo type="min"/><cfvo type="formula" val="$A$1*2"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#;
+    assert_eq!(
+        scale_fills(&["10", "15", "30"], formula),
+        [
+            Some("#000000".into()),
+            Some("#808080".into()),
+            Some("#ffffff".into())
+        ]
+    );
+    let percent = r#"<cfvo type="min"/><cfvo type="percent" val="$A$3"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#;
+    assert_eq!(
+        scale_fills(&["0", "25", "50"], percent),
+        [
+            Some("#000000".into()),
+            Some("#ffffff".into()),
+            Some("#ffffff".into())
+        ]
     );
 }
 
