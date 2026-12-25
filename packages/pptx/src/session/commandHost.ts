@@ -14,6 +14,7 @@ import { deferReply, transferable, type TransferResult } from '@betteroffice/sha
 import { isCommandEnvelope } from '@betteroffice/shared/office-session/commands/types';
 import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { isDirectMutation } from '@betteroffice/shared/pptxCommandArguments';
+import { hitEditable } from '@betteroffice/shared/pptxEditableHit';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '@betteroffice/shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
@@ -24,7 +25,7 @@ import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
 import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
-  canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, hasValidShapeSize,
+  canMoveShape, canResizeShape, effectiveShapeRect, findDrawnShape, findShape, findTopLevelShape, hasValidShapeSize,
   isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
 } from './commandShapes';
 import {
@@ -153,7 +154,7 @@ export function registerPresentationCommandHandlers(
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
     | { kind: 'insertSlide'; index: number; layoutPartPath?: string; receipt?: PresentationHistoryReceipt }
     | { kind: 'insertion'; slideId: string; draft: ShapeDraft | PresetShapeDraft | PictureDraft; receipt?: ShapeReceipt }
-    | { kind: 'object'; object: PresentationCommandObjectSelection }
+    | { kind: 'object'; object: PresentationCommandObjectSelection; part: boolean }
     | { kind: 'transform'; object: PresentationCommandObjectSelection; rect: ShapeRect; move: boolean }
     | { kind: 'history'; direction: 'undo' | 'redo'; receipt?: PresentationHistoryReceipt }
     | { kind: 'activation'; slideId: string }
@@ -247,6 +248,8 @@ export function registerPresentationCommandHandlers(
   let activeSlideId: string | null = null;
   let selection: PresentationCommandSelection | null = null;
   let objectSelection: PresentationCommandObjectSelection | null = null;
+  /** The SmartArt frame selected through its artwork, which does not follow a new frame size. */
+  let artworkFrame: string | null = null;
   let nextObjectToken = 0;
   const objectTokens = new Map<string, { signature: string; token: string }>();
   let pointerRange: { group: string; selection: AnchoredSelection } | undefined;
@@ -596,12 +599,16 @@ export function registerPresentationCommandHandlers(
     const geometry = authoritativeGeometry(slideId);
     if (!shape || shape.id !== shapeId || !geometry) return null;
     const ids = new Set<string>();
+    const artwork: string[] = [];
     function collect(shape: ShapeSnapshot): void {
       ids.add(shape.id);
+      // A frame in a group is placed by the group, so only its drawn parts tell where it is.
+      if (shape.kind === 'graphicFrame' && !slide!.shapes.includes(shape)) artwork.push(`${shape.id}:`);
       for (const child of shape.children) collect(child);
     }
     collect(shape);
-    const rectangles = geometry.hits.filter((entry) => entry.primitive.shapeId && ids.has(entry.primitive.shapeId))
+    const rectangles = geometry.hits.filter(({ primitive: { shapeId } }) => shapeId &&
+      (ids.has(shapeId) || artwork.some((prefix) => shapeId.startsWith(prefix))))
       .map((entry) => transformedRect(entry.transforms, { x: entry.primitive.x, y: entry.primitive.y,
         width: entry.primitive.w, height: entry.primitive.h }));
     const rect = effectiveShapeRect(shape);
@@ -623,7 +630,7 @@ export function registerPresentationCommandHandlers(
       object: { kind: 'object', slideId, shapeId, storyId: story?.id ?? '',
         anchor: 0, focus: 0, affinity: 'downstream', token: objectToken(slideId, shape), bounds, rect,
         canMove: slide!.shapes.includes(shape) && canMoveShape(shape),
-        canResize: slide!.shapes.includes(shape) && canResizeShape(shape),
+        canResize: slide!.shapes.includes(shape) && shape.id !== artworkFrame && canResizeShape(shape),
         aspectRatioLocked: shape.aspectRatioLocked ?? false, units },
       allowZeroAxis: isConnectorGeometry(shape.geometry),
     };
@@ -1232,18 +1239,23 @@ export function registerPresentationCommandHandlers(
       if (composition) return 'invalid-composition';
       if ('shapeId' in command.payload) {
         if (typeof command.payload.shapeId !== 'string') return 'invalid-payload';
-        const object = selectedObject(tag.slideId, command.payload.shapeId);
-        return object ? { kind: 'object', object } : 'bad-target';
+        const { shapeId } = command.payload;
+        const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
+        const shape = slide && findDrawnShape(slide.shapes, shapeId);
+        const part = shape?.id !== shapeId;
+        // Only a press, which sends its point too, reaches a frame through its SmartArt.
+        const object = shape && (!part || 'x' in command.payload) ? selectedObject(tag.slideId, shape.id) : null;
+        return object ? { kind: 'object', object, part } : 'bad-target';
       }
       const { x, y, scale } = command.payload;
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale) || scale <= 0) return 'invalid-payload';
       const geometry = frames.get(frameKey(tag))!.geometry;
-      const hit = hitGeometry(geometry, { x, y }, undefined, scale);
+      const hit = hitEditable(geometry, (index) => hitGeometry(index, { x, y }, undefined, scale));
       if (hit?.kind !== 'shape') return 'bad-target';
       const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
       const shape = slide && findTopLevelShape(slide, hit.shapeId);
       const object = shape ? selectedObject(tag.slideId, shape.id) : null;
-      return object ? { kind: 'object', object } : 'bad-target';
+      return object ? { kind: 'object', object, part: shape!.kind === 'graphicFrame' && shape!.id !== hit.shapeId } : 'bad-target';
     }
     if (command.kind === 'moveShape' || command.kind === 'setShapeRect') {
       const relativeMove = command.kind === 'moveShape' && 'delta' in command.payload ? command.payload : null;
@@ -1254,7 +1266,10 @@ export function registerPresentationCommandHandlers(
         !relative.delta || !Number.isFinite(relative.delta.x) || !Number.isFinite(relative.delta.y) ||
         relativeResize &&
         !['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].includes(relativeResize.handle))) return 'invalid-payload';
-      const resolvedTarget = relative ? objectSelection?.shapeId === relative.shapeId
+      const slide = relative && objectSelection
+        && presentation().snapshot().slides.find((slide) => slide.id === objectSelection!.slideId);
+      const resolvedTarget = relative ? objectSelection && (objectSelection.shapeId === relative.shapeId ||
+        slide && findTopLevelShape(slide, relative.shapeId)?.id === objectSelection.shapeId)
         ? resolveTransformTarget(objectSelection) : null : 'target' in command.payload ? resolveTransformTarget(command.payload.target) : null;
       if (!resolvedTarget) return 'bad-target';
       const { object, allowZeroAxis } = resolvedTarget;
@@ -1292,7 +1307,7 @@ export function registerPresentationCommandHandlers(
       const previous = reference?.source === 'afterSeq' ? selections.get(reference.seq) : undefined;
       const dragTarget = command.payload.drag ? reference?.source === 'confirmed' ? reference.selection
         : previous ? resolve(previous) : null : undefined;
-      const hit = hitGeometry(geometry, { x, y }, dragTarget);
+      const hit = hitEditable(geometry, (index) => hitGeometry(index, { x, y }, dragTarget));
       if (hit?.kind !== 'text') return { kind: 'noop' };
       point = { slideId: tag.slideId, shapeId: hit.shapeId, storyId: hit.storyId,
         anchor: hit.position, focus: hit.position, affinity: hit.affinity ?? 'downstream' };
@@ -1771,6 +1786,9 @@ export function registerPresentationCommandHandlers(
     }
     if (admitted.kind === 'object' || admitted.kind === 'transform') {
       const object = admitted.object;
+      if (admitted.kind === 'object' && !(admitted.part && objectSelection?.shapeId === object.shapeId)) {
+        artworkFrame = admitted.part ? object.shapeId : null;
+      }
       clearMarks();
       selection = objectStory(object);
       objectSelection = object;
@@ -1894,7 +1912,7 @@ export function registerPresentationCommandHandlers(
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
-    const previous = { version, selection, objectSelection, activeSlideId, editState: lastEditState,
+    const previous = { version, selection, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
       pointerRange, marks: { ...storedMarks },
       proposalCount: admitted.kind === 'invoke' && ['propose', 'acceptProposal', 'rejectProposal'].includes(admitted.method)
         ? presentation().listProposals().length : undefined };
@@ -1975,6 +1993,7 @@ export function registerPresentationCommandHandlers(
       version = previous.version;
       selection = previous.selection;
       objectSelection = previous.objectSelection;
+      artworkFrame = previous.artworkFrame;
       activeSlideId = previous.activeSlideId;
       lastEditState = previous.editState;
       if (changedSlideId !== undefined && previousRevision !== undefined) revisions.set(changedSlideId, previousRevision);

@@ -255,6 +255,8 @@ export type ResidentEngineSession = Pick<
    * region pass or where no text run holds `position`.
    */
   echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
+  refreshPageNumbers(): { ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only' };
+  isInContents(story: string, paragraphId: string): boolean;
   /** @internal */
   proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
   /** @internal */
@@ -422,14 +424,18 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
   /** What `save` writes, without references to new headers and footers whose part is gone. Later saves start from what `save` wrote. */
   const withoutMissingReferences = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    const saved = await save();
+    if (!partBase) return saved;
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
     const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
-    const opened = new Set(partBase ? [...listed(partBase.package.document), ...partBase.package.headers?.keys() ?? [], ...partBase.package.footers?.keys() ?? []] : []);
-    const marks = partBase ? resident.paragraphs('body').map(({ properties }) => (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined) : [];
-    const added = new Set([...marks.flatMap(named), ...partBase ? listed(partDocument().package.document) : []].filter(id => !opened.has(id)));
-    const saved = await save();
-    return added.size ? (await import('./headerFooterSave')).withoutMissingHeadersFooters(saved, added) : saved;
+    const opened = new Set([...listed(partBase.package.document), ...partBase.package.headers?.keys() ?? [], ...partBase.package.footers?.keys() ?? []]);
+    const { missingHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    // Reading all paragraphs is dear in a long document, and only a file with such a reference needs it.
+    if (!missingHeadersFooters(saved, opened).size) return saved;
+    const marks = resident.paragraphs('body').map(({ properties }) => (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined);
+    const added = new Set([...marks.flatMap(named), ...listed(partDocument().package.document)].filter(id => !opened.has(id)));
+    return added.size ? withoutMissingHeadersFooters(saved, added) : saved;
   };
   const partLayoutInput = (input: string): string => {
     if (!partsTouched && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&
@@ -1038,6 +1044,14 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories(ranges.map(range => range.story));
     },
     listComments: () => JSON.parse(session.list_comments()),
+    refreshPageNumbers: () => {
+      ensureUndo();
+      const since = storiesChangedSince(Number.MAX_SAFE_INTEGER).revision;
+      const result = JSON.parse(session.refreshPageNumbers()) as ReturnType<ResidentEngineSession['refreshPageNumbers']>;
+      if (result.ok && result.changed) markProjectionStories(storiesChangedSince(since).stories);
+      return result;
+    },
+    isInContents: (story, paragraphId) => session.isInContents(story, paragraphId),
     updateComment: (id, patch) => {
       ensureUndo();
       session.update_comment_metadata_json(id, JSON.stringify(patch));

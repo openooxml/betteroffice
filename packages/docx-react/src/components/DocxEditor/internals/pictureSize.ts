@@ -1,5 +1,5 @@
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
-import { pictureFitsCollaborationFrame } from '../../../../../../shared/collaboration-limits';
+import { pictureFitsCollaborationFrame } from '@betteroffice/shared/collaboration-limits';
 
 export function oversizedPicture(src: unknown): boolean {
   return typeof src === 'string' && !pictureFitsCollaborationFrame(src.length);

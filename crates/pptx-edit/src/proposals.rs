@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
@@ -151,6 +152,11 @@ pub enum ProposalEdit {
         slide_id: String,
         shape_id: String,
         adjustments: BTreeMap<String, f64>,
+    },
+    SetShapeRotation {
+        slide_id: String,
+        shape_id: String,
+        degrees: f64,
     },
     SetSlideLayout {
         slide_id: String,
@@ -338,7 +344,7 @@ pub type ProposalResult<T> = Result<T, ProposalError>;
 pub(crate) struct ProposalStore {
     next_id: u64,
     pending: Vec<Proposal>,
-    baselines: HashMap<String, ProposalBaseline>,
+    baselines: HashMap<String, Arc<ProposalBaseline>>,
     /// Memoized previews of pending proposals, keyed on proposal id and the
     /// doc's epoch; a preview is a pure function of the proposal's edits and
     /// the doc state.
@@ -358,6 +364,16 @@ struct ProposalBaseline {
 }
 
 impl ProposalStore {
+    /// The same proposals for a copy of the deck, whose previews are its own.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            next_id: self.next_id,
+            pending: self.pending.clone(),
+            baselines: self.baselines.clone(),
+            previews: HashMap::new(),
+        }
+    }
+
     pub(crate) fn counters(&self) -> (u64, usize) {
         (self.next_id, self.pending.len())
     }
@@ -415,10 +431,10 @@ impl DeckSession {
         };
         store.baselines.insert(
             proposal.id.clone(),
-            ProposalBaseline {
+            Arc::new(ProposalBaseline {
                 snapshot: before,
                 edits: resolved,
-            },
+            }),
         );
         store.pending.push(proposal.clone());
         let epoch = self.epoch();
@@ -517,7 +533,23 @@ impl DeckSession {
     }
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> ProposalResult<ProposalAcceptance> {
-        let (outcome, snapshot) = self.accept_proposal_inner(id, force)?;
+        let (outcome, snapshot) = self.accept_proposal_inner(id, force, |_, _| Vec::new())?;
+        Ok(ProposalAcceptance {
+            proposal_id: outcome.proposal_id,
+            applied: outcome.applied,
+            snapshot,
+        })
+    }
+
+    /// For betteroffice-agents, no promise. Accepts a proposal that is not stale and adds the
+    /// comments its changes ask for in the same step.
+    #[doc(hidden)]
+    pub fn accept_proposal_commented(
+        &self,
+        id: &str,
+        comments: impl FnOnce(&[ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
+    ) -> ProposalResult<ProposalAcceptance> {
+        let (outcome, snapshot) = self.accept_proposal_inner(id, false, comments)?;
         Ok(ProposalAcceptance {
             proposal_id: outcome.proposal_id,
             applied: outcome.applied,
@@ -530,7 +562,7 @@ impl DeckSession {
         id: &str,
         force: bool,
     ) -> ProposalResult<CompactProposalAcceptance> {
-        self.accept_proposal_inner(id, force)
+        self.accept_proposal_inner(id, force, |_, _| Vec::new())
             .map(|(outcome, _)| outcome)
     }
 
@@ -538,6 +570,7 @@ impl DeckSession {
         &self,
         id: &str,
         force: bool,
+        comments: impl FnOnce(&[ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
     ) -> ProposalResult<(CompactProposalAcceptance, DeckSnapshot)> {
         let proposal = self.pending_proposal(id)?;
         let before = self.snapshot()?;
@@ -547,7 +580,7 @@ impl DeckSession {
         }
         let ProposalStage {
             session: preview,
-            snapshot,
+            mut snapshot,
             resolved,
             ..
         } = self.preview_edits(&proposal.edits, force)?;
@@ -555,30 +588,48 @@ impl DeckSession {
         let new = collect_run_data(&preview, &snapshot)?;
         let faces = changed_faces(&old.0, &new.0);
         let applied = before != snapshot || old != new;
+        let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         if applied {
+            let comments = comments(&changes, &snapshot);
+            for comment in &comments {
+                preview.add_comment(
+                    &EditCtx::local("proposal"),
+                    &comment.slide_id,
+                    &comment.author,
+                    &comment.initials,
+                    &comment.text,
+                    comment.created.as_deref().unwrap_or_default(),
+                    comment.x_emu,
+                    comment.y_emu,
+                )?;
+            }
+            if !comments.is_empty() {
+                snapshot = preview.validated_snapshot()?;
+            }
             let (_, update) = preview.staged_update(&self.doc.transact().state_vector())?;
-            let isolated = proposal.edits.iter().any(|edit| {
-                matches!(
-                    edit,
-                    ProposalEdit::InsertSlide { .. }
-                        | ProposalEdit::DuplicateSlide { .. }
-                        | ProposalEdit::DeleteSlide { .. }
-                        | ProposalEdit::MoveSlide { .. }
-                        | ProposalEdit::AddTextBox { .. }
-                        | ProposalEdit::AddShape { .. }
-                        | ProposalEdit::AddLine { .. }
-                        | ProposalEdit::AddPicture { .. }
-                        | ProposalEdit::RemoveShape { .. }
-                        | ProposalEdit::ReorderShape { .. }
-                        | ProposalEdit::SetStoryParagraphs { .. }
-                        | ProposalEdit::SetSlideLayout { .. }
-                        | ProposalEdit::SetSlideBackground { .. }
-                        | ProposalEdit::InsertTableRow { .. }
-                        | ProposalEdit::DeleteTableRow { .. }
-                        | ProposalEdit::InsertTableColumn { .. }
-                        | ProposalEdit::DeleteTableColumn { .. }
-                )
-            });
+            let isolated = !comments.is_empty()
+                || proposal.edits.iter().any(|edit| {
+                    matches!(
+                        edit,
+                        ProposalEdit::InsertSlide { .. }
+                            | ProposalEdit::DuplicateSlide { .. }
+                            | ProposalEdit::DeleteSlide { .. }
+                            | ProposalEdit::MoveSlide { .. }
+                            | ProposalEdit::AddTextBox { .. }
+                            | ProposalEdit::AddShape { .. }
+                            | ProposalEdit::AddLine { .. }
+                            | ProposalEdit::AddPicture { .. }
+                            | ProposalEdit::RemoveShape { .. }
+                            | ProposalEdit::ReorderShape { .. }
+                            | ProposalEdit::SetStoryParagraphs { .. }
+                            | ProposalEdit::SetSlideLayout { .. }
+                            | ProposalEdit::SetSlideBackground { .. }
+                            | ProposalEdit::InsertTableRow { .. }
+                            | ProposalEdit::DeleteTableRow { .. }
+                            | ProposalEdit::InsertTableColumn { .. }
+                            | ProposalEdit::DeleteTableColumn { .. }
+                    )
+                });
             if isolated {
                 self.add_undo_barrier();
             }
@@ -589,7 +640,7 @@ impl DeckSession {
             adopted?;
         }
         self.reject_proposal(id);
-        let changed_targets = changes_for(&before, &snapshot, &resolved, &faces)?
+        let changed_targets = changes
             .iter()
             .filter(|change| {
                 change.kind.is_some()
@@ -608,6 +659,29 @@ impl DeckSession {
             },
             snapshot,
         ))
+    }
+
+    /// Applies one edit to this session itself, as accepting a proposal of it does, without a look
+    /// at the whole deck. `@` references are not known here.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn apply_proposal_edit(&self, edit: &ProposalEdit) -> ProposalResult<()> {
+        match edit {
+            ProposalEdit::AddTextBox { .. }
+            | ProposalEdit::AddShape { .. }
+            | ProposalEdit::AddLine { .. }
+            | ProposalEdit::AddPicture { .. }
+            | ProposalEdit::RemoveShape { .. }
+            | ProposalEdit::InsertSlide { .. }
+            | ProposalEdit::DuplicateSlide { .. }
+            | ProposalEdit::DeleteSlide { .. }
+            | ProposalEdit::MoveSlide { .. } => {
+                apply_structural_edit(self, edit, false)?;
+            }
+            _ => apply_edit(self, edit)?,
+        }
+        Ok(())
     }
 
     pub fn reject_proposal(&self, id: &str) -> bool {
@@ -813,6 +887,9 @@ fn resolve_edit(
             slide_id, shape_id, ..
         }
         | ProposalEdit::SetShapeAdjust {
+            slide_id, shape_id, ..
+        }
+        | ProposalEdit::SetShapeRotation {
             slide_id, shape_id, ..
         }
         | ProposalEdit::ReorderShape {
@@ -1129,6 +1206,13 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         } => {
             session.set_shape_adjust(&context, slide_id, shape_id, adjustments)?;
         }
+        ProposalEdit::SetShapeRotation {
+            slide_id,
+            shape_id,
+            degrees,
+        } => {
+            session.set_shape_rotation(&context, slide_id, shape_id, *degrees)?;
+        }
         ProposalEdit::SetSlideLayout {
             slide_id,
             layout_part_path,
@@ -1245,6 +1329,9 @@ fn target(
             slide_id, shape_id, ..
         }
         | ProposalEdit::SetShapeAdjust {
+            slide_id, shape_id, ..
+        }
+        | ProposalEdit::SetShapeRotation {
             slide_id, shape_id, ..
         } => Ok((slide_id.clone(), Some(shape_id.clone()))),
         ProposalEdit::AddTextBox { slide_id, .. }

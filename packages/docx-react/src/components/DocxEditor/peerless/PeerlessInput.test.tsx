@@ -1,6 +1,6 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
-import { armClipboardGesture } from '../../../../../../shared/keyboard/nativeGesture';
+import { armClipboardGesture } from '@betteroffice/shared/keyboard/nativeGesture';
 import type { DocxCommandPayload, DocxCommandSelection, DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { CommandTicket, SubmitOptions, TicketOutcome } from '@betteroffice/shared/office-session/commands/types';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';

@@ -345,14 +345,13 @@ it('delivers an in-flight autosave to the current onSave when autosave is turned
 
 describe('peerless protected cell input', () => {
   for (const formatCells of [false, true]) {
-    it(`reports protection and preserves a locked cell when formatCells=${formatCells}`, async () => {
+    it(`reports protection, drops the text and still saves when formatCells=${formatCells}`, async () => {
       const { view, session, api } = await mount(true, formatCells);
       const before = session.confirmedBasis.version;
       await enter(view, 'changed');
       await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent).toBe('This cell is on a protected sheet.'));
-      expect(await api.commands.execute('save', null)).toMatchObject({ ok: false,
-        failure: { code: 'sheet-protected', message: 'This cell is on a protected sheet.' } });
-      await expect(api.save()).rejects.toMatchObject({ code: 'sheet-protected', message: 'This cell is on a protected sheet.' });
+      expect(view.queryByTestId('xlsx-cell-editor')).toBeNull();
+      expect((await api.save()).byteLength).toBeGreaterThan(0);
       expect((await session.call.cellInputs(0, 'A1')).cells[0][0].input).toBe('1');
       expect(session.confirmedBasis.version).toBe(before);
       expect(session.failure).toBeUndefined();
@@ -381,11 +380,9 @@ describe('peerless protected cell input', () => {
   });
 
   it('localizes the protection refusal', async () => {
-    const { view, api } = await mount(true, false, { commands: { reasons: { sheetProtected: 'Diese Zelle liegt auf einem geschützten Blatt.' } } });
+    const { view } = await mount(true, false, { commands: { reasons: { sheetProtected: 'Diese Zelle liegt auf einem geschützten Blatt.' } } });
     await enter(view, 'changed');
     await waitFor(() => expect(view.getByTestId('xlsx-input-refusal').textContent).toBe('Diese Zelle liegt auf einem geschützten Blatt.'));
-    expect(await api.commands.execute('save', null)).toMatchObject({ ok: false,
-      failure: { code: 'sheet-protected', message: 'Diese Zelle liegt auf einem geschützten Blatt.' } });
   });
 });
 

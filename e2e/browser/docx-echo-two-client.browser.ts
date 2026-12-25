@@ -18,7 +18,7 @@ declare global { interface Window { __docxEchoWire: EchoWire } }
 
 const line = (inserted = '') => `가나${inserted} echo 한국 text`;
 const input = (page: Page, index: number) => page.locator(`[data-editor="${index}"] textarea.paged-editor__input`);
-const canvas = (page: Page) => page.locator('[data-editor="0"] .canvas-page[data-page-index="0"] canvas');
+const canvas = (page: Page) => page.locator('[data-editor="0"] canvas[data-page-index="0"]');
 const pixels = (page: Page) => canvas(page).evaluate(element => (element as HTMLCanvasElement).toDataURL());
 const paint = (page: Page) => pinnedEvaluate(page, () => new Promise<void>(resolve => {
   requestAnimationFrame(() => requestAnimationFrame(() => resolve()));

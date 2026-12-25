@@ -31,7 +31,7 @@ async function openLaidOut(page: Page, pages: number) {
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await longDocument(pages),
   });
-  await expect(page.locator('[data-docx-worker-editor] [data-page-id]').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('[data-docx-worker-editor] .canvas-page[data-page-id]').first()).toBeVisible({ timeout: 60_000 });
   let previous = -1;
   await expect.poll(async () => {
     const range = await scrollRange(page);
@@ -64,6 +64,6 @@ for (const pages of pageCounts) {
     expect(errors.filter((error) => /Maximum update depth|error #185/.test(error))).toEqual([]);
     await expect(page.locator('.docx-error-fallback')).toHaveCount(0);
     expect(await scrollRange(page)).toBeGreaterThan(pages * 900);
-    await expect(page.locator(`[data-docx-worker-editor] [data-page-id][data-page-index="${pages - 1}"]`)).toBeVisible();
+    await expect(page.locator(`[data-docx-worker-editor] .canvas-page[data-page-id][data-page-index="${pages - 1}"]`)).toBeVisible();
   });
 }

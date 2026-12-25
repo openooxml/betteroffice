@@ -118,6 +118,7 @@
     "./pptxBundledFontPolicy": "./pptxBundledFontPolicy.ts",
     "./pptxCommandArguments": "./pptxCommandArguments.ts",
     "./pptxDefaultFonts": "./pptxDefaultFonts.ts",
+    "./pptxEditableHit": "./pptxEditableHit.ts",
     "./pptxMissingFontPack": "./pptxMissingFontPack.ts",
     "./pptxPlaceholders": "./pptxPlaceholders.ts",
     "./react-toolbar/ContextMenu.": "./react-toolbar/ContextMenu.tsx",

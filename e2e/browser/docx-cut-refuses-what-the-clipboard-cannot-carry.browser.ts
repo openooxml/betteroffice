@@ -6,7 +6,7 @@ import { pinnedEvaluate } from './pinned-evaluate';
 const CUT_REFUSED = 'The selection holds objects that cannot be cut. Nothing was changed.';
 const SENTINEL = 'CUT-REFUSAL-SENTINEL';
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const CANVAS = '.canvas-page canvas, .paged-editor__page canvas';
+const CANVAS = 'canvas[data-page-index]';
 const INPUT = '[data-testid=yrs-input], .paged-editor__input';
 const CARET = '[data-docx-worker-editor] [data-docx-caret], [data-testid="caret"]';
 const HIGHLIGHT = '[data-testid^="selection-rect-"], [data-docx-worker-editor] div[aria-hidden="true"][style*="rgba(59, 130, 246"]';

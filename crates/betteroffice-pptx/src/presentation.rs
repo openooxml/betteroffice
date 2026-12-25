@@ -16,11 +16,11 @@ use pptx_edit::{
     DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
     FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
-    ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
-    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
-    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
-    ValidationOutcome,
+    ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot,
+    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextParagraphDraft,
+    TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode,
+    UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -162,6 +162,16 @@ impl Presentation {
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> Result<crate::ProposalAcceptance> {
         Ok(self.session.accept_proposal(id, force)?)
+    }
+
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn accept_proposal_commented(
+        &self,
+        id: &str,
+        comments: impl FnOnce(&[crate::ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
+    ) -> Result<crate::ProposalAcceptance> {
+        Ok(self.session.accept_proposal_commented(id, comments)?)
     }
 
     pub fn reject_proposal(&self, id: &str) -> bool {
@@ -522,6 +532,26 @@ impl Presentation {
         Ok(self.session.apply_edits(request)?)
     }
 
+    /// A private copy of the editing session at the current state, with its own version.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork_session(&self) -> Result<DeckSession> {
+        Ok(self.session.fork()?)
+    }
+
+    /// Puts a copy of `earlier`, a fork of this deck's session, in place of the current session.
+    /// Fonts stay; observers of updates stay with the session that is left.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn replace_session(&mut self, earlier: &DeckSession) -> Result<()> {
+        let next = earlier.fork()?;
+        next.reserve_ids(&self.session);
+        self.session = next;
+        Ok(())
+    }
+
     /// Slide ids in deck order, without serializing a full [`DeckSnapshot`].
     pub fn slide_ids(&self) -> Result<Vec<String>> {
         Ok(self.session.slide_ids()?)
@@ -688,6 +718,19 @@ impl Presentation {
         Ok(self
             .session
             .set_shape_adjust(context, slide_id, shape_id, adjustments)?)
+    }
+
+    /// Turns a shape around its center to `degrees` clockwise.
+    pub fn set_shape_rotation(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+        degrees: f64,
+    ) -> Result<ShapeRotationReceipt> {
+        Ok(self
+            .session
+            .set_shape_rotation(context, slide_id, shape_id, degrees)?)
     }
 
     pub fn remove_shape(
@@ -1280,7 +1323,11 @@ impl Presentation {
         self.save_session(&self.session.proposal_preview_session(id)?)
     }
 
-    fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
+    /// The bytes [`Self::save`] would write for `session`, a fork of this deck's.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
         #[cfg(feature = "fonts")]
         {
             let scopes = (0..session.slide_ids()?.len())

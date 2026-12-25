@@ -469,6 +469,14 @@ struct SetShapeAdjustArgs {
     adjustments: BTreeMap<String, f64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetShapeRotationArgs {
+    slide_id: String,
+    shape_id: String,
+    degrees: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryResult {
@@ -1337,6 +1345,20 @@ impl Document {
                     &args.slide_id,
                     &args.shape_id,
                     &args.adjustments,
+                )
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetShapeRotationArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_shape_rotation(
+                    &local_context(),
+                    &args.slide_id,
+                    &args.shape_id,
+                    args.degrees,
                 )
                 .map_err(message_error)?,
         )

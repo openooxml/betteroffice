@@ -1,4 +1,4 @@
-import { MAX_COLLABORATION_FRAME_BYTES, PICTURE_FRAME_RESERVE_BYTES } from '../../../../../../shared/collaboration-limits';
+import { MAX_COLLABORATION_FRAME_BYTES, PICTURE_FRAME_RESERVE_BYTES } from '@betteroffice/shared/collaboration-limits';
 
 export const pictureCases = [
   { shared: true, fits: false },
