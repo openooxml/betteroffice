@@ -29,6 +29,9 @@ pub use error::Error;
 pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 #[cfg(feature = "raster")]
 pub use render::{MAX_PIXMAP_DIM, MAX_PIXMAP_PIXELS, PngTarget, RenderOptions};
+#[cfg(feature = "raster")]
+#[doc(hidden)]
+pub use render_layout::RenderLayout;
 pub use types::{
     DocumentModel, DocumentStructure, KeptUnchanged, LayoutResult, SaveOptions, SaveReport,
 };
@@ -42,6 +45,10 @@ pub use docx_edit::content_controls;
 pub use docx_edit::content_controls::{
     ContentControl, ContentControlQuery, ContentControlSelector, ContentControlsOptions,
     ContentControlsSnapshot,
+};
+pub use docx_edit::page_read::{
+    DocumentPage, DocumentPages, PageChart, PageChartSeries, PageImage, PageParagraph, PageTable,
+    PageTableCell, PageTableRow,
 };
 pub use docx_edit::save::session::{SessionSaveError, Unsupported};
 pub use docx_edit::structured;
@@ -68,10 +75,9 @@ pub use docx_parse::{
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Compares two DOCX packages and returns the original with the revised body text differences
-/// as tracked changes by `options.author` at `options.date`. The native writer refuses edits
-/// that require writing unsourced tabs or body stories with comment ranges, which JavaScript
-/// `compareDocx` can redline. Refusals return [`CompareResult::Refused`].
+/// Tracks body text and supported run formatting changes by `options.author` at `options.date`.
+/// For text-only changes, the native writer refuses unsourced tabs and body stories with
+/// comment ranges that JavaScript `compareDocx` can redline. Refusals return [`CompareResult::Refused`].
 /// `Err` is an internal failure.
 pub fn compare_docx(
     original: &[u8],

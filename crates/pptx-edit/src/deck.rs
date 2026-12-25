@@ -9,8 +9,8 @@ use ooxml_drawingml::{
     resolve_color_value_to_hex_with_theme,
 };
 use pptx_parse::{
-    ChartAxis, ChartSpace, GraphicFrameData, Placeholder, PptxPackage, ShapeBase, ShapeNode, Slide,
-    SlideLayout, TextAutofit,
+    ChartAxis, ChartSpace, GraphicFrameData, Placeholder, PptxPackage, ShapeBase, ShapeNode,
+    ShapeTransform, Slide, SlideLayout, TextAutofit,
 };
 #[cfg(any(feature = "engine", test))]
 use serde::Serialize;
@@ -31,16 +31,17 @@ use crate::inherit::{
 };
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
-    DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META, MIGRATE_ORIGIN,
-    PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES, STORIES,
-    ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapeReceipt, ShapeRect,
-    ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt,
-    SlideReceipt, SlideScope, SlideSnapshot, TextAutofitMode, TextInsets, TransformReceipt,
+    ConnectorSide, DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META,
+    MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
+    STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
+    ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot,
+    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
-const SCHEMA_VERSION: f64 = 2.4;
+const SCHEMA_VERSION: f64 = 2.5;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
-const MIGRATABLE_SCHEMA_VERSIONS: [f64; 6] = [1.0, 2.0, 2.1, 2.2, 2.3, SCHEMA_VERSION];
+const MIGRATABLE_SCHEMA_VERSIONS: [f64; 7] = [1.0, 2.0, 2.1, 2.2, 2.3, 2.4, SCHEMA_VERSION];
 const MAX_GEOMETRY: i64 = 1_000_000_000_000_000;
 const MAX_SHAPE_DEPTH: usize = 128;
 const EMU_PER_POINT: f64 = 12_700.0;
@@ -86,6 +87,15 @@ pub(crate) struct DeckMetadata {
 }
 
 pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> EditResult<()> {
+    seed_with_links(doc, package, fingerprint, true)
+}
+
+pub(crate) fn seed_with_links(
+    doc: &Doc,
+    package: &PptxPackage,
+    fingerprint: &str,
+    links: bool,
+) -> EditResult<()> {
     let package = package_for_seed(package);
     let package_json =
         serde_json::to_vec(package.as_ref()).map_err(|error| EditError::Json(error.to_string()))?;
@@ -141,6 +151,7 @@ pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> E
                 &shape_index.to_string(),
                 shape,
                 Some(&theme),
+                links,
             )?;
             shape_order.push_back(&mut txn, shape_id.as_str());
         }
@@ -245,6 +256,7 @@ fn seeded_width(shape: &ShapeNode) -> i64 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn seed_shape(
     shapes: &MapRef,
     stories: &MapRef,
@@ -253,6 +265,7 @@ fn seed_shape(
     path: &str,
     shape: &ShapeNode,
     theme: Option<&Theme>,
+    links: bool,
 ) -> EditResult<String> {
     let shape_id = seeded_shape_id(slide_id, path);
     let shape_map = shapes.insert(txn, shape_id.as_str(), MapPrelim::default());
@@ -304,7 +317,7 @@ fn seed_shape(
             insert_json(&shape_map, txn, "outlineJson", shape.outline.as_ref())?;
             if let Some(body) = &shape.text {
                 let story_id = format!("story:{shape_id}:0");
-                seed_story(stories, txn, &story_id, body, theme)?;
+                seed_story(stories, txn, &story_id, body, theme, links)?;
                 text_story_ids.push(story_id);
             }
         }
@@ -331,7 +344,7 @@ fn seed_shape(
                 for (row_index, row) in table.rows.iter().enumerate() {
                     for (cell_index, cell) in row.cells.iter().enumerate() {
                         let story_id = format!("story:{shape_id}:table:{row_index}:{cell_index}");
-                        seed_story(stories, txn, &story_id, &cell.text, theme)?;
+                        seed_story(stories, txn, &story_id, &cell.text, theme, links)?;
                         text_story_ids.push(story_id);
                     }
                 }
@@ -349,6 +362,7 @@ fn seed_shape(
                     &seeded_child_path(path, child_index),
                     child,
                     theme,
+                    links,
                 )?);
             }
         }
@@ -397,9 +411,76 @@ fn insert_json<T: serde::Serialize>(
     Ok(())
 }
 
+#[cfg(any(feature = "engine", test))]
+#[derive(Default)]
+pub(crate) struct ChangeMedia {
+    pictures: BTreeMap<String, (u64, Arc<str>)>,
+    last_id: u64,
+}
+
 impl DeckSession {
     pub fn snapshot(&self) -> EditResult<DeckSnapshot> {
         snapshot_doc(&self.doc, &self.package)
+    }
+
+    #[cfg(any(feature = "engine", test))]
+    pub(crate) fn change_snapshot_json(
+        &self,
+        cache: &mut ChangeMedia,
+        publish: bool,
+    ) -> EditResult<String> {
+        #[derive(Serialize)]
+        struct Change<'a> {
+            snapshot: DeckSnapshot,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            media: Option<Media<'a>>,
+        }
+
+        #[derive(Serialize)]
+        struct Media<'a> {
+            added: Vec<(String, &'a str)>,
+        }
+
+        let mut pictures = BTreeMap::new();
+        let mut last_id = cache.last_id;
+        let mut reference = |shape_id: &str, text: Arc<str>| {
+            if !publish {
+                return String::new();
+            }
+            let (id, _) = pictures.entry(shape_id.to_owned()).or_insert_with(|| {
+                let id = match cache.pictures.get(shape_id) {
+                    Some((id, previous)) if Arc::ptr_eq(previous, &text) => *id,
+                    _ => {
+                        last_id += 1;
+                        last_id
+                    }
+                };
+                (id, text)
+            });
+            id.to_string()
+        };
+        let snapshot = snapshot_with_media(
+            &self.doc,
+            &self.package,
+            &mut ShapeWalk {
+                media: Some(&mut reference),
+                ..Default::default()
+            },
+        )?;
+        let media = (!pictures.is_empty()).then(|| Media {
+            added: pictures
+                .values()
+                .filter(|(id, _)| *id > cache.last_id)
+                .map(|(id, text)| (id.to_string(), text.as_ref()))
+                .collect(),
+        });
+        let change = serde_json::to_string(&Change { snapshot, media })
+            .map_err(|error| EditError::Json(error.to_string()))?;
+        if publish {
+            cache.last_id = last_id;
+            cache.pictures = pictures;
+        }
+        Ok(change)
     }
 
     #[cfg(any(feature = "engine", test))]
@@ -942,6 +1023,9 @@ impl DeckSession {
         shape.insert(&mut txn, "sourceId", 0_f64);
         shape.insert(&mut txn, "kind", "shape");
         shape.insert(&mut txn, "textBox", true);
+        if let Some(anchor) = draft.text_anchor {
+            shape.insert(&mut txn, "textAnchor", anchor.as_str());
+        }
         if let Some(autofit) = draft.autofit {
             shape.insert(&mut txn, "autofit", autofit.as_str());
         }
@@ -980,6 +1064,26 @@ impl DeckSession {
     ) -> EditResult<ShapeReceipt> {
         validate_rect(draft.rect)?;
         crate::model::validate_xml_text(&draft.name)?;
+        if draft.text.is_none() && (draft.style.is_some() || draft.text_anchor.is_some()) {
+            return Err(EditError::InvalidText(
+                "shape style and textAnchor require text".to_owned(),
+            ));
+        }
+        if let Some(text) = &draft.text {
+            crate::model::validate_xml_text(text)?;
+            if let Some(style) = &draft.style {
+                crate::story::validate_style_values(
+                    style.font_family.as_deref(),
+                    style.underline.as_deref(),
+                    style.strike.as_deref(),
+                    style.color.as_deref(),
+                    style.font_size_pt,
+                    style.spacing_pt,
+                    style.baseline_pct,
+                    style.kern_pt,
+                )?;
+            }
+        }
         let aspect_ratio = draft.rect.width as f64 / draft.rect.height as f64;
         if preset_geometry_to_path(&draft.geometry, &Default::default(), aspect_ratio).is_none()
             && ooxml_drawingml::preset_geometry_layers(
@@ -1002,15 +1106,38 @@ impl DeckSession {
             .map_err(|error| EditError::Json(error.to_string()))?;
         let fill_json =
             serde_json::to_string(&fill).map_err(|error| EditError::Json(error.to_string()))?;
-        let (order, index, shapes) = {
+        let (order, index, shapes, stories) = {
             let txn = self.doc.transact();
             let slide = slide_ref(&txn, slide_id)?;
             let order = slide_shape_order(&slide, &txn)?;
             let index = order.len(&txn);
-            (order, index, required_map(&txn, SHAPES)?)
+            (
+                order,
+                index,
+                required_map(&txn, SHAPES)?,
+                required_map(&txn, STORIES)?,
+            )
         };
         let shape_id = self.next_id("shape");
+        let text_story = draft.text.as_ref().map(|text| {
+            let story_id = format!("story:{shape_id}:0");
+            let paragraph_id = self.next_id("para");
+            (story_id, paragraph_id, text.as_str())
+        });
         let mut txn = self.transact_for(context);
+        let default_style = TextStyle::default();
+        let mut story_ids = Vec::new();
+        if let Some((story_id, paragraph_id, text)) = text_story {
+            seed_plain_story(
+                &stories,
+                &mut txn,
+                &story_id,
+                &paragraph_id,
+                text,
+                draft.style.as_ref().unwrap_or(&default_style),
+            );
+            story_ids.push(story_id);
+        }
         let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
         shape.insert(&mut txn, "id", shape_id.as_str());
         shape.insert(&mut txn, "sourceId", 0_f64);
@@ -1026,7 +1153,10 @@ impl DeckSession {
         shape.insert(&mut txn, "geometry", draft.geometry.as_str());
         shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
         shape.insert(&mut txn, "fillJson", fill_json);
-        shape.insert(&mut txn, "textStories", string_array(&[]));
+        if let Some(anchor) = draft.text_anchor {
+            shape.insert(&mut txn, "textAnchor", anchor.as_str());
+        }
+        shape.insert(&mut txn, "textStories", string_array(&story_ids));
         shape.insert(&mut txn, "children", string_array(&[]));
         order.push_back(&mut txn, shape_id.as_str());
         Ok(ShapeReceipt {
@@ -1059,8 +1189,6 @@ impl DeckSession {
                 "line endpoints must differ".to_owned(),
             ));
         }
-        let x = draft.from.x.min(draft.to.x);
-        let y = draft.from.y.min(draft.to.y);
         let width_u = draft.from.x.abs_diff(draft.to.x);
         let height_u = draft.from.y.abs_diff(draft.to.y);
         if width_u > MAX_GEOMETRY as u64 || height_u > MAX_GEOMETRY as u64 {
@@ -1068,10 +1196,41 @@ impl DeckSession {
                 "line span exceeds the safe range".to_owned(),
             ));
         }
-        let width = width_u as i64;
-        let height = height_u as i64;
-        let flip_h = draft.to.x < draft.from.x;
-        let flip_v = draft.to.y < draft.from.y;
+        let placement = match (draft.from_side, draft.to_side) {
+            (Some(from_side), Some(to_side)) => {
+                if draft.geometry.is_some() && !geometry.starts_with("bentConnector") {
+                    return Err(EditError::InvalidGeometry(format!(
+                        "{geometry} does not support fromSide and toSide"
+                    )));
+                }
+                let detour = draft.detour.unwrap_or(DEFAULT_CONNECTOR_DETOUR);
+                if !(MIN_CONNECTOR_DETOUR..=MAX_CONNECTOR_DETOUR).contains(&detour) {
+                    return Err(EditError::InvalidGeometry(format!(
+                        "detour must be between {MIN_CONNECTOR_DETOUR} and {MAX_CONNECTOR_DETOUR} EMU"
+                    )));
+                }
+                route_connector(draft.from, draft.to, from_side, to_side, detour)
+            }
+            (None, None) if draft.detour.is_none() => LinePlacement {
+                geometry,
+                rect: ShapeRect {
+                    x: draft.from.x.min(draft.to.x),
+                    y: draft.from.y.min(draft.to.y),
+                    width: width_u as i64,
+                    height: height_u as i64,
+                },
+                rotation_deg: 0.0,
+                flip_h: draft.to.x < draft.from.x,
+                flip_v: draft.to.y < draft.from.y,
+                adjustments: Vec::new(),
+            },
+            _ => {
+                return Err(EditError::InvalidGeometry(
+                    "a routed connector needs both fromSide and toSide".to_owned(),
+                ));
+            }
+        };
+        validate_shape_rect(placement.rect, true)?;
         let default_stroke = ShapeStroke {
             color: Some("#000000".to_owned()),
             width_pt: Some(1.0),
@@ -1084,9 +1243,16 @@ impl DeckSession {
         let outline = stroked_outline(None, stroke)?;
         let outline_json =
             serde_json::to_string(&outline).map_err(|error| EditError::Json(error.to_string()))?;
-        let adjust_values = preset_geometry_default_adjustments(geometry)
+        let mut adjust_values = preset_geometry_default_adjustments(placement.geometry)
             .into_iter()
             .collect::<BTreeMap<_, _>>();
+        for (index, value) in placement.adjustments.iter().enumerate() {
+            adjust_values.insert(format!("adj{}", index + 1), *value);
+        }
+        if let Some(custom) = &draft.adjust_values {
+            validate_connector_adjustments(placement.geometry, custom)?;
+            adjust_values.extend(custom.clone());
+        }
         let adjust_values_json = serde_json::to_string(&adjust_values)
             .map_err(|error| EditError::Json(error.to_string()))?;
         let (order, index, shapes) = {
@@ -1103,14 +1269,14 @@ impl DeckSession {
         shape.insert(&mut txn, "sourceId", 0_f64);
         shape.insert(&mut txn, "kind", "shape");
         shape.insert(&mut txn, "name", draft.name.as_str());
-        shape.insert(&mut txn, "x", x as f64);
-        shape.insert(&mut txn, "y", y as f64);
-        shape.insert(&mut txn, "width", width as f64);
-        shape.insert(&mut txn, "height", height as f64);
-        shape.insert(&mut txn, "rotationDeg", 0_f64);
-        shape.insert(&mut txn, "flipH", flip_h);
-        shape.insert(&mut txn, "flipV", flip_v);
-        shape.insert(&mut txn, "geometry", geometry);
+        shape.insert(&mut txn, "x", placement.rect.x as f64);
+        shape.insert(&mut txn, "y", placement.rect.y as f64);
+        shape.insert(&mut txn, "width", placement.rect.width as f64);
+        shape.insert(&mut txn, "height", placement.rect.height as f64);
+        shape.insert(&mut txn, "rotationDeg", placement.rotation_deg);
+        shape.insert(&mut txn, "flipH", placement.flip_h);
+        shape.insert(&mut txn, "flipV", placement.flip_v);
+        shape.insert(&mut txn, "geometry", placement.geometry);
         shape.insert(&mut txn, "adjustValuesJson", adjust_values_json);
         shape.insert(&mut txn, "outlineJson", outline_json);
         shape.insert(&mut txn, "textStories", string_array(&[]));
@@ -1287,15 +1453,55 @@ impl DeckSession {
         let before = optional_json(&shape, &txn, "adjustValuesJson")?.unwrap_or_else(BTreeMap::new);
         let mut after = BTreeMap::new();
         for (name, value) in adjustments {
-            let maximum = if geometry == "roundRect" && name == "adj" {
-                0.5
-            } else {
-                1.0
-            };
-            after.insert(name.clone(), value.clamp(0.0, maximum));
+            after.insert(name.clone(), clamp_adjustment(&geometry, name, *value));
         }
         insert_json(&shape, &mut txn, "adjustValuesJson", Some(&after))?;
         Ok(ShapeAdjustReceipt {
+            slide_id: slide_id.to_owned(),
+            shape_id: shape_id.to_owned(),
+            before,
+            after,
+        })
+    }
+
+    /// Turns a shape around its center to `degrees` clockwise. Tables and other
+    /// graphic frames have no rotation.
+    pub fn set_shape_rotation(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+        degrees: f64,
+    ) -> EditResult<ShapeRotationReceipt> {
+        let after = normalize_rotation(degrees)?;
+        let mut txn = self.transact_for(context);
+        require_shape_membership(&txn, slide_id, shape_id)?;
+        let shape = shape_ref(&txn, shape_id)?;
+        if required_string(&shape, &txn, "kind")? == "graphicFrame" {
+            return Err(EditError::InvalidGeometry(
+                "graphic frames cannot be rotated".to_owned(),
+            ));
+        }
+        let source = self.layout_source(&txn, slide_id, &shape)?;
+        let rect = shape_rect(&shape, &txn)?;
+        if source.is_none() && rect.width <= 0 && rect.height <= 0 {
+            return Err(EditError::InvalidGeometry(
+                "a shape without a size cannot be rotated".to_owned(),
+            ));
+        }
+        let before = normalize_rotation(match source {
+            Some((transform, true)) => transform.rotation_deg,
+            _ => map_number(&shape, &txn, "rotationDeg").unwrap_or_default(),
+        })?;
+        if before != after {
+            self.materialize_inherited(&mut txn, slide_id, &shape)?;
+            if let Some((transform, _)) = source {
+                shape.insert(&mut txn, "x", transform.x as f64);
+                shape.insert(&mut txn, "y", transform.y as f64);
+            }
+            shape.insert(&mut txn, "rotationDeg", after);
+        }
+        Ok(ShapeRotationReceipt {
             slide_id: slide_id.to_owned(),
             shape_id: shape_id.to_owned(),
             before,
@@ -1521,9 +1727,32 @@ impl DeckSession {
         slide_id: &str,
         shape: &MapRef,
     ) -> EditResult<()> {
+        let Some((transform, whole)) = self.layout_source(txn, slide_id, shape)? else {
+            return Ok(());
+        };
+        if whole {
+            shape.insert(txn, "x", transform.x as f64);
+            shape.insert(txn, "y", transform.y as f64);
+            shape.insert(txn, "rotationDeg", transform.rotation_deg);
+            shape.insert(txn, "flipH", transform.flip_h);
+            shape.insert(txn, "flipV", transform.flip_v);
+        }
+        shape.insert(txn, "width", transform.width as f64);
+        shape.insert(txn, "height", transform.height as f64);
+        Ok(())
+    }
+
+    /// The layout transform a shape without an extent is drawn at, and whether
+    /// it inherits all of it rather than only the rectangle.
+    fn layout_source<T: ReadTxn>(
+        &self,
+        txn: &T,
+        slide_id: &str,
+        shape: &MapRef,
+    ) -> EditResult<Option<(&ShapeTransform, bool)>> {
         let rect = shape_rect(shape, txn)?;
         if rect.width > 0 && rect.height > 0 {
-            return Ok(());
+            return Ok(None);
         }
         let placeholder: Option<Placeholder> = optional_json(shape, txn, "placeholderJson")?;
         let source_id = required_u32(shape, txn, "sourceId")?;
@@ -1535,22 +1764,10 @@ impl DeckSession {
             source_part_path.as_deref(),
             layout_part_path.as_deref(),
         );
-        if let Some(transform) = inherited_transform(&context, source_id, placeholder.as_ref()) {
-            shape.insert(txn, "x", transform.x as f64);
-            shape.insert(txn, "y", transform.y as f64);
-            shape.insert(txn, "width", transform.width as f64);
-            shape.insert(txn, "height", transform.height as f64);
-            shape.insert(txn, "rotationDeg", transform.rotation_deg);
-            shape.insert(txn, "flipH", transform.flip_h);
-            shape.insert(txn, "flipV", transform.flip_v);
-        } else if let Some(transform) = placeholder
-            .as_ref()
-            .and_then(|placeholder| layout_transform(&context, placeholder))
-        {
-            shape.insert(txn, "width", transform.width as f64);
-            shape.insert(txn, "height", transform.height as f64);
-        }
-        Ok(())
+        let whole = inherited_transform(&context, source_id, placeholder.as_ref()).is_some();
+        Ok(placeholder
+            .and_then(|placeholder| layout_transform(&context, &placeholder))
+            .map(|transform| (transform, whole)))
     }
 }
 
@@ -2246,7 +2463,7 @@ pub(crate) fn fingerprint_from_doc(doc: &Doc) -> EditResult<String> {
         .ok_or_else(|| EditError::InvalidState("missing fingerprint".to_owned()))
 }
 
-/// Carries a released 1.0, 2.0, 2.1 or 2.2 document forward to the current schema.
+/// Carries a released document forward to the current schema.
 pub(crate) fn migrate_doc(doc: &Doc) -> EditResult<()> {
     let version = {
         let txn = doc.transact();
@@ -2262,7 +2479,9 @@ pub(crate) fn migrate_doc(doc: &Doc) -> EditResult<()> {
     } else if version < SCHEMA_VERSION {
         let mut txn = doc.transact_mut_with(MIGRATE_ORIGIN);
         let meta = required_map(&txn, META)?;
-        meta.insert(&mut txn, "strikePendingSource", true);
+        if version < 2.4 {
+            meta.insert(&mut txn, "strikePendingSource", true);
+        }
         meta.insert(&mut txn, "schemaVersion", SCHEMA_VERSION);
         return Ok(());
     } else {
@@ -2725,6 +2944,7 @@ fn snapshot_slide<T: ReadTxn>(
     package: &PptxPackage,
     txn: &T,
     slide_id: &str,
+    walk: &mut ShapeWalk<'_>,
 ) -> EditResult<SlideSnapshot> {
     let SlideParts {
         mut snapshot,
@@ -2746,7 +2966,7 @@ fn snapshot_slide<T: ReadTxn>(
             stories,
             txn,
             &shape_id,
-            &mut HashSet::new(),
+            walk,
             Some(&theme),
             &source_nodes,
         )?);
@@ -2815,8 +3035,17 @@ pub(crate) fn slide_scope(
             length: ids.len() as u32,
         });
     }
-    let slide = snapshot_slide(&slides, &shapes, &stories, package, &txn, &ids[slide_index])?;
-    let slide_part_paths = if crate::paragraph::has_internal_slide_links(package, &slide) {
+    let slide = snapshot_slide(
+        &slides,
+        &shapes,
+        &stories,
+        package,
+        &txn,
+        &ids[slide_index],
+        &mut ShapeWalk::default(),
+    )?;
+    let marks = crate::links::SlideLinks::collect(&txn, &slide)?;
+    let slide_part_paths = if crate::paragraph::slide_link_dependencies(package, &slide, &marks) {
         ids.iter()
             .map(|id| {
                 let slide = live_entry(&slides, &txn, id)
@@ -2837,6 +3066,14 @@ pub(crate) fn slide_scope(
 }
 
 pub(crate) fn snapshot_doc(doc: &Doc, package: &PptxPackage) -> EditResult<DeckSnapshot> {
+    snapshot_with_media(doc, package, &mut ShapeWalk::default())
+}
+
+fn snapshot_with_media(
+    doc: &Doc,
+    package: &PptxPackage,
+    walk: &mut ShapeWalk<'_>,
+) -> EditResult<DeckSnapshot> {
     #[cfg(feature = "test-counters")]
     crate::test_counters::bump(|work| work.live_snapshots += 1);
     let txn = doc.transact();
@@ -2847,7 +3084,7 @@ pub(crate) fn snapshot_doc(doc: &Doc, package: &PptxPackage) -> EditResult<DeckS
     let mut slide_snapshots = Vec::new();
     for slide_id in live_slide_ids(&txn)? {
         slide_snapshots.push(snapshot_slide(
-            &slides, &shapes, &stories, package, &txn, &slide_id,
+            &slides, &shapes, &stories, package, &txn, &slide_id, walk,
         )?);
     }
     Ok(DeckSnapshot {
@@ -2875,7 +3112,13 @@ pub(crate) fn snapshot_selected_slides(
     for id in ids {
         if seen.insert(id) {
             selected.push(snapshot_slide(
-                &slides, &shapes, &stories, package, &txn, id,
+                &slides,
+                &shapes,
+                &stories,
+                package,
+                &txn,
+                id,
+                &mut ShapeWalk::default(),
             )?);
         }
     }
@@ -3170,21 +3413,29 @@ fn known_scheme_color(color: &str) -> bool {
     )
 }
 
+type MediaText<'a> = dyn FnMut(&str, Arc<str>) -> String + 'a;
+
+#[derive(Default)]
+pub(crate) struct ShapeWalk<'a> {
+    visiting: HashSet<String>,
+    media: Option<&'a mut MediaText<'a>>,
+}
+
 pub(crate) fn snapshot_shape<T: ReadTxn>(
     shapes: &MapRef,
     stories: &MapRef,
     txn: &T,
     shape_id: &str,
-    visiting: &mut HashSet<String>,
+    walk: &mut ShapeWalk<'_>,
     theme: Option<&Theme>,
     source_nodes: &HashMap<u32, &ShapeNode>,
 ) -> EditResult<ShapeSnapshot> {
-    if visiting.len() >= MAX_SHAPE_DEPTH {
+    if walk.visiting.len() >= MAX_SHAPE_DEPTH {
         return Err(EditError::InvalidState(format!(
             "shape nesting exceeds {MAX_SHAPE_DEPTH} levels"
         )));
     }
-    if !visiting.insert(shape_id.to_owned()) {
+    if !walk.visiting.insert(shape_id.to_owned()) {
         return Err(EditError::InvalidState(format!(
             "shape cycle at {shape_id}"
         )));
@@ -3195,7 +3446,8 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
         child_ids,
     } = shape_parts(shapes, txn, shape_id, theme)?;
     let source_node = source_nodes.get(&snapshot.source_id).copied();
-    let (autofit, text_insets) = shape_body_properties(source_node);
+    let (text_anchor, autofit, text_insets) = shape_body_properties(source_node);
+    snapshot.text_anchor = snapshot.text_anchor.or(text_anchor);
     snapshot.autofit = snapshot.autofit.or(autofit);
     snapshot.text_insets = snapshot.text_insets.or(text_insets);
     for story_id in story_ids {
@@ -3214,21 +3466,24 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
             stories,
             txn,
             &child_id,
-            visiting,
+            walk,
             theme,
             source_nodes,
         )?);
     }
-    visiting.remove(shape_id);
+    walk.visiting.remove(shape_id);
     let shape = shape_ref(txn, shape_id)?;
     snapshot.graphic = optional_json(&shape, txn, "graphicJson")?;
     snapshot.pending_media = match (
-        map_string(&shape, txn, "pendingMediaBase64"),
+        shape.get(txn, "pendingMediaBase64"),
         map_string(&shape, txn, "pendingMediaContentType"),
     ) {
-        (Some(base64), Some(content_type)) => Some(PendingMedia {
+        (Some(Out::Any(Any::String(text))), Some(content_type)) => Some(PendingMedia {
             content_type,
-            base64,
+            base64: match &mut walk.media {
+                Some(reference) => reference(shape_id, text),
+                None => text.to_string(),
+            },
         }),
         _ => None,
     };
@@ -3237,13 +3492,21 @@ pub(crate) fn snapshot_shape<T: ReadTxn>(
 
 fn shape_body_properties(
     node: Option<&ShapeNode>,
-) -> (Option<TextAutofitMode>, Option<TextInsets>) {
+) -> (
+    Option<TextVerticalAnchor>,
+    Option<TextAutofitMode>,
+    Option<TextInsets>,
+) {
     let Some(body) = node.and_then(|node| match node {
         ShapeNode::Shape(shape) => shape.text.as_ref(),
         _ => None,
     }) else {
-        return (None, None);
+        return (None, None, None);
     };
+    let text_anchor = body
+        .anchor
+        .as_deref()
+        .and_then(|anchor| parse_text_anchor(anchor).ok());
     let autofit = match body.autofit {
         Some(TextAutofit::Normal { .. }) => Some(TextAutofitMode::Normal),
         Some(TextAutofit::None) => Some(TextAutofitMode::None),
@@ -3255,7 +3518,7 @@ fn shape_body_properties(
         right: body.inset_right,
         bottom: body.inset_bottom,
     };
-    (autofit, (!insets.is_empty()).then_some(insets))
+    (text_anchor, autofit, (!insets.is_empty()).then_some(insets))
 }
 
 /// A shape's own fields, without its stories, children, graphic payload or unsaved image data,
@@ -3286,6 +3549,9 @@ pub(crate) fn shape_parts<T: ReadTxn>(
     let resolved_outline_color = outline
         .as_ref()
         .and_then(|outline| resolve_color_value_to_hex_with_theme(outline.color.as_ref(), theme));
+    let text_anchor = map_string(&shape, txn, "textAnchor")
+        .map(|value| parse_text_anchor(&value))
+        .transpose()?;
     let autofit = map_string(&shape, txn, "autofit")
         .map(|value| parse_autofit_mode(&value))
         .transpose()?;
@@ -3310,6 +3576,7 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         inherited: None,
         hidden: map_bool(&shape, txn, "hidden").unwrap_or_default(),
         text_box: map_bool(&shape, txn, "textBox").unwrap_or_default(),
+        text_anchor,
         autofit,
         text_insets,
         aspect_ratio_locked: map_bool(&shape, txn, "aspectRatioLocked").unwrap_or_default(),
@@ -3434,7 +3701,8 @@ fn baseline_shape(
 ) -> EditResult<ShapeSnapshot> {
     let shape_id = seeded_shape_id(slide_id, path);
     let base = shape_base(shape);
-    let (autofit, text_insets) = shape_body_properties(source_nodes.get(&base.id).copied());
+    let (text_anchor, autofit, text_insets) =
+        shape_body_properties(source_nodes.get(&base.id).copied());
     let transform = &base.transform;
     let kind;
     let geometry;
@@ -3532,6 +3800,7 @@ fn baseline_shape(
         inherited: None,
         hidden: base.hidden,
         text_box: false,
+        text_anchor,
         autofit,
         text_insets,
         aspect_ratio_locked: matches!(shape, ShapeNode::Picture(picture) if picture.aspect_ratio_locked),
@@ -3592,6 +3861,17 @@ fn parse_autofit_mode(value: &str) -> EditResult<TextAutofitMode> {
         "none" => Ok(TextAutofitMode::None),
         other => Err(EditError::InvalidState(format!(
             "unknown autofit mode {other:?}"
+        ))),
+    }
+}
+
+fn parse_text_anchor(value: &str) -> EditResult<TextVerticalAnchor> {
+    match value {
+        "t" => Ok(TextVerticalAnchor::Top),
+        "ctr" => Ok(TextVerticalAnchor::Center),
+        "b" => Ok(TextVerticalAnchor::Bottom),
+        other => Err(EditError::InvalidState(format!(
+            "unsupported textAnchor {other:?}; expected t, ctr, or b"
         ))),
     }
 }
@@ -3711,6 +3991,19 @@ fn entry_is_deleted<T: ReadTxn>(entries: &MapRef, txn: &T, id: &str) -> bool {
         .get(txn, id)
         .and_then(|value| value.cast::<MapRef>().ok())
         .is_some_and(|entry| !entry.contains_key(txn, "id"))
+}
+
+/// Whole 60000ths of a degree in 0..360, as the file stores them.
+pub(crate) fn normalize_rotation(degrees: f64) -> EditResult<f64> {
+    if !degrees.is_finite() {
+        return Err(EditError::InvalidGeometry(
+            "rotation must be finite".to_owned(),
+        ));
+    }
+    Ok(((degrees % 360.0) * 60_000.0)
+        .round()
+        .rem_euclid(21_600_000.0)
+        / 60_000.0)
 }
 
 fn require_shape_kind<T: ReadTxn>(shape: &MapRef, txn: &T) -> EditResult<()> {
@@ -3866,6 +4159,160 @@ pub(crate) fn is_connector_geometry(geometry: &str) -> bool {
     )
 }
 
+const DEFAULT_CONNECTOR_DETOUR: i64 = 342_900;
+/// A shorter detour can be lost to `MIN_ROUTED_EXTENT` or to rounding on save.
+const MIN_CONNECTOR_DETOUR: i64 = 2_500;
+const MAX_CONNECTOR_DETOUR: i64 = 50_000_000;
+/// Smallest extent of an axis with a computed adjustment, which is a fraction of that extent.
+const MIN_ROUTED_EXTENT: i64 = 2_500;
+/// `a:gd` values are 32-bit integers of 1/100000.
+const MAX_CONNECTOR_ADJUSTMENT: f64 = 21_474.0;
+
+struct LinePlacement<'a> {
+    geometry: &'a str,
+    rect: ShapeRect,
+    rotation_deg: f64,
+    flip_h: bool,
+    flip_v: bool,
+    adjustments: Vec<f64>,
+}
+
+struct RouteAxis {
+    start: i64,
+    end: i64,
+    extent: i64,
+}
+
+impl RouteAxis {
+    fn new(start: i64, end: i64) -> Self {
+        Self {
+            start,
+            end,
+            extent: start.abs_diff(end) as i64,
+        }
+    }
+
+    fn reversed(&self) -> bool {
+        self.end < self.start
+    }
+
+    fn leads(&self, direction: i64) -> bool {
+        (self.end - self.start) * direction > 0
+    }
+
+    /// The adjustment that puts a segment at `target`; ends that line up get a minimal extent.
+    fn adjust_to(&mut self, target: i64) -> f64 {
+        self.extent = self.extent.max(MIN_ROUTED_EXTENT);
+        let offset = (2 * target - self.start - self.end) as f64 / (2 * self.extent) as f64;
+        0.5 + if self.reversed() { -offset } else { offset }
+    }
+}
+
+/// Whether a side faces along the x axis, and its outward direction on its own axis.
+fn side_direction(side: ConnectorSide) -> (bool, i64) {
+    match side {
+        ConnectorSide::Left => (true, -1),
+        ConnectorSide::Right => (true, 1),
+        ConnectorSide::Top => (false, -1),
+        ConnectorSide::Bottom => (false, 1),
+    }
+}
+
+/// Places the bent connector that leaves `from_side` and arrives at `to_side` at right angles.
+///
+/// The presets leave their frame along its width, so a vertical exit is the same route with the
+/// axes swapped and the frame turned by 90 degrees.
+fn route_connector(
+    from: ShapePoint,
+    to: ShapePoint,
+    from_side: ConnectorSide,
+    to_side: ConnectorSide,
+    detour: i64,
+) -> LinePlacement<'static> {
+    let (horizontal, exit) = side_direction(from_side);
+    let (arrives_horizontal, outward) = side_direction(to_side);
+    let arrival = -outward;
+    let x = RouteAxis::new(from.x, to.x);
+    let y = RouteAxis::new(from.y, to.y);
+    let (mut along, mut across) = if horizontal { (x, y) } else { (y, x) };
+    let (geometry, adjustments) = if horizontal != arrives_horizontal {
+        let exits = along.leads(exit);
+        let enters = across.leads(arrival);
+        if exits && enters {
+            ("bentConnector2", Vec::new())
+        } else {
+            let first = if exits {
+                0.5
+            } else {
+                along.adjust_to(along.start + exit * detour)
+            };
+            let second = if enters {
+                0.5
+            } else {
+                across.adjust_to(across.end - arrival * detour)
+            };
+            ("bentConnector4", vec![first, second])
+        }
+    } else if exit != arrival {
+        let turn = if exit > 0 {
+            along.start.max(along.end) + detour
+        } else {
+            along.start.min(along.end) - detour
+        };
+        ("bentConnector3", vec![along.adjust_to(turn)])
+    } else if along.leads(exit) {
+        ("bentConnector3", vec![0.5])
+    } else {
+        let first = along.adjust_to(along.start + exit * detour);
+        let second = if across.extent >= MIN_ROUTED_EXTENT {
+            0.5
+        } else {
+            across.adjust_to(across.start.max(across.end) + detour)
+        };
+        let third = along.adjust_to(along.end - exit * detour);
+        ("bentConnector5", vec![first, second, third])
+    };
+    LinePlacement {
+        geometry,
+        rect: ShapeRect {
+            x: (from.x + to.x - along.extent).div_euclid(2),
+            y: (from.y + to.y - across.extent).div_euclid(2),
+            width: along.extent,
+            height: across.extent,
+        },
+        rotation_deg: if horizontal { 0.0 } else { 90.0 },
+        flip_h: along.reversed(),
+        flip_v: across.reversed() == horizontal,
+        adjustments,
+    }
+}
+
+fn validate_connector_adjustments(
+    geometry: &str,
+    adjustments: &BTreeMap<String, f64>,
+) -> EditResult<()> {
+    validate_adjustments(adjustments)?;
+    let guides: &[&str] = match geometry {
+        "bentConnector3" => &["adj1"],
+        "bentConnector4" => &["adj1", "adj2"],
+        "bentConnector5" => &["adj1", "adj2", "adj3"],
+        _ => &[],
+    };
+    for (name, value) in adjustments {
+        if !guides.contains(&name.as_str()) {
+            return Err(EditError::InvalidAdjustment(format!(
+                "{geometry} has no guide {name:?} to adjust"
+            )));
+        }
+        if value.abs() > MAX_CONNECTOR_ADJUSTMENT {
+            return Err(EditError::InvalidAdjustment(format!(
+                "guide {name:?} must be between -{MAX_CONNECTOR_ADJUSTMENT} and {MAX_CONNECTOR_ADJUSTMENT}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_rect(rect: ShapeRect) -> EditResult<()> {
     validate_shape_rect(rect, false)
 }
@@ -3898,6 +4345,18 @@ fn validate_coordinate(value: i64) -> EditResult<()> {
     Ok(())
 }
 
+/// Guides are fractions of 100000. The arc angles are in 60000ths of a degree
+/// instead, so just under a full turn is 215.99999. `hf` and `vf` reach 1.1547.
+pub(crate) fn clamp_adjustment(geometry: &str, name: &str, value: f64) -> f64 {
+    let maximum = match (geometry, name) {
+        ("roundRect", "adj") => 0.5,
+        ("arc" | "blockArc" | "chord" | "pie", "adj1" | "adj2") => 215.999_99,
+        (_, "hf" | "vf") => 2.0,
+        _ => 1.0,
+    };
+    value.clamp(0.0, maximum)
+}
+
 pub(crate) fn validate_adjustments(adjustments: &BTreeMap<String, f64>) -> EditResult<()> {
     if adjustments.len() > MAX_ADJUSTMENTS {
         return Err(EditError::InvalidAdjustment(format!(
@@ -3920,7 +4379,7 @@ pub(crate) fn validate_adjustments(adjustments: &BTreeMap<String, f64>) -> EditR
 }
 
 fn valid_adjustment_name(name: &str) -> bool {
-    if name == "adj" {
+    if matches!(name, "adj" | "hf" | "vf") {
         return true;
     }
     let Some(index) = name.strip_prefix("adj") else {
@@ -4215,6 +4674,319 @@ mod tests {
         ooxml_opc::rezip_parts(&parts).unwrap()
     }
 
+    fn image(color: &str) -> Vec<u8> {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="{color}"/></svg>"#
+        )
+        .into_bytes()
+    }
+
+    fn insert_picture(session: &DeckSession, slide: &str, color: &str) -> String {
+        session
+            .add_picture(
+                &EditCtx::local("test"),
+                slide,
+                &PictureDraft {
+                    name: "Picture".into(),
+                    rect: ShapeRect {
+                        width: 900_000,
+                        height: 600_000,
+                        ..ShapeRect::default()
+                    },
+                    content_type: "image/svg+xml".into(),
+                    media_bytes: image(color),
+                },
+            )
+            .unwrap()
+            .shape_id
+    }
+
+    fn saved_pictures(session: &DeckSession) -> Vec<(String, Vec<u8>)> {
+        ooxml_opc::unzip_parts(&session.save().unwrap())
+            .unwrap()
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("ppt/media/"))
+            .collect()
+    }
+
+    #[test]
+    fn repeated_picture_saves_match_recovery_and_fresh_deflate() {
+        let source = deterministic_deck_bytes();
+        let session = DeckSession::open(&source, 11).unwrap();
+        let slide = &session.snapshot().unwrap().slides[0];
+        insert_picture(&session, &slide.id, "red");
+        insert_picture(&session, &slide.id, "red");
+        let update = session.encode_state_as_update_v1();
+        let fresh = DeckSession::open_from_update_with_source(&update, &source, 12).unwrap();
+        assert!(fresh.added_parts.borrow().is_empty());
+        let expected = fresh.save().unwrap();
+        let parts = ooxml_opc::unzip_parts(&expected).unwrap();
+        assert_eq!(
+            expected,
+            ooxml_opc::rezip_parts_preserving(&parts, &source).unwrap()
+        );
+        assert_eq!(session.save().unwrap(), expected);
+        let cached = ooxml_opc::unzip_parts(&session.added_parts.borrow()).unwrap();
+        assert!(cached.contains(&("ppt/media/image1.svg".to_owned(), image("red"))));
+        session.added_parts.borrow_mut().reserve(4096);
+        let capacity = session.added_parts.borrow().capacity();
+        for _ in 0..2 {
+            assert_eq!(session.save().unwrap(), expected);
+            assert_eq!(session.added_parts.borrow().capacity(), capacity);
+            assert_eq!(*session.added_parts.borrow(), *fresh.added_parts.borrow());
+        }
+        assert_eq!(session.encode_state_as_update_v1(), update);
+        let story = &slide.shapes[0].text_stories[0].id;
+        session
+            .insert_text(
+                &EditCtx::local("test"),
+                story,
+                0,
+                "x",
+                &TextStyle::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            saved_pictures(&session),
+            [
+                ("ppt/media/image1.svg".to_owned(), image("red")),
+                ("ppt/media/image2.svg".to_owned(), image("red")),
+            ]
+        );
+        assert_eq!(*session.added_parts.borrow(), *fresh.added_parts.borrow());
+    }
+
+    #[test]
+    fn a_progress_hook_can_save_the_same_session_during_a_picture_save() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        thread_local! {
+            static TARGET: Cell<Option<Rc<DeckSession>>> = const { Cell::new(None) };
+            static INNER: Cell<Option<EditResult<Vec<u8>>>> = const { Cell::new(None) };
+        }
+
+        fn reenter() {
+            ooxml_opc::progress::set_hook(None);
+            INNER.set(Some(TARGET.take().unwrap().save()));
+        }
+
+        struct ResetHook;
+
+        impl Drop for ResetHook {
+            fn drop(&mut self) {
+                ooxml_opc::progress::set_hook(None);
+                TARGET.set(None);
+                INNER.set(None);
+            }
+        }
+
+        let session = Rc::new(DeckSession::open(&deterministic_deck_bytes(), 11).unwrap());
+        insert_picture(&session, &session.slide_ids().unwrap()[0], "red");
+        let plain = session.save().unwrap();
+        let _reset = ResetHook;
+        TARGET.set(Some(Rc::clone(&session)));
+        ooxml_opc::progress::set_hook(Some(reenter));
+        let outer = session.save().unwrap();
+        assert_eq!(outer, INNER.take().unwrap().unwrap());
+        assert_eq!(outer, plain);
+        assert!(!session.added_parts.borrow().is_empty());
+        assert_eq!(session.save().unwrap(), plain);
+    }
+
+    #[test]
+    fn a_failed_picture_write_keeps_the_last_successful_archive() {
+        let mut parts = ooxml_opc::unzip_parts(&deterministic_deck_bytes()).unwrap();
+        let (_, slide) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml")
+            .unwrap();
+        *slide = std::str::from_utf8(slide)
+            .unwrap()
+            .replace(r#"id="3""#, r#"id="4294967294""#)
+            .into_bytes();
+        let session = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 11).unwrap();
+        let slide = &session.slide_ids().unwrap()[0];
+        insert_picture(&session, slide, "red");
+        session.save().unwrap();
+        let cached = session.added_parts.borrow().clone();
+        assert!(!cached.is_empty());
+        insert_picture(&session, slide, "tan");
+        let error = session.save().unwrap_err();
+        assert!(matches!(
+            error,
+            EditError::Write(message) if message.contains("shape id space is exhausted")
+        ));
+        assert_eq!(*session.added_parts.borrow(), cached);
+    }
+
+    #[test]
+    fn picture_deletion_renumbers_parts_and_baseline_clears_the_archive() {
+        let session = DeckSession::open(&deterministic_deck_bytes(), 11).unwrap();
+        let slide = &session.slide_ids().unwrap()[0];
+        let ctx = EditCtx::local("test");
+        let first = insert_picture(&session, slide, "red");
+        let second = insert_picture(&session, slide, "tan");
+        let both = session.save().unwrap();
+        session.add_undo_barrier();
+        session.remove_shape(&ctx, slide, &first).unwrap();
+        let remaining = [("ppt/media/image1.svg".to_owned(), image("tan"))];
+        assert_eq!(saved_pictures(&session), remaining);
+        assert!(session.undo());
+        assert_eq!(session.save().unwrap(), both);
+        assert!(session.redo());
+        assert_eq!(saved_pictures(&session), remaining);
+        assert!(!session.added_parts.borrow().is_empty());
+        session.remove_shape(&ctx, slide, &second).unwrap();
+        assert!(saved_pictures(&session).is_empty());
+        assert!(session.added_parts.borrow().is_empty());
+    }
+
+    #[test]
+    fn peer_replacing_media_under_the_same_shape_id_writes_new_bytes() {
+        let source = deterministic_deck_bytes();
+        let session = DeckSession::open(&source, 11).unwrap();
+        let id = insert_picture(&session, &session.slide_ids().unwrap()[0], "red");
+        let peer = DeckSession::open(&source, 12).unwrap();
+        peer.apply_update_v1(&session.encode_state_as_update_v1())
+            .unwrap();
+        assert_eq!(saved_pictures(&session)[0].1, image("red"));
+        let mut txn = peer.doc.transact_mut();
+        shape_ref(&txn, &id).unwrap().insert(
+            &mut txn,
+            "pendingMediaBase64",
+            base64::engine::general_purpose::STANDARD.encode(image("tan")),
+        );
+        drop(txn);
+        session
+            .apply_update_v1(&peer.encode_state_as_update_v1())
+            .unwrap();
+        assert_eq!(saved_pictures(&session)[0].1, image("tan"));
+        assert_eq!(session.save().unwrap(), peer.save().unwrap());
+    }
+
+    fn change_read(session: &DeckSession, media: &mut ChangeMedia) -> serde_json::Value {
+        serde_json::from_str(&session.change_snapshot_json(media, true).unwrap()).unwrap()
+    }
+
+    fn insert_png(session: &DeckSession, bytes: &[u8]) -> ShapeReceipt {
+        session
+            .add_picture(
+                &EditCtx::local("test"),
+                &session.slide_ids().unwrap()[0],
+                &PictureDraft {
+                    name: "Picture".into(),
+                    rect: ShapeRect {
+                        x: 0,
+                        y: 0,
+                        width: 1270000,
+                        height: 1270000,
+                    },
+                    content_type: "image/png".into(),
+                    media_bytes: bytes.to_vec(),
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn change_snapshots_send_each_picture_once_while_typing() {
+        let session = DeckSession::open(&deterministic_deck_bytes(), 101).unwrap();
+        let mut media = ChangeMedia::default();
+        let first = change_read(&session, &mut media);
+        assert!(first.get("media").is_none());
+        assert_eq!(
+            first["snapshot"],
+            serde_json::json!(session.snapshot().unwrap())
+        );
+        let story = session.snapshot().unwrap().slides[0].shapes[0].text_stories[0]
+            .id
+            .clone();
+        let picture = insert_png(&session, b"abc");
+        let selection = session.change_snapshot_json(&mut media, false).unwrap();
+        assert!(!selection.contains("YWJj"));
+        let inserted = change_read(&session, &mut media);
+        let shapes = &inserted["snapshot"]["slides"][0]["shapes"];
+        let key = &shapes[2]["pendingMedia"]["base64"];
+        assert_eq!(
+            inserted["media"]["added"],
+            serde_json::json!([[key, "YWJj"]])
+        );
+        let context = EditCtx::local("test");
+        for letter in ["x", "y", "z"] {
+            session
+                .insert_text(&context, &story, 0, letter, &TextStyle::default())
+                .unwrap();
+            let mut change = change_read(&session, &mut media);
+            assert!(!change.to_string().contains("YWJj"));
+            let text = &mut change["snapshot"]["slides"][0]["shapes"][2]["pendingMedia"]["base64"];
+            assert_eq!(&*text, key);
+            *text = "YWJj".into();
+            assert_eq!(
+                change["snapshot"],
+                serde_json::json!(session.snapshot().unwrap())
+            );
+        }
+        session
+            .remove_shape(&context, &picture.slide_id, &picture.shape_id)
+            .unwrap();
+        let removed = change_read(&session, &mut media);
+        assert!(removed.get("media").is_none());
+        assert!(media.pictures.is_empty());
+        assert!(change_read(&session, &mut media).get("media").is_none());
+    }
+
+    #[test]
+    fn change_media_tracks_live_shapes_and_peer_replacements_by_identity() {
+        let session = DeckSession::open(&deterministic_deck_bytes(), 101).unwrap();
+        let mut media = ChangeMedia::default();
+        let picture = insert_png(&session, b"abc");
+        insert_png(&session, b"abc");
+        let both = change_read(&session, &mut media);
+        let added = both["media"]["added"].as_array().unwrap();
+        assert_eq!(added.len(), 2);
+        assert_ne!(added[0][0], added[1][0]);
+
+        let seed = session.encode_state_as_update_v1();
+        let peer = DeckSession::open_from_update(&seed, 102).unwrap();
+        for base64 in ["ZGVm", "ZGVm"] {
+            let previous = media.pictures[&picture.shape_id].0;
+            {
+                let mut txn = peer.doc.transact_mut();
+                let shape = shape_ref(&txn, &picture.shape_id).unwrap();
+                shape.insert(&mut txn, "pendingMediaBase64", base64);
+            }
+            session
+                .apply_update_v1(&peer.encode_state_as_update_v1())
+                .unwrap();
+            let change = change_read(&session, &mut media);
+            let key = &change["snapshot"]["slides"][0]["shapes"][2]["pendingMedia"]["base64"];
+            assert_ne!(key, &serde_json::json!(previous.to_string()));
+            assert_eq!(change["media"]["added"], serde_json::json!([[key, base64]]));
+            let snapshot = session.snapshot().unwrap();
+            let pending = snapshot.slides[0].shapes[2].pending_media.as_ref().unwrap();
+            assert_eq!(pending.base64, base64);
+        }
+        session.add_undo_barrier();
+        session
+            .remove_shape(
+                &EditCtx::local("test"),
+                &picture.slide_id,
+                &picture.shape_id,
+            )
+            .unwrap();
+        let last = media.pictures[&picture.shape_id].0;
+        change_read(&session, &mut media);
+        assert!(!media.pictures.contains_key(&picture.shape_id));
+        assert!(session.undo());
+        let restored = change_read(&session, &mut media);
+        assert!(media.pictures[&picture.shape_id].0 > last);
+        assert_eq!(restored["media"]["added"][0][1], "ZGVm");
+        assert!(session.redo());
+        change_read(&session, &mut media);
+        assert_eq!(media.pictures.len(), 1);
+    }
+
     fn add_test_comment(
         session: &DeckSession,
         ctx: &EditCtx,
@@ -4405,6 +5177,7 @@ mod tests {
             rect,
             text: "Created".into(),
             style: TextStyle::default(),
+            text_anchor: None,
             autofit: None,
             text_insets: None,
         };
@@ -4413,6 +5186,9 @@ mod tests {
             geometry: "rect".into(),
             rect,
             fill: None,
+            text: None,
+            style: None,
+            text_anchor: None,
         };
         let picture = PictureDraft {
             name: "Picture".into(),
@@ -4876,6 +5652,7 @@ mod tests {
                     rect,
                     text: "Text".into(),
                     style: TextStyle::default(),
+                    text_anchor: None,
                     autofit: None,
                     text_insets: None,
                 },
@@ -4890,6 +5667,9 @@ mod tests {
                     geometry: "rect".into(),
                     rect,
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
         });
@@ -5214,6 +5994,27 @@ mod tests {
     }
 
     #[test]
+    fn remote_text_anchor_invalid_is_invalid_state() {
+        let session = DeckSession::open(FIXTURE, 105).unwrap();
+        let snapshot = session.snapshot().unwrap();
+        let shape_id = &snapshot.slides[0].shapes[0].id;
+        let before = session.encode_state_as_update_v1();
+        let vector = session.encode_state_vector_v1();
+        let remote = DeckSession::open_from_update(&before, 106).unwrap();
+        {
+            let mut txn = remote.doc.transact_mut();
+            let shape = shape_ref(&txn, shape_id).unwrap();
+            shape.insert(&mut txn, "textAnchor", "middle");
+        }
+        let update = remote.encode_diff_v1(&vector).unwrap();
+        assert!(matches!(
+            session.apply_update_v1(&update),
+            Err(EditError::InvalidState(message)) if message.contains("textAnchor")
+        ));
+        assert_eq!(session.encode_state_as_update_v1(), before);
+    }
+
+    #[test]
     fn an_unmigratable_schema_version_is_reported_before_package_json() {
         let session = DeckSession::open(FIXTURE, 100).unwrap();
         {
@@ -5495,6 +6296,7 @@ mod tests {
             },
             text: "Text".to_owned(),
             style: TextStyle::default(),
+            text_anchor: None,
             autofit: None,
             text_insets: None,
         }

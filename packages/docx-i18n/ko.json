@@ -543,6 +543,10 @@
     "tableDeleted": "표 삭제됨"
   },
   "pasteOptions": {
+    "menu": "붙여넣기 옵션",
+    "pasteTextOnly": "텍스트만 붙여넣기",
+    "clipboardUnsupported": "이 브라우저에서는 클립보드를 읽을 수 없습니다.",
+    "clipboardDenied": "클립보드 읽기 권한이 거부되었습니다.",
     "button": "붙여넣기 옵션 (Ctrl)",
     "keepSource": "원본 서식 유지",
     "merge": "서식 병합",
@@ -567,7 +571,8 @@
     "addComment": "메모",
     "resizeImage": "이미지 크기 조정",
     "moveImage": "이미지 이동",
-    "columnWidth": "열 너비"
+    "columnWidth": "열 너비",
+    "updatePageNumbers": "페이지 번호 업데이트"
   },
   "documentOutline": {
     "ariaLabel": "문서 개요",

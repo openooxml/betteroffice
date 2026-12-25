@@ -24,7 +24,7 @@ class ExportScope(_ExportScope, total=False):
 
 
 class ExportOptions(TypedDict, total=False):
-    """Hidden sheets, rows, columns and names are excluded unless asked for."""
+    """Hidden content is opt-in. ``maxBytes`` counts UTF-8 bytes of compact JSON or Markdown."""
 
     scope: List[ExportScope]
     includeHiddenSheets: bool
@@ -37,12 +37,16 @@ class ExportOptions(TypedDict, total=False):
 
 
 class MarkdownOptions(TypedDict, total=False):
-    """Grid bounds per sheet and in total; empty grid positions count toward ``maxCells``."""
+    """Sheets share ``maxCells`` including blanks and the smaller supplied ``maxBytes`` for Markdown.
+
+    Set ``blockMarkers`` to ``False`` to omit marker comments and leave ``anchors`` empty.
+    """
 
     maxRows: int
     maxColumns: int
     maxCells: int
     maxBytes: int
+    blockMarkers: bool
 
 
 class SheetIdentity(TypedDict):
@@ -75,6 +79,8 @@ class Diagnostic(TypedDict):
 
 
 class ExportCell(TypedDict):
+    """For text in a symbol font, ``displayText`` gives the characters a reader sees."""
+
     id: str
     anchor: Anchor
     value: dict

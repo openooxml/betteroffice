@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 #[cfg(feature = "fonts")]
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[cfg(feature = "fonts")]
 use betteroffice_fonts::FontManager;
@@ -16,7 +16,7 @@ use docx_edit::content_controls::{
 use docx_edit::save::session::{SessionSaveError, Unsupported};
 use docx_edit::structured::{
     DocxStructuredContent, ExportOptions, MarkdownContent, MarkdownOptions,
-    export_package_structured,
+    export_package_markdown, export_package_structured,
 };
 use docx_edit::{
     EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
@@ -41,7 +41,8 @@ use docx_parse::s9::{
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism, write_docx_s13_parts_with_report,
+    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::table::Table;
 use docx_parse::xml::ParseLimits;
@@ -61,10 +62,13 @@ mod text_box_edit;
 const SAVE_SEED_MAX_PARAGRAPHS: u32 = 4096;
 const SAVE_SEED_MAX_INFLATED_BYTES: u32 = 16 * 1024 * 1024;
 
+type IssuedIds = BTreeSet<(String, Option<String>)>;
+
 pub struct Document {
     /// Inflated package parts retained from open for `save` to reuse.
-    pub(crate) original_parts: Vec<(String, Vec<u8>)>,
-    source: Vec<u8>,
+    pub(crate) original_parts: Arc<Vec<(String, Vec<u8>)>>,
+    source: Arc<Vec<u8>>,
+    tracked_marks: Option<BTreeSet<u32>>,
     seed: String,
     model: ModelSlot,
     pub(crate) nesting_depth: usize,
@@ -79,9 +83,15 @@ pub struct Document {
     source_body: Option<DocumentBody>,
     session_edits: Vec<SessionEdit>,
     /// The editing session after the last session edit, which the next one continues.
-    session_checkpoint: Option<(SessionCheckpoint, Vec<u8>)>,
+    session_checkpoint: Option<Arc<(SessionCheckpoint, Vec<u8>)>>,
+    /// Session keys and Word ids issued across all restores, including deleted paragraphs.
+    issued_ids: Option<Arc<IssuedIds>>,
+    reserve_ids: bool,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
+    /// The writer's input when reading back a splice changed the model.
+    session_write_body: Option<DocumentBody>,
+    empty_insertions: BTreeMap<u32, EmptyInsertion>,
     /// The Yrs client this replica edits as when it collaborates.
     client_id: Option<u64>,
     emitted_client_clock: AtomicU32,
@@ -91,11 +101,17 @@ pub struct Document {
     pub(crate) parse_limits: ParseLimits,
     default_limits: bool,
     #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
-    pub(crate) fonts: Mutex<crate::font::FontRegistry>,
+    pub(crate) fonts: Arc<Mutex<crate::font::FontRegistry>>,
     #[cfg(feature = "fonts")]
-    pub(crate) font_manager: FontManager,
+    pub(crate) font_manager: Arc<FontManager>,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+}
+
+#[derive(Clone)]
+struct EmptyInsertion {
+    xml: Arc<str>,
+    paragraph: Arc<Paragraph>,
 }
 
 struct ModelSlot(Option<DocumentModel>);
@@ -118,8 +134,10 @@ impl Drop for Document {
     fn drop(&mut self) {
         let (model, baseline) = (self.model.0.take(), self.session_baseline.take());
         let source_body = self.source_body.take();
+        let write_body = self.session_write_body.take();
+        let insertions = std::mem::take(&mut self.empty_insertions);
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            drop((model, baseline, source_body))
+            drop((model, baseline, source_body, write_body, insertions))
         });
     }
 }
@@ -179,7 +197,7 @@ impl Document {
         let _ = options;
         #[cfg(feature = "fonts")]
         let font_manager = FontManager::new(&options.font_source, options.font_loading)?;
-        let (parsed, original_parts, nesting_depth) =
+        let (parsed, original_parts, nesting_depth, _) =
             docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
                 bytes,
                 S9ParseOptions {
@@ -187,6 +205,7 @@ impl Document {
                     ..S9ParseOptions::default()
                 },
                 limits,
+                |_| None,
             )?;
         docx_parse::nesting::with_nesting_stack(nesting_depth, || {
             let mut document = parsed.document;
@@ -200,14 +219,19 @@ impl Document {
                 document.warnings.unwrap_or_default(),
             );
             let document = Self {
-                original_parts,
-                source: bytes.to_vec(),
+                original_parts: Arc::new(original_parts),
+                source: Arc::new(bytes.to_vec()),
+                tracked_marks: None,
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
                 source_body: None,
                 session_edits: Vec::new(),
                 session_checkpoint: None,
+                issued_ids: None,
+                reserve_ids: false,
                 session_plan: None,
+                session_write_body: None,
+                empty_insertions: BTreeMap::new(),
                 client_id: None,
                 emitted_client_clock: AtomicU32::new(0),
                 version_nonce: 0,
@@ -221,9 +245,9 @@ impl Document {
                 opened_ids: authored_ids.clone(),
                 authored_ids,
                 #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
-                fonts: Mutex::new(crate::font::FontRegistry::default()),
+                fonts: Arc::default(),
                 #[cfg(feature = "fonts")]
-                font_manager,
+                font_manager: Arc::new(font_manager),
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
             };
@@ -247,6 +271,12 @@ impl Document {
     /// paragraph's ID then save with the fresh IDs they read with, and the
     /// session edits ([`Document::apply_edits`]) are refused from then on. This ends collaboration.
     pub fn model_mut(&mut self) -> &mut DocumentModel {
+        if self.dirty == Dirty::Session {
+            docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+                self.session_write_body = None;
+                self.empty_insertions.clear();
+            });
+        }
         self.dirty = Dirty::ModelChanged;
         self.client_id = None;
         self.generation += 1;
@@ -255,6 +285,62 @@ impl Document {
             .max(docx_parse::nesting::MAX_NESTING_CEILING);
         self.authored_ids.clear();
         &mut self.model
+    }
+
+    /// A copy at the same version, with the same paragraph ids, limits and images, that shares
+    /// this document's fonts.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork(&self) -> Self {
+        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || Self {
+            original_parts: Arc::clone(&self.original_parts),
+            source: Arc::clone(&self.source),
+            tracked_marks: self.tracked_marks.clone(),
+            seed: self.seed.clone(),
+            model: ModelSlot(self.model.0.clone()),
+            nesting_depth: self.nesting_depth,
+            source_depth: self.source_depth,
+            authored_ids: self.authored_ids.clone(),
+            opened_ids: self.opened_ids.clone(),
+            session_baseline: self.session_baseline.clone(),
+            source_body: self.source_body.clone(),
+            session_edits: self.session_edits.clone(),
+            session_checkpoint: self.session_checkpoint.clone(),
+            issued_ids: self.issued_ids.clone(),
+            reserve_ids: self.reserve_ids,
+            session_plan: self.session_plan.clone(),
+            session_write_body: self.session_write_body.clone(),
+            empty_insertions: self.empty_insertions.clone(),
+            client_id: self.client_id,
+            emitted_client_clock: AtomicU32::new(self.emitted_client_clock.load(Ordering::Relaxed)),
+            version_nonce: self.version_nonce,
+            generation: self.generation,
+            dirty: self.dirty,
+            parse_limits: self.parse_limits.clone(),
+            default_limits: self.default_limits,
+            #[cfg(any(feature = "fonts", feature = "raster", feature = "pdf"))]
+            fonts: Arc::clone(&self.fonts),
+            #[cfg(feature = "fonts")]
+            font_manager: Arc::clone(&self.font_manager),
+            #[cfg(feature = "raster")]
+            images: self.images.fork(),
+        })
+    }
+
+    /// Puts the state of `earlier`, a fork of this document, in place of the current one under a
+    /// new version. Fonts and registered images stay as they are.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn replace_state(&mut self, earlier: &Self) {
+        let mut next = earlier.fork();
+        next.generation = self.generation.max(earlier.generation) + 1;
+        next.issued_ids = self.issued_ids.clone();
+        next.reserve_ids = true;
+        #[cfg(feature = "raster")]
+        std::mem::swap(&mut next.images, &mut self.images);
+        *self = next;
     }
 
     pub fn into_model(mut self) -> DocumentModel {
@@ -432,7 +518,14 @@ impl Document {
                     return self.replace_in_session(locator, label, text, client_id, context);
                 }
                 (Err(error), _) => return Err(error),
-                (Ok(_), _) => {}
+                (Ok(paragraph), _) => {
+                    if let Some(ordinal) = paragraph.source_ordinal
+                        && get_paragraph_text(paragraph) != text
+                        && self.tracked_mark_ordinals()?.contains(&ordinal)
+                    {
+                        return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                    }
+                }
             }
             let paragraph = find_paragraph_mut(&mut self.model.body.content, locator)
                 .ok_or_else(|| Error::ParagraphNotFound(label.to_owned()))?;
@@ -484,15 +577,25 @@ impl Document {
     }
 
     /// [`Document::export_structured`] rendered as Markdown.
+    /// Only direct Markdown export includes the text of text boxes and the state
+    /// of empty checkbox and drop-down fields and empty checkbox controls.
     pub fn export_markdown(&self, options: &ExportOptions) -> Result<MarkdownContent> {
+        self.export_markdown_with_options(options, &MarkdownOptions::default())
+    }
+
+    /// [`Document::export_markdown`] with Markdown options. The smaller `max_bytes` applies.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &ExportOptions,
+        markdown_options: &MarkdownOptions,
+    ) -> Result<MarkdownContent> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            let content = self.export_structured(options)?;
-            render_docx_markdown(
-                &content,
-                &MarkdownOptions {
-                    max_bytes: options.max_bytes,
-                },
-            )
+            Ok(export_package_markdown(
+                self.envelope(),
+                &self.original_parts,
+                options,
+                markdown_options,
+            )?)
         })
     }
 
@@ -564,10 +667,21 @@ impl Document {
         }
     }
 
+    fn prepare_layout_input(&self, input: &mut LayoutInput) {
+        input.options.document_has_notes.get_or_insert_with(|| {
+            self.model
+                .footnotes
+                .iter()
+                .chain(&self.model.endnotes)
+                .any(|note| !note.is_separator())
+        });
+        input.clamp_column_counts();
+    }
+
     #[cfg(feature = "fonts")]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            input.clamp_column_counts();
+            self.prepare_layout_input(&mut input);
             let requirements =
                 self.font_requirements(input.measured.iter().map(|measured| &measured.block));
             let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
@@ -664,7 +778,7 @@ impl Document {
     #[cfg(not(feature = "fonts"))]
     pub fn layout(&self, mut input: LayoutInput) -> Result<LayoutResult> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
-            input.clamp_column_counts();
+            self.prepare_layout_input(&mut input);
             let layout = docx_layout::compute_layout_input(&mut input)?;
             let display_list =
                 docx_layout::build_display_list(&input, &layout).map_err(Error::DisplayList)?;
@@ -693,7 +807,7 @@ impl Document {
     pub fn save_report_with_options(&self, options: SaveOptions) -> Result<SaveReport> {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             if self.dirty == Dirty::ModelChanged {
-                return self.save_model_report(options);
+                return self.save_model_report(self.model.body.clone(), options);
             }
             let determinism = SerializerDeterminism {
                 seed: self.seed.clone(),
@@ -712,13 +826,15 @@ impl Document {
                         )));
                     }
                 }
+                let body = self.session_write_body.as_ref().unwrap_or(&self.model.body);
                 let request = self.save_request(
+                    Self::with_authored_ids(body.clone(), &self.authored_ids),
                     determinism,
                     options.update_modified_date,
                     options.modified_by,
                     self.session_plan.clone(),
                 );
-                let (bytes, report) = write_docx_s13_parts_with_report(
+                let (bytes, report) = write_docx_s13_parts_with_complete_changes(
                     request,
                     &self.original_parts,
                     Some(&self.source),
@@ -731,7 +847,7 @@ impl Document {
             {
                 determinism.validate()?;
                 return Ok(SaveReport {
-                    bytes: self.source.clone(),
+                    bytes: self.source.to_vec(),
                     kept_unchanged: None,
                     structure_dropped: None,
                     whole_model_write: false,
@@ -740,6 +856,7 @@ impl Document {
             let paragraph_ids = self.session_save_plan()?;
             let whole_model_write = paragraph_ids.is_none();
             let request = self.save_request(
+                Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
                 determinism,
                 options.update_modified_date,
                 options.modified_by,
@@ -747,14 +864,19 @@ impl Document {
             );
             #[cfg(test)]
             session_save_tests::count_package_write();
-            let (bytes, report) =
-                write_docx_s13_parts_with_report(request, &self.original_parts, None)?;
+            let write = if self.dirty == Dirty::LoggedEdits && !whole_model_write {
+                write_docx_s13_parts_with_complete_changes
+            } else {
+                write_docx_s13_parts_with_report
+            };
+            let (bytes, report) = write(request, &self.original_parts, None)?;
             Ok(save_report(bytes, report, whole_model_write))
         })
     }
 
     fn save_request(
         &self,
+        document: DocumentBody,
         determinism: SerializerDeterminism,
         update_modified_date: bool,
         modified_by: Option<String>,
@@ -762,7 +884,7 @@ impl Document {
     ) -> S13SaveRequest {
         S13SaveRequest {
             determinism,
-            document: Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
+            document,
             header_entries: self.model.headers.clone(),
             footer_entries: self.model.footers.clone(),
             footnotes: self.model.footnotes.clone(),
@@ -803,6 +925,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            false,
         );
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());
@@ -897,10 +1020,16 @@ impl Document {
             if after == before && !edited.contains(ordinal) {
                 return true;
             }
-            model
-                .get(ordinal)
-                .is_some_and(|paragraph| get_paragraph_text(paragraph) == after.text)
-                && after.keeps_formatting_of(before)
+            model.get(ordinal).is_some_and(|paragraph| {
+                // Text in an empty cell gets what it inherits, which a save does not write.
+                let inherits = before.runs.is_empty()
+                    && paragraph
+                        .formatting
+                        .as_ref()
+                        .is_none_or(|formatting| formatting.run_properties.is_none());
+                get_paragraph_text(paragraph) == after.text
+                    && (inherits || after.keeps_formatting_of(before))
+            })
         })
     }
 
@@ -947,6 +1076,7 @@ impl Document {
 }
 
 /// The model fields a save writes.
+#[derive(Clone)]
 struct SavedFields {
     body: DocumentBody,
     headers: Vec<(String, docx_parse::HeaderFooter)>,
@@ -991,7 +1121,7 @@ impl SavedFields {
         let Some(paragraph) = find_paragraph_mut(&mut self.body.content, locator) else {
             return false;
         };
-        let Some(template) = plain_run_template(paragraph) else {
+        let Some(template) = plain_run_template(&paragraph.content) else {
             return false;
         };
         replace_plain_run(paragraph, text.to_owned(), template);
@@ -1028,6 +1158,7 @@ impl Locator<'_> {
 }
 
 /// A text replacement the save replays into the editing session.
+#[derive(Clone)]
 struct SessionEdit {
     para_id: Option<String>,
     /// The paragraph's `w:p` occurrence in the body part.
@@ -1267,6 +1398,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                     })
                     .collect(),
                 removed: part.removed,
+                replaced: part.replaced,
                 paragraph_patches: part.paragraph_patches,
                 legacy_paragraphs: part.legacy_paragraphs,
                 table_patches: part.table_patches,
@@ -1287,6 +1419,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
             .into_iter()
             .map(|(part, touched)| S13TouchedPart { part, touched })
             .collect(),
+        page_numbers: None,
     }
 }
 
@@ -1352,6 +1485,7 @@ fn visit_paragraphs_mut(blocks: &mut [BlockContent], visit: &mut impl FnMut(&mut
 }
 
 /// Renders structured content as Markdown within `options.max_bytes`.
+/// Rendering an already exported structure prints hidden text; `export_markdown` leaves it out.
 pub fn render_docx_markdown(
     content: &DocxStructuredContent,
     options: &MarkdownOptions,
@@ -1367,11 +1501,11 @@ type RunTemplate = Option<(
     Vec<docx_parse::DirectionScope>,
 )>;
 
-fn plain_run_template(paragraph: &Paragraph) -> Option<RunTemplate> {
-    if paragraph.content.is_empty() {
+fn plain_run_template(content: &[ParagraphContent]) -> Option<RunTemplate> {
+    if content.is_empty() {
         return Some(None);
     }
-    let [ParagraphContent::Inline(InlineNode::Run(run))] = paragraph.content.as_slice() else {
+    let [ParagraphContent::Inline(InlineNode::Run(run))] = content else {
         return None;
     };
     if !run
@@ -1395,7 +1529,7 @@ fn edit_plain_paragraph(
     client_id: u64,
     context: &EditCtx,
 ) -> Result<(Receipt, String)> {
-    let template = plain_run_template(paragraph)
+    let template = plain_run_template(&paragraph.content)
         .ok_or_else(|| Error::UnsupportedParagraphEdit(label.to_owned()))?;
     let current = get_paragraph_text(paragraph);
     let style = paragraph
@@ -1933,6 +2067,78 @@ mod session_save_tests {
         assert_plan_keeps(&document, &unchanged, "Charlie edited");
     }
 
+    fn open_with_comment(xml: &str, id: &str) -> Document {
+        let mut parts = ooxml_opc::unzip_parts(&package(xml)).unwrap();
+        let comments = format!(
+            r#"<w:comments {NAMESPACES}><w:comment w:id="{id}" w:author="Ada">{}</w:comment></w:comments>"#,
+            paragraph("0000000C", &run("Note"))
+        );
+        parts.push(("word/comments.xml".to_owned(), comments.into_bytes()));
+        Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn replace_paragraph_text_keeps_padded_comment_ids_in_untouched_paragraphs() {
+        let untouched = paragraph(
+            "0000000A",
+            r#"<w:commentRangeStart w:id="07"/><w:r><w:t>Keep</w:t></w:r><w:commentRangeEnd w:id="07"/><w:r><w:commentReference w:id="07"/></w:r>"#,
+        );
+        let table = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{untouched}</w:tc></w:tr></w:tbl>"#
+        );
+        let edited = paragraph("0000000B", &run("Before"));
+        for kept in [&untouched, &table] {
+            let xml = document_xml(&format!("{kept}{edited}"));
+            for present in [true, false] {
+                let mut document = if present {
+                    open_with_comment(&xml, "7")
+                } else {
+                    open_with(&xml)
+                };
+                assert_eq!(document.model().body.comments.is_some(), present);
+                document
+                    .replace_paragraph_text("0000000B", "After")
+                    .unwrap();
+                let saved = main_part(&document);
+                assert!(saved.contains("After"), "{saved}");
+                assert!(saved.contains(kept), "{saved}");
+            }
+        }
+    }
+
+    #[test]
+    fn replace_paragraph_text_restores_an_unloaded_reference_after_an_untouched_range() {
+        for (id, expected) in [
+            ("7", "7"),
+            ("1e3", "1"),
+            ("9007199254740993", "9007199254740992"),
+        ] {
+            let range = paragraph(
+                "0000000A",
+                &format!(
+                    r#"<w:commentRangeStart w:id="{id}"/><w:r><w:t>Keep</w:t></w:r><w:commentRangeEnd w:id="{id}"/>"#
+                ),
+            );
+            let edited = paragraph(
+                "0000000B",
+                &format!(
+                    r#"<w:r><w:t>old</w:t><mc:AlternateContent><mc:Choice Requires="w14"><w:commentReference w:id="{id}"/></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>"#
+                ),
+            );
+            let mut document = open_with_comment(&document_xml(&format!("{range}{edited}")), id);
+            document
+                .replace_paragraph_text("0000000B", "After")
+                .unwrap();
+
+            let saved = main_part(&document);
+            let (first, second) = saved.split_once("</w:p>").unwrap();
+            assert!(second.contains("After"), "{saved}");
+            assert_eq!(saved.matches("<w:commentReference").count(), 1, "{saved}");
+            let reference = format!(r#"<w:commentReference w:id="{expected}""#);
+            assert!(first.contains(&reference), "{id}: {saved}");
+        }
+    }
+
     #[test]
     fn replace_paragraph_text_with_saves_through_the_plan() {
         let mut document = open();
@@ -1946,6 +2152,28 @@ mod session_save_tests {
         let unchanged = [first_paragraph(), paragraph("0000000B", &run("Charlie"))];
         let unchanged: Vec<&str> = unchanged.iter().map(String::as_str).collect();
         assert_plan_keeps(&document, &unchanged, "Delta edited twice");
+    }
+
+    #[test]
+    fn model_layout_without_styles_uses_the_paragraph_mark_size_for_unsized_text() {
+        let document = open_with(&document_xml(
+            r#"<w:p><w:pPr><w:rPr><w:sz w:val="36"/></w:rPr></w:pPr><w:r><w:t>Body</w:t></w:r></w:p>"#,
+        ));
+        let package = crate::requirements::layout_package(document.model()).unwrap();
+        let request = docx_edit::layout_request::region_layout_request(&package, 0.0);
+        let env = serde_json::from_value(request["renderEnv"].clone()).unwrap();
+        let engine = docx_edit::EngineSession::new(1);
+        docx_edit::seed_from_parsed_docx(
+            engine.doc(),
+            document.envelope(),
+            document.original_parts.to_vec(),
+            document.source_bytes(),
+            document.source_depth,
+        )
+        .unwrap();
+        let blocks = engine.lower_story_json("body", &env).unwrap();
+        let blocks: serde_json::Value = serde_json::from_str(&blocks).unwrap();
+        assert_eq!(blocks[0]["runs"][0]["fontSize"], 18.0);
     }
 
     #[test]
@@ -2168,6 +2396,31 @@ mod session_save_tests {
             .and_then(|formatting| formatting.tabs.as_deref())
             .unwrap_or_default();
         assert!(tabs.iter().any(|tab| tab.alignment == "center"), "{tabs:?}");
+    }
+
+    #[test]
+    fn empty_insertion_is_reused_until_its_written_paragraph_changes() {
+        use std::sync::Arc;
+
+        let body = concat!(
+            r#"<w:p w14:paraId="0000000A"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#,
+            r#"<w:p w14:paraId="0000000B"><w:r><w:t>Other</w:t></w:r></w:p>"#,
+        );
+        let source = package(&document_xml(body));
+        let mut document = Document::open_collaborative(&source, 2).unwrap();
+        document.replace_paragraph_text("0000000A", "A").unwrap();
+        let first = Arc::clone(&document.empty_insertions[&0].paragraph);
+        document.replace_paragraph_text("0000000B", "B").unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &document.empty_insertions[&0].paragraph
+        ));
+        document.replace_paragraph_text("0000000A", "C").unwrap();
+        let refreshed = &document.empty_insertions[&0].paragraph;
+        assert_eq!(get_paragraph_text(refreshed), "C");
+        document.model_mut();
+        assert!(document.empty_insertions.is_empty());
+        assert!(document.session_write_body.is_none());
     }
 
     #[test]

@@ -448,6 +448,7 @@ impl Scalar for u32 {}
 impl Scalar for usize {}
 impl<T: Scalar> Scalar for Option<T> {}
 impl<T: Scalar> Scalar for Vec<T> {}
+impl Scalar for docx_parse::serializer::S13PageNumbers {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1226,6 +1227,7 @@ record!(docx_parse::table::TableRow {
     formatting,
     property_changes => "propertyChanges",
     structural_change => "structuralChange",
+    structural_deletion => "structuralDeletion",
     cells,
     leading_bookmarks => "leadingBookmarks",
     trailing_bookmarks => "trailingBookmarks",
@@ -1399,7 +1401,7 @@ record!(docx_parse::chart::Chart {
     axis_list => "axisList",
     description,
     drawing_xml => "drawingXml",
-} skip { decorative, relative_height });
+} skip { decorative, relative_height, omitted_series, omitted_points });
 
 record!(ooxml_drawingml::chart::ChartAxes { category, value });
 
@@ -1770,6 +1772,7 @@ record!(docx_parse::formatting::ParagraphFrame {
 record!(docx_parse::paragraph_patch::ParagraphPatchV1 {
     session_key => "sessionKey",
     seed,
+    control_text => "controlText",
     text_edits => "textEdits",
     run_edits => "runEdits",
     para_deltas => "paraDeltas",
@@ -1814,7 +1817,7 @@ record!(docx_parse::serializer::S13ParagraphIds {
     spliced_parts => "splicedParts",
     whole_parts => "wholeParts",
     touched_parts => "touchedParts",
-});
+} skip { page_numbers });
 
 record!(docx_parse::serializer::S13PatchedPart { part, para_ids => "paraIds" });
 
@@ -1836,6 +1839,7 @@ record!(docx_parse::serializer::S13SplicedPart {
     part,
     sha256,
     inserted,
+    replaced,
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
@@ -2062,6 +2066,7 @@ record!(docx_parse::formatting::TableMeasurement {
 } skip { value });
 
 record!(docx_parse::formatting::TableRowFormatting {
+    cell_margins => "cellMargins",
     height,
     height_rule => "heightRule",
     justification,

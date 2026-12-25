@@ -543,6 +543,10 @@
     "tableDeleted": "Tabel verwijderd"
   },
   "pasteOptions": {
+    "menu": "Plakopties",
+    "pasteTextOnly": "Alleen tekst plakken",
+    "clipboardUnsupported": "Deze browser kan het klembord niet lezen.",
+    "clipboardDenied": "Toestemming om het klembord te lezen is geweigerd.",
     "button": "Plakopties (Ctrl)",
     "keepSource": "Bronopmaak behouden",
     "merge": "Opmaak samenvoegen",
@@ -567,7 +571,8 @@
     "addComment": "Opmerking toevoegen",
     "resizeImage": "Afbeeldingsgrootte wijzigen",
     "moveImage": "Afbeelding verplaatsen",
-    "columnWidth": "Kolombreedte"
+    "columnWidth": "Kolombreedte",
+    "updatePageNumbers": "Paginanummers bijwerken"
   },
   "documentOutline": {
     "ariaLabel": "Documentoverzicht",

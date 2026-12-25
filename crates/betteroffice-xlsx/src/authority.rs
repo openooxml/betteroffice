@@ -1109,8 +1109,10 @@ impl WorkbookAuthority {
         writer.var_usize(update.len());
         let mut tail = Writer::new();
         base.row_styles.write(&mut tail);
-        let gridless = base.formats.iter().any(|format| format.hide_gridlines);
-        let sized = gridless
+        let created_tables = base.tables.iter().any(|table| table.created.is_some());
+        let write_gridlines =
+            created_tables || base.formats.iter().any(|format| format.hide_gridlines);
+        let sized = write_gridlines
             || base.formats.iter().any(|format| {
                 format.default_col_width.is_some() || format.base_col_width.is_some()
             });
@@ -1136,12 +1138,19 @@ impl WorkbookAuthority {
                     .collect::<Vec<_>>()
                     .write(&mut tail);
             }
-            if gridless {
+            if write_gridlines {
                 base.formats
                     .iter()
                     .map(|format| format.hide_gridlines)
                     .collect::<Vec<_>>()
                     .write(&mut tail);
+            }
+            if created_tables {
+                tail.var_usize(base.tables.len());
+                for table in &base.tables {
+                    table.style.write(&mut tail);
+                    table.created.write(&mut tail);
+                }
             }
         }
         Ok([writer.into_bytes(), update, tail.into_bytes()])
@@ -1274,6 +1283,15 @@ impl WorkbookAuthority {
             }
             for (format, hidden) in base.formats.iter_mut().zip(gridless) {
                 format.hide_gridlines = hidden;
+            }
+        }
+        if !reader.is_empty() {
+            if reader.var_usize()? != base.tables.len() {
+                return Err(SnapshotError::new("Recovery table count mismatch"));
+            }
+            for table in &mut base.tables {
+                table.style = Codec::read(&mut reader)?;
+                table.created = Codec::read(&mut reader)?;
             }
         }
         reader.finish()?;
@@ -4113,6 +4131,8 @@ pub(crate) fn is_structural_op(op: &Op) -> bool {
             | Op::DeleteDefinedName { .. }
             | Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTable { .. }
+            | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
     )
 }
@@ -5178,6 +5198,8 @@ fn requires_full_semantic_sync(op: &Op) -> bool {
             | Op::RenameSheet { .. }
             | Op::RestoreSheet { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTable { .. }
+            | Op::AddTable { .. }
             | Op::RestoreTableColumn { .. }
     )
 }
@@ -5224,6 +5246,7 @@ fn targeted_sheet_keys(
             }
             Op::SetDefinedNames { .. }
             | Op::SetTables { .. }
+            | Op::RestoreTable { .. }
             | Op::RestoreTableColumn { .. }
             | Op::SetDefinedName { .. }
             | Op::DeleteDefinedName { .. } => targets.push(None),
@@ -5295,6 +5318,7 @@ fn op_sheet(op: &Op) -> Option<SheetId> {
         | Op::SetConditionalFormats { sheet, .. }
         | Op::SetAutoFilter { sheet, .. }
         | Op::RestoreAutoFilter { sheet, .. }
+        | Op::AddTable { sheet, .. }
         | Op::RestoreColStyles { sheet, .. }
         | Op::RestoreRowStyles { sheet, .. }
         | Op::SetCharts { sheet, .. }
@@ -5313,6 +5337,7 @@ fn op_sheet(op: &Op) -> Option<SheetId> {
         | Op::DeleteDefinedName { .. }
         | Op::SetDefinedNames { .. }
         | Op::SetTables { .. }
+        | Op::RestoreTable { .. }
         | Op::RestoreTableColumn { .. } => None,
     }
 }
@@ -8587,6 +8612,7 @@ pub(crate) mod open_test_cases {
                 totals_rows: 0,
                 columns: vec!["First".into(), "Second".into()],
                 style: Vec::new(),
+                created: None,
             });
             model.sheets[0].charts.push(SheetChart {
                 raw_xml: None,
@@ -8892,6 +8918,10 @@ mod tests {
         let model = recovery_checkpoint_model();
         let authority = WorkbookAuthority::from_model_with_client_id(&model, 109).unwrap();
         assert_eq!(authority.encode_recovery_state().unwrap(), MAIN_CHECKPOINT);
+        let restored =
+            WorkbookAuthority::restore_recovery_state(MAIN_CHECKPOINT, 105, 0, true, false)
+                .unwrap();
+        assert_eq!(restored.materialize().unwrap(), model);
     }
 
     #[test]

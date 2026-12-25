@@ -543,6 +543,10 @@
     "tableDeleted": "Tabela excluída"
   },
   "pasteOptions": {
+    "menu": "Opções de colagem",
+    "pasteTextOnly": "Colar somente texto",
+    "clipboardUnsupported": "Este navegador não pode ler a área de transferência.",
+    "clipboardDenied": "A permissão para ler a área de transferência foi negada.",
     "button": "Opções de Colagem (Ctrl)",
     "keepSource": "Manter Formatação de Origem",
     "merge": "Mesclar Formatação",
@@ -567,7 +571,8 @@
     "addComment": "Comentar",
     "resizeImage": "Redimensionar imagem",
     "moveImage": "Mover imagem",
-    "columnWidth": "Largura da coluna"
+    "columnWidth": "Largura da coluna",
+    "updatePageNumbers": "Atualizar números de página"
   },
   "documentOutline": {
     "ariaLabel": "Estrutura do documento",

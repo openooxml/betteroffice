@@ -996,6 +996,9 @@ pub struct GlyphRunPrimitive {
     /// Requested bold painted from a regular face without changing its advance.
     #[serde(default, skip_serializing_if = "is_false")]
     pub synthetic_bold: bool,
+    /// Requested italic painted by shearing an upright face without changing its advance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_italic: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_shadow: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -4642,6 +4645,7 @@ fn emit_text_watermark(
             small_caps: false,
             hidden: false,
             synthetic_bold: false,
+            synthetic_italic: false,
             text_shadow: None,
             text_outline: false,
             emphasis_mark: None,
@@ -8310,7 +8314,6 @@ fn east_asian_justify_share(
     let plain_text = |run: &RunIn| {
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
             && t.fmt.complex_script != Some(true)
-            && t.fmt.font_size_cs.is_none_or(|size| Some(size) == t.fmt.font_size)
             && t.fmt.letter_spacing.unwrap_or(0.0) >= 0.0
             && share + t.fmt.letter_spacing.unwrap_or(0.0) <= gap_limit
             && t.fmt.emphasis_mark.is_none()
@@ -8559,11 +8562,11 @@ fn emit_line<'a>(
             } else {
                 for seg in &segments {
                     let text = match seg.run {
-                        RunIn::Text(_) => seg.text.clone(),
+                        RunIn::Text(_) => Cow::Borrowed(seg.text.as_str()),
                         // a field with a supplied per-page width is fixed-width, so
                         // it's out of the text pool and never absorbs justify slack
                         RunIn::Field(f) if ctx.field_width(seg.pm_start).is_none() => {
-                            field_text(f, ctx)
+                            Cow::Owned(field_text(f, ctx))
                         }
                         _ => continue,
                     };
@@ -9220,14 +9223,26 @@ fn emit_line<'a>(
 
     // A line with no positioned text still needs a doc position for hit
     // testing. A blank row from a line break carries the break's own inline
-    // position; an empty paragraph line carries the paragraph's CONTENT
-    // position, which is `pmStart + 1`. The fragment's own pmStart is the
-    // paragraph boundary, and a caret cannot sit there — emitting it would land
-    // every click and vertical move BEFORE the paragraph.
+    // position; the row after a break that ends the paragraph carries the end of
+    // the content, `pmEnd - 1`, if text or a break holds the start; an empty paragraph
+    // line carries the paragraph's CONTENT position, which is `pmStart + 1`. The
+    // fragment's own pmStart is the paragraph boundary, and a caret cannot sit
+    // there — emitting it would land every click and vertical move BEFORE the
+    // paragraph.
     if !emitted_positioned_text
         && !(leading_inline_box && segments.is_empty() && !block.runs.is_empty())
     {
-        let pos = line_break_pos.or(geom.frag_pm_start.map(|p| p + 1));
+        let opening = match block.runs.first() {
+            Some(RunIn::Text(run)) if run.fmt.hidden != Some(true) => run.pm_start,
+            Some(RunIn::LineBreak(run)) => run.pm_start,
+            _ => None,
+        };
+        let closing = geom.para_ends_with_line_break
+            && line.head_run == block.runs.len()
+            && opening.is_some_and(|start| block.pm_start == Some(start - 1));
+        let pos = line_break_pos
+            .or(block.pm_end.filter(|_| closing).map(|end| end - 1))
+            .or(geom.frag_pm_start.map(|p| p + 1));
         if let Some(p) = pos {
             let mut marker_attrs = block_ref.attrs();
             marker_attrs.doc_start = Some(p);
@@ -10057,6 +10072,7 @@ fn glyph_run_primitive(
         small_caps: fmt.small_caps == Some(true),
         hidden: fmt.hidden == Some(true),
         synthetic_bold: fmt.bold == Some(true) && !store.face_is_bold(font).unwrap_or(false),
+        synthetic_italic: fmt.italic == Some(true) && !store.face_is_italic(font).unwrap_or(false),
         text_shadow: text_shadow_of(fmt),
         text_outline: fmt.text_outline == Some(true),
         emphasis_mark: fmt.emphasis_mark.clone(),

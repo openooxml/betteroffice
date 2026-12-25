@@ -200,6 +200,7 @@ test('an announcement prefers alt text, then the name, then the text', () => {
   expect(slideObjectName(value, 'b', 'Shape')).toBe('Only text');
   expect(slideObjectName(value, 'c', 'Shape')).toBe('Shape');
   expect(slideObjectName(list([image('d')], { d: { decorative: true, description: 'Silent' } }), 'd', 'Shape')).toBe('Picture 2');
+  expect(slideObjectName(list([text('e:0', 'Other'), shape('f:0', 'Diagram Shape 1'), text('f:1', 'Plan')]), 'f', 'Shape')).toBe('Plan');
 });
 
 const linkedText = (value: string, links: TextLink[], languages?: TextLanguage[]): SlidePrimitive => ({

@@ -1,6 +1,7 @@
 /** Text and IME input surface backed by sticky session positions. */
 
 import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../shared/keyboard/nativeGesture';
+import { docxInputText } from '../../../../../shared/docxText';
 import type { DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, {
   forwardRef,
@@ -16,6 +17,7 @@ import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import {
   applyClipboardFragment,
+  clipboardFragmentHasPictures,
   clipboardFragmentIsTextOnly,
   isCellHasNoStoryRefusal,
   sameYrsSelection,
@@ -41,6 +43,7 @@ import type { ResolveDisplayListQueries } from './hooks/displayListQueryEpochGat
 import { findWordBoundaries } from '@betteroffice/docx/utils';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import {
+  linkedPageNumber,
   yrsCellLocFromStory,
   yrsCellStory,
   yrsClipboardSlice,
@@ -48,7 +51,8 @@ import {
   yrsSelectionPlainText,
   yrsTableSelectionRange,
 } from './yrsCommands';
-import { clipboardFragmentHtml, parseClipboardHtml } from './internals/clipboardHtml';
+import { clipboardContent, clipboardFragmentHtml, clipboardHasImageFile } from './internals/clipboardHtml';
+import { hasOversizedPicture } from './internals/pictureSize';
 import { cutRefusalFrom, DocxCutRefusedError } from './internals/cutRefused';
 import { toast } from 'sonner';
 import { InputOperationQueue } from './inputOperationQueue';
@@ -96,6 +100,8 @@ export interface YrsInputRef {
   displaySelection(): YrsDisplaySelection | null;
   /** The current selection stays where it is on screen rather than scrolling into view. */
   keepSelectionInPlace(): void;
+  /** The view already shows the current selection and layout, so neither scrolls to the caret. */
+  settleCaretView?(): void;
   applyStoredFormatting(action: YrsStoredFormattingAction): void;
   clearStoredFormatting(): void;
   storedFormatting(): YrsStoredFormatting | null;
@@ -131,6 +137,7 @@ export interface YrsInputProps {
   id?: string;
   enabled: boolean;
   readOnly: boolean;
+  shared?: boolean;
   holdInput?: boolean;
   inputScope?: number;
   /** Theme slot to hex, which a copy resolves theme colours with. */
@@ -285,6 +292,14 @@ function nextWordOffset(text: string, offset: number): number {
   return next;
 }
 
+/** A paragraph's text for offsets in it, with one character for each unit that is not text. */
+function unitText(session: YrsSession, story: string, paraId: string): string {
+  return (session.paragraphSegments(story, paraId) ?? [])
+    .map((segment) => segment.kind === 'text' ? segment.text
+      : segment.kind === 'pilcrow' ? '' : linkedPageNumber(segment) ? '0' : '\uFFFC')
+    .join('');
+}
+
 function toRange(selection: YrsSelection, map: YrsInputPositionMap): YrsStoryRange {
   const index = (loc: YrsLoc): number => {
     const para = map.paragraphs.find((entry) => entry.paraId === loc.paraId);
@@ -325,6 +340,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     id,
     enabled,
     readOnly,
+    shared = false,
     holdInput = false,
     themeColors,
     inputScope,
@@ -852,11 +868,12 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   }, [ensureSelection, inputPositionMap, session, suggestingAuthor]);
 
   const insertText = useCallback(
-    (text: string, inputTime?: number, composition = false): void => {
+    (text: string, inputTime?: number, composition = false, inQueue = false): void | Promise<void> => {
       verticalCaretGoalRef.current.reset();
       if (!session || readOnly || text.length === 0) return;
       if (holdOperation({ kind: composition ? 'composition' : 'text', text, inputTime })) return;
-      dispatchCaretInput();
+      const empty = !docxInputText(text);
+      if (!empty) dispatchCaretInput();
       const applyText = async (inputText: string) => {
         const current = ensureSelection();
         const map = current ? inputPositionMap(current.anchor.story) : null;
@@ -865,6 +882,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const hasSelection =
           selectedRange.start.paraId !== selectedRange.end.paraId ||
           selectedRange.start.offset !== selectedRange.end.offset;
+        if (empty) {
+          if (!hasSelection) return;
+          dispatchCaretInput();
+        }
         const stored = storedFormattingByParagraphRef.current.get(
           `${current.head.story}\u0000${current.head.paraId}`
         );
@@ -901,7 +922,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
               }
               const insertedStored =
                 carried ?? storedFormattingByParagraphRef.current.get(storedKey(insertedAt));
-              if (insertedStored && piece) {
+              if (insertedStored && docxInputText(piece)) {
                 const insertedRange: YrsStoryRange = {
                   story: insertedAt.story,
                   start: { paraId: insertedAt.paraId, offset: insertedAt.offset },
@@ -944,8 +965,13 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         commitCompatibilityInput();
       };
 
+      if (inQueue) return applyText(text);
       if (composition && replicaReadyRef) {
         enqueueInputOperation(async () => {
+          if (empty) {
+            const current = ensureSelection();
+            if (!current || (current.anchor.paraId === current.head.paraId && current.anchor.offset === current.head.offset)) return;
+          }
           session.addUndoBoundary();
           try {
             await applyText(text);
@@ -1042,10 +1068,9 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const paragraphs = session.paragraphs(activeStory);
         const index = paragraphs.findIndex((paragraph) => paragraph.paraId === caret.paraId);
         if (index < 0) return;
-        const paragraph = paragraphs[index];
         if (direction === 'backward') {
           if (caret.offset > 0) {
-            const start = previousCodePointOffset(paragraph.text, caret.offset);
+            const start = previousCodePointOffset(unitText(session, activeStory, caret.paraId), caret.offset);
             const landed = session.deleteRange(
               {
                 story: activeStory,
@@ -1074,7 +1099,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         } else {
           const length = map.paragraphs.find((entry) => entry.paraId === caret.paraId)?.length ?? 0;
           if (caret.offset < length) {
-            const end = nextCodePointOffset(paragraph.text, caret.offset);
+            const end = nextCodePointOffset(unitText(session, activeStory, caret.paraId), caret.offset);
             const landed = session.deleteRange(
               {
                 story: activeStory,
@@ -1151,13 +1176,14 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       const inheritedStored = storedFormattingByParagraphRef.current.get(
         `${current.story}\u0000${current.paraId}`
       );
+      const endOffset = unitText(session, current.story, current.paraId).length;
       const receipt = session.splitParagraph(current, suggestingAuthor());
       const currentStyleId =
         typeof currentParagraph?.properties.pStyle === 'string'
           ? currentParagraph.properties.pStyle
           : null;
       const nextStyleId =
-        currentParagraph && current.offset === currentParagraph.text.length
+        currentParagraph && current.offset === endOffset
           ? (nextParagraphStyleId?.(currentStyleId) ?? null)
           : null;
       if (nextStyleId) {
@@ -1285,7 +1311,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const index = map.paragraphs.findIndex((entry) => entry.paraId === head.paraId);
         if (index < 0) return;
         const entry = map.paragraphs[index];
-        const text = session.paragraphs(activeStory)[index]?.text ?? '';
+        const text = unitText(session, activeStory, entry.paraId);
         let next = head;
         if (direction === 'home') {
           const target = wholeDocument ? map.paragraphs[0] : entry;
@@ -1906,28 +1932,55 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
     [session, themeColors]
   );
 
+  const pasteMode = useRef({ readOnly, holdInput, isSuggesting, shared });
+  pasteMode.current = { readOnly, holdInput, isSuggesting, shared };
   const pasteContent = useCallback(
-    (plain: string, fragment: DocxClipboardFragment | null) => {
-      const textOnly = !!fragment && clipboardFragmentIsTextOnly(fragment);
-      if (fragment && session && !readOnly && (!isSuggesting || textOnly) && !holdInput) {
+    (plain: string, content: ReturnType<typeof clipboardContent>, hasPicture = false) => {
+      const picture = content instanceof Promise;
+      const textOnly = !!content && !picture && clipboardFragmentIsTextOnly(content);
+      const report = (fragment: DocxClipboardFragment | null) => {
+        const mode = pasteMode.current;
+        if (plain || !session || !isCurrentInput(session) || mode.readOnly || mode.holdInput) return;
+        const suggestingOnly = clipboardFragmentHasPictures(fragment) && isBodyFlowStory(session.selection()?.anchor.story ?? story);
+        toast(t(suggestingOnly ? 'commands.reasons.suggestingUnsupported' : 'editor.pasteFailed'));
+      };
+      if (content && session && !readOnly && (!isSuggesting || textOnly) && !holdInput) {
         verticalCaretGoalRef.current.reset();
         dispatchCaretInput();
-        enqueueInputOperation(() => {
+        const target = () => JSON.stringify([session.version(), session.selection(), session.cellSelection()]);
+        const opened = picture && !inputOperationQueueRef.current?.hasPending() ? target() : null;
+        enqueueInputOperation(async () => {
           if (!isCurrentInput(session)) return;
+          const before = picture ? opened ?? target() : null;
+          const fragment = picture ? await content : content;
+          if (picture) {
+            const mode = pasteMode.current;
+            if (!isCurrentInput(session) || mode.readOnly || mode.holdInput ||
+                composingRef.current || compositionPendingRef.current || target() !== before) return;
+            if (mode.isSuggesting) return report(fragment);
+          }
+          if (!fragment) {
+            report(null);
+            return insertText(plain, undefined, false, true);
+          }
           const current = ensureSelection();
           const map = current ? inputPositionMap(current.anchor.story) : null;
           if (!current || !map) return;
           const range = toRange(current, map);
           if (!textOnly && !isBodyFlowStory(range.story)) {
-            insertText(plain);
-            return;
+            if (hasPicture) report(null);
+            return insertText(plain, undefined, false, true);
           }
           try {
             for (const paragraph of fragment.paragraphs) {
               for (const table of paragraph.tables ?? []) session.validateTableFragment(table);
             }
           } catch {
-            insertText(plain);
+            if (hasPicture) report(null);
+            return insertText(plain, undefined, false, true);
+          }
+          if (pasteMode.current.shared && hasOversizedPicture(fragment)) {
+            toast(t('editor.pasteFailed'));
             return;
           }
           session.addUndoBoundary();
@@ -1941,18 +1994,27 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         }, 'mutation');
         return;
       }
+      if (hasPicture && holdInput && !readOnly) toast(t('editor.pasteFailed'));
+      if (hasPicture && session && !readOnly && !holdInput) {
+        if (picture) void content.then(report);
+        else report(content);
+      }
       insertText(plain);
     },
-    [dispatchCaretInput, enqueueInputOperation, ensureSelection, finishMutation, holdInput, inputPositionMap, insertText, isCurrentInput, isSuggesting, readOnly, session, suggestingAuthor]
+    [dispatchCaretInput, enqueueInputOperation, ensureSelection, finishMutation, holdInput, inputPositionMap, insertText, isCurrentInput, isSuggesting, readOnly, session, story, suggestingAuthor, t]
   );
 
   const handlePaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const prevented = event.defaultPrevented;
       event.preventDefault();
       const gesture = takeClipboardGesture(event.currentTarget);
       if (gesture === 'ignore') return;
-      const html = gesture === 'plain' ? '' : event.clipboardData.getData('text/html');
-      pasteContent(event.clipboardData.getData('text/plain'), parseClipboardHtml(html ?? ''));
+      const content = gesture === 'plain' ? null : clipboardContent(event.clipboardData, prevented);
+      const plain = event.clipboardData.getData('text/plain');
+      const hasPicture = !plain && !prevented && gesture !== 'plain' &&
+        (content instanceof Promise || clipboardFragmentHasPictures(content) || clipboardHasImageFile(event.clipboardData));
+      pasteContent(plain, content, hasPicture);
     },
     [pasteContent]
   );
@@ -2139,9 +2201,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           const paraId = anchorLoc.paraId;
           const paragraph = session.paragraphs(anchorLoc.story).find((candidate) => candidate.paraId === paraId);
           if (!paragraph) return () => {};
+          const text = unitText(session, anchorLoc.story, paraId);
           const [start, end] = kind === 'word'
-            ? findWordBoundaries(paragraph.text, anchorLoc.offset)
-            : [0, paragraph.text.length];
+            ? findWordBoundaries(text, anchorLoc.offset)
+            : [0, text.length];
           headLoc = { ...anchorLoc, offset: end };
           anchorLoc = { ...anchorLoc, offset: start };
         }
@@ -2174,7 +2237,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           .paragraphs(loc.story)
           .find((candidate) => candidate.paraId === loc.paraId);
         if (!paragraph) return;
-        const [start, end] = findWordBoundaries(paragraph.text, loc.offset);
+        const [start, end] = findWordBoundaries(unitText(session, loc.story, loc.paraId), loc.offset);
         if (start < end) {
           advanceInteractionEpoch();
           verticalCaretGoalRef.current.reset();
@@ -2191,11 +2254,16 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         if (!paragraph) return;
         advanceInteractionEpoch();
         verticalCaretGoalRef.current.reset();
-        setSelection({ ...loc, offset: 0 }, { ...loc, offset: paragraph.text.length });
+        setSelection({ ...loc, offset: 0 }, { ...loc, offset: unitText(session, loc.story, loc.paraId).length });
       },
       displaySelection,
       keepSelectionInPlace() {
         quietSelectionRef.current = session?.selection() ?? null;
+      },
+      settleCaretView() {
+        lastCaretScrollSelectionRef.current = session?.selection() ?? null;
+        revealedLayoutCommitRef.current = layoutCommit;
+        pendingLocalCaretRevealRef.current = null;
       },
       applyStoredFormatting,
       clearStoredFormatting() {
@@ -2229,6 +2297,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       hasHeldInput,
       insertText,
       isCurrentInput,
+      layoutCommit,
       queueSelection,
       deleteSelection,
       hasTextRange,

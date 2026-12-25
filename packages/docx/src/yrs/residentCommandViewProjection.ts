@@ -400,6 +400,8 @@ interface GlyphLineInput {
 }
 
 const CSS_FONT = /^(italic )?(400|700) (\d+(?:\.\d+)?)px (.+), sans-serif$/;
+/** Horizontal shear matching canvasBackend's synthetic italic slant for upright fallback faces. */
+const SYNTHETIC_ITALIC_SHEAR = 0.21;
 
 /**
  * The echoed line in the engine's own placement: verifies that one glyph set reproduces every glyph
@@ -413,6 +415,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   const { provider, retained, runs, text, baseline } = input;
   const first = runs[0]!;
   const syntheticBold = first.syntheticBold === true;
+  const syntheticItalic = first.syntheticItalic === true;
   const facts = first.echo;
   const kern = facts?.kern ?? false;
   if (!facts || runs.some(run => !run.echo ||
@@ -431,7 +434,8 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     text.endsWith(' '))) return undefined;
   if (runs.some((run) => run.size !== first.size || run.color !== first.color ||
     (run.syntheticBold === true) !== syntheticBold ||
-    !routed && (run.fontId !== first.fontId || run.fallbackFont !== first.fallbackFont)) ||
+    !routed && (run.fontId !== first.fontId || run.fallbackFont !== first.fallbackFont ||
+      (run.syntheticItalic === true) !== syntheticItalic)) ||
     [...input.omitted].some((index) => retained.page.primitives[index]!.kind !== 'glyphRun')) return undefined;
   const font = CSS_FONT.exec(first.fallbackFont ?? '');
   const halfPoints = Math.round(first.size * 1.5);
@@ -459,7 +463,8 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   const next = after === undefined ? '' : String.fromCodePoint(after);
   const page = retained.page;
   let placement: ReturnType<typeof placeEchoLine>;
-  let inkSources: EchoGlyphSource[];
+  let inkSources: { source: EchoGlyphSource; syntheticItalic: boolean }[];
+  let lineSyntheticItalic = syntheticItalic;
   let spaceAdvance: (() => number | undefined) | undefined;
   let route: Pick<DocxEchoGlyphLine, 'glyphSet' | 'fontId' | 'faces' | 'charFaces' | 'nextFace' | 'typed' | 'typedRun' |
     'letterSpacing' | 'shapingSize' | 'autoSpaceOff'>;
@@ -474,7 +479,7 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
       previous = index;
     }
     placement = placeEchoLine(source.glyphs, text, next, facts.x, center);
-    inkSources = [source];
+    inkSources = [{ source, syntheticItalic }];
     spaceAdvance = () => {
       const space = source.glyphs.chars.get(' ');
       return space === undefined ? undefined : source.glyphs.advance(source.glyphs.set.advances[space]!);
@@ -491,26 +496,35 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     const typedSpan = answer.run;
     const languageOf = (eastAsian: number | null | undefined) =>
       (eastAsian ? answer.eastAsia ?? answer.latin : answer.latin) ?? undefined;
-    const faces: { fontId: number; language: string | undefined; metrics: number; chars: Set<string>; typed: string }[] = [];
-    const faceOf = (fontId: number, language: string | undefined, metrics: number) => {
-      let index = faces.findIndex((face) => face.fontId === fontId && face.language === language && face.metrics === metrics);
-      if (index < 0) index = faces.push({ fontId, language, metrics, chars: new Set(), typed: '' }) - 1;
+    const faces: {
+      fontId: number; language: string | undefined; metrics: number; syntheticItalic: boolean;
+      chars: Set<string>; typed: string;
+    }[] = [];
+    const faceOf = (fontId: number, language: string | undefined, metrics: number, faceItalic: boolean) => {
+      let index = faces.findIndex((face) => face.fontId === fontId && face.language === language &&
+        face.metrics === metrics && face.syntheticItalic === faceItalic);
+      if (index < 0) index = faces.push({ fontId, language, metrics, syntheticItalic: faceItalic, chars: new Set(), typed: '' }) - 1;
       return index;
     };
     const charFaces: number[] = [];
     const lineMetrics = new Set<number>();
     const typedFonts = new Set<number>();
+    const typedItalic = new Map<number, boolean | null>();
     let utf16 = 0;
     for (let index = 0; index < lineChars.length; index += 1) {
       const entry = answer.line[utf16];
       const run = charRuns[index]!;
+      const runItalic = run.syntheticItalic === true;
       // the display list draws it with the face measurement placed it with
       if (!entry || entry[0] !== run.fontId || entry[1] !== run.fontId || typeof entry[2] !== 'number') return undefined;
       if (typedSpan && input.start + utf16 >= typedSpan[0] && input.start + utf16 < typedSpan[1]) {
         typedFonts.add(run.fontId);
+        const previousItalic = typedItalic.get(run.fontId);
+        if (previousItalic === undefined) typedItalic.set(run.fontId, runItalic);
+        else if (previousItalic !== runItalic) typedItalic.set(run.fontId, null);
       }
       lineMetrics.add(entry[2]);
-      const face = faceOf(run.fontId, run.lang, entry[2]);
+      const face = faceOf(run.fontId, run.lang, entry[2], runItalic);
       faces[face]!.chars.add(lineChars[index]!);
       charFaces.push(face);
       utf16 += lineChars[index]!.length;
@@ -526,12 +540,16 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
       ? [Math.max(0, typedSpan[0] - input.start), Math.min(text.length, typedSpan[1] - input.start)] : undefined;
     if (typedRun && typedRun[0] < input.caret && typedRun[1] >= input.caret) {
       const caretRun = charRuns[[...text.slice(0, input.caret)].length - 1];
-      const bold = syntheticBold || CSS_FONT.exec(caretRun?.fallbackFont ?? '')?.[2] === '700';
+      const caretFont = CSS_FONT.exec(caretRun?.fallbackFont ?? '');
+      const bold = syntheticBold || caretFont?.[2] === '700';
+      const italic = caretRun?.syntheticItalic === true || caretFont?.[1] === 'italic ';
       [...alphabet].forEach((char, index) => {
         const [display, measured, metrics, eastAsian] = answer.faces[index]!;
+        const knownItalic = typeof display === 'number' ? typedItalic.get(display) : undefined;
         if (typeof display !== 'number' || display !== measured || typeof metrics !== 'number' ||
-          !lineMetrics.has(metrics) || bold && !typedFonts.has(display)) return;
-        const face = faces[faceOf(display, languageOf(eastAsian), metrics)]!;
+          !lineMetrics.has(metrics) || bold && !typedFonts.has(display) ||
+          italic && (knownItalic === undefined || knownItalic === null)) return;
+        const face = faces[faceOf(display, languageOf(eastAsian), metrics, italic ? knownItalic! : false)]!;
         face.chars.add(char);
         face.typed += char;
       });
@@ -556,9 +574,12 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     placement = placeEchoFaceGlyphs({ sets: sources.map((source) => source.glyphs), charFaces,
       ...(nextFace >= 0 ? { nextFace } : {}), letterSpacing: facts.letterSpacing,
       autoSpaceOff: facts.autoSpaceOff, size: shapingSize }, text, next, facts.x);
-    inkSources = sources;
-    const lineFaces: DocxEchoGlyphFace[] = faces.map((face, index) =>
-      ({ glyphSet: sources[index]!.key, fontId: face.fontId, metrics: face.metrics }));
+    inkSources = faces.map((face, index) => ({ source: sources[index]!, syntheticItalic: face.syntheticItalic }));
+    lineSyntheticItalic = faces.length > 0 && faces.every((face) => face.syntheticItalic);
+    const lineFaces: DocxEchoGlyphFace[] = faces.map((face, index) => ({
+      glyphSet: sources[index]!.key, fontId: face.fontId, metrics: face.metrics,
+      ...(face.syntheticItalic ? { syntheticItalic: true } : {}),
+    }));
     const typed = faces.map((face, index) => [...face.typed].filter((char) => sources[index]!.glyphs.chars.has(char)).join(''));
     route = { glyphSet: lineFaces[0]!.glyphSet, fontId: lineFaces[0]!.fontId, faces: lineFaces, charFaces,
       ...(nextFace >= 0 ? { nextFace } : {}),
@@ -638,11 +659,13 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
     }
   }
   const ink = { xMin: 0, yMin: 0, yMax: 0, overhang: 0 };
-  for (const source of inkSources) {
-    ink.xMin = Math.min(ink.xMin, source.ink.xMin / source.ink.upem);
+  for (const { source, syntheticItalic: sheared } of inkSources) {
+    const xMin = source.ink.xMin + (sheared ? Math.min(0, SYNTHETIC_ITALIC_SHEAR * source.ink.yMin) : 0);
+    const overhang = source.ink.overhang + (sheared ? Math.max(0, SYNTHETIC_ITALIC_SHEAR * source.ink.yMax) : 0);
+    ink.xMin = Math.min(ink.xMin, xMin / source.ink.upem);
     ink.yMin = Math.min(ink.yMin, source.ink.yMin / source.ink.upem);
     ink.yMax = Math.max(ink.yMax, source.ink.yMax / source.ink.upem);
-    ink.overhang = Math.max(ink.overhang, source.ink.overhang / source.ink.upem);
+    ink.overhang = Math.max(ink.overhang, overhang / source.ink.upem);
   }
   const ratio = provider.pixelRatio;
   const left = Math.floor(((center === undefined ? xs[0]! : chosen.x) + ink.xMin * first.size) * ratio) - 1;
@@ -652,10 +675,12 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   // The band stops at the last pixel either touches, short of a cell border just past the line.
   let painted = right - 1 + ink.overhang * first.size;
   for (const run of runs) {
+    const sheared = run.syntheticItalic === true;
     for (const glyph of run.glyphs) {
       const outline = provider.glyphInk(run.fontId, glyph.id, run.syntheticBold === true);
       if (outline === null) continue;
-      painted = Math.max(painted, outline ? glyph.x + outline.xMax * run.size / outline.upem
+      painted = Math.max(painted, outline
+        ? glyph.x + (outline.xMax + (sheared ? Math.max(0, SYNTHETIC_ITALIC_SHEAR * outline.yMax) : 0)) * run.size / outline.upem
         : glyph.x + (glyph.advance ?? 0) + ink.overhang * first.size);
     }
   }
@@ -674,7 +699,9 @@ function projectGlyphLine(input: GlyphLineInput): { line: DocxEchoGlyphLine; rec
   if (paintedOver(provider, page, input.omitted, band) || edgedUnder(page, input.omitted, device, ratio)) return undefined;
   return {
     line: { ...route, size: first.size,
-      color: first.color, ...(syntheticBold ? { syntheticBold } : {}), x: chosen.x, y: baseline, next, right,
+      color: first.color, ...(syntheticBold ? { syntheticBold } : {}),
+      ...(lineSyntheticItalic ? { syntheticItalic: true } : {}),
+      x: chosen.x, y: baseline, next, right,
       ...(center === undefined ? {} : { center }),
       ...(facts.canEmpty === undefined ? {} : { canEmpty: facts.canEmpty }),
       ...(previousSlack === undefined ? {} : { previousSlack }), ...(nextWord === undefined ? {} : { nextWord }),
@@ -747,8 +774,11 @@ function paintedOver(
       if (ink === null) return false;
       if (!ink) return true;
       const scale = primitive.size / ink.upem;
-      return meets({ x: glyph.x + ink.xMin * scale, y: glyph.y - ink.yMax * scale,
-        w: (ink.xMax - ink.xMin) * scale, h: (ink.yMax - ink.yMin) * scale });
+      const sheared = primitive.syntheticItalic === true;
+      const xMin = ink.xMin + (sheared ? Math.min(0, SYNTHETIC_ITALIC_SHEAR * ink.yMin) : 0);
+      const xMax = ink.xMax + (sheared ? Math.max(0, SYNTHETIC_ITALIC_SHEAR * ink.yMax) : 0);
+      return meets({ x: glyph.x + xMin * scale, y: glyph.y - ink.yMax * scale,
+        w: (xMax - xMin) * scale, h: (ink.yMax - ink.yMin) * scale });
     });
   };
   const firstOmitted = Math.min(...omitted);

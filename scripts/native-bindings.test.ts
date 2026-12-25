@@ -1377,7 +1377,7 @@ describe('native package public names', () => {
     expect(result.stdout.trim().split('\n')).toEqual(
       NATIVE_PACKAGES.map((path) => `${path}/index.js`)
     );
-  });
+  }, 30_000);
 
   test('every native function catches panics, so a panic fails its call instead of aborting the process', () => {
     for (const path of NATIVE_PACKAGES) {

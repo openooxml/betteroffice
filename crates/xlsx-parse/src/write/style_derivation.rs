@@ -92,8 +92,19 @@ impl StylePlan {
                     Some(bytes) => patch_fill(bytes, &after.fill)?,
                     None => fragment(|writer| write_fill(writer, &after.fill))?,
                 };
+                let pool = &mut plan.styles.fills;
+                if pool.len() < 2 && !fills.contains_key(&xml_key(&bytes)) {
+                    let ids = wb.styles.cell_xfs.iter().filter_map(|xf| xf.fill);
+                    let last = ids.filter(|&id| id < 256).fold(1, u32::max);
+                    pool.resize(last as usize + 1, Fill::None);
+                    pool[1] = Fill::Pattern {
+                        pattern: xlsx_model::PatternType::Gray125,
+                        fg: None,
+                        bg: None,
+                    };
+                }
                 Some(intern_xml(
-                    &mut plan.styles.fills,
+                    pool,
                     &mut fills,
                     &mut plan.overrides.fills,
                     after.fill.clone(),

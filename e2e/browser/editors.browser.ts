@@ -99,7 +99,7 @@ for (const [label, format, query] of [
 
       if (format === 'docx') {
         await page
-          .locator('.canvas-page canvas')
+          .locator('.canvas-page')
           .first()
           .click({ position: { x: 150, y: 150 } });
         const input = docxInput(page);

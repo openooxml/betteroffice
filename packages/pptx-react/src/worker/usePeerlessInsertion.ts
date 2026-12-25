@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import type { ShapeRect } from '@betteroffice/pptx';
-import type { PresentationCommandAck } from '@betteroffice/pptx/worker';
+import type { PresentationCommandAck, PresentationCommandSelection } from '@betteroffice/pptx/worker';
 import { DEFAULT_EDITOR_TEXT_STYLE } from '@betteroffice/pptx/worker';
+import { MAX_PICTURE_BYTES, pictureFileType } from '../../../../shared/clipboard-picture';
 import { shapePresetFromTool, type PptxEditorTool } from '../components/toolbarTypes';
 import { useTranslation } from '../i18n';
 import { slidePoint, type SlidePoint } from '../interactions';
@@ -21,13 +22,10 @@ function displayCoordinate(emu: number): number {
   return pixels;
 }
 
-const imageTypes: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-  gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', webp: 'image/webp', svg: 'image/svg+xml' };
-
 export const peerlessImagePreparation = {
   async prepare(file: File, run: PeerlessPresentation): Promise<{ bytes: ArrayBuffer; contentType: string; width: number; height: number }> {
-    const contentType = file.type === 'image/jpg' ? 'image/jpeg' : file.type || imageTypes[file.name.split('.').pop()?.toLowerCase() ?? ''];
-    if (file.size === 0 || file.size > 8 * 1024 * 1024 || !Object.values(imageTypes).includes(contentType)) {
+    const contentType = pictureFileType(file);
+    if (file.size === 0 || file.size > MAX_PICTURE_BYTES || !contentType) {
       throw new Error('Unsupported picture type or size');
     }
     const bytes = await file.arrayBuffer();
@@ -59,9 +57,13 @@ function requireOrigin(origin: PeerlessInsertionOrigin): void {
     !origin.run.client.state.slides.some((slide) => slide.id === origin.slideId)) throw new Error('Picture target changed');
 }
 
-export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, file: File): Promise<PresentationCommandAck> {
+const PICTURE_STEP = 228600;
+
+export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, file: File,
+  options: { offset?: number; last?: number; guard?: () => Promise<PresentationCommandSelection | null> } = {}): Promise<PresentationCommandAck> {
   requireOrigin(origin);
   const prepared = await peerlessImagePreparation.prepare(file, origin.run);
+  const keepSelection = options.guard ? await options.guard() : null;
   requireOrigin(origin);
   const run = origin.run;
   const size = run.client.state.size;
@@ -69,10 +71,22 @@ export async function insertPeerlessPicture(origin: PeerlessInsertionOrigin, fil
   const scale = Math.min(frame.width * 0.5 / prepared.width, frame.height * 0.5 / prepared.height, 1);
   const width = prepared.width * scale * size.width / frame.width;
   const height = prepared.height * scale * size.height / frame.height;
-  const rect = { x: Math.round((size.width - width) / 2), y: Math.round((size.height - height) / 2),
-    width: Math.max(1, Math.round(width)), height: Math.max(1, Math.round(height)) };
-  const ack = await run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
+  const pictureWidth = Math.max(1, Math.round(width));
+  const pictureHeight = Math.max(1, Math.round(height));
+  const { offset = 0, last = 0 } = options;
+  const left = Math.round((size.width - width) / 2);
+  const top = Math.round((size.height - height) / 2);
+  // On a small slide a full step would stop both axes at the edge and put equal pictures on the same place.
+  const room = Math.max(size.width - pictureWidth - left, size.height - pictureHeight - top);
+  const shift = offset * Math.min(PICTURE_STEP, Math.floor(room / Math.max(1, last)));
+  const rect = { x: Math.max(0, Math.min(left + shift, size.width - pictureWidth)),
+    y: Math.max(0, Math.min(top + shift, size.height - pictureHeight)),
+    width: pictureWidth, height: pictureHeight };
+  const operation = run.store.dispatch({ kind: 'insertPicture', payload: { ...prepared,
     slideId: origin.slideId, name: file.name || 'Picture', rect, inputTime: performance.now(), undoGroup: 'picture' } });
+  if (keepSelection) void run.store.dispatch({ kind: 'setSelection', payload: { selection: keepSelection,
+    inputTime: performance.now(), undoGroup: 'selection' } }, { reportRefusal: false, waitForPredecessor: true }).catch(() => {});
+  const ack = await operation;
   run.require();
   return ack;
 }

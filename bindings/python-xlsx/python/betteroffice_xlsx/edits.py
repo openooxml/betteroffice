@@ -67,7 +67,10 @@ class TaggedValue(_TaggedValue, total=False):
 
 
 class CellGuard(TypedDict, total=False):
-    """Conditions on a cell's pre-batch state; an absent field imposes none."""
+    """Conditions on a cell's pre-batch state. Omitted fields impose no conditions.
+
+    ``displayText`` accepts the formatted text or the structured export's display text.
+    """
 
     value: TaggedValue
     formula: Optional[str]
@@ -129,7 +132,26 @@ class ReplaceText(_Step, total=False):
     within: Literal["sheet", "workbook"]
 
 
-EditStep = Union[SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText]
+class _AddTable(_Step):
+    op: Literal["addTable"]
+    name: str
+
+
+class AddTable(_AddTable, total=False):
+    """Makes a table of ``target``, header and totals rows included.
+
+    Header cells name the columns and become unique text. ``headerRow`` defaults to true,
+    ``totalsRow`` to false and ``style`` to ``TableStyleMedium2``; ``None`` draws no style.
+    """
+
+    headerRow: bool
+    totalsRow: bool
+    style: Optional[str]
+
+
+EditStep = Union[
+    SetCellInputs, SetFormulas, SetNumberFormat, PatchStyle, ReplaceText, AddTable
+]
 
 
 class CalculationRequest(TypedDict, total=False):
@@ -294,7 +316,7 @@ class _FindRequest(TypedDict):
 class FindRequest(_FindRequest, total=False):
     """Literal search, case-insensitive unless ``matchCase``; ``limit`` defaults to 100.
 
-    Omit ``lookIn`` or pass ``values`` to search display text of every stored cell;
+    Omit ``lookIn`` or pass ``values`` to search formatted text of every stored cell;
     ``formulas`` searches the entered text the formula bar shows.
     """
 

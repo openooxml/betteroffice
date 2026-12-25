@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 
+import { docxInputText } from '../../../../shared/docxText';
 import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
@@ -673,6 +674,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           await loadRustDisplayListQueryEngine();
         }
         if (prefix && !(await host.withFrameWork(async () => canUsePrefix(command, context)))) await completeCommandPrefix(host);
+        if (command.kind === 'refreshPageNumbers' && (changes.layoutStale || layoutDirty)) relayout();
         selectionPage = command.kind === 'moveEmbed'
           ? (command.payload as { drop?: { page?: DocxCommandPageIdentity } } | null)?.drop?.page
           : command.kind === 'selectPoint' || command.kind === 'extendSelection'
@@ -1121,7 +1123,10 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
         const cells = readCellSelection(engine);
-        const cellRects = !shown.layoutProvisional ? readResidentCellSelectionRects(engine, layout.frame, cells) : null;
+        const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
+          (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||
+          hooks.editState().tableContext?.hasMultiCellSelection);
+        const cellRects = cellsShown ? readResidentCellSelectionRects(engine, layout.frame, cells) : null;
         const selectionRects = cellRects ?? (!shown.layoutProvisional && selected && (selected.anchor.story !== selected.focus.story ||
           selected.anchor.paraId !== selected.focus.paraId || selected.anchor.offset !== selected.focus.offset)
           ? (await readResidentRangeHighlights(engine, layout.frame, [{
@@ -1146,7 +1151,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           pageFrames: preceding, coversThroughSeq, caret: finalized.caret,
           layoutRevision, documentVersion: engine.proposalEngine.version(),
           selectionRects,
-          selectionFocus: selected && !shown.layoutProvisional && !cellRects && !finalized.caret.caretRect
+          selectionFocus: selected && !shown.layoutProvisional && (!cellRects || rootOf(selected.focus.story) !== 'body') && !finalized.caret.caretRect
             ? readDocxSelectionFocus(engine, selected, layout) ?? undefined : undefined,
           ...(fonts.snapshot ? { fontEnvironment: fonts.snapshot } : {}),
           parts,
@@ -1687,7 +1692,7 @@ function classify(request: ScheduledRequest): SchedulerMessage {
 }
 
 function isUserInputCommand(kind: string): boolean {
-  return kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
+  return kind === 'refreshPageNumbers' || kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
@@ -2445,6 +2450,9 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'validateEdits':
         value = engine.validateEdits(request.read.request);
         break;
+      case 'isInContents':
+        value = session.isInContents(request.read.story, request.read.paraId);
+        break;
       case 'contentControlHandles': {
         const frame = retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame : undefined;
         let queries: ReturnType<typeof createDisplayListQueries> | undefined;
@@ -2679,7 +2687,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
         break;
       case 'headings':
-        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion);
+        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
+          new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
       case 'pageTexts':
         value = !retainedFrame || retainedLayoutVersion !== engine.version() ||
@@ -2986,7 +2995,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     if (request.type === 'applyInput') {
       const sent = request.selection.head;
       const head = session.selection()?.head;
-      const expected = sent.offset + request.text.length;
+      const expected = sent.offset + docxInputText(request.text).length;
       if (head && (head.paraId !== sent.paraId || head.offset !== expected)) {
         settled = session.encodeSelection();
       }

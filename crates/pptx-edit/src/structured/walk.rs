@@ -3,13 +3,14 @@
 //! story view, maps seeded shapes to the retained source parts, and admits records one at a time
 //! within the budget.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
-use ooxml_drawingml::Theme;
+use ooxml_drawingml::{SymbolFont, Theme};
 use pptx_parse::{
-    Bullet, GraphicFrameData, MediaKind, OmittedElement, OmittedInline, PptxPackage, Presentation,
-    RunProperties, ShapeNode, SourceShape, TableCell, TableRow, TargetMode, TextBody,
-    TextParagraph,
+    Bullet, GraphicFrameData, MediaKind, OmittedElement, OmittedInline, ParagraphProperties,
+    PptxPackage, Presentation, RunProperties, ShapeNode, SourceShape, TableCell, TableRow,
+    TargetMode, TextBody, TextParagraph, TextRun,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,13 +20,13 @@ use super::*;
 use crate::comments::{comment_keys, snapshot_comment};
 use crate::deck::{
     ShapeParts, SlideParts, graphic_json, live_slide_ids, map_bool, map_string, required_map,
-    shape_base, shape_parts, slide_notes, slide_parts, slide_ref,
+    shape_base, shape_parts, slide_parts, slide_ref,
 };
 use crate::paragraph::{
     ListCounters, ParagraphCascade, SlideParents, common_ends, effective_list, shape_cascade,
     slide_hidden, source_paragraph,
 };
-use crate::story::{snapshot_story, story_ref};
+use crate::story::{snapshot_story, story_ref, style_from_run_properties};
 use crate::target::{ParagraphView, StoryView};
 use crate::{
     COMMENTS, CommentSnapshot, DeckSession, EditError, META, SHAPES, SLIDES, ShapeKind,
@@ -104,6 +105,152 @@ fn warning(
     }
 }
 
+fn unsupported_inline(anchor: &PptxAnchor, element: &str) -> ExportDiagnostic {
+    warning(
+        ExportDiagnosticCode::UnsupportedContent,
+        anchor,
+        format!("{element} in this paragraph is not represented in the export."),
+    )
+}
+
+fn cached_field(anchor: PptxAnchor) -> ExportDiagnostic {
+    ExportDiagnostic {
+        code: ExportDiagnosticCode::FieldCachedResult,
+        severity: ExportSeverity::Info,
+        anchor: Some(anchor),
+        message: "Fields are exported with their cached results and never evaluated.".to_owned(),
+    }
+}
+
+fn private_symbol(ch: char) -> bool {
+    matches!(ch, '\u{f000}'..='\u{f0ff}')
+}
+
+fn display_text(
+    text: &str,
+    latin: Option<&str>,
+    inherited: Option<&RunProperties>,
+    mut symbol_at: impl FnMut(usize) -> Option<SymbolFont>,
+) -> Option<String> {
+    let family = latin.or_else(|| inherited?.font_family.as_deref());
+    let latin = family.and_then(SymbolFont::named);
+    let mut shown = String::new();
+    let mut append = |part: &str, font: Option<SymbolFont>| {
+        if let Some(mapped) = font.and_then(|font| font.export_text(part)) {
+            shown.push_str(&mapped.text);
+        } else {
+            shown.push_str(part);
+        }
+    };
+    let mut from = 0;
+    for (byte, ch) in text.match_indices(private_symbol) {
+        if let Some(font) = symbol_at(byte) {
+            append(&text[from..byte], latin);
+            append(ch, Some(font));
+            from = byte + ch.len();
+        }
+    }
+    if from == 0 && latin.is_none() {
+        return None;
+    }
+    append(&text[from..], latin);
+    (shown != text).then_some(shown)
+}
+
+fn join_text(text: &mut String, shown: &mut Option<String>, right: &str, display: Option<&str>) {
+    if shown.is_some() || display.is_some() {
+        shown
+            .get_or_insert_with(|| text.clone())
+            .push_str(display.unwrap_or(right));
+    }
+    text.push_str(right);
+}
+
+fn value_at<T>(spans: &[(u32, u32, T)], at: u32) -> Option<&T> {
+    let index = spans.partition_point(|(_, end, _)| *end <= at);
+    let (start, _, value) = spans.get(index)?;
+    (*start <= at).then_some(value)
+}
+
+fn fallback_has_text(story: &ExportStory) -> bool {
+    story
+        .paragraphs
+        .iter()
+        .flat_map(|paragraph| &paragraph.runs)
+        .any(|run| !run.content.shown_text().trim().is_empty())
+}
+
+fn source_has_text<'a>(
+    body: &'a TextBody,
+    mut cascade: ParagraphCascade<'a>,
+    symbols: Option<&BTreeMap<(usize, usize), SymbolFont>>,
+) -> bool {
+    cascade.primary = Some(body);
+    body.paragraphs
+        .iter()
+        .enumerate()
+        .any(|(index, paragraph)| {
+            let properties = cascade.properties(index, paragraph.properties.level, None);
+            paragraph.runs.iter().enumerate().any(|(i, run)| {
+                let symbol = symbols.and_then(|fonts| fonts.get(&(index, i))).copied();
+                !run.text.trim().is_empty()
+                    && display_text(
+                        &run.text,
+                        run.properties.font_family.as_deref(),
+                        properties.default_run.as_ref(),
+                        |_| symbol,
+                    )
+                    .is_none_or(|shown| !shown.trim().is_empty())
+            })
+        })
+}
+
+fn fallback_body(node: &ShapeNode, cell: Option<(usize, usize)>) -> Option<&TextBody> {
+    let Some((row, column)) = cell else {
+        return node_text(node);
+    };
+    if let ShapeNode::GraphicFrame(frame) = node
+        && let GraphicFrameData::Table(table) = &frame.data
+    {
+        return Some(&table.rows.get(row)?.cells.get(column)?.text);
+    }
+    None
+}
+
+fn cell_cascade(body: &TextBody) -> ParagraphCascade<'_> {
+    ParagraphCascade {
+        primary: Some(body),
+        ..ParagraphCascade::default()
+    }
+}
+
+fn paragraph_list(
+    counters: &mut ListCounters,
+    properties: &ParagraphProperties,
+    level: u32,
+    has_text: bool,
+    anchor: &PptxAnchor,
+    pending: &mut Vec<ExportDiagnostic>,
+) -> Option<ExportList> {
+    let list = effective_list(counters, properties, level, has_text);
+    if let Some(ExportList::Number {
+        scheme,
+        marker: None,
+        ..
+    }) = &list
+    {
+        pending.push(warning(
+            ExportDiagnosticCode::UnsupportedNumbering,
+            anchor,
+            format!(
+                "The numbering scheme {scheme:?} cannot be formatted; the list \
+                 marker is left unresolved."
+            ),
+        ));
+    }
+    list
+}
+
 fn truncation_diagnostic() -> ExportDiagnostic {
     ExportDiagnostic {
         code: ExportDiagnosticCode::Truncated,
@@ -116,6 +263,7 @@ fn truncation_diagnostic() -> ExportDiagnostic {
 struct Budget {
     max_bytes: usize,
     bytes: usize,
+    remaining_text: Option<usize>,
     max_blocks: usize,
     blocks: usize,
     visited: usize,
@@ -123,6 +271,18 @@ struct Budget {
 }
 
 impl Budget {
+    fn admit_text(&mut self, least: impl FnOnce() -> usize) -> bool {
+        if let Some(remaining) = &mut self.remaining_text {
+            let bytes = least();
+            if bytes > *remaining {
+                self.stopped = true;
+                return false;
+            }
+            *remaining -= bytes;
+        }
+        !self.stopped
+    }
+
     fn admit(&mut self, bytes: usize, blocks: usize) -> bool {
         if self.stopped
             || self.bytes + bytes > self.max_bytes
@@ -154,6 +314,22 @@ struct SlideEntry {
     source_part_path: Option<String>,
     hidden: Option<bool>,
 }
+
+type ChoiceInline = (
+    u32,
+    Option<usize>,
+    Option<SymbolFont>,
+    Option<(String, bool)>,
+);
+type ChoiceParagraph = (usize, u32, Vec<ChoiceInline>);
+type ChoiceStory = (
+    Option<(usize, usize)>,
+    Vec<u32>,
+    TextBody,
+    Vec<ChoiceParagraph>,
+);
+type ChoiceShape = (Vec<u32>, String, Vec<ChoiceStory>);
+type EquationChoices = BTreeMap<Vec<u32>, ChoiceShape>;
 
 /// What a slide's shapes are read against.
 struct SlideContext<'a> {
@@ -203,6 +379,7 @@ struct StoryInput<'s> {
     cascade: ParagraphCascade<'s>,
     source: Option<&'s TextBody>,
     inlines: Vec<&'s OmittedInline>,
+    symbols: Option<&'s BTreeMap<(usize, usize), SymbolFont>>,
 }
 
 struct Walker<'a, T: ReadTxn> {
@@ -215,6 +392,7 @@ struct Walker<'a, T: ReadTxn> {
     diagnostics: Vec<ExportDiagnostic>,
     per_code: HashMap<ExportDiagnosticCode, usize>,
     hashes: HashMap<String, Option<String>>,
+    choices: HashMap<String, Rc<EquationChoices>>,
     inherited_parts: HashSet<String>,
     noted: HashSet<ExportDiagnosticCode>,
     hidden_shapes: usize,
@@ -298,8 +476,9 @@ fn walk(
         package,
         options,
         budget: Budget {
-            max_bytes: options.max_bytes.saturating_sub(reserve),
+            max_bytes: options.max_json_bytes.saturating_sub(reserve),
             bytes: json_len(&content),
+            remaining_text: options.max_text_bytes,
             max_blocks: options.max_blocks,
             blocks: 0,
             visited: 0,
@@ -308,6 +487,7 @@ fn walk(
         diagnostics: Vec::new(),
         per_code: HashMap::new(),
         hashes: HashMap::new(),
+        choices: HashMap::new(),
         inherited_parts: HashSet::new(),
         noted: HashSet::new(),
         hidden_shapes: 0,
@@ -477,10 +657,13 @@ impl<T: ReadTxn> Walker<'_, T> {
         hash
     }
 
-    /// A story's current text, or `None` when even its text would not fit the budget.
-    fn load_story(&mut self, story_id: &str) -> EditResult<Option<StorySnapshot>> {
+    fn load_story(&mut self, story_id: &str, shown: bool) -> EditResult<Option<StorySnapshot>> {
         let story = story_ref(self.txn, story_id)?;
-        if self.budget.bytes + story.len(self.txn) as usize > self.budget.max_bytes {
+        let length = story.len(self.txn) as usize;
+        let remaining = self.budget.remaining_text;
+        if self.budget.bytes + length > self.budget.max_bytes
+            || (shown && remaining.is_some_and(|bytes| length > 4 * bytes + 64 * 1024))
+        {
             self.budget.stopped = true;
             return Ok(None);
         }
@@ -538,7 +721,10 @@ impl<T: ReadTxn> Walker<'_, T> {
         };
         if !self
             .budget
-            .admit(push_cost(out.len(), json_len(&record)), 1)
+            .admit_text(|| markdown::least_slide(&record, self.options.block_markers))
+            || !self
+                .budget
+                .admit(push_cost(out.len(), json_len(&record)), 1)
         {
             return Ok(());
         }
@@ -785,7 +971,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                         _ => None,
                     };
                     for (story_index, story_id) in story_ids.iter().enumerate() {
-                        let Some(story) = self.load_story(story_id)? else {
+                        let Some(story) = self.load_story(story_id, true)? else {
                             return Ok(());
                         };
                         let input = StoryInput {
@@ -794,6 +980,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                             id: format!("{}.t{story_index}", record.id),
                             cascade,
                             source,
+                            symbols: inventory.and_then(|source| source.symbol_runs.get(&None)),
                             inlines: inventory
                                 .map(|source| {
                                     source
@@ -816,7 +1003,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                             }
                             record.stories.push(story_record);
                             let story_record = record.stories.last_mut().expect("just pushed");
-                            self.paragraphs(story_record, &view, &input, context);
+                            self.paragraphs(story_record, &view, &input, context, true);
                         }
                     }
                 }
@@ -898,6 +1085,20 @@ impl<T: ReadTxn> Walker<'_, T> {
                     }
                 },
             }
+            if !self.budget.stopped
+                && let (Some(source), Some(node)) = (inventory, node)
+                && source.path.len() >= depth + 5
+                && let Some((part, _)) = &context.part
+            {
+                let choices = self
+                    .choices
+                    .entry(part.clone())
+                    .or_insert_with(|| Rc::new(self.package.equation_choices(part)))
+                    .clone();
+                if let Some(choice) = choices.get(&source.path) {
+                    self.equation_choice(out, context, &shape, node, source, choice);
+                }
+            }
         }
         for (ordinal, element) in omitted {
             if self.budget.stopped {
@@ -906,6 +1107,308 @@ impl<T: ReadTxn> Walker<'_, T> {
             self.omitted(out, ordinal, element, context, level);
         }
         Ok(())
+    }
+
+    fn equation_choice(
+        &mut self,
+        out: &mut Vec<ExportShape>,
+        context: &SlideContext<'_>,
+        shape: &ShapeSnapshot,
+        node: &ShapeNode,
+        source: &SourceShape,
+        (path, name, stories): &ChoiceShape,
+    ) {
+        let Some((part, part_sha256)) = &context.part else {
+            return;
+        };
+        if !self.budget.visit() {
+            return;
+        }
+        let anchor = |path| PptxAnchor::SourcePart {
+            part: part.clone(),
+            part_sha256: part_sha256.clone(),
+            path,
+        };
+        let fallback = out.last().expect("just pushed");
+        let mut moved = HashMap::new();
+        if let (Some(table), Some(structure)) = (&fallback.table, &shape.table_structure) {
+            for (row, source) in table.rows.iter().zip(&structure.rows) {
+                for (cell, &copied) in row.cells.iter().zip(&source.copied_cells) {
+                    if !copied
+                        && let PptxAnchor::Range(range) = &cell.anchor
+                        && let Some(at) = crate::table::source_cell(shape, &range.story_id)
+                    {
+                        moved.insert(at, cell);
+                    }
+                }
+            }
+        }
+        let mut record = ExportShape {
+            id: format!("{}.c", fallback.id),
+            anchor: anchor(path.clone()),
+            kind: ExportShapeKind::Unknown,
+            name: name.clone(),
+            title: None,
+            description: None,
+            hidden: fallback.hidden,
+            placeholder: fallback.placeholder.clone(),
+            provenance: context.provenance(path, None),
+            stories: Vec::new(),
+            table: None,
+            object: None,
+            children: Vec::new(),
+        };
+        let mut admitted = false;
+        for choice in stories {
+            if !self.budget.visit() {
+                break;
+            }
+            let (cell, path, body, _) = choice;
+            let live = match *cell {
+                Some((row, column)) if shape.table_structure.is_some() => {
+                    let Some(cell) = moved.get(&[row, column]) else {
+                        continue;
+                    };
+                    cell.story.as_ref()
+                }
+                Some((row, column)) => fallback
+                    .table
+                    .as_ref()
+                    .and_then(|table| table.rows.get(row))
+                    .and_then(|row| row.cells.get(column))
+                    .and_then(|cell| cell.story.as_ref()),
+                None => fallback.stories.first(),
+            };
+            if !admitted {
+                let cost = push_cost(out.len(), json_len(&record));
+                if !self.budget.admit(cost, 1) {
+                    return;
+                }
+                admitted = true;
+            }
+            let cascade = match cell {
+                Some(_) => cell_cascade(body),
+                None => shape_cascade(
+                    &context.parents,
+                    context.presentation,
+                    shape.placeholder.as_ref(),
+                    Some(body),
+                ),
+            };
+            let equations_only = live.is_some_and(fallback_has_text)
+                || fallback_body(node, *cell).is_some_and(|body| {
+                    source_has_text(body, cascade, source.symbol_runs.get(cell))
+                });
+            let story = ExportStory {
+                id: format!("{}.t{}", record.id, record.stories.len()),
+                anchor: anchor(path.clone()),
+                paragraphs: Vec::new(),
+            };
+            let cost = push_cost(record.stories.len(), json_len(&story));
+            if !self.budget.admit(cost, 0) {
+                break;
+            }
+            record.stories.push(story);
+            let story = record.stories.last_mut().expect("just pushed");
+            self.choice_paragraphs(story, choice, cascade, equations_only, context, anchor);
+        }
+        if admitted {
+            out.push(record);
+        }
+    }
+
+    fn choice_paragraphs(
+        &mut self,
+        story: &mut ExportStory,
+        (_, path, body, paragraphs): &ChoiceStory,
+        cascade: ParagraphCascade<'_>,
+        equations_only: bool,
+        context: &SlideContext<'_>,
+        anchor: impl Fn(Vec<u32>) -> PptxAnchor,
+    ) {
+        let mut counters = ListCounters::default();
+        for (index, paragraph_ordinal, runs) in paragraphs {
+            if !self.budget.visit() {
+                return;
+            }
+            if equations_only && runs.iter().all(|(_, run, ..)| run.is_some()) {
+                continue;
+            }
+            let source = &body.paragraphs[*index];
+            let level = source.properties.level;
+            let authored = source.properties.bullet.as_ref();
+            let properties = cascade.properties(*index, level, authored);
+            let mut pending = Vec::new();
+            let at = anchor([path.as_slice(), &[*paragraph_ordinal]].concat());
+            let has_text = !equations_only
+                && runs
+                    .iter()
+                    .any(|(_, run, ..)| run.is_none_or(|i| !source.runs[i].text.is_empty()));
+            let list = paragraph_list(
+                &mut counters,
+                &properties,
+                level,
+                has_text,
+                &at,
+                &mut pending,
+            );
+            let id = format!("{}.p{index}", story.id);
+            let mut paragraph = ExportParagraph {
+                id: id.clone(),
+                anchor: at,
+                paragraph_id: id,
+                level,
+                alignment: properties.alignment,
+                bullet_json: authored.and_then(|bullet| serde_json::to_string(bullet).ok()),
+                list,
+                runs: Vec::new(),
+            };
+            let cost = push_cost(story.paragraphs.len(), json_len(&paragraph));
+            if !self.budget.admit(cost, 1) {
+                return;
+            }
+            for (ordinal, index, symbol, equation) in runs {
+                if equations_only && index.is_some() {
+                    continue;
+                }
+                let run = index.map(|i| &source.runs[i]);
+                if let Some(run) = run
+                    && self.budget.bytes + run.text.len() > self.budget.max_bytes
+                {
+                    self.budget.stopped = true;
+                    return;
+                }
+                let at = anchor([path.as_slice(), &[*paragraph_ordinal, *ordinal]].concat());
+                let run = match run {
+                    Some(run) => self.choice_run(
+                        run,
+                        properties.default_run.as_ref(),
+                        *symbol,
+                        at,
+                        context,
+                        &mut pending,
+                    ),
+                    None => self.equation_run(equation.as_ref(), at, &mut pending),
+                };
+                if matches!(&run.content, ExportRunKind::Text { text, .. } if text.is_empty()) {
+                    continue;
+                }
+                if let Some(last) = paragraph.runs.last_mut()
+                    && last.marks == run.marks
+                    && last.link == run.link
+                    && let ExportRunKind::Text {
+                        text: previous,
+                        display_text: shown,
+                    } = &mut last.content
+                    && let ExportRunKind::Text { text, display_text } = &run.content
+                {
+                    let extra = match (shown.as_ref(), display_text.as_deref()) {
+                        (None, Some(right)) => {
+                            r#","displayText":"#.len() + escaped_len(previous) + json_len(&right)
+                        }
+                        (Some(_), right) => escaped_len(right.unwrap_or(text)),
+                        (None, None) => 0,
+                    };
+                    if !self.budget.admit(escaped_len(text) + extra, 0) {
+                        return;
+                    }
+                    join_text(previous, shown, text, display_text.as_deref());
+                    continue;
+                }
+                let cost = push_cost(paragraph.runs.len(), json_len(&run));
+                if !self.budget.admit(cost, 0) {
+                    return;
+                }
+                paragraph.runs.push(run);
+            }
+            if !self
+                .budget
+                .admit_text(|| markdown::least_runs(&paragraph.runs))
+            {
+                return;
+            }
+            story.paragraphs.push(paragraph);
+            self.paragraph_diagnostics(pending);
+        }
+    }
+
+    fn equation_run(
+        &self,
+        equation: Option<&(String, bool)>,
+        anchor: PptxAnchor,
+        pending: &mut Vec<ExportDiagnostic>,
+    ) -> ExportRun {
+        let equation = equation
+            .and_then(|(omml, display)| {
+                Some((ooxml_text::math::omml_to_latex(omml, false)?, *display))
+            })
+            .filter(|(equation, _)| equation.latex.as_deref() != Some(""));
+        let content = match equation {
+            Some((equation, display)) => ExportRunKind::Equation {
+                latex: equation.latex,
+                text: equation.text,
+                display,
+            },
+            None => ExportRunKind::Unsupported {
+                element: EQUATION.to_owned(),
+            },
+        };
+        if !matches!(content, ExportRunKind::Equation { latex: Some(_), .. }) {
+            pending.push(unsupported_inline(&anchor, EQUATION));
+        }
+        ExportRun {
+            anchor,
+            marks: self.options.included.formatting.then(Vec::new),
+            link: None,
+            content,
+        }
+    }
+
+    fn choice_run(
+        &self,
+        run: &TextRun,
+        inherited: Option<&RunProperties>,
+        symbol: Option<SymbolFont>,
+        anchor: PptxAnchor,
+        context: &SlideContext<'_>,
+        pending: &mut Vec<ExportDiagnostic>,
+    ) -> ExportRun {
+        let display_text = display_text(
+            &run.text,
+            run.properties.font_family.as_deref(),
+            inherited,
+            |_| symbol,
+        );
+        let content = if run.line_break {
+            ExportRunKind::LineBreak
+        } else if run.field_id.is_some() || run.field_type.is_some() {
+            pending.push(cached_field(anchor.clone()));
+            ExportRunKind::Field {
+                field_type: run.field_type.clone(),
+                text: run.text.clone(),
+                display_text,
+            }
+        } else {
+            ExportRunKind::Text {
+                text: run.text.clone(),
+                display_text,
+            }
+        };
+        let properties = (!run.line_break).then_some(&run.properties);
+        let link = properties
+            .and_then(|properties| properties.hyperlink_relationship_id.as_deref())
+            .and_then(|id| self.link(context, id, &anchor, pending));
+        ExportRun {
+            anchor,
+            marks: self.options.included.formatting.then(|| {
+                properties.map_or_else(Vec::new, |direct| {
+                    let style = style_from_run_properties(direct, Some(context.theme));
+                    marks(&style, inherited)
+                })
+            }),
+            link,
+            content,
+        }
     }
 
     /// A shape-tree element only the source holds, placed after the current shapes seeded
@@ -960,7 +1463,10 @@ impl<T: ReadTxn> Walker<'_, T> {
         ));
         if !self
             .budget
-            .admit(push_cost(out.len(), json_len(&record)), 1)
+            .admit_text(|| markdown::least_object(&record, self.options.block_markers))
+            || !self
+                .budget
+                .admit(push_cost(out.len(), json_len(&record)), 1)
         {
             return;
         }
@@ -984,7 +1490,11 @@ impl<T: ReadTxn> Walker<'_, T> {
         severity: ExportSeverity,
         message: &str,
     ) {
-        if !self.budget.admit(fill_cost(json_len(&object)), 0) {
+        if !self
+            .budget
+            .admit_text(|| markdown::least_object(record, self.options.block_markers))
+            || !self.budget.admit(fill_cost(json_len(&object)), 0)
+        {
             return;
         }
         record.object = Some(object);
@@ -1110,7 +1620,13 @@ impl<T: ReadTxn> Walker<'_, T> {
         });
         let mut merges = Merges::default();
         let mut read = 0;
+        let mut complete = (0, 0, self.diagnostics.len());
         let result = read_table_rows(json, &mut read, &mut |grid, row_index, row| {
+            if !self.budget.admit_text(|| {
+                markdown::row_delimiters(row.cells.iter().filter(|cell| !cell.merged).count())
+            }) {
+                return Ok(false);
+            }
             let columns = grid.len().max(row.cells.len()).max(table.columns as usize);
             table.columns = columns as u32;
             merges.start_row(row_index);
@@ -1146,7 +1662,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                     .cloned()
                     .unwrap_or(prefix);
                 let story = if story_ids.contains(&story_id) {
-                    let Some(story) = self.load_story(&story_id)? else {
+                    let Some(story) = self.load_story(&story_id, !cell.merged)? else {
                         return Ok(false);
                     };
                     Some(story)
@@ -1158,11 +1674,15 @@ impl<T: ReadTxn> Walker<'_, T> {
                     shape,
                     story,
                     id: format!("{id}.t0"),
-                    cascade: ParagraphCascade {
-                        primary: Some(&cell.text),
-                        ..ParagraphCascade::default()
-                    },
+                    cascade: cell_cascade(&cell.text),
                     source: Some(&cell.text),
+                    symbols: inventory.and_then(|source| {
+                        if source.symbol_runs.is_empty() {
+                            return None;
+                        }
+                        let [row, cell] = crate::table::source_cell(shape, &story.id)?;
+                        source.symbol_runs.get(&Some((row, cell)))
+                    }),
                     inlines: inventory
                         .map(|source| {
                             source
@@ -1209,12 +1729,28 @@ impl<T: ReadTxn> Walker<'_, T> {
                 if let (Some(view), Some(input), Some(story_record)) =
                     (view, &input, cell_record.story.as_mut())
                 {
-                    self.paragraphs(story_record, &view, input, context);
+                    self.paragraphs(story_record, &view, input, context, !cell.merged);
+                    if self.budget.stopped {
+                        return Ok(false);
+                    }
                 }
             }
-            Ok(!self.budget.stopped)
+            if table.rows.len() >= 2 {
+                complete = (table.rows.len(), table.columns, self.diagnostics.len());
+            }
+            Ok(true)
         });
         self.rows_read += read;
+        if self.budget.stopped && self.budget.remaining_text.is_some() {
+            let (rows, columns, diagnostics) = complete;
+            self.diagnostics.truncate(diagnostics);
+            if rows == 0 {
+                record.table = None;
+                return result;
+            }
+            table.rows.truncate(rows);
+            table.columns = columns;
+        }
         clip_row_spans(table);
         if merges.lost {
             self.diagnose(
@@ -1259,6 +1795,7 @@ impl<T: ReadTxn> Walker<'_, T> {
         view: &StoryView<'_>,
         input: &StoryInput<'_>,
         context: &SlideContext<'_>,
+        shown: bool,
     ) {
         let mut counters = ListCounters::default();
         for (index, (paragraph, snapshot)) in view
@@ -1296,22 +1833,14 @@ impl<T: ReadTxn> Walker<'_, T> {
                 .cascade
                 .properties(index, snapshot.level, authored.as_ref());
             let has_text = snapshot.runs.iter().any(|run| !run.text.is_empty());
-            let list = effective_list(&mut counters, &properties, snapshot.level, has_text);
-            if let Some(ExportList::Number {
-                scheme,
-                marker: None,
-                ..
-            }) = &list
-            {
-                pending.push(warning(
-                    ExportDiagnosticCode::UnsupportedNumbering,
-                    &anchor,
-                    format!(
-                        "The numbering scheme {scheme:?} cannot be formatted; the list \
-                         marker is left unresolved."
-                    ),
-                ));
-            }
+            let list = paragraph_list(
+                &mut counters,
+                &properties,
+                snapshot.level,
+                has_text,
+                &anchor,
+                &mut pending,
+            );
             let runs = self.runs(
                 view,
                 paragraph,
@@ -1321,6 +1850,9 @@ impl<T: ReadTxn> Walker<'_, T> {
                 context,
                 &mut pending,
             );
+            if shown && !self.budget.admit_text(|| markdown::least_runs(&runs)) {
+                return;
+            }
             let record = ExportParagraph {
                 id: format!("{}.p{index}", input.id),
                 anchor,
@@ -1339,19 +1871,23 @@ impl<T: ReadTxn> Walker<'_, T> {
                 return;
             }
             story.paragraphs.push(record);
-            for diagnostic in pending {
-                if diagnostic.code == ExportDiagnosticCode::FieldCachedResult
-                    && !self.noted.insert(diagnostic.code)
-                {
-                    continue;
-                }
-                self.diagnose(
-                    diagnostic.code,
-                    diagnostic.severity,
-                    diagnostic.anchor,
-                    diagnostic.message,
-                );
+            self.paragraph_diagnostics(pending);
+        }
+    }
+
+    fn paragraph_diagnostics(&mut self, pending: Vec<ExportDiagnostic>) {
+        for diagnostic in pending {
+            if diagnostic.code == ExportDiagnosticCode::FieldCachedResult
+                && !self.noted.insert(diagnostic.code)
+            {
+                continue;
             }
+            self.diagnose(
+                diagnostic.code,
+                diagnostic.severity,
+                diagnostic.anchor,
+                diagnostic.message,
+            );
         }
     }
 
@@ -1391,33 +1927,50 @@ impl<T: ReadTxn> Walker<'_, T> {
             ));
         }
         if let Some(field) = paragraph.fields.first() {
-            pending.push(ExportDiagnostic {
-                code: ExportDiagnosticCode::FieldCachedResult,
-                severity: ExportSeverity::Info,
-                anchor: Some(text_anchor(view, field.start, field.end)),
-                message: "Fields are exported with their cached results and never evaluated."
-                    .to_owned(),
-            });
+            pending.push(cached_field(text_anchor(view, field.start, field.end)));
         }
 
+        let source_index = source_paragraph_index(&input.story.id, &paragraph.id);
         let mut links = Vec::new();
+        let mut symbols = Vec::new();
         if let (Some(source), Some(located)) = (source, &located) {
             let mut unlocated = false;
             let mut start = 0;
-            for run in &source.runs {
+            let mut byte = 0;
+            let mut at = paragraph.start;
+            for (index, run) in source.runs.iter().enumerate() {
                 let span = start..start + run.text.len();
                 start = span.end;
-                let Some(id) = &run.properties.hyperlink_relationship_id else {
-                    continue;
-                };
-                let Some(link) = self.link(context, id, &anchor, pending) else {
-                    continue;
-                };
-                match located.span(span) {
-                    Some(span) if span.is_empty() => {}
-                    Some(span) => links.push((offset(span.start), offset(span.end), link)),
-                    None => unlocated = true,
+                if let Some(&font) = input
+                    .symbols
+                    .and_then(|fonts| fonts.get(&(source_index?, index)))
+                {
+                    for (i, ch) in run.text.match_indices(private_symbol) {
+                        let pos = span.start + i;
+                        if let Some(found) = located.span(pos..pos + ch.len()) {
+                            symbols.push((found.start, font));
+                        }
+                    }
                 }
+                let Some(link) = run
+                    .properties
+                    .hyperlink_relationship_id
+                    .as_ref()
+                    .and_then(|id| self.link(context, id, &anchor, pending))
+                else {
+                    continue;
+                };
+                let Some(span) = located.span(span) else {
+                    unlocated = true;
+                    continue;
+                };
+                if span.is_empty() {
+                    continue;
+                }
+                let from = at + utf16_len(&live[byte..span.start]);
+                at = from + utf16_len(&run.text);
+                byte = span.end;
+                links.push((from, at, link));
             }
             if unlocated {
                 pending.push(warning(
@@ -1431,7 +1984,6 @@ impl<T: ReadTxn> Walker<'_, T> {
 
         let mut points: Vec<(u32, String)> = Vec::new();
         if let Some(source) = source {
-            let source_index = source_paragraph_index(&input.story.id, &paragraph.id);
             for inline in input
                 .inlines
                 .iter()
@@ -1446,13 +1998,9 @@ impl<T: ReadTxn> Walker<'_, T> {
                     .and_then(|located| located.point(byte))
                     .map_or(paragraph.end, offset);
                 points.push((at, inline.element.clone()));
-                pending.push(warning(
-                    ExportDiagnosticCode::UnsupportedContent,
+                pending.push(unsupported_inline(
                     &text_anchor(view, at, at),
-                    format!(
-                        "{} in this paragraph is not represented in the export.",
-                        inline.element
-                    ),
+                    &inline.element,
                 ));
             }
         }
@@ -1487,21 +2035,10 @@ impl<T: ReadTxn> Walker<'_, T> {
             .collect();
 
         let range = |start: u32, end: u32| text_anchor(view, start, end);
-        let marks_at = |at: u32| {
-            formatting.then(|| {
-                styles
-                    .iter()
-                    .find(|(start, end, _)| *start <= at && at < *end)
-                    .map(|(_, _, style)| marks(style, inherited))
-                    .unwrap_or_default()
-            })
+        let marks_for = |style: Option<&TextStyle>| {
+            formatting.then(|| style.map_or_else(Vec::new, |style| marks(style, inherited)))
         };
-        let link_at = |at: u32| {
-            links
-                .iter()
-                .find(|(start, end, _)| *start <= at && at < *end)
-                .map(|(_, _, link)| link.clone())
-        };
+        let link_at = |at: u32| value_at(&links, at).cloned();
         let mut runs: Vec<ExportRun> = Vec::new();
         let mut open_field: Option<usize> = None;
         let emit_points = |runs: &mut Vec<ExportRun>, at: u32| {
@@ -1522,15 +2059,18 @@ impl<T: ReadTxn> Walker<'_, T> {
             {
                 runs.push(ExportRun {
                     anchor: range(at, at),
-                    marks: marks_at(at),
+                    marks: marks_for(value_at(&styles, at).copied()),
                     link: link_at(at),
                     content: ExportRunKind::Field {
                         field_type: field.field_type.clone(),
                         text: String::new(),
+                        display_text: None,
                     },
                 });
             }
         };
+        let mut symbols = symbols.into_iter().peekable();
+        let mut byte = 0;
         for window in cuts.windows(2) {
             let (start, end) = (window[0], window[1]);
             emit_points(&mut runs, start);
@@ -1538,6 +2078,18 @@ impl<T: ReadTxn> Walker<'_, T> {
                 continue;
             }
             let text = view.slice(start, end);
+            let style = value_at(&styles, start).copied();
+            let display_text = display_text(
+                &text,
+                style.and_then(|style| style.font_family.as_deref()),
+                inherited,
+                |i| {
+                    symbols
+                        .next_if(|(at, _)| *at == byte + i)
+                        .map(|(_, font)| font)
+                },
+            );
+            byte += text.len();
             if let Some(field_index) = paragraph
                 .fields
                 .iter()
@@ -1546,28 +2098,34 @@ impl<T: ReadTxn> Walker<'_, T> {
                 if open_field == Some(field_index)
                     && let Some(ExportRun {
                         anchor: PptxAnchor::Range(range),
-                        content: ExportRunKind::Field { text: cached, .. },
+                        content:
+                            ExportRunKind::Field {
+                                text: cached,
+                                display_text: shown,
+                                ..
+                            },
                         ..
                     }) = runs.last_mut()
                 {
-                    cached.push_str(&text);
+                    join_text(cached, shown, &text, display_text.as_deref());
                     range.end = end;
                     continue;
                 }
                 open_field = Some(field_index);
                 runs.push(ExportRun {
                     anchor: range(start, end),
-                    marks: marks_at(start),
+                    marks: marks_for(style),
                     link: link_at(start),
                     content: ExportRunKind::Field {
                         field_type: paragraph.fields[field_index].field_type.clone(),
                         text,
+                        display_text,
                     },
                 });
                 continue;
             }
             open_field = None;
-            if paragraph.line_breaks.contains(&start) && end == start + 1 {
+            if end == start + 1 && paragraph.line_breaks.binary_search(&start).is_ok() {
                 runs.push(ExportRun {
                     anchor: range(start, end),
                     marks: formatting.then(Vec::new),
@@ -1576,19 +2134,23 @@ impl<T: ReadTxn> Walker<'_, T> {
                 });
                 continue;
             }
-            let marks = marks_at(start);
+            let marks = marks_for(style);
             let link = link_at(start);
             if let Some(ExportRun {
                 anchor: PptxAnchor::Range(range),
                 marks: last_marks,
                 link: last_link,
-                content: ExportRunKind::Text { text: last_text },
+                content:
+                    ExportRunKind::Text {
+                        text: last_text,
+                        display_text: shown,
+                    },
             }) = runs.last_mut()
                 && range.end == start
                 && *last_marks == marks
                 && *last_link == link
             {
-                last_text.push_str(&text);
+                join_text(last_text, shown, &text, display_text.as_deref());
                 range.end = end;
                 continue;
             }
@@ -1596,7 +2158,7 @@ impl<T: ReadTxn> Walker<'_, T> {
                 anchor: range(start, end),
                 marks,
                 link,
-                content: ExportRunKind::Text { text },
+                content: ExportRunKind::Text { text, display_text },
             });
         }
         emit_points(&mut runs, paragraph.end);
@@ -1655,15 +2217,21 @@ impl<T: ReadTxn> Walker<'_, T> {
         let Ok(slide) = slide_ref(self.txn, &context.slide.id) else {
             return;
         };
-        let length = match slide.get(self.txn, "notes") {
-            Some(Out::Any(Any::String(notes))) => notes.len(),
-            _ => context.parents.slide.map_or(0, |source| source.notes.len()),
+        let stored = slide.get(self.txn, "notes");
+        let text = match &stored {
+            Some(Out::Any(Any::String(notes))) => notes.as_ref(),
+            _ => context
+                .parents
+                .slide
+                .map_or("", |source| source.notes.as_str()),
         };
-        if self.budget.bytes + length > self.budget.max_bytes {
+        if self.budget.bytes + text.len() > self.budget.max_bytes {
             self.budget.stopped = true;
             return;
         }
-        let text = &slide_notes(&slide, self.txn, self.package);
+        if !self.budget.admit_text(|| markdown::least_notes(text)) {
+            return;
+        }
         let anchor = PptxAnchor::Notes {
             slide_id: context.slide.id.clone(),
             range: TextSpan {
@@ -1693,7 +2261,7 @@ impl<T: ReadTxn> Walker<'_, T> {
             let notes = ExportNotes {
                 id: format!("{}.notes", record.id),
                 anchor: anchor.clone(),
-                text: text.clone(),
+                text: text.to_owned(),
                 provenance,
             };
             if !self.budget.admit(fill_cost(json_len(&notes)), 1) {
@@ -1721,7 +2289,11 @@ impl<T: ReadTxn> Walker<'_, T> {
     }
 
     fn comment(&mut self, record: &mut ExportSlide, comment: &CommentSnapshot) {
-        if !self.budget.visit() {
+        if !self.budget.visit()
+            || !self
+                .budget
+                .admit_text(|| markdown::least(comment.text.trim()))
+        {
             return;
         }
         let exported = ExportComment {
@@ -1912,10 +2484,14 @@ fn read_table_rows(json: &str, read: &mut usize, on_row: &mut RowHandler<'_>) ->
 
 /// Clips row spans past the last row a truncated table kept.
 fn clip_row_spans(table: &mut ExportTable) {
-    let rows = table.rows.len() as u32;
+    let rows = table.rows.len();
     for cell in table.rows.iter_mut().flat_map(|row| &mut row.cells) {
-        cell.row_span = cell.row_span.min(rows - cell.row);
+        cell.row_span = clipped_row_span(cell, rows);
     }
+}
+
+pub(super) fn clipped_row_span(cell: &ExportTableCell, rows: usize) -> u32 {
+    cell.row_span.min(rows as u32 - cell.row)
 }
 
 fn text_anchor(view: &StoryView<'_>, start: u32, end: u32) -> PptxAnchor {
@@ -2016,52 +2592,36 @@ fn marks(style: &TextStyle, inherited: Option<&RunProperties>) -> Vec<ExportMark
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::structured::equation_tests::{deck, shape};
 
-    const DECK: &[u8] = include_bytes!("../../../../apps/demo/public/betteroffice-demo.pptx");
-
-    /// The demo deck with its first slide's shape tree holding only `shapes`.
-    pub(in crate::structured) fn deck_with_shapes(shapes: &str) -> Vec<u8> {
-        let tree = format!(
-            r#"<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{shapes}</p:spTree>"#
-        );
-        let parts: Vec<(String, Vec<u8>)> = ooxml_opc::unzip_parts(DECK)
-            .unwrap()
-            .into_iter()
-            .map(|(path, bytes)| {
-                if path != "ppt/slides/slide1.xml" {
-                    return (path, bytes);
-                }
-                let xml = String::from_utf8(bytes).unwrap();
-                let start = xml.find("<p:spTree>").unwrap();
-                let end = xml.find("</p:spTree>").unwrap() + "</p:spTree>".len();
-                (
-                    path,
-                    format!("{}{tree}{}", &xml[..start], &xml[end..]).into_bytes(),
-                )
-            })
-            .collect();
-        ooxml_opc::rezip_parts(&parts).unwrap()
+    pub(in crate::structured) fn deck_with_table(rows: usize) -> Vec<u8> {
+        deck(&table_shape(rows, false))
     }
 
-    /// The demo deck with its first slide holding only a two-column table of `rows` rows.
-    pub(in crate::structured) fn deck_with_table(rows: usize) -> Vec<u8> {
-        let cell = |text: String| {
+    pub(in crate::structured) fn table_shape(rows: usize, merged: bool) -> String {
+        let cell = |text: String, attributes: &str| {
             format!(
-                r#"<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"#
+                r#"<a:tc{attributes}><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"#
             )
         };
+        let span = format!(r#" rowSpan="{rows}""#);
         let rows: String = (0..rows)
             .map(|row| {
+                let attributes = match (merged, row) {
+                    (false, _) => "",
+                    (true, 0) => &span,
+                    (true, _) => r#" vMerge="1""#,
+                };
                 format!(
                     r#"<a:tr h="300000">{}{}</a:tr>"#,
-                    cell(format!("left {row}")),
-                    cell(format!("right {row}"))
+                    cell(format!("left {row}"), attributes),
+                    cell(format!("right {row}"), "")
                 )
             })
             .collect();
-        deck_with_shapes(&format!(
+        format!(
             r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Long table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="4000000" cy="600000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="2000000"/><a:gridCol w="2000000"/></a:tblGrid>{rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#
-        ))
+        )
     }
 
     fn rows_read(
@@ -2070,6 +2630,72 @@ pub(super) mod tests {
     ) -> (PptxStructuredContent, usize) {
         let resolved = Resolved::new(&options).unwrap();
         walk(session, &resolved, AnchorScope::Session).unwrap()
+    }
+
+    fn markdown_walk(shapes: &str) -> (PptxStructuredContent, usize) {
+        let session = DeckSession::open(&deck(shapes), 7).unwrap();
+        let resolved = Resolved::markdown(
+            &PptxExportOptions::default(),
+            &PptxMarkdownOptions {
+                max_bytes: Some(1_024),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        walk(&session, &resolved, AnchorScope::Session).unwrap()
+    }
+
+    fn text_shape(id: u32, size: usize) -> String {
+        let text = "x".repeat(size);
+        shape(id, &format!("<a:p><a:r><a:t>{text}</a:t></a:r></a:p>"))
+    }
+
+    #[test]
+    fn markdown_stops_reading_rows_even_when_cells_are_empty() {
+        let empty = table_shape(0, false).replace(
+            "</a:tbl>",
+            &("<a:tr><a:tc/><a:tc/></a:tr>".repeat(1_000) + "</a:tbl>"),
+        );
+        for (table, bound) in [(table_shape(300, false), 50), (empty, 170)] {
+            let (content, read) = markdown_walk(&table);
+            assert!(content.truncated && read < bound);
+            let rows = &content.slides[0].shapes[0].table.as_ref().unwrap().rows;
+            assert_eq!(read, rows.len() + 1);
+            assert_eq!(rows.last().unwrap().cells.len(), 2);
+        }
+    }
+
+    #[test]
+    fn markdown_charges_slide_headings_and_picture_placeholders() {
+        assert!(markdown_walk(&text_shape(2, 1_020)).0.truncated);
+        let pictures: String = (2..1_002)
+            .map(|id| {
+                format!(r#"<p:pic><p:nvPicPr><p:cNvPr id="{id}" name="Pic"/></p:nvPicPr></p:pic>"#)
+            })
+            .collect();
+        let (content, _) = markdown_walk(&pictures);
+        assert!(content.truncated);
+        assert!((1..50).contains(&content.slides[0].shapes.len()));
+    }
+
+    #[test]
+    fn the_walk_ignores_whitespace_at_both_ends_of_a_paragraph() {
+        for text in ["  Hello", "Hello  "] {
+            let padded = text.replace("  ", &" ".repeat(1_100));
+            let body = format!("<a:p><a:r><a:t>{padded}</a:t></a:r></a:p>");
+            assert!(!markdown_walk(&shape(2, &body)).0.truncated);
+        }
+    }
+
+    #[test]
+    fn markdown_refuses_an_oversized_story_before_opening_it() {
+        let shapes = text_shape(2, 800) + &text_shape(3, 67_000);
+        let (content, _) = markdown_walk(&shapes);
+        assert!(content.truncated);
+        assert!(content.slides[0].shapes[1].stories.is_empty());
+        let full = export_pptx_structured(&deck(&shapes), &Default::default()).unwrap();
+        assert!(!full.truncated);
+        assert_eq!(full.slides[0].shapes[1].stories.len(), 1);
     }
 
     #[test]

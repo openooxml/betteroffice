@@ -42,7 +42,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
-use crate::font_store::FontId;
+use crate::font_store::{FontId, FontStore};
 
 use super::MeasureError;
 
@@ -202,6 +202,13 @@ impl FontChainDependencies {
 }
 
 impl FontChains<'_> {
+    fn paragraph_mark_face(&self) -> Option<FontId> {
+        let [id] = self.get("@betteroffice/fonts/paragraph-mark")? else {
+            return None;
+        };
+        Some(FontId(*id))
+    }
+
     pub(super) fn symbols_shape(&self) -> bool {
         self.get("@betteroffice/fonts/coverage-symbols").is_some()
     }
@@ -233,6 +240,22 @@ impl FontChains<'_> {
 }
 
 impl MeasureRequest<'_> {
+    pub(super) fn empty_run_fallback(&self, store: &FontStore) -> Option<FontId> {
+        let registered = |id: &FontId| store.metrics(*id).is_ok();
+        let head = |family: &str| {
+            let key = format!("{}|0|0", family.to_lowercase());
+            let id = self.font_chains.get(&key)?.first()?;
+            Some(FontId(*id)).filter(registered)
+        };
+        self.block
+            .attrs
+            .as_ref()
+            .and_then(|attrs| attrs.default_font_family.as_deref())
+            .and_then(head)
+            .or_else(|| self.font_chains.paragraph_mark_face().filter(registered))
+            .or_else(|| head(&self.defaults.font_family))
+    }
+
     /// Look up the fallback chain for a `(family, bold, italic)` combination.
     pub(super) fn chain_for(
         &self,

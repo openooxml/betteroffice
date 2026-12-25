@@ -177,6 +177,7 @@ jobs:
           bun scripts/api-surface.ts --check xlsx-native
           bun scripts/api-surface.ts --check pptx-native
           bun scripts/api-surface.ts --check docx
+          bun scripts/api-surface.ts --check vsdx
           bun scripts/api-surface.ts --check fonts
           bun scripts/api-surface.ts --check agents
 
@@ -198,6 +199,11 @@ jobs:
         env:
           BETTEROFFICE_REQUIRE_WASM: "1"
         run: bun test scripts/wasm-size-budget.test.ts
+
+      - name: Check Wasm artifact size budgets
+        env:
+          BETTEROFFICE_REQUIRE_WASM: "1"
+        run: bun test scripts/wasm-artifact-size.test.ts
 
       - name: Check exact JSON number parsing in every artifact
         run: bun test scripts/serde-json-exact.test.ts
@@ -232,6 +238,9 @@ jobs:
 
       - name: Build
         run: bun run build:packages
+
+      - name: Type check the apps
+        run: bun run --filter './apps/*' typecheck
 
       - name: Check plugin declarations against the built packages
         env:
@@ -580,6 +589,10 @@ jobs:
           df -h .
           du -sh target
 
+      - name: Remove the build folder before the cache export
+        if: always() && steps.ws.outputs.present == 'true'
+        run: rm -rf target
+
   rust-features:
     name: Rust optional features
     needs: route
@@ -610,10 +623,8 @@ jobs:
         continue-on-error: true
         with:
           version: 1.31.0
-          github-cache-mode: objects
+          backend: local
           cache-links: false
-          isolate-objects-cache: ${{ runner.environment == 'github-hosted' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
-          cache-generation: rust-features-v1
 
       - name: Route Cargo through mbx
         if: steps.ws.outputs.present == 'true' && steps.mbx.outcome == 'success'
@@ -634,6 +645,7 @@ jobs:
           cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-docx-layout --all-targets --features pdf,base-latin,test-support -- -D warnings
           cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings
+          cargo clippy -p betteroffice-agents --all-targets --no-default-features -- -D warnings
           cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings
           cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings
           cargo clippy -p betteroffice-fonts --all-targets --features build -- -D warnings
@@ -796,7 +808,7 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
             apps/native-viewer apps/demo/public crates packages/fonts/assets \
-            packages/docx/src/collaboration shared/collaboration-limits.ts \
+            packages/docx/src/collaboration shared/collaboration-errors.ts shared/collaboration-limits.ts \
             Cargo.lock rust-toolchain.toml .github/actions/rust-toolchain .github/workflows/ci.yml; then
             echo "run=false" >> "$GITHUB_OUTPUT"
           else
@@ -1437,7 +1449,8 @@ jobs:
               echo "$warning (timed out)"
               sudo pkill -KILL -x apt-get || true
               sudo pkill -KILL -x dpkg || true
-              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m dpkg --configure -a || true
+              sudo DEBIAN_FRONTEND=noninteractive timeout --kill-after=10s 3m sh -c 'until dpkg --configure -a || [ $? -ne 2 ]; do sleep 5; done' ||
+                echo "::warning::dpkg's repair did not finish within 3 minutes; its lock may still be held"
             else
               echo "$warning"
             fi
