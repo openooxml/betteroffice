@@ -3,9 +3,7 @@
 
 use std::sync::atomic::Ordering;
 
-use yrs::{
-    Any, Array, ClientID, ID, IdSet, ReadTxn, StateVector, Transact, Update, WriteTxn,
-};
+use yrs::{Any, Array, ClientID, ID, IdSet, ReadTxn, StateVector, Transact, Update, WriteTxn};
 
 use crate::batch::mint_nonce;
 use crate::{
