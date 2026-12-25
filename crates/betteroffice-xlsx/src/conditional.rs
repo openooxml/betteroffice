@@ -143,7 +143,7 @@ pub struct ConditionalStats {
     /// Cells withheld because a range rule's areas overlap.
     pub withheld_overlapping: u64,
     /// Cells whose conditional fill is withheld because its format names two
-    /// different fill colors.
+    /// different fill colors, or because a color scale cannot be decided.
     pub withheld_fill: u64,
     /// Cells withheld because a rule formula reached a function or reference
     /// the calc engine cannot evaluate.
@@ -169,7 +169,8 @@ impl ConditionalStats {
 }
 
 /// Why a rule's result at a cell cannot be decided; a cell whose rules reach
-/// one paints no conditional format.
+/// one paints no conditional format, or no conditional fill when the rule is a
+/// color scale.
 #[derive(Clone, Copy)]
 enum Unknown {
     ErrorBound,
@@ -204,6 +205,8 @@ pub(crate) struct Cache {
     /// Cells the whole-range builds in `aggregates` read, against
     /// `WHOLE_RANGE_BUDGET`.
     whole_range: u64,
+    /// The same for color scales, which leave the other rules their budget.
+    scale_range: u64,
     budget: u64,
     stats: ConditionalStats,
 }
@@ -221,6 +224,7 @@ impl Default for Cache {
             moved: false,
             parsed: HashMap::new(),
             whole_range: 0,
+            scale_range: 0,
             budget: CONDITIONAL_FRAME_BUDGET,
             stats: ConditionalStats::default(),
         }
@@ -231,6 +235,8 @@ pub(crate) struct Rule {
     ranges: Vec<CellRange>,
     anchor: CellRef,
     test: Test,
+    /// Whether it is a color scale, which only fills cells holding numbers.
+    scale: bool,
     formulas: Vec<Formula>,
     format: Arc<DifferentialFormat>,
     fill_unknown: bool,
@@ -341,8 +347,8 @@ enum Stats {
         deviation: f64,
     },
     Counts(HashMap<Key, u32>),
-    /// The numbers of the range in ascending order.
-    Sorted(Vec<f64>),
+    /// The value and color of each stop, if every stop has a value.
+    Scale(Option<Vec<(f64, [u8; 3])>>),
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -407,6 +413,7 @@ impl Cache {
             self.aggregates.clear();
             self.parsed.clear();
             self.whole_range = 0;
+            self.scale_range = 0;
             if std::mem::take(&mut self.moved) {
                 self.previous.clear();
                 self.results.clear();
@@ -511,7 +518,7 @@ impl Cache {
                         stopped = clock.now_ms() >= deadline;
                     }
                 }
-                let result = match (cached, first.undecidable()) {
+                let result = match (cached, first.undecidable().filter(|_| !first.scale)) {
                     (Some(result), _) => {
                         self.stats.hits += 1;
                         result
@@ -585,6 +592,7 @@ impl Cache {
         if self.results.len() >= CONDITIONAL_RESULT_CAP {
             self.aggregates.clear();
             self.whole_range = 0;
+            self.scale_range = 0;
             self.results.retain(|&(owner, row, col), _| {
                 owner == sheet && within(rows, row) && within(cols, col)
             });
@@ -621,6 +629,13 @@ impl Cache {
             if !rule.covers(at) {
                 continue;
             }
+            if rule.scale
+                && (fill_unknown
+                    || !matches!(value, CellValue::Number { .. })
+                    || merged.as_ref().is_some_and(|format| format.fill.is_some()))
+            {
+                continue;
+            }
             if let Some(limit) = limit
                 && rule.undecidable().is_none()
                 && !self.aggregates.contains_key(&(sheet, index))
@@ -635,8 +650,20 @@ impl Cache {
                 Ok(None) => continue,
                 Err(reason) => {
                     self.stats.withhold(reason);
+                    if rule.scale {
+                        fill_unknown = true;
+                        continue;
+                    }
                     return Decision::Paint(None);
                 }
+            };
+            let matched = if fill_unknown && matched.fill.is_some() {
+                Arc::new(DifferentialFormat {
+                    fill: None,
+                    ..(*matched).clone()
+                })
+            } else {
+                matched
             };
             merged = Some(match merged {
                 None => matched,
@@ -650,7 +677,7 @@ impl Cache {
                     fill: format
                         .fill
                         .clone()
-                        .or_else(|| matched.fill.clone().filter(|_| !fill_unknown)),
+                        .or_else(|| matched.fill.clone()),
                 }),
             });
             fill_unknown |=
@@ -769,28 +796,11 @@ impl Cache {
                 }
                 _ => false,
             }),
-            Test::ColorScale(stops) => {
-                if let (CellValue::Number { value }, Some(Stats::Sorted(numbers))) =
+            Test::ColorScale(_) => {
+                if let (CellValue::Number { value }, Some(Stats::Scale(Some(stops)))) =
                     (value, &aggregate.stats)
                 {
-                    let points: Option<Vec<(f64, [u8; 3])>> = stops
-                        .iter()
-                        .map(|&(stop, color)| {
-                            let at_stop = match stop {
-                                Stop::Formula(slot, scale) => {
-                                    match self.formula(rule, slot, &aggregate, rule.anchor, ctx) {
-                                        Some(CellValue::Number { value }) => {
-                                            stop_value(scale.stop(value), numbers)
-                                        }
-                                        _ => None,
-                                    }
-                                }
-                                stop => stop_value(stop, numbers),
-                            };
-                            Some((at_stop?, color))
-                        })
-                        .collect();
-                    scaled = points.and_then(|points| scale_color(&points, *value));
+                    scaled = scale_color(stops, *value);
                 }
                 Ok(scaled.is_some())
             }
@@ -895,16 +905,29 @@ impl Cache {
             return Arc::clone(aggregate);
         }
         let mut aggregate = Aggregate::default();
+        let mut numbers = Vec::new();
         let mut built = false;
         if rule.test.reads_whole_range() {
             let bound = statistics_cells(model, sheet, rule);
-            if self.whole_range.saturating_add(bound) > WHOLE_RANGE_BUDGET {
+            let used = if rule.scale {
+                &mut self.scale_range
+            } else {
+                &mut self.whole_range
+            };
+            if used.saturating_add(bound) > WHOLE_RANGE_BUDGET {
                 aggregate.refused = true;
             } else {
-                let (stats, read) = stats(model, sheet, rule);
-                aggregate.stats = Some(stats);
+                let read = if rule.scale {
+                    let cells = range_values(model, sheet, rule);
+                    numbers.extend(cells.iter().copied().filter_map(number));
+                    cells.len() as u64
+                } else {
+                    let (stats, read) = stats(model, sheet, rule);
+                    aggregate.stats = Some(stats);
+                    read
+                };
                 aggregate.refused = rule.covers_any(sheet, &self.limited);
-                self.whole_range += read;
+                *used += read;
                 *spent += read;
                 built = true;
             }
@@ -960,6 +983,31 @@ impl Cache {
             aggregate.bases.push(base);
             aggregate.constants.push(values);
             aggregate.tables.push(tables);
+        }
+        if let Test::ColorScale(stops) = &rule.test
+            && !aggregate.refused
+        {
+            context.restart();
+            context.cell = Some(rule.anchor);
+            let stops = stops
+                .iter()
+                .map(|&(stop, color)| {
+                    let stop = match stop {
+                        Stop::Formula(slot, scale) => {
+                            match self.formula(rule, slot, &aggregate, rule.anchor, context)? {
+                                CellValue::Number { value } => scale.stop(value),
+                                _ => return None,
+                            }
+                        }
+                        stop => stop,
+                    };
+                    Some((stop_value(stop, &mut numbers)?, color))
+                })
+                .collect();
+            aggregate.stats = Some(Stats::Scale(stops));
+            *spent += MAX_EVALUATION_CELL_VISITS.saturating_sub(context.remaining_cells());
+            aggregate.refused |= context.exhausted();
+            aggregate.gap |= context.has_unhandled_unsupported_function();
         }
         self.stats.aggregate_builds += u64::from(built);
         let aggregate = Arc::new(aggregate);
@@ -1117,6 +1165,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                         anchor,
                         ranges: ranges.clone(),
                         test,
+                        scale: rule.rule_type == "colorScale",
                         formulas,
                         format: Arc::new(format),
                         fill_unknown,
@@ -1185,18 +1234,22 @@ fn rgb(hex: &str) -> Option<[u8; 3]> {
     Some([red, green, blue])
 }
 
-/// The value a stop other than a formula stands for among `sorted` numbers.
-fn stop_value(stop: Stop, sorted: &[f64]) -> Option<f64> {
-    let (min, max) = (*sorted.first()?, *sorted.last()?);
+/// The value a stop other than a formula stands for among `numbers`, which it
+/// may reorder.
+fn stop_value(stop: Stop, numbers: &mut [f64]) -> Option<f64> {
+    let min = numbers.iter().copied().reduce(f64::min)?;
+    let max = numbers.iter().copied().reduce(f64::max)?;
     Some(match stop {
         Stop::Min => min,
         Stop::Max => max,
         Stop::Number(value) => value,
         Stop::Percent(percent) => min + (max - min) * percent / 100.0,
         Stop::Percentile(percent) => {
-            let rank = (percent / 100.0).clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
-            let below = sorted[rank.floor() as usize];
-            below + (sorted[rank.ceil() as usize] - below) * rank.fract()
+            let rank = (percent / 100.0).clamp(0.0, 1.0) * (numbers.len() - 1) as f64;
+            let (_, &mut below, above) =
+                numbers.select_nth_unstable_by(rank as usize, f64::total_cmp);
+            let next = above.iter().copied().reduce(f64::min).unwrap_or(below);
+            below + (next - below) * rank.fract()
         }
         Stop::Formula(..) => return None,
     })
@@ -1596,9 +1649,9 @@ fn node_mut<'e>(expr: &'e mut Expr, path: &[usize]) -> Option<&'e mut Expr> {
     node_mut(child, rest)
 }
 
-/// Statistics over the rule's whole range, and how many cells they read.
-fn stats(model: &Workbook, sheet: SheetId, rule: &Rule) -> (Stats, u64) {
-    let cells: Vec<&CellValue> = model
+/// The values of the cells the rule's ranges hold.
+fn range_values<'m>(model: &'m Workbook, sheet: SheetId, rule: &Rule) -> Vec<&'m CellValue> {
+    model
         .sheet(sheet)
         .into_iter()
         .flat_map(|owner| {
@@ -1607,14 +1660,21 @@ fn stats(model: &Workbook, sheet: SheetId, rule: &Rule) -> (Stats, u64) {
                 .flat_map(move |range| owner.cells_in_range(*range))
                 .map(|(_, cell)| &cell.value)
         })
-        .collect();
+        .collect()
+}
+
+fn number(value: &CellValue) -> Option<f64> {
+    match value {
+        CellValue::Number { value } => Some(*value),
+        _ => None,
+    }
+}
+
+/// Statistics over the rule's whole range, and how many cells they read.
+fn stats(model: &Workbook, sheet: SheetId, rule: &Rule) -> (Stats, u64) {
+    let cells = range_values(model, sheet, rule);
     let read = cells.len() as u64;
-    let numbers = || {
-        cells.iter().filter_map(|value| match value {
-            CellValue::Number { value } => Some(*value),
-            _ => None,
-        })
-    };
+    let numbers = || cells.iter().copied().filter_map(number);
     let stats = match rule.test {
         Test::Top {
             rank,
@@ -1651,11 +1711,6 @@ fn stats(model: &Workbook, sheet: SheetId, rule: &Rule) -> (Stats, u64) {
                 mean,
                 deviation: variance.sqrt(),
             }
-        }
-        Test::ColorScale(_) => {
-            let mut values: Vec<f64> = numbers().collect();
-            values.sort_by(f64::total_cmp);
-            Stats::Sorted(values)
         }
         _ => {
             let mut counts = HashMap::new();
@@ -1832,6 +1887,7 @@ mod tests {
             anchor,
             ranges,
             test: Test::Expression,
+            scale: false,
             format: Arc::new(DifferentialFormat::default()),
             fill_unknown: false,
             stop: false,

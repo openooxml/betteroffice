@@ -1285,14 +1285,14 @@ pub struct ColorScaleStop {
 }
 
 /// The stops of the `<colorScale>` a rule's `raw_xml` holds, when it has two
-/// or more with a color each.
+/// or three with a color each.
 pub fn cf_color_scale(raw_xml: &str) -> Option<Vec<ColorScaleStop>> {
     let mut reader = reader(raw_xml.as_bytes());
     let mut depth = 0;
     let mut values = Vec::new();
     let mut colors = Vec::new();
     let mut inside = false;
-    loop {
+    while values.len() <= 3 && colors.len() <= 3 {
         match next_event(&mut reader, &mut depth).ok()? {
             Event::Start(e) if local_name(&e) == b"colorScale" => inside = true,
             Event::End(e) if e.name().local_name().as_ref() == b"colorScale" => break,
@@ -1305,7 +1305,7 @@ pub fn cf_color_scale(raw_xml: &str) -> Option<Vec<ColorScaleStop>> {
             _ => {}
         }
     }
-    (values.len() >= 2 && values.len() == colors.len()).then(|| {
+    (matches!(values.len(), 2 | 3) && values.len() == colors.len()).then(|| {
         values
             .into_iter()
             .zip(colors)

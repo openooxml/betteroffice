@@ -395,6 +395,57 @@ fn a_color_scale_blends_between_its_stops() {
 }
 
 #[test]
+fn a_color_scale_reads_its_percentiles_from_cells_in_any_order() {
+    let scale = r#"<cfvo type="percentile" val="10"/><cfvo type="percentile" val="50"/><cfvo type="percentile" val="90"/><color rgb="FF000000"/><color rgb="FF0000FF"/><color rgb="FFFFFFFF"/>"#;
+    assert_eq!(
+        scale_fills(&["9", "1", "5", "3", "7"], scale),
+        ["#ffffff", "#000000", "#0000ff", "#000060", "#9f9fff"].map(|color| Some(color.into()))
+    );
+}
+
+#[test]
+fn a_color_scale_reads_a_formula_stop_once_for_all_its_cells() {
+    let scale = r#"<cfvo type="num" val="0"/><cfvo type="formula" val="ROW()*10"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/>"#;
+    assert_eq!(
+        scale_fills(&["5", "5", "5"], scale),
+        ["#808080"; 3].map(|color| Some(color.into()))
+    );
+}
+
+#[test]
+fn a_color_scale_with_more_than_three_stops_is_not_painted() {
+    let stops = |count: usize| {
+        r#"<cfvo type="num" val="0"/>"#.repeat(count) + &r#"<color rgb="FF000000"/>"#.repeat(count)
+    };
+    assert_eq!(scale_fills(&["5"], &stops(3)), [Some("#000000".into())]);
+    assert_eq!(scale_fills(&["5"], &stops(4)), [None]);
+}
+
+#[test]
+fn an_undecidable_color_scale_withholds_only_the_fill_of_cells_with_numbers() {
+    let scale = |upper: &str| {
+        format!(
+            r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/>{upper}<color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#
+        )
+    };
+    let random = scale(r#"<cfvo type="formula" val="RAND()"/>"#);
+    let certain = scale(r#"<cfvo type="max"/>"#);
+    for (reason, sqref, scale) in [
+        ("volatile", "A1:A2", random),
+        ("overlapping", "A1:A2 A2", certain),
+    ] {
+        let book = workbook(
+            &[("A1", "1"), ("A2", "text")],
+            &rule(sqref, &(scale + &expression(2, "TRUE"))),
+            &[&format!("<font><b/></font>{}", fill(RED))],
+        );
+        assert_eq!(fills(&book, &viewport(0.0)), red(&[1]), "{reason}");
+        assert!(texts(&book).iter().all(|text| text.2), "{reason}");
+        assert_eq!(withheld(&book, reason), 1, "{reason}");
+    }
+}
+
+#[test]
 fn an_unknown_rule_a_cell_reaches_withholds_the_formats_of_certain_rules() {
     let book = |rules: String| {
         workbook(
@@ -871,6 +922,18 @@ fn each_edit_starts_the_whole_range_budget_again() {
     edit_outside(&mut alone);
     assert_eq!(sorted_fills(&alone), red_at(&[(0, 2), (1, 2)]));
     assert_eq!(alone.conditional_stats().aggregate_builds, 2);
+}
+
+#[test]
+fn a_color_scale_leaves_the_other_rules_their_edit_budget() {
+    let scale = r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#;
+    let rules = [
+        rule("A1:A2", scale),
+        rule(&band(WHOLE_RANGE_BUDGET), &duplicates(2)),
+    ];
+    let workbook = budget_book(["9", "9"], &[], &rules);
+    assert_eq!(sorted_fills(&workbook), red_at(&[(0, 2), (1, 2)]));
+    assert_eq!(workbook.conditional_stats().withheld_refused, 0);
 }
 
 /// A workbook whose A1 is a shared string with a bold run, A2 a plain text and
