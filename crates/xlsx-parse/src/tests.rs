@@ -8324,6 +8324,28 @@ fn three_d_charts_read_as_their_flat_families() {
     }
 }
 
+#[test]
+fn a_three_d_pie_without_an_elevation_has_the_one_of_office() {
+    for (view, tilt) in [
+        ("", 15.0),
+        (r#"<c:view3D><c:perspective val="30"/></c:view3D>"#, 15.0),
+        (r#"<c:view3D><c:rotX val="40"/></c:view3D>"#, 40.0),
+    ] {
+        let part = format!(
+            concat!(
+                r#"<c:chartSpace xmlns:c="c"><c:chart>{view}<c:plotArea><c:pie3DChart>"#,
+                r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>S!$A$1</c:f>"#,
+                r#"<c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache>"#,
+                r#"</c:numRef></c:val></c:ser></c:pie3DChart></c:plotArea></c:chart></c:chartSpace>"#,
+            ),
+            view = view,
+        );
+        let space = crate::chart_space(part.as_bytes(), &Default::default()).expect("3-D pie");
+        assert_eq!(space.plot_groups[0].pie_tilt, Some(tilt), "{view}");
+        assert_eq!(space.plot_groups[0].first_slice_angle, None);
+    }
+}
+
 /// Every text a one-series chart over 3750 and 33750, cached as `"$"#,##0`,
 /// draws.
 fn chart_texts(plot: &str, labels: &str, value_axis: &str) -> Vec<String> {

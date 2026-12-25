@@ -18,8 +18,8 @@ pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
 const MAX_DEEP_DEPTH: usize = 64;
 const MAX_POINTS: usize = 100_000;
 const MAX_PLOT_GROUPS: usize = 64;
-/// `c:rotX` of a 3-D pie that sets none.
-const DEFAULT_PIE_TILT: f64 = 30.0;
+/// Office's `c:rotX` of a 3-D pie that sets none.
+const DEFAULT_PIE_TILT: f64 = 15.0;
 const MAX_AXES: usize = 128;
 /// Chart-wide, so per-vector limits cannot multiply into an unbounded parse.
 const MAX_CHART_SERIES: usize = 1_024;
