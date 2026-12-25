@@ -519,6 +519,32 @@ fn an_edit_of_blank_rows_counts_when_it_moves_a_color_scale() {
 }
 
 #[test]
+fn an_edit_of_blank_rows_beside_the_sheet_of_a_moved_color_scale_does_not_count() {
+    let sheet = |formats: &str| {
+        format!(
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>{formats}</worksheet>"#
+        )
+    };
+    let scale = rule("A1:A3", &color_scale(r#"<cfvo type="max"/>"#));
+    let parts: Vec<(String, Vec<u8>)> = vec![
+        ("xl/workbook.xml".into(), br#"<workbook><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/><sheet name="Sheet2" sheetId="2" r:id="rId2"/></sheets></workbook>"#.to_vec()),
+        ("xl/_rels/workbook.xml.rels".into(), br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#.to_vec()),
+        ("xl/worksheets/sheet1.xml".into(), sheet(&scale).into_bytes()),
+        ("xl/worksheets/sheet2.xml".into(), sheet("").into_bytes()),
+    ];
+    let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let options = CalculationOptions::default();
+    let mut insert = |sheet, at| {
+        let count = 1;
+        let ops = vec![Op::InsertRows { sheet, at, count }];
+        book.apply_ops(ops, options).unwrap().applied
+    };
+    assert!(insert(SheetId(0), 0));
+    assert!(!insert(SheetId(1), 50));
+    assert!(insert(SheetId(0), 50));
+}
+
+#[test]
 fn a_color_scale_is_unpainted_without_its_file() {
     let opened = workbook(
         &[("A1", "1")],

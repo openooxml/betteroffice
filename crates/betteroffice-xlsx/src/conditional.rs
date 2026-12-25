@@ -1096,7 +1096,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
                 };
                 let scale = rule.rule_type == "colorScale";
                 let ranges = if scale {
-                    scale_ranges(&group.sqref, sheet, axes)?
+                    scale_ranges(&group.sqref, axes.get(sheet.0 as usize)?.as_ref()?)?
                 } else {
                     ranges.clone()
                 };
@@ -1157,12 +1157,11 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes
 
 /// The areas of a color scale; `None` when one cannot be read, or when an edit in `axes` moved a
 /// row or column up to its end. Whole rows and columns stay.
-fn scale_ranges(sqref: &str, sheet: SheetId, axes: &[Option<SheetAxes>]) -> Option<Vec<CellRange>> {
+fn scale_ranges(sqref: &str, axes: &SheetAxes) -> Option<Vec<CellRange>> {
     let ranges = sqref
         .split_whitespace()
         .map(|range| CellRange::parse_a1(range).ok())
         .collect::<Option<Vec<_>>>()?;
-    let axes = axes.get(sheet.0 as usize)?.as_ref()?;
     let stays = |now: Vec<Range<u32>>, end: u32| matches!(&now[..], [now] if *now == (0..end));
     let stay = ranges.iter().all(|range| {
         let (row, col) = (range.end.row + 1, range.end.col + 1);
@@ -1180,17 +1179,22 @@ pub(crate) fn color_scales_move(
     before: &[Option<SheetAxes>],
     after: &[Option<SheetAxes>],
 ) -> bool {
-    before != after
-        && model.sheets.iter().enumerate().any(|(index, owner)| {
-            let sheet = SheetId(index as u32);
-            owner.conditional_formats.iter().any(|group| {
-                let moved = |axes| scale_ranges(&group.sqref, sheet, axes).is_none();
-                (moved(before) || moved(after))
-                    && group.rules.iter().any(|rule| {
-                        rule.rule_type == "colorScale" && color_scale(model, rule).is_some()
-                    })
-            })
+    let sheets = model.sheets.iter().zip(before.iter().zip(after));
+    let mut edited = sheets.filter(|(_, (before, after))| before != after);
+    edited.any(|(owner, (before, after))| {
+        owner.conditional_formats.iter().any(|group| {
+            let stays = |axes: &Option<SheetAxes>| {
+                axes.as_ref()
+                    .is_some_and(|axes| scale_ranges(&group.sqref, axes).is_some())
+            };
+            let mut scales = group
+                .rules
+                .iter()
+                .filter(|rule| rule.rule_type == "colorScale");
+            scales.any(|rule| color_scale(model, rule).is_some())
+                && !(stays(before) && stays(after))
         })
+    })
 }
 
 /// The color scale of `rule`; `None` when a stop reads a formula, whose references would have to
