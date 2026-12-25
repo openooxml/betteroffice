@@ -851,6 +851,36 @@ fn chart_display_lists_match_their_serialized_snapshots() {
 }
 
 #[test]
+fn a_three_d_pie_is_drawn_tilted_with_its_side() {
+    let wedges_and_sides = |tilt: Value| {
+        let chart = json!({
+            "type": "chart",
+            "chartType": "pie",
+            "plotGroups": [{
+                "chartType": "pie",
+                "pieTilt": tilt,
+                "series": [series("Share", json!([3.0, 1.0]))]
+            }]
+        });
+        let display_list = display_list(chart, 260.0, 180.0);
+        let (wedges, sides): (Vec<_>, Vec<_>) = display_list["pages"][0]["primitives"]
+            .as_array()
+            .expect("primitives")
+            .iter()
+            .filter(|primitive| primitive.get("geometryPath").is_some())
+            .cloned()
+            .partition(|path| path.get("stroke").is_some_and(|stroke| !stroke.is_null()));
+        (wedges, sides.len())
+    };
+    let (flat, no_sides) = wedges_and_sides(Value::Null);
+    let (tilted, sides) = wedges_and_sides(json!(15.0));
+    assert_eq!((flat.len(), no_sides), (2, 0));
+    assert_eq!(tilted.len(), 2);
+    assert!(sides > 0);
+    assert_ne!(flat, tilted);
+}
+
+#[test]
 fn every_configuration_is_snapshotted_once() {
     let mut names: Vec<String> = configurations()
         .into_iter()

@@ -11,4 +11,4 @@
 '@betteroffice/python-pptx': minor
 ---
 
-3D pie charts are drawn tilted with their depth instead of flat. Rust code constructing `ChartPlotGroup` or `PlotGroup` by literal must now set `pie_tilt`.
+3D pie charts are drawn tilted with their depth instead of flat. In `@betteroffice/docx`, `ChartPlotGroup` gains the optional `pieTilt`.
