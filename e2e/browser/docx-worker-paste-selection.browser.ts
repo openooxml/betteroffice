@@ -22,7 +22,7 @@ async function open(page: Page) {
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'paste-selection.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   const input = page.locator('.paged-editor__input');
   await input.focus();
   await caretBoxAtRunStart(page.locator(caret), page.locator('[data-docx-worker-editor] .canvas-page-mirror .layout-run-text').first(), () => input.press('ControlOrMeta+Home'));

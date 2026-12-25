@@ -181,23 +181,49 @@ function fastestPair(first: string, second: string): [number, number] {
   return [Math.max(a, 1), Math.max(b, 1)];
 }
 
+/** Adds up how far regular expressions get in their texts while `html` is parsed; a failed match counts to the end. */
+function scannedCharacters(html: string): number {
+  const exec = RegExp.prototype.exec;
+  let scanned = 0;
+  RegExp.prototype.exec = function (value) {
+    const from = this.global ? this.lastIndex : 0;
+    const match = exec.call(this, value);
+    scanned += (match ? match.index + match[0].length : String(value).length) - from;
+    return match;
+  };
+  try {
+    parseClipboardHtml(html, formatted);
+  } finally {
+    RegExp.prototype.exec = exec;
+  }
+  return scanned;
+}
+
 function growth(html: (size: number) => string, size: number): number {
-  const [small, large] = fastestPair(html(size), html(size * 4));
-  const ratio = large / small;
-  console.log(`PARSE_GROWTH size=${size} ratio=${ratio.toFixed(2)}`);
-  return ratio;
+  return scannedCharacters(html(size * 4)) / scannedCharacters(html(size));
+}
+
+/** How many times as long as a trivial paste `html` takes, each at least 1 ms. Only this shows backtracking inside one match. */
+function slowdown(html: string): number {
+  const [trivial, hostile] = fastestPair('<b>x</b>', html);
+  return hostile / trivial;
 }
 
 test('hostile styles and run counts stay linear', () => {
   const shorthand = (spaces: number) => '<p><b style="font:12px' + ' '.repeat(spaces) + 'Arial\nBlack">x</b></p>';
+  expect(growth(shorthand, 37_500)).toBeLessThan(5);
+  expect(slowdown(shorthand(150_000))).toBeLessThan(1_000);
   expect(parseClipboardHtml(shorthand(150_000), formatted)?.paragraphs.map(p => p.text)).toEqual(['x']);
-  expect(growth(shorthand, 37_500)).toBeLessThan(10);
-  const fonts = (count: number) => '<style>b{font-family:' + 'serif,'.repeat(count / 5) + 'Arial}</style>' + '<b>x</b>'.repeat(count);
+
+  const fonts = (count: number, elements = count) => '<style>b{font-family:' + 'serif,'.repeat(count / 5) + 'Arial}</style>'
+    + '<b>x</b>'.repeat(elements);
+  expect(growth(fonts, 1_000)).toBeLessThan(5);
+  expect(slowdown(fonts(150_000, 1))).toBeLessThan(1_000);
   expect(parseClipboardHtml(fonts(150_000), formatted)?.paragraphs.map(p => p.text)).toEqual(['x'.repeat(150_000)]);
-  expect(growth(fonts, 37_500)).toBeLessThan(10);
+
   const runs = (count: number) => '<p>' + '<b>x</b>y'.repeat(count) + '</p>';
+  expect(growth(runs, 3_000)).toBeLessThan(5);
   expect(parseClipboardHtml(runs(210_000), formatted)).toBeNull();
-  expect(growth(runs, 52_500)).toBeLessThan(10);
 }, 120_000);
 
 test('a line break that opens a paragraph is a blank line', () => {

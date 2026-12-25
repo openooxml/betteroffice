@@ -117,6 +117,12 @@ class PptxShapeAdjustStep(TypedDict):
     adjustments: Dict[str, float]
 
 
+class PptxShapeRotationStep(TypedDict):
+    op: Literal["setShapeRotation"]
+    target: PptxShapeTarget
+    degrees: float
+
+
 class PptxShapeRectStep(_Step):
     op: Literal["setShapeRect"]
     target: PptxShapeTarget
@@ -145,6 +151,7 @@ PptxEditStep = Union[
     PptxSlideNotesStep,
     PptxSlideBackgroundStep,
     PptxShapeAdjustStep,
+    PptxShapeRotationStep,
     PptxShapeRectStep,
     PptxShapeFillStep,
     PptxShapeStrokeStep,

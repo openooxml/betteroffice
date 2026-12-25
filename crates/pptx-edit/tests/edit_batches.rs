@@ -955,6 +955,42 @@ fn adjustment_batches_keep_arc_angles() {
 }
 
 #[test]
+fn rotation_batches_apply_normalize_and_undo() {
+    let session = open();
+    let before = read(&session);
+    let target = shape_target(&before, "Card");
+    let turned = json!([
+        {"op": "setShapeRotation", "target": target, "degrees": -90},
+        {"op": "setShapeRect", "target": target,
+         "rect": {"x": 0, "y": 0, "width": 914_400, "height": 457_200}},
+    ]);
+    assert!(edit(&session, turned.clone()).unwrap().applied);
+    let after = read(&session);
+    let card = shape(&after, "Card");
+    assert_eq!(
+        (card.rotation_deg, card.width, card.height),
+        (270.0, 914_400, 457_200)
+    );
+    assert!(!edit(&session, turned.clone()).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(shape(&read(&session), "Card"), shape(&before, "Card"));
+    assert_eq!(
+        refused(edit(&session, json!([turned[0], turned[0]]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+    for name in ["Table", "Nested"] {
+        let step = json!([{
+            "op": "setShapeRotation", "target": shape_target(&before, name), "degrees": 90
+        }]);
+        assert_eq!(
+            refused(edit(&session, step)).code,
+            EditFailureCode::Unsupported,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn overlapping_text_writes_refuse_with_both_step_indices() {
     let session = open();
     let title = story(&read(&session), "Title");
