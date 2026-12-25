@@ -195,7 +195,11 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
   { wrap: 'inFront', labelKey: 'imageWrap.inFrontOfText' },
 ];
 
+/** Available only where the shell names them in `tableActions`. */
+const TABLE_FIT_ACTIONS: readonly string[] = ['autoFitContents'];
+
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
+  ...TABLE_FIT_ACTIONS,
   'cellFillColor',
   'borderColor',
   'borderWidth',
@@ -203,7 +207,6 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'tableProperties',
   'openTableProperties',
   'applyTableStyle',
-  'autoFitContents',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
@@ -419,7 +422,7 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   const table = env.table;
   if (!table?.isInTable) return 'table-required';
   if (key === null) return null;
-  if (env.tableActions && !env.tableActions.has(key)) return 'unsupported-command';
+  if (env.tableActions ? !env.tableActions.has(key) : TABLE_FIT_ACTIONS.includes(key)) return 'unsupported-command';
   if (typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
     return 'unsupported-command';
   }
