@@ -1,3 +1,4 @@
+import type { DocxEditRequest, DocxEditStep, DocxTextRun } from './edits';
 import type { YrsResidentFontRegistration } from './index';
 import type { ProgressiveFontSpec } from './residentProgressiveFonts';
 
@@ -110,14 +111,23 @@ function carriesFallbackScript(value: unknown, depth = 0): boolean {
   return (Array.isArray(value) ? value : Object.values(value)).some(item => carriesFallbackScript(item, depth + 1));
 }
 
+/** An edit batch that formats text, or inserts runs with their own marks. */
+function setsTextMarks(payload: unknown): boolean {
+  const steps = (payload as { request?: Partial<DocxEditRequest> } | null)?.request?.steps;
+  const marked = (content: { runs?: readonly DocxTextRun[] }) => content.runs?.some(run => run.marks) ?? false;
+  return Array.isArray(steps) && (steps as readonly DocxEditStep[]).some(step => step.op === 'formatText' ||
+    ((step.op === 'insertText' || step.op === 'replaceText') && marked(step)) ||
+    (step.op === 'insertParagraphs' && step.paragraphs.some(marked)));
+}
+
 /**
  * Whether an applied command may need fonts the open-time requirements lacked: text in a script
- * with its own fallback face, a paragraph style it sets, or a change the payload does not spell out.
+ * with its own fallback face, a paragraph style or text marks it sets, or a change the payload does not spell out.
  * Showing or hiding hidden text is judged by the worker, which knows the setting before and after.
  */
 export function commandMayNeedNewFonts(kind: string, payload: unknown): boolean {
   if (kind === 'setFontEnvironment' || kind === 'setRenderEnvironment') return false;
-  return FONT_RESHAPING_COMMANDS.has(kind) || carriesFallbackScript(payload);
+  return FONT_RESHAPING_COMMANDS.has(kind) || carriesFallbackScript(payload) || (kind === 'applyEdits' && setsTextMarks(payload));
 }
 
 export class ResidentSessionFonts {

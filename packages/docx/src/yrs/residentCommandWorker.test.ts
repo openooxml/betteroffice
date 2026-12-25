@@ -6126,6 +6126,67 @@ for (const [name, kind, payload] of [
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('text typed into a paragraph that is bold itself hints for its face, and only while the face is missing', async () => {
+  const { worker, client } = await openWorker({ bodyXml: '<w:p w14:paraId="00000001"><w:r><w:t>Plain</w:t></w:r></w:p>' +
+    '<w:p w14:paraId="00000002"><w:pPr><w:rPr><w:b/></w:rPr></w:pPr></w:p>' });
+  let hints = 0;
+  const receive = worker.onmessage!;
+  worker.onmessage = event => {
+    if (event.data.ok && event.data.fontRequirementsHint) hints += 1;
+    receive(event);
+  };
+  const data = (name: string) => new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/fonts/assets', name)));
+  const faces = [{ family: 'Liberation Sans', data: data('LiberationSans-Regular.ttf') }];
+  const at = { story: 'body', paraId: '00000002', offset: 0 };
+  try {
+    await client.edit(intent(1, 0, 'setFontEnvironment', {
+      faces, chains: { 'liberation sans|0|0': [0] }, families: ['Liberation Sans'],
+    }));
+    await client.edit(intent(2, 0, 'select', { selection: { anchor: { ...at, paraId: '00000001' }, focus: { ...at, paraId: '00000001' } } }));
+    const plain = await client.edit(intent(3, 0, 'insertText', { text: 'a' }));
+    expect(hints).toBe(0);
+    await client.edit(intent(4, plain.version, 'select', { selection: { anchor: at, focus: at } }));
+    const typed = await client.edit(intent(5, plain.version, 'insertText', { text: 'a' }));
+    expect(hints).toBe(1);
+    const needed = JSON.parse(await client.fontRequirements(LAYOUT)) as { key: string }[];
+    expect(needed.map(({ key }) => key)).toContain('liberation sans|1|0');
+    const more = await client.edit(intent(6, typed.version, 'insertText', { text: 'b' }));
+    expect(hints).toBe(1);
+    await client.edit(intent(7, 0, 'setFontEnvironment', {
+      faces: [...faces, { family: 'Liberation Sans', data: data('LiberationSans-Bold.ttf'), weight: 'bold' }],
+      chains: { 'liberation sans|0|0': [0], 'liberation sans|1|0': [1] }, families: ['Liberation Sans'],
+    }));
+    await client.edit(intent(8, more.version, 'select', { selection: { anchor: at, focus: at } }));
+    await client.edit(intent(9, more.version, 'insertText', { text: 'c' }));
+    expect(hints).toBe(1);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('stand-in styles leave the exported font set and the staleness check alone', async () => {
+  const { client } = await openWorker();
+  const family = 'Liberation Sans';
+  const data = new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/fonts/assets/LiberationSans-Regular.ttf')));
+  const own = { 'liberation sans|0|0': [0] };
+  const all = { ...own, 'liberation sans|0|1': [0], 'liberation sans|1|0': [0], 'liberation sans|1|1': [0] };
+  const layout = JSON.parse(LAYOUT);
+  const exported = async (workerFonts: boolean, fontChains?: Record<string, number[]>) => JSON.parse((await client.documentRead({
+    kind: 'exportStructuredWithPages', options: { revisionView: 'markup' }, workerFonts,
+    currentRequest: JSON.stringify({ ...layout, measurement: { ...layout.measurement, ...(fontChains && { fontChains }) } }),
+  })).value as string);
+  const print = (result: { content: { layout: { provenance: { fontSetFingerprint: string } } } }) =>
+    result.content.layout.provenance.fontSetFingerprint;
+  try {
+    await client.edit(intent(1, 0, 'setFontEnvironment', { faces: [{ family, data }], chains: own, families: [family] }));
+    const one = await exported(true);
+    expect(one.ok).toBe(true);
+    expect(await exported(false, own)).toMatchObject({ ok: true });
+    await client.edit(intent(2, 0, 'setFontEnvironment', { faces: [{ family, data }], chains: all, families: [family] }));
+    const four = await exported(true);
+    expect(four.ok).toBe(true);
+    expect(print(four)).not.toBe(print(one));
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 for (const coverage of [false, true]) test(`typing a character late in a paragraph that starts with an uncovered emoji hints when its run chain lacks it${coverage ? ' (coverage-only chain)' : ''}`, async () => {
   const text = `\u{1F600}${'\u05d0'.repeat(300)}`;
   const { worker, client, engine } = await openWorker({ bodyXml:

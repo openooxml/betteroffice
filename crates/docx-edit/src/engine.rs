@@ -15956,14 +15956,21 @@ impl EngineSession {
 
     /// A fingerprint of the fonts, fallback order and measurement defaults of `request`, by font
     /// content rather than store ids. `None` when a font it names is not registered. The face
-    /// of the tracked paragraph mark is left out: it moves no text.
+    /// of the tracked paragraph mark is left out: it moves no text. So are stand-in styles, which
+    /// no exported text can use.
     fn font_set_fingerprint(&self, request: &serde_json::Value) -> Option<String> {
         let measurement = request.get("measurement").cloned().unwrap_or_default();
         let store = docx_layout::measure_store_id();
         let mut chains = BTreeMap::new();
         if let Some(serde_json::Value::Object(font_chains)) = measurement.get("fontChains") {
             let mark = docx_layout::display_list::PARAGRAPH_MARK_FACE;
-            for (key, ids) in font_chains.iter().filter(|(key, _)| key.as_str() != mark) {
+            let stand_ins = measurement
+                .get("standInFonts")
+                .and_then(serde_json::Value::as_array);
+            for (key, ids) in font_chains.iter().filter(|(key, _)| {
+                key.as_str() != mark
+                    && !stand_ins.is_some_and(|keys| keys.iter().any(|stand_in| stand_in == *key))
+            }) {
                 let mut faces = Vec::new();
                 for id in ids.as_array().into_iter().flatten() {
                     let id = u32::try_from(id.as_u64()?).ok()?;
@@ -16072,6 +16079,23 @@ mod tests {
 
         assert!(plain.is_some());
         assert_eq!(marked, plain);
+    }
+
+    #[test]
+    fn a_stand_in_style_leaves_the_font_set_fingerprint_alone() {
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let engine = EngineSession::new(7);
+        let fingerprint = |measurement: serde_json::Value| {
+            engine.font_set_fingerprint(&json!({ "measurement": measurement }))
+        };
+        let one = fingerprint(json!({"fontChains": {"calibri|0|0": [font]}}));
+        let chains = json!({"calibri|0|0": [font], "calibri|1|0": [font]});
+        let stand_in = fingerprint(json!({"fontChains": chains, "standInFonts": ["calibri|1|0"]}));
+        let registered = fingerprint(json!({"fontChains": chains}));
+
+        assert!(one.is_some());
+        assert_eq!(stand_in, one);
+        assert_ne!(registered, one);
     }
 
     fn table_wrap_section(content_width: f64, columns: serde_json::Value) -> serde_json::Value {

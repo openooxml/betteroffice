@@ -52,7 +52,7 @@ import type {
 } from './residentCommandProtocol';
 import type { CollaborationCursor } from '../collaboration/types';
 import type { Comment } from '../types/content';
-import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot } from './index';
+import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot, YrsSelectionContext } from './index';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import {
@@ -576,18 +576,30 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     const env = JSON.parse(init.layoutInput).renderEnv;
     return [env?.showHiddenText === true, env?.trackedChangeAppearance === 'word'].join(',');
   };
-  let typedMarks: string | undefined;
+  /** Whether text in the style at the caret is measured without its own face, by a stand-in or not at all. */
+  const lacksFace = ({ bold, italic, fontFamily }: Pick<YrsSelectionContext, 'bold' | 'italic' | 'fontFamily'>) => {
+    const { fontChains = {}, standInFonts = [] } = (JSON.parse(init.layoutInput) as {
+      measurement?: { fontChains?: Record<string, unknown>; standInFonts?: string[] };
+    }).measurement ?? {};
+    const style = `|${bold === true ? 1 : 0}|${italic === true ? 1 : 0}`;
+    const own = Object.keys(fontChains).filter(key => /\|[01]\|[01]$/.test(key) && !standInFonts.includes(key));
+    if (!fontFamily && !own.length) return style !== '|0|0';
+    // Text without a family of its own takes one from its styles, which the caret does not name.
+    const families = fontFamily ? [fontFamily.toLowerCase()] : own.map(key => key.slice(0, -style.length));
+    return families.some(family => !own.includes(family + style));
+  };
+  let typedStyle: string | undefined;
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
     const result = await applyCommand(prepared, context);
-    const marks = result.editState?.storedMarks ? JSON.stringify(result.editState.storedMarks) : undefined;
     const applied = result.status === 'applied';
-    const types = applied && (kind === 'insertText' || kind === 'replaceSelection') && (payload as { text?: string }).text !== '';
-    const typesNewMarks = types && marks !== undefined && marks !== typedMarks;
-    if (types) typedMarks = marks;
-    else if (applied || !marks) typedMarks = undefined;
-    if (!fontRequirementsHinted && (typesNewMarks || (applied && commandMayNeedNewFonts(kind, payload)) ||
+    const toolbar = result.editState?.toolbar;
+    const types = applied && toolbar && (kind === 'insertText' || kind === 'replaceSelection') && (payload as { text?: string }).text !== '';
+    const style = types ? JSON.stringify([toolbar.bold, toolbar.italic, toolbar.fontFamily]) : undefined;
+    const typesNewStyle = types && style !== typedStyle && lacksFace(toolbar);
+    if (style || (kind !== 'setFontEnvironment' && result.status !== 'refused')) typedStyle = style;
+    if (!fontRequirementsHinted && (typesNewStyle || (applied && commandMayNeedNewFonts(kind, payload)) ||
       (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {
       fontRequirementsHinted = true;
       reply({ id: 0, ok: true, fontRequirementsHint: { session: init.session, incarnation: init.incarnation, epoch: init.epoch } });
@@ -2491,7 +2503,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
             const input = JSON.parse(currentRequest);
             const owned = JSON.parse(commandInit.layoutInput);
             if (input?.measurement && typeof input.measurement === 'object' && !Array.isArray(input.measurement) && owned.measurement?.fontChains) {
-              input.measurement = { ...input.measurement, fontChains: owned.measurement.fontChains };
+              const { fontChains, standInFonts } = owned.measurement;
+              input.measurement = { ...input.measurement, fontChains, standInFonts };
               currentRequest = JSON.stringify(input);
             }
           } catch {}
