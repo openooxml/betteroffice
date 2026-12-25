@@ -1,6 +1,6 @@
 //! dependency extraction: the set of cells/ranges a formula reads.
 
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 use xlsx_model::{CellRange, CellRef};
 

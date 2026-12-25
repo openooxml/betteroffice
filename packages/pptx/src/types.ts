@@ -177,6 +177,7 @@ export interface ShapeSnapshot {
   /** Hides this shape and its descendants; omitted when false. */
   hidden?: boolean;
   textBox?: boolean;
+  textAnchor?: TextVerticalAnchor;
   autofit?: TextAutofitMode;
   textInsets?: TextInsets;
   aspectRatioLocked?: boolean;
@@ -331,6 +332,9 @@ export interface TextReceipt {
   text: string;
 }
 
+/** Vertical text alignment (`a:bodyPr/@anchor`): top, center or bottom. */
+export type TextVerticalAnchor = 't' | 'ctr' | 'b';
+
 export type TextAutofitMode = 'normal' | 'none';
 
 /** Text body margins (`a:bodyPr/@lIns`, `tIns`, `rIns`, `bIns`), in EMU. */
@@ -346,6 +350,7 @@ export interface ShapeDraft {
   rect: ShapeRect;
   text: string;
   style: TextStyle;
+  textAnchor?: TextVerticalAnchor;
   autofit?: TextAutofitMode;
   textInsets?: TextInsets;
 }
@@ -389,12 +394,22 @@ export type ConnectorGeometry =
   | 'curvedConnector4'
   | 'curvedConnector5';
 
+/** The side of a box a routed connector leaves or arrives at. */
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
+
 export interface LineDraft {
   name?: string;
   from: ShapePoint;
   to: ShapePoint;
   geometry?: ConnectorGeometry;
   stroke?: ShapeStroke;
+  /** With `toSide`, routes a bent connector; the route picks the `bentConnector` preset. */
+  fromSide?: ConnectorSide;
+  toSide?: ConnectorSide;
+  /** How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500. */
+  detour?: number;
+  /** Bend positions (`adj1` to `adj3`) of a bent connector as fractions of its frame, replacing the computed ones. */
+  adjustValues?: Record<string, number>;
 }
 
 export interface PresetShapeDraft {
@@ -402,6 +417,9 @@ export interface PresetShapeDraft {
   geometry: string;
   rect: ShapeRect;
   fill?: string | null;
+  text?: string;
+  style?: TextStyle;
+  textAnchor?: TextVerticalAnchor;
 }
 
 export interface PictureDraft {
@@ -440,6 +458,14 @@ export interface ShapeAdjustReceipt {
   shapeId: string;
   before: Record<string, number>;
   after: Record<string, number>;
+}
+
+export interface ShapeRotationReceipt {
+  slideId: string;
+  shapeId: string;
+  /** Clockwise degrees. */
+  before: number;
+  after: number;
 }
 
 export interface HistoryResult {

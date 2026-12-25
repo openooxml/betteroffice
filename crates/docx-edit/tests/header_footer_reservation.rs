@@ -4,8 +4,8 @@
 //! `w:evenAndOddHeaders`, and nothing for a missing first or even band. Each
 //! fixture has 280 one-line paragraphs at an exact 12pt pitch on A4, 58 to a
 //! page with a one-line band and 53 with an eight-line one. The page breaks
-//! were exported from Word 16.113; `continuous-title-page-at-page-break` only
-//! checks that an edit repaginates as a fresh layout does.
+//! were exported from Word 16.113, and from Word for the web for
+//! `continuous-title-page-at-page-break`.
 
 use docx_edit::{EngineSession, seed_from_docx};
 use serde_json::{Value, json};
@@ -162,6 +162,21 @@ fn the_displayed_page_number_selects_the_even_band() {
             (165, 222),
             (223, 275),
             (276, 280)
+        ]
+    );
+}
+
+#[test]
+fn a_continuous_section_after_a_page_break_opens_with_its_first_page_header() {
+    assert_eq!(
+        page_lines(&fixture("continuous-title-page-at-page-break")),
+        [
+            (1, 30),
+            (31, 83),
+            (84, 141),
+            (142, 199),
+            (200, 257),
+            (258, 280)
         ]
     );
 }

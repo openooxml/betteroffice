@@ -12,7 +12,7 @@ const fixtures = {
 };
 const canvases = {
   pptx: '[data-testid="pptx-slide-canvas"]',
-  docx: '[data-docx-worker-editor] .canvas-page canvas',
+  docx: '[data-docx-worker-editor] canvas[data-page-index]',
   xlsx: '[data-testid="xlsx-scroll"] canvas',
 };
 const phone = { width: 390, height: 844 };

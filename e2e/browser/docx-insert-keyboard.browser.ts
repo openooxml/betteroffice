@@ -18,7 +18,7 @@ async function open(page: Page, arm: string) {
 }
 
 async function focusDocument(page: Page) {
-  await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().click({
+  await page.locator('.canvas-page').first().click({
     position: { x: 150, y: 150 },
   });
   const input = page.locator('[data-testid=yrs-input], .paged-editor__input');

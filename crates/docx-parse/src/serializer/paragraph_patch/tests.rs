@@ -26,6 +26,7 @@ fn patch(seed: Vec<UnitV1>, result: Vec<UnitV1>) -> ParagraphPatchV1 {
             properties: Attrs::new(),
             inherit: InheritanceV1::default(),
         },
+        control_text: None,
         text_edits: Vec::new(),
         run_edits: Vec::new(),
         para_deltas: Vec::new(),
@@ -626,6 +627,53 @@ fn paragraph_patch_splits_run_and_inserts_bold_in_schema_order() {
 }
 
 #[test]
+fn paragraph_patch_escapes_only_a_literal_cdata_end_in_text() {
+    let paragraph = |raw: &str| format!("<w:p><w:r><w:t>{raw}</w:t></w:r></w:p>");
+    for (before, from, to, insert, after, expected) in [
+        ("]]X>", 2, 3, "", "]]>", "]]&gt;"),
+        (">", 0, 0, "]]", "]]>", "]]&gt;"),
+        ("]]a", 2, 2, ">", "]]>a", "]]&gt;a"),
+    ] {
+        let mut plan = patch(vec![text(before, json!({}))], vec![text(after, json!({}))]);
+        replace(&mut plan, from, to, insert, json!({}));
+        assert_eq!(
+            write(&paragraph(before), &plan).unwrap(),
+            paragraph(expected)
+        );
+    }
+
+    let markup = "<![CDATA[x]]><!-- ]]> --><?keep ]]> ?>";
+    let raw = format!("{markup}a > b ]] > ]]&gt; ]]&#62; &#93;&#93;>");
+    let decoded = format!("{markup}a > b ]] > ]]> ]]> ]]>");
+    let mut plan = patch(
+        vec![text(&format!("]]X>{decoded}"), json!({}))],
+        vec![text(&format!("]]>{decoded}"), json!({}))],
+    );
+    replace(&mut plan, 2, 3, "", json!({}));
+    assert_eq!(
+        write(&paragraph(&format!("]]X>{raw}")), &plan).unwrap(),
+        paragraph(&format!("]]&gt;{raw}"))
+    );
+
+    let unchanged = patch(vec![text("]]>", json!({}))], vec![text("]]>", json!({}))]);
+    assert_eq!(
+        write(&paragraph("]]>"), &unchanged).unwrap(),
+        paragraph("]]>")
+    );
+}
+
+#[test]
+fn paragraph_patch_keeps_text_boundaries_when_merging_runs() {
+    let source = "<w:p><w:r><w:t>]]X</w:t></w:r><w:r><w:t>Y></w:t></w:r></w:p>";
+    let mut plan = patch(vec![text("]]XY>", json!({}))], vec![text("]]>", json!({}))]);
+    replace(&mut plan, 2, 4, "", json!({}));
+    assert_eq!(
+        write(source, &plan).unwrap(),
+        "<w:p><w:r><w:t>]]</w:t><w:t>></w:t></w:r></w:p>"
+    );
+}
+
+#[test]
 fn paragraph_patch_drops_only_emptied_text_runs() {
     for (tail, kept) in [
         ("<w:t>]</w:t>", ""),
@@ -1070,6 +1118,8 @@ fn paragraph_patch_empty_donor_resets_inherited_bold() {
 fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
     let empty = "<w:p/>";
     let direct = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t/></w:r></w:p>";
+    let disabled = r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t/></w:r></w:p>"#;
+    let unordered = "<w:p><w:r><w:rPr><w:noProof/><w:b/></w:rPr><w:t/></w:r></w:p>";
     let bold_off = r#"<w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
     let both_off =
         r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#;
@@ -1082,8 +1132,28 @@ fn paragraph_patch_empty_donor_respects_explicit_complex_script_bold() {
         (empty, json!({}), both_off),
         (empty, json!({"boldCs": false}), both_off),
         (empty, json!({"boldCs": true}), bold_off),
-        (direct, json!({}), bold_off),
+        (direct, json!({}), both_off),
         (direct, json!({"boldCs": false}), both_off),
+        (disabled, json!({}), bold_off),
+        (disabled, json!({"boldCs": false}), both_off),
+        (
+            unordered,
+            json!({}),
+            r#"<w:p><w:r><w:rPr><w:noProof/><w:b w:val="0"/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
+        ),
+        (
+            "<w:p><w:r><w:rPr><w:b/><w:bCs/><w:bCs/></w:rPr><w:t/></w:r></w:p>",
+            json!({}),
+            r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs/><w:bCs/></w:rPr><w:t>x</w:t></w:r></w:p>"#,
+        ),
+        (
+            r#"<w:p><w:r><w:rPr><w:b/><w:bCs w:extra="1"/></w:rPr><w:t/></w:r></w:p>"#,
+            json!({}),
+            concat!(
+                r#"<w:p><w:r><w:rPr><w:b w:val="0"/><w:bCs w:extra="1"/>"#,
+                "</w:rPr><w:t>x</w:t></w:r></w:p>",
+            ),
+        ),
         (
             empty,
             json!({"bold": true, "boldCs": false}),
@@ -1164,6 +1234,110 @@ fn paragraph_patch_preserves_proof_errors_and_smart_tags() {
         let mut plan = patch(vec![text("old", json!({}))], vec![text("new", json!({}))]);
         replace(&mut plan, 0, 3, "new", json!({}));
         assert_eq!(write(source, &plan).unwrap(), source.replace("old", "new"));
+    }
+}
+
+fn control_unit(value: &str) -> UnitV1 {
+    UnitV1::Atom {
+        atom_kind: "sdt".to_owned(),
+        payload: attrs(json!({
+            "sdtType": "plainText",
+            "content": [{ "kind": "text", "text": value, "attrs": {} }]
+        })),
+        attrs: Attrs::new(),
+    }
+}
+
+fn control_plan(old: &str, new: &str) -> ParagraphPatchV1 {
+    let mut plan = patch(vec![control_unit(old)], vec![control_unit(new)]);
+    plan.control_text = Some(new.to_owned());
+    plan
+}
+
+fn control_source(properties: &str, run: &str) -> String {
+    format!(
+        "<w:p><w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{run}</w:sdtContent></w:sdt></w:p>"
+    )
+}
+
+#[test]
+fn paragraph_patch_fills_a_control_with_sdt_end_pr_only_in_its_text() {
+    let source = control_source("<w:text/>", "<w:r><w:t>old</w:t></w:r>")
+        .replace("</w:sdtPr>", "</w:sdtPr><w:sdtEndPr/>");
+    assert_eq!(
+        write(&source, &control_plan("old", "new")).unwrap(),
+        source.replace(">old<", ">new<")
+    );
+}
+
+#[test]
+fn paragraph_patch_refuses_non_plain_control_fill_text() {
+    let source = control_source("<w:text/>", "<w:r><w:t>old</w:t></w:r>");
+    for value in ["a\u{2011}b", "a\u{ad}b", "a\u{f0a7}b", "a\u{fffe}b", "a\tb"] {
+        let error = write(&source, &control_plan("old", value)).unwrap_err();
+        assert_eq!(
+            error.code,
+            PatchErrorCode::UnsupportedStructure,
+            "{value:?}"
+        );
+        assert!(error.detail.starts_with("sdt:"), "{error}");
+    }
+}
+
+#[test]
+fn paragraph_patch_control_fill_with_two_text_elements_is_unsupported() {
+    let source = control_source("<w:text/>", "<w:r><w:t>o</w:t><w:t>ld</w:t></w:r>");
+    let error = write(&source, &control_plan("old", "new")).unwrap_err();
+    assert_eq!(error.code, PatchErrorCode::UnsupportedStructure);
+    assert!(error.detail.starts_with("sdt:"), "{error}");
+}
+
+#[test]
+fn paragraph_patch_retained_control_without_control_text_is_unsupported() {
+    let source = format!(
+        "<w:p><w:r><w:t>abc</w:t></w:r>{}</w:p>",
+        control_source("<w:text/>", "<w:r><w:t>old</w:t></w:r>")
+            .trim_start_matches("<w:p>")
+            .trim_end_matches("</w:p>")
+    );
+    let mut plan = patch(
+        vec![text("abc", json!({})), control_unit("old")],
+        vec![text("Xbc", json!({})), control_unit("old")],
+    );
+    replace(&mut plan, 0, 1, "X", json!({}));
+    let error = write(&source, &plan).unwrap_err();
+    assert_eq!(error.code, PatchErrorCode::UnsupportedStructure);
+    assert_eq!(error.detail, "sdt: unsupported element w:sdt");
+}
+
+#[test]
+fn paragraph_patch_control_with_foreign_data_binding_is_unsupported() {
+    let source = control_source(
+        "<w:text/><w15:dataBinding w:xpath=\"/a\"/>",
+        "<w:r><w:t>old</w:t></w:r>",
+    )
+    .replace(
+        "<w:p>",
+        "<w:p xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\">",
+    );
+    let error = write(&source, &control_plan("old", "new")).unwrap_err();
+    assert_eq!(error.code, PatchErrorCode::UnsupportedStructure);
+    assert!(error.detail.starts_with("sdt:"), "{error}");
+}
+
+#[test]
+fn paragraph_patch_control_with_duplicate_children_is_unsupported() {
+    for source in [
+        control_source("<w:text/><w:text/>", "<w:r><w:t>old</w:t></w:r>"),
+        control_source(
+            "<w:text/><w:showingPlcHdr/><w:showingPlcHdr/>",
+            "<w:r><w:t>old</w:t></w:r>",
+        ),
+        control_source("<w:text/>", "<w:r><w:t>o</w:t><w:t>ld</w:t></w:r>"),
+    ] {
+        let error = write(&source, &control_plan("old", "new")).unwrap_err();
+        assert_eq!(error.code, PatchErrorCode::UnsupportedStructure);
+        assert!(error.detail.starts_with("sdt:"), "{error}");
     }
 }
 

@@ -636,6 +636,18 @@ pub(crate) struct ProvenEdit {
 }
 
 impl Provenance {
+    pub(crate) fn single_body_insertion(&self, doc: &EditingDoc) -> Option<(&str, Proof)> {
+        if self.entries.len() != 1 {
+            return None;
+        }
+        let (key, _) = self.entries.first_key_value()?;
+        let proof = self.prove(doc, &doc.yrs_doc().transact(), "body", key)?;
+        let [edit] = proof.edits.as_slice() else {
+            return None;
+        };
+        (edit.from == edit.to && edit.live_from < edit.live_to).then_some((key, proof))
+    }
+
     pub(crate) fn prove(
         &self,
         doc: &EditingDoc,

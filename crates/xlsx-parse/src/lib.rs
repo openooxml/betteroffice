@@ -11,6 +11,7 @@ mod header_footer;
 #[cfg(test)]
 mod header_footer_tests;
 mod inventory;
+mod iso_date;
 mod merges;
 mod package;
 mod package_facts;
@@ -26,7 +27,6 @@ mod rich_text_tests;
 mod save_oracle;
 mod styles;
 mod table_style;
-mod table_style_presets;
 mod tree;
 mod write;
 mod xml;

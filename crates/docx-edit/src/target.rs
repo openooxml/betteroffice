@@ -402,6 +402,8 @@ struct Span {
     len: u32,
     stamped: bool,
     atom: bool,
+    /// Whether the atom is a page reference in a link, which edits replace like text.
+    linked_number: bool,
 }
 
 /// A paragraph mark's properties and whether it carries a revision.
@@ -485,6 +487,8 @@ pub(crate) struct ParagraphView {
     pub run_revisions: bool,
     /// Embeds in the inline region, visible or hidden, with their kind.
     pub embeds: Vec<(String, Option<MapRef>)>,
+    /// The digits that page references in links show, with the projected offset of each.
+    linked_numbers: Vec<(u32, String)>,
 }
 
 impl ParagraphView {
@@ -554,9 +558,9 @@ impl ParagraphView {
     }
 
     pub fn has_atom_in(&self, start: u32, end: u32) -> bool {
-        self.spans
-            .iter()
-            .any(|span| span.atom && span.view < end && start < span.view + span.len)
+        self.spans.iter().any(|span| {
+            span.atom && !span.linked_number && span.view < end && start < span.view + span.len
+        })
     }
 
     pub fn has_stamped_in(&self, start: u32, end: u32) -> bool {
@@ -617,6 +621,35 @@ impl ParagraphView {
             list: None,
             atoms: self.atoms.clone(),
         }
+    }
+
+    /// [`Self::slice`] with the page numbers in links read as their digits.
+    fn slice_with_linked_numbers(&self, start: u32, end: u32) -> String {
+        let text = self.slice(start, end);
+        let first = self
+            .linked_numbers
+            .partition_point(|(offset, _)| *offset < start);
+        let mut numbers = self.linked_numbers[first..].iter().peekable();
+        if numbers.peek().is_none() {
+            return text;
+        }
+        let mut position = start;
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match numbers.next_if(|(offset, _)| *offset == position) {
+                Some((_, number)) => out.push_str(number),
+                None => out.push(ch),
+            }
+            position += ch.len_utf16() as u32;
+        }
+        out
+    }
+
+    fn occurs_with_linked_numbers(&self, needle: &str) -> bool {
+        !self.linked_numbers.is_empty()
+            && self
+                .slice_with_linked_numbers(0, self.len())
+                .contains(needle)
     }
 
     fn occurrences<'a>(&'a self, needle: &'a str) -> Occurrences<'a> {
@@ -691,6 +724,7 @@ struct ParagraphBuilder {
     stamped: Vec<(u32, u32)>,
     suggested_formatting: Vec<(u32, u32)>,
     embeds: Vec<(String, Option<MapRef>)>,
+    linked_numbers: Vec<(u32, String)>,
     start: u32,
     node_start: u32,
     view_len: u32,
@@ -705,6 +739,7 @@ impl ParagraphBuilder {
             stamped: Vec::new(),
             suggested_formatting: Vec::new(),
             embeds: Vec::new(),
+            linked_numbers: Vec::new(),
             start,
             node_start: start,
             view_len: 0,
@@ -728,6 +763,7 @@ impl ParagraphBuilder {
                 len,
                 stamped,
                 atom,
+                linked_number: false,
             }),
         }
         self.view_len += len;
@@ -920,6 +956,7 @@ impl StoryView {
                         mark,
                         run_revisions,
                         embeds: built.embeds,
+                        linked_numbers: built.linked_numbers,
                     });
                 }
                 ChunkKind::Text(text) => {
@@ -963,8 +1000,14 @@ impl StoryView {
                             drawing: drawing_properties(&kind, map.as_ref(), txn),
                             drawings: control_drawings(&kind, map.as_ref(), txn, view),
                         });
+                        if let Some(number) = chunk.linked_number(txn) {
+                            current.linked_numbers.push((current.view_len, number));
+                        }
                         current.text.push('\u{FFFC}');
                         current.push(chunk.start, 1, stamped, true);
+                        if let Some(span) = current.spans.last_mut() {
+                            span.linked_number = chunk.is_run_text(txn);
+                        }
                     }
                 }
             }
@@ -1332,15 +1375,25 @@ impl<'a, T: ReadTxn> Views<'a, T> {
                         described(),
                     ));
                 }
-                let mut hits = candidates.into_iter().flat_map(|index| {
+                let mut hits = candidates.iter().flat_map(|&index| {
                     story.paragraphs[index]
                         .occurrences(text)
                         .map(move |(start, end)| (index, start, end))
                 });
                 let Some((paragraph, start, end)) = hits.next() else {
+                    let message = if candidates
+                        .iter()
+                        .any(|index| story.paragraphs[*index].occurs_with_linked_numbers(text))
+                    {
+                        format!(
+                            "search text {text:?} reaches into a linked page number, which is one field: target it by its offsets"
+                        )
+                    } else {
+                        format!("search text {text:?} was not found")
+                    };
                     return Err(failure(
                         EditFailureCode::MissingTarget,
-                        format!("search text {text:?} was not found"),
+                        message,
                         described(),
                     ));
                 };
@@ -1443,6 +1496,26 @@ impl<'a, T: ReadTxn> Views<'a, T> {
         story: &str,
         target: &EditTarget,
     ) -> Result<(), EditFailure> {
+        self.check_story(story, target, false)
+    }
+
+    /// Like [`Self::check_story_writable`], for setting the value of a control in `story`: a
+    /// group control's content lock protects the content around the controls it holds, not
+    /// their values.
+    pub fn check_story_settable(
+        &mut self,
+        story: &str,
+        target: &EditTarget,
+    ) -> Result<(), EditFailure> {
+        self.check_story(story, target, true)
+    }
+
+    fn check_story(
+        &mut self,
+        story: &str,
+        target: &EditTarget,
+        within_groups: bool,
+    ) -> Result<(), EditFailure> {
         if crate::empty_cells::is_empty_cell(self.txn, story) {
             return Err(cell_has_no_story(story, Some(target.clone())));
         }
@@ -1450,7 +1523,10 @@ impl<'a, T: ReadTxn> Views<'a, T> {
         let chain = ownership
             .chain(story)
             .map_err(|(code, message)| failure(code, message, Some(target.clone())))?;
-        if chain.iter().any(|owner| owner.content_locked()) {
+        if chain
+            .iter()
+            .any(|owner| owner.content_locked() && !(within_groups && owner.group))
+        {
             return Err(failure(
                 EditFailureCode::LockedTarget,
                 format!("story {story:?} is inside a content-locked control"),
@@ -1887,7 +1963,8 @@ impl EditingDoc {
     }
 
     /// Projected texts around a paragraph-keyed selection: the start paragraph's text, the text
-    /// before and after the selection, and the selection itself with `\n` between paragraphs.
+    /// before and after the selection, and the selection itself with `\n` between paragraphs. Only
+    /// the selection shows the digits of a page number in a link; elsewhere it is one U+FFFC.
     pub fn selection_text(&self, range: &LocRange, view: EditTextView) -> OpResult<SelectionInfo> {
         let txn = self.yrs_doc().transact();
         let story_id = &range.start.story;
@@ -1918,15 +1995,15 @@ impl EditingDoc {
         let start = &story.paragraphs[first];
         let end = &story.paragraphs[last];
         let selected = if first == last {
-            start.slice(first_offset, last_offset)
+            start.slice_with_linked_numbers(first_offset, last_offset)
         } else {
-            let mut parts = vec![start.slice(first_offset, start.len())];
+            let mut parts = vec![start.slice_with_linked_numbers(first_offset, start.len())];
             parts.extend(
                 story.paragraphs[first + 1..last]
                     .iter()
-                    .map(|paragraph| paragraph.text.clone()),
+                    .map(|paragraph| paragraph.slice_with_linked_numbers(0, paragraph.len())),
             );
-            parts.push(end.slice(0, last_offset));
+            parts.push(end.slice_with_linked_numbers(0, last_offset));
             parts.join("\n")
         };
         Ok(SelectionInfo {

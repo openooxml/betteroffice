@@ -12,9 +12,9 @@ export declare const LIST_OFF_ATTRS: Readonly<YrsParagraphAttrs>;
  */
 export declare function listOffAttrs(properties: Readonly<Record<string, unknown>>, styleNumbers?: boolean): YrsParagraphAttrs;
 /**
- * Bullets or Numbering over the paragraphs of `range`: every paragraph off its list when the first
- * is on a list of `kind`, otherwise the first onto the list `ensureListDefinition` gives it and the
- * others onto that list after it.
+ * Bullets or Numbering over the paragraphs of `range`, or of each range of selected table cells: every
+ * paragraph off its list when the first of each range is on a list of `kind`, otherwise the first onto
+ * the list `ensureListDefinition` gives it and the others onto that list after it.
  * @internal
  */
-export declare function applyListToggle(engine: Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'ensureListDefinition' | 'setParagraphAttrs'> & Partial<Pick<YrsSession, 'paragraphStyleNumbers'>>, range: YrsStoryRange, kind: 'bullet' | 'numbered', suggesting?: YrsAuthor): void;
+export declare function applyListToggle(engine: Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'ensureListDefinition' | 'setParagraphAttrs'> & Partial<Pick<YrsSession, 'paragraphStyleNumbers'>>, range: YrsStoryRange | readonly YrsStoryRange[], kind: 'bullet' | 'numbered', suggesting?: YrsAuthor): void;

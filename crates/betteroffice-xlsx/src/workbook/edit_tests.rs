@@ -1615,6 +1615,50 @@ fn preserved_state_snapshots_copy_on_write() {
 }
 
 #[test]
+fn clipped_merges_match_authority_and_saved_file_through_undo_and_redo() {
+    let sheet = SheetId(1);
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let last_row = Op::DeleteRows {
+        sheet,
+        at: 1,
+        count: 1,
+    };
+    let last_col = Op::DeleteCols {
+        sheet,
+        at: 4,
+        count: 1,
+    };
+    for (op, neighbor, expected) in [
+        (last_row, "F1:G2", ["D1:E1", "F1:G1"]),
+        (last_col, "D3:E4", ["D1:D2", "D3:D4"]),
+    ] {
+        let mut model = Workbook::open(&workbook_bytes()).unwrap().into_model();
+        let original = ["D1:E2", neighbor].map(range);
+        model.sheets[1].merges = original.to_vec();
+        let bytes = Workbook::from_model(model).unwrap().save().unwrap();
+        let mut workbook = Workbook::open(&bytes).unwrap();
+        let owner = workbook.model.sheets[1].cell(r("D1")).unwrap().clone();
+        let check = |workbook: &Workbook, ranges: &[CellRange]| {
+            let stored = workbook.authority_for_test().materialize().unwrap();
+            let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+            for model in [workbook.model(), &stored, reopened.model()] {
+                let mut merges = model.sheets[1].merges.clone();
+                merges.sort_by_key(|range| (range.start.row, range.start.col));
+                assert_eq!(merges, ranges);
+                assert_eq!(model.sheets[1].cell(r("D1")), Some(&owner));
+            }
+        };
+        let clipped = expected.map(range);
+        assert!(workbook.apply_ops(vec![op], options()).unwrap().applied);
+        check(&workbook, &clipped);
+        assert!(workbook.undo(options()).unwrap().applied);
+        check(&workbook, &original);
+        assert!(workbook.redo(options()).unwrap().applied);
+        check(&workbook, &clipped);
+    }
+}
+
+#[test]
 fn move_sheet_preserves_package_identity_and_undo() {
     let mut workbook = Workbook::open(&workbook_bytes()).unwrap();
     let names = workbook.sheet_names();
@@ -1677,6 +1721,7 @@ fn moved_tables_recover_after_move_undo_and_redo() {
             totals_rows: 0,
             columns: vec!["Value".into()],
             style: Vec::new(),
+            created: None,
         });
         model.defined_names.push(DefinedName {
             name: "LocalValue".into(),

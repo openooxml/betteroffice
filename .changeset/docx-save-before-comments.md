@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-A native save can now select one changed text paragraph before an untouched comment automatically. Edits to the comments themselves still require a separate save path.
+Native saves now keep comments when plain text changes in one paragraph before them, or in selected paragraphs outside their ranges. A plain text edit in the paragraph that ends a section keeps the break. Other edits beside comments are still refused.

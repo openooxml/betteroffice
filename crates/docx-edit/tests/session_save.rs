@@ -7,10 +7,12 @@ use docx_edit::save::session::{
 };
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{
-    ChangeTarget, EditCtx, EditingDoc, FormatPolicy, OpError, Position, seed_from_docx,
+    ChangeTarget, EditCtx, EditingDoc, FormatPolicy, InlineFormatDelta, MergeDirection, OpError,
+    Patch, Position, StoryRange, seed_from_docx,
 };
+use docx_parse::paragraph_patch::{LegacyParagraphV1, PatchErrorCode};
 use docx_parse::serializer::write_docx_s13_parts_with_report;
-use docx_parse::{S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
+use docx_parse::{S13SaveRequest, S13SourceParagraph, S13SourceParagraphs, write_docx_s13};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -161,6 +163,42 @@ fn typing_splices_only_the_edited_paragraph() {
         element_census(&parts.clone().into_iter().collect::<Vec<_>>()).unwrap()
     };
     assert_eq!(losses(&census(&before), &census(&after)), vec![]);
+}
+
+#[test]
+fn deleting_between_brackets_and_greater_than_keeps_saved_text_well_formed() {
+    let source = package(
+        r#"<w:p w14:paraId="1A000001"><w:r><w:t>]]X>a > b ]] > &gt; &#93;&#93;></w:t></w:r></w:p>"#,
+    );
+    let session = open(&source);
+    let id = key(&session, "body", "]]X");
+    session
+        .delete_range("body", &id, 2, &id, 3, None, None)
+        .unwrap();
+    let check = |bytes: &[u8]| {
+        let xml = document_xml(bytes);
+        assert!(
+            xml.contains("<w:t>]]&gt;a > b ]] > &gt; &#93;&#93;></w:t>"),
+            "{xml}"
+        );
+    };
+    check(&save(&session).bytes);
+
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.prime_save_seed_states(4096, 16 * 1024 * 1024);
+    doc.delete_range(
+        &EditCtx::local(REVIEWER, DATE),
+        docx_edit::StoryRange::new("body", 2, 3),
+    )
+    .unwrap();
+    for seed in [None, Some("0".repeat(64))] {
+        let options = SessionSaveOptions {
+            seed,
+            ..SessionSaveOptions::default()
+        };
+        check(&save_request_bytes(&doc, &source, &options));
+    }
 }
 
 #[test]
@@ -367,6 +405,24 @@ fn typing_in_the_text_closing_an_unchanged_section_keeps_the_break() {
             .unwrap();
         assert_eq!(refusal(&session), Unsupported::Sections);
     }
+}
+
+#[test]
+fn typing_in_the_empty_paragraph_closing_a_section_keeps_its_details() {
+    let section = r#"<w:sectPr w:rsidR="00AB12CD"><w:pgSz w:w="8160" w:h="5580" w:code="9"/><w:sectPrChange w:id="9" w:author="Ann"><w:sectPr/></w:sectPrChange></w:sectPr>"#;
+    let source = package(&format!(
+        "<w:p><w:pPr>{section}</w:pPr></w:p><w:p><w:r><w:t>Copper lanterns.</w:t></w:r></w:p>"
+    ));
+    let session = open(&source);
+    let id = key(&session, "body", "");
+    session
+        .insert_text("body", &id, 0, "Amber", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert_eq!(
+        xml.replacen("<w:r><w:t>Amber</w:t></w:r>", "", 1),
+        document_xml(&source)
+    );
 }
 
 #[test]
@@ -883,6 +939,43 @@ fn accepts_and_rejects_source_revisions() {
 }
 
 #[test]
+fn accepts_a_negative_revision_by_its_listed_id() {
+    let tracked = concat!(
+        r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
+        r#"<w:ins w:id="-3" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000031"><w:r><w:t xml:space="preserve">Eta </w:t></w:r>"#,
+        r#"<w:del w:id="-7" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:r><w:delText>removed</w:delText></w:r></w:del>"#,
+        r#"<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>"#
+    );
+    let source = package(&format!("{}{tracked}", body()));
+    let session = open(&source);
+    let listed: Value = serde_json::from_str(&session.list_revisions().unwrap()).unwrap();
+    let insertion = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|revision| revision["kind"] == "insertion")
+        .unwrap();
+    assert_eq!(insertion["revisionId"], "-3");
+    let target = serde_json::json!({ "revisionId": insertion["revisionId"] }).to_string();
+    let receipt: Value = serde_json::from_str(&session.accept_change(&target).unwrap()).unwrap();
+    assert_eq!(receipt["revisionIds"], serde_json::json!(["-3"]));
+
+    let remaining: Value = serde_json::from_str(&session.list_revisions().unwrap()).unwrap();
+    let remaining: Vec<&str> = remaining
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|revision| revision["revisionId"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining, ["-7"]);
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(r#"<w:del w:id="-7""#), "{xml}");
+    assert!(!xml.contains(r#"<w:ins w:id="-3""#), "{xml}");
+}
+
+#[test]
 fn pinned_empty_source_deletion_native_save() {
     let tracked = concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,
@@ -940,7 +1033,7 @@ fn native_save_does_not_resolve_a_stale_request_revision_id() {
         .unwrap();
     assert!(session.save_docx_request(&options).unwrap().is_some());
 
-    let change_b = session
+    session
         .insert_text(
             &suggesting,
             Position::new("body", 0),
@@ -956,14 +1049,14 @@ fn native_save_does_not_resolve_a_stale_request_revision_id() {
     assert_eq!(revision_ids(&requested), [("<w:ins ", 2), ("<w:ins ", 1)]);
 
     let saved = session.save_docx_with_options(&options).unwrap();
-    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1), ("<w:ins ", 2)]);
+    assert_eq!(revision_ids(&saved.bytes), revision_ids(&requested));
     assert_eq!(session.version(), version);
 
-    match session.accept_change(&context, &ChangeTarget::Revision("1".to_owned())) {
-        Ok(receipt) => assert_eq!(receipt.revision_ids, change_b.revision_ids),
-        Err(OpError::UnknownChange(id)) => assert_eq!(id, "1"),
-        Err(error) => panic!("unexpected resolution error: {error:?}"),
-    }
+    let accepted = session.accept_change(&context, &ChangeTarget::Revision("1".to_owned()));
+    assert_eq!(
+        accepted.unwrap_err(),
+        OpError::UnknownChange("1".to_owned())
+    );
 }
 
 #[test]
@@ -1159,6 +1252,28 @@ fn suggest_in_beta(session: &EditSessionCore) -> String {
     receipt["revisionId"].as_str().unwrap().to_owned()
 }
 
+fn paragraph_mark_id(bytes: &[u8], tag: &str) -> u32 {
+    let xml = document_xml(bytes);
+    let limits = docx_parse::ParseLimits::default();
+    let saved = docx_parse::xml::parse_xml(
+        xml.as_bytes(),
+        "word/document.xml",
+        &mut docx_parse::xml::ParseBudget::new(&limits),
+    )
+    .unwrap();
+    saved
+        .root()
+        .and_then(|root| root.child_by_full_name("w:body"))
+        .and_then(|body| body.child_by_full_name("w:p"))
+        .and_then(|paragraph| paragraph.child_by_full_name("w:pPr"))
+        .and_then(|properties| properties.child_by_full_name("w:rPr"))
+        .and_then(|run| run.child_by_full_name(tag))
+        .and_then(|mark| mark.attribute(Some("w"), "id"))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 fn revision_mapping(revision: &str, insertion: u32) -> BTreeMap<String, RevisionNumbers> {
     BTreeMap::from([(
         revision.to_owned(),
@@ -1271,6 +1386,247 @@ fn save_request_bytes(
     write_docx_s13(request, source).unwrap()
 }
 
+fn revision_session(source: &[u8]) -> EditingDoc {
+    let session = EditingDoc::new(7);
+    docx_edit::seed_from_docx_with_generation(&session, source, "revision-ids").unwrap();
+    session
+}
+
+fn suggest_at(session: &EditingDoc, offset: u32, text: &str) -> String {
+    session
+        .insert_text(
+            &EditCtx::local(REVIEWER, DATE).suggesting(),
+            Position::new("body", offset),
+            text,
+            FormatPolicy::Inherit,
+        )
+        .unwrap()
+        .revision_ids
+        .remove(0)
+}
+
+#[test]
+fn request_after_native_save_resolves_the_original_insertion() {
+    let source = package(SELECTIVE_BODY);
+    let session = revision_session(&source);
+    let options = SessionSaveOptions::default();
+    let beta = suggest_at(&session, 6, "B");
+    let first = revision_ids(&save_request_bytes(&session, &source, &options));
+    assert_eq!(first, [("<w:ins ", 1)]);
+    assert_eq!(revision_ids(&session.save_docx().unwrap().bytes), first);
+    suggest_at(&session, 0, "A");
+    let saved = save_request_bytes(&session, &source, &options);
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 2), first[0]]);
+    let accepted = session
+        .accept_change(
+            &EditCtx::local(REVIEWER, DATE),
+            &ChangeTarget::Revision(first[0].1.to_string()),
+        )
+        .unwrap();
+    assert_eq!(accepted.revision_ids, [beta]);
+}
+
+#[test]
+fn request_after_native_save_does_not_reuse_an_undone_id() {
+    let source = package(SELECTIVE_BODY);
+    let session = revision_session(&source);
+    let mut undo = session.undo_manager();
+    let options = SessionSaveOptions::default();
+    suggest_at(&session, 6, "B");
+    let first = save_request_bytes(&session, &source, &options);
+    assert_eq!(revision_ids(&first), [("<w:ins ", 1)]);
+    session.save_docx().unwrap();
+    assert!(undo.undo());
+    suggest_at(&session, 0, "A");
+    let saved = save_request_bytes(&session, &source, &options);
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 2)]);
+    let rejected = session.reject_change(
+        &EditCtx::local(REVIEWER, DATE),
+        &ChangeTarget::Revision("1".to_owned()),
+    );
+    assert_eq!(
+        rejected.unwrap_err(),
+        OpError::UnknownChange("1".to_owned())
+    );
+}
+
+#[test]
+fn checkpoint_after_an_edit_keeps_numbers_without_enabling_resolution() {
+    let source = package(SELECTIVE_BODY);
+    let session = revision_session(&source);
+    let mut base = Sha256::digest(session.encode_state_as_update_v1()).to_vec();
+    base.extend(session.encode_state_vector_v1());
+    let options = SessionSaveOptions::default();
+    let beta = suggest_at(&session, 6, "B");
+    let first = save_request_bytes(&session, &source, &options);
+    assert_eq!(revision_ids(&first), [("<w:ins ", 1)]);
+    suggest_at(&session, 0, "A");
+    let checkpoint = session.checkpoint(&base).unwrap();
+    let restored = revision_session(&source);
+    restored.restore_checkpoint(&checkpoint).unwrap();
+    let context = EditCtx::local(REVIEWER, DATE);
+    let target = ChangeTarget::Revision("1".to_owned());
+    assert_eq!(
+        restored.accept_change(&context, &target).unwrap_err(),
+        OpError::UnknownChange("1".to_owned())
+    );
+    let saved = save_request_bytes(&restored, &source, &options);
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 2), ("<w:ins ", 1)]);
+    let accepted = restored.accept_change(&context, &target).unwrap();
+    assert_eq!(accepted.revision_ids, [beta]);
+}
+
+#[test]
+fn native_saves_keep_numbers_across_an_earlier_insertion() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    suggest_at(&session, 6, "B");
+    let first = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&first.bytes), [("<w:ins ", 1)]);
+    suggest_at(&session, 0, "A");
+    let saved = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 2), ("<w:ins ", 1)]);
+}
+
+#[test]
+fn opening_a_second_document_restarts_revision_numbering() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    suggest_at(&session, 0, "A");
+    let first = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&first.bytes), [("<w:ins ", 1)]);
+
+    session.delete_story("body").unwrap();
+    session.delete_story("hf:rIdHeader").unwrap();
+    let source = package(r#"<w:p w14:paraId="1A000003"><w:r><w:t>Second</w:t></w:r></w:p>"#);
+    seed_from_docx(&session, &source).unwrap();
+    suggest_at(&session, 0, "B");
+    let second = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&second.bytes), [("<w:ins ", 1)]);
+}
+
+#[test]
+fn save_request_skips_a_previous_id_reserved_by_text() {
+    let source = package(SELECTIVE_BODY);
+    let session = revision_session(&source);
+    let options = SessionSaveOptions::default();
+    suggest_at(&session, 6, "B");
+    let first = save_request_bytes(&session, &source, &options);
+    assert_eq!(revision_ids(&first), [("<w:ins ", 1)]);
+    suggest_at(&session, 0, r#"w:id="1""#);
+    let saved = save_request_bytes(&session, &source, &options);
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 2), ("<w:ins ", 3)]);
+}
+
+#[test]
+fn explicit_id_displaces_the_previous_owner() {
+    let source = package(SELECTIVE_BODY);
+    let (session, alpha, beta) = session_with_insertions(&source);
+    let first = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&first.bytes), [("<w:ins ", 1), ("<w:ins ", 2)]);
+    let options = SessionSaveOptions {
+        revision_ids: revision_mapping(&beta, 1),
+        ..SessionSaveOptions::default()
+    };
+    let explicit = save_request_bytes(&session, &source, &options);
+    assert_eq!(revision_ids(&explicit), [("<w:ins ", 3), ("<w:ins ", 1)]);
+    let saved = save_request_bytes(&session, &source, &SessionSaveOptions::default());
+    assert_eq!(revision_ids(&saved), [("<w:ins ", 3), ("<w:ins ", 2)]);
+    let stale = session.accept_change(
+        &EditCtx::local(REVIEWER, DATE),
+        &ChangeTarget::Revision("1".to_owned()),
+    );
+    assert_eq!(stale.unwrap_err(), OpError::UnknownChange("1".to_owned()));
+    let accepted = session
+        .accept_change(
+            &EditCtx::local(REVIEWER, DATE),
+            &ChangeTarget::Revision("3".to_owned()),
+        )
+        .unwrap();
+    assert_eq!(accepted.revision_ids, [alpha]);
+}
+
+#[test]
+fn explicit_ids_are_allowed_after_a_plain_native_save() {
+    let source = package(SELECTIVE_BODY);
+    let (session, a, b) = session_with_insertions(&source);
+    session.save_docx().unwrap();
+    let explicit = session
+        .save_docx_with_options(&insertion_ids(&a, 42, &b, 43))
+        .unwrap();
+    assert_eq!(
+        revision_ids(&explicit.bytes),
+        [("<w:ins ", 42), ("<w:ins ", 43)]
+    );
+    let saved = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1), ("<w:ins ", 2)]);
+}
+
+#[test]
+fn default_save_numbers_both_sides_of_a_replacement_together_after_explicit_ids() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    let replacement = session
+        .replace_range(&context, docx_edit::StoryRange::new("body", 0, 5), "Omega")
+        .unwrap();
+    let numbers = RevisionNumbers {
+        deletion: Some(101),
+        insertion: Some(102),
+    };
+    let explicit = session
+        .save_docx_with_options(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(replacement.revision_ids[0].clone(), numbers)]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+    assert_eq!(
+        revision_ids(&explicit.bytes),
+        [("<w:ins ", 102), ("<w:del ", 101)]
+    );
+    let saved = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1), ("<w:del ", 1)]);
+}
+
+#[test]
+fn replacement_keeps_its_first_id_after_mapping_only_the_insertion() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    let replacement = session
+        .replace_range(&context, docx_edit::StoryRange::new("body", 0, 5), "Omega")
+        .unwrap();
+    let first = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&first.bytes), [("<w:ins ", 1), ("<w:del ", 1)]);
+    let explicit = session
+        .save_docx_with_options(&SessionSaveOptions {
+            revision_ids: revision_mapping(&replacement.revision_ids[0], 1),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+    assert_eq!(
+        revision_ids(&explicit.bytes),
+        [("<w:ins ", 1), ("<w:del ", 2)]
+    );
+    let saved = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&saved.bytes), revision_ids(&first.bytes));
+}
+
+#[test]
+fn default_save_skips_the_explicit_id_of_an_undone_change() {
+    let session = revision_session(&package(SELECTIVE_BODY));
+    let mut undo = session.undo_manager();
+    let original = suggest_at(&session, 6, "Original");
+    let explicit = session
+        .save_docx_with_options(&SessionSaveOptions {
+            revision_ids: revision_mapping(&original, 2),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+    assert_eq!(revision_ids(&explicit.bytes), [("<w:ins ", 2)]);
+    assert!(undo.undo());
+    suggest_at(&session, 6, "B");
+    suggest_at(&session, 0, "A");
+    let saved = session.save_docx().unwrap();
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1), ("<w:ins ", 3)]);
+}
+
 fn session_with_insertions(source: &[u8]) -> (EditingDoc, String, String) {
     let session = EditingDoc::new(7);
     seed_from_docx(&session, source).unwrap();
@@ -1370,12 +1726,12 @@ fn explicit_ids_on_a_session_without_saved_ids_are_written() {
 #[test]
 fn default_save_after_explicit_ids_rebuilds_saved_revision_ids() {
     let source = package(SELECTIVE_BODY);
-    for (index, word_id) in [1, 2].into_iter().enumerate() {
+    for (index, word_id) in [3, 4].into_iter().enumerate() {
         let (session, a, b) = session_with_insertions(&source);
         let explicit = save_request_bytes(&session, &source, &insertion_ids(&a, 2, &b, 1));
         assert_eq!(revision_ids(&explicit), [("<w:ins ", 2), ("<w:ins ", 1)]);
         let saved = save_request_bytes(&session, &source, &SessionSaveOptions::default());
-        assert_eq!(revision_ids(&saved), [("<w:ins ", 1), ("<w:ins ", 2)]);
+        assert_eq!(revision_ids(&saved), [("<w:ins ", 3), ("<w:ins ", 4)]);
         let accepted = session
             .accept_change(
                 &EditCtx::local(REVIEWER, DATE),
@@ -1384,6 +1740,200 @@ fn default_save_after_explicit_ids_rebuilds_saved_revision_ids() {
             .unwrap();
         assert_eq!(accepted.revision_ids, [[a, b][index].clone()]);
     }
+}
+
+#[test]
+fn taking_back_a_paragraph_end_keeps_the_next_marks_revisions() {
+    let paragraph = |id: u8, mark: &str, text: &str| {
+        format!(
+            r#"<w:p w14:paraId="1A00000{id}"><w:pPr><w:rPr>{mark}</w:rPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let bob = EditCtx::local("Bob", DATE).suggesting();
+    for next in [
+        r#"<w:ins w:id="12" w:author="Bob"/>"#,
+        r#"<w:del w:id="12" w:author="Bob"/>"#,
+        r#"<w:ins w:id="12" w:author="Ada"/><w:del w:id="13" w:author="Bob"/>"#,
+    ] {
+        let doc = EditingDoc::new(7);
+        let body = [
+            paragraph(1, r#"<w:ins w:id="11" w:author="Bob"/>"#, "Alpha"),
+            paragraph(2, next, "Beta"),
+            paragraph(3, "", "Gamma"),
+        ];
+        seed_from_docx(&doc, &package(&body.concat())).unwrap();
+        let before = doc.paragraphs("body").unwrap();
+        doc.merge_paragraphs(&bob, &before[0].para_id, MergeDirection::Forward)
+            .unwrap();
+        let after = doc.paragraphs("body").unwrap();
+        assert_eq!(after[0].text, "AlphaBeta");
+        for key in ["pPrIns", "pPrDel"] {
+            assert_eq!(
+                after[0].properties.get(key),
+                before[1].properties.get(key),
+                "{key} beside {next}"
+            );
+        }
+    }
+
+    let doc = EditingDoc::new(7);
+    let gamma = r#"<w:p w14:paraId="1A000003"><w:r><w:t>Gamma</w:t></w:r></w:p>"#;
+    seed_from_docx(&doc, &package(&format!("{SELECTIVE_BODY}{gamma}"))).unwrap();
+    let split = doc
+        .split_paragraph(&bob, Position::new("body", 2), None)
+        .unwrap();
+    let ada = EditCtx::local("Ada", DATE).suggesting();
+    doc.merge_paragraphs(&ada, &split.second_para_id, MergeDirection::Forward)
+        .unwrap();
+    doc.merge_paragraphs(&bob, &split.second_para_id, MergeDirection::Backward)
+        .unwrap();
+    let xml = document_xml(&doc.save_docx().unwrap().bytes);
+    let (alpha, _) = xml.split_once("</w:p>").unwrap();
+    assert!(alpha.contains(r#"w:author="Ada""#), "{xml}");
+    assert_eq!(xml.matches("<w:del ").count(), 1, "{xml}");
+    assert!(!xml.contains("<w:ins "), "{xml}");
+}
+
+#[test]
+fn explicit_id_for_a_tracked_split_is_written_on_the_paragraph_mark() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .split_paragraph("body", &alpha, 2, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: revision_mapping(revision, 41),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 41);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 41)]);
+}
+
+#[test]
+fn explicit_id_for_a_tracked_join_is_written_on_the_paragraph_mark() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .merge_paragraphs("body", &alpha, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: None,
+                    deletion: Some(42),
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:del"), 42);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:del ", 42)]);
+}
+
+#[test]
+fn mismatched_revision_kind_for_a_tracked_split_or_join_keeps_the_default_mark_id() {
+    let source = package(SELECTIVE_BODY);
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .split_paragraph("body", &alpha, 2, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: None,
+                    deletion: Some(41),
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 1);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:ins ", 1)]);
+
+    let session = open(&source);
+    let alpha = key(&session, "body", "Alpha");
+    let (author, date) = suggesting();
+    let receipt = session
+        .merge_paragraphs("body", &alpha, author, date)
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let revision = receipt["revisionId"].as_str().unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: BTreeMap::from([(
+                revision.to_owned(),
+                RevisionNumbers {
+                    insertion: Some(42),
+                    deletion: None,
+                },
+            )]),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:del"), 1);
+    assert_eq!(revision_ids(&saved.bytes), [("<w:del ", 1)]);
+}
+
+#[test]
+fn explicit_split_id_taken_from_a_text_insertion_moves_the_insertion() {
+    let source = package(&format!(
+        concat!(
+            r#"<w:p w14:paraId="1A000031"><w:r><w:t>First</w:t></w:r></w:p>"#,
+            r#"<w:p w14:paraId="1A000032"><w:r><w:t>Second</w:t></w:r></w:p>{}"#,
+        ),
+        TRACKED
+    ));
+    let session = open(&source);
+    let first = key(&session, "body", "First");
+    let (author, date) = suggesting();
+    let receipt = session
+        .split_paragraph("body", &first, 2, author.clone(), date.clone())
+        .unwrap();
+    let receipt: Value = serde_json::from_str(&receipt).unwrap();
+    let split = receipt["revisionId"].as_str().unwrap().to_owned();
+    let first = receipt["firstParaId"].as_str().unwrap().to_owned();
+    session
+        .insert_text("body", &first, 1, "x", author, date)
+        .unwrap();
+    let saved = session
+        .save_docx(&SessionSaveOptions {
+            revision_ids: revision_mapping(&split, 13),
+            ..SessionSaveOptions::default()
+        })
+        .unwrap();
+
+    assert_eq!(paragraph_mark_id(&saved.bytes, "w:ins"), 13);
+    assert_eq!(
+        revision_ids(&saved.bytes),
+        [
+            ("<w:ins ", 13),
+            ("<w:ins ", 14),
+            ("<w:ins ", 11),
+            ("<w:del ", 12)
+        ]
+    );
 }
 
 #[test]
@@ -2723,15 +3273,20 @@ fn repro_unedited_save_validates_options() {
     );
 }
 
-#[test]
-fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
-    let source = package(concat!(
-        r#"<w:p w14:paraId="1A000031"><w:r><w:t>A</w:t></w:r>"#,
-        r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
-        r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
-        r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
-        r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
-    ));
+const INLINE_PICTURE: &str = concat!(
+    r#"<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="9" name="Image"/>"#,
+    r#"<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+    r#"<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">"#,
+    r#"<pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic>"#,
+    r#"</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#,
+);
+
+fn inline_picture_fixture(word: &str) -> Vec<u8> {
+    picture_package(&format!("<w:r><w:t>{word}</w:t></w:r>{INLINE_PICTURE}"))
+}
+
+fn picture_package(content: &str) -> Vec<u8> {
+    let source = package(&format!(r#"<w:p w14:paraId="1A000031">{content}</w:p>"#));
     let mut image_parts = parts(&source);
     for (path, closing, entry) in [
         (
@@ -2742,7 +3297,10 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         (
             "word/_rels/document.xml.rels",
             "</Relationships>",
-            r#"<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/>"#,
+            concat!(
+                r#"<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/"#,
+                r#"officeDocument/2006/relationships/image" Target="media/image.png"/>"#
+            ),
         ),
     ] {
         let xml = String::from_utf8(image_parts.remove(path).unwrap()).unwrap();
@@ -2756,7 +3314,117 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         "word/media/image.png".to_owned(),
         b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\0\0\0\x0bIDAT\x78\xda\x63\x64\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3\x66\0\0\0\0IEND\xae\x42\x60\x82".to_vec(),
     );
-    let source = ooxml_opc::rezip_parts(&image_parts.into_iter().collect::<Vec<_>>()).unwrap();
+    ooxml_opc::rezip_parts(&image_parts.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn native_insert_inside_text_before_an_image_keeps_the_picture() {
+    let source = inline_picture_fixture("Oryx");
+    let session = open(&source);
+    let id = key(&session, "body", "Oryx");
+    session
+        .insert_text("body", &id, 1, "Amber ", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    assert_eq!(
+        document_xml(&saved.bytes).replacen("Amber ", "", 1),
+        document_xml(&source)
+    );
+}
+
+#[test]
+fn inserting_double_spaces_before_a_picture_preserves_the_run() {
+    let source = inline_picture_fixture("Oryx");
+    let session = open(&source);
+    let id = key(&session, "body", "Oryx");
+    session
+        .insert_text("body", &id, 1, "Amber  ", None, None)
+        .unwrap();
+    assert_eq!(
+        document_xml(&save(&session).bytes),
+        document_xml(&source).replace("Oryx", "OAmber  ryx")
+    );
+}
+
+#[test]
+fn typing_after_a_picture_keeps_main_formatting() {
+    let source = inline_picture_fixture("Oryx");
+    for (prefix, at) in [("", 5), ("</w:p><w:p>", 6)] {
+        let mut files = parts(&source);
+        let xml = document_xml(&source)
+            .replace("<w:r><w:drawing>", &format!("{prefix}<w:r><w:drawing>"))
+            .replace(
+                "</w:drawing></w:r>",
+                "</w:drawing></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>",
+            );
+        files.insert("word/document.xml".to_owned(), xml.into_bytes());
+        let bytes = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+        for replace in [false, true] {
+            let doc = EditingDoc::new(1);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let ctx = EditCtx::local("", "");
+            if replace {
+                doc.replace_range(&ctx, docx_edit::StoryRange::new("body", at, at), "Amber")
+                    .unwrap();
+            } else {
+                doc.insert_text(
+                    &ctx,
+                    Position::new("body", at),
+                    "Amber",
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+            }
+            let runs = doc.story_segments("body").unwrap();
+            let inserted = runs
+                .iter()
+                .find(|r| {
+                    matches!(&r.content, docx_edit::SegmentContent::Text(t) if t.contains("Amber"))
+                })
+                .unwrap();
+            assert!(
+                !inserted.attributes.contains_key("bold"),
+                "at={at} replace={replace}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inserting_text_after_a_picture_keeps_the_leading_space_and_image() {
+    let source = inline_picture_fixture("Silver");
+    let mut files = parts(&source);
+    let path = "word/document.xml";
+    let xml = document_xml(&source)
+        .replace("<w:r><w:t>Silver</w:t></w:r>", "")
+        .replace(
+            "</w:drawing></w:r>",
+            r#"</w:drawing></w:r><w:r><w:t xml:space="preserve"> Silver</w:t></w:r>"#,
+        );
+    files.insert(path.to_owned(), xml.clone().into_bytes());
+    let source = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", " Silver");
+    session
+        .insert_text("body", &id, 1, "Amber ", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(saved.report.changed_parts, [path]);
+    assert_eq!(
+        document_xml(&saved.bytes),
+        xml.replace("> Silver<", ">Amber  Silver<")
+    );
+    assert_eq!(
+        parts(&saved.bytes)["word/media/image.png"],
+        parts(&source)["word/media/image.png"]
+    );
+    assert_eq!(save(&open(&saved.bytes)).bytes, saved.bytes);
+}
+
+#[test]
+fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
+    let source = inline_picture_fixture("A");
     let session = open(&source);
     let id = key(&session, "body", "A");
     let spans: Value = serde_json::from_str(&session.paragraph_spans("body").unwrap()).unwrap();
@@ -2769,4 +3437,1121 @@ fn repro_m12_native_save_refuses_suggested_inline_image_deletion() {
         refusal(&session),
         Unsupported::Paragraph { ref kind, .. } if kind == "image" || kind == "del"
     ));
+}
+
+const INLINE_CONTROL: &str = concat!(
+    r#"<w:sdt><w:sdtPr><w:alias w:val="Silver"/><w:id w:val="9"/><w:text/></w:sdtPr>"#,
+    "<w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"
+);
+const BINDING: &str = concat!(
+    r#"<w:dataBinding w:xpath="/test" "#,
+    r#"w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#
+);
+const ADJACENT_TEXT: &str = "<w:r><w:t xml:space='preserve'>Oryx</w:t></w:r>";
+
+fn inline_request(
+    source: &[u8],
+    atom: &str,
+    edit: impl FnOnce(&EditingDoc, &EditCtx),
+) -> S13SaveRequest {
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, source).unwrap();
+    edit(&doc, &EditCtx::local(REVIEWER, DATE));
+    let options = SessionSaveOptions::default();
+    assert!(matches!(
+        doc.save_docx_request(&options),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == atom
+    ));
+
+    projected_request(&doc, doc.paragraph_save_plan())
+}
+
+fn projected_request(doc: &EditingDoc, plan: docx_edit::ParagraphSavePlan) -> S13SaveRequest {
+    let options = SessionSaveOptions::default();
+    let projected = doc.project_document(&Default::default()).unwrap();
+    let pkg = projected.document.package;
+    let mut request: S13SaveRequest = serde_json::from_value(serde_json::json!({
+        "determinism": {"seed": "0".repeat(64), "now": options.now},
+        "document": {
+            "content": pkg.document.content,
+            "finalSectionProperties": pkg.document.final_section_properties
+        },
+        "headerEntries": pkg.header_entries.unwrap_or_default(),
+        "footnotes": pkg.footnotes.unwrap_or_default(),
+        "footnoteSeparators": pkg.footnote_separators.unwrap_or_default(),
+        "relationshipEntries": pkg.relationship_entries,
+        "options": {"updateModifiedDate": false}
+    }))
+    .unwrap();
+    request.paragraph_ids = Some(plan.into());
+    request
+}
+
+fn assert_legacy_rewrite(
+    source: &[u8],
+    mut request: S13SaveRequest,
+    code: PatchErrorCode,
+    detail: &str,
+) -> String {
+    let saved = document_xml(&write_docx_s13(request.clone(), source).unwrap());
+    let body = request
+        .paragraph_ids
+        .as_mut()
+        .unwrap()
+        .spliced_parts
+        .iter_mut()
+        .find(|part| part.part == "word/document.xml")
+        .unwrap();
+    let expected = LegacyParagraphV1 {
+        ordinal: 0,
+        code,
+        detail: detail.to_owned(),
+    };
+    let patches = std::mem::take(&mut body.paragraph_patches);
+    let reasons = std::mem::replace(&mut body.legacy_paragraphs, vec![expected.clone()]);
+    let legacy = write_docx_s13(request, source).unwrap();
+    assert_eq!(saved, document_xml(&legacy));
+    assert!(patches.is_empty());
+    assert_eq!(reasons, [expected]);
+    saved
+}
+
+fn control_package(content: &str) -> Vec<u8> {
+    package(&format!(r#"<w:p w14:paraId="1A000001">{content}</w:p>"#))
+}
+
+fn body_splice(plan: &docx_edit::ParagraphSavePlan) -> &docx_edit::SplicedPart {
+    plan.spliced_parts
+        .iter()
+        .find(|part| part.part == "word/document.xml")
+        .unwrap()
+}
+
+fn assert_control_rewrite(content: &str, edit: impl FnOnce(&EditingDoc, &EditCtx)) {
+    let source = control_package(content);
+    let request = inline_request(&source, "sdt", edit);
+    assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::UnsupportedStructure,
+        "sdt: atom sdt",
+    );
+}
+
+#[test]
+fn replacement_beside_control_rewrites_paragraph() {
+    assert_control_rewrite(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"), |doc, ctx| {
+        doc.replace_range(ctx, StoryRange::new("body", 1, 2), "X")
+            .unwrap();
+    });
+}
+
+#[test]
+fn deletion_beside_control_rewrites_paragraph() {
+    assert_control_rewrite(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"), |doc, ctx| {
+        doc.delete_range(ctx, StoryRange::new("body", 1, 2))
+            .unwrap();
+    });
+}
+
+#[test]
+fn two_insertions_beside_control_rewrite_paragraph() {
+    assert_control_rewrite(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"), |doc, ctx| {
+        for (at, text) in [(3, "Z"), (1, "X")] {
+            doc.insert_text(ctx, Position::new("body", at), text, FormatPolicy::Inherit)
+                .unwrap();
+        }
+    });
+}
+
+#[test]
+fn bold_beside_control_rewrites_paragraph() {
+    assert_control_rewrite(&format!("{INLINE_CONTROL}{ADJACENT_TEXT}"), |doc, ctx| {
+        let bold = InlineFormatDelta {
+            bold: Patch::Set(true),
+            ..Default::default()
+        };
+        doc.format_range(ctx, StoryRange::new("body", 2, 3), &bold)
+            .unwrap();
+    });
+}
+
+fn insert_in_text(doc: &EditingDoc, ctx: &EditCtx) {
+    doc.insert_text(ctx, Position::new("body", 1), "X", FormatPolicy::Inherit)
+        .unwrap();
+}
+
+#[test]
+fn deleting_break_beside_control_preserves_other_paragraphs() {
+    let untouched =
+        r#"<w:p w14:paraId="1A000002"><w:r w:rsidR="00000042"><w:t>Keep</w:t></w:r></w:p>"#;
+    let source = package(&format!(
+        "<w:p w14:paraId=\"1A000001\">{INLINE_CONTROL}<w:r><w:t>AB</w:t>\
+         <w:br/><w:t>CD</w:t></w:r></w:p>{untouched}"
+    ));
+    let request = inline_request(&source, "sdt", |doc, ctx| {
+        doc.delete_range(ctx, StoryRange::new("body", 3, 4))
+            .unwrap();
+    });
+    let saved = assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::UnsupportedStructure,
+        "sdt: atom sdt",
+    );
+    assert!(saved.contains(untouched));
+}
+
+const PERMISSION_RANGE: &str = concat!(
+    r#"<w:r><w:t>a</w:t></w:r><w:permStart w:id="7" w:edGrp="everyone"/>"#,
+    r#"<w:r><w:t>aa</w:t></w:r><w:permEnd w:id="7"/>"#,
+);
+
+#[test]
+fn repeated_text_inside_permission_range_keeps_control_refusal() {
+    let content = format!("{INLINE_CONTROL}{PERMISSION_RANGE}");
+    assert_control_rewrite(&content, |doc, ctx| {
+        doc.insert_text(ctx, Position::new("body", 3), "a", FormatPolicy::Inherit)
+            .unwrap();
+    });
+}
+
+#[test]
+fn insertions_across_a_permission_boundary_keep_control_refusal() {
+    let content = format!("{INLINE_CONTROL}{PERMISSION_RANGE}");
+    assert_control_rewrite(&content, |doc, ctx| {
+        doc.insert_text(ctx, Position::new("body", 3), "a", FormatPolicy::Inherit)
+            .unwrap();
+        insert_in_text(doc, ctx);
+        assert!(matches!(
+            doc.save_docx(),
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+        ));
+    });
+}
+
+#[test]
+fn permission_markers_keep_picture_refusal_even_with_a_text_patch() {
+    let source = picture_package(&format!(
+        "{PERM_START}{ADJACENT_TEXT}{PERM_END}{INLINE_PICTURE}"
+    ));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    let plan = doc.paragraph_save_plan();
+    assert_eq!(body_splice(&plan).paragraph_patches.len(), 1);
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "image"
+    ));
+}
+
+#[test]
+fn cdata_end_beside_an_inline_atom_never_corrupts_text() {
+    for (kind, at) in [("sdt", 1), ("image", 2)] {
+        for (text, escaped) in [("A>B", false), ("A&gt;B", true)] {
+            let run = format!("<w:r><w:t>{text}</w:t></w:r>");
+            let source = if kind == "sdt" {
+                control_package(&format!("{run}{INLINE_CONTROL}"))
+            } else {
+                picture_package(&format!("{INLINE_PICTURE}{run}"))
+            };
+            let session = open(&source);
+            let id = key(&session, "body", "A");
+            session
+                .insert_text("body", &id, at, "]]", None, None)
+                .unwrap();
+            if escaped {
+                let saved = save(&session);
+                assert_eq!(
+                    document_xml(&saved.bytes),
+                    document_xml(&source).replace("A&gt;", "A]]&gt;")
+                );
+                key(&open(&saved.bytes), "body", "A]]>B");
+            } else {
+                assert!(matches!(
+                    refusal(&session),
+                    Unsupported::Paragraph { kind: got, .. } if got == kind
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn alternate_control_properties_prevent_patching() {
+    for property in [r#"<w:lock w:val="sdtContentLocked"/>"#, BINDING] {
+        let extra = format!(
+            "<mc:AlternateContent><mc:Choice Requires=\"w14\">{property}</mc:Choice>\
+             <mc:Fallback/></mc:AlternateContent><w:text/>"
+        );
+        let control = INLINE_CONTROL.replace("<w:text/>", &extra);
+        assert_control_rewrite(&format!("{ADJACENT_TEXT}{control}"), insert_in_text);
+    }
+}
+
+#[test]
+fn two_insertions_after_picture_rewrite_paragraph() {
+    let run = r#"<w:r w:rsidR="00000042"><w:t xml:space='preserve'>ABCD</w:t></w:r>"#;
+    let source = picture_package(&format!("{INLINE_PICTURE}{run}"));
+    let request = inline_request(&source, "image", |doc, ctx| {
+        for (at, text) in [(3, "Z"), (1, "X")] {
+            doc.insert_text(ctx, Position::new("body", at), text, FormatPolicy::Inherit)
+                .unwrap();
+        }
+    });
+    assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::AmbiguousDonor,
+        "ambiguous: no adjacent text donor",
+    );
+}
+
+#[test]
+fn another_changed_paragraph_keeps_control_refusal() {
+    let source = package(&format!(
+        r#"<w:p w14:paraId="1A000001">{INLINE_CONTROL}{ADJACENT_TEXT}</w:p>{UNTOUCHED}"#
+    ));
+    let request = inline_request(&source, "sdt", |doc, ctx| {
+        doc.insert_text(ctx, Position::new("body", 6), "Z", FormatPolicy::Inherit)
+            .unwrap();
+        insert_in_text(doc, ctx);
+    });
+    let plan = request.paragraph_ids.unwrap();
+    let body = plan
+        .spliced_parts
+        .iter()
+        .find(|part| part.part == "word/document.xml")
+        .unwrap();
+    assert_eq!(body.changed, [0, 1]);
+    assert_eq!(
+        body.legacy_paragraphs,
+        [LegacyParagraphV1 {
+            ordinal: 0,
+            code: PatchErrorCode::UnsupportedStructure,
+            detail: "sdt: atom sdt".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_header_edit_keeps_the_body_control_legacy_reason() {
+    let source = control_package(&format!("{INLINE_CONTROL}<w:r><w:t>Gold</w:t></w:r>"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    insert_in_text(&doc, &ctx);
+    doc.insert_text(
+        &ctx,
+        Position::new("hf:rIdHeader", 2),
+        "Z",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    for plan in [
+        doc.paragraph_save_plan(),
+        doc.paragraph_save_plan_from_records(),
+    ] {
+        let body = body_splice(&plan);
+        assert!(body.paragraph_patches.is_empty());
+        assert_eq!(
+            body.legacy_paragraphs,
+            [LegacyParagraphV1 {
+                ordinal: 0,
+                code: PatchErrorCode::UnsupportedStructure,
+                detail: "sdt: atom sdt".to_owned(),
+            }]
+        );
+    }
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Part { part })) if part == "word/header1.xml"
+    ));
+}
+
+#[test]
+fn a_recorded_body_insertion_preserves_the_header() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.insert_text(
+        &EditCtx::local(REVIEWER, DATE),
+        Position::new("body", 1),
+        "r",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let plan = doc.paragraph_save_plan();
+    assert_eq!(body_splice(&plan).legacy_paragraphs.len(), 1);
+    let saved = doc.save_docx().unwrap();
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source).replace("Oryx", "Orryx")
+    );
+    assert_eq!(
+        parts(&saved.bytes)["word/header1.xml"],
+        parts(&source)["word/header1.xml"]
+    );
+}
+
+#[test]
+fn header_insertions_after_inline_atoms_use_legacy_reasons() {
+    for (atom, code, detail) in [
+        (
+            INLINE_CONTROL,
+            PatchErrorCode::UnsupportedStructure,
+            "sdt: atom sdt",
+        ),
+        (
+            INLINE_PICTURE,
+            PatchErrorCode::AmbiguousDonor,
+            "ambiguous: no adjacent text donor",
+        ),
+    ] {
+        let mut files = parts(&picture_package(ADJACENT_TEXT));
+        let header = format!(
+            r#"<w:hdr {NS}><w:p w14:paraId="1A000009">{atom}{ADJACENT_TEXT}</w:p></w:hdr>"#
+        );
+        files.insert("word/header1.xml".to_owned(), header.into_bytes());
+        files.insert(
+            "word/_rels/header1.xml.rels".to_owned(),
+            concat!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/"#,
+                r#"2006/relationships"><Relationship Id="rIdImage" "#,
+                r#"Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/"#,
+                r#"image" Target="media/image.png"/></Relationships>"#
+            )
+            .as_bytes()
+            .to_vec(),
+        );
+        let source = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        doc.insert_text(
+            &EditCtx::local(REVIEWER, DATE),
+            Position::new("hf:rIdHeader", 1),
+            "X",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let plan = doc.paragraph_save_plan();
+        let header = plan
+            .spliced_parts
+            .iter()
+            .find(|part| part.part == "word/header1.xml")
+            .unwrap();
+        assert!(header.paragraph_patches.is_empty());
+        assert_eq!(
+            header.legacy_paragraphs,
+            [LegacyParagraphV1 {
+                ordinal: 0,
+                code,
+                detail: detail.to_owned(),
+            }]
+        );
+    }
+}
+
+fn assert_plain_typing(body: &str, at: u32, attr: &str) {
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &package(body)).unwrap();
+    doc.insert_text(
+        &EditCtx::local(REVIEWER, DATE),
+        Position::new("body", at),
+        "Amber",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    let segments = doc.story_segments("body").unwrap();
+    let has_attr = |word: &str| {
+        segments
+            .iter()
+            .find(|segment| {
+                matches!(&segment.content, docx_edit::SegmentContent::Text(t) if t.contains(word))
+            })
+            .unwrap()
+            .attributes
+            .contains_key(attr)
+    };
+    assert!(has_attr("Gold"));
+    assert!(!has_attr("Amber"));
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { .. }))
+    ));
+}
+
+const BOLD_GOLD: &str = "<w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>";
+
+#[test]
+fn typing_after_shape_does_not_inherit_bold() {
+    assert_plain_typing(&format!("<w:p>{ALTERNATE}{BOLD_GOLD}</w:p>"), 1, "bold");
+}
+
+#[test]
+fn insertion_at_text_end_before_inline_atom_keeps_the_atom() {
+    for source in [
+        control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")),
+        inline_picture_fixture("Oryx"),
+    ] {
+        let session = open(&source);
+        let id = key(&session, "body", "Oryx");
+        session
+            .insert_text("body", &id, 4, "X", None, None)
+            .unwrap();
+        assert_eq!(
+            document_xml(&save(&session).bytes),
+            document_xml(&source).replace("Oryx", "OryxX")
+        );
+    }
+}
+
+#[test]
+fn native_save_escapes_text_at_a_decoded_utf16_offset() {
+    let source = control_package(&format!(
+        "<w:r><w:t>A&#x1F600;&amp;&#65;B</w:t></w:r>{INLINE_CONTROL}"
+    ));
+    let session = open(&source);
+    let id = key(&session, "body", "A😀&AB");
+    session
+        .insert_text("body", &id, 5, "'\"<>&", None, None)
+        .unwrap();
+    let saved = save(&session);
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source).replace("&#65;B", "&#65;'\"&lt;&gt;&amp;B")
+    );
+    key(&open(&saved.bytes), "body", "A😀&A'\"<>&B");
+}
+
+#[test]
+fn native_save_refuses_special_characters_and_unpreserved_edge_spaces() {
+    for (attr, at, text) in [
+        ("", 1, "\t"),
+        ("", 1, "\u{ad}"),
+        ("", 1, "\u{2011}"),
+        ("", 0, " X"),
+        (r#" xml:space="default""#, 4, "X  "),
+    ] {
+        let run = format!("<w:r><w:t{attr}>Oryx</w:t></w:r>");
+        let source = control_package(&format!("{run}{INLINE_CONTROL}"));
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        doc.insert_text(
+            &EditCtx::local(REVIEWER, DATE),
+            Position::new("body", at),
+            text,
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        assert!(matches!(
+            doc.save_docx(),
+            Err(SessionSaveError::Unsupported(Unsupported::Paragraph { .. }))
+        ));
+        assert_request_outcome(&doc, &source, text);
+    }
+}
+
+#[test]
+fn deleting_inserted_text_after_reopen_is_refused() {
+    for source in [
+        control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}")),
+        inline_picture_fixture("Oryx"),
+    ] {
+        let session = open(&source);
+        let id = key(&session, "body", "Oryx");
+        session
+            .insert_text("body", &id, 1, "X", None, None)
+            .unwrap();
+        let reopened = open(&save(&session).bytes);
+        let id = key(&reopened, "body", "OXryx");
+        reopened
+            .delete_range("body", &id, 1, &id, 2, None, None)
+            .unwrap();
+        assert!(matches!(refusal(&reopened), Unsupported::Paragraph { .. }));
+    }
+}
+
+#[test]
+fn insertion_between_two_controls_rewrites_paragraph() {
+    let second = INLINE_CONTROL.replace(r#"w:val="9""#, r#"w:val="10""#);
+    let content = format!("{INLINE_CONTROL}{ADJACENT_TEXT}{second}");
+    assert_control_rewrite(&content, insert_in_text);
+}
+
+#[test]
+fn insertion_away_from_control_rewrites_paragraph() {
+    let intervening = "<w:r><w:rPr><w:b/></w:rPr><w:t>Gold</w:t></w:r>";
+    let content = format!("{ADJACENT_TEXT}{intervening}{INLINE_CONTROL}");
+    assert_control_rewrite(&content, insert_in_text);
+}
+
+#[test]
+fn native_insertion_before_a_bold_run_and_control_keeps_both() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{BOLD_GOLD}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    assert_inserted_parts(&doc, &source, false, "bold run before control");
+}
+
+#[test]
+fn insertion_beside_control_patches_only_text() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    let saved = doc.save_docx().unwrap().bytes;
+    assert_eq!(
+        document_xml(&saved),
+        document_xml(&source).replace("Oryx", "OXryx")
+    );
+}
+
+#[test]
+fn insertions_inside_and_outside_a_smart_tag_keep_the_control_refusal() {
+    let source = control_package(&format!(
+        "{INLINE_CONTROL}<w:r><w:t>a</w:t></w:r>\
+         <w:smartTag><w:r><w:t>aa</w:t></w:r></w:smartTag>"
+    ));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    doc.insert_text(&ctx, Position::new("body", 3), "a", FormatPolicy::Inherit)
+        .unwrap();
+    insert_in_text(&doc, &ctx);
+    assert_eq!(doc.paragraphs("body").unwrap()[0].text, "Xaaaa");
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+    ));
+}
+
+fn without_header_id(source: &[u8]) -> Vec<u8> {
+    let mut files = parts(source);
+    let header = files.get_mut("word/header1.xml").unwrap();
+    *header = std::str::from_utf8(header)
+        .unwrap()
+        .replace(r#" w14:paraId="1A000009""#, "")
+        .into_bytes();
+    ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+fn persist_header_id(doc: &EditingDoc) {
+    doc.persist_paragraph_ids().unwrap();
+    assert!(
+        doc.paragraph_save_plan()
+            .patched_parts
+            .iter()
+            .any(|(path, ids)| path == "word/header1.xml" && !ids.is_empty())
+    );
+}
+
+#[test]
+fn pending_header_id_keeps_the_control_refusal() {
+    let source = control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}"));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &without_header_id(&source)).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    persist_header_id(&doc);
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+    ));
+}
+
+#[test]
+fn pending_peer_text_excludes_an_inline_insertion_save() {
+    let other = r#"</w:p><w:p w14:paraId="1A000002"><w:r><w:t>Other</w:t></w:r>"#;
+    for (kind, source) in [
+        (
+            "image",
+            picture_package(&format!("{ADJACENT_TEXT}{INLINE_PICTURE}{other}")),
+        ),
+        (
+            "sdt",
+            control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}{other}")),
+        ),
+    ] {
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+        assert!(!doc.holds_pending_update());
+        doc.save_docx().unwrap();
+
+        let peer = EditingDoc::new(7005);
+        peer.apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        let before = peer.encode_state_vector_v1();
+        let first = peer.paragraphs("body").unwrap()[0].para_id.clone();
+        let other_at = peer.paragraph_mark_position(&first).unwrap().index + 1;
+        let ctx = EditCtx::local(REVIEWER, DATE);
+        peer.insert_text(
+            &ctx,
+            Position::new("body", other_at),
+            "one ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let first_diff = peer.encode_diff_v1(&before).unwrap();
+        let known = peer.encode_state_vector_v1();
+        peer.insert_text(
+            &ctx,
+            Position::new("body", other_at + 4),
+            "two ",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        doc.apply_update_v1(&peer.encode_diff_v1(&known).unwrap())
+            .unwrap();
+        assert!(doc.holds_pending_update());
+        assert_eq!(doc.paragraphs("body").unwrap()[1].text, "Other");
+        let expected = Unsupported::Paragraph {
+            family: ProjectionFamily::Fields,
+            kind: kind.to_owned(),
+            paragraph: 0,
+        };
+        let error = doc.save_docx().unwrap_err();
+        assert!(
+            matches!(&error, SessionSaveError::Unsupported(actual) if *actual == expected),
+            "{error:?}"
+        );
+
+        doc.apply_update_v1(&first_diff).unwrap();
+        assert!(!doc.holds_pending_update());
+        assert_eq!(doc.paragraphs("body").unwrap()[1].text, "one two Other");
+        let error = doc.save_docx().unwrap_err();
+        assert!(
+            matches!(&error, SessionSaveError::Unsupported(actual) if *actual == expected),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_loaded_insertion_saves_the_authors_bytes() {
+    let other = r#"</w:p><w:p w14:paraId="1A000002"><w:r><w:t>Other</w:t></w:r>"#;
+    for source in [
+        picture_package(&format!("{ADJACENT_TEXT}{INLINE_PICTURE}{other}")),
+        control_package(&format!("{ADJACENT_TEXT}{INLINE_CONTROL}{other}")),
+    ] {
+        let author = open(&source);
+        let id = key(&author, "body", "Oryx");
+        author.insert_text("body", &id, 1, "X", None, None).unwrap();
+        let saved = save(&author);
+        assert!(document_xml(&saved.bytes).contains("OXryx"));
+
+        let state = author.encode_state();
+        let metadata = author.encode_peer_metadata().unwrap();
+        let sidecar = author.encode_edit_provenance_for_transfer(&state, None);
+        let host = Host::new(Arc::new(|| 0), Arc::new(|| 7), Arc::new(|| 0.0));
+        let loaded = EditSessionCore::new(8, host);
+        loaded
+            .bootstrap_peer_with_provenance(&state, &metadata, Some(source.clone()), &sidecar)
+            .unwrap();
+        let loaded_saved = save(&loaded);
+        assert_eq!(loaded_saved.bytes, saved.bytes);
+        assert!(document_xml(&loaded_saved.bytes).contains("OXryx"));
+    }
+}
+
+fn with_footnote(source: &[u8]) -> Vec<u8> {
+    let mut files = parts(source);
+    for (path, closing, entry) in [
+        (
+            "[Content_Types].xml",
+            "</Types>",
+            concat!(
+                r#"<Override PartName="/word/footnotes.xml" ContentType="application/"#,
+                r#"vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            "</Relationships>",
+            concat!(
+                r#"<Relationship Id="rIdNote" Type="http://schemas.openxmlformats.org/"#,
+                r#"officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#
+            ),
+        ),
+    ] {
+        let xml = files.get_mut(path).unwrap();
+        *xml = std::str::from_utf8(xml)
+            .unwrap()
+            .replace(closing, &format!("{entry}{closing}"))
+            .into_bytes();
+    }
+    let notes = format!(
+        "<w:footnotes {NS}><w:footnote w:type=\"separator\" w:id=\"-1\">\
+         <w:p><w:r><w:separator/></w:r></w:p></w:footnote>\
+         <w:footnote w:id=\"2\"><w:p><w:r><w:t>Note text</w:t></w:r></w:p>\
+         </w:footnote></w:footnotes>"
+    );
+    files.insert("word/footnotes.xml".to_owned(), notes.into_bytes());
+    ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+fn separator_request(doc: &EditingDoc, mut plan: docx_edit::ParagraphSavePlan) -> S13SaveRequest {
+    plan.patched_parts
+        .retain(|(path, _)| path != "word/footnotes.xml");
+    plan.spliced_parts
+        .retain(|part| part.part != "word/footnotes.xml");
+    let mut request = projected_request(doc, plan);
+    request.footnote_separators[0].content = serde_json::from_value(serde_json::json!([{
+        "type": "paragraph",
+        "content": [{"type": "run", "content": [{"type": "text", "text": "Edited separator"}]}]
+    }]))
+    .unwrap();
+    request
+}
+
+#[test]
+fn footnote_separator_edit_keeps_the_body_control_legacy_rewrite() {
+    let source = with_footnote(&control_package(&format!(
+        "{ADJACENT_TEXT}{INLINE_CONTROL}"
+    )));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+    let request = separator_request(&doc, doc.paragraph_save_plan());
+    let saved = write_docx_s13(request.clone(), &source).unwrap();
+    assert!(
+        std::str::from_utf8(&parts(&saved)["word/footnotes.xml"])
+            .unwrap()
+            .contains("Edited separator")
+    );
+    assert_legacy_rewrite(
+        &source,
+        request,
+        PatchErrorCode::UnsupportedStructure,
+        "sdt: atom sdt",
+    );
+}
+
+#[test]
+fn changed_footnote_separator_keeps_the_control_refusal() {
+    let source = with_footnote(&control_package(&format!(
+        "{ADJACENT_TEXT}{INLINE_CONTROL}"
+    )));
+    let mut files = parts(&source);
+    let notes = files.get_mut("word/footnotes.xml").unwrap();
+    *notes = std::str::from_utf8(notes)
+        .unwrap()
+        .replace("<w:separator/>", "<w:t>Edited separator</w:t>")
+        .into_bytes();
+    let changed = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+    let session = open(&source);
+    let id = key(&session, "body", "Oryx");
+    session
+        .insert_text("body", &id, 1, "X", None, None)
+        .unwrap();
+    let state = open(&changed).note_separators_state().unwrap();
+    assert!(!state.is_empty());
+    session.load_note_separators(&state).unwrap();
+    assert!(matches!(
+        refusal(&session),
+        Unsupported::Paragraph { kind, .. } if kind == "sdt"
+    ));
+}
+
+#[test]
+fn bookmark_and_permission_boundaries_preserve_the_original_refusal() {
+    for (start, end) in [
+        (PERM_START, PERM_END),
+        (
+            r#"<w:bookmarkStart w:id="7" w:name="Range"/>"#,
+            r#"<w:bookmarkEnd w:id="7"/>"#,
+        ),
+    ] {
+        let source = control_package(&format!("{INLINE_CONTROL}{start}{ADJACENT_TEXT}{end}"));
+        let doc = EditingDoc::new(1);
+        seed_from_docx(&doc, &source).unwrap();
+        insert_in_text(&doc, &EditCtx::local(REVIEWER, DATE));
+        assert!(doc.save_docx_request(&Default::default()).is_err());
+        assert_request_outcome(&doc, &source, start);
+    }
+}
+
+fn assert_request_outcome(doc: &EditingDoc, source: &[u8], case: &str) {
+    let expected = doc.save_docx_request(&SessionSaveOptions::default());
+    match (expected, doc.save_docx()) {
+        (Err(SessionSaveError::Unsupported(expected)), Err(SessionSaveError::Unsupported(got))) => {
+            assert_eq!(got, expected, "{case}");
+        }
+        (Ok(None), Ok(saved)) => assert_eq!(saved.bytes, source, "{case}"),
+        (Ok(Some(request)), Ok(saved)) => {
+            let bytes = write_docx_s13(request, source).unwrap();
+            assert_eq!(saved.bytes, bytes, "{case}");
+        }
+        (expected, got) => panic!("{case}: expected {expected:?}, got {got:?}"),
+    }
+}
+
+fn assert_inserted_parts(doc: &EditingDoc, source: &[u8], leading: bool, case: &str) {
+    let saved = doc
+        .save_docx()
+        .unwrap_or_else(|error| panic!("{case}: {error}"));
+    let mut expected = parts(source);
+    let text = if leading { "XOryx" } else { "OXryx" };
+    expected.insert(
+        "word/document.xml".to_owned(),
+        document_xml(source).replacen("Oryx", text, 1).into_bytes(),
+    );
+    assert_eq!(parts(&saved.bytes), expected, "{case}");
+    let reopened = EditingDoc::new(2);
+    seed_from_docx(&reopened, &saved.bytes).unwrap();
+    assert_eq!(
+        reopened.paragraphs("body").unwrap()[0].text,
+        doc.paragraphs("body").unwrap()[0].text,
+        "{case}"
+    );
+}
+
+#[test]
+fn native_insertions_by_anchor_and_session_edits() {
+    let right = "<w:r><w:t>Tail</w:t></w:r>";
+    let mut anchors = Vec::new();
+    for (name, atom) in [("picture", INLINE_PICTURE), ("plain", INLINE_CONTROL)] {
+        for (position, content) in [
+            ("leading", format!("{atom}{ADJACENT_TEXT}")),
+            ("middle", format!("{ADJACENT_TEXT}{atom}{right}")),
+            ("trailing", format!("{ADJACENT_TEXT}{atom}")),
+        ] {
+            let source = if name == "picture" {
+                picture_package(&content)
+            } else {
+                control_package(&content)
+            };
+            let leading = position == "leading";
+            anchors.push((format!("{position} {name}"), source, true, leading));
+        }
+    }
+    let bound = format!("{BINDING}<w:text/>");
+    for (name, props) in [
+        ("rich", "<w:richText/>"),
+        ("date", "<w:date/>"),
+        ("dropdown", "<w:dropDownList/>"),
+        ("checkbox", "<w14:checkbox/>"),
+        ("nested", "<w:text/>"),
+        ("locked", r#"<w:lock w:val="sdtContentLocked"/><w:text/>"#),
+        ("bound", bound.as_str()),
+        ("end properties", "<w:text/>"),
+    ] {
+        let mut control = INLINE_CONTROL.replace("<w:text/>", props);
+        if name == "nested" {
+            let inner = INLINE_CONTROL.replace(r#"w:val="9""#, r#"w:val="10""#);
+            control = control.replace("<w:r><w:t>Violet</w:t></w:r>", &inner);
+        }
+        if name == "end properties" {
+            control = control.replace("<w:sdtContent>", "<w:sdtEndPr/><w:sdtContent>");
+        }
+        let source = control_package(&format!("{ADJACENT_TEXT}{control}"));
+        anchors.push((name.to_owned(), source, false, false));
+    }
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    for (anchor, bytes, eligible, leading) in anchors {
+        for change in [
+            "single",
+            "contiguous",
+            "apart",
+            "header",
+            "paragraph id",
+            "comment",
+            "note",
+            "run formatting",
+            "paragraph formatting",
+            "undo",
+            "redo",
+            "peer",
+        ] {
+            let case = format!("{anchor} / {change}");
+            let source = match change {
+                "paragraph id" => without_header_id(&bytes),
+                "note" => with_footnote(&bytes),
+                _ => bytes.clone(),
+            };
+            let doc = EditingDoc::new(1);
+            seed_from_docx(&doc, &source).unwrap();
+            let mut undo = doc.undo_manager();
+            insert_in_text(&doc, &ctx);
+            let insert = |story, at| {
+                doc.insert_text(&ctx, Position::new(story, at), "Z", FormatPolicy::Inherit)
+                    .unwrap();
+            };
+            match change {
+                "single" if eligible => {
+                    assert_inserted_parts(&doc, &source, leading, &case);
+                    continue;
+                }
+                "single" => {}
+                "contiguous" => insert("body", 2),
+                "apart" => insert("body", 4),
+                "header" => insert("hf:rIdHeader", 2),
+                "paragraph id" => persist_header_id(&doc),
+                "comment" => {
+                    doc.add_comment(
+                        &[StoryRange::new("body", 1, 2)],
+                        REVIEWER,
+                        DATE,
+                        yrs::Any::from("Note"),
+                    )
+                    .unwrap();
+                }
+                "note" => insert("fn:2", 1),
+                "run formatting" => {
+                    let bold = InlineFormatDelta {
+                        bold: Patch::Set(true),
+                        ..Default::default()
+                    };
+                    doc.format_range(&ctx, StoryRange::new("body", 2, 3), &bold)
+                        .unwrap();
+                }
+                "paragraph formatting" => {
+                    let delta = docx_edit::ParaAttrDelta {
+                        alignment: Patch::Set("center".to_owned()),
+                        ..Default::default()
+                    };
+                    let range = docx_edit::ParaSelector::Range(StoryRange::new("body", 1, 2));
+                    doc.set_paragraph_attrs(&ctx, &range, &delta).unwrap();
+                }
+                "undo" => assert!(undo.undo(), "{case}"),
+                "redo" => assert!(undo.undo() && undo.redo(), "{case}"),
+                "peer" => {
+                    let peer = EditingDoc::new(2);
+                    peer.apply_update_v1(&doc.encode_state_as_update_v1())
+                        .unwrap();
+                    peer.retain_source_docx(source.clone());
+                    assert_request_outcome(&peer, &source, &case);
+                    continue;
+                }
+                _ => unreachable!(),
+            }
+            assert_request_outcome(&doc, &source, &case);
+        }
+    }
+}
+
+#[test]
+fn insertion_after_a_supplementary_symbol_uses_utf16_offsets() {
+    let source = control_package(&format!(
+        r#"<w:r><w:sym w:char="1F600"/></w:r>{ADJACENT_TEXT}{INLINE_CONTROL}"#
+    ));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    doc.insert_text(
+        &EditCtx::local(REVIEWER, DATE),
+        Position::new("body", 3),
+        "X",
+        FormatPolicy::Inherit,
+    )
+    .unwrap();
+    assert!(matches!(
+        doc.save_docx(),
+        Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind, .. })) if kind == "sdt"
+    ));
+}
+
+#[test]
+fn plan_refuses_insertion_and_replacement_beside_an_inline_control_but_save_allows_insertion() {
+    fn assert_plan_refuses_sdt(session: &EditSessionCore) {
+        let plan: Value = serde_json::from_str(&session.paragraph_save_plan().unwrap()).unwrap();
+        let body = plan["splicedParts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|part| part["part"] == "word/document.xml")
+            .unwrap();
+        assert_eq!(body["changed"], serde_json::json!([0]));
+        assert_eq!(body["paragraphPatches"], serde_json::json!([]));
+        let [reason]: [LegacyParagraphV1; 1] =
+            serde_json::from_value(body["legacyParagraphs"].clone()).unwrap();
+        assert_eq!(reason.ordinal, 0);
+        assert_eq!(reason.code, PatchErrorCode::UnsupportedStructure);
+        assert!(reason.detail.starts_with("sdt:"));
+    }
+
+    let control = concat!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="9"/><w:text/></w:sdtPr>"#,
+        "<w:sdtContent><w:r><w:t>Violet</w:t></w:r></w:sdtContent></w:sdt>"
+    );
+    let source = control_package(&format!("{ADJACENT_TEXT}{control}"));
+    let insertion = open(&source);
+    let id = key(&insertion, "body", "Oryx");
+    insertion
+        .insert_text("body", &id, 1, "XYZ", None, None)
+        .unwrap();
+    assert_plan_refuses_sdt(&insertion);
+    let saved = save(&insertion);
+    assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+    let xml = document_xml(&saved.bytes);
+    assert!(xml.contains(control));
+    assert!(xml.contains(">OXYZryx<"));
+    assert_eq!(xml.replacen("XYZ", "", 1), document_xml(&source));
+
+    let replacement = open(&source);
+    let id = key(&replacement, "body", "Oryx");
+    replacement
+        .replace_range("body", &id, 1, &id, 2, "XYZ", None, None)
+        .unwrap();
+    assert_plan_refuses_sdt(&replacement);
+    assert!(matches!(
+        refusal(&replacement),
+        Unsupported::Paragraph { kind, .. } if kind == "sdt"
+    ));
+}
+
+#[test]
+fn inserting_beside_an_inline_text_control_keeps_its_source_bytes() {
+    let control = INLINE_CONTROL;
+    let right = r#"<w:r><w:t xml:space="preserve"> lanterns.</w:t></w:r>"#;
+    for (left, prefix, expect) in [
+        ("", " lanterns.", ">Amber  lanterns.<"),
+        (
+            r#"<w:r><w:t xml:space="preserve">Copper </w:t></w:r>"#,
+            "Copper",
+            ">CAmber opper <",
+        ),
+    ] {
+        let source = package(&format!("<w:p>{left}{control}{right}</w:p>"));
+        let session = open(&source);
+        let id = key(&session, "body", prefix);
+        session
+            .insert_text("body", &id, 1, "Amber ", None, None)
+            .unwrap();
+        let saved = save(&session);
+        assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+        let xml = document_xml(&saved.bytes);
+        assert!(xml.contains(control) && xml.contains(expect));
+        assert_eq!(xml.replacen("Amber ", "", 1), document_xml(&source));
+        assert_eq!(save(&open(&saved.bytes)).bytes, saved.bytes);
+    }
+}
+
+#[test]
+fn inserting_beside_a_nested_or_locked_control_does_not_replace_it() {
+    for (extra, content) in [
+        (BINDING, "<w:r><w:t>Violet</w:t></w:r>"),
+        (
+            r#"<w:lock w:val="sdtContentLocked"/>"#,
+            "<w:r><w:t>Violet</w:t></w:r>",
+        ),
+        ("", INLINE_CONTROL),
+    ] {
+        let source = package(&format!(
+            "<w:p><w:r><w:t>Copper</w:t></w:r><w:sdt><w:sdtPr><w:id w:val=\"9\"/>\
+             {extra}<w:text/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt></w:p>"
+        ));
+        let session = open(&source);
+        let id = key(&session, "body", "Copper");
+        assert_eq!(save(&session).bytes, source);
+        session
+            .insert_text("body", &id, 1, "Amber ", None, None)
+            .unwrap();
+        assert!(matches!(
+            refusal(&session),
+            Unsupported::Paragraph { ref kind, .. } if kind == "sdt"
+        ));
+    }
 }

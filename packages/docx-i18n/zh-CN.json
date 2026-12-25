@@ -543,6 +543,10 @@
     "tableDeleted": "已删除表格"
   },
   "pasteOptions": {
+    "menu": "粘贴选项",
+    "pasteTextOnly": "仅粘贴文本",
+    "clipboardUnsupported": "此浏览器无法读取剪贴板。",
+    "clipboardDenied": "读取剪贴板的权限已被拒绝。",
     "button": "粘贴选项 (Ctrl)",
     "keepSource": "保留源格式",
     "merge": "合并格式",
@@ -567,7 +571,8 @@
     "addComment": "批注",
     "resizeImage": "调整图片大小",
     "moveImage": "移动图片",
-    "columnWidth": "列宽"
+    "columnWidth": "列宽",
+    "updatePageNumbers": "更新页码"
   },
   "documentOutline": {
     "ariaLabel": "文档大纲",

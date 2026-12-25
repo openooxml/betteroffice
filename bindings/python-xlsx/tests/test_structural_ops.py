@@ -29,6 +29,7 @@ INTERNAL_TAGS = {
     "restoreColStyles",
     "restoreRowStyles",
     "restoreSheet",
+    "restoreTable",
     "restoreTableColumn",
     "setTables",
 }
@@ -119,7 +120,7 @@ def test_typed_ops_cover_every_public_tag_the_engine_decodes(sample_bytes):
         typing.get_args(typing.get_type_hints(op)["type"])[0]
         for op in typing.get_args(op_types.XlsxOp)
     }
-    assert len(typed) == 28
+    assert len(typed) == 29
     assert typed.isdisjoint(ACCEPTED_UNTYPED_TAGS | INTERNAL_TAGS)
     assert typed | ACCEPTED_UNTYPED_TAGS | INTERNAL_TAGS == accepted
 

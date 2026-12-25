@@ -35,7 +35,7 @@ async function open(page: Page, deny = true, plain = false): Promise<Locator> {
   await page.goto('/?format=docx&peerless=1');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'worker-clipboard.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await documentBytes(plain) });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   await page.evaluate(() => {
     const sink = document.createElement('div');
     sink.id = 'paste-sink';
@@ -155,7 +155,7 @@ for (const next of ['click', 'caret move'] as const) test(`a copy lands when a $
   await input.press('ControlOrMeta+c');
   const highlight = page.locator('[data-docx-worker-editor] div[aria-hidden="true"][style*="rgba(59, 130, 246"]');
   await expect.poll(() => highlight.count()).toBeGreaterThan(0);
-  if (next === 'click') await page.locator('.paged-editor__page canvas').first().click({ position: { x: 300, y: 300 } });
+  if (next === 'click') await page.locator('.canvas-page').first().click({ position: { x: 300, y: 300 } });
   else await input.press('ArrowDown');
   await expect.poll(() => page.evaluate(() => (window as unknown as { heldClipboardReads: () => number }).heldClipboardReads())).toBeGreaterThan(0);
   await expect(highlight).toHaveCount(0);

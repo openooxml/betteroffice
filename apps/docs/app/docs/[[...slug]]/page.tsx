@@ -8,10 +8,15 @@ import {
   ViewOptionsPopover,
 } from 'fumadocs-ui/layouts/docs/page';
 import { notFound } from 'next/navigation';
+import { PageContent, Pagination } from '@/components/navigation';
 import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
 import { appName, gitConfig, siteUrl } from '@/lib/shared';
+
+export const dynamicParams = false;
+
+const tocList = { className: 'docs-toc-list', thumbBox: false };
 
 export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
   const params = await props.params;
@@ -22,17 +27,27 @@ export default async function Page(props: PageProps<'/docs/[[...slug]]'>) {
   const markdownUrl = getPageMarkdownUrl(page).url;
 
   return (
-    <DocsPage toc={page.data.toc} full={page.data.full}>
+    <DocsPage
+      toc={page.data.toc}
+      full={page.data.full}
+      tableOfContent={{ list: tocList }}
+      tableOfContentPopover={{
+        container: { role: 'navigation', 'aria-label': 'On this page' },
+        trigger: { 'aria-label': 'On this page' },
+        list: tocList,
+      }}
+      slots={{ container: PageContent, footer: Pagination }}
+    >
       <DocsTitle>{page.data.title}</DocsTitle>
-      <DocsDescription className="mb-0">{page.data.description}</DocsDescription>
-      <div className="flex flex-row gap-2 items-center border-b pb-6">
+      <DocsDescription className="docs-lead">{page.data.description}</DocsDescription>
+      <div className="docs-actions">
         <MarkdownCopyButton markdownUrl={markdownUrl} />
         <ViewOptionsPopover
           markdownUrl={markdownUrl}
           githubUrl={`https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/apps/docs/content/docs/${page.path}`}
         />
       </div>
-      <DocsBody>
+      <DocsBody className="post">
         <MDX
           components={getMDXComponents({
             a: createRelativeLink(source, page),

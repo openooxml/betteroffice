@@ -8,18 +8,19 @@ use betteroffice_fonts::{FontManager, LastResortOffice};
 use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
 
 use pptx_edit::structured::{
-    PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxStructuredContent,
+    PptxExportOptions, PptxExportResult, PptxMarkdownContent, PptxMarkdownOptions,
+    PptxStructuredContent,
 };
 use pptx_edit::{
     CaretAnchor, CommandReadResponse, CommentFlavor, CommentReceipt, CommentSnapshot, DeckSession,
     DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
     FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
-    ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
-    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
-    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
-    ValidationOutcome,
+    ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot,
+    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextParagraphDraft,
+    TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode,
+    UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -55,7 +56,7 @@ fn slide_scope(session: &DeckSession, slide_index: usize) -> Result<SlideScope> 
 }
 
 pub struct Presentation {
-    session: DeckSession,
+    pub(super) session: DeckSession,
     renderer: Mutex<SlideRenderer>,
     #[cfg(feature = "fonts")]
     font_manager: FontManager,
@@ -102,10 +103,7 @@ impl Presentation {
         policy: FontPolicy,
     ) -> Result<RenderedSlide> {
         let preview = self.session.proposal_preview_session(id)?;
-        let scope = slide_scope(&preview, slide_index)?;
-        let (rendered, _) =
-            self.render_scoped_slide_with_fonts(preview.package(), &scope, policy)?;
-        Ok(rendered)
+        Ok(self.render_session_slide(&preview, slide_index, policy)?.0)
     }
 
     pub fn layout_proposal_diff_slide(
@@ -164,6 +162,16 @@ impl Presentation {
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> Result<crate::ProposalAcceptance> {
         Ok(self.session.accept_proposal(id, force)?)
+    }
+
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn accept_proposal_commented(
+        &self,
+        id: &str,
+        comments: impl FnOnce(&[crate::ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
+    ) -> Result<crate::ProposalAcceptance> {
+        Ok(self.session.accept_proposal_commented(id, comments)?)
     }
 
     pub fn reject_proposal(&self, id: &str) -> bool {
@@ -495,12 +503,23 @@ impl Presentation {
         Ok(self.session.export_structured(options)?)
     }
 
-    /// [`Presentation::export_structured`] rendered as Markdown from the same read.
+    /// Exports the committed deck as Markdown with versioned anchors.
     pub fn export_markdown(
         &self,
         options: &PptxExportOptions,
     ) -> Result<PptxExportResult<PptxMarkdownContent>> {
         Ok(self.session.export_markdown(options)?)
+    }
+
+    /// Exports Markdown using the smaller supplied byte limit.
+    pub fn export_markdown_with_options(
+        &self,
+        options: &PptxExportOptions,
+        markdown_options: &PptxMarkdownOptions,
+    ) -> Result<PptxExportResult<PptxMarkdownContent>> {
+        Ok(self
+            .session
+            .export_markdown_with_options(options, markdown_options)?)
     }
 
     /// Runs every check of [`Presentation::apply_edits`] without changing anything.
@@ -511,6 +530,26 @@ impl Presentation {
     /// Applies every step or none against `expect_version`, as one transaction.
     pub fn apply_edits(&self, request: &EditRequest) -> Result<EditOutcome> {
         Ok(self.session.apply_edits(request)?)
+    }
+
+    /// A private copy of the editing session at the current state, with its own version.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork_session(&self) -> Result<DeckSession> {
+        Ok(self.session.fork()?)
+    }
+
+    /// Puts a copy of `earlier`, a fork of this deck's session, in place of the current session.
+    /// Fonts stay; observers of updates stay with the session that is left.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn replace_session(&mut self, earlier: &DeckSession) -> Result<()> {
+        let next = earlier.fork()?;
+        next.reserve_ids(&self.session);
+        self.session = next;
+        Ok(())
     }
 
     /// Slide ids in deck order, without serializing a full [`DeckSnapshot`].
@@ -679,6 +718,19 @@ impl Presentation {
         Ok(self
             .session
             .set_shape_adjust(context, slide_id, shape_id, adjustments)?)
+    }
+
+    /// Turns a shape around its center to `degrees` clockwise.
+    pub fn set_shape_rotation(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+        degrees: f64,
+    ) -> Result<ShapeRotationReceipt> {
+        Ok(self
+            .session
+            .set_shape_rotation(context, slide_id, shape_id, degrees)?)
     }
 
     pub fn remove_shape(
@@ -1147,7 +1199,11 @@ impl Presentation {
         self.prepare_fonts(self.session.package(), std::slice::from_ref(&scope))?;
         Ok(self
             .renderer()
-            .layout_scoped_slide(self.session.package(), &scope)?
+            .layout_scoped_slide_with_links(
+                self.session.package(),
+                &scope,
+                &self.session.slide_links(&scope.slide)?,
+            )?
             .hit_test(x, y))
     }
 
@@ -1198,22 +1254,33 @@ impl Presentation {
         slide_index: usize,
         policy: FontPolicy,
     ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
-        let scope = slide_scope(&self.session, slide_index)?;
-        self.render_scoped_slide_with_fonts(self.package(), &scope, policy)
+        self.render_session_slide(&self.session, slide_index, policy)
+    }
+
+    pub(super) fn render_session_slide(
+        &self,
+        session: &DeckSession,
+        slide_index: usize,
+        policy: FontPolicy,
+    ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        let scope = slide_scope(session, slide_index)?;
+        self.render_scoped_slide_with_fonts(session, &scope, policy)
     }
 
     fn render_scoped_slide_with_fonts(
         &self,
-        package: &PptxPackage,
+        session: &DeckSession,
         scope: &SlideScope,
         policy: FontPolicy,
     ) -> Result<(RenderedSlide, Option<SlideRenderer>)> {
+        let package = session.package();
+        let marks = session.slide_links(&scope.slide)?;
         #[cfg(feature = "fonts")]
         self.prepare_fonts(package, std::slice::from_ref(scope))?;
         let rendered = {
             let renderer = self.renderer();
             renderer
-                .layout_scoped_slide(package, scope)
+                .layout_scoped_slide_with_links(package, scope, &marks)
                 .map_err(Error::from)
                 .and_then(|rendered| Self::with_fonts(&renderer, rendered))
         };
@@ -1221,7 +1288,8 @@ impl Presentation {
             Err(error @ Error::Render(RenderError::NoFont)) if policy == FontPolicy::Fallback => {
                 #[cfg(feature = "raster")]
                 if let Some(fallback) = crate::render::backstop_renderer()? {
-                    let rendered = fallback.layout_scoped_slide(package, scope)?;
+                    let rendered =
+                        fallback.layout_scoped_slide_with_links(package, scope, &marks)?;
                     return Ok((rendered, Some(fallback)));
                 }
                 Err(error)
@@ -1244,14 +1312,30 @@ impl Presentation {
     /// The container is rebuilt, so the output is not byte-identical to the
     /// source even without edits.
     pub fn save(&self) -> Result<Vec<u8>> {
+        self.save_session(&self.session)
+    }
+
+    /// The bytes [`Self::save`] would write after accepting a pending proposal.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_proposal(&self, id: &str) -> Result<Vec<u8>> {
+        self.save_session(&self.session.proposal_preview_session(id)?)
+    }
+
+    /// The bytes [`Self::save`] would write for `session`, a fork of this deck's.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
         #[cfg(feature = "fonts")]
         {
-            let scopes = (0..self.slide_ids()?.len())
-                .map(|index| slide_scope(&self.session, index))
+            let scopes = (0..session.slide_ids()?.len())
+                .map(|index| slide_scope(session, index))
                 .collect::<Result<Vec<_>>>()?;
-            self.prepare_fonts(self.session.package(), &scopes)?;
+            self.prepare_fonts(session.package(), &scopes)?;
         }
-        Ok(self.renderer().save(&self.session)?)
+        Ok(self.renderer().save(session)?)
     }
 
     pub fn encode_state_vector_v1(&self) -> Vec<u8> {
@@ -1344,7 +1428,7 @@ pub fn export_pptx_structured(
     )?)
 }
 
-/// [`export_pptx_structured`] rendered as Markdown.
+/// Exports PPTX bytes as Markdown with snapshot anchors.
 pub fn export_pptx_markdown(
     bytes: &[u8],
     options: &PptxExportOptions,
@@ -1352,10 +1436,23 @@ pub fn export_pptx_markdown(
     Ok(pptx_edit::structured::export_pptx_markdown(bytes, options)?)
 }
 
+/// Exports PPTX bytes as Markdown using the smaller supplied byte limit.
+pub fn export_pptx_markdown_with_options(
+    bytes: &[u8],
+    options: &PptxExportOptions,
+    markdown_options: &PptxMarkdownOptions,
+) -> Result<PptxMarkdownContent> {
+    Ok(pptx_edit::structured::export_pptx_markdown_with_options(
+        bytes,
+        options,
+        markdown_options,
+    )?)
+}
+
 /// Renders structured content as Markdown.
 pub fn render_pptx_markdown(
     content: &PptxStructuredContent,
-    options: &pptx_edit::structured::PptxMarkdownOptions,
+    options: &PptxMarkdownOptions,
 ) -> Result<PptxMarkdownContent> {
     Ok(pptx_edit::structured::render_pptx_markdown(
         content, options,

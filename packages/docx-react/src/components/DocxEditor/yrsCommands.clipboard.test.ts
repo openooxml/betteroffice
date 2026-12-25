@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { createYrsSession, type YrsSession } from '@betteroffice/docx/yrs';
+import { makeDocx } from '../../../../docx/src/yrs/__fixtures__/structureKeptDocx';
 import {
   yrsCellStory,
+  yrsHyperlinkAtSelection,
   yrsSelectedText,
   yrsSelectionPlainText,
   yrsTableSelectionRange,
@@ -247,4 +249,20 @@ test('a cell holding a break or a quote copies as one quoted field', async () =>
     head: { ...table, row: 1, column: 1 },
   });
   expect(yrsSelectionPlainText(session)).toBe('"a\nz"\t"b ""x"""\nc\td');
+});
+
+test('a contents line gives its page number to the link dialog and to the selected text', async () => {
+  const session = await createYrsSession();
+  sessions.push(session);
+  const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  session.openDocx(makeDocx(`<w:p><w:hyperlink w:anchor="One"><w:r><w:t>Intro</w:t></w:r><w:r><w:tab/></w:r>${mark('begin')}` +
+    `<w:r><w:instrText> PAGEREF One \\h </w:instrText></w:r>${mark('separate')}<w:r><w:t>123</w:t></w:r>${mark('end')}</w:hyperlink></w:p>`), true);
+  const { paraId } = session.paragraphs('body')[0]!;
+  const at = (offset: number) => ({ story: 'body', paraId, offset });
+  session.setSelection(at(2));
+  expect(yrsHyperlinkAtSelection(session)).toEqual({
+    href: '#One', text: 'Intro\t123', range: { story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 7 } },
+  });
+  session.setSelection(at(3), at(7));
+  expect(yrsSelectedText(session)).toBe('ro\t123');
 });

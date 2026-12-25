@@ -22,6 +22,95 @@ fn time_serial(secs: f64) -> f64 {
 }
 
 #[test]
+fn months_beside_a_day_use_the_genitive_in_long_dates() {
+    let conventions: FormatConventions = serde_json::from_value(serde_json::json!({
+        "decimal": ",", "group": " ", "dates": {
+            "language": "ru", "shortDate": "dd.mm.yyyy", "longDate": "d mmmm yyyy", "time": "h:mm:ss",
+            "months": vec!["февраль"; 12], "monthsGenitive": vec!["февраля"; 12]
+        }
+    }))
+    .unwrap();
+    for (code, expected) in [
+        ("[$-F800]", "1 февраля 2026"),
+        ("[$-FC19]d mmmm yyyy", "1 февраля 2026"),
+        ("[$-419]mmmm yyyy", "февраль 2026"),
+        ("mmmm", "февраль"),
+        ("[$-FC22]d mmmm", "1 February"),
+    ] {
+        let formatted =
+            format_value_with_separators(&num(46054.0), code, DateSystem::V1900, &conventions);
+        assert_eq!(formatted.text, expected, "{code}");
+    }
+}
+
+#[test]
+fn language_tags_find_the_region_names() {
+    for (language, tag, own) in [
+        ("mk", "42F", true),
+        ("hi", "439", true),
+        ("ms", "43E", true),
+        ("nb", "414", true),
+        ("no", "414", true),
+        ("no", "no-NO", true),
+        ("nb", "no-NO", true),
+        ("nn", "814", true),
+        ("nn", "7814", true),
+        ("lb", "46E", true),
+        ("hr", "101A", true),
+        ("sr", "241A", true),
+        ("bs", "141A", true),
+        ("fil", "464", true),
+        ("ceb", "ceb-PH", true),
+        ("ceb", "FFFF", false),
+        ("sr", "41A", false),
+        ("mk", "FFFF", false),
+        ("mk", "42E", false),
+    ] {
+        let conventions: FormatConventions = serde_json::from_value(serde_json::json!({
+            "decimal": ",", "group": ".", "dates": {
+                "language": language, "shortDate": "d.m.yyyy", "longDate": "d mmmm yyyy",
+                "time": "h:mm:ss", "months": vec!["name"; 12]
+            }
+        }))
+        .unwrap();
+        let code = format!("[$-{tag}]mmmm");
+        let shown =
+            format_value_with_separators(&num(46054.0), &code, DateSystem::V1900, &conventions);
+        let expected = if own { "name" } else { "February" };
+        assert_eq!(shown.text, expected, "{language} {tag}");
+    }
+}
+
+#[test]
+fn regional_date_tokens_preserve_literals_and_layout() {
+    let conventions: FormatConventions = serde_json::from_value(serde_json::json!({
+        "decimal": ",", "group": ".", "dates": {
+            "language": "de", "shortDate": "d. m. yyyy.", "longDate": "dddd d mmmm",
+            "time": "hh:mm:ss", "months": vec!["Äpfel"; 12],
+            "weekdays": vec!["Sonntag"; 7], "weekdaysShort": vec!["So"; 7]
+        }
+    }))
+    .unwrap();
+    let render =
+        |code| format_value_with_separators(&num(46054.0), code, DateSystem::V1900, &conventions);
+    for (code, expected) in [
+        ("[$-de-DE]ddd mmmmm", "So Ä"),
+        ("[$-807]dddd mmmm", "Sonntag Äpfel"),
+        ("[$-en-GB]dddd mmmm", "Sunday February"),
+        ("[$-FFFF]ddd mmmmm", "Sun F"),
+        (r#"d/m"/"yyyy"#, "1. 2/2026"),
+        ("d-m.yyyy h:mm am/pm", "1-2.2026 12:00 am"),
+    ] {
+        assert_eq!(render(code).text, expected, "{code}");
+    }
+    let formatted = render("[Red][>0]_([$-F800]yyyy*x_);0");
+    assert_eq!(formatted.text, " Sonntag 1 Äpfel ");
+    assert_eq!(formatted.color.as_deref(), Some("#FF0000"));
+    assert_eq!(formatted.layout.len(), 3);
+    assert_eq!(formatted.layout[1].offset, " Sonntag 1 Äpfel".len());
+}
+
+#[test]
 fn implied_currency_and_accounting_codes() {
     let codes = [
         (5, r##""$"#,##0_);("$"#,##0)"##),
@@ -190,7 +279,10 @@ fn builtin_table_ids() {
     assert_eq!(builtin_format_code(40), Some("#,##0.00;[Red](#,##0.00)"));
     assert_eq!(builtin_format_code(45), Some("mm:ss"));
     assert_eq!(builtin_format_code(46), Some("[h]:mm:ss"));
-    assert_eq!(builtin_format_code(47), Some("mmss.0"));
+    let elapsed = builtin_format_code(47).unwrap();
+    assert_eq!(elapsed, "mm:ss.0");
+    let shown = format_value(&num(1812.5 / 86400.0), elapsed, DateSystem::V1900);
+    assert_eq!(shown.text, "30:12.5");
     assert_eq!(builtin_format_code(48), Some("##0.0E+0"));
     assert_eq!(builtin_format_code(49), Some("@"));
     assert_eq!(builtin_format_code(5), Some(r##""$"#,##0_);("$"#,##0)"##));
@@ -855,4 +947,179 @@ fn concurrent_callers_agree_with_a_single_threaded_render() {
             });
         }
     });
+}
+
+#[test]
+fn number_separators_only_change_numeric_tokens() {
+    let de = NumberSeparators {
+        decimal: ',',
+        group: '.',
+    };
+    for (number, code, us, expected) in [
+        (2135.0, "#,##0.00 [$€-407]", "2,135.00 €", "2.135,00 €"),
+        (2135.0, "#,##0.00 [$€-de-DE]", "2,135.00 €", "2.135,00 €"),
+        (2135.5, "General", "2135.5", "2135,5"),
+        (1.25e12, "General", "1.25E+12", "1,25E+12"),
+        (-2135.0, "#,##0.00;(#,##0.00)", "(2,135.00)", "(2.135,00)"),
+        (-2135.0, "#,##0.00", "-2,135.00", "-2.135,00"),
+        (0.125, "0.00%", "12.50%", "12,50%"),
+        (1230.0, "0.00E+00", "1.23E+03", "1,23E+03"),
+        (1234.5, "#,##0 ?/?", "1,234 1/2", "1.234 1/2"),
+        (2135.0, r#"0,.00" kg.,""#, "2.14 kg.,", "2,14 kg.,"),
+        (1.0, "dd.mm.yyyy", "01.01.1900", "01.01.1900"),
+    ] {
+        let render = |sep: NumberSeparators| {
+            format_value_with_separators(&num(number), code, DateSystem::V1900, &sep.into())
+        };
+        assert_eq!(render(de).text, expected, "{code}");
+        assert_eq!(render(NumberSeparators::default()).text, us, "{code}");
+        assert_eq!(fv(number, code), us);
+    }
+    let fr = NumberSeparators {
+        decimal: ',',
+        group: '\u{202f}',
+    };
+    let result =
+        format_value_with_separators(&num(1234.5), "#,##0.00_)", DateSystem::V1900, &fr.into());
+    assert_eq!(result.text, "1\u{202f}234,50 ");
+    assert_eq!(result.layout[0].offset, "1\u{202f}234,50".len());
+}
+
+#[test]
+fn renders_output_agrees_with_format_value_for_every_builtin_code() {
+    let values = [
+        CellValue::Empty,
+        num(0.0),
+        num(1.0),
+        num(-1.0),
+        num(0.5),
+        num(0.001),
+        num(-0.001),
+        num(1234.5678),
+        num(1e20),
+        num(f64::NAN),
+        CellValue::Text {
+            value: String::new(),
+        },
+        CellValue::Text {
+            value: "abc".into(),
+        },
+        CellValue::Bool { value: true },
+        CellValue::Error {
+            value: ErrorValue::Div0,
+        },
+    ];
+    let codes: Vec<String> = (0u16..=49)
+        .filter_map(|id| builtin_format_code(id).map(str::to_string))
+        .chain(
+            [
+                "",
+                "General",
+                ";;;",
+                "#",
+                "0",
+                "#.##",
+                "%",
+                "[Red]%",
+                "%;%;%",
+                "0;%",
+                "%%",
+                "%@",
+                "%0",
+                "# ?/?",
+                "0.00E+00",
+                "\"x\"@",
+                "@",
+                "\"x\";\"y\";\"z\";\"w\"",
+                "[Red]@",
+                "[Red]",
+                "\"-\";\"-\";\"-\"",
+                "#,##0;(#,##0);\"-\"",
+                "0.00;[Red]-0.00",
+                "_(* #,##0_);_(* (#,##0);_(* \"-\"_);_(@_)",
+                "m/d/yy",
+                "h:mm:ss",
+                "#.#?",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        )
+        .collect();
+    for code in &codes {
+        for value in &values {
+            let formatted = format_value(value, code, DateSystem::V1900);
+            let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
+            assert_eq!(
+                renders_output(value, code, DateSystem::V1900, None),
+                expected,
+                "code {code:?} value {value:?} -> {:?}",
+                formatted.text
+            );
+        }
+    }
+}
+
+#[test]
+fn renders_output_agrees_with_format_value_for_every_token_class() {
+    let tokens = [
+        "0", "#", "?", ".", "#.##", "#,##0", "#,", ",", "%", "\"x\"", "\"\"", "\\x", "_x", "*x",
+        "@", "General", "E+", "E-", "?/?", "?/8", "# ?/?", "#/#", "/", "yy", "mm", "dd", "hh",
+        "h:mm", "ss", "[h]", "AM/PM", "ss.000", "[Red]", "[>0]", "[$-409]", "[$$-409]", "[$-F800]",
+        "[$-F400]", "\"x", "[", "\\", "_", "*",
+    ];
+    let values = [
+        num(0.0),
+        num(-0.0),
+        num(0.004),
+        num(-0.004),
+        num(0.5),
+        num(1.0),
+        num(-1.0),
+        num(1234.5),
+        num(3e6),
+        num(1e20),
+        num(f64::NAN),
+        CellValue::Text {
+            value: String::new(),
+        },
+        CellValue::Text {
+            value: "abc".into(),
+        },
+        CellValue::Empty,
+        CellValue::Bool { value: true },
+        CellValue::Error {
+            value: ErrorValue::Div0,
+        },
+    ];
+    let region: FormatConventions = serde_json::from_value(serde_json::json!({
+        "decimal": ",", "group": ".", "dates": {
+            "language": "de", "shortDate": "dd.mm.yyyy", "longDate": "dddd, d. mmmm yyyy",
+            "time": "hh:mm:ss"
+        }
+    }))
+    .unwrap();
+    let check = |code: &str| {
+        for value in &values {
+            for ds in [DateSystem::V1900, DateSystem::V1904] {
+                for conventions in [&FormatConventions::default(), &region] {
+                    let formatted = format_value_with_separators(value, code, ds, conventions);
+                    let expected = !(formatted.text.is_empty() && formatted.layout.is_empty());
+                    assert_eq!(
+                        renders_output(value, code, ds, conventions.dates.as_deref()),
+                        expected,
+                        "code {code:?} value {value:?} date system {ds:?} -> {:?}",
+                        formatted.text
+                    );
+                }
+            }
+        }
+    };
+    for first in tokens {
+        check(first);
+        for second in tokens {
+            for prefix in ["", "0;", "0;0;", "0;0;0;"] {
+                check(&format!("{prefix}{first}{second}"));
+            }
+        }
+    }
 }

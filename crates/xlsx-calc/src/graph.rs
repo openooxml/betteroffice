@@ -10,7 +10,8 @@ pub use builder::DepGraphBuilder;
 #[doc(hidden)]
 pub use snapshot::SnapshotGraphBuilder;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use xlsx_model::{
@@ -23,6 +24,27 @@ use crate::eval::{ParseCache, parse_cached, parse_definition_cached};
 use crate::functions::Func;
 use crate::parser::Expr;
 use crate::reference::table_rect;
+
+/// bytes a case-folded lookup copies onto the stack before it allocates.
+const FOLDED_STACK: usize = 64;
+
+/// runs `f` with `name` lowercased the same way the graph's maps are keyed,
+/// without allocating when the name is short and ASCII. names are folded into
+/// a stack buffer; anything else (long, or non-ASCII where `to_lowercase` can
+/// change the byte length) allocates.
+fn with_folded<R>(name: &str, f: impl FnOnce(&str) -> R) -> R {
+    let bytes = name.as_bytes();
+    if name.is_ascii() && bytes.len() <= FOLDED_STACK {
+        let mut buf = [0u8; FOLDED_STACK];
+        for (slot, byte) in buf.iter_mut().zip(bytes) {
+            *slot = byte.to_ascii_lowercase();
+        }
+        if let Ok(key) = std::str::from_utf8(&buf[..bytes.len()]) {
+            return f(key);
+        }
+    }
+    f(&name.to_lowercase())
+}
 
 /// a formula cell, normalized so `$`-anchoring never splits a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -76,8 +98,8 @@ pub struct DepGraph {
     /// array anchors whose result fills more than their own cell: a formula
     /// reading anywhere in that rectangle depends on the anchor.
     spills: HashMap<NodeKey, CellRange>,
-    /// the same rectangles grouped by sheet, for scanning them per read range.
-    spills_by_sheet: HashMap<SheetId, Vec<(NodeKey, CellRange)>>,
+    /// the same rectangles grouped by sheet, indexed on first read.
+    spills_by_sheet: HashMap<SheetId, SheetSpills>,
     /// parsed formula text -> ast, shared with recalc eval so each formula
     /// parses once across graph construction and every subsequent recalc.
     asts: ParseCache,
@@ -92,6 +114,126 @@ pub struct DepGraph {
     /// formula. an entry outlives a value typed over the formula, so undoing
     /// that brings the answer back.
     answered: std::sync::Mutex<HashMap<NodeKey, Answer>>,
+}
+
+/// a read takes each rectangle at the first column they share. wide rectangles
+/// are filed only at their start and checked separately for reads starting later.
+#[derive(Debug, Default)]
+struct SpillIndex {
+    covering: BTreeMap<ColId, Vec<SpillEntry>>,
+    opening: BTreeMap<ColId, Vec<SpillEntry>>,
+    wide: Vec<(CellRange, SpillEntry)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpillEntry {
+    pub(crate) anchor: (SheetId, RowId, ColId),
+    first: RowId,
+    last: RowId,
+    /// the largest `last` of the entries of the column up to this one.
+    through: RowId,
+}
+
+/// what a read touches: one rectangle, or a run of a column's entries.
+pub(crate) enum SpillRead<'a> {
+    One(&'a SpillEntry),
+    Run(ColId, &'a [SpillEntry], std::ops::Range<usize>),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SPILL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static READER_CHECKS: std::cell::RefCell<ReaderChecks> = Default::default();
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ReaderChecks {
+    pub(crate) probes: usize,
+    pub(crate) names: usize,
+    pub(crate) indexed: HashSet<SheetId>,
+}
+
+impl SpillEntry {
+    pub(crate) fn first(&self) -> RowId {
+        #[cfg(test)]
+        SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+        self.first
+    }
+}
+
+impl SpillIndex {
+    fn build(rectangles: &[(NodeKey, CellRange)]) -> Self {
+        let mut index = Self::default();
+        for &(at, range) in rectangles {
+            let spill = SpillEntry {
+                anchor: (at.sheet, at.row, at.col),
+                first: range.start.row,
+                last: range.end.row,
+                through: range.end.row,
+            };
+            let start = range.start.col;
+            index.opening.entry(start).or_default().push(spill);
+            let last = if range.end.col - start >= 64 {
+                index.wide.push((range, spill));
+                start
+            } else {
+                range.end.col
+            };
+            for col in start..=last {
+                index.covering.entry(col).or_default().push(spill);
+            }
+        }
+        index.wide.sort_unstable_by_key(|(rect, _)| rect.start.col);
+        let covering = index.covering.values_mut();
+        for column in covering.chain(index.opening.values_mut()) {
+            column.sort_unstable_by_key(|s| (s.first, s.anchor));
+            let mut through = 0;
+            for spill in column {
+                through = through.max(spill.last);
+                spill.through = through;
+            }
+        }
+        index
+    }
+
+    fn reads(&self, range: CellRange) -> impl Iterator<Item = SpillRead<'_>> {
+        use std::ops::Bound::{Excluded, Included};
+
+        let first = self.covering.get_key_value(&range.start.col);
+        let later = (Excluded(range.start.col), Included(range.end.col));
+        let columns = first.into_iter().chain(self.opening.range(later));
+        let runs = columns.flat_map(move |(&col, entries)| {
+            let first = entries.partition_point(|s| s.first() < range.start.row);
+            let last = entries.partition_point(|s| s.first() <= range.end.row);
+            let run = match &entries[first..last] {
+                [] => None,
+                [one] => Some(SpillRead::One(one)),
+                _ => Some(SpillRead::Run(col, entries, first..last)),
+            };
+            let earlier = entries[..first]
+                .iter()
+                .rev()
+                .take_while(move |s| {
+                    #[cfg(test)]
+                    SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+                    s.through >= range.start.row
+                })
+                .filter(move |s| s.last >= range.start.row)
+                .map(SpillRead::One);
+            run.into_iter().chain(earlier)
+        });
+        let wide = self.wide.partition_point(|(rect, _)| {
+            #[cfg(test)]
+            SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+            rect.start.col < range.start.col
+        });
+        runs.chain(self.wide[..wide].iter().filter_map(move |(rect, spill)| {
+            #[cfg(test)]
+            SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+            rect.overlaps(&range).then_some(SpillRead::One(spill))
+        }))
+    }
 }
 
 /// what a recalc wrote for a formula with no value of excel's to keep.
@@ -135,25 +277,36 @@ const MAX_RANGE_BANDS: u32 = 16;
 const BLOCK_COLUMNS: u32 = 16;
 const MAX_TALL_BLOCKS: u32 = 64;
 
-#[derive(Debug, Default)]
-struct SheetEdges {
-    edges: Vec<(CellRange, NodeKey)>,
-    index: OnceLock<Box<ReaderLookup>>,
+type SheetEdges = IndexedEdges<(CellRange, NodeKey), ReaderLookup>;
+type SheetSpills = IndexedEdges<(NodeKey, CellRange), SpillIndex>;
+
+#[derive(Debug)]
+struct IndexedEdges<E, I> {
+    edges: Vec<E>,
+    index: OnceLock<Box<I>>,
 }
 
-impl SheetEdges {
-    fn edges_mut(&mut self) -> &mut Vec<(CellRange, NodeKey)> {
+impl<E, I> Default for IndexedEdges<E, I> {
+    fn default() -> Self {
+        Self {
+            edges: Vec::new(),
+            index: OnceLock::new(),
+        }
+    }
+}
+
+impl<E, I> IndexedEdges<E, I> {
+    fn edges_mut(&mut self) -> &mut Vec<E> {
         self.index.take();
         &mut self.edges
     }
 
-    fn lookup(&self) -> &ReaderLookup {
-        self.index
-            .get_or_init(|| Box::new(ReaderLookup::build(&self.edges)))
+    fn lookup(&self, build: fn(&[E]) -> I) -> &I {
+        self.index.get_or_init(|| Box::new(build(&self.edges)))
     }
 }
 
-impl PartialEq for SheetEdges {
+impl<E: PartialEq, I> PartialEq for IndexedEdges<E, I> {
     fn eq(&self, other: &Self) -> bool {
         self.edges == other.edges
     }
@@ -163,6 +316,14 @@ pub(crate) struct ReaderIndex<'g> {
     graph: &'g DepGraph,
     sheet: SheetId,
     lookup: Option<&'g ReaderLookup>,
+    remaining: Option<Box<Remaining>>,
+}
+
+#[derive(Default)]
+struct Remaining {
+    lists: HashMap<(u32, u32), Vec<usize>>,
+    wide: Option<Vec<usize>>,
+    named: HashSet<usize>,
 }
 
 /// the reverse edges into one sheet by cell: single-cell reads by address,
@@ -170,6 +331,7 @@ pub(crate) struct ReaderIndex<'g> {
 /// the columns or column blocks of all but the widest.
 #[derive(Debug, Default)]
 struct ReaderLookup {
+    edge_count: usize,
     cells: HashMap<(RowId, ColId), Vec<NodeKey>>,
     bands: HashMap<u32, Vec<(CellRange, NodeKey)>>,
     tall: Vec<(CellRange, NodeKey)>,
@@ -191,9 +353,42 @@ impl ReaderIndex<'_> {
             lookup.dependents_of(cell, out);
         }
     }
+
+    /// readers in any order. `once` skips tall edges already returned by
+    /// the index. fallback scans always return every matching edge.
+    pub(crate) fn dependents_in_any_order(
+        &mut self,
+        cell: CellRef,
+        once: bool,
+        out: &mut Vec<(SheetId, CellRef)>,
+    ) {
+        let Some(lookup) = self.lookup else {
+            return;
+        };
+        let at = NodeKey::new(self.sheet, cell);
+        let remaining = (once && !lookup.tall.is_empty())
+            .then(|| self.remaining.get_or_insert_default().as_mut());
+        let Some(&spill) = self.graph.spills.get(&at) else {
+            if remaining.is_some() {
+                lookup.spill_readers(at, CellRange::new(cell, cell), remaining, out);
+            } else {
+                lookup.dependents_of(cell, out);
+            }
+            return;
+        };
+        let rows = u64::from(spill.end.row - spill.start.row) + 1;
+        let cols = u64::from(spill.end.col - spill.start.col) + 1;
+        if rows * cols > lookup.edge_count as u64 || !spill.contains(cell) {
+            out.extend(self.graph.dependents_of(self.sheet, cell));
+        } else {
+            lookup.spill_readers(at, spill, remaining, out);
+        }
+    }
 }
 
 impl ReaderLookup {
+    // with two callers, size-optimised builds otherwise slow down the loop.
+    #[inline(always)]
     fn dependents_of(&self, cell: CellRef, out: &mut Vec<(SheetId, CellRef)>) {
         let target = CellRef::new(cell.row, cell.col);
         let band = cell.row / BAND_ROWS;
@@ -219,6 +414,91 @@ impl ReaderLookup {
             .filter(|(range, _)| range.contains(target));
         let nodes = readers.copied().chain(ranged.map(|&(_, node)| node));
         out.extend(nodes.map(|node| (node.sheet, node.cell())));
+    }
+
+    fn spill_readers(
+        &self,
+        anchor: NodeKey,
+        spill: CellRange,
+        remaining: Option<&mut Remaining>,
+        out: &mut Vec<(SheetId, CellRef)>,
+    ) {
+        let (start, end) = (spill.start, spill.end);
+        let matches = |range: CellRange, node: NodeKey| {
+            #[cfg(test)]
+            READER_CHECKS.with_borrow_mut(|checks| checks.probes += 1);
+            range.overlaps(&spill) && (node != anchor || range.contains(anchor.cell()))
+        };
+        let mut visit = |range, node: NodeKey| {
+            if matches(range, node) {
+                out.push((node.sheet, node.cell()));
+            }
+        };
+        for row in start.row..=end.row {
+            for col in start.col..=end.col {
+                #[cfg(test)]
+                READER_CHECKS.with_borrow_mut(|checks| checks.probes += 1);
+                let cell = CellRef::new(row, col);
+                for &node in self.cells.get(&(row, col)).into_iter().flatten() {
+                    visit(CellRange::new(cell, cell), node);
+                }
+            }
+        }
+        let first = (start.row / BAND_ROWS).saturating_sub(MAX_RANGE_BANDS - 1);
+        for band in first..=end.row / BAND_ROWS {
+            for &(range, node) in self.bands.get(&band).into_iter().flatten() {
+                visit(range, node);
+            }
+        }
+        let lists = [(&self.tall_columns, 1), (&self.tall_blocks, BLOCK_COLUMNS)];
+        if let Some(rest) = remaining {
+            let mut drain = |list: &mut Vec<usize>, wide: bool| {
+                list.retain(|&id| {
+                    let (range, node) = self.tall[id];
+                    if !matches(range, node) {
+                        return true;
+                    }
+                    // a multi-column edge can be filed under several columns or blocks.
+                    if wide || range.start.col == range.end.col || rest.named.insert(id) {
+                        out.push((node.sheet, node.cell()));
+                    }
+                    false
+                });
+            };
+            for (index, width) in lists {
+                for col in start.col / width..=end.col / width {
+                    let Some(ids) = index.get(&col) else {
+                        continue;
+                    };
+                    #[cfg(test)]
+                    READER_CHECKS.with_borrow_mut(|checks| {
+                        checks.indexed.insert(anchor.sheet);
+                    });
+                    let list = rest
+                        .lists
+                        .entry((width, col))
+                        .or_insert_with(|| ids.clone());
+                    drain(list, false);
+                }
+            }
+            drain(rest.wide.get_or_insert_with(|| self.wide.clone()), true);
+            return;
+        }
+        for (index, width) in lists {
+            let first = start.col / width;
+            for col in first..=end.col / width {
+                for &id in index.get(&col).into_iter().flatten() {
+                    let (range, node) = self.tall[id];
+                    if col == first || col == range.start.col / width {
+                        visit(range, node);
+                    }
+                }
+            }
+        }
+        for &id in &self.wide {
+            let (range, node) = self.tall[id];
+            visit(range, node);
+        }
     }
 }
 
@@ -431,13 +711,13 @@ impl DepGraph {
                     | Expr::ColumnRange { sheet, .. }
                     | Expr::RowRange { sheet, .. } => {
                         if let Some(name) = sheet {
-                            let id = self.names.get(&name.to_lowercase()).copied();
+                            let id = with_folded(name, |key| self.names.get(key)).copied();
                             resolution.bindings.push(SheetBinding::Sheet(id));
                         }
                     }
                     Expr::Name { scope, name } => {
                         if let Some(scope) = scope {
-                            let id = self.names.get(&scope.to_lowercase()).copied();
+                            let id = with_folded(scope, |key| self.names.get(key)).copied();
                             resolution.bindings.push(SheetBinding::Sheet(id));
                         }
                         let bound = self.defined_name_index(owner, scope, name);
@@ -492,6 +772,23 @@ impl DepGraph {
     /// re-index the spill rectangles from the workbook's current extents, which
     /// recalc moves as results grow and shrink.
     pub fn refresh_spills(&mut self, wb: &Workbook) {
+        let mut sheets = self.spills_by_sheet.values();
+        if sheets.any(|s| s.index.get().is_some()) {
+            let mut count = 0;
+            let unchanged = wb.sheets.iter().enumerate().all(|(i, sheet)| {
+                sheet.array_formulas().all(|(anchor, range)| {
+                    let at = NodeKey::new(SheetId(i as u32), anchor);
+                    let Some(old) = self.spills.get(&at) else {
+                        return range.start == range.end || !self.deps.contains_key(&at);
+                    };
+                    count += 1;
+                    *old == range
+                })
+            });
+            if unchanged && count == self.spills.len() {
+                return;
+            }
+        }
         self.spills.clear();
         self.spills_by_sheet.clear();
         for (index, sheet) in wb.sheets.iter().enumerate() {
@@ -526,12 +823,33 @@ impl DepGraph {
             self.spills_by_sheet
                 .entry(key.sheet)
                 .or_default()
+                .edges_mut()
                 .push((key, range));
         }
     }
 
-    /// array anchors on `sheet` whose rectangle a read of `range` touches, so
-    /// the reader is ordered after the anchor that fills those cells.
+    pub(crate) fn sheet_spills(
+        &self,
+        sheet: SheetId,
+    ) -> impl ExactSizeIterator<Item = (CellRef, CellRange)> {
+        let spills = self.spills_by_sheet.get(&sheet);
+        let entries = spills.map(|s| s.edges.as_slice()).unwrap_or_default();
+        entries.iter().map(|(at, range)| (at.cell(), *range))
+    }
+
+    /// each array anchor on `sheet` whose rectangle a read of `range` touches, once.
+    pub(crate) fn spill_reads(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+    ) -> impl Iterator<Item = SpillRead<'_>> {
+        self.spills_by_sheet
+            .get(&sheet)
+            .into_iter()
+            .flat_map(move |s| s.lookup(SpillIndex::build).reads(range))
+    }
+
+    #[cfg(test)]
     pub(crate) fn spill_sources(
         &self,
         sheet: SheetId,
@@ -540,8 +858,11 @@ impl DepGraph {
         self.spills_by_sheet
             .get(&sheet)
             .into_iter()
-            .flatten()
-            .filter(move |(_, spill)| spill.overlaps(&range))
+            .flat_map(|s| &s.edges)
+            .filter(move |(_, spill)| {
+                SPILL_CHECKS.set(SPILL_CHECKS.get() + 1);
+                spill.overlaps(&range)
+            })
             .map(|(anchor, _)| (anchor.sheet, anchor.cell()))
     }
 
@@ -570,7 +891,7 @@ impl DepGraph {
         self.spills_by_sheet
             .get(&sheet)
             .into_iter()
-            .flatten()
+            .flat_map(|s| &s.edges)
             .any(|(_, spill)| spill.start != spill.end && spill.overlaps(&range))
     }
 
@@ -615,6 +936,8 @@ impl DepGraph {
             .into_iter()
             .flat_map(|sheet| &sheet.edges)
             .filter(move |(range, node)| {
+                #[cfg(test)]
+                READER_CHECKS.with_borrow_mut(|checks| checks.probes += 1);
                 range.contains(target)
                     || (*node != anchor && spill.is_some_and(|spill| range.overlaps(&spill)))
             })
@@ -624,17 +947,22 @@ impl DepGraph {
     /// an index over the reverse edges into `sheet` that answers
     /// [`Self::dependents_of`] without scanning every edge of the sheet.
     pub(crate) fn reader_index(&self, sheet: SheetId) -> ReaderIndex<'_> {
+        let edges = self.by_sheet.get(&sheet);
         ReaderIndex {
             graph: self,
             sheet,
-            lookup: self.by_sheet.get(&sheet).map(SheetEdges::lookup),
+            lookup: edges.map(|s| s.lookup(ReaderLookup::build)),
+            remaining: None,
         }
     }
 }
 
 impl ReaderLookup {
     fn build(edges: &[(CellRange, NodeKey)]) -> Self {
-        let mut index = Self::default();
+        let mut index = Self {
+            edge_count: edges.len(),
+            ..Self::default()
+        };
         for &(range, node) in edges {
             let (first, last) = (range.start.row / BAND_ROWS, range.end.row / BAND_ROWS);
             if range.start.row == range.end.row && range.start.col == range.end.col {
@@ -683,7 +1011,7 @@ impl DepGraph {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .iter()
-            .filter(|(key, _)| self.deps.contains_key(key))
+            .filter(|(key, _)| self.deps.contains_key(*key))
             .map(|(key, gap)| UnevaluatedCell {
                 sheet: key.sheet,
                 cell: key.cell(),
@@ -932,8 +1260,8 @@ impl DepGraph {
     }
 
     fn is_sheet_span(&self, owner: SheetId, first: &str, last: &str) -> bool {
-        self.names.contains_key(&first.to_lowercase())
-            && self.names.contains_key(&last.to_lowercase())
+        with_folded(first, |key| self.names.contains_key(key))
+            && with_folded(last, |key| self.names.contains_key(key))
             && self.defined_name(owner, first).is_none()
     }
 
@@ -991,9 +1319,10 @@ impl DepGraph {
             }
         }
         self.volatile.remove(&key);
-        self.spills.remove(&key);
-        if let Some(anchors) = self.spills_by_sheet.get_mut(&key.sheet) {
-            anchors.retain(|(anchor, _)| *anchor != key);
+        if self.spills.remove(&key).is_some()
+            && let Some(anchors) = self.spills_by_sheet.get_mut(&key.sheet)
+        {
+            anchors.edges_mut().retain(|(anchor, _)| *anchor != key);
         }
     }
 
@@ -1020,7 +1349,7 @@ impl DepGraph {
         let mut uses = Vec::new();
         push_table_uses(expr, &mut uses);
         for (name, spec) in uses {
-            let Some(table) = self.tables.get(&name.to_lowercase()) else {
+            let Some(table) = with_folded(name, |key| self.tables.get(key)) else {
                 continue;
             };
             let Ok(range) = table_rect(table, spec, Some(owner.cell())) else {
@@ -1049,7 +1378,7 @@ impl DepGraph {
         for (sheet, range) in references(expr) {
             let sid = match sheet {
                 None => owner,
-                Some(name) => match self.names.get(&name.to_lowercase()) {
+                Some(name) => match with_folded(&name, |key| self.names.get(key)) {
                     Some(id) => *id,
                     None => continue,
                 },
@@ -1132,7 +1461,7 @@ impl DepGraph {
         name: &str,
     ) -> Option<(SheetId, usize)> {
         let lookup_sheet = match scope {
-            Some(scope) => *self.names.get(&scope.to_lowercase())?,
+            Some(scope) => *with_folded(scope, |key| self.names.get(key))?,
             None => owner,
         };
         let normalized = name.to_ascii_lowercase();
@@ -1540,6 +1869,28 @@ mod tests {
     }
 
     #[test]
+    fn with_folded_matches_to_lowercase() {
+        let mixed = "Ab".repeat(100);
+        for name in [
+            "",
+            "A",
+            &mixed[..63],
+            &mixed[..64],
+            &mixed[..65],
+            mixed.as_str(),
+            "Sheet 12.Q4_Total",
+            "İstanbul",
+            "K",
+            "ẞ",
+            "ΑΣ",
+            "年度",
+        ] {
+            let folded = with_folded(name, str::to_owned);
+            assert_eq!(folded, name.to_lowercase(), "{name:?}");
+        }
+    }
+
+    #[test]
     fn reader_index_answers_like_the_edge_scan() {
         let mut wb = wb2();
         let sheet = wb.sheet_mut(SheetId(0)).unwrap();
@@ -1557,21 +1908,50 @@ mod tests {
             ("D2", "SUM(A1:A256)"),
             ("D3", "SUM(A1:A257)"),
             ("D4", "SUM($A$33:$B$48)"),
+            ("D5", "SUM(A1:H300)+SUM(A1:AX300)+SUM(1:300)"),
+            ("D6", "SUM(BL1:BR300)+SUM(A290:A301)+A300"),
+            (
+                "D7",
+                "SUM(O1:T300)+SUM(Q1:V300)+SUM(Q1:BA300)+SUM(AG1:BL300)",
+            ),
         ] {
             sheet.set_cell(a1(cell), formula_cell(formula));
         }
-        wb.sheet_mut(SheetId(1))
-            .unwrap()
-            .set_cell(a1("B1"), formula_cell("Sheet1!A16+Sheet1!A2:B2"));
+        for height in 1..=8 {
+            for width in 1..=8 {
+                let row = height * 8 + width;
+                let at = CellRef::new(row, 1);
+                let start = CellRef::new(row - height / 2, u32::from(width == 1));
+                let end = CellRef::new(start.row + height - 1, start.col + width - 1);
+                let r = row + 1;
+                let formula = format!("A{r}+B{r}+D{r}+SUM(B{r}:C{r})+SUM(C{r}:D{r})");
+                sheet.set_cell(at, formula_cell(&formula));
+                sheet.set_array_formula(at, CellRange::new(start, end));
+            }
+        }
+        for (at, range) in [
+            ("B80", "A80:BL80"),
+            ("B81", "A81:BR81"),
+            ("Q82", "Q82:BR82"),
+            ("A256", "A1:A300"),
+            ("A257", "A1:XFD1048576"),
+        ] {
+            sheet.set_cell(a1(at), formula_cell("A16"));
+            sheet.set_array_formula(a1(at), CellRange::parse_a1(range).unwrap());
+        }
+        wb.sheet_mut(SheetId(1)).unwrap().set_cell(
+            a1("B1"),
+            formula_cell("Sheet1!A16+Sheet1!A2:B2+Sheet1!BR81"),
+        );
         let g = DepGraph::build(&wb);
         for sheet in [SheetId(0), SheetId(1)] {
-            let index = g.reader_index(sheet);
+            let mut index = g.reader_index(sheet);
             for row in 0..320 {
-                for col in 0..4 {
+                for col in [0, 1, 2, 3, 16] {
                     let cell = CellRef::new(row, col);
                     let mut scanned: Vec<_> = g.dependents_of(sheet, cell).collect();
                     let mut indexed = Vec::new();
-                    index.dependents_of(cell, &mut indexed);
+                    index.dependents_in_any_order(cell, false, &mut indexed);
                     scanned.sort_by_key(|(s, c)| (*s, c.row, c.col));
                     indexed.sort_by_key(|(s, c)| (*s, c.row, c.col));
                     assert_eq!(indexed, scanned, "{sheet:?} {}", cell.to_a1());
@@ -1928,5 +2308,29 @@ mod tests {
                 .is_empty()
         );
         assert!(graph.volatile_cells().next().is_none());
+    }
+
+    #[test]
+    fn spill_index_is_lazy_and_tracks_rectangle_changes() {
+        let mut wb = wb2();
+        let s = SheetId(0);
+        let at = a1("A1");
+        let cell = CellRange::new(a1("B2"), a1("B2"));
+        let sheet = &mut wb.sheets[0];
+        sheet.set_cell(at, formula_cell("SEQUENCE(2,2)"));
+        sheet.set_array_formula(at, CellRange::new(at, cell.end));
+        let mut graph = DepGraph::build(&wb);
+        assert!(graph.spills_by_sheet[&s].index.get().is_none());
+        assert_eq!(graph.spill_reads(s, cell).count(), 1);
+        graph.refresh_spills(&wb);
+        assert!(graph.spills_by_sheet[&s].index.get().is_some());
+
+        wb.sheets[0].set_array_formula(at, CellRange::new(at, a1("B1")));
+        graph.refresh_spills(&wb);
+        assert_eq!(graph.spill_reads(s, cell).count(), 0);
+        let first = CellRange::new(at, at);
+        assert_eq!(graph.spill_reads(s, first).count(), 1);
+        graph.set_formula(s, at, None);
+        assert_eq!(graph.spill_reads(s, first).count(), 0);
     }
 }
