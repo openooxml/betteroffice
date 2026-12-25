@@ -294,13 +294,13 @@ describe('a line break and a comment reference inside a tracked change', () => {
     }
   });
 
-  it('a field and an equation inside a tracked insertion are not yet kept after typing elsewhere in the paragraph', async () => {
+  it('an equation inside a tracked insertion is kept, and a field is not yet, after typing elsewhere in the paragraph', async () => {
     const source = paragraph(tracked(INS, `${t('left')}${SIMPLE_FIELD}${MATH}${t('right')}`));
     const xml = part(await typedAndSaved(docx(source), 'X'), 'word/document.xml');
     expect(render(body(xml))).toBe('XHeadleftright tail');
     expect(trackedContent(xml, INS).content).toBe('leftright');
     expect(count(xml, /<w:fldSimple\b/g)).toBe(0);
-    expect(count(xml, /<m:oMath\b/g)).toBe(0);
+    expect(xml).toContain(`${MATH}<w:r`);
   });
 });
 
@@ -357,7 +357,7 @@ describe('a hyperlink inside a tracked change', () => {
     expect(await saved(peer)).toEqual(['XHeadonelinktwo tail', 'onelinktwo', 1]);
   });
 
-  it('a formatting edit is saved and drops an equation inside a tracked insertion, as beside plain deleted text', async () => {
+  it('a formatting edit is saved and keeps an equation inside a tracked insertion, as beside plain deleted text', async () => {
     for (const deleted of [dt('gone'), link(DEL)]) {
       const session = await opened(docx(paragraph(`${tracked(DEL, deleted)}${tracked(INS, `${t('in')}${MATH}`)}`)));
       const { paraId } = session.paragraphs('body')[0]!;
@@ -365,7 +365,8 @@ describe('a hyperlink inside a tracked change', () => {
       const xml = part(await save(session), 'word/document.xml');
       expect(xml).toMatch(/<w:b\/><\/w:rPr><w:t\b[^>]*>Head<\/w:t>/);
       expect(trackedContent(xml, DEL).content).toBe(deleted === link(DEL) ? 'link' : 'gone');
-      expect(count(xml, /<m:oMath\b/g)).toBe(0);
+      expect(trackedContent(xml, INS).content).toBe('in');
+      expect(count(xml, /<m:oMath\b/g)).toBe(1);
     }
   });
 
