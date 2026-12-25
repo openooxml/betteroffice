@@ -540,6 +540,8 @@ fn what_cannot_be_grouped_is_refused_and_changes_nothing() {
     assert!(!session.can_undo());
 }
 
+const INK: &str = r#"<p:contentPart r:id="rId3"/>"#;
+
 #[test]
 fn what_cannot_be_ungrouped_without_a_visible_change_is_refused() {
     let stretched = PLAIN.replacen("cy=\"6000000\"", "cy=\"3000000\"", 1);
@@ -572,6 +574,20 @@ fn what_cannot_be_ungrouped_without_a_visible_change_is_refused() {
             existing_group(PLAIN, "", ALPHA)
                 .replace(r#"name="Old group""#, r#"name="Old group" hidden="1""#),
             "hidden",
+        ),
+        (
+            existing_group(PLAIN, "", &format!("{ALPHA}{INK}")),
+            "would be lost",
+        ),
+        (
+            existing_group(
+                PLAIN,
+                "",
+                &format!(
+                    r#"{ALPHA}<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14">{INK}</mc:Choice></mc:AlternateContent>"#
+                ),
+            ),
+            "would be lost",
         ),
     ];
     for (group, reason) in cases {

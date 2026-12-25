@@ -275,6 +275,10 @@ pub(crate) fn plan_ungroup(
             limits.effects,
             "has an effect of its own, which would be lost by ungrouping",
         ),
+        (
+            limits.omitted,
+            "holds a drawing that would be lost by ungrouping, such as ink",
+        ),
     ];
     if let Some((_, reason)) = blocked.iter().find(|(applies, _)| *applies) {
         return Err(refused(format!("{name:?} {reason}")));

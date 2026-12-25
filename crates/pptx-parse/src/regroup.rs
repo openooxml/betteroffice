@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::inventory::has_omitted_drawings;
 use crate::model::{PptxPackage, ShapeElements};
 use crate::slide_splice::collect_used;
 use crate::write::{
@@ -385,6 +386,8 @@ pub struct GroupingLimits {
     pub shared_fill: bool,
     /// Has an effect of its own, such as a shadow around the whole group.
     pub effects: bool,
+    /// Holds a drawing the model does not represent, such as ink.
+    pub omitted: bool,
 }
 
 /// Reads the [`GroupingLimits`] of a slide part's shapes.
@@ -415,11 +418,11 @@ impl GroupingReader {
                 shape = child_at(shape, step)?;
             }
         }
-        Some(read_limits(shape, alternate))
+        Some(read_limits(shape, alternate, self.elements))
     }
 }
 
-fn read_limits(shape: &XmlElement, alternate: bool) -> GroupingLimits {
+fn read_limits(shape: &XmlElement, alternate: bool, elements: ShapeElements) -> GroupingLimits {
     let locked = |name: &str| {
         non_visual(shape)
             .into_iter()
@@ -443,5 +446,6 @@ fn read_limits(shape: &XmlElement, alternate: bool) -> GroupingLimits {
                     && child.child_elements().next().is_some()
             })
         }),
+        omitted: shape.local_name() == "grpSp" && has_omitted_drawings(shape, elements),
     }
 }
