@@ -196,6 +196,15 @@ test('SmartArt in a group and in a copied slide answers for its own object', asy
       const back = await session.command(copy, 3, { kind: 'activateSlide', payload: { slideId: session.story.slideId } });
       const first = await session.command(back, 4, { kind: 'selectObject', payload: { ...press, frame: back.frame } });
       expect(first.selection).toMatchObject({ kind: 'object', shapeId: original });
+      const turned = await session.command(first, 5, { kind: 'invoke', payload: {
+        ...input, method: 'setShapeRotation', args: [session.story.slideId, original, 90] } });
+      expect(turned.outcomes[0]).toMatchObject(name === 'Group' ? { status: 'applied', committed: true }
+        : { status: 'refused', reason: 'invalid-payload', committed: false });
+      expect(turned.selection).toMatchObject({ kind: 'object', shapeId: original });
+      const again = await session.command(turned, 6, { kind: 'selectObject', payload: {
+        ...press, frame: turned.frame, ...(name === 'Group' ? { x: 330, y: 275 } : {}) } });
+      expect(again.outcomes[0]!.status).not.toBe('refused');
+      expect(again.selection).toMatchObject({ kind: 'object', shapeId: original });
     } finally { await session.dispose(); }
   }
 });
