@@ -13,6 +13,10 @@ pub(crate) fn digest(bytes: impl AsRef<[u8]>) -> sha2::digest::Output<Sha256> {
 }
 
 pub(crate) fn update(hasher: &mut Sha256, bytes: &[u8]) {
+    if bytes.len() <= PIECE {
+        hasher.update(bytes);
+        return;
+    }
     for piece in bytes.chunks(PIECE) {
         update_piece(hasher, piece);
     }
@@ -29,7 +33,17 @@ mod tests {
 
     #[test]
     fn pieces_hash_like_the_whole() {
-        for length in [0, 1, 63, 64, 65, PIECE - 1, PIECE, PIECE + 1, 3 * PIECE + 17] {
+        for length in [
+            0,
+            1,
+            63,
+            64,
+            65,
+            PIECE - 1,
+            PIECE,
+            PIECE + 1,
+            3 * PIECE + 17,
+        ] {
             let bytes: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
             assert_eq!(digest(&bytes), Sha256::digest(&bytes), "{length}");
         }

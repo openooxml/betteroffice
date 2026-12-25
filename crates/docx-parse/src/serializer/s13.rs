@@ -486,7 +486,8 @@ fn write_package(
             let original = package
                 .original_bytes(package.resolve_path(&part.part))
                 .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
-            if format!("{:x}", crate::sha256::digest(original)) != part.sha256.to_ascii_lowercase() {
+            if format!("{:x}", crate::sha256::digest(original)) != part.sha256.to_ascii_lowercase()
+            {
                 return Err(error(
                     PatchErrorCode::SourceDigestMismatch,
                     "source part digest differs",
@@ -561,7 +562,8 @@ fn write_package(
         let original = package
             .original_bytes(&package.document_path)
             .ok_or_else(|| save_error("section source part unavailable"))?;
-        if format!("{:x}", crate::sha256::digest(original)) != sections.sha256.to_ascii_lowercase() {
+        if format!("{:x}", crate::sha256::digest(original)) != sections.sha256.to_ascii_lowercase()
+        {
             return Err(save_error("section source digest mismatch").into());
         }
     }
@@ -779,7 +781,8 @@ fn write_package(
                         ordinals.part == path
                             && xml.contains("fldChar")
                             && source.is_some_and(|bytes| {
-                                format!("{:x}", crate::sha256::digest(bytes)) == ordinals.package_sha256
+                                format!("{:x}", crate::sha256::digest(bytes))
+                                    == ordinals.package_sha256
                             })
                     })
                     .map(|ordinals| ordinals.ordinals.as_slice());
@@ -4636,7 +4639,8 @@ fn build_source_patched_document_xml(
     sources: &S13SourceParagraphs,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    if format!("{:x}", crate::sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase() {
+    if format!("{:x}", crate::sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase()
+    {
         return Err(save_error(
             "the main document part is not the one the source paragraphs address",
         ));
