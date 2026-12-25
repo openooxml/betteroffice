@@ -117,7 +117,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
             let mut group = parse_plot_group(*chart, budget);
             if chart.local_name() == "pie3DChart" {
                 let view = |angle: &str| {
-                    let view = first_deep(chart_space, "view3D", 0)?;
+                    let view = child(child(chart_space, "chart")?, "view3D")?;
                     parse_number(val_attr(child(view, angle)))
                 };
                 group.pie_tilt = Some(view("rotX").unwrap_or(DEFAULT_PIE_TILT));

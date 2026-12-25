@@ -8330,6 +8330,10 @@ fn a_three_d_pie_without_an_elevation_has_the_one_of_office() {
         ("", 15.0),
         (r#"<c:view3D><c:perspective val="30"/></c:view3D>"#, 15.0),
         (r#"<c:view3D><c:rotX val="40"/></c:view3D>"#, 40.0),
+        (
+            r#"<c:extLst><c:ext><c:view3D><c:rotX val="70"/></c:view3D></c:ext></c:extLst>"#,
+            15.0,
+        ),
     ] {
         let part = format!(
             concat!(

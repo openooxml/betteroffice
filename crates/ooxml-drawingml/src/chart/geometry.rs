@@ -5214,20 +5214,33 @@ fn emit_pie<S: PlotSink + ?Sized>(
     // `PIE_WALL` high for each unit of radius.
     let tilt = group
         .and_then(|group| group.pie_tilt)
-        .filter(|tilt| tilt.is_finite())
+        .filter(|tilt| tilt.is_finite() && family.chart_type == "pie")
         .map(|tilt| tilt.clamp(10.0, 90.0).to_radians());
     let flat = tilt.map_or(1.0, fmath::sin);
     let wall = tilt.map_or(0.0, |tilt| PIE_WALL * fmath::cos(tilt));
+    let start = -std::f64::consts::FRAC_PI_2
+        + group
+            .and_then(|group| group.first_slice_angle)
+            .filter(|angle| angle.is_finite())
+            .unwrap_or(0.0)
+            .rem_euclid(360.0)
+            .to_radians();
     let flat_r = r;
     if tilt.is_some() {
-        let farthest = wedges
-            .iter()
-            .map(|(index, _)| series.explosion(*index))
-            .fold(0.0, f64::max);
         // With its side, a steep pie would be a little higher than a flat one.
-        let room = width.min(height / (flat + wall / 2.0));
-        r *= (room / width.min(height)).min(1.0);
-        r = r.min(room / 2.0 / (1.0 + farthest / 100.0));
+        let size = width.min(height);
+        r *= (width.min(height / (flat + wall / 2.0)) / size).min(1.0);
+        // A pulled-out slice stays in the chart.
+        let mut angle = start;
+        for (index, value) in &wedges {
+            let sweep = (value / total) * std::f64::consts::TAU;
+            let (sin, cos) = fmath::sin_cos(angle + sweep / 2.0);
+            let out = series.explosion(*index) / 100.0;
+            let across = 1.0 + out * cos.abs();
+            let down = flat * (1.0 + out * sin.abs()) + wall / 2.0;
+            r = r.min(width / 2.0 / across).min(height / 2.0 / down);
+            angle += sweep;
+        }
     }
     let depth = r * wall;
     let cx = x + width / 2.0;
@@ -5242,15 +5255,23 @@ fn emit_pie<S: PlotSink + ?Sized>(
     } else {
         0.0
     };
-    let start = -std::f64::consts::FRAC_PI_2
-        + group
-            .and_then(|group| group.first_slice_angle)
-            .filter(|angle| angle.is_finite())
-            .unwrap_or(0.0)
-            .rem_euclid(360.0)
-            .to_radians();
-    // Seen from straight above, rounding leaves a sliver of a wall.
-    if depth > 0.1 && wedges.len() <= MAX_DETAILED_PIE_SLICES {
+    // Varied slices arrive as points; a slice without one keeps the series' own
+    // fill.
+    let top = |index: usize, (ox, oy): (f64, f64), from: f64, to: f64| PlotOp::Path {
+        x: ox - r,
+        y: oy - r * flat,
+        w: r * 2.0,
+        h: r * 2.0 * flat,
+        commands: pie_wedge_path(ox, oy, r, inner_r, flat, from, to),
+        fill: series.point_color(index, index),
+        stroke: Some(PlotStroke {
+            color: CHART_BACKGROUND_COLOR.to_owned(),
+            width: 1.0,
+        }),
+    };
+    // On a tilted pie, a label is higher than much of its slice: all slices come
+    // before the labels.
+    if tilt.is_some() {
         let mut angle = start;
         let slices: Vec<_> = wedges
             .iter()
@@ -5270,16 +5291,22 @@ fn emit_pie<S: PlotSink + ?Sized>(
                 }
             })
             .collect();
-        for (slice, commands) in pie_walls(&slices, (r, flat), depth) {
-            ops.push(PlotOp::Path {
-                x: slice.center.0 - r,
-                y: slice.center.1 - r * flat,
-                w: r * 2.0,
-                h: r * 2.0 * flat + depth,
-                commands,
-                fill: shaded(&series.point_color(slice.index, slice.index)),
-                stroke: None,
-            });
+        // Seen from straight above, rounding leaves a sliver of a wall.
+        if depth > 0.1 && slices.len() <= MAX_DETAILED_PIE_SLICES {
+            for (slice, commands) in pie_walls(&slices, (r, flat), depth) {
+                ops.push(PlotOp::Path {
+                    x: slice.center.0 - r,
+                    y: slice.center.1 - r * flat,
+                    w: r * 2.0,
+                    h: r * 2.0 * flat + depth,
+                    commands,
+                    fill: shaded(&series.point_color(slice.index, slice.index)),
+                    stroke: None,
+                });
+            }
+        }
+        for slice in &slices {
+            ops.push(top(slice.index, slice.center, slice.from, slice.to));
         }
     }
     let mut angle = start;
@@ -5291,21 +5318,9 @@ fn emit_pie<S: PlotSink + ?Sized>(
             cx + offset * fmath::cos(middle),
             cy + offset * fmath::sin(middle) * flat,
         );
-        // Varied slices arrive as points; a slice without one keeps the
-        // series' own fill.
-        let color = series.point_color(index, index);
-        ops.push(PlotOp::Path {
-            x: ox - r,
-            y: oy - r * flat,
-            w: r * 2.0,
-            h: r * 2.0 * flat,
-            commands: pie_wedge_path(ox, oy, r, inner_r, flat, angle, angle + sweep),
-            fill: color,
-            stroke: Some(PlotStroke {
-                color: CHART_BACKGROUND_COLOR.to_owned(),
-                width: 1.0,
-            }),
-        });
+        if tilt.is_none() {
+            ops.push(top(index, (ox, oy), angle, angle + sweep));
+        }
         if let Some(text) = point_label(family, series, index, total) {
             let spec = point_label_spec(series, index);
             let style = family.scoped(spec.map(|labels| labels.text).unwrap_or_default());
@@ -5358,7 +5373,7 @@ fn emit_pie<S: PlotSink + ?Sized>(
 }
 
 /// A label's centre from the tip of its slice on a tilted pie of radius `r`: as
-/// far to the side as on a flat pie, and inside its slice where the flat pie of
+/// far to the side as on a flat pie, and inside the rim where the flat pie of
 /// radius `flat_r` has it inside.
 fn tilted_label_center(
     position: Option<&str>,
@@ -5380,19 +5395,17 @@ fn tilted_label_center(
     }
     let gap = PIE_LABEL_OUTSIDE_GAP + PIE_LABEL_OUTSIDE_RADIUS_GAP * r;
     let beside = across.abs() - half.0;
+    // How much of the pie is behind or in front of the label: none past its end.
+    let over = (1.0 - (beside - r) / gap).clamp(0.0, 1.0);
     let mut along = reach * sin.abs();
-    // Behind or in front of the pie, not beside it: its box stays off the rim.
     if along > half.1 {
+        // Its box stays off the rim.
         let (clear, inner) = (r + gap, beside.max(0.0));
         let rim = (clear * clear - inner * inner).max(0.0).sqrt();
-        along = along.max(rim + half.1 / flat);
+        along += (rim + half.1 / flat - along).max(0.0) * over;
     }
     // In front of the pie it also clears the wall.
-    let under = if sin > 0.0 {
-        r * wall * (1.0 - (beside - r) / gap).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let under = if sin > 0.0 { r * wall * over } else { 0.0 };
     (across, along.copysign(sin) * flat + under)
 }
 
@@ -5411,7 +5424,6 @@ fn pie_walls(
     (r, flat): (f64, f64),
     depth: f64,
 ) -> Vec<(&PieSlice, Vec<GeometryPathCommand>)> {
-    use std::f64::consts::{FRAC_PI_2, PI, TAU};
     let rim = |slice: &PieSlice, angle: f64| {
         (
             slice.center.0 + r * fmath::cos(angle),
@@ -5445,19 +5457,23 @@ fn pie_walls(
             let face = wall(vec![behind.center, rim(behind, slice.to)]);
             walls.push((fmath::sin(slice.to), behind, face));
         }
-        // The front of the rim is where the sine is positive: 0 to PI in each turn.
-        let mut turn = (slice.from / TAU).floor() * TAU;
-        while turn < slice.to {
-            let (first, last) = (slice.from.max(turn), slice.to.min(turn + PI));
+        // The side starts at the very points of the slice's own rim.
+        let steps = pie_rim_steps(slice.from, slice.to);
+        let at = |step: usize| slice.from + (slice.to - slice.from) * step as f64 / steps as f64;
+        let faces_forward = |step| fmath::sin((at(step) + at(step + 1)) / 2.0) > 0.0;
+        let mut first = 0;
+        while first < steps {
+            let last = (first..steps)
+                .find(|step| !faces_forward(*step))
+                .unwrap_or(steps);
             if first < last {
-                let steps = ((last - first) / TAU * 48.0).ceil().max(1.0) as usize;
-                let edge = (0..=steps)
-                    .map(|step| rim(slice, first + (last - first) * step as f64 / steps as f64))
-                    .collect();
-                let nearest = fmath::sin((turn + FRAC_PI_2).clamp(first, last));
+                let edge = (first..=last).map(|step| rim(slice, at(step))).collect();
+                let nearest = (first..=last)
+                    .map(|step| fmath::sin(at(step)))
+                    .fold(f64::MIN, f64::max);
                 walls.push((nearest, slice, wall(edge)));
             }
-            turn += TAU;
+            first = last + 1;
         }
     }
     walls.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
@@ -5479,6 +5495,12 @@ fn shaded(color: &str) -> String {
     }
 }
 
+fn pie_rim_steps(start: f64, end: f64) -> usize {
+    (((end - start).abs() / std::f64::consts::TAU) * 48.0)
+        .ceil()
+        .max(2.0) as usize
+}
+
 fn pie_wedge_path(
     cx: f64,
     cy: f64,
@@ -5488,9 +5510,7 @@ fn pie_wedge_path(
     start: f64,
     end: f64,
 ) -> Vec<GeometryPathCommand> {
-    let steps = (((end - start).abs() / std::f64::consts::TAU) * 48.0)
-        .ceil()
-        .max(2.0) as usize;
+    let steps = pie_rim_steps(start, end);
     let mut path = Vec::new();
     if inner_r > 0.0 {
         path.push(GeometryPathCommand::Move {
@@ -8999,7 +9019,7 @@ mod tests {
         assert!(below < size, "{below} below the middle of the pie");
     }
 
-    /// A drawn pie, `r` wide and `flat` high for each unit of width, and the
+    /// A drawn pie of radius `r`, `flat` high for each unit of width, and the
     /// left, right, top and bottom of its label lines.
     struct LabelledPie {
         center: (f64, f64),
@@ -9278,9 +9298,9 @@ mod tests {
                     for explosion in [0.0, 25.0, 100.0, 400.0] {
                         for path in tilted_paths(&[1.0, 3.0, 2.0], (tilt, turn, explosion), area) {
                             assert!(
-                                path.points
-                                    .iter()
-                                    .all(|(x, y)| (0.0..=w).contains(x) && (0.0..=h).contains(y)),
+                                path.points.iter().all(|(x, y)| {
+                                    (-1e-9..=w + 1e-9).contains(x) && (-1e-9..=h + 1e-9).contains(y)
+                                }),
                                 "{w}x{h} tilt {tilt} turn {turn} explosion {explosion}"
                             );
                         }
@@ -9301,6 +9321,124 @@ mod tests {
         for tilt in [15.0, 60.0, 75.0, 82.0, 88.0] {
             assert!(height(tilt) <= flat + 1e-6, "{tilt}: {}", height(tilt));
         }
+    }
+
+    #[test]
+    fn a_pulled_out_slice_makes_a_tilted_pie_smaller_only_where_it_would_leave() {
+        let area = PlotRect {
+            x: 0.0,
+            y: 0.0,
+            w: 400.0,
+            h: 600.0,
+        };
+        // Half a pie, pulled out by its own radius.
+        let radius = |turn: f64, share: f64| {
+            let paths = tilted_paths(&[1.0, 1.0], (15.0, turn, 100.0), area);
+            let half = paths.iter().find(|path| !path.side).expect("a slice");
+            let across = || half.points.iter().map(|(x, _)| *x);
+            (across().fold(f64::MIN, f64::max) - across().fold(f64::MAX, f64::min)) * share
+        };
+        assert!(
+            (radius(90.0, 0.5) - 180.0).abs() < 1e-6,
+            "to the front: {}",
+            radius(90.0, 0.5)
+        );
+        assert!(
+            (radius(0.0, 1.0) - 100.0).abs() < 1e-6,
+            "to the right: {}",
+            radius(0.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn the_side_of_a_tilted_pie_starts_at_the_points_of_its_rim() {
+        let area = PlotRect {
+            x: 0.0,
+            y: 0.0,
+            w: 2000.0,
+            h: 2000.0,
+        };
+        for values in [&[1.0][..], &[1.0, 3.0, 2.0]] {
+            let paths = tilted_paths(values, (60.0, 4.0, 0.0), area);
+            let (sides, tops): (Vec<_>, Vec<_>) = paths.iter().partition(|path| path.side);
+            assert!(!sides.is_empty());
+            for side in sides {
+                let upper = &side.points[..side.points.len() / 2];
+                assert!(
+                    tops.iter()
+                        .any(|top| upper.iter().all(|point| top.points.contains(point)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tilted_pie_draws_its_labels_after_its_slices() {
+        let data = source(&[1.0; 6]);
+        let mut plotted = series("Share", &data);
+        plotted.labels = Some(PlotDataLabels {
+            show_value: true,
+            position: Some("ctr"),
+            ..Default::default()
+        });
+        let mut group = group("pie", vec![plotted]);
+        group.pie_tilt = Some(15.0);
+        let mut chart = grouped("pie", group);
+        chart.legend = Some(PlotLegend {
+            visible: Some(false),
+            ..Default::default()
+        });
+        let ops = plot_chart(&chart, rect());
+        let last_slice = ops.iter().rposition(|op| matches!(op, PlotOp::Path { .. }));
+        let first_label = ops.iter().position(|op| matches!(op, PlotOp::Text { .. }));
+        assert!(first_label.is_some());
+        assert!(last_slice < first_label);
+    }
+
+    #[test]
+    fn a_doughnut_is_not_tilted() {
+        let data = source(&[3.0, 1.0]);
+        let ops = |tilt: Option<f64>| {
+            let mut group = group("doughnut", vec![series("Share", &data)]);
+            group.pie_tilt = tilt;
+            plot_chart(&grouped("doughnut", group), rect())
+        };
+        assert_eq!(ops(Some(15.0)), ops(None));
+    }
+
+    #[test]
+    fn a_label_in_a_tilted_pie_is_as_far_to_the_front_as_its_slice() {
+        let draw = |tilt| {
+            let labels = PlotDataLabels {
+                position: Some("ctr"),
+                ..Default::default()
+            };
+            labelled_pie(&[1.0; 4], labels, ("North", tilt, 0.0, 0.0), rect())
+        };
+        let (flat, tilted) = (draw(None), draw(Some(15.0)));
+        for (before, after) in flat.lines.iter().zip(&tilted.lines) {
+            let below = |line: &(f64, f64, f64, f64), pie: &LabelledPie| {
+                (line.2 + line.3) / 2.0 - pie.center.1
+            };
+            let (from, to) = (below(before, &flat), below(after, &tilted));
+            assert!(from.abs() > 20.0);
+            assert!((to - from * tilted.flat).abs() < 0.5, "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn a_tall_label_past_the_end_of_a_tilted_pie_does_not_jump() {
+        let height = |turn: f64| {
+            let labels = PlotDataLabels {
+                position: Some("outEnd"),
+                ..Default::default()
+            };
+            let place = ("Services\nServices\nServices", Some(15.0), turn, 0.0);
+            let pie = labelled_pie(&[1.0; 4], labels, place, rect());
+            assert!(pie.lines[0].0 > pie.center.0 + pie.r);
+            pie.lines[0].2
+        };
+        assert!((height(34.5) - height(35.5)).abs() < 3.0);
     }
 
     #[test]
