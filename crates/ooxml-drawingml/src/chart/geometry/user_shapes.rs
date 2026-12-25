@@ -2,9 +2,10 @@
 
 use super::{
     EMU_PER_PIXEL, Emitter, LABEL_TEXT_SLACK, MAX_LABEL_CHARS, MAX_PLOT_COORD, MAX_PLOT_OPS,
-    PlotOp, PlotRect, PlotSink, PlotStroke, PlotTextStyle, ResolvedText, TITLE_ASCENT_EM,
-    TITLE_LINE_EM, TextAnchor, fallback_font_width, hex, line_width, measured_text_width,
-    plot_fill_color, plot_fill_from_model, plot_text_from_model, push_text_aligned,
+    PlotFont, PlotOp, PlotRect, PlotSink, PlotStroke, PlotTextAlign, PlotTextStyle, ResolvedText,
+    TITLE_ASCENT_EM, TITLE_LINE_EM, TextAnchor, fallback_font_width, hex, line_width,
+    measured_text_width, plot_fill_color, plot_fill_from_model, plot_text_from_model,
+    push_text_aligned,
 };
 use crate::GeometryPathCommand;
 use crate::chart::model::{
@@ -48,9 +49,153 @@ pub(super) fn emit_user_shapes<S: PlotSink + ?Sized>(
             continue;
         };
         emit_body(ops, shape, rect);
-        if let Some(text) = &shape.text {
+        let Some(text) = &shape.text else {
+            continue;
+        };
+        if shape.rotation_deg % 360.0 == 0.0 || text.upright || !ops.sink.turns_text() {
             emit_text(ops, text, rect);
+            continue;
         }
+        let rect = before_turn(shape, rect);
+        let mut sink = Turned {
+            sink: &mut *ops.sink,
+            center: (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0),
+            degrees: shape.rotation_deg,
+        };
+        let mut turned = Emitter {
+            sink: &mut sink,
+            remaining: ops.remaining,
+            estimated_text: ops.estimated_text,
+        };
+        emit_text(&mut turned, text, rect);
+        (ops.remaining, ops.estimated_text) = (turned.remaining, turned.estimated_text);
+    }
+}
+
+/// The middle of a text box above its baseline, in ems.
+const TEXT_MIDDLE_EM: f64 = 0.34;
+
+/// Turns the text and rules laid out flat in a shape about the shape's centre.
+struct Turned<'a, S: PlotSink + ?Sized> {
+    sink: &'a mut S,
+    center: (f64, f64),
+    degrees: f64,
+}
+
+impl<S: PlotSink + ?Sized> Turned<'_, S> {
+    fn point(&self, x: f64, y: f64) -> (f64, f64) {
+        let turn = self.degrees.to_radians();
+        let (sin, cos) = (fmath::sin(turn), fmath::cos(turn));
+        let (dx, dy) = (x - self.center.0, y - self.center.1);
+        (
+            self.center.0 + dx * cos - dy * sin,
+            self.center.1 + dx * sin + dy * cos,
+        )
+    }
+
+    fn push(&mut self, op: PlotOp, from_end: bool) -> bool {
+        let op = match op {
+            // Turned about its own middle, so the box has to be as wide as the text.
+            PlotOp::Text {
+                text,
+                x,
+                baseline_y,
+                width,
+                font,
+                color,
+                align,
+                ..
+            } => {
+                let advance = self
+                    .sink
+                    .measure_text(&text, &font)
+                    .filter(|advance| advance.is_finite() && *advance >= 0.0)
+                    .unwrap_or_else(|| fallback_font_width(&text, &font));
+                let middle = match align {
+                    PlotTextAlign::Center => x + width / 2.0,
+                    PlotTextAlign::Start if from_end => x + width - advance / 2.0,
+                    PlotTextAlign::Start => x + advance / 2.0,
+                };
+                let rise = TEXT_MIDDLE_EM * font.size_px;
+                let (x, y) = self.point(middle, baseline_y - rise);
+                let width = advance + LABEL_TEXT_SLACK;
+                PlotOp::Text {
+                    text,
+                    x: x - width / 2.0,
+                    baseline_y: y + rise,
+                    width,
+                    font,
+                    color,
+                    align: PlotTextAlign::Center,
+                    rotation_deg: self.degrees,
+                }
+            }
+            PlotOp::Rect { x, y, w, h, fill } => {
+                let corner = |x, y| {
+                    let (x, y) = self.point(x, y);
+                    GeometryPathCommand::Line { x, y }
+                };
+                let (start_x, start_y) = self.point(x, y);
+                PlotOp::Path {
+                    x,
+                    y,
+                    w,
+                    h,
+                    commands: vec![
+                        GeometryPathCommand::Move {
+                            x: start_x,
+                            y: start_y,
+                        },
+                        corner(x + w, y),
+                        corner(x + w, y + h),
+                        corner(x, y + h),
+                        GeometryPathCommand::Close,
+                    ],
+                    fill,
+                    stroke: None,
+                }
+            }
+            // Text is made of nothing else.
+            op @ (PlotOp::Line { .. } | PlotOp::Path { .. }) => op,
+        };
+        self.sink.push_op(op)
+    }
+}
+
+impl<S: PlotSink + ?Sized> PlotSink for Turned<'_, S> {
+    fn accepts_more(&mut self) -> bool {
+        self.sink.accepts_more()
+    }
+
+    fn measure_text(&mut self, text: &str, font: &PlotFont) -> Option<f64> {
+        self.sink.measure_text(text, font)
+    }
+
+    fn push_op(&mut self, op: PlotOp) -> bool {
+        self.push(op, false)
+    }
+
+    fn anchors_text_end(&self) -> bool {
+        true
+    }
+
+    fn push_end_aligned_text(&mut self, op: PlotOp) -> bool {
+        self.push(op, true)
+    }
+}
+
+/// The box of `shape` before its turn. The anchor of a shape turned to its side holds the turned
+/// box, a group the box before the turn.
+fn before_turn(shape: &ChartUserShape, rect: PlotRect) -> PlotRect {
+    let sideways = shape.bounds.is_none() && (45.0..135.0).contains(&(shape.rotation_deg % 180.0));
+    if !sideways {
+        return rect;
+    }
+    PlotRect {
+        x: rect.x + (rect.w - rect.h) / 2.0,
+        y: rect.y + (rect.h - rect.w) / 2.0,
+        w: rect.h,
+        h: rect.w,
     }
 }
 
@@ -131,18 +276,7 @@ fn emit_body<S: PlotSink + ?Sized>(
     if fill.is_none() && stroke.is_none() {
         return;
     }
-    // The anchor of a shape turned to its side holds the turned box, a group the box before the turn.
-    let sideways = shape.bounds.is_none() && (45.0..135.0).contains(&(shape.rotation_deg % 180.0));
-    let rect = if sideways {
-        PlotRect {
-            x: rect.x + (rect.w - rect.h) / 2.0,
-            y: rect.y + (rect.h - rect.w) / 2.0,
-            w: rect.h,
-            h: rect.w,
-        }
-    } else {
-        rect
-    };
+    let rect = before_turn(shape, rect);
     let geometry = shape.geometry.as_deref().unwrap_or("rect");
     let unit = if shape.path.is_empty() {
         let mut adjustments = preset_geometry_default_adjustments(geometry);
@@ -785,6 +919,75 @@ mod tests {
     }
 
     #[test]
+    fn text_turns_with_its_shape_unless_it_is_upright() {
+        // The middle of the text and its turn.
+        let drawn = |align: &str, degrees: f64, upright: bool| {
+            let mut note = text_box(WHOLE, align, "label");
+            note.rotation_deg = degrees;
+            let text = note.text.as_mut().unwrap();
+            (text.anchor, text.upright) = (Some("t".to_owned()), upright);
+            let ops = plot(&[note], 400.0, 200.0);
+            let Some(PlotOp::Text {
+                x,
+                baseline_y,
+                width,
+                font,
+                rotation_deg,
+                ..
+            }) = ops.last()
+            else {
+                panic!("{ops:?}");
+            };
+            let middle = (x + width / 2.0, baseline_y - TEXT_MIDDLE_EM * font.size_px);
+            (middle, width - LABEL_TEXT_SLACK, *rotation_deg)
+        };
+        let near = |found: (f64, f64), x: f64, y: f64| {
+            assert!(
+                (found.0 - x).abs() < 1e-6 && (found.1 - y).abs() < 1e-6,
+                "{found:?}"
+            );
+        };
+        let ((_, flat_y), _, _) = drawn("l", 0.0, false);
+        let (middle, advance, turn) = drawn("l", 180.0, false);
+        assert_eq!(turn, 180.0);
+        near(middle, 400.0 - advance / 2.0, 200.0 - flat_y);
+        let (middle, _, _) = drawn("r", 180.0, false);
+        near(middle, advance / 2.0, 200.0 - flat_y);
+        // The top of the box is on the right after a quarter turn, and the text starts at the top.
+        let (middle, _, turn) = drawn("l", 90.0, false);
+        assert_eq!(turn, 90.0);
+        near(middle, 400.0 - flat_y, advance / 2.0);
+        assert_eq!(drawn("l", 90.0, true), drawn("l", 0.0, false));
+    }
+
+    #[test]
+    fn a_rule_of_an_equation_turns_with_its_shape() {
+        let mut note = text_box(WHOLE, "l", "");
+        note.rotation_deg = 180.0;
+        let text = note.text.as_mut().unwrap();
+        text.anchor = None;
+        text.paragraphs[0].runs[0].formula = Some(ShapeFormula {
+            width: 20.0,
+            ascent: 60.0,
+            depth: 5.0,
+            items: vec![ShapeFormulaItem::Rule {
+                x: 0.0,
+                y: -4.0,
+                w: 20.0,
+                h: 1.0,
+            }],
+        });
+        let ops = plot(&[note], 400.0, 200.0);
+        let Some(PlotOp::Path { commands, .. }) = ops.last() else {
+            panic!("{ops:?}");
+        };
+        let GeometryPathCommand::Move { x, y } = commands[0] else {
+            panic!("{commands:?}");
+        };
+        assert!((x - 400.0).abs() < 1e-6 && (y - 144.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn a_shape_takes_its_own_adjustments_and_path() {
         let rounded = |radius: Option<f64>| {
             let shape = ChartUserShape {
@@ -867,6 +1070,7 @@ mod tests {
                 anchor: Some("ctr".to_owned()),
                 insets_emu: [0.0; 4],
                 wrap: true,
+                upright: false,
             }),
             ..ChartUserShape::at(anchor)
         }

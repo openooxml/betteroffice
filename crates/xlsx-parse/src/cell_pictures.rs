@@ -83,7 +83,7 @@ fn cell_anchor(cell: CellRef) -> ChartAnchor {
 /// The cells with a `vm` attribute, and its value.
 fn cells_with_metadata(sheet: &[u8]) -> Vec<(CellRef, usize)> {
     let mut cells = Vec::new();
-    if memchr::memmem::find(sheet, b" vm=").is_none() {
+    if memchr::memmem::find(sheet, b"vm").is_none() {
         return cells;
     }
     let mut reader = reader(sheet);

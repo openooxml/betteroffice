@@ -366,6 +366,9 @@ fn parse_text_body<E: ChartXml>(body: &E, font_color: Option<String>) -> ChartSh
             inset(3, "bIns"),
         ],
         wrap: properties.and_then(|properties| properties.attribute(None, "wrap")) != Some("none"),
+        upright: properties
+            .and_then(|properties| properties.attribute(None, "upright"))
+            .is_some_and(|upright| matches!(upright, "1" | "true")),
     }
 }
 

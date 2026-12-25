@@ -1,6 +1,8 @@
 //! Draws a box and whisker chart: a box from the first to the third quartile, a line at the
 //! median, whiskers to the furthest values within 1.5 box heights, and points beyond them.
 
+use std::rc::Rc;
+
 use hashbrown::HashMap;
 use ooxml_drawingml::chart::{
     CHART_AXIS_COLOR, CHART_GRID_COLOR, CHART_TEXT_COLOR, ChartFill, ChartLine, ChartUserShape,
@@ -18,7 +20,6 @@ const OUTLINE: &str = "#404040";
 /// More groups than a chart can show apart.
 const MAX_GROUPS: usize = 500;
 
-#[derive(Clone)]
 struct Summary {
     quartiles: [f64; 3],
     whiskers: [f64; 2],
@@ -197,9 +198,10 @@ fn summaries(
     series: &BoxPlotSeries,
     slots: &HashMap<&str, usize>,
     count: usize,
-) -> Vec<Option<Summary>> {
+) -> Vec<Option<Rc<Summary>>> {
     if slots.is_empty() || series.categories.is_empty() {
-        return vec![summarize(series.values.iter().copied(), series.exclusive); count];
+        let shared = summarize(series.values.iter().copied(), series.exclusive).map(Rc::new);
+        return vec![shared; count];
     }
     let mut values = vec![Vec::new(); count];
     for (value, category) in series.values.iter().zip(&series.categories) {
@@ -209,7 +211,7 @@ fn summaries(
     }
     values
         .into_iter()
-        .map(|values| summarize(values.into_iter(), series.exclusive))
+        .map(|values| summarize(values.into_iter(), series.exclusive).map(Rc::new))
         .collect()
 }
 
@@ -239,7 +241,7 @@ pub(crate) fn plot_box_plot<S: PlotSink>(plot: &BoxPlot, rect: PlotRect, sink: &
     } else {
         names.into_iter().map(Some).collect()
     };
-    let boxes: Vec<(usize, usize, &BoxPlotSeries, Summary)> = plot
+    let boxes: Vec<(usize, usize, &BoxPlotSeries, Rc<Summary>)> = plot
         .series
         .iter()
         .enumerate()
@@ -250,9 +252,16 @@ pub(crate) fn plot_box_plot<S: PlotSink>(plot: &BoxPlot, rect: PlotRect, sink: &
                 .filter_map(move |(slot, summary)| Some((slot, index, series, summary?)))
         })
         .collect();
+    // The slots of a series share one summary when it has no categories.
+    let distinct = || {
+        let mut last = None;
+        boxes.iter().filter(move |(_, _, _, summary)| {
+            let summary = Rc::as_ptr(summary);
+            last.replace(summary) != Some(summary)
+        })
+    };
     let extent = |start: f64, pick: fn(f64, f64) -> f64| {
-        boxes
-            .iter()
+        distinct()
             .flat_map(|(_, _, series, summary)| {
                 summary
                     .whiskers
@@ -338,6 +347,9 @@ pub(crate) fn plot_box_plot<S: PlotSink>(plot: &BoxPlot, rect: PlotRect, sink: &
     }
 
     for (slot, index, series, summary) in &boxes {
+        if !sink.accepts_more() {
+            return;
+        }
         let center = lane_x(*slot, *index) + lane / 2.0;
         let half = (lane * 0.4).min(MAX_BOX_WIDTH / 2.0);
         let [first, median, third] = summary.quartiles.map(y);
@@ -415,6 +427,21 @@ mod tests {
         assert!(axis(f64::INFINITY, f64::NEG_INFINITY).is_none());
         assert!(axis(-1e308, 1e308).is_none());
         assert!(axis(4.0, 4.0).is_some());
+    }
+
+    #[test]
+    fn a_series_without_categories_is_summarized_once_for_every_group() {
+        let series = BoxPlotSeries {
+            values: vec![1.0, 2.0, 3.0, 400.0],
+            ..BoxPlotSeries::default()
+        };
+        let slots = HashMap::from([("a", 0), ("b", 1), ("c", 2)]);
+        let shared: Vec<_> = summaries(&series, &slots, 3)
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        assert_eq!(shared.len(), 3);
+        assert!(shared.iter().all(|one| Rc::ptr_eq(one, &shared[0])));
     }
 
     #[test]

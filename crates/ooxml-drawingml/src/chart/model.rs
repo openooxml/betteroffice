@@ -150,6 +150,9 @@ pub struct ChartShapeText {
     pub insets_emu: [f64; 4],
     /// `a:bodyPr/@wrap` is not `none`.
     pub wrap: bool,
+    /// `a:bodyPr/@upright`: the text stays level when its shape is turned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upright: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

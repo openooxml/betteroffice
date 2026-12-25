@@ -203,8 +203,9 @@ pub enum PictureContent {
 /// A form control that holds a state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SheetControl {
-    /// An option button; a check box otherwise.
-    pub radio: bool,
+    /// An option button's number in its group, which the linked cell holds when it is chosen;
+    /// `None` is a check box.
+    pub option: Option<u32>,
     /// `None` is a check box in its mixed state.
     pub checked: Option<bool>,
     /// The cell that holds the state.
@@ -244,8 +245,8 @@ pub struct SheetPicture {
     pub content: PictureContent,
     /// package path of the `xdr:wsDr` part that anchors it.
     pub drawing: String,
-    /// position among the drawing's anchors, as [`SheetChart::anchor_index`]
-    /// counts them; the drawing stacks its anchors in this order.
+    /// how many of the drawing's anchors, as [`SheetChart::anchor_index`]
+    /// counts them, are stacked beneath this one.
     pub anchor_index: usize,
     pub anchor: ChartAnchor,
 }

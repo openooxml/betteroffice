@@ -31,8 +31,8 @@ use xlsx_model::sheet_qualifier::is_path_qualifier;
 use xlsx_model::sort::sort_by_shared;
 use xlsx_model::styles::{FormatCode, Theme};
 use xlsx_model::{
-    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, CellRef, CellValue, ChartAnchor, ChartRef,
-    ChartRefKind, ErrorValue, SheetChart,
+    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, CellRange, CellRef, CellValue, ChartAnchor,
+    ChartRef, ChartRefKind, ErrorValue, SheetChart,
 };
 
 use crate::package::PartContentType;
@@ -1674,22 +1674,55 @@ fn reference_inputs<'a>(
     })
 }
 
-/// The values of the cells `formula` names, row by row. `formula` is one area of `workbook` or a
-/// defined name for one; `owner` is the sheet an unqualified area is on.
+/// The values of the cells `formula` names, row by row. `formula` is the text of the source file:
+/// one area, looked up where the edits in `axes`, one entry for each sheet, moved it, or a
+/// defined name for one. `owner` is the sheet an unqualified area is on. Empty when the cells
+/// were deleted.
 pub fn reference_values(
     formula: &str,
     workbook: &xlsx_model::Workbook,
-    owner: &str,
+    owner: xlsx_model::SheetId,
+    axes: &[Option<crate::axis::SheetAxes>],
 ) -> Option<Vec<CellValue>> {
-    let formula = workbook
-        .defined_names
-        .iter()
-        .find(|defined| defined.name.eq_ignore_ascii_case(formula.trim()))
-        .map_or(formula, |defined| defined.formula.as_str());
+    let formula = formula.trim();
+    let owner_name = &workbook.sheet(owner)?.name;
+    let moved;
+    let formula = if let Some(defined) = workbook.defined_name(owner, formula) {
+        defined.formula.as_str()
+    } else {
+        let (name, area) = split_qualifier(formula)?;
+        let (start, end) = parse_area(area)?;
+        let name = name.as_ref().unwrap_or(owner_name);
+        let index = workbook
+            .sheets
+            .iter()
+            .position(|sheet| sheet.name.eq_ignore_ascii_case(name))?;
+        match axes.get(index).and_then(Option::as_ref) {
+            Some(axes) => {
+                let hull = |axis: &crate::axis::AxisMap, first: u32, last: u32| {
+                    let ranges = axis.current_ranges(first..last + 1);
+                    let first = ranges.iter().map(|range| range.start).min()?;
+                    let last = ranges.iter().map(|range| range.end).max()? - 1;
+                    Some((first, last))
+                };
+                let (Some((top, bottom)), Some((left, right))) = (
+                    hull(&axes.rows, start.row, end.row),
+                    hull(&axes.cols, start.col, end.col),
+                ) else {
+                    return Some(Vec::new());
+                };
+                let range =
+                    CellRange::new(CellRef::new(top, left), CellRef::new(bottom, right)).to_a1();
+                moved = format!("'{}'!{range}", name.replace('\'', "''"));
+                moved.as_str()
+            }
+            None => formula,
+        }
+    };
     resolve_reference_with(
         formula,
         workbook,
-        owner,
+        owner_name,
         MAX_CACHE_POINTS as usize,
         ReferenceShape::Rectangular,
         |sheet, at| {

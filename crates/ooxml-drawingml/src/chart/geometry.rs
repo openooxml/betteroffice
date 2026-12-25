@@ -236,7 +236,8 @@ pub enum PlotOp {
         color: String,
         align: PlotTextAlign,
         /// Clockwise turn about the text box's own centre. `0.0` for all but a
-        /// value-axis title, which PowerPoint stands on its side.
+        /// value-axis title, which PowerPoint stands on its side, and the text
+        /// of a turned shape.
         rotation_deg: f64,
     },
     Line {

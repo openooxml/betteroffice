@@ -2,6 +2,7 @@ use betteroffice_xlsx::{
     CalculationOptions, CellRange, CellRef, DisplayList, DrawCmd, GridGeometry, Op, PrintMetrics,
     SheetId, Viewport, Workbook,
 };
+use xlsx_model::PictureContent;
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -288,7 +289,8 @@ fn a_check_box_shows_the_cell_it_is_linked_to() {
 
 #[test]
 fn a_picture_in_a_cell_follows_its_cell_until_the_value_changes() {
-    let cells = r#"<row r="2"><c r="B2" t="e" vm="1"><v>#VALUE!</v></c></row><row r="3"><c r="B3" t="e"><v>#VALUE!</v></c></row>"#;
+    let cells = r#"<row r="2"><c r="B2" t="e"
+vm = "1"><v>#VALUE!</v></c></row><row r="3"><c r="B3" t="e"><v>#VALUE!</v></c></row>"#;
     let bytes = package_with(
         "",
         cells,
@@ -353,6 +355,118 @@ fn a_picture_in_a_cell_follows_its_cell_until_the_value_changes() {
         .apply_ops(vec![delete], CalculationOptions::default())
         .unwrap();
     assert!(images(&workbook.display_list(&VIEWPORT).unwrap()).is_empty());
+}
+
+#[test]
+fn an_option_button_is_chosen_by_its_number_in_the_linked_cell() {
+    let button = |n: u32| {
+        format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="a14"><xdr:twoCellAnchor>{}{}<xdr:sp><xdr:nvSpPr><xdr:cNvPr id="{n}" name="O" hidden="1"><a:extLst><a:ext uri="u"><a14:compatExt xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" spid="s{n}"/></a:ext></a:extLst></xdr:cNvPr></xdr:nvSpPr><xdr:spPr/></xdr:sp></xdr:twoCellAnchor></mc:Choice></mc:AlternateContent>"#,
+            marker("from", 1, 3 * n),
+            marker("to", 3, 3 * n + 2)
+        )
+    };
+    let bytes = package_with(
+        &[button(1), button(2)].concat(),
+        r#"<row r="1"><c r="A1"><v>1</v></c></row>"#,
+        &[
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                relationships(&[
+                    ("rIdDrawing", "drawing", "../drawings/drawing1.xml"),
+                    ("rIdVml", "vmlDrawing", "../drawings/vmlDrawing1.vml"),
+                ]),
+            ),
+            (
+                "xl/drawings/vmlDrawing1.vml",
+                r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="s1"><x:ClientData ObjectType="Radio"><x:Checked>1</x:Checked><x:FmlaLink>$A$1</x:FmlaLink><x:FirstButton/></x:ClientData></v:shape><v:shape id="s2"><x:ClientData ObjectType="Radio"></x:ClientData></v:shape></xml>"#.to_owned(),
+            ),
+        ],
+    );
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let chosen = |workbook: &Workbook| {
+        let checked = |content: &PictureContent| match content {
+            PictureContent::Control(control) => control.checked,
+            _ => None,
+        };
+        workbook
+            .sheet_pictures(SheetId(0))
+            .iter()
+            .map(|picture| checked(&picture.content).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(chosen(&workbook), [true, false]);
+    set(&mut workbook, "A1", "2");
+    assert_eq!(chosen(&workbook), [false, true]);
+    set(&mut workbook, "A1", "");
+    assert_eq!(chosen(&workbook), [false, false]);
+}
+
+/// The values of a box plot that names its cells by `formula`, in a workbook with a name `spread`
+/// for A1:A3 and another of the sheet itself for B1:B2.
+fn box_plot_of(formula: &str) -> Workbook {
+    let anchor = format!(
+        r#"<xdr:twoCellAnchor>{}{}<xdr:graphicFrame><a:graphic><a:graphicData><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="rIdBox"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor>"#,
+        marker("from", 3, 1),
+        marker("to", 8, 18)
+    );
+    let cells: String = (1..=3)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c><c r="B{row}"><v>{row}0</v></c></row>"#
+            )
+        })
+        .collect();
+    let bytes = package_with(
+        &anchor,
+        &cells,
+        &[
+            (
+                "xl/workbook.xml",
+                format!(
+                    r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC_RELS}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="spread">Data!$A$1:$A$3</definedName><definedName name="spread" localSheetId="0">Data!$B$1:$B$2</definedName></definedNames></workbook>"#
+                ),
+            ),
+            (
+                "xl/drawings/_rels/drawing1.xml.rels",
+                relationships(&[("rIdBox", "chartEx", "../charts/chartEx1.xml")]),
+            ),
+            (
+                "xl/charts/chartEx1.xml",
+                format!(
+                    r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chartData><cx:data id="0"><cx:numDim type="val"><cx:f>{formula}</cx:f><cx:lvl ptCount="1"><cx:pt idx="0">99</cx:pt></cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#
+                ),
+            ),
+        ],
+    );
+    Workbook::open(&bytes).unwrap()
+}
+
+fn box_plot_values(workbook: &Workbook) -> Vec<f64> {
+    match &workbook.sheet_pictures(SheetId(0))[0].content {
+        PictureContent::BoxPlot(plot) => plot.series[0].values.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_cells_a_box_plot_names_itself_cannot_be_moved() {
+    let mut workbook = box_plot_of("Data!$A$1:$A$3");
+    let insert = Op::InsertRows {
+        sheet: SheetId(0),
+        at: 0,
+        count: 1,
+    };
+    let options = CalculationOptions::default();
+    assert!(workbook.apply_ops(vec![insert], options).is_err());
+    assert_eq!(box_plot_values(&workbook), [1.0, 2.0, 3.0]);
+    set(&mut workbook, "A3", "7");
+    assert_eq!(box_plot_values(&workbook), [1.0, 2.0, 7.0]);
+}
+
+#[test]
+fn a_name_of_the_sheet_wins_over_the_one_of_the_workbook() {
+    assert_eq!(box_plot_values(&box_plot_of("spread")), [10.0, 20.0]);
 }
 
 #[test]

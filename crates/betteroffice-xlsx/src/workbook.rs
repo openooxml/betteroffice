@@ -8654,38 +8654,13 @@ impl Workbook {
             .collect()
     }
 
-    /// The value of the cell a control of `sheet` is linked to. `link` is the text of the file,
-    /// so the cell is looked up where row and column edits moved it.
-    fn linked_value(&self, sheet: SheetId, link: &str) -> Option<CellValue> {
-        let sheets = &self.model.sheets;
-        let (index, at) = match link.rsplit_once('!') {
-            Some((name, at)) => {
-                let name = name.trim_matches('\'').replace("''", "'");
-                let named = |sheet: &Sheet| sheet.name.eq_ignore_ascii_case(&name);
-                (sheets.iter().position(named)?, at)
-            }
-            None => (sheet.0 as usize, link),
-        };
-        let Ok(at) = CellRef::parse_a1(at) else {
-            let owner = &sheets.get(sheet.0 as usize)?.name;
-            return xlsx_parse::reference_values(link, &self.model, owner)?
-                .into_iter()
-                .next();
-        };
-        let at = match self.preserved.axes.get(index).and_then(Option::as_ref) {
-            Some(axes) => CellRef::new(axes.rows.current(at.row)?, axes.cols.current(at.col)?),
-            None => at,
-        };
-        let cell = sheets.get(index)?.cell(at);
-        Some(cell.map(|cell| cell.value.clone()).unwrap_or_default())
-    }
-
     /// `picture` with what it takes from cells; `None` for the picture of a cell whose value is
     /// no longer that picture.
     fn current_picture(&self, sheet: SheetId, mut picture: SheetPicture) -> Option<SheetPicture> {
         let model = self.model.sheets.get(sheet.0 as usize)?;
         let values = |formula: &Option<String>| {
-            xlsx_parse::reference_values(formula.as_deref()?, &self.model, &model.name)
+            let formula = formula.as_deref()?;
+            xlsx_parse::reference_values(formula, &self.model, sheet, &self.preserved.axes)
         };
         match &mut picture.content {
             PictureContent::Image { .. } | PictureContent::Shapes(_) => {}
@@ -8714,16 +8689,18 @@ impl Workbook {
                 }
             }
             PictureContent::Control(control) => {
-                // An option button's cell holds the number of the one chosen in its group.
-                if !control.radio
-                    && let Some(link) = &control.link
-                    && let Some(value) = self.linked_value(sheet, link)
+                if let Some(value) =
+                    values(&control.link).and_then(|found| found.into_iter().next())
                 {
-                    control.checked = match value {
-                        CellValue::Bool { value } => Some(value),
-                        CellValue::Number { value } => Some(value != 0.0),
-                        CellValue::Error { .. } => None,
-                        CellValue::Empty | CellValue::Text { .. } => Some(false),
+                    control.checked = match (value, control.option) {
+                        (CellValue::Number { value }, Some(option)) => {
+                            Some(value == f64::from(option))
+                        }
+                        (_, Some(_)) => Some(false),
+                        (CellValue::Bool { value }, None) => Some(value),
+                        (CellValue::Number { value }, None) => Some(value != 0.0),
+                        (CellValue::Error { .. }, None) => None,
+                        (CellValue::Empty | CellValue::Text { .. }, None) => Some(false),
                     };
                 }
             }

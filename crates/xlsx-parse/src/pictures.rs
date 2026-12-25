@@ -27,9 +27,8 @@ pub fn picture_source_parts(rels: &[u8], owner: &str) -> Vec<String> {
         .collect()
 }
 
-/// The anchors of a drawing with their index among its direct ones, which is how charts count
-/// them. Excel wraps the anchor of a form control in `mc:AlternateContent`; it gets the index of
-/// the direct anchor before it.
+/// The anchors of a drawing with the number of direct ones before each, which is the index charts
+/// count by. Excel wraps the anchor of a form control in `mc:AlternateContent`; it is not direct.
 fn drawing_anchors(root: &Element) -> Vec<(usize, &Element)> {
     let mut anchors = Vec::new();
     let mut direct = 0usize;
@@ -44,7 +43,7 @@ fn drawing_anchors(root: &Element) -> Vec<(usize, &Element)> {
                 choice
                     .child_elements()
                     .filter(is_anchor)
-                    .map(|anchor| (direct.saturating_sub(1), anchor)),
+                    .map(|anchor| (direct, anchor)),
             );
         }
     }
@@ -419,11 +418,102 @@ mod tests {
         else {
             panic!("{contents:?}");
         };
-        assert!(!check.radio && radio.radio);
+        assert_eq!((check.option, radio.option), (None, Some(1)));
         assert_eq!((check.checked, radio.checked), (Some(true), Some(false)));
         assert_eq!(check.link.as_deref(), Some("'A&B'!$C$2"));
         let label = check.label.as_ref().unwrap();
         assert_eq!(label.paragraphs[0].runs[0].text, "Done");
+    }
+
+    #[test]
+    fn option_buttons_are_numbered_in_their_group_and_share_its_link() {
+        let button = |id: &str, inner: &str| {
+            format!(
+                r#"<v:shape id="{id}"><x:ClientData ObjectType="Radio">{inner}</x:ClientData></v:shape>"#
+            )
+        };
+        let vml = [
+            button("a1", "<x:FmlaLink>$A$1</x:FmlaLink><x:FirstButton/>"),
+            button("a2", "<x:Checked>1</x:Checked>"),
+            r#"<v:shape id="c"><x:ClientData ObjectType="Checkbox"></x:ClientData></v:shape>"#
+                .to_owned(),
+            button("a3", ""),
+            button("b1", "<x:FirstButton/>"),
+            button("b2", "<x:FmlaLink>$B$1</x:FmlaLink>"),
+        ]
+        .concat();
+        let states = control_states(vml.as_bytes());
+        let state = |id: &str| states[id].option_and_link();
+        assert_eq!(state("a1"), (Some(1), Some("$A$1")));
+        assert_eq!(state("a2"), (Some(2), Some("$A$1")));
+        assert_eq!(state("c"), (None, None));
+        assert_eq!(state("a3"), (Some(3), Some("$A$1")));
+        assert_eq!(state("b1"), (Some(1), Some("$B$1")));
+        assert_eq!(state("b2"), (Some(2), Some("$B$1")));
+    }
+
+    #[test]
+    fn a_reference_is_read_where_edits_moved_its_cells() {
+        use xlsx_model::{Cell, CellRef, CellValue, Sheet, SheetId, Workbook};
+        let mut sheet = Sheet::new("It's");
+        // A1:A3 once held 1, 2 and 3; a row and a column were inserted before them and 2 deleted.
+        for (row, value) in [(1, 1.0), (2, 3.0)] {
+            let value = CellValue::Number { value };
+            sheet.set_cell(
+                CellRef::new(row, 1),
+                Cell {
+                    value,
+                    ..Cell::default()
+                },
+            );
+        }
+        let mut workbook = Workbook::default();
+        workbook.sheets.push(sheet);
+        let mut axes = crate::SheetAxes::default();
+        axes.rows.insert(0, 1);
+        axes.cols.insert(0, 1);
+        axes.rows.delete(2, 1);
+        let axes = [Some(axes)];
+        let read =
+            |formula: &str| crate::reference_values(formula, &workbook, SheetId(0), &axes).unwrap();
+        let numbers = [1.0, 3.0].map(|value| CellValue::Number { value });
+        assert_eq!(read("$A$1:$A$3"), numbers);
+        assert_eq!(read("'It''s'!$A$1:$A$3"), numbers);
+        assert!(read("$A$2").is_empty());
+        assert!(crate::reference_values("Gone!$A$1", &workbook, SheetId(0), &axes).is_none());
+    }
+
+    #[test]
+    fn a_wrapped_anchor_counts_the_direct_ones_before_it() {
+        let wrapped = |col: u32| {
+            format!(
+                r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="a14">{}</mc:Choice></mc:AlternateContent>"#,
+                one_cell(col, &pic("img", ""))
+            )
+        };
+        let anchors = [wrapped(0), one_cell(1, &pic("img", "")), wrapped(2)].concat();
+        let indexes: Vec<_> = contents(&parts(&anchors))
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(indexes, [0, 0, 1]);
+    }
+
+    #[test]
+    fn blank_points_of_a_cached_box_plot_keep_the_others_in_their_category() {
+        let chart = parse_tree(
+            br#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chartData><cx:data id="0"><cx:strDim type="cat"><cx:lvl ptCount="4"><cx:pt idx="0">a</cx:pt><cx:pt idx="1">a</cx:pt><cx:pt idx="3">b</cx:pt></cx:lvl></cx:strDim><cx:numDim type="val"><cx:lvl ptCount="4"><cx:pt idx="0">1</cx:pt><cx:pt idx="2">x</cx:pt><cx:pt idx="3">4</cx:pt></cx:lvl></cx:numDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="boxWhisker"><cx:dataId val="0"/></cx:series></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#,
+        )
+        .unwrap();
+        let theme = drawing_theme(&Theme::default());
+        let plot = box_plot(&ChartNode::within(&chart, &theme, None)).unwrap();
+        let series = &plot.series[0];
+        assert_eq!(series.categories, ["a", "a", "", "b"]);
+        let [first, blank, text, last] = series.values[..] else {
+            panic!("{series:?}");
+        };
+        assert_eq!((first, last), (1.0, 4.0));
+        assert!(blank.is_nan() && text.is_nan());
     }
 
     #[test]

@@ -83,7 +83,7 @@ impl<'a> PictureLayer<'a> {
     pub(crate) fn paint_below(&mut self, chart: &SheetChart, commands: &mut Vec<DrawCmd>) {
         for slot in &mut self.pending {
             if slot.as_ref().is_some_and(|(picture, _)| {
-                picture.drawing == chart.drawing && picture.anchor_index < chart.anchor_index
+                picture.drawing == chart.drawing && picture.anchor_index <= chart.anchor_index
             }) && let Some((_, own)) = slot.take()
             {
                 commands.extend(own);
@@ -199,10 +199,11 @@ fn control_shapes(control: &SheetControl, frame: PlotRect) -> Vec<ChartUserShape
             })
         }
     };
-    let outline = if control.radio { "ellipse" } else { "rect" };
+    let radio = control.option.is_some();
+    let outline = if radio { "ellipse" } else { "rect" };
     let mut shapes = vec![mark(outline, 0.0, "#FFFFFF", Some("#404040"))];
     match control.checked {
-        Some(true) if control.radio => shapes.push(mark("ellipse", 3.5, "#000000", None)),
+        Some(true) if radio => shapes.push(mark("ellipse", 3.5, "#000000", None)),
         Some(true) => {
             let tick = mark("rect", 2.5, "#000000", None);
             shapes.push(ChartUserShape {
@@ -401,7 +402,7 @@ mod tests {
     fn a_control_shows_its_state() {
         let paths = |radio: bool, checked: Option<bool>| {
             let control = SheetControl {
-                radio,
+                option: radio.then_some(1),
                 checked,
                 link: None,
                 label: None,
@@ -420,6 +421,58 @@ mod tests {
             assert_eq!(paths(radio, Some(true)), 2);
         }
         assert_eq!(paths(false, None), 2);
+    }
+
+    #[test]
+    fn text_is_painted_turned_with_its_shape() {
+        let note = |rotation_deg: f64| ChartUserShape {
+            rotation_deg,
+            text: Some(ooxml_drawingml::chart::ChartShapeText {
+                paragraphs: vec![ooxml_drawingml::chart::ChartShapeParagraph {
+                    runs: vec![ooxml_drawingml::chart::ChartShapeRun {
+                        text: "Note".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..ChartUserShape::at(ChartUserShapeAnchor::Relative {
+                x: 0.0,
+                y: 0.0,
+                to_x: 1.0,
+                to_y: 1.0,
+            })
+        };
+        let turn = |degrees: f64| {
+            let shapes = PictureContent::Shapes(vec![note(degrees)]);
+            frame(
+                sized_sheet(),
+                &[object(shapes, 0, one_cell(1, 1))],
+                view(0.0, 0.0),
+            )
+            .into_iter()
+            .find_map(|command| match command {
+                DrawCmd::Text {
+                    text,
+                    x,
+                    y,
+                    rotation_deg,
+                    rotation_box,
+                    ..
+                } if &*text == "Note" => Some((x, y, rotation_deg, rotation_box)),
+                _ => None,
+            })
+            .unwrap()
+        };
+        assert_eq!((turn(0.0).2, turn(0.0).3), (None, None));
+        // The painter turns the other way.
+        let (x, y, degrees, Some(bounds)) = turn(90.0) else {
+            panic!("no rotation box");
+        };
+        assert_eq!(degrees, Some(-90.0));
+        assert!((bounds.x + bounds.w / 2.0 - x).abs() < 0.01);
+        assert!((bounds.y + bounds.h / 2.0 - y).abs() < 0.01);
     }
 
     fn one_cell(col: u32, row: u32) -> ChartAnchor {
@@ -587,6 +640,8 @@ mod tests {
             sheet,
             &[
                 picture("xl/media/above.png", 2, one_cell(0, 0)),
+                // Two direct anchors, the chart the second one, then an anchor of a form control.
+                picture("xl/media/wrapped-below.png", 1, one_cell(0, 0)),
                 picture("xl/media/below.png", 0, one_cell(0, 0)),
             ],
             view(0.0, 0.0),
@@ -601,6 +656,7 @@ mod tests {
             .position(|command| matches!(command, DrawCmd::FillRect { clip: Some(_), .. }))
             .unwrap();
         assert!(position("xl/media/below.png").unwrap() < chart);
+        assert!(position("xl/media/wrapped-below.png").unwrap() < chart);
         assert!(chart < position("xl/media/above.png").unwrap());
     }
 

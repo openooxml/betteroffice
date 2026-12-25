@@ -4,7 +4,7 @@ use std::sync::Arc;
 use hashbrown::{HashMap, HashSet};
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_drawingml::chart::{
-    ChartSpace, MAX_PLOT_DATA_SCAN, PlotChart, PlotOp, PlotRect, PlotSeries, PlotSink,
+    ChartSpace, MAX_PLOT_DATA_SCAN, PlotChart, PlotFont, PlotOp, PlotRect, PlotSeries, PlotSink,
     PlotTextAlign, chart_aria_label, plot_chart_into,
 };
 use xlsx_model::chart::{AnchorCell, ChartAnchor, SheetChart};
@@ -13,7 +13,7 @@ use xlsx_model::workbook::Sheet;
 use xlsx_model::{MAX_COLS, MAX_ROWS};
 
 use crate::Viewport;
-use crate::display_list::{Align, ChartRegion, DrawCmd, PathStroke, Rect};
+use crate::display_list::{Align, ChartRegion, DrawCmd, PathStroke, Rect, TextValign};
 use crate::geometry::{EMU_PER_PT, GridGeometry, PX_PER_PT, emu_to_px};
 
 pub const MAX_CHART_OPS_PER_FRAME: usize = 65_536;
@@ -684,6 +684,7 @@ where
         clip,
         remaining: &mut *remaining,
         failure: None,
+        turns_text: false,
     };
     plot_chart_into(&plot, rect, &mut sink);
     let failure = sink.failure;
@@ -1085,6 +1086,7 @@ pub(crate) fn plot_clipped(
         clip,
         remaining: &mut remaining,
         failure: None,
+        turns_text: true,
     };
     plot(&mut sink);
     if matches!(
@@ -1131,9 +1133,15 @@ pub(crate) struct ChartSink<'a> {
     clip: Rect,
     remaining: &'a mut usize,
     failure: Option<SinkFailure>,
+    /// Charts keep their axis titles flat.
+    turns_text: bool,
 }
 
 impl PlotSink for ChartSink<'_> {
+    fn turns_text(&self) -> bool {
+        self.turns_text
+    }
+
     fn accepts_more(&mut self) -> bool {
         if self.failure.is_some() {
             return false;
@@ -1205,8 +1213,19 @@ fn translate_op(op: PlotOp, chart_clip: Rect, end_aligned: bool) -> Result<Optio
             font,
             color,
             align,
-            rotation_deg: _,
+            rotation_deg,
         } => {
+            if rotation_deg != 0.0 {
+                return turned_text(
+                    text,
+                    (x + width / 2.0, baseline_y - TEXT_MIDDLE_EM * font.size_px),
+                    width,
+                    font,
+                    color,
+                    rotation_deg,
+                    chart_clip,
+                );
+            }
             let x = finite_f32(x)?;
             let y = finite_f32(baseline_y)?;
             let width = positive_f32(width)?;
@@ -1288,6 +1307,67 @@ fn translate_op(op: PlotOp, chart_clip: Rect, end_aligned: bool) -> Result<Optio
             }))
         }
     }
+}
+
+/// The middle of a line of text above its baseline, in ems.
+const TEXT_MIDDLE_EM: f64 = 0.34;
+
+/// `text` turned clockwise about its middle, which the painter centres in the rotation box.
+fn turned_text(
+    text: String,
+    (x, y): (f64, f64),
+    width: f64,
+    font: PlotFont,
+    color: String,
+    rotation_deg: f64,
+    clip: Rect,
+) -> Result<Option<DrawCmd>, ()> {
+    positive_f32(width)?;
+    positive_f32(font.size_px)?;
+    let reach = width / 2.0 + font.size_px;
+    let bounds = PlotRect {
+        x: x - reach,
+        y: y - reach,
+        w: 2.0 * reach,
+        h: 2.0 * reach,
+    };
+    let pane = PlotRect {
+        x: f64::from(clip.x),
+        y: f64::from(clip.y),
+        w: f64::from(clip.w),
+        h: f64::from(clip.h),
+    };
+    let rotation_box = plot_rect_to_rect(bounds).ok_or(())?;
+    let Some(clip) = intersect_f64(bounds, pane) else {
+        return Ok(None);
+    };
+    Ok(Some(DrawCmd::Text {
+        x: finite_f32(x)?,
+        y: finite_f32(y)?,
+        text: text.into(),
+        font_size: positive_f32(font.size_px * 72.0 / 96.0)?,
+        color: color.into(),
+        clip: plot_rect_to_rect(clip).ok_or(())?,
+        align: Align::Center,
+        bold: font.weight >= 600,
+        italic: font.italic,
+        underline: false,
+        underline_style: None,
+        strike: false,
+        highlight: None,
+        dashed_underline: false,
+        font_family: Some(font.family.into()),
+        number_format: None,
+        ghost: false,
+        chart: true,
+        // Cells count their turn the other way.
+        rotation_deg: Some(finite_f32(-rotation_deg % 360.0)?),
+        rotation_box: Some(rotation_box),
+        rotation_valign: Some(TextValign::Center),
+        stacked: false,
+        wrap: None,
+        runs: Vec::new(),
+    }))
 }
 
 fn text_clip(
@@ -1502,6 +1582,7 @@ mod tests {
             },
             remaining: &mut remaining,
             failure: None,
+            turns_text: false,
         };
         let op = || PlotOp::Rect {
             x: 0.0,
