@@ -43,7 +43,7 @@ for (const arm of ['&peerless=0', '']) {
     await page.goto('/?format=docx' + arm);
     await page.locator('input[type=file]').last().setInputFiles({ name: 'sections.docx', mimeType: `${WORD}.document`, buffer: await fixture() });
     await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
-    const margin = (ruler: Awaited<ReturnType<typeof rulerBeside>>, name: string) => ruler.getByRole('slider', { name, exact: true });
+    const margin = (ruler: Awaited<ReturnType<typeof rulerBeside>>, name: string) => ruler.getByRole('slider', { name: new RegExp(`^${name}: Page \\d$`) });
     for (const [index, top, bottom] of [[0, '1.00', '1.00'], [1, '1.00', '1.00'], [2, '0.50', '2.00']] as const) {
       const ruler = await rulerBeside(page, index);
       await expect(margin(ruler, 'Top margin')).toHaveAttribute('aria-valuetext', `Top margin: ${top}"`);

@@ -24,6 +24,8 @@ import { getMarginInUnits } from './HorizontalRuler';
 export interface VerticalRulerProps {
   /** Section properties for page layout */
   sectionProps?: SectionProperties | null;
+  /** Names the page in the marker labels when several rulers show at once */
+  pageNumber?: number;
   /** Zoom level (1.0 = 100%) */
   zoom?: number;
   /** Whether margins can be dragged to adjust */
@@ -69,6 +71,7 @@ const MARKER_ACTIVE_COLOR = 'var(--doc-primary-hover)';
 
 export function VerticalRuler({
   sectionProps,
+  pageNumber,
   zoom = 1,
   editable = false,
   onDragStart,
@@ -222,6 +225,7 @@ export function VerticalRuler({
         onFocus={() => setFocusedMarker('topMargin')}
         onBlur={() => setFocusedMarker(null)}
         onMouseDown={(e) => handleDragStart(e, 'topMargin')}
+        pageNumber={pageNumber}
         valueText={markerTip('topMargin').text}
       />
 
@@ -237,6 +241,7 @@ export function VerticalRuler({
         onFocus={() => setFocusedMarker('bottomMargin')}
         onBlur={() => setFocusedMarker(null)}
         onMouseDown={(e) => handleDragStart(e, 'bottomMargin')}
+        pageNumber={pageNumber}
         valueText={markerTip('bottomMargin').text}
       />
 
@@ -317,6 +322,7 @@ interface VerticalMarginMarkerProps {
   onFocus: () => void;
   onBlur: () => void;
   onMouseDown: (e: React.MouseEvent) => void;
+  pageNumber?: number;
   valueText: string;
 }
 
@@ -331,9 +337,11 @@ function VerticalMarginMarker({
   onFocus,
   onBlur,
   onMouseDown,
+  pageNumber,
   valueText,
 }: VerticalMarginMarkerProps): React.ReactElement {
   const { t } = useTranslation();
+  const name = t(type === 'topMargin' ? 'ruler.topMargin' : 'ruler.bottomMargin');
   const color = isDragging ? MARKER_ACTIVE_COLOR : isHovered ? MARKER_HOVER_COLOR : MARKER_COLOR;
 
   const markerStyle: CSSProperties = {
@@ -369,7 +377,7 @@ function VerticalMarginMarker({
       onBlur={onBlur}
       onMouseDown={onMouseDown}
       role="slider"
-      aria-label={type === 'topMargin' ? t('ruler.topMargin') : t('ruler.bottomMargin')}
+      aria-label={pageNumber ? t('ruler.markerValue', { name, value: t('a11y.pageLabel', { number: pageNumber }) }) : name}
       aria-valuetext={valueText}
       aria-orientation="vertical"
       tabIndex={editable ? 0 : -1}
