@@ -1313,7 +1313,7 @@ impl UnitState {
         let mut section = Vec::new();
         for segment in self.segments.as_ref()? {
             if !matches!(segment.content, crate::SegmentContent::Text(_)) {
-                segment_canonical(segment, &mut bytes, &mut section);
+                segment_digested(segment, &mut bytes, &mut section);
                 digest.segment(&bytes);
             }
         }
@@ -1695,6 +1695,37 @@ fn segment_canonical(segment: &crate::StorySegment, entry: &mut Vec<u8>, section
     }
 }
 
+/// The canonical length above which a segment goes into the digests of its unit as a digest.
+const LONG_SEGMENT: usize = 256;
+
+/// [`segment_canonical`] as the digests of a unit take it, with the canonical length of `entry`:
+/// several take the same bytes, so those of a long segment are hashed once for them all.
+fn segment_digested(
+    segment: &crate::StorySegment,
+    entry: &mut Vec<u8>,
+    section: &mut Vec<u8>,
+) -> usize {
+    use sha2::{Digest, Sha256};
+    segment_canonical(segment, entry, section);
+    let length = entry.len();
+    let shorten = |bytes: &mut Vec<u8>| {
+        if bytes.len() > LONG_SEGMENT {
+            let digest = Sha256::digest(&*bytes);
+            bytes.clear();
+            bytes.push(b'#');
+            bytes.extend_from_slice(&digest);
+        }
+    };
+    let same = !matches!(segment.content, crate::SegmentContent::Pilcrow(_)) || entry == section;
+    shorten(entry);
+    if same && length > LONG_SEGMENT {
+        section.clone_from(entry);
+    } else {
+        shorten(section);
+    }
+    length
+}
+
 fn write_canonical_attributes(out: &mut Vec<u8>, segment: &crate::StorySegment) {
     out.push(b',');
     write_canonical_map(out, segment.attributes.iter(), &[]);
@@ -1938,7 +1969,7 @@ pub(crate) fn run_size_fingerprint<'a>(
             }
             _ => {}
         }
-        segment_canonical(&segment, &mut bytes, &mut section);
+        segment_digested(&segment, &mut bytes, &mut section);
         digest.segment(&bytes);
     }
     if !closed {
@@ -2143,8 +2174,9 @@ impl<'a> StoryFingerprint<'a> {
             .filter(|units| units.unique);
         let mut digested = 0usize;
         while let Some(segment) = self.next_segment(txn, budget)? {
-            segment_canonical(&segment, &mut self.bytes, &mut self.section_bytes);
-            let segment_bytes = self.bytes.len() + PRIME_SEGMENT_COST;
+            let segment_bytes =
+                segment_digested(&segment, &mut self.bytes, &mut self.section_bytes)
+                    + PRIME_SEGMENT_COST;
             digested = digested.saturating_add(segment_bytes);
             self.charged = self.charged.saturating_add(segment_bytes as u64);
             self.unit.segment(&self.bytes);
@@ -8996,6 +9028,51 @@ mod tests {
                     String::from_utf8(section.clone()).unwrap(),
                     String::from_utf8(serde_json::to_vec(&section_value).unwrap()).unwrap()
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_segment_is_told_apart_by_the_same_digests_as_a_short_one() {
+        let digested = |content: crate::SegmentContent| {
+            let (mut entry, mut section) = (Vec::new(), Vec::new());
+            let attributes = BTreeMap::new();
+            let segment = crate::StorySegment {
+                content,
+                attributes,
+            };
+            let length = segment_digested(&segment, &mut entry, &mut section);
+            assert_eq!(
+                length,
+                serde_json::to_vec(&segment_value(&segment)).unwrap().len()
+            );
+            assert!(entry.len() <= LONG_SEGMENT && section.len() <= LONG_SEGMENT + 15);
+            (entry, section)
+        };
+        for size in [1, LONG_SEGMENT - 40, LONG_SEGMENT, 5 * LONG_SEGMENT] {
+            let filler = "x".repeat(size);
+            let text = |end: &str| digested(crate::SegmentContent::Text(format!("{filler}{end}")));
+            assert_eq!(text("a"), text("a"));
+            assert!(text("a").0 != text("b").0 && text("a").1 != text("b").1);
+            let mark = |align: &str, section: Option<&str>| {
+                let mut values = BTreeMap::from([
+                    ("filler".to_owned(), Any::String(Arc::from(filler.as_str()))),
+                    ("align".to_owned(), Any::String(Arc::from(align))),
+                ]);
+                if let Some(section) = section {
+                    values.insert("sectPr".to_owned(), Any::String(Arc::from(section)));
+                }
+                digested(crate::SegmentContent::Pilcrow(crate::ParagraphProperties {
+                    para_id: "1A2B3C4D".to_owned(),
+                    values,
+                }))
+            };
+            let long = "s".repeat(LONG_SEGMENT);
+            let plain = mark("left", None);
+            for section in ["next", long.as_str()] {
+                let broken = mark("left", Some(section));
+                assert!(broken.0 != plain.0 && broken.1 == plain.1, "{size}");
+                assert!(mark("right", Some(section)).1 != plain.1, "{size}");
             }
         }
     }
