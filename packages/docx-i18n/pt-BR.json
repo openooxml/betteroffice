@@ -571,7 +571,8 @@
     "addComment": "Comentar",
     "resizeImage": "Redimensionar imagem",
     "moveImage": "Mover imagem",
-    "columnWidth": "Largura da coluna"
+    "columnWidth": "Largura da coluna",
+    "updatePageNumbers": "Atualizar números de página"
   },
   "documentOutline": {
     "ariaLabel": "Estrutura do documento",

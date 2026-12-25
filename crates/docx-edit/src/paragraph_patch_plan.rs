@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use docx_parse::StructuredFieldContent;
@@ -27,6 +28,7 @@ pub(crate) struct PatchContext<'a> {
     pub stale_inheritance: bool,
     pub seeded_markers: &'a [(u32, String, bool)],
     pub live_markers: &'a [(u32, String, bool)],
+    pub page_numbers: &'a [Range<u32>],
 }
 
 impl PatchContext<'_> {
@@ -432,6 +434,7 @@ fn verify_changes(before: &Attrs, changes: &[AttrDeltaV1], after: &Attrs) -> boo
 #[derive(Clone, Debug, PartialEq)]
 enum Content {
     Text(char),
+    PageNumber(char),
     Atom(String, Attrs),
 }
 
@@ -454,13 +457,13 @@ impl PartialEq for Token {
 impl Token {
     fn width(&self) -> u32 {
         match self.content {
-            Content::Text(value) => value.len_utf16() as u32,
+            Content::Text(value) | Content::PageNumber(value) => value.len_utf16() as u32,
             Content::Atom(..) => 1,
         }
     }
 
     fn is_text(&self) -> bool {
-        matches!(self.content, Content::Text(_))
+        matches!(self.content, Content::Text(_) | Content::PageNumber(_))
     }
 }
 
@@ -488,12 +491,33 @@ fn tokens(units: &[UnitV1]) -> Vec<Token> {
     result
 }
 
+fn mark_page_numbers(old: &[Token], new: &mut [Token], ranges: &[Range<u32>]) {
+    let before = old.iter().map(|token| &token.content);
+    if ranges.is_empty() || before.eq(new.iter().map(|token| &token.content)) {
+        return;
+    }
+    // A refreshed number must replace its source run even when some digits match.
+    let mut at = 0;
+    let mut tokens = new.iter_mut();
+    for range in ranges {
+        while at < range.end {
+            let Some(token) = tokens.next() else { return };
+            if at >= range.start
+                && let Content::Text(value) = token.content
+            {
+                token.content = Content::PageNumber(value);
+            }
+            at += token.width();
+        }
+    }
+}
+
 fn units(tokens: &[Token]) -> Vec<UnitV1> {
     let mut result = Vec::new();
     let mut previous: Option<&Token> = None;
     for token in tokens {
         match &token.content {
-            Content::Text(value) => {
+            Content::Text(value) | Content::PageNumber(value) => {
                 if previous.is_some_and(|old| same_attrs(&old.attrs, &token.attrs))
                     && let Some(UnitV1::Text { text, .. }) = result.last_mut()
                 {
@@ -553,6 +577,7 @@ impl Alignment {
 fn single_run_insertion_alignment(
     before: &Snapshot,
     after: &Snapshot,
+    new: &[Token],
 ) -> Option<Vec<(usize, usize)>> {
     let ([UnitV1::Text { text, .. }], [UnitV1::Text { text: target, .. }]) =
         (before.units.as_slice(), after.units.as_slice())
@@ -574,12 +599,12 @@ fn single_run_insertion_alignment(
         .strip_suffix(text.as_str())
         .map(|prefix| prefix.chars().count())
         .or_else(|| target.strip_prefix(text.as_str()).map(|_| 0))?;
-    Some(
-        text.chars()
-            .enumerate()
-            .map(|(at, _)| (at, at + offset))
-            .collect(),
-    )
+    text.chars()
+        .enumerate()
+        .map(|(at, value)| {
+            (new[at + offset].content == Content::Text(value)).then_some((at, at + offset))
+        })
+        .collect()
 }
 
 fn alignment(
@@ -1882,11 +1907,14 @@ fn plan_paragraph_inner(
     }
     let old = tokens(&before.units);
     let control_text = control_fill;
-    let new = if control_text.is_some() {
+    let mut new = if control_text.is_some() {
         tokens(&before.units)
     } else {
         tokens(&after.units)
     };
+    if proof.is_none() {
+        mark_page_numbers(&old, &mut new, context.page_numbers);
+    }
     let old_inherit = inherited_runs(&context, &before.properties, &old);
     let new_inherit = inherited_runs(&context, &after.properties, &new);
     let align = || match alignment(&old, &new, &context) {
@@ -1895,7 +1923,7 @@ fn plan_paragraph_inner(
             drawing_text_alignment(&old, &new, context.package_depth)
                 .or_else(|| {
                     patchable_restyle
-                        .then(|| single_run_insertion_alignment(&before, &after))
+                        .then(|| single_run_insertion_alignment(&before, &after, &new))
                         .flatten()
                 })
                 .ok_or_else(|| context.legacy(PatchErrorCode::AmbiguousAlignment, detail))
@@ -2019,7 +2047,7 @@ fn plan_paragraph_inner(
                         return Err(context.legacy(code, "hyperlink: mutation"));
                     }
                 }
-                let Content::Text(value) = token.content else {
+                let (Content::Text(value) | Content::PageNumber(value)) = token.content else {
                     unreachable!()
                 };
                 if let Some(last) = insert.last_mut()
@@ -2363,6 +2391,7 @@ mod tests {
             stale_inheritance: false,
             seeded_markers: &[],
             live_markers: &[],
+            page_numbers: &[],
         }
     }
 
@@ -2916,6 +2945,38 @@ mod tests {
         let first: &Attrs = inherited[0].borrow();
         let last: &Attrs = inherited[inherited.len() - 1].borrow();
         assert!(std::ptr::eq(first, last));
+    }
+
+    #[test]
+    fn a_marked_page_number_replaces_the_whole_result() {
+        for (old, new) in [
+            ("1", "21"),
+            ("1", "12"),
+            ("4", "1004"),
+            ("21", "1"),
+            ("11", "1"),
+            ("12", "12"),
+        ] {
+            let before = paragraph(&format!("😀a\t{old}"), json!({}));
+            let edited = old == new;
+            let title = if edited { "😀Xa" } else { "😀a" };
+            let after = paragraph(&format!("{title}\t{new}"), json!({}));
+            let start = 4 + u32::from(edited);
+            let range = start..start + new.len() as u32;
+            let marked = PatchContext {
+                page_numbers: std::slice::from_ref(&range),
+                ..context()
+            };
+            let patch = diff_paragraph_v1(&before, &after, marked).unwrap();
+            assert_eq!(patch.text_edits.len(), 1 + usize::from(edited));
+            let edit = patch.text_edits.last().unwrap();
+            assert_eq!((edit.from, edit.to), (4, 4 + old.len() as u32));
+            assert_eq!(edit.donor, DonorV1::At { at: 4 });
+            assert_eq!(edit.insert.len(), 1);
+            assert_eq!(edit.insert[0].text, new);
+            let unchanged = diff_paragraph_v1(&after, &after, marked).unwrap();
+            assert!(unchanged.text_edits.is_empty());
+        }
     }
 
     #[test]

@@ -1694,9 +1694,29 @@ test('worker render props initialize layout and update through the shared comman
   expect(requests.find((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toMatchObject({ command: {
     payload: { themeColors: { accent1: '0000FF' }, showHiddenText: false, showTableGridlines: false },
   } });
+  await expect(ref.current!.refreshPageNumbers()).resolves.toEqual({ ok: false, reason: 'read-only' });
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  const editsBeforePrint = requests.filter((request) => request.type === 'edit').length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  expect(requests.filter((request) => request.type === 'edit').length).toBe(editsBeforePrint);
   expect(view.getByTestId('docx-editor').classList.contains('dark')).toBe(false);
   expect(requests.filter((request) => request.type === 'openSource')).toHaveLength(1);
   expect(coreSession).not.toHaveBeenCalled();
+});
+
+test('refreshPageNumbers sends one worker command', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await ref.current!.refreshPageNumbers();
+  const edits = () => requests.filter((request) => request.type === 'edit');
+  expect(edits().filter((request) => request.command.kind === 'refreshPageNumbers')).toMatchObject([{ command: { payload: {} } }]);
+  const before = edits().length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(edits()).toHaveLength(before);
 });
 
 test('font callbacks follow worker readiness and a reverted provider is reapplied after a held acknowledgement', async () => {
@@ -3089,10 +3109,28 @@ async function workerPasteMenu(fragment: yrs.DocxClipboardFragment = { paragraph
 
 test('worker Paste reads a rich fragment once', async () => {
   const { paste, read, readText } = await workerPasteMenu();
+  const before = toast.getHistory().length;
   fireEvent.click(paste!);
   await waitFor(() => expect(workers[0]!.text).toBe('Rich sample'));
   expect(read).toHaveBeenCalledTimes(1);
   expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+  expect(toast.getHistory()).toHaveLength(before);
+});
+
+test.each(['Paste', 'Merge Formatting'])('worker %s reports a version change during the read once', async label => {
+  const { paste, merge, read, readText } = await workerPasteMenu();
+  const pending = Promise.withResolvers<string>();
+  read.mockResolvedValueOnce([]);
+  readText.mockReturnValueOnce(pending.promise);
+  const before = toast.getHistory().length;
+  fireEvent.click(label === 'Paste' ? paste! : merge!);
+  await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+  const start = requests.length;
+  binding!.viewStore.getSnapshot().version += 1;
+  await act(async () => pending.resolve('Stale paste'));
+  await waitFor(() => expect(toast.getHistory().length).toBe(before + 1));
+  expect(requests.slice(start).filter(request => request.type === 'edit')).toHaveLength(0);
+  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
 });
 
 test('the shared worker Paste command currently reads twice when the clipboard has no HTML', async () => {
@@ -3166,10 +3204,12 @@ test('worker Paste text only reads plain text once', async () => {
 
 test('worker Paste shows the existing message for a refused fragment submission', async () => {
   const { view, paste } = await workerPasteMenu();
+  const before = toast.getHistory().length;
   workers[0]!.refuseNextEdit = true;
   fireEvent.click(paste!);
   await waitFor(() => expect(view.getByText('The paste could not be completed. Nothing was changed.')).toBeTruthy());
   expect(workers[0]!.text).toBe('');
+  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
 });
 
 const picture: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 24, height: 12 } }] }] };

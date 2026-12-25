@@ -59,6 +59,24 @@ test('a failed remote apply preserves the original trap without reentering wasm'
   } finally { session?.destroy(); create.mockRestore(); }
 });
 
+test('refreshPageNumbers passes a no-source refusal through', async () => {
+  const raw = {
+    set_local_lowering() {},
+    track_undo() {},
+    stories_changed_since: () => '{"revision":0,"stories":[]}',
+    refreshPageNumbers: () => '{"ok":false,"reason":"no-source"}',
+    isInContents: () => false,
+    free() {},
+  };
+  const create = spyOn(wasm, 'createEditSession').mockReturnValue(raw as unknown as ReturnType<typeof wasm.createEditSession>);
+  let session: ResidentEngineSession | undefined;
+  try {
+    session = await createResidentEngineSession();
+    expect(session.refreshPageNumbers()).toEqual({ ok: false, reason: 'no-source' });
+    expect(session.isInContents('body', 'body:p0')).toBe(false);
+  } finally { session?.destroy(); create.mockRestore(); }
+});
+
 test('d0_last_update_unsubscribe_detaches_native_observation_and_can_resubscribe', async () => {
   const queue: Uint8Array[] = [];
   const raw = {

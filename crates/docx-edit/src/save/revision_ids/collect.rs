@@ -448,6 +448,7 @@ impl Scalar for u32 {}
 impl Scalar for usize {}
 impl<T: Scalar> Scalar for Option<T> {}
 impl<T: Scalar> Scalar for Vec<T> {}
+impl Scalar for docx_parse::serializer::S13PageNumbers {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1819,7 +1820,7 @@ record!(docx_parse::serializer::S13ParagraphIds {
     spliced_parts => "splicedParts",
     whole_parts => "wholeParts",
     touched_parts => "touchedParts",
-});
+} skip { page_numbers });
 
 record!(docx_parse::serializer::S13PatchedPart { part, para_ids => "paraIds" });
 
@@ -1841,6 +1842,7 @@ record!(docx_parse::serializer::S13SplicedPart {
     part,
     sha256,
     inserted,
+    replaced,
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",

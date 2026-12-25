@@ -22,12 +22,12 @@ use betteroffice_pptx::{
     ParseLimits, PictureDraft, PptxExportOptions, PptxMarkdownOptions, PptxStructuredContent,
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
-    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
-    TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle,
-    TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
-    UpdateOrigin, UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
-    snapshot_outcome_json,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
+    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth,
+    TableEdit, TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
+    TextRunSnapshot, TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt,
+    UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription, export_outcome_json,
+    outcome_json, oversized_request, snapshot_outcome_json,
 };
 
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -1313,6 +1313,40 @@ impl PyAdjustEdit {
     }
 }
 
+/// Clockwise degrees, normalized into 0..360.
+#[pyclass(module = "betteroffice_pptx", name = "RotationEdit", frozen)]
+pub struct PyRotationEdit {
+    #[pyo3(get)]
+    slide_id: String,
+    #[pyo3(get)]
+    shape_id: String,
+    #[pyo3(get)]
+    before: f64,
+    #[pyo3(get)]
+    after: f64,
+}
+
+impl PyRotationEdit {
+    fn from_core(receipt: ShapeRotationReceipt) -> Self {
+        Self {
+            slide_id: receipt.slide_id,
+            shape_id: receipt.shape_id,
+            before: receipt.before,
+            after: receipt.after,
+        }
+    }
+}
+
+#[pymethods]
+impl PyRotationEdit {
+    fn __repr__(&self) -> String {
+        format!(
+            "RotationEdit(shape_id={:?}, after={})",
+            self.shape_id, self.after
+        )
+    }
+}
+
 #[pyclass(module = "betteroffice_pptx", name = "Comment", frozen)]
 pub struct PyComment {
     #[pyo3(get)]
@@ -2302,6 +2336,22 @@ impl PyPresentation {
         Ok(PyAdjustEdit::from_core(receipt))
     }
 
+    fn set_shape_rotation(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        shape_id: &str,
+        degrees: f64,
+    ) -> PyResult<PyRotationEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let receipt = self.committed(self.presentation.set_shape_rotation(
+            &self.edit_ctx(),
+            &slide_id,
+            shape_id,
+            degrees,
+        ))?;
+        Ok(PyRotationEdit::from_core(receipt))
+    }
+
     fn remove_shape(&self, slide: &Bound<'_, PyAny>, shape_id: &str) -> PyResult<PyShapeEdit> {
         let slide_id = self.resolve_slide_id(slide)?;
         let receipt = self.committed(self.presentation.remove_shape(
@@ -3278,6 +3328,7 @@ fn _betteroffice_pptx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyFillEdit>()?;
     module.add_class::<PyStrokeEdit>()?;
     module.add_class::<PyAdjustEdit>()?;
+    module.add_class::<PyRotationEdit>()?;
     module.add_class::<PyTextEdit>()?;
     module.add_class::<PyComment>()?;
     module.add_class::<PyCommentEdit>()?;

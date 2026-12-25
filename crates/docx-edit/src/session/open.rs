@@ -234,6 +234,7 @@ impl EditSessionCore {
                     seed_media,
                     depth,
                     &limits,
+                    true,
                 )
                 .map_err(EngineError::message)?;
                 self.awaiting_comment_baseline.set(false);
