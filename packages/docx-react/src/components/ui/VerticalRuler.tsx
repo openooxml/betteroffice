@@ -10,7 +10,7 @@
  * Similar to Google Docs' vertical ruler.
  */
 
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import type { CSSProperties } from 'react';
 import type { SectionProperties } from '@betteroffice/docx/types/document';
 import { twipsToPixels, pixelsToTwips, formatPx } from '@betteroffice/docx/utils';
@@ -161,7 +161,10 @@ export function VerticalRuler({
   }, [dragging, handleDrag, handleDragEnd]);
 
   // Generate tick marks
-  const ticks = generateVerticalTicks(pageHeightTwips, zoom, unit);
+  const ticks = useMemo(
+    () => generateVerticalTicks(pageHeightTwips, zoom, unit).map((tick, index) => <VerticalTick key={index} tick={tick} />),
+    [pageHeightTwips, zoom, unit]
+  );
   const markerTip = (marker: MarkerType) => {
     const twips = (dragging === marker ? dragValue : null) ?? (marker === 'topMargin' ? topMarginTwips : bottomMarginTwips);
     const name = t(marker === 'topMargin' ? 'ruler.topMargin' : 'ruler.bottomMargin');
@@ -204,9 +207,7 @@ export function VerticalRuler({
           pointerEvents: 'none',
         }}
       >
-        {ticks.map((tick, index) => (
-          <VerticalTick key={index} tick={tick} />
-        ))}
+        {ticks}
       </div>
 
       {/* Top margin marker */}

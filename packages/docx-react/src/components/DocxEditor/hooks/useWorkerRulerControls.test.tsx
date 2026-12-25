@@ -13,7 +13,7 @@ function fixture() {
   const selection = { anchor: { story: 'body:cell', paraId: 'p', offset: 1 }, focus: { story: 'body:cell', paraId: 'p', offset: 1 } };
   const state = { status: 'ready', view: { identity: { session: 's', incarnation: 1, epoch: 1 }, version: 1, throughSeq: 1,
     workerSelection: selection, editState: { toolbar: { paragraphProperties: { indentLeft: 720, hangingIndent: true, indentFirstLine: 180 } } },
-    geometry: { pages: [{ page: { pageIndex: 0 }, displayPage: { sectionIndex: 0 } }], frameEpoch: 1 } } };
+    geometry: { pages: [0, 1].map(index => ({ page: { pageIndex: index }, displayPage: { sectionIndex: index } })), frameEpoch: 1 } } };
   const applyQuery = mock(async (_query: unknown, _intent: unknown) => ({ ok: true, status: 'executed' }));
   const controller = { subscribe: () => () => {}, getSnapshot: () => state,
     subscribeShell: () => () => {}, getShellSnapshot: () => state, applyQuery,
@@ -41,6 +41,15 @@ test('ruler reads the current section and story paragraph and writes captured na
     { kind: 'setParagraphAttrs', payload: { selection, attrs: { indentFirstLine: 360, hangingIndent: true } } },
     { kind: 'removeTabStop', payload: { selection, positionTwips: 720, expectVersion: 'native' } },
   ]);
+});
+
+test('a vertical margin is read and written in the section of its own page', async () => {
+  const { hook, applyQuery } = fixture();
+  await waitFor(() => expect(hook.result.current.pageSectionProps(0)?.marginLeft).toBe(1440));
+  expect(hook.result.current.pageSectionProps(1)?.marginLeft).toBe(2880);
+  await act(async () => { await hook.result.current.handleTopMarginChange(720, 1); });
+  expect(applyQuery.mock.calls[0]![1]).toEqual({ kind: 'setSectionMargins',
+    payload: { section: 'final', margins: { marginTop: 720 }, expectVersion: 'native' } });
 });
 
 test('a ruler drag submits its last authored value once on release', async () => {
