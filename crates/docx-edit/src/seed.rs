@@ -816,6 +816,17 @@ impl CellTextStyle {
 }
 
 impl SourceMetadata {
+    /// The id of the table style called `name`: Word keeps the names of its own styles in English
+    /// whatever their ids.
+    pub(crate) fn table_style_named(&self, name: &str) -> Option<String> {
+        let mut styles = self.styles.styles.iter();
+        let (id, _) = styles.find(|(_, style)| {
+            string(field(Some(style), "type")) == Some("table")
+                && string(field(Some(style), "name")) == Some(name)
+        })?;
+        Some(id.clone())
+    }
+
     /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
     /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
     pub(crate) fn unseeded_table_style(

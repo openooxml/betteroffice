@@ -44,12 +44,12 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
 </w:styles>`;
 
-function blankDocx(): Uint8Array {
+function blankDocx(styles = STYLES): Uint8Array {
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes(CONTENT_TYPES));
   parts.set('_rels/.rels', toBytes(PACKAGE_RELS));
   parts.set('word/document.xml', toBytes(DOCUMENT));
-  parts.set('word/styles.xml', toBytes(STYLES));
+  parts.set('word/styles.xml', toBytes(styles));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
@@ -117,6 +117,45 @@ describe('a table inserted into a document without a bordered table style', () =
       }
     } finally {
       reseeded.destroy();
+    }
+  });
+
+  it('saves with the Table Grid style of the document, looks the same once reopened and undoes at once', async () => {
+    const styles = STYLES.replace('</w:styles>', `
+  <w:style w:type="table" w:default="1" w:styleId="Standardowy"><w:name w:val="Normal Table"/><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
+  <w:style w:type="table" w:styleId="Tabela-Siatka"><w:name w:val="Table Grid"/><w:basedOn w:val="Standardowy"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+    <w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/></w:tblBorders></w:tblPr></w:style>
+</w:styles>`).replace('</w:docDefaults>', '<w:pPrDefault><w:pPr><w:spacing w:after="140" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>');
+    const bytes = blankDocx(styles);
+    type Cell = { padding: { left: number }; borders?: unknown; blocks: { attrs: { spacing?: unknown } }[] };
+    const cells = (session: Awaited<ReturnType<typeof createYrsSession>>) =>
+      (session.yrsBlocksForStory('body') as { kind: string; rows: { cells: Cell[] }[] }[])
+        .filter(({ kind }) => kind === 'table')
+        .flatMap(({ rows }) => rows.flatMap((row) => row.cells))
+        .map(({ padding, borders, blocks }) => ({ padding, borders, spacing: blocks.map(({ attrs }) => attrs.spacing) }));
+    const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+    const session = await createYrsSession({ clientId: 51003 });
+    const reopened = await createYrsSession({ clientId: 51004 });
+    try {
+      session.seedFromDocx(bytes);
+      session.beginUndoCapture();
+      session.insertTable({ story: 'body', paraId: session.paragraphs('body')[0].paraId, offset: 0 }, 2, 2);
+      const shown = cells(session);
+      expect(shown).toHaveLength(4);
+      for (const cell of shown) {
+        expect(cell.padding.left).toBeCloseTo(7.2);
+        expect(cell.spacing).toEqual([expect.objectContaining({ after: 0, line: 1 })]);
+      }
+      const saved = yrsToDocument(session, parsed);
+      expect(onlyTable(saved).formatting).toMatchObject({ styleId: 'Tabela-Siatka' });
+      expect(onlyTable(saved).formatting?.borders).toBeUndefined();
+      reopened.seedFromDocx(new Uint8Array(await repackDocx(saved)));
+      expect(cells(reopened)).toEqual(shown);
+      session.undo();
+      expect(cells(session)).toEqual([]);
+    } finally {
+      session.destroy();
+      reopened.destroy();
     }
   });
 });
