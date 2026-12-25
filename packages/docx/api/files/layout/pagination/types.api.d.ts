@@ -1657,6 +1657,8 @@ export type LayoutOptions = {
     footnoteReservedHeights?: Map<number, number>;
     /** Section break type for the body-level (final) section (for section transition logic). */
     bodyBreakType?: 'continuous' | 'nextPage' | 'evenPage' | 'oddPage' | 'nextColumn';
+    /** Fill columns in order unless a continuous section follows. Omitted, columns balance. */
+    balanceAtContinuousBreaksOnly?: boolean;
     sectionPageFloatBands?: Array<{
         default: Array<{
             top: number;

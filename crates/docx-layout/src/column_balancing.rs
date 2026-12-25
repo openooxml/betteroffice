@@ -1,7 +1,7 @@
-//! Column balancing for a document's final continuous multi-column section.
+//! Column balancing for a multi-column section that fits on one page.
 //!
-//! Word leaves the last continuous section's columns ragged unless it can even
-//! them out. Balancing works by *shortening the region*: the content limit
+//! The caller decides which sections balance; in a DOCX only those that a
+//! continuous section follows do. Balancing works by *shortening the region*: the content limit
 //! drops so each column fills to roughly the same depth instead of the first
 //! column running to the page bottom.
 //!
