@@ -116,11 +116,6 @@ impl EditSessionCore {
     ) -> EngineResult<std::cell::RefMut<'_, Option<crate::seed::StyleResolver>>> {
         let mut styles = self.paragraph_styles.borrow_mut();
         if styles.is_none()
-            && let Some(metadata) = self.engine.doc().source_metadata()
-        {
-            *styles = Some(metadata.story_styles("body").into_owned());
-        }
-        if styles.is_none()
             && let Some(source) = self.docx_source.borrow().as_ref()
         {
             let parts = ooxml_opc::unzip_parts_where(
@@ -136,8 +131,18 @@ impl EditSessionCore {
                 },
             )
             .map_err(EngineError::message)?;
-            *styles =
-                Some(crate::seed::StyleResolver::from_parts(&parts).map_err(EngineError::message)?);
+            // The imported styles keep the localized Normal size, but also accept other part names.
+            let imported = parts
+                .iter()
+                .any(|(name, _)| name == "word/styles.xml")
+                .then(|| self.engine.doc().source_metadata())
+                .flatten();
+            *styles = Some(match imported {
+                Some(metadata) => metadata.story_styles("body").into_owned(),
+                None => {
+                    crate::seed::StyleResolver::from_parts(&parts).map_err(EngineError::message)?
+                }
+            });
         }
         Ok(styles)
     }
