@@ -1,5 +1,5 @@
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, DrawCmd, GridGeometry, Sheet, SheetId, Viewport, Workbook,
+    CalculationOptions, CellRef, DrawCmd, GridGeometry, Op, Sheet, SheetId, Viewport, Workbook,
     WorkbookModel,
 };
 
@@ -323,6 +323,13 @@ fn an_unsupported_rule_withholds_every_format_on_the_cells_it_covers() {
     );
 }
 
+/// A scale from black at the smallest number to white at the stop `upper`.
+fn color_scale(upper: &str) -> String {
+    format!(
+        r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/>{upper}<color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#
+    )
+}
+
 /// The fill of A1, A2... in a sheet whose column A holds `values`.
 fn scale_fills(values: &[&str], scale: &str) -> Vec<Option<String>> {
     let cells: Vec<(String, &str)> = values
@@ -335,9 +342,14 @@ fn scale_fills(values: &[&str], scale: &str) -> Vec<Option<String>> {
         r#"<cfRule type="colorScale" priority="1"><colorScale>{scale}</colorScale></cfRule>"#
     );
     let book = workbook(&cells, &rule("A1:A9", &rules), &[]);
+    column_fills(&book, values.len() as u32)
+}
+
+/// The fill of A1, A2... of `book` in its first `rows` rows.
+fn column_fills(book: &Workbook, rows: u32) -> Vec<Option<String>> {
     let geometry = GridGeometry::new(book.sheet(SheetId(0)).unwrap(), &book.model().styles);
     let list = book.display_list(&viewport(0.0)).unwrap();
-    (0..values.len() as u32)
+    (0..rows)
         .map(|row| {
             list.commands.iter().find_map(|command| match command {
                 DrawCmd::FillRect { y, h, color, .. }
@@ -422,16 +434,55 @@ fn a_color_scale_with_more_than_three_stops_is_not_painted() {
 }
 
 #[test]
-fn an_undecidable_color_scale_withholds_only_the_fill_of_cells_with_numbers() {
-    let scale = |upper: &str| {
-        format!(
-            r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/>{upper}<color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#
-        )
+fn a_formula_stop_reads_its_own_text_and_follows_a_renamed_sheet() {
+    let mut book = workbook(
+        &[("A1", "10"), ("A2", "20"), ("A3", "30"), ("B4", "100")],
+        &rule(
+            "A1:A3",
+            r#"<cfRule type="colorScale" priority="1"><formula>$B$4</formula><colorScale><cfvo type="min"/><cfvo type="formula" val="Sheet1!$A$3"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#,
+        ),
+        &[],
+    );
+    let painted = ["#000000", "#808080", "#ffffff"].map(|color| Some(color.to_owned()));
+    assert_eq!(column_fills(&book, 3), painted);
+    let rename = Op::RenameSheet {
+        sheet: SheetId(0),
+        name: "New Name".into(),
     };
-    let random = scale(r#"<cfvo type="formula" val="RAND()"/>"#);
-    let certain = scale(r#"<cfvo type="max"/>"#);
+    book.apply_ops(vec![rename], CalculationOptions::default())
+        .unwrap();
+    assert_eq!(column_fills(&book, 3), painted);
+}
+
+#[test]
+fn a_color_scale_paints_between_the_rules_above_and_below_it() {
+    let book = workbook(
+        &[("A1", "0"), ("A2", "5"), ("A3", "10")],
+        &rule(
+            "A1:A3",
+            &(expression(1, "A1=5")
+                + r#"<cfRule type="colorScale" priority="2" stopIfTrue="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#
+                + &expression(3, "TRUE")),
+        ),
+        &[&format!("<font><b/></font>{}", fill(RED))],
+    );
+    assert_eq!(
+        column_fills(&book, 3),
+        ["#000000", RED, "#ffffff"].map(|color| Some(color.to_owned()))
+    );
+    for value in ["0", "5", "10"] {
+        assert!(texts(&book).iter().any(|text| text.0 == value && text.2));
+    }
+}
+
+#[test]
+fn an_undecidable_color_scale_withholds_only_the_fill_of_cells_with_numbers() {
+    let random = color_scale(r#"<cfvo type="formula" val="RAND()"/>"#);
+    let garbled = color_scale(r#"<cfvo type="formula" val="SUM(1,"/>"#);
+    let certain = color_scale(r#"<cfvo type="max"/>"#);
     for (reason, sqref, scale) in [
         ("volatile", "A1:A2", random),
+        ("unparsable", "A1:A2", garbled),
         ("overlapping", "A1:A2 A2", certain),
     ] {
         let book = workbook(
@@ -926,14 +977,29 @@ fn each_edit_starts_the_whole_range_budget_again() {
 
 #[test]
 fn a_color_scale_leaves_the_other_rules_their_edit_budget() {
-    let scale = r#"<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule>"#;
-    let rules = [
-        rule("A1:A2", scale),
-        rule(&band(WHOLE_RANGE_BUDGET), &duplicates(2)),
-    ];
+    for stop in [
+        r#"<cfvo type="max"/>"#,
+        r#"<cfvo type="formula" val="COUNTIF($A$1:$A$50000,A1)"/>"#,
+    ] {
+        let rules = [
+            rule("A1:A2", &color_scale(stop)),
+            rule(&band(WHOLE_RANGE_BUDGET), &duplicates(2)),
+        ];
+        let workbook = budget_book(["9", "9"], &[], &rules);
+        assert_eq!(sorted_fills(&workbook), red_at(&[(0, 2), (1, 2)]), "{stop}");
+        assert_eq!(workbook.conditional_stats().withheld_refused, 0, "{stop}");
+    }
+}
+
+#[test]
+fn a_color_scale_past_the_edit_budget_leaves_its_cells_without_a_fill() {
+    let rules = [rule(
+        &band(WHOLE_RANGE_BUDGET + USED_ROWS),
+        &(color_scale(r#"<cfvo type="max"/>"#) + &expression(2, "C1=9")),
+    )];
     let workbook = budget_book(["9", "9"], &[], &rules);
-    assert_eq!(sorted_fills(&workbook), red_at(&[(0, 2), (1, 2)]));
-    assert_eq!(workbook.conditional_stats().withheld_refused, 0);
+    assert!(sorted_fills(&workbook).is_empty());
+    assert_eq!(workbook.conditional_stats().withheld_refused, 2);
 }
 
 /// A workbook whose A1 is a shared string with a bold run, A2 a plain text and

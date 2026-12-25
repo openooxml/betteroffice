@@ -674,10 +674,7 @@ impl Cache {
                         .or_else(|| matched.font_color.clone()),
                     bold: format.bold.or(matched.bold),
                     italic: format.italic.or(matched.italic),
-                    fill: format
-                        .fill
-                        .clone()
-                        .or_else(|| matched.fill.clone()),
+                    fill: format.fill.clone().or_else(|| matched.fill.clone()),
                 }),
             });
             fill_unknown |=
@@ -1125,7 +1122,8 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     None => return None,
                 };
                 let anchor = ranges.first()?.start;
-                let formulas: Vec<Formula> = sources
+                let scale = rule.rule_type == "colorScale";
+                let mut formulas: Vec<Formula> = sources
                     .iter()
                     .map(|source| {
                         compile(source, anchor, |text| {
@@ -1133,6 +1131,13 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                         })
                     })
                     .collect();
+                if scale {
+                    // A stop is read once, at the anchor.
+                    for formula in &mut formulas {
+                        formula.relative = false;
+                        formula.counts.clear();
+                    }
+                }
                 let reads_volatile = formulas.iter().any(|formula| {
                     formula
                         .base
@@ -1144,6 +1149,8 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     Test::Undecidable(Unknown::Volatile)
                 } else if whole_range && overlapping(&ranges) {
                     Test::Undecidable(Unknown::Overlapping)
+                } else if scale && formulas.iter().any(|formula| formula.base.is_none()) {
+                    Test::Undecidable(Unknown::Unparsable)
                 } else {
                     test
                 };
@@ -1165,11 +1172,11 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                         anchor,
                         ranges: ranges.clone(),
                         test,
-                        scale: rule.rule_type == "colorScale",
+                        scale,
                         formulas,
                         format: Arc::new(format),
                         fill_unknown,
-                        stop,
+                        stop: stop && !scale,
                     },
                 ))
             })
@@ -1189,38 +1196,37 @@ impl Scale {
     }
 }
 
-/// The color scale of `rule` and the formulas its stops read. A `formula` stop reads the rule's
-/// formula, which follows edits of the workbook; a reference in another stop stays as written.
+/// The color scale of `rule` and the formulas its stops read. A renamed sheet is renamed in
+/// `formula` stops; a reference in another stop stays as written.
 fn color_scale(
     model: &Workbook,
     rule: &xlsx_model::ConditionalFormatRule,
 ) -> Option<(Test, Vec<String>)> {
-    let mut edited = rule.formulas.iter();
     let mut sources = Vec::new();
     let stops = xlsx_parse::cf_color_scale(rule.raw_xml.as_deref()?)?
         .into_iter()
         .map(|stop| {
-            let number = stop.value.as_deref().and_then(|value| value.parse().ok());
+            let number = stop
+                .value
+                .as_deref()
+                .and_then(|value| value.parse().ok())
+                .filter(|number: &f64| number.is_finite());
             let position = match (stop.kind.as_str(), number) {
                 ("min", _) => Stop::Min,
                 ("max", _) => Stop::Max,
                 ("percent", Some(number)) => Stop::Percent(number),
                 ("percentile", Some(number)) => Stop::Percentile(number),
                 ("num", Some(number)) => Stop::Number(number),
-                ("formula", _) => {
-                    sources.push(edited.next().cloned().or(stop.value)?);
-                    Stop::Formula(sources.len() - 1, Scale::Number)
-                }
-                (kind, None) => {
+                (kind, _) => {
                     let scale = match kind {
                         "percent" => Scale::Percent,
                         "percentile" => Scale::Percentile,
-                        _ => Scale::Number,
+                        "num" | "formula" => Scale::Number,
+                        _ => return None,
                     };
                     sources.push(stop.value?);
                     Stop::Formula(sources.len() - 1, scale)
                 }
-                _ => return None,
             };
             Some((position, rgb(&model.styles.resolve_color(&stop.color)?)?))
         })
