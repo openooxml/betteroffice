@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import {
   TIMEOUT, closeCommandEngines, execute, layOutCommandBody, openCommandEngine, selection,
   type CommandArm,
@@ -507,16 +507,46 @@ test('equal_rows_are_painted_as_high_as_the_tallest_one_and_stay_so', async () =
     .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
 }, TIMEOUT);
 
-test('column_width_starts_from_the_shown_widths_and_keeps_the_other_columns', async () => {
-  const arm = await inCell('B');
-  const set = (patch: Record<string, unknown>) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'columnWidth', patch })).status;
-  expect(set({ width: 1134, paintedColumnTwips: [3000, 1500] })).toBe('applied');
-  expect(payload(arm)).toMatchObject({ grid: [3000, 1134], tblPr: { width: 4134, widthType: 'dxa', tableLayout: 'fixed' } });
-  expect(payload(arm)!.rows.map(({ cells }) => cells.map(({ tcPr }) => tcPr?.width))).toEqual([[3000, 1134], [3000, 1134]]);
-  expect(set({ width: 'equal' })).toBe('applied');
-  expect(payload(arm)!.grid).toEqual([2067, 2067]);
+const shownColumns = (arm: Arm): number[] => JSON.parse(arm.native.retained_kernel_inputs_json()).measured
+  .find(({ measure }: { measure: { kind: string } }) => measure.kind === 'table').measure.columnWidths
+  .map((width: number) => Math.round(width * 15));
+
+test('column_width_keeps_the_other_columns_as_autofit_shows_them_and_survives_a_save', async () => {
+  const merged = Array.from({ length: 4 }, (_, row) => cell(`Merged ${row}`, '<w:gridSpan w:val="3"/>'));
+  const arm = await inCell('B', table([...merged, cell('Mm'.repeat(20)) + cell('B') + cell('Mm'.repeat(8))], 3) + paragraph('After'));
+  const set = (patch: Record<string, unknown>) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'columnWidth', patch }));
+  const before = payload(arm)!;
+  const shown = shownColumns(arm);
+  expect(before.grid).toEqual([2000, 2000, 2000]);
+  expect(Math.min(Math.abs(shown[0]! - 2000), Math.abs(shown[2]! - 2000))).toBeGreaterThan(100);
+  expect(set({ width: 1134 }).status).toBe('applied');
+  const widths = [shown[0]!, 1134, shown[2]!];
+  const total = widths[0]! + widths[1]! + widths[2]!;
+  const after = payload(arm)!;
+  expect(after).toMatchObject({ grid: widths, tblPr: { width: total, widthType: 'dxa', tableLayout: 'fixed' } });
+  expect(after.rows.map(({ cells }) => cells.map(({ tcPr }) => tcPr?.width))).toEqual([...merged.map(() => [total]), widths]);
+  expect(set({ width: 1200 })).toMatchObject({ status: 'refused', reason: 'layout-pending' });
+  layOutCommandBody(arm.engine);
+  expect(shownColumns(arm)).toEqual(widths);
+
+  const saved = await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false });
+  const reopened = await openCommandEngine([], { bytes: new Uint8Array(saved) });
+  expect(payload(reopened)).toMatchObject({ grid: widths, tblPr: { width: total, tableLayout: 'fixed' } });
+  expect(shownColumns(reopened)).toEqual(widths);
+
   expect(undo(arm).status).toBe('applied');
-  expect(payload(arm)!.grid).toEqual([3000, 1134]);
+  expect(payload(arm)).toEqual(before);
+}, TIMEOUT);
+
+test('equal_columns_share_their_shown_width_in_one_write', async () => {
+  const arm = await inCell('A', table([cell('A') + cell('Mm'.repeat(20)) + cell('Mm'.repeat(8))], 3) + paragraph('After'));
+  const shown = shownColumns(arm);
+  selectCells(arm, [0, 0], [0, 1]);
+  const [each, all] = [spyOn(arm.engine, 'setColumnWidth'), spyOn(arm.engine, 'setColumnWidths')];
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'columnWidth', patch: { width: 'equal' } })).status).toBe('applied');
+  expect([each.mock.calls.length, all.mock.calls.length]).toEqual([0, 1]);
+  const half = Math.round((shown[0]! + shown[1]!) / 2);
+  expect(payload(arm)!.grid).toEqual([half, shown[0]! + shown[1]! - half, shown[2]!]);
 }, TIMEOUT);
 
 test('row_and_column_size_commands_refuse_bad_payloads', async () => {
@@ -526,6 +556,7 @@ test('row_and_column_size_commands_refuse_bad_payloads', async () => {
     { op: 'rows', patch: { height: { atLeast: 500, exact: 500 } } }, { op: 'rows', patch: { height: { exact: 31681 } } },
     { op: 'rows', patch: { cantSplit: 'yes' } }, { op: 'equalRows', patch: {} }, { op: 'equalRows', patch: { paintedRowTwips: [0, 1] } },
     { op: 'columnWidth', patch: {} }, { op: 'columnWidth', patch: { width: 299 } }, { op: 'columnWidth', patch: { width: 'half' } },
+    { op: 'columnWidth', patch: { width: 1134, paintedColumnTwips: [3000, 1500] } },
   ]) {
     expect(execute(arm, tableCommand(arm, 'setTableProperties', extra))).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
   }
@@ -550,6 +581,7 @@ test('row_height_and_page_splitting_survive_a_save', async () => {
 
 test('several_table_formats_apply_and_undo_as_one_step_or_not_at_all', async () => {
   const arm = await inCell('B');
+  const [first] = shownColumns(arm);
   const before = JSON.stringify(payload(arm));
   const format = (patch: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format', patch, ...extra }));
@@ -557,13 +589,14 @@ test('several_table_formats_apply_and_undo_as_one_step_or_not_at_all', async () 
   for (const patch of [{}, { table, borders: {} }, { table: { width: -5 } }, { table, rows: {} }, { table, columnWidth: { width: 299 } }]) {
     expect(format(patch), JSON.stringify(patch)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
   }
-  expect(format({ table, columnWidth: { width: 'equal', paintedColumnTwips: [200, 200] } }))
+  const narrow = await inCell('B', body.replaceAll('w:w="2000"', 'w:w="250"'));
+  expect(execute(narrow, tableCommand(narrow, 'setTableProperties', { op: 'format', patch: { table, columnWidth: { width: 'equal' } } })))
     .toMatchObject({ status: 'refused', reason: 'invalid-table-size' });
   expect(format({ table, rows: { cantSplit: true } }, { expectVersion: 'stale' })).toMatchObject({ status: 'refused', reason: 'stale-version' });
   expect(JSON.stringify(payload(arm))).toBe(before);
   expect(format({ table, rows: { height: { exact: 567 } }, columnWidth: { width: 1134 } }).status).toBe('applied');
   const after = payload(arm)!;
-  expect(after).toMatchObject({ grid: [2000, 1134], tblPr: { tableLayout: 'fixed', width: 2500, widthType: 'pct' } });
+  expect(after).toMatchObject({ grid: [first, 1134], tblPr: { tableLayout: 'fixed', width: 2500, widthType: 'pct' } });
   expect(after.rows.map(({ trPr }) => trPr?.height ?? null)).toEqual([567, null]);
   expect(undo(arm).status).toBe('applied');
   expect(JSON.stringify(payload(arm))).toBe(before);

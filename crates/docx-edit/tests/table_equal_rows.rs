@@ -1,7 +1,7 @@
 //! Rows made equal are painted equally high, whatever padding, borders and height rule each has.
 
 use docx_edit::{
-    EditCtx, EngineSession, EqualRows, RowFormat, RowHeight, TableLocator, seed_from_docx,
+    EditCtx, EngineSession, LaidOutTable, RowFormat, RowHeight, TableLocator, seed_from_docx,
 };
 use serde_json::{Value, json};
 
@@ -86,7 +86,8 @@ impl Open {
 
     /// Makes the rows equal and returns what was stored for each.
     fn equal(&self, at: &TableLocator, first: u32, last: u32) -> Vec<(u32, RowHeight)> {
-        let EqualRows::Rows(rows) = self.engine.equal_row_heights(at, first, last).unwrap() else {
+        let LaidOutTable::Known(rows) = self.engine.equal_row_heights(at, first, last).unwrap()
+        else {
             panic!("the table is laid out");
         };
         let formats: Vec<_> = rows
@@ -224,11 +225,59 @@ fn heights_wait_for_the_layout_of_the_current_document() {
         .unwrap();
     assert_eq!(
         open.engine.equal_row_heights(&at, 0, 5).unwrap(),
-        EqualRows::Pending
+        LaidOutTable::Pending
     );
     open.lay_out();
-    let EqualRows::Rows(rows) = open.engine.equal_row_heights(&at, 0, 5).unwrap() else {
+    let LaidOutTable::Known(rows) = open.engine.equal_row_heights(&at, 0, 5).unwrap() else {
         panic!("the table is laid out");
     };
     assert_eq!(rows.len(), 6);
+}
+
+#[test]
+fn columns_are_read_at_the_widths_autofit_lays_them_out_at() {
+    let wide = "I".repeat(40);
+    let rows = format!(
+        r#"<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc></w:tr><w:tr>{}<w:tc><w:p><w:r><w:t>{wide}</w:t></w:r></w:p></w:tc></w:tr>"#,
+        cell("", 1)
+    );
+    let autofit = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl>"#
+    );
+    let outer = format!("<w:tc><w:tcPr/>{autofit}<w:p/></w:tc>");
+    let open = Open::new(&format!(
+        "{autofit}<w:p/>{}",
+        table(&[row("", &[outer, cell("", 1)])])
+    ));
+    let widths = |at: &TableLocator| match open.engine.shown_column_widths(at).unwrap() {
+        LaidOutTable::Known(widths) => widths,
+        other => panic!("the table is laid out, not {other:?}"),
+    };
+    let body = widths(&TableLocator::new("body", 0));
+    let painted: Vec<f64> = open.measured()["columnWidths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|px| (px.as_f64().unwrap() * 15.0).round())
+        .collect();
+    assert_eq!(body, painted);
+    assert!(body[1] > 2000.0 && body[0] < 1000.0, "{body:?}");
+    assert_eq!(widths(&TableLocator::new("body", 1)), [3000.0, 3000.0]);
+    let nested = widths(&TableLocator::new("body:t1:r0c0", 0));
+    assert!(nested[1] > nested[0], "{nested:?}");
+
+    open.engine
+        .doc()
+        .set_column_widths(
+            &EditCtx::local("", ""),
+            &TableLocator::new("body", 0),
+            &[900.0, 900.0],
+        )
+        .unwrap();
+    assert_eq!(
+        open.engine
+            .shown_column_widths(&TableLocator::new("body", 0))
+            .unwrap(),
+        LaidOutTable::Pending
+    );
 }

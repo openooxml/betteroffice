@@ -83,8 +83,8 @@ export type DocxRowFormat = readonly [first: number, last: number, format: DocxT
 /** A row property left out keeps its value. */
 export interface DocxTableRowPatch { height?: DocxRowHeight; cantSplit?: boolean }
 
-/** `paintedColumnTwips` holds the width each grid column is shown at, which autofit can move away from the stored grid. */
-export interface DocxColumnWidthPatch { width: number | 'equal'; paintedColumnTwips?: number[] }
+/** The other columns keep the widths they are laid out at, which autofit can move away from the stored grid. */
+export interface DocxColumnWidthPatch { width: number | 'equal' }
 
 export interface DocxCommandTableContext {
   story: string;

@@ -185,6 +185,10 @@ export type ResidentEngineSession = Pick<
    * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
    */
   equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight][] | null | undefined;
+  /** The width in twips each column of a table is laid out at. `undefined` and `null` as for `equalRowHeights`. */
+  shownColumnWidths(table: YrsTableLoc): number[] | null | undefined;
+  /** Sets the width of every grid column of a table in one change. */
+  setColumnWidths(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
   /** Formats rows of a table in one change; an omitted property keeps its value. */
   setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
@@ -989,6 +993,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const heights = session.equal_row_heights(JSON.stringify(table), first, last);
       return heights === undefined ? undefined : JSON.parse(heights);
     },
+    shownColumnWidths: (table) => {
+      const widths = session.shown_column_widths(JSON.stringify(table));
+      return widths === undefined ? undefined : JSON.parse(widths);
+    },
+    setColumnWidths: (table, widths) => applyCommandMutation(table.story, () =>
+      JSON.parse(session.set_column_widths(JSON.stringify(table), JSON.stringify(widths)))),
     setRowFormats: (table, formats) => applyCommandMutation(table.story, () =>
       JSON.parse(session.set_row_formats(JSON.stringify(table), JSON.stringify(formats)))),
     beginUndoCapture: ensureUndo,

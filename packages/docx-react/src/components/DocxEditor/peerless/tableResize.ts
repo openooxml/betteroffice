@@ -122,26 +122,22 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
 }
 
 /**
- * @internal Sizes in twips the table at the selection is shown at: the height of the selected row over
- * every page it is on, and the width of each grid column. `rowHeight` is missing when a page that is not
- * built may hold a part of the row or when only vertically merged cells reach it, and `columns` when no
- * page shows every column edge. Both are missing while the geometry is not of the current document.
+ * @internal Height in twips the selected row is shown at, over every page it is on. Missing when a page
+ * that is not built may hold a part of the row, when only vertically merged cells reach it, and while
+ * the geometry is not of the current document.
  */
-export function paintedTableSizes(view: PeerlessViewSnapshot | null | undefined): { rowHeight?: number; columns?: number[] } {
+export function paintedRowHeight(view: PeerlessViewSnapshot | null | undefined): number | undefined {
   const context = view?.editState?.tableContext;
   const objects = view && geometryMatchesDocument(view) && !view.geometry?.layoutProvisional ? presentedObjects(view.geometry) : null;
-  if (!context || !objects) return {};
+  if (!context || !objects) return undefined;
   let rowHeight = 0;
-  const pages = new Map<number, { edges: number[][]; firstRow: number; lastRow: number }>();
+  const pages = new Map<number, { firstRow: number; lastRow: number }>();
   for (const { kind, cell, rects } of objects.objects) {
     if (kind !== 'cell' || cell?.table !== `${context.story}#${context.tableIndex}` || !cell.exact) continue;
     let height = 0;
     for (const rect of rects) {
-      const page = pages.get(rect.pageIndex) ??
-        { edges: Array.from({ length: context.columnCount + 1 }, () => []), firstRow: Infinity, lastRow: -1 };
+      const page = pages.get(rect.pageIndex) ?? { firstRow: Infinity, lastRow: -1 };
       pages.set(rect.pageIndex, page);
-      page.edges[cell.column]?.push(rect.x);
-      page.edges[cell.column + cell.colspan]?.push(rect.x + rect.width);
       if (rect.repeatedHeader || cell.rowspan !== 1) continue;
       height += rect.height;
       page.firstRow = Math.min(page.firstRow, cell.row);
@@ -152,12 +148,7 @@ export function paintedTableSizes(view: PeerlessViewSnapshot | null | undefined)
   // A row can only go on where no other row follows it on its last page, or precedes it on its first.
   const cut = objects.unbuiltPages.some((page) =>
     (pages.get(page - 1)?.lastRow ?? Infinity) <= context.rowIndex || (pages.get(page + 1)?.firstRow ?? -1) >= context.rowIndex);
-  const twips = (size: number) => Math.round(size * TWIPS_PER_PX);
-  const columns = [...pages.values()].map(({ edges }) => {
-    const at = edges.map((seen) => seen.reduce((sum, x) => sum + x, 0) / seen.length);
-    return at.slice(1).map((x, column) => x - at[column]!);
-  }).find((widths) => widths.length === context.columnCount && widths.every((width) => width > 0));
-  return { ...(rowHeight > 0 && !cut ? { rowHeight: twips(rowHeight) } : {}), ...(columns ? { columns: columns.map(twips) } : {}) };
+  return rowHeight > 0 && !cut ? Math.round(rowHeight * TWIPS_PER_PX) : undefined;
 }
 
 /** @internal The handle whose border is nearest page-local `x`, `y` on `pageIndex`, within `tolerance` px. */

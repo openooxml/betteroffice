@@ -236,7 +236,6 @@ function validBorders(value: unknown): boolean {
 const MAX_TABLE_TWIPS = 31680;
 const twipsFrom = (low: number) => (value: unknown) =>
   Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= MAX_TABLE_TWIPS;
-const paintedTwips = (value: unknown) => Array.isArray(value) && value.length > 0 && value.length <= 32767 && value.every(positive);
 
 function validRowPatch(value: unknown): boolean {
   return object(value) && Object.keys(value).length > 0 && fields(value, {
@@ -249,7 +248,6 @@ function validRowPatch(value: unknown): boolean {
 function validColumnWidthPatch(value: unknown): boolean {
   return object(value) && value.width !== undefined && fields(value, {
     width: (width) => width === 'equal' || twipsFrom(MIN_COLUMN_TWIPS)(width),
-    paintedColumnTwips: paintedTwips,
   });
 }
 

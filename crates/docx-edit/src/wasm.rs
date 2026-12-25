@@ -1768,6 +1768,28 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Sets the width, in twips, of every grid column of the table `table_json`
+    /// ([`TableLocator`]) names; `widths_json` is a JSON array with one width for each.
+    /// Always a plain local edit.
+    pub fn set_column_widths(
+        &self,
+        table_json: &str,
+        widths_json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_column_widths(table_json, widths_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The width in twips each column of the table `table_json` ([`TableLocator`]) names is
+    /// laid out at, as a JSON array. `undefined` while the layout is not of the current
+    /// document, `null` for a table it does not hold.
+    pub fn shown_column_widths(&self, table_json: &str) -> Result<Option<String>, JsValue> {
+        self.core
+            .shown_column_widths(table_json)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the height, in twips, and the `w:hRule` of the row holding the cell
     /// `at_json` ([`CellLoc`]) names. Always a plain local edit. Errors unless
     /// `height_twips` is finite and positive and `rule` is `atLeast` or `exact`.

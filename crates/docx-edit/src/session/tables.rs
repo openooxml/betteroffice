@@ -2,7 +2,24 @@ use serde_json::Value;
 
 use super::args::{edit_ctx, loc_index, parse_any_object, writable_story};
 use super::{EditSessionCore, EngineError, EngineResult};
-use crate::{CellLoc, EditCtx, EditingDoc, Position, RowFormat, TableLocator, TableRange};
+use crate::{
+    CellLoc, EditCtx, EditingDoc, LaidOutTable, Position, RowFormat, TableLocator, TableRange,
+};
+
+/// `None` while the layout is not of the current document, and the JSON `null` for a table
+/// the layout does not hold.
+fn laid_out_json<T: serde::Serialize>(
+    read: Result<LaidOutTable<T>, String>,
+) -> EngineResult<Option<String>> {
+    let known = match read.map_err(EngineError::message)? {
+        LaidOutTable::Pending => return Ok(None),
+        LaidOutTable::Unknown => None,
+        LaidOutTable::Known(value) => Some(value),
+    };
+    serde_json::to_string(&known)
+        .map(Some)
+        .map_err(EngineError::message)
+}
 
 impl EditSessionCore {
     #[allow(clippy::too_many_arguments)]
@@ -205,8 +222,22 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
-    /// `None` while the layout is not of the current document, and the JSON `null` for a table
-    /// the layout does not hold.
+    pub fn set_column_widths(&self, table_json: &str, widths_json: &str) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let widths: Vec<f64> = serde_json::from_str(widths_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .set_column_widths(&EditCtx::local("", ""), &table, &widths)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn shown_column_widths(&self, table_json: &str) -> EngineResult<Option<String>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        laid_out_json(self.engine.shown_column_widths(&table))
+    }
+
     pub fn equal_row_heights(
         &self,
         table_json: &str,
@@ -214,18 +245,7 @@ impl EditSessionCore {
         last_row: u32,
     ) -> EngineResult<Option<String>> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
-        let rows = self
-            .engine
-            .equal_row_heights(&table, first_row, last_row)
-            .map_err(EngineError::message)?;
-        let rows = match rows {
-            crate::EqualRows::Pending => return Ok(None),
-            crate::EqualRows::Unknown => None,
-            crate::EqualRows::Rows(rows) => Some(rows),
-        };
-        serde_json::to_string(&rows)
-            .map(Some)
-            .map_err(EngineError::message)
+        laid_out_json(self.engine.equal_row_heights(&table, first_row, last_row))
     }
 
     pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> EngineResult<String> {

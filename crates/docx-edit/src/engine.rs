@@ -3490,14 +3490,14 @@ pub struct EngineSession {
     preview_refresh: Cell<bool>,
 }
 
-/// What [`EngineSession::equal_row_heights`] knows about the rows of a table.
+/// What the retained layout knows about a table.
 #[derive(Clone, Debug, PartialEq)]
-pub enum EqualRows {
+pub enum LaidOutTable<T> {
     /// The retained layout is not of the whole document as it is now.
     Pending,
     /// The layout does not hold the table.
     Unknown,
-    Rows(Vec<(u32, crate::RowHeight)>),
+    Known(T),
 }
 
 /// Reads the measured table named `id` in `block`, at any depth of nesting.
@@ -9425,36 +9425,14 @@ impl EngineSession {
     }
 
     /// The heights that paint the rows `first..=last` of `table` equally high, by row. A row that
-    /// has an exact height keeps that rule. [`EqualRows::Pending`] until the layout of the whole
-    /// document as it is now is retained.
+    /// has an exact height keeps that rule.
     pub fn equal_row_heights(
         &self,
         table: &crate::TableLocator,
         first: u32,
         last: u32,
-    ) -> Result<EqualRows, String> {
-        let pagination = self.pagination.borrow();
-        let provisional = self
-            .regions
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.provisional);
-        if provisional || pagination.doc_epoch != self.doc_epoch() {
-            return Ok(EqualRows::Pending);
-        }
-        let Some(input) = pagination.input.as_ref() else {
-            return Ok(EqualRows::Pending);
-        };
-        let story = self
-            .doc
-            .first_cell_story(table)
-            .map_err(|error| error.to_string())?;
-        let Some(story) = story else {
-            return Ok(EqualRows::Unknown);
-        };
-        let id = BlockId::Str(format!("{}:table:{story}", table.story));
-        let rows = |table: &docx_layout::types::TableBlock,
-                    extent: &docx_layout::types::TableExtent| {
+    ) -> Result<LaidOutTable<Vec<(u32, crate::RowHeight)>>, String> {
+        self.read_laid_out_table(table, |table, extent| {
             docx_layout::measure_blocks::equal_row_heights(
                 table,
                 extent,
@@ -9473,11 +9451,55 @@ impl EngineSession {
                 (row.source_row as u32, height)
             })
             .collect()
+        })
+    }
+
+    /// The width in twips each column of `table` is laid out at, which autofit can move away
+    /// from the stored grid.
+    pub fn shown_column_widths(
+        &self,
+        table: &crate::TableLocator,
+    ) -> Result<LaidOutTable<Vec<f64>>, String> {
+        self.read_laid_out_table(table, |_, extent| {
+            extent
+                .column_widths
+                .iter()
+                .map(|px| (px * 15.0).round())
+                .collect()
+        })
+    }
+
+    /// Reads `table` in the retained layout, in the body, a header, a footer or a note.
+    /// [`LaidOutTable::Pending`] until the layout of the whole document as it is now is retained.
+    fn read_laid_out_table<T>(
+        &self,
+        table: &crate::TableLocator,
+        read: impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent) -> T,
+    ) -> Result<LaidOutTable<T>, String> {
+        let pagination = self.pagination.borrow();
+        let provisional = self
+            .regions
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.provisional);
+        if provisional || pagination.doc_epoch != self.doc_epoch() {
+            return Ok(LaidOutTable::Pending);
+        }
+        let Some(input) = pagination.input.as_ref() else {
+            return Ok(LaidOutTable::Pending);
         };
+        let story = self
+            .doc
+            .first_cell_story(table)
+            .map_err(|error| error.to_string())?;
+        let Some(story) = story else {
+            return Ok(LaidOutTable::Unknown);
+        };
+        let id = BlockId::Str(format!("{}:table:{story}", table.story));
         let measured = |blocks: &[MeasuredBlock]| {
             blocks
                 .iter()
-                .find_map(|entry| find_measured_table(&entry.block, &entry.measure, &id, &rows))
+                .find_map(|entry| find_measured_table(&entry.block, &entry.measure, &id, &read))
         };
         let found = measured(&input.measured)
             .or_else(|| {
@@ -9494,10 +9516,10 @@ impl EngineSession {
                     note.blocks
                         .iter()
                         .zip(&note.measures)
-                        .find_map(|(block, extent)| find_measured_table(block, extent, &id, &rows))
+                        .find_map(|(block, extent)| find_measured_table(block, extent, &id, &read))
                 })
             });
-        Ok(found.map_or(EqualRows::Unknown, EqualRows::Rows))
+        Ok(found.map_or(LaidOutTable::Unknown, LaidOutTable::Known))
     }
 
     pub fn retained_layout_json(&self) -> Result<String, String> {

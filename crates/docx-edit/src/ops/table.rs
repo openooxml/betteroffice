@@ -1859,6 +1859,26 @@ fn ensure_grid(data: &mut TableData, columns: usize) {
     data.grid = vec![Any::Number(width); columns];
 }
 
+/// Gives each cell the dxa width of the grid columns it spans.
+fn refresh_cell_widths(data: &mut TableData, mut cell_anchors: Vec<CellAnchor>) -> OpResult<()> {
+    for anchor in &mut cell_anchors {
+        let width: f64 = data.grid[anchor.column..anchor.column + anchor.colspan]
+            .iter()
+            .filter_map(|value| any_number(Some(value)))
+            .sum();
+        anchor
+            .cell
+            .tc_pr
+            .insert("width".to_owned(), Any::Number(width));
+        anchor
+            .cell
+            .tc_pr
+            .insert("widthType".to_owned(), Any::from("dxa"));
+    }
+    data.rows = reconstruct_rows(std::mem::take(&mut data.rows), cell_anchors)?;
+    Ok(())
+}
+
 fn receipt(
     locator: TableLocator,
     data: Option<&TableData>,
@@ -3398,30 +3418,54 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
-        let (mut cell_anchors, columns) = anchors(&data)?;
+        let (cell_anchors, columns) = anchors(&data)?;
         let column = at.column as usize;
         if column >= columns {
             return Err(invalid(format!("column {column} is outside the table")));
         }
         ensure_grid(&mut data, columns);
         data.grid[column] = Any::Number(width_twips);
-        for anchor in &mut cell_anchors {
-            let width: f64 = data.grid[anchor.column..anchor.column + anchor.colspan]
-                .iter()
-                .filter_map(|value| any_number(Some(value)))
-                .sum();
-            anchor
-                .cell
-                .tc_pr
-                .insert("width".to_owned(), Any::Number(width));
-            anchor
-                .cell
-                .tc_pr
-                .insert("widthType".to_owned(), Any::from("dxa"));
-        }
-        data.rows = reconstruct_rows(data.rows, cell_anchors)?;
+        refresh_cell_widths(&mut data, cell_anchors)?;
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// Sets the width in twips of every grid column as [`Self::set_column_width`] sets one,
+    /// and writes the table once.
+    pub fn set_column_widths(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        widths_twips: &[f64],
+    ) -> OpResult<TableReceipt> {
+        if !widths_twips
+            .iter()
+            .all(|width| width.is_finite() && *width > 0.0)
+        {
+            return Err(OpError::InvalidFormatValue(
+                "column width must be a positive finite twip value".to_owned(),
+            ));
+        }
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let (cell_anchors, columns) = anchors(&data)?;
+        if widths_twips.len() != columns {
+            return Err(invalid(format!(
+                "{} widths for {columns} columns",
+                widths_twips.len()
+            )));
+        }
+        data.grid = widths_twips.iter().copied().map(Any::Number).collect();
+        refresh_cell_widths(&mut data, cell_anchors)?;
+        write_table(&mut txn, &table, &data);
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Sets one row's height in twips and its `w:hRule`, `atLeast` or `exact`.
@@ -4604,6 +4648,35 @@ mod tests {
         );
         let (_, _, rows) = table_value(&doc);
         assert_eq!(rows[0]["trPr"]["height"].as_f64(), Some(400.0));
+    }
+
+    #[test]
+    fn set_column_widths_leaves_what_setting_each_column_does_in_one_update() {
+        let (each, all) = (seed_table(), seed_table());
+        let table = TableLocator::new("body", 0);
+        let updates = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = updates.clone();
+        let _observer = all
+            .yrs_doc()
+            .observe_update_v1(move |_, _| seen.set(seen.get() + 1))
+            .unwrap();
+        let columns = table_value(&all).1.as_array().unwrap().len();
+        let widths: Vec<f64> = (0..columns).map(|column| 900.0 + column as f64).collect();
+        for (column, width) in widths.iter().enumerate() {
+            each.set_column_width(&direct(), &cell(0, column as u32), *width)
+                .unwrap();
+        }
+        all.set_column_widths(&direct(), &table, &widths).unwrap();
+        assert_eq!(updates.get(), 1);
+        assert_eq!(table_value(&all), table_value(&each));
+        for bad in [&widths[1..], &[]] {
+            assert!(all.set_column_widths(&direct(), &table, bad).is_err());
+        }
+        for bad in [0.0, f64::NAN] {
+            let widths = vec![bad; columns];
+            assert!(all.set_column_widths(&direct(), &table, &widths).is_err());
+        }
+        assert_eq!(updates.get(), 1);
     }
 
     #[test]

@@ -30,6 +30,10 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
      * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
      */
     equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight][] | null | undefined;
+    /** The width in twips each column of a table is laid out at. `undefined` and `null` as for `equalRowHeights`. */
+    shownColumnWidths(table: YrsTableLoc): number[] | null | undefined;
+    /** Sets the width of every grid column of a table in one change. */
+    setColumnWidths(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
     /** Formats rows of a table in one change; an omitted property keeps its value. */
     setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
     /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */

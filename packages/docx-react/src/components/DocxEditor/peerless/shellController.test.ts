@@ -854,13 +854,13 @@ function tableFixture(tableContext: Record<string, unknown> = {}) {
   binding.commands = { submit } as never;
   controller.attach(binding);
   let frameEpoch = 0;
-  /** Shows a table of 2 rows and 2 columns, whose first column is `width` px wide, in document `documentVersion`. */
-  const show = (documentVersion: string, coversThroughSeq = 0, width = 100) => {
+  /** Shows a table of 2 rows and 2 columns in document `documentVersion`. */
+  const show = (documentVersion: string, coversThroughSeq = 0) => {
     const stamp = { frameEpoch: ++frameEpoch, layoutRevision: frameEpoch };
     viewStore.installFrameGeometry({ ...stamp, identity: state.identity, coversThroughSeq, documentVersion, pages: [],
       objects: { ...stamp, version: documentVersion, unbuiltPages: [], objects: [[0, 0], [0, 1], [1, 0], [1, 1]].map(([row, column]) => ({ kind: 'cell',
         cell: { table: 'body#0', row, column, rowspan: 1, colspan: 1, columns: 2, exact: true },
-        rects: [{ pageIndex: 0, x: column! * width, y: row! * 20, width: column ? 60 : width, height: row ? 40 : 20 }] })) } } as never);
+        rects: [{ pageIndex: 0, x: column! * 100, y: row! * 20, width: column ? 60 : 100, height: row ? 40 : 20 }] })) } } as never);
   };
   show('native');
   return { controller, binding, viewStore, submit, read, show };
@@ -983,14 +983,13 @@ test('row and column size actions submit the table size commands', async () => {
   expect(submit).not.toHaveBeenCalled();
 });
 
-test('making rows or columns equal uses the table as the current document shows it', async () => {
+test('making rows or columns equal waits until the current document is laid out', async () => {
   const { controller, binding, submit, viewStore, show } = tableFixture({ rowCount: 2, columnCount: 2 });
   const sent = () => (submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent);
-  const equalColumns = (first: number) => ({ kind: 'setTableProperties', payload: { op: 'columnWidth',
-    patch: { width: 'equal', paintedColumnTwips: [first, 900] } } });
+  const equalColumns = { kind: 'setTableProperties', payload: { op: 'columnWidth', patch: { width: 'equal' } } };
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeRows' })).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeColumns' })).toMatchObject({ ok: true });
-  expect(sent()).toEqual([{ kind: 'setTableProperties', payload: { op: 'equalRows' } }, equalColumns(1500)]);
+  expect(sent()).toEqual([{ kind: 'setTableProperties', payload: { op: 'equalRows' } }, equalColumns]);
 
   submit.mockClear();
   const edited = viewStore.getSnapshot();
@@ -998,9 +997,9 @@ test('making rows or columns equal uses the table as the current document shows 
   const waiting = controller.commands.store.execute('tableAction', { type: 'distributeColumns' });
   await new Promise((resolve) => setTimeout(resolve, 5));
   expect(submit).not.toHaveBeenCalled();
-  show('edited', 1, 200);
+  show('edited', 1);
   expect(await waiting).toMatchObject({ ok: true });
-  expect(sent()).toEqual([equalColumns(3000)]);
+  expect(sent()).toEqual([equalColumns]);
 
   submit.mockClear();
   const later = viewStore.getSnapshot();
@@ -1054,8 +1053,14 @@ test('table properties apply sizes together with the table settings', async () =
   expect(sizes).toEqual({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 2000, shownRowHeight: 300 });
   expect(await apply({ justification: 'left' }, { rows: { cantSplit: false }, columnWidth: 1500 })).toMatchObject({ ok: true });
   expect((submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent)).toEqual([{ kind: 'setTableProperties', payload: {
-    op: 'format', patch: { table: { justification: 'left' }, rows: { cantSplit: false }, columnWidth: { width: 1500, paintedColumnTwips: [1500, 900] } },
+    op: 'format', patch: { table: { justification: 'left' }, rows: { cantSplit: false }, columnWidth: { width: 1500 } },
     expectVersion: 'native', selection } }]);
+
+  submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'layout-pending' }) } }));
+  for (const action of [{ type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }] as const) {
+    expect(await controller.commands.store.execute('tableAction', action))
+      .toMatchObject({ ok: false, failure: { message: 'The table is not laid out yet.' } });
+  }
 
   show('changed while opening');
   expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });

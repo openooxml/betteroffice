@@ -19,8 +19,6 @@ export type TableCommandKind =
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
 
 export const MIN_COLUMN_TWIPS = 300;
-/** Painted columns within this of the stored grid count as the same width. */
-const PAINTED_GRID_TOLERANCE_TWIPS = 30;
 
 export interface DocxTableCommandTarget {
   /** Width of every column once the command is applied. */
@@ -142,14 +140,12 @@ function sharedSpan(range: YrsTableRange, axis: 'row' | 'column', count: number)
 
 /**
  * The width of every column after `width` is given to the columns `range` covers. Fixing the layout
- * stops autofit, so the other columns keep the widths they are shown at.
+ * stops autofit, so the other columns keep the widths they are `shown` at. Columns no laid-out row
+ * reaches have only a stored width.
  */
-function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width, paintedColumnTwips: painted }: DocxColumnWidthPatch):
+function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width }: DocxColumnWidthPatch, shown: readonly number[]):
   { columnWidths: number[] } | { reason: string } {
-  const stored = data.grid ?? [];
-  const refit = painted?.length === stored.length &&
-    painted.some((shown, column) => !(Math.abs(shown - Number(stored[column])) <= PAINTED_GRID_TOLERANCE_TWIPS));
-  const grid: readonly unknown[] = refit ? painted : stored;
+  const grid: readonly unknown[] = [...shown, ...(data.grid ?? []).slice(shown.length)];
   const { columns } = tableAnchors(data);
   if (grid.length !== columns || !grid.every((n): n is number => typeof n === 'number' && n > 0)) {
     return { reason: 'invalid-cell-target' };
@@ -215,7 +211,10 @@ export function preflightTableCommand(
         rowFormats: heights.map(([row, height]) => [row, row, { height }] as const) } };
     }
     const { rows, columnWidth } = tableFormat(command.payload);
-    const widths = columnWidth && changedColumnWidths(data, range, columnWidth);
+    const shown = columnWidth && engine.shownColumnWidths(resolved.table);
+    if (columnWidth && shown === undefined) return { reason: 'layout-pending' };
+    if (shown === null) return { reason: 'unsupported-table-columns' };
+    const widths = columnWidth && shown && changedColumnWidths(data, range, columnWidth, shown);
     if (widths && 'reason' in widths) return widths;
     const rowFormats = rows && [[Math.min(range.anchor.row, range.head.row), Math.max(range.anchor.row, range.head.row), rows] as const];
     return { target: { ...resolved, near: null, ...widths, ...(rowFormats ? { rowFormats } : {}) } };
@@ -392,7 +391,7 @@ export function applyTableCommand(
       const fixed = columnWidths && { tableLayout: 'fixed' as const, widthType: 'dxa',
         width: Math.round(columnWidths.reduce((sum, width) => sum + width, 0)) };
       if (fixed || table) engine.setTableProperties(target.table, { ...fixed, ...table });
-      columnWidths?.forEach((width, column) => engine.setColumnWidth({ ...target.focused, column }, width));
+      if (columnWidths) engine.setColumnWidths(target.table, columnWidths);
       if (rowFormats) engine.setRowFormats(target.table, rowFormats);
       break;
     }

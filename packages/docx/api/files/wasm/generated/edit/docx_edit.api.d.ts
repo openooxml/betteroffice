@@ -1246,6 +1246,12 @@ export class EditSession {
      */
     set_column_width(at_json: string, width_twips: number): string;
     /**
+     * Sets the width, in twips, of every grid column of the table `table_json`
+     * ([`TableLocator`]) names; `widths_json` is a JSON array with one width for each.
+     * Always a plain local edit.
+     */
+    set_column_widths(table_json: string, widths_json: string): string;
+    /**
      * Reanchors an existing comment without changing its metadata.
      */
     set_comment_ranges(comment_id: string, ranges_json: string): void;
@@ -1413,6 +1419,12 @@ export class EditSession {
      * skipped. See [`EditingDoc::settle_revisions`].
      */
     settle_revisions_json(request: string): string;
+    /**
+     * The width in twips each column of the table `table_json` ([`TableLocator`]) names is
+     * laid out at, as a JSON array. `undefined` while the layout is not of the current
+     * document, `null` for a table it does not hold.
+     */
+    shown_column_widths(table_json: string): string | undefined;
     /**
      * Splits the cell `at_json` ([`CellLoc`]) covers into a `rows` x
      * `columns` grid; the original story stays in the top-left slot and every
@@ -2173,6 +2185,7 @@ export interface InitOutput {
     readonly editsession_set_cell_shading: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_cell_text_format: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_column_width: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly editsession_set_column_widths: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_set_comment_ranges: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_set_content_control_value: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_set_content_control_value_at: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
@@ -2203,6 +2216,7 @@ export interface InitOutput {
     readonly editsession_set_update_observer: (a: number, b: any) => [number, number];
     readonly editsession_set_windowed_incremental_builds: (a: number, b: number) => void;
     readonly editsession_settle_revisions_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_shown_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_split_cell: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_split_paragraph: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly editsession_start_update_event_observation: (a: number) => [number, number];

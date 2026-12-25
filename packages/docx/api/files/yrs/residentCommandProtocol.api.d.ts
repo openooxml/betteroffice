@@ -56,10 +56,9 @@ export interface DocxTableRowPatch {
     height?: DocxRowHeight;
     cantSplit?: boolean;
 }
-/** `paintedColumnTwips` holds the width each grid column is shown at, which autofit can move away from the stored grid. */
+/** The other columns keep the widths they are laid out at, which autofit can move away from the stored grid. */
 export interface DocxColumnWidthPatch {
     width: number | 'equal';
-    paintedColumnTwips?: number[];
 }
 export interface DocxCommandTableContext {
     story: string;
