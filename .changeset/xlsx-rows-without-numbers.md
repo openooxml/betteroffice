@@ -5,4 +5,4 @@
 '@betteroffice/python-xlsx': patch
 ---
 
-Workbooks whose rows or cells carry no reference, as some exporters write them, open and save with every row. Rows were read over each other before.
+Workbooks whose rows carry no number, as some exporters write them, open with every row in its place. Before, each of them was read as the first row, so cells or heights could replace each other.

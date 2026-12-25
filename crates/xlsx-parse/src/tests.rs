@@ -2741,6 +2741,65 @@ fn rows_and_cells_without_references_follow_the_previous_one() {
 }
 
 #[test]
+fn control_anchor_rows_after_the_last_sheet_row_are_not_sheet_rows() {
+    let parts = package(
+        concat!(
+            r#"<sheetData><row r="1048576"><c r="A1048576" t="inlineStr"><is>"#,
+            r#"<r><rPr><b/></rPr><t>la</t></r><r><t>st</t></r></is></c></row></sheetData>"#,
+            r#"<controls><control><controlPr><anchor><from><xdr:row>4</xdr:row></from>"#,
+            r#"<to><xdr:row>6</xdr:row></to></anchor></controlPr></control></controls>"#,
+        ),
+        &[],
+        false,
+    );
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    let last = CellRef::parse_a1("A1048576").unwrap();
+    assert_eq!(
+        cell_at(&parsed.workbook, "A1048576").value,
+        CellValue::Text {
+            value: "last".into()
+        }
+    );
+    let runs = parsed.package.inline_string_text_runs(0, last).unwrap();
+    assert_eq!(runs.len(), 2);
+}
+
+#[test]
+fn row_elements_outside_the_sheet_rows_do_not_move_them() {
+    let extension = r#"<extLst><ext uri="u"><x:row/><x:sheetData/></ext></extLst>"#;
+    let last = format!(
+        r#"<sheetData><row r="1048576"><c r="A1048576"><v>1</v></c>{extension}</row></sheetData>"#
+    );
+    let workbook = parse_workbook(&package(&last, &[], false)).unwrap();
+    assert_eq!(
+        cell_at(&workbook, "A1048576").value,
+        CellValue::Number { value: 1.0 }
+    );
+    let controls = concat!(
+        "<controls><control><controlPr><anchor><from><xdr:row>4</xdr:row></from>",
+        "</anchor></controlPr></control></controls>",
+    );
+    let body = format!(
+        concat!(
+            r#"{0}<sheetData><row><c><v>1</v>{1}</c>{1}</row>"#,
+            r#"<row ht="30"><c t="inlineStr"><is><r><rPr><b/></rPr><t>x</t></r></is></c></row></sheetData>"#,
+        ),
+        controls, extension
+    );
+    let parsed = parse_workbook_with_package(&package(&body, &[], false)).unwrap();
+    assert_eq!(
+        cell_at(&parsed.workbook, "A1").value,
+        CellValue::Number { value: 1.0 }
+    );
+    assert_eq!(parsed.workbook.sheets[0].row_heights.get(&1), Some(&30.0));
+    let runs = parsed
+        .package
+        .inline_string_text_runs(0, CellRef::new(1, 0))
+        .unwrap();
+    assert_eq!(runs[0].style.bold, Some(true));
+}
+
+#[test]
 fn source_implicit_row_after_explicit_row_is_dropped_when_deleted() {
     let body = r#"<sheetData><row r="5"/><row outlineLevel="1"/></sheetData>"#;
     let mut axes = SheetAxes::default();

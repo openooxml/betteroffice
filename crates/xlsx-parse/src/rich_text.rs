@@ -4,7 +4,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use xlsx_model::{CellRef, CellValue, Color, RichRun, RunBaseline, RunStyle, RunUnderline};
 
-use crate::read::{row_position, unescape_name};
+use crate::read::{SheetRows, unescape_name};
 use crate::xml::{attr, local_name, next_event, reader, resolve_entity, xml_err};
 use crate::{ParseError, PreservedPackage};
 
@@ -162,21 +162,25 @@ impl RichTextIndex {
         let mut xml = reader(bytes);
         let mut depth = 0;
         let mut cell = None;
-        let mut row: Option<u32> = None;
+        let mut rows = SheetRows::default();
         let mut col = 0;
         loop {
             if budget.exhausted {
                 break;
             }
             match next_event(&mut xml, &mut depth)? {
+                Event::Start(start) if local_name(&start) == b"sheetData" => {
+                    rows.enter_data(depth);
+                }
                 Event::Start(start) if local_name(&start) == b"row" => {
-                    row = Some(row_position(&start, row)?);
-                    col = 0;
+                    if rows.enter(&start, depth)?.is_some() {
+                        col = 0;
+                    }
                 }
                 Event::Start(start) if local_name(&start) == b"c" => {
                     cell = match attr(&start, b"r")? {
                         Some(value) => CellRef::parse_a1(&value).ok(),
-                        None => Some(CellRef::new(row.unwrap_or(0), col)),
+                        None => Some(CellRef::new(rows.last.unwrap_or(0), col)),
                     };
                     if let Some(at) = cell {
                         col = at.col;
@@ -205,6 +209,9 @@ impl RichTextIndex {
                 Event::End(end) if end.local_name().as_ref() == b"c" => {
                     cell = None;
                     col += 1;
+                }
+                Event::End(end) if matches!(end.local_name().as_ref(), b"row" | b"sheetData") => {
+                    rows.leave(depth);
                 }
                 Event::Eof => break,
                 _ => {}

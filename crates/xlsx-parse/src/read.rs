@@ -885,7 +885,7 @@ fn parse_worksheet(
     let mut reader = reader(data);
     let mut depth = 0;
     let mut sheet = Sheet::new(name);
-    let mut cur_row: Option<u32> = None;
+    let mut rows = SheetRows::default();
     let mut col_cursor: u32 = 0;
     let mut cur: Option<CellBuild> = None;
     let mut cell_count: u64 = 0;
@@ -945,9 +945,11 @@ fn parse_worksheet(
                 }
             }
             Event::Start(e) => match local_name(&e).as_slice() {
+                b"sheetData" => rows.enter_data(depth),
                 b"row" => {
-                    let row = row_position(&e, cur_row)?;
-                    cur_row = Some(row);
+                    let Some(row) = rows.enter(&e, depth)? else {
+                        continue;
+                    };
                     col_cursor = 0;
                     if attr(&e, b"customFormat")?.is_some_and(|value| is_truthy(&value)) {
                         let style = attr(&e, b"s")?
@@ -983,7 +985,7 @@ fn parse_worksheet(
                     let addr = match attr(&e, b"r")? {
                         Some(v) => CellRef::parse_a1(&v)
                             .map_err(|_| ParseError::Malformed(format!("bad cell ref {v:?}")))?,
-                        None => CellRef::new(cur_row.unwrap_or(0), col_cursor),
+                        None => CellRef::new(rows.last.unwrap_or(0), col_cursor),
                     };
                     if alternate_depth > 0 {
                         facts.alternate_cells.insert((addr.row, addr.col));
@@ -1084,6 +1086,7 @@ fn parse_worksheet(
                         }
                         col_cursor += 1;
                     }
+                    b"row" | b"sheetData" => rows.leave(depth),
                     b"sheetViews" if depth == 1 => in_sheet_views = false,
                     b"AlternateContent" => {
                         alternate_depth = alternate_depth.saturating_sub(1);
@@ -1564,6 +1567,44 @@ pub(crate) fn row_position(row: &BytesStart<'_>, previous: Option<u32>) -> Resul
         (None, None) => Ok(0),
         (None, Some(previous)) if previous + 1 < MAX_ROWS => Ok(previous + 1),
         (None, Some(_)) => Err(ParseError::Malformed("too many rows".into())),
+    }
+}
+
+/// The rows of a worksheet's `sheetData`. A `row` inside one of them, or in the
+/// anchor of a control, is another element and does not count.
+#[derive(Default)]
+pub(crate) struct SheetRows {
+    data: Option<usize>,
+    open: Option<usize>,
+    pub(crate) last: Option<u32>,
+}
+
+impl SheetRows {
+    pub(crate) fn enter_data(&mut self, depth: usize) {
+        self.data.get_or_insert(depth);
+    }
+
+    /// The position of a sheet row that starts at `depth`, `None` for any other `row`.
+    pub(crate) fn enter(
+        &mut self,
+        row: &BytesStart<'_>,
+        depth: usize,
+    ) -> Result<Option<u32>, ParseError> {
+        if self.data.is_none() || self.open.is_some() {
+            return Ok(None);
+        }
+        self.last = Some(row_position(row, self.last)?);
+        self.open = Some(depth);
+        Ok(self.last)
+    }
+
+    /// `depth` is the one after the end tag.
+    pub(crate) fn leave(&mut self, depth: usize) {
+        if self.data == Some(depth + 1) {
+            *self = Self::default();
+        } else if self.open == Some(depth + 1) {
+            self.open = None;
+        }
     }
 }
 
