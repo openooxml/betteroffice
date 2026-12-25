@@ -425,6 +425,8 @@ pub struct PlotGroup<'a> {
     pub overlap: Option<f64>,
     pub gap_width: Option<f64>,
     pub hole_size: Option<f64>,
+    /// Degrees a 3-D pie is seen from above its rim.
+    pub pie_tilt: Option<f64>,
     pub first_slice_angle: Option<f64>,
     pub vary_colors: bool,
     pub scatter_style: Option<&'a str>,
@@ -628,6 +630,7 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
                     overlap: group.overlap,
                     gap_width: group.gap_width,
                     hole_size: group.hole_size,
+                    pie_tilt: group.pie_tilt,
                     first_slice_angle: group.first_slice_angle,
                     vary_colors: group.vary_colors,
                     scatter_style: group.scatter_style.as_deref(),
@@ -3847,6 +3850,8 @@ fn bar_label_anchor(position: &str, base: f64, end: f64, fallback: f64, gap: f64
 
 /// Radius reduction from PowerPoint and Excel measurements of automatic pie labels.
 const PIE_LABEL_RADIUS_SCALE: f64 = 0.865;
+/// Height of a 3-D pie seen from the side, for each unit of its radius.
+const PIE_WALL: f64 = 0.25;
 /// Inside-end rim clearance from PowerPoint and Excel measurements, in pixels.
 const PIE_LABEL_INSIDE_GAP: f64 = 10.0;
 /// Best-fit rim clearance from PowerPoint and Excel measurements, in pixels.
@@ -5197,13 +5202,23 @@ fn emit_pie<S: PlotSink + ?Sized>(
             None | Some("bestFit") | Some("outEnd")
         ) && point_label(family, series, *index, total).is_some_and(|text| !text.trim().is_empty())
     });
-    let mut r = (width.min(height) * 0.45).max(10.0_f64.min(width.min(height) / 2.0).max(0.0));
+    let group = family.group;
+    // A tilted pie is an ellipse, `flat` high for each unit of width, on a wall
+    // `PIE_WALL` high for each unit of radius.
+    let tilt = group
+        .and_then(|group| group.pie_tilt)
+        .filter(|tilt| tilt.is_finite())
+        .map(|tilt| tilt.clamp(10.0, 90.0).to_radians());
+    let flat = tilt.map_or(1.0, fmath::sin);
+    let wall = tilt.map_or(0.0, |tilt| PIE_WALL * fmath::cos(tilt));
+    let room = width.min(height / (flat + wall / 2.0));
+    let mut r = (room * 0.45).max(10.0_f64.min(room / 2.0).max(0.0));
     if automatic_labels {
         r *= PIE_LABEL_RADIUS_SCALE;
     }
+    let depth = r * wall;
     let cx = x + width / 2.0;
-    let cy = y + height / 2.0;
-    let group = family.group;
+    let cy = y + (height - depth) / 2.0;
     let inner_r = if family.chart_type == "doughnut" {
         r * group
             .and_then(|group| group.hole_size)
@@ -5221,6 +5236,40 @@ fn emit_pie<S: PlotSink + ?Sized>(
             .unwrap_or(0.0)
             .rem_euclid(360.0)
             .to_radians();
+    // Seen from straight above, rounding leaves a sliver of a wall.
+    if depth > 0.1 {
+        let mut angle = start;
+        let mut slices: Vec<_> = wedges
+            .iter()
+            .map(|(index, value)| {
+                let from = angle;
+                angle += (value / total) * std::f64::consts::TAU;
+                (*index, from, angle)
+            })
+            .collect();
+        let front = |&(_, from, to): &(usize, f64, f64)| fmath::sin((from + to) / 2.0);
+        slices.sort_by(|a, b| front(a).total_cmp(&front(b)));
+        for (index, from, to) in slices {
+            let middle = (from + to) / 2.0;
+            let offset = r * series.explosion(index) / 100.0;
+            let center = (
+                cx + offset * fmath::cos(middle),
+                cy + offset * fmath::sin(middle) * flat,
+            );
+            let fill = shaded(&series.point_color(index, index));
+            for commands in pie_walls(center, (r, flat), depth, (from, to), offset > 0.0) {
+                ops.push(PlotOp::Path {
+                    x: center.0 - r,
+                    y: center.1 - r * flat,
+                    w: r * 2.0,
+                    h: r * 2.0 * flat + depth,
+                    commands,
+                    fill: fill.clone(),
+                    stroke: None,
+                });
+            }
+        }
+    }
     let mut angle = start;
     for (index, value) in wedges {
         let sweep = (value / total) * std::f64::consts::TAU;
@@ -5228,17 +5277,17 @@ fn emit_pie<S: PlotSink + ?Sized>(
         let offset = r * series.explosion(index) / 100.0;
         let (ox, oy) = (
             cx + offset * fmath::cos(middle),
-            cy + offset * fmath::sin(middle),
+            cy + offset * fmath::sin(middle) * flat,
         );
         // Varied slices arrive as points; a slice without one keeps the
         // series' own fill.
         let color = series.point_color(index, index);
         ops.push(PlotOp::Path {
             x: ox - r,
-            y: oy - r,
+            y: oy - r * flat,
             w: r * 2.0,
-            h: r * 2.0,
-            commands: pie_wedge_path(ox, oy, r, inner_r, angle, angle + sweep),
+            h: r * 2.0 * flat,
+            commands: pie_wedge_path(ox, oy, r, inner_r, flat, angle, angle + sweep),
             fill: color,
             stroke: Some(PlotStroke {
                 color: CHART_BACKGROUND_COLOR.to_owned(),
@@ -5271,12 +5320,19 @@ fn emit_pie<S: PlotSink + ?Sized>(
                 spec.and_then(|labels| labels.position),
                 r,
                 (family.chart_type == "doughnut").then_some(inner_r),
-                (box_width / 2.0, label_height / 2.0),
+                (box_width / 2.0, label_height / flat / 2.0),
                 middle,
                 sweep,
             );
             let left = ox + reach * fmath::cos(middle) - box_width / 2.0 + key_width;
-            let baseline = oy + reach * fmath::sin(middle) + style.font.size_px * 0.34;
+            // A label outside the front rim clears the wall under it.
+            let clear = if reach > r {
+                depth * fmath::sin(middle).max(0.0)
+            } else {
+                0.0
+            };
+            let baseline =
+                oy + reach * fmath::sin(middle) * flat + clear + style.font.size_px * 0.34;
             push_legend_key(ops, series, index, index, left, baseline);
             let top = baseline - step * (lines.len() - 1) as f64 / 2.0;
             for (line, text) in lines.iter().enumerate() {
@@ -5295,11 +5351,76 @@ fn emit_pie<S: PlotSink + ?Sized>(
     }
 }
 
+/// The visible sides of a tilted slice: its part of the front rim and, when it
+/// is pulled out, its two cut faces.
+fn pie_walls(
+    (cx, cy): (f64, f64),
+    (r, flat): (f64, f64),
+    depth: f64,
+    (from, to): (f64, f64),
+    pulled_out: bool,
+) -> Vec<Vec<GeometryPathCommand>> {
+    use std::f64::consts::{PI, TAU};
+    let rim = |angle: f64| {
+        (
+            cx + r * fmath::cos(angle),
+            cy + r * fmath::sin(angle) * flat,
+        )
+    };
+    let wall = |top: Vec<(f64, f64)>| {
+        let bottom = top.iter().rev().map(|(x, y)| (*x, y + depth));
+        let mut path: Vec<GeometryPathCommand> = top
+            .iter()
+            .copied()
+            .chain(bottom)
+            .map(|(x, y)| GeometryPathCommand::Line { x, y })
+            .collect();
+        if let Some((x, y)) = top.first() {
+            path[0] = GeometryPathCommand::Move { x: *x, y: *y };
+        }
+        path.push(GeometryPathCommand::Close);
+        path
+    };
+    let mut walls = Vec::new();
+    if pulled_out {
+        walls.push(wall(vec![(cx, cy), rim(from)]));
+        walls.push(wall(vec![(cx, cy), rim(to)]));
+    }
+    // The front of the rim is where the sine is positive: 0 to PI in each turn.
+    let mut turn = (from / TAU).floor() * TAU;
+    while turn < to {
+        let (first, last) = (from.max(turn), to.min(turn + PI));
+        if first < last {
+            let steps = ((last - first) / TAU * 48.0).ceil().max(1.0) as usize;
+            walls.push(wall(
+                (0..=steps)
+                    .map(|step| rim(first + (last - first) * step as f64 / steps as f64))
+                    .collect(),
+            ));
+        }
+        turn += TAU;
+    }
+    walls
+}
+
+/// `#rrggbb`, darkened as a side away from the light is.
+fn shaded(color: &str) -> String {
+    let channel = |at: usize| u8::from_str_radix(color.get(at..at + 2)?, 16).ok();
+    match (channel(1), channel(3), channel(5)) {
+        (Some(r), Some(g), Some(b)) => {
+            let [r, g, b] = [r, g, b].map(|value| (f64::from(value) * 0.7) as u8);
+            format!("#{r:02X}{g:02X}{b:02X}{}", color.get(7..).unwrap_or(""))
+        }
+        _ => color.to_owned(),
+    }
+}
+
 fn pie_wedge_path(
     cx: f64,
     cy: f64,
     r: f64,
     inner_r: f64,
+    flat: f64,
     start: f64,
     end: f64,
 ) -> Vec<GeometryPathCommand> {
@@ -5310,32 +5431,32 @@ fn pie_wedge_path(
     if inner_r > 0.0 {
         path.push(GeometryPathCommand::Move {
             x: cx + r * fmath::cos(start),
-            y: cy + r * fmath::sin(start),
+            y: cy + r * fmath::sin(start) * flat,
         });
     } else {
         path.push(GeometryPathCommand::Move { x: cx, y: cy });
         path.push(GeometryPathCommand::Line {
             x: cx + r * fmath::cos(start),
-            y: cy + r * fmath::sin(start),
+            y: cy + r * fmath::sin(start) * flat,
         });
     }
     for i in 1..=steps {
         let a = start + (end - start) * i as f64 / steps as f64;
         path.push(GeometryPathCommand::Line {
             x: cx + r * fmath::cos(a),
-            y: cy + r * fmath::sin(a),
+            y: cy + r * fmath::sin(a) * flat,
         });
     }
     if inner_r > 0.0 {
         path.push(GeometryPathCommand::Line {
             x: cx + inner_r * fmath::cos(end),
-            y: cy + inner_r * fmath::sin(end),
+            y: cy + inner_r * fmath::sin(end) * flat,
         });
         for i in (0..steps).rev() {
             let a = start + (end - start) * i as f64 / steps as f64;
             path.push(GeometryPathCommand::Line {
                 x: cx + inner_r * fmath::cos(a),
-                y: cy + inner_r * fmath::sin(a),
+                y: cy + inner_r * fmath::sin(a) * flat,
             });
         }
     }
@@ -8721,6 +8842,38 @@ mod tests {
                 .any(|(_, _, w, h)| (*w - DEFAULT_MARKER_PX).abs() < 0.01
                     && (*h - DEFAULT_MARKER_PX).abs() < 0.01)
         );
+    }
+
+    #[test]
+    fn a_three_d_pie_is_flattened_and_shows_its_front_side() {
+        let data = source(&[1.0, 1.0]);
+        let paths = |tilt: Option<f64>| {
+            let mut group = group("pie", vec![series("Share", &data)]);
+            group.pie_tilt = tilt;
+            // From the right over the front: the first slice in front, the second behind.
+            group.first_slice_angle = Some(90.0);
+            plot_chart(&grouped("pie", group), rect())
+                .into_iter()
+                .filter_map(|op| match op {
+                    PlotOp::Path {
+                        w, h, fill, stroke, ..
+                    } => Some((w, h, fill, stroke.is_some())),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let flat = paths(None);
+        assert_eq!(flat.len(), 2);
+        assert_eq!(flat[0].0, flat[0].1);
+        let tilted = paths(Some(30.0));
+        let [side, front, back] = tilted.as_slice() else {
+            panic!("{tilted:?}");
+        };
+        assert!(!side.3 && back.3 && front.3);
+        assert!((front.1 / front.0 - 0.5).abs() < 1e-9);
+        assert_eq!(side.2, shaded(&front.2));
+        assert_ne!(side.2, front.2);
+        assert_eq!(paths(Some(90.0)).len(), 2);
     }
 
     #[test]

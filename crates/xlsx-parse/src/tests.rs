@@ -8306,7 +8306,7 @@ fn three_d_charts_read_as_their_flat_families() {
         };
         let flat = crate::chart_space(part(flat_plot, "").as_bytes(), &Default::default())
             .expect("flat chart");
-        let deep = crate::chart_space(
+        let mut deep = crate::chart_space(
             part(
                 deep_plot,
                 r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/></c:view3D>"#,
@@ -8315,6 +8315,11 @@ fn three_d_charts_read_as_their_flat_families() {
             &Default::default(),
         )
         .expect("3-D chart");
+        if deep_plot == "pie3DChart" {
+            let group = &mut deep.plot_groups[0];
+            assert_eq!(group.pie_tilt.take(), Some(15.0));
+            assert_eq!(group.first_slice_angle.take(), Some(20.0));
+        }
         assert_eq!(deep, flat, "{deep_plot}");
     }
 }

@@ -271,6 +271,12 @@ fn three_d_charts_draw_as_their_flat_families() {
         ),
     ];
     for (part, plot, flat_edit, deep_edit) in cases {
+        // An unturned pie seen from straight above is flat.
+        let (tilt, turn) = if plot == "pieChart" {
+            (90, 0)
+        } else {
+            (15, 20)
+        };
         let flat_xml = flat_edit(&String::from_utf8(part_of(&parts, part)).unwrap());
         let deep = deep_edit(&flat_xml)
             .replace(
@@ -279,7 +285,9 @@ fn three_d_charts_draw_as_their_flat_families() {
             )
             .replacen(
                 "<c:plotArea>",
-                r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#,
+                &format!(
+                    r#"<c:view3D><c:rotX val="{tilt}"/><c:rotY val="{turn}"/><c:rAngAx val="1"/></c:view3D><c:plotArea>"#
+                ),
                 1,
             );
         assert!(
