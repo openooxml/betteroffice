@@ -344,7 +344,11 @@ fn patch_table(
     table: &Table,
     axes: Option<&SheetAxes>,
 ) -> Result<Vec<u8>, ParseError> {
-    let bytes = patch_names(path, bytes, &source.columns, &table.columns)?;
+    let bytes = if source.columns == table.columns {
+        bytes.to_vec()
+    } else {
+        patch_names(path, bytes, &source.columns, &table.columns)?
+    };
     if source.range == table.range {
         return Ok(bytes);
     }

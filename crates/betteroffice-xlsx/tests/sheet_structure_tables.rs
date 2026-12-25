@@ -526,3 +526,34 @@ fn a_sort_range_keeps_its_own_rows() {
         assert_eq!(undone, source, "undo of {op:?}");
     }
 }
+
+/// Only the names of the columns need the column list, so a part that lists its columns twice, for
+/// two kinds of readers, still follows a row.
+#[test]
+fn a_table_with_alternate_column_lists_follows_its_rows() {
+    let source = table(1, "Amounts", "A1:A7", "Amt");
+    let start = source.find("<tableColumns").unwrap();
+    let end = source.find("</table>").unwrap();
+    let columns = &source[start..end];
+    let source = source.replace(
+        columns,
+        &format!(
+            r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:x="urn:x"><mc:Choice Requires="x">{columns}</mc:Choice><mc:Fallback>{columns}</mc:Fallback></mc:AlternateContent>"#
+        ),
+    );
+    let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+    edit(
+        &mut workbook,
+        Op::DeleteRows {
+            sheet: SheetId(1),
+            at: 2,
+            count: 1,
+        },
+    )
+    .unwrap();
+    let saved = workbook.save().unwrap();
+    assert_eq!(table_part(&saved), source.replace("A1:A7", "A1:A6"));
+    let reopened = Workbook::open(&saved).unwrap();
+    assert_eq!(range(&reopened), "A1:A6");
+    assert_eq!(value(&workbook, "A1"), number(19.0));
+}
