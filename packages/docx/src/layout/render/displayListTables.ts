@@ -505,6 +505,13 @@ interface CellGridAccum {
   repeatedHeader?: boolean;
 }
 
+interface HorizontalLine {
+  y: number;
+  x1: number;
+  x2: number;
+  halfStroke: number;
+}
+
 interface TableGridAccum {
   tableKey: string;
   contentMinX: number;
@@ -513,7 +520,7 @@ interface TableGridAccum {
   contentMaxY: number;
   cells: Map<string, CellGridAccum>;
   verticalLines: number[];
-  horizontalLines: number[];
+  horizontalLines: HorizontalLine[];
 }
 
 function cellKey(row: number, col: number): string {
@@ -609,7 +616,7 @@ function deriveTableGridsForPrimitives(
     const owned = ownedLineAccum(p, identities, accums);
     if (owned) {
       if (vertical) owned.verticalLines.push(lineMinX);
-      else owned.horizontalLines.push(lineMinY);
+      else owned.horizontalLines.push({ y: lineMinY, x1: lineMinX, x2: lineMaxX, halfStroke: p.strokeWidth / 2 });
       continue;
     }
 
@@ -629,7 +636,7 @@ function deriveTableGridsForPrimitives(
         if (!xOverlaps) continue;
         const y = lineMinY;
         const dy = Math.max(0, a.contentMinY - y, y - a.contentMaxY);
-        if (dy <= GRID_LINE_ASSOC_MAX_DIST_PX) a.horizontalLines.push(y);
+        if (dy <= GRID_LINE_ASSOC_MAX_DIST_PX) a.horizontalLines.push({ y, x1: lineMinX, x2: lineMaxX, halfStroke: p.strokeWidth / 2 });
       }
     }
   }
@@ -645,9 +652,32 @@ function sortedUnique(values: number[]): number[] {
   return out;
 }
 
+/** Whether two lines cover the same column, not just meet at a corner. */
+function shareColumn(a: HorizontalLine, b: HorizontalLine): boolean {
+  return Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1) > Math.min(a.x2 - a.x1, b.x2 - b.x1) / 2;
+}
+
+/**
+ * One y per row boundary. The top border of a table is painted inside it, half its
+ * width down, so its cells give one y for each width: all with the same upper edge.
+ * A line below another one in its column is a border between rows, however thick.
+ */
+function rowBoundaries(lines: HorizontalLine[]): number[] {
+  const sorted = [...lines].sort((a, b) => a.y - b.y);
+  if (sorted.length === 0) return [];
+  const edge = sorted[0].y - sorted[0].halfStroke;
+  const tops: HorizontalLine[] = [];
+  const out = [sorted[0].y];
+  for (const line of sorted) {
+    if (Math.abs(line.y - line.halfStroke - edge) <= 0.5 && !tops.some((top) => shareColumn(top, line))) tops.push(line);
+    else if (line.y - out[out.length - 1] > 0.5) out.push(line.y);
+  }
+  return out;
+}
+
 function rowBoundaryMap(table: TableGridAccum): Map<number, number> {
   const rows = sortedUnique([...table.cells.values()].map((c) => c.row));
-  const ys = sortedUnique(table.horizontalLines);
+  const ys = rowBoundaries(table.horizontalLines);
   const map = new Map<number, number>();
   if (rows.length > 0 && ys.length >= rows.length + 1) {
     for (let i = 0; i < rows.length; i++) {
