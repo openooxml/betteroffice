@@ -56,7 +56,7 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `INT` | Floor. |
 | `TRUNC(n, [digits])` | Toward zero. |
 | `MOD(n, d)` | Sign follows divisor; `d=0` → `#DIV/0!`. |
-| `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `POWER(0,0)` and `0^0` → `#NUM!`; `SQRT` of a negative → `#NUM!`. |
+| `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `POWER(0,0)` and `0^0` → `#NUM!`; a negative power that is too large, such as `0^-1` → `#DIV/0!`; `SQRT` of a negative → `#NUM!`. |
 | `LN`, `LOG10`, `LOG(n, [base])` | Non-positive input → `#NUM!`; `LN`/`LOG10` use the dedicated libm routine. |
 | `PI` | none |
 | `TANH` | Hyperbolic tangent. |

@@ -1439,10 +1439,13 @@ pub(crate) fn coerced(
 }
 
 /// `base` to the power of `exponent`. excel gives `#NUM!` for zero to the power
-/// of zero, where ieee arithmetic gives 1.
+/// of zero, where ieee arithmetic gives 1, and `#DIV/0!` for a negative power
+/// that is too large, as every negative power of zero is.
 pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
     let power = fmath::pow(base, exponent);
-    if power.is_finite() && (base != 0.0 || exponent != 0.0) {
+    if power.is_infinite() && exponent < 0.0 {
+        err(ErrorValue::Div0)
+    } else if power.is_finite() && (base != 0.0 || exponent != 0.0) {
         num(power)
     } else {
         err(ErrorValue::Num)
