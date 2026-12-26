@@ -3265,13 +3265,13 @@ impl Workbook {
             refuse_created_table_shift(staged, op)?;
             self.ensure_table_formulas_stay(staged, op)?;
             self.ensure_data_tables_stay(staged, op)?;
-            ensure_arrays_stay_whole(staged, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
             validate_insert_capacity(staged, op)?;
+            ensure_arrays_stay_whole(staged, op, |_, filled| cuts(filled, op))?;
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
                     && inverse.iter().any(|op| {
@@ -3580,7 +3580,7 @@ impl Workbook {
             return Ok(MutationResult::default());
         };
         ensure_open(self.preserved_undo.last())?;
-        self.ensure_table_formulas_history(&ops)?;
+        self.ensure_shifts_history(&ops)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_undo.last().map(|entry| &entry.before),
@@ -3695,7 +3695,7 @@ impl Workbook {
             return Ok(MutationResult::default());
         };
         ensure_open(self.preserved_redo.last())?;
-        self.ensure_table_formulas_history(&ops)?;
+        self.ensure_shifts_history(&ops)?;
         self.ensure_table_header_history(
             &ops,
             self.preserved_redo.last().map(|entry| &entry.after),
@@ -5030,25 +5030,33 @@ impl Workbook {
     }
 
     /// Refuses a history step that an edit would be refused for, before it changes anything.
-    fn ensure_table_formulas_history(&self, ops: &[Op]) -> Result<()> {
-        let slot = self.source_package.as_ref();
-        let Some(last) = ops.iter().rposition(shifts_cells) else {
+    fn ensure_shifts_history(&self, ops: &[Op]) -> Result<()> {
+        let moves = |op: &Op| matches!(op, Op::MoveRows { .. } | Op::MoveCols { .. });
+        let Some(last) = ops.iter().rposition(|op| shifts_cells(op) || moves(op)) else {
             return Ok(());
         };
-        if !slot.is_some_and(PackageSlot::tables_may_name_cells) {
-            return Ok(());
-        }
+        let ensure = |model: &WorkbookModel, op: &Op| {
+            self.ensure_table_formulas_stay(model, op)?;
+            ensure_arrays_stay_whole(model, op, |sheet, filled| {
+                cuts(filled, op) && !closes_up(sheet, filled, op)
+            })
+        };
         if last == 0 {
-            return self.ensure_table_formulas_stay(&self.model, &ops[0]);
+            return ensure(&self.model, &ops[0]);
+        }
+        let slot = self.source_package.as_ref();
+        if !slot.is_some_and(PackageSlot::tables_may_name_cells) && !holds_arrays(&self.model, ops)
+        {
+            return Ok(());
         }
         let mut preview = self.model.clone();
         let mut batch =
             xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
         for op in &ops[..last] {
-            self.ensure_table_formulas_stay(batch.workbook(), op)?;
+            ensure(batch.workbook(), op)?;
             batch.apply(op)?;
         }
-        self.ensure_table_formulas_stay(batch.workbook(), &ops[last])
+        ensure(batch.workbook(), &ops[last])
     }
 
     /// Closes the recorded row and column edits to undo and redo. They hold the column names, and
@@ -7960,9 +7968,20 @@ fn shifts_cells(op: &Op) -> bool {
     )
 }
 
-/// Refuses a row or column edit through the cells an array formula fills, in a workbook that marks
-/// such cells with empty formulas: the next result would overwrite what the edit put there.
-fn ensure_arrays_stay_whole(model: &WorkbookModel, op: &Op) -> Result<()> {
+/// Whether a sheet has an array formula, or `ops` can bring one back.
+fn holds_arrays(model: &WorkbookModel, ops: &[Op]) -> bool {
+    let restores = |op: &Op| matches!(op, Op::RestoreArrayFormula { .. } | Op::RestoreSheet { .. });
+    let mut sheets = model.sheets.iter();
+    sheets.any(|sheet| sheet.array_formulas().next().is_some()) || ops.iter().any(restores)
+}
+
+/// Refuses a row or column edit that `harms` the cells an array formula fills, in a workbook that
+/// marks such cells with empty formulas: the next result would overwrite what the edit put there.
+fn ensure_arrays_stay_whole(
+    model: &WorkbookModel,
+    op: &Op,
+    harms: impl Fn(&Sheet, CellRange) -> bool,
+) -> Result<()> {
     let (Op::InsertRows { sheet, .. }
     | Op::DeleteRows { sheet, .. }
     | Op::InsertCols { sheet, .. }
@@ -7972,11 +7991,11 @@ fn ensure_arrays_stay_whole(model: &WorkbookModel, op: &Op) -> Result<()> {
     else {
         return Ok(());
     };
-    let mut arrays = model
-        .sheet(sheet)
-        .into_iter()
-        .flat_map(Sheet::array_formulas);
-    let Some((cell, _)) = arrays.find(|(_, filled)| cuts(*filled, op)) else {
+    let Some(edited) = model.sheet(sheet) else {
+        return Ok(());
+    };
+    let mut arrays = edited.array_formulas();
+    let Some((cell, _)) = arrays.find(|(_, filled)| harms(edited, *filled)) else {
         return Ok(());
     };
     let mut cells = model.sheets.iter().flat_map(Sheet::iter_cells);
@@ -7985,6 +8004,32 @@ fn ensure_arrays_stay_whole(model: &WorkbookModel, op: &Op) -> Result<()> {
         return Err(xlsx_ops::OpError::FormulaNotRewritable { sheet, cell }.into());
     }
     Ok(())
+}
+
+/// Whether `op`, a deletion that [`cuts`] the array filling `range`, leaves its first cell and moves
+/// only empty cells into the place of those it takes. The next result can fill them again.
+fn closes_up(sheet: &Sheet, range: CellRange, op: &Op) -> bool {
+    let moved_in = |first: u32, last: u32, at: u32, count: u32| {
+        let taken = at.saturating_add(count).min(last + 1) - at;
+        let end = last.saturating_add(count).saturating_add(1);
+        (first < at).then(|| end - taken..end)
+    };
+    let (start, end) = (range.start, range.end);
+    let (rows, cols) = match *op {
+        Op::DeleteRows { at, count, .. } => (
+            moved_in(start.row, end.row, at, count),
+            Some(start.col..end.col + 1),
+        ),
+        Op::DeleteCols { at, count, .. } => (
+            Some(start.row..end.row + 1),
+            moved_in(start.col, end.col, at, count),
+        ),
+        _ => return false,
+    };
+    rows.zip(cols).is_some_and(|(rows, cols)| {
+        let mut cells = sheet.iter_cells_in_rect(rows, cols);
+        cells.all(|(_, cell)| cell.formula.is_none() && cell.value == CellValue::Empty)
+    })
 }
 
 /// Whether the row or column edit `op` takes some of `range` and leaves some, or opens a gap in it.

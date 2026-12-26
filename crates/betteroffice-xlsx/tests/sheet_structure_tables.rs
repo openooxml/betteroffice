@@ -614,20 +614,117 @@ fn an_edit_through_an_array_with_empty_formulas_is_refused() {
         );
         assert_eq!(workbook.model(), &opened, "{op:?}");
     }
+    let error = edit(&mut workbook, rows(false, 3, u32::MAX)).unwrap_err();
+    assert!(error.contains("exceeds sheet bounds"), "{error}");
+    let columns = Op::DeleteCols {
+        sheet,
+        at: 0,
+        count: 2,
+    };
+    let kept = |workbook: &Workbook| {
+        let sheet = workbook.model().sheet(sheet).unwrap();
+        let values = sheet
+            .iter_cells()
+            .map(|(at, cell)| (at, cell.value.clone()));
+        (
+            sheet.array_formulas().collect::<Vec<_>>(),
+            values.collect::<Vec<_>>(),
+        )
+    };
     for (op, left) in [
         (rows(true, 2, 1), Some("A7")),
         (rows(true, 5, 1), Some("A7")),
         (rows(false, 0, 2), Some("A4")),
         (rows(false, 2, 3), Some("A3")),
         (rows(false, 5, 1), None),
+        (columns, None),
     ] {
         edit(&mut workbook, op.clone()).unwrap();
         workbook.recalculate_all(options);
         if let Some(left) = left {
             assert_eq!(value(&workbook, left), number(99.0), "{op:?}");
         }
+        let edited = kept(&workbook);
         workbook.undo(options).unwrap();
         assert_eq!(workbook.model(), &opened, "{op:?}");
+        workbook.redo(options).unwrap();
+        assert_eq!(kept(&workbook), edited, "{op:?}");
+        workbook.undo(options).unwrap();
+        assert_eq!(workbook.model(), &opened, "{op:?}");
+        let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(kept(&saved), kept(&workbook), "{op:?}");
+    }
+}
+
+/// An array can be longer by the time a row edit beside it is undone or redone. The step would
+/// then take a row out of its result and move the number below it into its cells.
+#[test]
+fn undo_and_redo_do_not_cut_an_array_that_has_grown() {
+    let options = CalculationOptions::default();
+    let refused = |workbook: &mut Workbook, redo: bool, left: &str| {
+        let before = workbook.model().clone();
+        let step = match redo {
+            true => workbook.redo(options),
+            false => workbook.undo(options),
+        };
+        let error = step.unwrap_err().to_string();
+        assert!(error.contains("cannot be safely rewritten"), "{error}");
+        assert_eq!(workbook.model(), &before);
+        assert_eq!(value(workbook, left), number(99.0));
+    };
+    let array = |formula: &str, row: u32| {
+        book_with(&format!(
+            r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{formula}</f><v>1</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>2</v></c></row><row r="{row}"><c r="A{row}"><v>99</v></c></row>"#
+        ))
+    };
+    let shift = |insert, sheet| match insert {
+        true => Op::InsertRows {
+            sheet,
+            at: 4,
+            count: 1,
+        },
+        false => Op::DeleteRows {
+            sheet,
+            at: 4,
+            count: 1,
+        },
+    };
+
+    // One step that makes room and fills it.
+    let mut workbook = Workbook::open(&array("{1;2}", 5)).unwrap();
+    let sheet = other(&workbook);
+    let longer = formula_cell(sheet, "A3", "{1;2;3}");
+    workbook
+        .apply_ops(vec![shift(true, sheet), longer], options)
+        .unwrap();
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    refused(&mut workbook, false, "A6");
+
+    // The length changes outside the history, before the undo of an insertion and the redo of a
+    // deletion. Both go through again once the array has its old length.
+    let length = |workbook: &mut Workbook, rows: &str| {
+        write(workbook, at("F1"), &[rows], EditHistory::None);
+        workbook.recalculate_all(options);
+    };
+    for (insert, row) in [(true, 5), (false, 6)] {
+        let mut workbook = Workbook::open(&array("SEQUENCE(Data!$F$1)", row)).unwrap();
+        length(&mut workbook, "2");
+        let start = workbook.model().clone();
+        edit(&mut workbook, shift(insert, sheet)).unwrap();
+        if !insert {
+            workbook.undo(options).unwrap();
+        }
+        length(&mut workbook, "3");
+        assert_eq!(value(&workbook, "A5"), number(3.0));
+        refused(&mut workbook, !insert, "A6");
+        length(&mut workbook, "2");
+        if insert {
+            workbook.undo(options).unwrap();
+            assert_eq!(workbook.model(), &start);
+        } else {
+            workbook.redo(options).unwrap();
+        }
+        assert_eq!(value(&workbook, "A5"), number(99.0));
     }
 }
 
