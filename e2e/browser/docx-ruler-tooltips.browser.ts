@@ -35,7 +35,7 @@ for (const arm of ['&peerless=0', '']) {
     await expect(tooltip).toHaveText('Left indent: 0.50"');
     await page.mouse.up();
     const vertical = page.locator('.docx-vertical-ruler');
-    await vertical.getByRole('slider', { name: 'Top margin', exact: true }).hover();
+    await vertical.getByRole('slider', { name: 'Top margin: Page 1', exact: true }).hover();
     await expect(vertical.getByRole('tooltip')).toHaveText(/^Top margin: \d+\.\d\d"$/);
   });
 }
