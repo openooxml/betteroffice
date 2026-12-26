@@ -245,6 +245,12 @@
       "id": 410452,
       "signed_at": "2026-12-25T00:49:17Z",
       "pull_request_no": 3617
+    },
+    {
+      "name": "Nezhinskiy",
+      "id": 103121580,
+      "signed_at": "2026-12-26T17:36:58Z",
+      "pull_request_no": 3661
     }
   ]
 }
