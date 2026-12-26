@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DataValidationRule, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
 export type {
   EditSuccess,
@@ -158,6 +158,10 @@ export type XlsxEditOperation =
       rule: ConditionalFormatRuleInput & { format: DifferentialFormatInput };
     }
   | { op: 'removeConditionalFormat'; sheetId: string; ruleId: string }
+  /** Puts `rule` on `target`; a rule already on some of its cells keeps the others. */
+  | { op: 'addDataValidation'; target: XlsxRangeTarget; rule: DataValidationRule }
+  /** Leaves the cells of `target` without a rule. */
+  | { op: 'removeDataValidation'; target: XlsxRangeTarget }
   | { op: 'setDefinedName'; name: string; refersTo: string; scope?: string | null; hidden?: boolean }
   | { op: 'deleteDefinedName'; name: string; scope?: string | null }
   | {

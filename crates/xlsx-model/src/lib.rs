@@ -3,6 +3,7 @@
 
 pub mod addr;
 pub mod chart;
+pub mod data_validation;
 pub mod date;
 mod fmath;
 pub mod numfmt;
@@ -39,6 +40,10 @@ pub use chart::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, ChartAnchor, ChartEdit, ChartMetadata,
     ChartRef, ChartRefKind, ChartSeriesInfo, ChartSeriesName, PictureCrop, SheetChart,
     SheetPicture,
+};
+pub use data_validation::{
+    DataValidationEdit, DataValidationErrorStyle, DataValidationOperator, DataValidationRule,
+    DataValidationType,
 };
 pub use date::DateSystem;
 pub use rich_text::{RichRun, RunBaseline, RunStyle, RunUnderline};

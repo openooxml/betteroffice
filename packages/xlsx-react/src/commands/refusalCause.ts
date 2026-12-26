@@ -49,6 +49,7 @@ const APPLY_OPS_REFUSALS: readonly RegExp[] = [
   /^chart .+ cannot change its anchor kind$/,
   /^cannot move sheet \d+ tracks: .+$/,
   /^table .+ covers cells this edit would move, and tables cannot be moved yet$/,
+  /^a data validation on sheet .+ cannot be rewritten for this sheet edit$/,
 ];
 
 /** The engine refusals `moveRange` reports for a range move it will not perform. */

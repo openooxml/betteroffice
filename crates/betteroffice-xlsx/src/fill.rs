@@ -186,6 +186,14 @@ pub(crate) fn fill_range_ops(
         }
     }
 
+    if target
+        .data_validation_edits
+        .iter()
+        .any(|edit| covers_partially(&[edit.range], destination))
+    {
+        return Err(FillError::Preserve("data validations"));
+    }
+
     let mut defaults = ColumnDefaults::new(target);
     let mut ops = Vec::new();
     for row in destination.start.row..=destination.end.row {

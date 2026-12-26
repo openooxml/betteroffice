@@ -47,7 +47,7 @@ pub(super) fn sheet_axes_by_name<'a>(
 type Edit = (Range<usize>, String);
 
 #[derive(Clone, Copy, Debug)]
-enum Refusal {
+pub(super) enum Refusal {
     /// Every cell of an x14 validation group was deleted, which would leave its `ext` empty.
     Deleted,
     PushedOffSheet,
@@ -991,13 +991,13 @@ fn numbers<const N: usize>(
     found.try_into().map_err(|_| Refusal::Unreadable)
 }
 
-fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
+pub(super) fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
     (Reader::from_str(body), source.len() - body.len())
 }
 
 /// The span and raw text of attribute `name` on an element read from `source`.
-fn attribute_span<'s>(
+pub(super) fn attribute_span<'s>(
     source: &'s str,
     element: &BytesStart<'_>,
     name: &[u8],
@@ -1025,7 +1025,7 @@ fn attribute_span<'s>(
 
 /// `source` with each span replaced, or `None` when there is nothing to replace. Spans never
 /// overlap.
-fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
+pub(super) fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
     if edits.is_empty() {
         return None;
     }

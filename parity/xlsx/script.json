@@ -906,6 +906,34 @@
     { "op": "conditionalFormats", "args": { "sheet": 0 } },
     {
       "op": "applyOps",
+      "args": {
+        "ops": [
+          {
+            "type": "addDataValidation",
+            "sheet": 0,
+            "range": { "start": { "row": 0, "col": 0 }, "end": { "row": 8, "col": 0 } },
+            "rule": { "type": "list", "values": ["Yes", "No"], "prompt": "Pick" }
+          },
+          {
+            "type": "removeDataValidation",
+            "sheet": 0,
+            "range": { "start": { "row": 3, "col": 0 }, "end": { "row": 4, "col": 0 } }
+          }
+        ]
+      }
+    },
+    { "op": "dataValidations", "args": { "sheet": 0 } },
+    { "op": "dataValidations", "args": { "sheet": 0, "range": "A4" } },
+    { "op": "save", "args": {} },
+    { "op": "undo", "args": {} },
+    { "op": "dataValidations", "args": { "sheet": 0 } },
+    {
+      "op": "applyOps",
+      "args": { "ops": [{ "type": "setDataValidations", "sheet": 0, "from": 0, "edits": [] }] },
+      "expectError": true
+    },
+    {
+      "op": "applyOps",
       "args": { "ops": [{ "type": "setAutoFilter", "sheet": 0, "range": "A1:C5" }] }
     },
     { "op": "sheetInfo", "args": {} },

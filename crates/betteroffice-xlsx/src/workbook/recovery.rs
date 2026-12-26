@@ -587,6 +587,10 @@ fn first_difference(left: &WorkbookModel, right: &WorkbookModel, collaborative: 
                 "conditional formats",
                 left.conditional_formats != right.conditional_formats,
             ),
+            (
+                "data validations",
+                left.data_validation_edits != right.data_validation_edits,
+            ),
             ("auto filter", left.auto_filter != right.auto_filter),
             ("merges", left.merges != right.merges),
             ("column widths", left.col_widths != right.col_widths),

@@ -5,7 +5,8 @@ use serde::de::{Error as _, IntoDeserializer};
 use serde::{Deserialize, Serialize};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ChartAnchor, ColId, ColStyle, ConditionalFormatting,
-    DefinedName, DifferentialFormat, FreezePane, Hyperlink, RowId, SheetChart, SheetId, Table,
+    DataValidationEdit, DataValidationRule, DefinedName, DifferentialFormat, FreezePane, Hyperlink,
+    RowId, SheetChart, SheetId, Table,
 };
 
 use crate::formatting::{CapturedFormat, NumberFormatMutation, StylePatch};
@@ -280,6 +281,23 @@ define_ops! {
         SetConditionalFormats => "setConditionalFormats" {
             sheet: SheetId,
             formats: Vec<ConditionalFormatting>,
+        },
+        /// Puts `rule` on `range`, taking those cells from the rules they had.
+        AddDataValidation => "addDataValidation" {
+            sheet: SheetId,
+            range: CellRange,
+            rule: DataValidationRule,
+        },
+        /// Leaves the cells of `range` without a rule.
+        RemoveDataValidation => "removeDataValidation" {
+            sheet: SheetId,
+            range: CellRange,
+        },
+        #[doc(hidden)]
+        SetDataValidations => "setDataValidations" {
+            sheet: SheetId,
+            from: u32,
+            edits: Vec<DataValidationEdit>,
         },
         #[doc(hidden)]
         RestoreColStyles => "restoreColStyles" {

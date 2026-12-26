@@ -408,6 +408,38 @@ fn every_op_has_a_fixed_tag_and_round_trips() {
     }
 }
 
+#[test]
+fn data_validation_ops_have_fixed_tags_and_round_trip() {
+    let sheet = SheetId(1);
+    let range = CellRange::new(CellRef::new(0, 0), CellRef::new(4, 0));
+    let rule = xlsx_model::DataValidationRule {
+        values: vec!["Yes".into(), "No".into()],
+        ..xlsx_model::DataValidationRule::new(xlsx_model::DataValidationType::List)
+    };
+    let edits = vec![
+        xlsx_model::DataValidationEdit {
+            range,
+            rule: Some(rule.clone()),
+        },
+        xlsx_model::DataValidationEdit { range, rule: None },
+    ];
+    for (tag, op) in [
+        (48, Op::AddDataValidation { sheet, range, rule }),
+        (49, Op::RemoveDataValidation { sheet, range }),
+        (
+            50,
+            Op::SetDataValidations {
+                sheet,
+                from: 3,
+                edits,
+            },
+        ),
+    ] {
+        assert_eq!(encoded(&op)[0], tag);
+        round_trip(op);
+    }
+}
+
 fn table_header_workbook() -> Workbook {
     let mut data = Sheet::new("Data");
     let mut report = Sheet::new("Report");

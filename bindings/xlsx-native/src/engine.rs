@@ -842,6 +842,19 @@ impl XlsxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn data_validations_json(
+        &self,
+        env: Env,
+        sheet: u32,
+        range: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .data_validations_json(sheet, range.as_deref())
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn apply_ops_profiled_json(&self, env: Env, transaction_json: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document_mut(env)?

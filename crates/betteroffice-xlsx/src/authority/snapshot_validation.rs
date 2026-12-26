@@ -45,6 +45,7 @@ pub(crate) struct SnapshotValidation {
     hyperlink_projected: usize,
     hyperlink_value: hyperlinks::HyperlinkJson,
     hyperlink_compare: Option<(Arc<str>, usize, usize)>,
+    validation_edits: BTreeMap<usize, BTreeSet<data_validations::EditId>>,
 }
 
 fn invalid() -> SnapshotError {
@@ -1513,6 +1514,13 @@ impl SnapshotValidation {
                                             )? {
                                                 return Ok(false);
                                             }
+                                        } else if key.starts_with(VALIDATION_PREFIX) {
+                                            let id = data_validations::parse_edit_key(key)
+                                                .map_err(SnapshotError::new)?;
+                                            self.validation_edits
+                                                .entry(sheet_index)
+                                                .or_default()
+                                                .insert(id);
                                         } else if !sheet_schema_keys(self.version)
                                             .contains(&key.as_ref())
                                             && !sheet_schema_optional_keys(self.version)
@@ -2379,6 +2387,50 @@ impl SnapshotValidation {
                         return Ok(false);
                     }
                     self.base_index += 1;
+                    return Ok(false);
+                }
+            }
+            16 => {
+                if let Some(sheet) = model.sheets.get(index) {
+                    let limit = ((budget.max_bytes().saturating_sub(128)) / 2).clamp(1, 4096);
+                    allowance(128 + limit * 2, budget, &mut self.unit_bytes)?;
+                    let mut stored = self.validation_edits.get_mut(&index);
+                    let id = stored.as_ref().and_then(|ids| ids.first().copied());
+                    let (id, edit) = match (id, sheet.data_validation_edits.get(self.base_child)) {
+                        (Some(id), Some(edit)) => (id, edit),
+                        (None, None) => {
+                            self.base_index += 1;
+                            self.base_child = 0;
+                            return Ok(false);
+                        }
+                        _ => return Err(invalid()),
+                    };
+                    let key = self.sheet_keys.get(&index).ok_or_else(invalid)?;
+                    let txn = doc.transact();
+                    let json = txn
+                        .get_map(SHEETS)
+                        .and_then(|sheets| sheets.get(&txn, key.as_ref()))
+                        .and_then(|value| value.cast::<MapRef>().ok())
+                        .and_then(|sheet| {
+                            data_validations::stored_data_validation(&sheet, &txn, id)
+                        })
+                        .ok_or_else(invalid)?;
+                    let expected = crate::data_validation::encode_edit(edit);
+                    let from = self.record_offset;
+                    let to = expected.len().min(from + limit);
+                    if json.len() != expected.len()
+                        || json.as_bytes()[from..to] != expected.as_bytes()[from..to]
+                    {
+                        return Err(invalid());
+                    }
+                    self.record_offset = to;
+                    if to == expected.len() {
+                        self.record_offset = 0;
+                        self.base_child += 1;
+                        if let Some(ids) = stored.as_mut() {
+                            ids.pop_first();
+                        }
+                    }
                     return Ok(false);
                 }
             }

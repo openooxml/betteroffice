@@ -420,6 +420,9 @@ fn execute(
                 )
                 .unwrap(),
         ),
+        "dataValidations" => {
+            wire(workbook.data_validations_json(sheet_arg(args), args["range"].as_str()))
+        }
         "charts" => serialized(
             &workbook
                 .charts(SheetId(

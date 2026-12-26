@@ -6736,7 +6736,7 @@
   {
     "op": "applyOps",
     "result": {
-      "error": "bad ops: unknown variant `bogus`, expected one of `setCell`, `insertRows`, `deleteRows`, `insertCols`, `deleteCols`, `setColWidth`, `setColVisibility`, `setColsVisibility`, `restoreColDimension`, `setRowHeight`, `setRowVisibility`, `setRowsVisibility`, `restoreRowDimension`, `setFreezePane`, `setHyperlinks`, `setHyperlink`, `removeHyperlink`, `setAutoFilter`, `restoreAutoFilter`, `addConditionalFormat`, `removeConditionalFormat`, `setConditionalFormats`, `restoreColStyles`, `restoreRowStyles`, `restoreArrayFormula`, `clipArrayFormula`, `setCharts`, `setChartAnchor`, `mergeCells`, `unmergeCells`, `patchRangeStyle`, `setRangeNumberFormat`, `applyRangeFormat`, `addSheet`, `removeSheet`, `moveSheet`, `moveCols`, `moveRows`, `renameSheet`, `setDefinedName`, `deleteDefinedName`, `setDefinedNames`, `restoreSheet`, `setTables`, `addTable`, `restoreTable`, `restoreTableColumn` at line 1 column 33"
+      "error": "bad ops: unknown variant `bogus`, expected one of `setCell`, `insertRows`, `deleteRows`, `insertCols`, `deleteCols`, `setColWidth`, `setColVisibility`, `setColsVisibility`, `restoreColDimension`, `setRowHeight`, `setRowVisibility`, `setRowsVisibility`, `restoreRowDimension`, `setFreezePane`, `setHyperlinks`, `setHyperlink`, `removeHyperlink`, `setAutoFilter`, `restoreAutoFilter`, `addConditionalFormat`, `removeConditionalFormat`, `setConditionalFormats`, `addDataValidation`, `removeDataValidation`, `setDataValidations`, `restoreColStyles`, `restoreRowStyles`, `restoreArrayFormula`, `clipArrayFormula`, `setCharts`, `setChartAnchor`, `mergeCells`, `unmergeCells`, `patchRangeStyle`, `setRangeNumberFormat`, `applyRangeFormat`, `addSheet`, `removeSheet`, `moveSheet`, `moveCols`, `moveRows`, `renameSheet`, `setDefinedName`, `deleteDefinedName`, `setDefinedNames`, `restoreSheet`, `setTables`, `addTable`, `restoreTable`, `restoreTableColumn` at line 1 column 33"
     }
   },
   {
@@ -6987,6 +6987,69 @@
         "type": "cellIs"
       }
     ]
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "dataValidations",
+    "result": [
+      {
+        "extension": false,
+        "ranges": [
+          "A1:A3",
+          "A6:A9"
+        ],
+        "rule": {
+          "allowBlank": true,
+          "errorStyle": "stop",
+          "inCellDropdown": true,
+          "prompt": "Pick",
+          "showErrorMessage": true,
+          "showInputMessage": true,
+          "type": "list",
+          "values": [
+            "Yes",
+            "No"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "op": "dataValidations",
+    "result": []
+  },
+  {
+    "op": "save",
+    "result": {
+      "byteLength": 9830,
+      "sha256": "ea17b859ad899c1cf7c3dee7ede56f5fb1990cfae252baeedcd809645d746a5e",
+      "warnings": []
+    }
+  },
+  {
+    "op": "undo",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "dataValidations",
+    "result": []
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "error": "structural operations are unavailable in collaborative mode"
+    }
   },
   {
     "op": "applyOps",

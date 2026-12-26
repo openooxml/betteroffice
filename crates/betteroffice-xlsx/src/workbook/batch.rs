@@ -17,8 +17,8 @@ use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
 use xlsx_model::numfmt::{format_renders_date, format_value};
 use xlsx_model::{
-    CellRange, CellRef, CellValue, DifferentialFormat, FreezePane, MAX_COLS, MAX_ROWS, Sheet,
-    SheetId,
+    CellRange, CellRef, CellValue, DataValidationRule, DifferentialFormat, FreezePane, MAX_COLS,
+    MAX_ROWS, Sheet, SheetId,
 };
 use xlsx_ops::{
     CapturedFormat, CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty,
@@ -311,6 +311,15 @@ pub enum EditOperation {
         target: RangeTarget,
         rule_id: String,
     },
+    /// Puts `rule` on the target, taking its cells from the rules they had.
+    AddDataValidation {
+        target: RangeTarget,
+        rule: Box<DataValidationRule>,
+    },
+    /// Leaves the target's cells without a data validation.
+    RemoveDataValidation {
+        target: RangeTarget,
+    },
     SetDefinedName {
         name: String,
         refers_to: String,
@@ -425,6 +434,8 @@ impl EditOperation {
             | Self::AddTable { target, .. }
             | Self::AddConditionalFormat { target, .. }
             | Self::RemoveConditionalFormat { target, .. }
+            | Self::AddDataValidation { target, .. }
+            | Self::RemoveDataValidation { target }
             | Self::ReplaceText { target, .. }
             | Self::InsertRows { target, .. }
             | Self::InsertColumns { target, .. }
@@ -468,6 +479,13 @@ impl EditOperation {
         matches!(
             self,
             Self::SetDefinedName { .. } | Self::DeleteDefinedName { .. }
+        )
+    }
+
+    fn is_data_validation(&self) -> bool {
+        matches!(
+            self,
+            Self::AddDataValidation { .. } | Self::RemoveDataValidation { .. }
         )
     }
 
@@ -962,6 +980,7 @@ enum LayoutClaim {
     Merge,
     AutoFilter,
     ConditionalFormat,
+    DataValidation,
     Table,
 }
 
@@ -978,6 +997,8 @@ impl LayoutClaim {
             EditOperation::AddTable { .. } => Self::Table,
             EditOperation::AddConditionalFormat { .. }
             | EditOperation::RemoveConditionalFormat { .. } => Self::ConditionalFormat,
+            EditOperation::AddDataValidation { .. }
+            | EditOperation::RemoveDataValidation { .. } => Self::DataValidation,
             _ => return None,
         })
     }
@@ -987,7 +1008,7 @@ impl LayoutClaim {
             Self::Columns => left.start.col <= right.end.col && right.start.col <= left.end.col,
             Self::Rows => left.start.row <= right.end.row && right.start.row <= left.end.row,
             Self::FreezePane | Self::AutoFilter | Self::ConditionalFormat => true,
-            Self::Merge | Self::Table => left.overlaps(&right),
+            Self::Merge | Self::Table | Self::DataValidation => left.overlaps(&right),
         }
     }
 }
@@ -1346,6 +1367,14 @@ fn layout_ops(
                 id: rule_id.clone(),
             }]
         }
+        EditOperation::AddDataValidation { rule, .. } => vec![Op::AddDataValidation {
+            sheet,
+            range,
+            rule: (**rule).clone(),
+        }],
+        EditOperation::RemoveDataValidation { .. } => {
+            vec![Op::RemoveDataValidation { sheet, range }]
+        }
         _ => unreachable!("only layout operations lower to layout ops"),
     })
 }
@@ -1376,8 +1405,21 @@ fn layout_changed(model: &xlsx_model::Workbook, sheet: SheetId, inverse: &[Op]) 
             sheet.is_some_and(|sheet| sheet.auto_filter != *filter)
         }
         Op::SetDefinedNames { defined_names } => model.defined_names != *defined_names,
+        Op::SetDataValidations { from, edits, .. } => {
+            sheet.is_some_and(|sheet| sheet.data_validation_edits[*from as usize..] != *edits)
+        }
         _ => true,
     })
+}
+
+/// Whether `ops` only take data validations from cells that have none.
+fn operation_clears_nothing(workbook: &Workbook, ops: &[Op]) -> Result<bool> {
+    match ops {
+        [Op::RemoveDataValidation { sheet, range }] => {
+            Ok(workbook.data_validations(*sheet, Some(*range))?.is_empty())
+        }
+        _ => Ok(false),
+    }
 }
 
 fn layout_failure(error: &Error) -> Option<EditFailureCode> {
@@ -1397,6 +1439,7 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
             OpError::InvalidAutoFilter(_)
             | OpError::InvalidTable(_)
             | OpError::InvalidConditionalFormat(_)
+            | OpError::InvalidDataValidation(_)
             | OpError::InvalidDefinedName(_),
         ) => EditFailureCode::InvalidStep,
         _ => return None,
@@ -2068,6 +2111,17 @@ impl Workbook {
                     .map(|source| utf16_units(source))
                     .sum::<u64>();
             }
+            EditOperation::AddDataValidation { rule, .. } => {
+                text += rule
+                    .formulas()
+                    .chain(&rule.values)
+                    .chain(&rule.error_title)
+                    .chain(&rule.error)
+                    .chain(&rule.prompt_title)
+                    .chain(&rule.prompt)
+                    .map(|source| utf16_units(source))
+                    .sum::<u64>();
+            }
             EditOperation::SetNumberFormat {
                 format: NumberFormatMutation::Custom { pattern },
                 ..
@@ -2608,7 +2662,13 @@ impl Workbook {
                         }
                     }
                 }
-                Effect::Layout(ops)
+                let nothing = operation_clears_nothing(self, &ops)
+                    .map_err(|error| at(EditFailureCode::Unsupported, error.to_string()))?;
+                if nothing {
+                    Effect::Layout(Vec::new())
+                } else {
+                    Effect::Layout(ops)
+                }
             }
         };
         Ok(Planned {
@@ -2921,6 +2981,7 @@ impl Workbook {
             step.operation.is_structure()
                 || step.operation.is_defined_name()
                 || step.operation.is_conditional_format()
+                || step.operation.is_data_validation()
                 || matches!(step.operation, EditOperation::AddTable { .. })
         });
         if request.steps.len() > MAX_STEPS
@@ -2942,6 +3003,8 @@ impl Workbook {
                 EditOperation::AddTable { .. }
             ) {
                 "addTable edits must be recorded in history"
+            } else if request.steps[index].operation.is_data_validation() {
+                "data-validation edits must be recorded in history"
             } else {
                 "conditional-format and defined-name edits must be recorded in history"
             };
@@ -3356,7 +3419,10 @@ impl Workbook {
         if prepared.ops.iter().any(|op| {
             matches!(
                 op,
-                Op::AddConditionalFormat { .. } | Op::RemoveConditionalFormat { .. }
+                Op::AddConditionalFormat { .. }
+                    | Op::RemoveConditionalFormat { .. }
+                    | Op::AddDataValidation { .. }
+                    | Op::RemoveDataValidation { .. }
             )
         }) && let Some(package) = &self.source_package
             && let Err(error) = xlsx_parse::serialize_workbook_with_package_and_axes(

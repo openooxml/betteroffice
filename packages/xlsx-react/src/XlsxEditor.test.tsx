@@ -7065,6 +7065,35 @@ describe('async editor host props', () => {
       }
     }, 20_000);
 
+    it(`adds, reads and removes a data validation through the ${route} host`, async () => {
+      const bytes = await layoutTestWorkbook();
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      let api!: XlsxAsyncEditorApi;
+      const props = { file: bytes, showToolbar: false, defaultFonts: false, onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+      const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      try {
+        await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error(catalog.failure.message);
+        const { sheetId } = catalog.sheets[0];
+        const target = { sheetId, range: { kind: 'a1' as const, a1: 'K1:K4' } };
+        const rule = { type: 'list' as const, values: ['Yes', 'No'] };
+        const apply = async (step: XlsxEditStep) =>
+          expect(await api.applyEdits({ expectVersion: await api.version(), steps: [step] })).toMatchObject({ ok: true, applied: true });
+        await apply({ op: 'addDataValidation', target, rule });
+        expect(await api.readDataValidations({ sheetId, range: 'K2' }))
+          .toMatchObject({ ok: true, version: await api.version(), rules: [{ ranges: ['K1:K4'], rule }] });
+        await apply({ op: 'removeDataValidation', target });
+        expect((await api.readDataValidations({ sheetId })).rules).toEqual([]);
+        expect(await api.readDataValidations({ sheetId: 'missing' })).toMatchObject({ ok: false, rules: [] });
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
     it(`applies format and name batches through the ${route} host`, async () => {
       const bytes = await layoutTestWorkbook();
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>

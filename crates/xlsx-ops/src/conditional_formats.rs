@@ -73,8 +73,8 @@ pub fn ensure_conditional_formats_allow_edit(wb: &Workbook, op: &Op) -> Result<(
     ensure_allowed(wb, edit)
 }
 
-/// Refuses range moves that could affect a conditional format rule authored
-/// or edited in this session.
+/// Refuses range moves that could affect a conditional format rule or a data
+/// validation authored or edited in this session.
 pub fn ensure_conditional_formats_allow_move(
     wb: &Workbook,
     sheet: SheetId,
@@ -84,14 +84,42 @@ pub fn ensure_conditional_formats_allow_move(
     if source == target {
         return Ok(());
     }
-    ensure_allowed(
-        wb,
-        Edit::Move {
-            sheet,
-            source,
-            target,
-        },
-    )
+    let edit = Edit::Move {
+        sheet,
+        source,
+        target,
+    };
+    ensure_allowed(wb, edit)?;
+    ensure_validations_allow(wb, edit)
+}
+
+fn ensure_validations_allow(wb: &Workbook, edit: Edit) -> Result<(), OpError> {
+    let target = wb
+        .sheet(edit.sheet())
+        .ok_or(OpError::SheetNotFound(edit.sheet()))?;
+    for (index, sheet) in wb.sheets.iter().enumerate() {
+        let owner = SheetId(index as u32);
+        for held in &sheet.data_validation_edits {
+            let affected = (owner == edit.sheet() && edit.affects(held.range, true))
+                || held
+                    .rule
+                    .iter()
+                    .flat_map(|rule| rule.formulas())
+                    .any(|formula| {
+                        parse_formula_for_rewrite(formula).map_or(true, |expr| {
+                            formula_affected(&expr, owner, &target.name, &[held.range], edit)
+                        })
+                    });
+            if affected {
+                return Err(OpError::InvalidDataValidation(format!(
+                    "range move cannot safely preserve the data validation on sheet '{}' range {}",
+                    sheet.name,
+                    held.range.to_a1()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_allowed(wb: &Workbook, edit: Edit) -> Result<(), OpError> {

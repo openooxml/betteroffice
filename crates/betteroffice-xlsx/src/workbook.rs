@@ -3031,7 +3031,10 @@ impl Workbook {
         }
         xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)
             .map_err(|error| {
-                if matches!(error, OpError::InvalidConditionalFormat(_)) {
+                if matches!(
+                    error,
+                    OpError::InvalidConditionalFormat(_) | OpError::InvalidDataValidation(_)
+                ) {
                     MoveError::Unsupported(error.into())
                 } else {
                     MoveError::Workbook(error.into())
@@ -5882,6 +5885,9 @@ impl Workbook {
                 | Op::AddConditionalFormat { .. }
                 | Op::RemoveConditionalFormat { .. }
                 | Op::SetConditionalFormats { .. }
+                | Op::AddDataValidation { .. }
+                | Op::RemoveDataValidation { .. }
+                | Op::SetDataValidations { .. }
                 | Op::SetAutoFilter { .. }
                 | Op::RestoreAutoFilter { .. }
                 | Op::SetDefinedName { .. }
@@ -6746,6 +6752,8 @@ fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
                 if !name.eq_ignore_ascii_case(FILTER_DATABASE_NAME) => {}
             Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
+            | Op::AddDataValidation { .. }
+            | Op::RemoveDataValidation { .. }
             | Op::SetAutoFilter { .. } => {}
             op if is_structural_op(op) && !is_collaborative_local_layout_op(op) => {
                 return Err(Error::CollaborativeStructureOperation);
@@ -7081,6 +7089,9 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::AddConditionalFormat { sheet, .. }
         | Op::RemoveConditionalFormat { sheet, .. }
         | Op::SetConditionalFormats { sheet, .. }
+        | Op::AddDataValidation { sheet, .. }
+        | Op::RemoveDataValidation { sheet, .. }
+        | Op::SetDataValidations { sheet, .. }
         | Op::SetAutoFilter { sheet, .. }
         | Op::RestoreAutoFilter { sheet, .. }
         | Op::AddTable { sheet, .. }
@@ -7354,7 +7365,9 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
                 .map_err(Error::InvalidOperation)?;
             validate_range(*range)?;
         }
-        Op::AddConditionalFormat { sheet, range, .. } => {
+        Op::AddConditionalFormat { sheet, range, .. }
+        | Op::AddDataValidation { sheet, range, .. }
+        | Op::RemoveDataValidation { sheet, range } => {
             require_sheet(model, *sheet)?;
             validate_range(*range)?;
         }
@@ -7440,6 +7453,7 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
         | Op::RestoreTableColumn { .. }
         | Op::SetCharts { .. }
         | Op::SetConditionalFormats { .. }
+        | Op::SetDataValidations { .. }
         | Op::RestoreAutoFilter { .. }
         | Op::RestoreColStyles { .. }
         | Op::RestoreRowStyles { .. } => {
@@ -8872,6 +8886,9 @@ impl CalculationScope {
             | Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
             | Op::SetConditionalFormats { .. }
+            | Op::AddDataValidation { .. }
+            | Op::RemoveDataValidation { .. }
+            | Op::SetDataValidations { .. }
             | Op::SetAutoFilter { .. }
             | Op::RestoreAutoFilter { .. }
             | Op::RestoreColStyles { .. }
