@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import { readZip } from './zip';
 import type { TablePayload, YrsSession } from '@betteroffice/docx/yrs';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -244,12 +244,13 @@ function contentTypes(xml: string | undefined) {
   return (name: string) => overrides.get(name.toLowerCase()) ?? defaults.get(name.slice(name.lastIndexOf('.') + 1).toLowerCase());
 }
 
+const XML_PART = /\.(xml|rels|vml)$/i;
+
 async function readPackage(bytes: Uint8Array) {
-  const zip = await JSZip.loadAsync(bytes);
-  const files = Object.values(zip.files).filter(file => !file.dir);
+  const zip = await readZip(bytes, name => XML_PART.test(name));
   const xml = new Map<string, string>();
-  for (const file of files) if (/\.(xml|rels|vml)$/i.test(file.name)) xml.set(file.name, await file.async('string'));
-  return { names: new Set(files.map(file => file.name)), xml };
+  for (const [name, part] of zip.parts) xml.set(name, part.text());
+  return { names: new Set(zip.names), xml };
 }
 
 const COMMENT_PART = /^word\/comments[A-Za-z]*\.xml$/;

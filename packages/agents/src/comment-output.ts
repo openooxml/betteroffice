@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import { readZip, type ZipArchive } from './zip';
 import type { DocxCommentSaveIdentity } from '@betteroffice/docx/yrs';
 import { DocumentToolError } from './types';
 
@@ -49,7 +49,7 @@ interface Relationship {
 }
 
 export interface CommentSource {
-  zip: JSZip;
+  zip: ZipArchive;
   relationships: Relationship[];
   comments: Array<{ xml: string; element: XmlElement }>;
 }
@@ -190,16 +190,16 @@ function parseXml(xml: string): XmlPart {
   return { xml, root, elements };
 }
 
-async function readXml(zip: JSZip, name: string, namespace: string, local: string): Promise<XmlPart> {
-  const xml = await zip.file(name)?.async('string');
+function readXml(zip: ZipArchive, name: string, namespace: string, local: string): XmlPart {
+  const xml = zip.parts.get(name)?.text();
   requireOutput(xml !== undefined, `The comment package is missing ${name}.`);
   const part = parseXml(xml);
   requireOutput(part.root.name === expanded(namespace, local), `The comment package has an invalid root in ${name}.`);
   return part;
 }
 
-async function relationships(zip: JSZip, name: string): Promise<Relationship[]> {
-  const { root } = await readXml(zip, name, RELS, 'Relationships');
+function relationships(zip: ZipArchive, name: string): Relationship[] {
+  const { root } = readXml(zip, name, RELS, 'Relationships');
   return root.children.map(element => {
     requireOutput(element.name === expanded(RELS, 'Relationship') && !element.children.length, 'The comment package contains an invalid relationship element.');
     const id = element.attributes.get('{}Id');
@@ -220,17 +220,17 @@ function partName(base: string, target: string): string {
 }
 
 export async function readCommentPart(source: ArrayBuffer, allowLegacy = false): Promise<CommentSource> {
-  const zip = await JSZip.loadAsync(source);
-  const main = (await relationships(zip, '_rels/.rels')).filter(rel => rel.type.endsWith('/officeDocument') && rel.mode !== 'External');
+  const zip = await readZip(source);
+  const main = (relationships(zip, '_rels/.rels')).filter(rel => rel.type.endsWith('/officeDocument') && rel.mode !== 'External');
   requireOutput(main.length === 1 && partName('', main[0].target) === 'word/document.xml',
     'The document keeps its main text in a non-standard part, so a new comment cannot be added safely.');
-  const rels = await relationships(zip, DOCUMENT_RELS);
+  const rels = relationships(zip, DOCUMENT_RELS);
   const comments = rels.filter(rel => rel.type.endsWith('/comments') && rel.mode !== 'External');
   requireOutput(comments.every(rel => partName('word/', rel.target) === COMMENTS),
     'The document keeps its comments in a non-standard part, so a new comment cannot be added without rewriting existing comments.');
   const sourceComments: CommentSource['comments'] = [];
-  if (zip.file(COMMENTS)) {
-    const part = await readXml(zip, COMMENTS, W, 'comments');
+  if (zip.parts.get(COMMENTS)) {
+    const part = readXml(zip, COMMENTS, W, 'comments');
     requireOutput(allowLegacy || part.root.namespaces.get('w14') === W14,
       'The existing comments part predates paragraph ids, so a new comment cannot be added without rewriting existing comments.');
     for (const element of part.root.children) {
@@ -322,14 +322,14 @@ function commentIds(seeded: ReadonlySet<string>, comments: readonly CommentOutpu
 export async function readSavedCommentIdentities(source: CommentSource, bytes: Uint8Array, comments: readonly CommentOutput[], previous: ReadonlyMap<string, DocxCommentSaveIdentity>): Promise<Map<string, DocxCommentSaveIdentity>> {
   const identities = new Map(previous);
   if (!comments.length) return identities;
-  const zip = await JSZip.loadAsync(bytes);
-  const part = await readXml(zip, COMMENTS, W, 'comments');
+  const zip = await readZip(bytes);
+  const part = readXml(zip, COMMENTS, W, 'comments');
   const seeded = new Set(source.comments.map(comment => comment.element.attributes.get(expanded(W, 'id'))!));
   const ids = commentIds(seeded, comments, previous);
   const durableIds = new Map<string, string>();
-  if (zip.file('word/commentsIds.xml')) {
+  if (zip.parts.get('word/commentsIds.xml')) {
     const [, namespace, root, entry] = COMMENT_COMPANIONS[1];
-    const metadata = await readXml(zip, 'word/commentsIds.xml', namespace, root);
+    const metadata = readXml(zip, 'word/commentsIds.xml', namespace, root);
     for (const element of metadata.root.children.filter(element => element.name === expanded(namespace, entry))) {
       const paraId = element.attributes.get(expanded(namespace, 'paraId'));
       const durableId = element.attributes.get(expanded(namespace, 'durableId'));
@@ -376,26 +376,26 @@ function storyProjection(part: XmlPart, deleted: ReadonlySet<string>): string {
   return xml;
 }
 
-async function verifyCommentRemoval(source: JSZip, zip: JSZip, seeded: ReadonlySet<string>, previous: readonly CommentOutput[], deleted: ReadonlySet<string>, identities: ReadonlyMap<string, DocxCommentSaveIdentity>): Promise<void> {
+function verifyCommentRemoval(source: ZipArchive, zip: ZipArchive, seeded: ReadonlySet<string>, previous: readonly CommentOutput[], deleted: ReadonlySet<string>, identities: ReadonlyMap<string, DocxCommentSaveIdentity>): void {
   const beforeIds = commentIds(seeded, previous, identities);
   const removedIds = new Set([...deleted].map(id => beforeIds.get(id) ?? String(identities.get(id)?.id ?? id)));
   const survivingIds = new Set<string>();
   const removedParaIds = new Set<string>();
   const removedDurableIds = new Set<string>();
-  const verifyPart = async (name: string, namespace: string, root: string, entry: string, drop: (element: XmlElement) => boolean) => {
-    if (!source.file(name)) {
-      requireOutput(!zip.file(name), `Saving comments would add an unexpected comment part ${name}.`);
+  const verifyPart = (name: string, namespace: string, root: string, entry: string, drop: (element: XmlElement) => boolean) => {
+    if (!source.parts.get(name)) {
+      requireOutput(!zip.parts.get(name), `Saving comments would add an unexpected comment part ${name}.`);
       return;
     }
-    const before = await readXml(source, name, namespace, root);
+    const before = readXml(source, name, namespace, root);
     const entries = before.root.children.filter(element => element.name === expanded(namespace, entry));
     const removed = entries.filter(drop);
-    requireOutput(zip.file(name), `Saving comments would remove the comment part ${name}.`);
-    const saved = await readXml(zip, name, namespace, root);
+    requireOutput(zip.parts.get(name), `Saving comments would remove the comment part ${name}.`);
+    const saved = readXml(zip, name, namespace, root);
     requireOutput(withoutElements(before, removed) === saved.xml, `Saving comments would rewrite a surviving comment or companion entry in ${name}.`);
   };
-  if (source.file(COMMENTS)) {
-    const before = await readXml(source, COMMENTS, W, 'comments');
+  if (source.parts.get(COMMENTS)) {
+    const before = readXml(source, COMMENTS, W, 'comments');
     for (const element of before.root.children.filter(element => element.name === expanded(W, 'comment'))) {
       const id = element.attributes.get(expanded(W, 'id'));
       requireOutput(id !== undefined, 'Saving comments would lose a comment id.');
@@ -406,34 +406,34 @@ async function verifyCommentRemoval(source: JSZip, zip: JSZip, seeded: ReadonlyS
       if (durableId) removedDurableIds.add(durableId.toUpperCase());
     }
   }
-  if (source.file('word/commentsIds.xml')) {
+  if (source.parts.get('word/commentsIds.xml')) {
     const [name, namespace, root, entry] = COMMENT_COMPANIONS[1];
-    const before = await readXml(source, name, namespace, root);
+    const before = readXml(source, name, namespace, root);
     for (const element of before.root.children.filter(element => element.name === expanded(namespace, entry))) {
       const paraId = element.attributes.get(expanded(namespace, 'paraId'));
       const durableId = element.attributes.get(expanded(namespace, 'durableId'));
       if (paraId && durableId && removedParaIds.has(paraId.toUpperCase())) removedDurableIds.add(durableId.toUpperCase());
     }
   }
-  await verifyPart(COMMENTS, W, 'comments', 'comment', element => {
+  verifyPart(COMMENTS, W, 'comments', 'comment', element => {
     const id = element.attributes.get(expanded(W, 'id'));
     return id !== undefined && removedIds.has(id);
   });
   for (const [name, namespace, root, entry, key] of COMMENT_COMPANIONS) {
-    await verifyPart(name, namespace, root, entry, element => {
+    verifyPart(name, namespace, root, entry, element => {
       const id = element.attributes.get(expanded(namespace, key));
       return id !== undefined && (key === 'paraId' ? removedParaIds : removedDurableIds).has(id.toUpperCase());
     });
   }
   const storyRoots = new Set(['document', 'hdr', 'ftr', 'footnotes', 'endnotes'].map(name => expanded(W, name)));
   const mutable = new Set(COMMENT_TYPES.keys());
-  for (const [name, file] of Object.entries(source.files)) {
-    if (file.dir || mutable.has(name)) continue;
-    const kept = zip.file(name);
+  for (const [name, file] of source.parts) {
+    if (mutable.has(name)) continue;
+    const kept = zip.parts.get(name);
     requireOutput(kept, `Saving comments would remove the unrelated package part ${name}.`);
     if (name.endsWith('.xml') || name === DOCUMENT_RELS) {
-      const xml = await file.async('string');
-      const savedXml = await kept.async('string');
+      const xml = file.text();
+      const savedXml = kept.text();
       if (xml.includes(W)) {
         const before = parseXml(xml);
         if (storyRoots.has(before.root.name)) {
@@ -449,25 +449,25 @@ async function verifyCommentRemoval(source: JSZip, zip: JSZip, seeded: ReadonlyS
         }
       }
     }
-    const bytes = await file.async('uint8array');
-    const saved = await kept.async('uint8array');
+    const bytes = file.bytes();
+    const saved = kept.bytes();
     requireOutput(bytes.length === saved.length && bytes.every((byte, index) => byte === saved[index]),
       `Saving comments would change the unrelated package part ${name}.`);
   }
-  for (const [name, file] of Object.entries(zip.files)) {
-    requireOutput(file.dir || source.file(name), `Saving comments would add the unrelated package part ${name}.`);
+  for (const name of zip.parts.keys()) {
+    requireOutput(source.parts.get(name), `Saving comments would add the unrelated package part ${name}.`);
   }
 }
 
-async function verifyCommentCompanions(source: JSZip, zip: JSZip, comments: XmlElement[], fresh: XmlElement[], resolved: ReadonlySet<string>, deleted: readonly XmlElement[] = []): Promise<void> {
+function verifyCommentCompanions(source: ZipArchive, zip: ZipArchive, comments: XmlElement[], fresh: XmlElement[], resolved: ReadonlySet<string>, deleted: readonly XmlElement[] = []): void {
   const paraId = (comment: XmlElement) => comment.children.filter(child => child.name === expanded(W, 'p')).at(-1)?.attributes.get(expanded(W14, 'paraId'));
   const ids = comments.map(paraId).filter((id): id is string => id !== undefined);
   const paraIds = new Set(ids.map(id => id.toUpperCase()));
   const removedParaIds = new Set(deleted.map(paraId).filter((id): id is string => id !== undefined).map(id => id.toUpperCase()));
   const removedDurableIds = new Set(deleted.map(comment => comment.attributes.get(expanded('http://schemas.microsoft.com/office/word/2016/wordml/cid', 'durableId'))).filter((id): id is string => id !== undefined).map(id => id.toUpperCase()));
-  if (source.file('word/commentsIds.xml')) {
+  if (source.parts.get('word/commentsIds.xml')) {
     const [, namespace, root, entry] = COMMENT_COMPANIONS[1];
-    const original = await readXml(source, 'word/commentsIds.xml', namespace, root);
+    const original = readXml(source, 'word/commentsIds.xml', namespace, root);
     for (const element of original.root.children.filter(element => element.name === expanded(namespace, entry))) {
       const paraId = element.attributes.get(expanded(namespace, 'paraId'))?.toUpperCase();
       const durableId = element.attributes.get(expanded(namespace, 'durableId'))?.toUpperCase();
@@ -476,10 +476,10 @@ async function verifyCommentCompanions(source: JSZip, zip: JSZip, comments: XmlE
   }
   requireOutput(fresh.every(comment => paraId(comment)) && paraIds.size === ids.length, 'Saving comments would create invalid or duplicate comment paragraph ids.');
   const durableIds = new Set<string>();
-  const hasCommentIds = !!zip.file('word/commentsIds.xml');
+  const hasCommentIds = !!zip.parts.get('word/commentsIds.xml');
   for (const [name, namespace, root, entry, key] of COMMENT_COMPANIONS) {
-    if (!source.file(name) && !zip.file(name)) continue;
-    const saved = await readXml(zip, name, namespace, root);
+    if (!source.parts.get(name) && !zip.parts.get(name)) continue;
+    const saved = readXml(zip, name, namespace, root);
     const elements = saved.root.children.filter(element => element.name === expanded(namespace, entry));
     const byId = new Map<string, XmlElement>();
     for (const element of elements) {
@@ -493,8 +493,8 @@ async function verifyCommentCompanions(source: JSZip, zip: JSZip, comments: XmlE
         durableIds.add(durableId);
       }
     }
-    if (source.file(name)) {
-      const original = await readXml(source, name, namespace, root);
+    if (source.parts.get(name)) {
+      const original = readXml(source, name, namespace, root);
       const ignorable = expanded(MC, 'Ignorable');
       const { used, inherited } = companionPrefixes(original);
       const requiredIgnorable = xmlTokens(original.root.attributes.get(ignorable)).filter(prefix => used.has(prefix));
@@ -593,14 +593,14 @@ function preservesComment(saved: XmlPart, element: XmlElement, original: Comment
 }
 
 export async function verifyCommentOutput(source: CommentSource, bytes: Uint8Array, added: number, expected: readonly CommentOutput[] = [], textEdited: ReadonlySet<string> = new Set(), baseline?: Uint8Array, deleted: ReadonlySet<string> = new Set(), previous?: readonly CommentOutput[], identities: ReadonlyMap<string, DocxCommentSaveIdentity> = new Map()): Promise<void> {
-  const zip = await JSZip.loadAsync(bytes);
-  const rels = await relationships(zip, DOCUMENT_RELS);
+  const zip = await readZip(bytes);
+  const rels = relationships(zip, DOCUMENT_RELS);
   requireOutput(new Set(rels.map(rel => rel.id)).size === rels.length, 'Saving comments would create duplicate relationship ids.');
   const comments = rels.filter(rel => rel.type.endsWith('/comments'));
-  if (!zip.file(COMMENTS)) {
-    requireOutput(previous && !source.zip.file(COMMENTS) && added === 0 && expected.length === 0 && comments.length === 0
-      && COMMENT_COMPANIONS.every(([name]) => !zip.file(name)), 'Saving comments would lose the comments part.');
-    await verifyCommentRemoval(baseline ? await JSZip.loadAsync(baseline) : source.zip, zip, new Set(), previous, deleted, identities);
+  if (!zip.parts.get(COMMENTS)) {
+    requireOutput(previous && !source.zip.parts.get(COMMENTS) && added === 0 && expected.length === 0 && comments.length === 0
+      && COMMENT_COMPANIONS.every(([name]) => !zip.parts.get(name)), 'Saving comments would lose the comments part.');
+    verifyCommentRemoval(baseline ? await readZip(baseline) : source.zip, zip, new Set(), previous, deleted, identities);
     return;
   }
   requireOutput(comments.length === 1 && comments[0].type === `${OFFICE_RELS}comments` && comments[0].mode !== 'External' && partName('word/', comments[0].target) === COMMENTS,
@@ -609,14 +609,14 @@ export async function verifyCommentOutput(source: CommentSource, bytes: Uint8Arr
     requireOutput(rels.some(rel => rel.id === original.id && rel.type === original.type && rel.target === original.target && rel.mode === original.mode),
       'Saving comments would change an existing document relationship.');
   }
-  const types = await readXml(zip, '[Content_Types].xml', TYPES, 'Types');
+  const types = readXml(zip, '[Content_Types].xml', TYPES, 'Types');
   for (const [name, contentType] of COMMENT_TYPES) {
-    if (name !== COMMENTS && !zip.file(name)) continue;
+    if (name !== COMMENTS && !zip.parts.get(name)) continue;
     const overrides = types.root.children.filter(element => element.name === expanded(TYPES, 'Override') && element.attributes.get('{}PartName') === `/${name}`);
     requireOutput(overrides.length === 1 && contentType.includes(overrides[0].attributes.get('{}ContentType') ?? ''),
       `Saving comments would leave ${name} without its content type registration.`);
   }
-  const saved = await readXml(zip, COMMENTS, W, 'comments');
+  const saved = readXml(zip, COMMENTS, W, 'comments');
   const elements = saved.root.children.filter(element => element.name === expanded(W, 'comment'));
   const seeded = new Set(source.comments.map(comment => comment.element.attributes.get(expanded(W, 'id'))!));
   const savedIds = commentIds(seeded, expected, identities);
@@ -640,14 +640,14 @@ export async function verifyCommentOutput(source: CommentSource, bytes: Uint8Arr
     fresh.splice(index, 1);
   }
   if (removed.length) {
-    const original = await readXml(source.zip, COMMENTS, W, 'comments');
+    const original = readXml(source.zip, COMMENTS, W, 'comments');
     requireOutput(withoutElements(original, [...removed.map(comment => comment.element), ...changedOriginal]) === withoutElements(saved, [...fresh, ...changedSaved]),
       'Saving comments would rewrite unrelated comments markup.');
   }
   const ids = elements.map(element => element.attributes.get(expanded(W, 'id')));
   requireOutput(ids.every(id => id !== undefined) && new Set(ids).size === ids.length,
     'Saving comments would create invalid or duplicate comment ids.');
-  const document = await readXml(zip, 'word/document.xml', W, 'document');
+  const document = readXml(zip, 'word/document.xml', W, 'document');
   const body = document.root.children.find(element => element.name === expanded(W, 'body'));
   const threadChanged = replies.length > 0 || resolved.length > 0;
   const references = new Set(document.elements.filter(element => element.name === expanded(W, 'commentReference') && (!threadChanged || body && element.start > body.start && element.end <= body.end)).map(element => element.attributes.get(expanded(W, 'id'))));
@@ -655,7 +655,7 @@ export async function verifyCommentOutput(source: CommentSource, bytes: Uint8Arr
     'Saving comments would lose a new comment or its document reference.');
   const resolvedParagraphIds = new Set<string>();
   if (replies.length || resolved.length) {
-    const extended = await readXml(zip, 'word/commentsExtended.xml', W15, 'commentsEx');
+    const extended = readXml(zip, 'word/commentsExtended.xml', W15, 'commentsEx');
     const byId = new Map(elements.map(element => [element.attributes.get(expanded(W, 'id')), element]));
     const paragraphId = (id: string) => {
       const comment = byId.get(savedIds.get(id));
@@ -679,17 +679,17 @@ export async function verifyCommentOutput(source: CommentSource, bytes: Uint8Arr
       if (comment.parentId === null) resolvedParagraphIds.add(paragraphId(comment.id)!);
     }
   }
-  await verifyCommentCompanions(source.zip, zip, elements, fresh, resolvedParagraphIds, removed.map(comment => comment.element));
+  verifyCommentCompanions(source.zip, zip, elements, fresh, resolvedParagraphIds, removed.map(comment => comment.element));
   if (previous) {
-    await verifyCommentRemoval(baseline ? await JSZip.loadAsync(baseline) : source.zip, zip, seeded, previous, deleted, identities);
+    verifyCommentRemoval(baseline ? await readZip(baseline) : source.zip, zip, seeded, previous, deleted, identities);
     return;
   }
   const mutable = new Set(['word/document.xml', '[Content_Types].xml', DOCUMENT_RELS, 'docProps/core.xml', ...COMMENT_TYPES.keys()]);
-  const before = baseline ? await JSZip.loadAsync(baseline) : source.zip;
-  for (const [name, file] of Object.entries(before.files)) {
-    if (file.dir || mutable.has(name)) continue;
-    const original = await file.async('uint8array');
-    const saved = await zip.file(name)?.async('uint8array');
+  const before = baseline ? await readZip(baseline) : source.zip;
+  for (const [name, file] of before.parts) {
+    if (mutable.has(name)) continue;
+    const original = file.bytes();
+    const saved = zip.parts.get(name)?.bytes();
     requireOutput(saved && original.length === saved.length && original.every((byte, index) => byte === saved[index]),
       `Saving comments would change the unrelated package part ${name}.`);
   }
