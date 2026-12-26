@@ -742,6 +742,41 @@ describe('nested deletion in another author’s insertion', () => {
     });
   }
 
+  for (const [name, mark] of [['page', PAGE], ['column', COLUMN]] as const) {
+    for (const [where, inner, start, end] of [
+      ['between text', t('A') + mark + t('B'), at(2, 0), at(2, 1)],
+      ['at the end', t('A') + mark, at(2, 0), at(2, 1)],
+      ['beside another break', t('A') + mark + t('M') + mark + t('B'), at(2, 0), at(2, 1)],
+      ['with the end of its paragraph', t('A') + mark + t('BD'), at(1, 2), at(2, 1)],
+    ] as const) {
+      it(`keeps the place of a ${name} break ${where} when its deletion is suggested`, async () => {
+        const original = docx(numbered(1, inner) + numbered(2, t('C')));
+        const session = await opened(original);
+        session.deleteRange({ story: 'body', start, end }, SUGGESTER);
+        const saved = await save(session);
+        const xml = part(saved, 'word/document.xml');
+        expect(render(body(xml))).toBe(render(body(part(original, 'word/document.xml'))));
+        const [first, next] = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g)!;
+        expect(first).toMatch(
+          new RegExp(`<w:del [^>]*w:author="Ada"(?:(?!</w:del>).)*<w:br w:type="${name}"/>`)
+        );
+        expect(next).not.toContain('<w:br');
+
+        const reopened = await opened(saved);
+        for (const { revisionId } of reopened.listRevisions()) {
+          if (reopened.listRevisions().some((r) => r.revisionId === revisionId)) {
+            reopened.rejectChange({ revisionId });
+          }
+        }
+        const [rejected, after] = part(await save(reopened), 'word/document.xml')
+          .match(/<w:p\b[\s\S]*?<\/w:p>/g)!;
+        expect(rejected).not.toContain('<w:del');
+        expect(render(rejected!)).toBe(render(numbered(1, inner)));
+        expect(render(after!)).toBe('C');
+      });
+    }
+  }
+
   const control = (inner: string) => `<w:sdt><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
   const inserted = (inner: string) => `<w:ins w:id="12" w:author="Alice">${inner}</w:ins>`;
   for (const [name, inner] of Object.entries({
@@ -761,6 +796,45 @@ describe('nested deletion in another author’s insertion', () => {
       });
     }
   }
+
+  for (const [name, wrap] of Object.entries({
+    'an inserted': inserted,
+    'a deleted': (inner: string) => tracked(DEL, inner),
+    'a nested deleted': (inner: string) => inserted(tracked(DEL, inner)),
+  })) {
+    it(`keeps ${name} page break after a control with its own when another paragraph is edited`, async () => {
+      const first = numbered(1, t('One') + control(t('a') + PAGE + t('b')) + wrap(PAGE) + t('end'));
+      const source = docx(first + numbered(2, t('Two')) + numbered(3, t('Three')));
+      const xml = part(await typedInto(source, 'x', '10000003'), 'word/document.xml');
+      expect(xml).toContain(first + numbered(2, t('Two')));
+    });
+
+    it(`keeps the place of ${name} column break when the page break before it is removed`, async () => {
+      const xml = await saveDeleting([t('One') + wrap(PAGE + COLUMN), t('Two')], at(1, 1), at(2, 1));
+      expect(render(body(xml))).toBe('O[br]TwoMarked');
+      expect(xml).not.toContain('w:type="page"');
+    });
+
+    it(`keeps ${name} page and column break in place when their paragraph is split`, async () => {
+      const session = await opened(docx(
+        numbered(1, t('One') + wrap(PAGE + COLUMN) + t('end')) + numbered(2, t('Two'))
+      ));
+      session.splitParagraph({ story: 'body', ...at(1, 1) });
+      const paragraphs = part(await save(session), 'word/document.xml').match(/<w:p\b[\s\S]*?<\/w:p>/g)!;
+      expect(paragraphs.map(render)).toEqual(['O', 'ne[br][br]end', 'Two']);
+    });
+  }
+
+  it('keeps a page break in its control when its deletion is suggested', async () => {
+    const session = await opened(docx(
+      numbered(1, t('One') + control(t('a') + PAGE + t('b')) + t('end')) + numbered(2, t('Two'))
+    ));
+    session.deleteRange({ story: 'body', start: at(2, 0), end: at(2, 1) }, SUGGESTER);
+    const xml = part(await save(session), 'word/document.xml');
+    expect(render(body(xml))).toBe('Onea[br]bendTwo');
+    expect(xml.match(/<w:sdtContent>[\s\S]*<\/w:sdtContent>/)![0])
+      .toMatch(/<w:del [^>]*w:author="Ada"(?:(?!<\/w:del>).)*<w:br w:type="page"\/>/);
+  });
 
   it('keeps the formatting of a control that holds a page break', async () => {
     const formatted = `<w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r>`;
