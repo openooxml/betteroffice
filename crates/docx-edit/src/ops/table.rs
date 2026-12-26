@@ -1900,7 +1900,12 @@ fn complete_grid(data: &mut TableData, columns: usize) {
         .iter()
         .filter_map(|width| any_number(Some(width)))
         .sum();
+    let twips = match data.tbl_pr.get("widthType") {
+        Some(Any::String(unit)) => unit.as_ref() == "dxa",
+        _ => true,
+    };
     let width = any_number(data.tbl_pr.get("width"))
+        .filter(|_| twips)
         .map(|table| (table - taken) / (columns - known) as f64)
         .filter(|width| *width >= 1.0)
         .or_else(|| (taken > 0.0).then(|| taken / known as f64))
@@ -4754,11 +4759,13 @@ mod tests {
             "<w:tbl><w:tblPr><w:tblW w:w=\"4500\" w:type=\"dxa\"/></w:tblPr><w:tr>{row}</w:tr></w:tbl>"
         );
         let table = TableLocator::new("body", 0);
-        for (stored, wide, expected) in [
-            (vec![], 4500.0, [700, 1500, 1500]),
-            (vec![1000.0, 2500.0], 4500.0, [700, 2500, 1000]),
-            (vec![1000.0, 2500.0], 3000.0, [700, 2500, 1750]),
-            (vec![1000.0, 2500.0, 400.0], 4500.0, [700, 2500, 400]),
+        for (stored, wide, unit, expected) in [
+            (vec![], 4500.0, "dxa", [700, 1500, 1500]),
+            (vec![1000.0, 2500.0], 4500.0, "dxa", [700, 2500, 1000]),
+            (vec![1000.0, 2500.0], 3000.0, "dxa", [700, 2500, 1750]),
+            (vec![1000.0, 2500.0, 400.0], 4500.0, "dxa", [700, 2500, 400]),
+            (vec![1000.0, 2500.0], 5000.0, "pct", [700, 2500, 1750]),
+            (vec![], 5000.0, "pct", [700, 3120, 3120]),
         ] {
             let doc = EditingDoc::new(74);
             crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
@@ -4769,6 +4776,7 @@ mod tests {
                 let mut data = read_table(&node, &txn).unwrap();
                 data.grid = stored.into_iter().map(Any::Number).collect();
                 data.tbl_pr.insert("width".to_owned(), Any::Number(wide));
+                data.tbl_pr.insert("widthType".to_owned(), Any::from(unit));
                 write_table(&mut txn, &node, &data);
             }
             doc.set_column_widths(&direct(), &table, &[700.0]).unwrap();
