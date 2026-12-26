@@ -1518,6 +1518,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               session.splitCell(target.focused, command.rows, command.columns);
             } else if (command.type === 'tableCellShading') {
               session.setCellShading(target.range, command.color);
+            } else if (command.type === 'tableCellTextDirection') {
+              session.setCellTextFormat(target.range, { textDirection: command.direction });
             } else {
               const range = yrsTableSelectionRange(session, target.focused, command.target);
               if (!range) return false;

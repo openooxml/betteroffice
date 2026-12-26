@@ -12,7 +12,8 @@ import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUna
 export type TableCommandKind =
   | 'insertTableRow' | 'insertTableColumn'
   | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
-  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
+  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
+  | 'setTableCellTextDirection';
 
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
 
@@ -26,6 +27,7 @@ export interface DocxTableCommandTarget {
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  setTableCellTextDirection: true,
 } satisfies Record<TableCommandKind, true>;
 
 export function isTableCommandKind(kind: string): kind is TableCommandKind {
@@ -313,6 +315,9 @@ export function applyTableCommand(
       break;
     case 'setTableProperties':
       engine.setTableProperties(target.table, command.payload.patch);
+      break;
+    case 'setTableCellTextDirection':
+      engine.setCellTextFormat(target.range, { textDirection: command.payload.direction });
       break;
   }
   if (engine.proposalEngine.version() !== version) state.storedMarks = null;

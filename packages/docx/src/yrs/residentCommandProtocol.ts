@@ -84,6 +84,8 @@ export interface DocxCommandTableContext {
   justification?: string;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  /** The cell's `w:textDirection`, when it has one. */
+  cellTextDirection?: string;
 }
 
 export type DocxEffectiveFormatting = Pick<
@@ -380,6 +382,8 @@ export interface DocxCommandPayloads {
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
+  /** Turns the selected cells' text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
+  setTableCellTextDirection: DocxSelectionIntent & { direction: 'btLr' | 'tbRl' | null };
   setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };

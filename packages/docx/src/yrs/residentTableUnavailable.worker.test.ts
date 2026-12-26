@@ -226,7 +226,8 @@ const CARET_TABLE_COMMANDS = [
   ['insertTableRow', { side: 'below' }], ['insertTableColumn', { side: 'right' }], ['deleteTableRow', {}],
   ['deleteTableColumn', {}], ['mergeTableCells', {}], ['splitTableCell', { rows: 1, columns: 2 }],
   ['setTableCellShading', { color: 'FF0000' }], ['setTableBorders', { borders: { top: border } }],
-  ['setTableProperties', { op: 'patch', patch: { justification: 'center' } }], ['deleteTable', {}],
+  ['setTableProperties', { op: 'patch', patch: { justification: 'center' } }], ['setTableCellTextDirection', { direction: 'btLr' }],
+  ['deleteTable', {}],
 ] as const;
 
 test('with the caret in a cell of an inner table that lost its rows, every table command refuses coded and the outer table is untouched', async () => {
