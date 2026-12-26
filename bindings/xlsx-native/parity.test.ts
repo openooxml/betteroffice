@@ -3,7 +3,6 @@ import { fontPreflightFixture } from '../../packages/xlsx/src/wasm/__fixtures__/
 // These can differ between Rust targets; every part name and uncompressed byte must match.
 // Both opens recalculate with nowSerial=45000.75 and randSeed=42; the fixture and edits contain no volatile functions.
 import { readFileSync } from 'node:fs';
-import JSZip from 'jszip';
 import { beforeAll, describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
 import * as wasm from '../../packages/xlsx/src/wasm/loader';

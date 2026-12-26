@@ -1,0 +1,66 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": {
+    "correctness": "error",
+    "suspicious": "off",
+    "pedantic": "off",
+    "style": "off"
+  },
+  "env": {
+    "browser": true,
+    "node": true,
+    "es2024": true
+  },
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "target/**",
+    "**/*.d.ts",
+    "apps/docs/.source/**"
+  ],
+  "rules": {
+    "eslint/no-control-regex": "off",
+    "eslint/no-misleading-character-class": "off",
+    "eslint/no-setter-return": "off",
+    "eslint/no-sparse-arrays": "off",
+    "eslint/no-unused-expressions": "off",
+    "eslint/no-unused-vars": "off",
+    "eslint/no-unsafe-optional-chaining": "off",
+    "eslint/no-useless-escape": "off",
+    "eslint/no-self-assign": "off",
+    "eslint/no-constant-condition": "off",
+    "oxc/const-comparisons": "off",
+    "oxc/erasing-op": "off",
+    "typescript/no-non-null-asserted-optional-chain": "off",
+    "typescript/no-this-alias": "off",
+    "unicorn/no-await-in-promise-methods": "off",
+    "unicorn/no-new-array": "off",
+    "unicorn/no-single-promise-in-promise-methods": "off",
+    "unicorn/no-thenable": "off",
+    "unicorn/no-useless-fallback-in-spread": "off",
+    "unicorn/no-useless-spread": "off",
+    "unicorn/prefer-string-starts-ends-with": "off"
+  },
+  "overrides": [
+    {
+      "files": [
+        "scripts/**",
+        "e2e/**"
+      ],
+      "rules": {
+        "no-console": "off"
+      }
+    },
+    {
+      "files": [
+        "**/*.browser.ts"
+      ],
+      "rules": {
+        "promise/always-return": "off"
+      }
+    }
+  ],
+  "options": {
+    "maxWarnings": 0
+  }
+}
