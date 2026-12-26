@@ -656,75 +656,251 @@ fn an_edit_through_an_array_with_empty_formulas_is_refused() {
     }
 }
 
+/// Two results in `A3:A4`, the second marked with an empty formula, and 99 in column `A` of `row`.
+fn growing_array(formula: &str, row: u32) -> Vec<u8> {
+    book_with(&format!(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{formula}</f><v>1</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>2</v></c></row><row r="{row}"><c r="A{row}"><v>99</v></c></row>"#
+    ))
+}
+
+/// Inserts or deletes the row below the array of [`growing_array`].
+fn shift_below(sheet: SheetId, insert: bool) -> Op {
+    let (at, count) = (4, 1);
+    match insert {
+        true => Op::InsertRows { sheet, at, count },
+        false => Op::DeleteRows { sheet, at, count },
+    }
+}
+
 /// An array can be longer by the time a row edit beside it is undone or redone. The step would
 /// then take a row out of its result and move the number below it into its cells.
 #[test]
 fn undo_and_redo_do_not_cut_an_array_that_has_grown() {
-    let options = CalculationOptions::default();
-    let refused = |workbook: &mut Workbook, redo: bool, left: &str| {
+    let step = |workbook: &mut Workbook, redo: bool| match redo {
+        true => workbook.redo(OPTIONS),
+        false => workbook.undo(OPTIONS),
+    };
+    let refused = |workbook: &mut Workbook, redo: bool| {
         let before = workbook.model().clone();
-        let step = match redo {
-            true => workbook.redo(options),
-            false => workbook.undo(options),
-        };
-        let error = step.unwrap_err().to_string();
+        let error = step(workbook, redo).unwrap_err().to_string();
         assert!(error.contains("cannot be safely rewritten"), "{error}");
         assert_eq!(workbook.model(), &before);
-        assert_eq!(value(workbook, left), number(99.0));
-    };
-    let array = |formula: &str, row: u32| {
-        book_with(&format!(
-            r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{formula}</f><v>1</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>2</v></c></row><row r="{row}"><c r="A{row}"><v>99</v></c></row>"#
-        ))
-    };
-    let shift = |insert, sheet| match insert {
-        true => Op::InsertRows {
-            sheet,
-            at: 4,
-            count: 1,
-        },
-        false => Op::DeleteRows {
-            sheet,
-            at: 4,
-            count: 1,
-        },
+        assert_eq!(value(workbook, "A6"), number(99.0));
     };
 
     // One step that makes room and fills it.
-    let mut workbook = Workbook::open(&array("{1;2}", 5)).unwrap();
+    let mut workbook = Workbook::open(&growing_array("{1;2}", 5)).unwrap();
     let sheet = other(&workbook);
     let longer = formula_cell(sheet, "A3", "{1;2;3}");
     workbook
-        .apply_ops(vec![shift(true, sheet), longer], options)
+        .apply_ops(vec![shift_below(sheet, true), longer], OPTIONS)
         .unwrap();
     assert_eq!(value(&workbook, "A5"), number(3.0));
-    refused(&mut workbook, false, "A6");
+    refused(&mut workbook, false);
 
     // The length changes outside the history, before the undo of an insertion and the redo of a
-    // deletion. Both go through again once the array has its old length.
+    // deletion. Both go through again once the array has its old length, also after a save and in
+    // a restored session.
     let length = |workbook: &mut Workbook, rows: &str| {
         write(workbook, at("F1"), &[rows], EditHistory::None);
-        workbook.recalculate_all(options);
+        workbook.recalculate_all(OPTIONS);
     };
     for (insert, row) in [(true, 5), (false, 6)] {
-        let mut workbook = Workbook::open(&array("SEQUENCE(Data!$F$1)", row)).unwrap();
-        length(&mut workbook, "2");
-        let start = workbook.model().clone();
-        edit(&mut workbook, shift(insert, sheet)).unwrap();
-        if !insert {
-            workbook.undo(options).unwrap();
+        let shift = shift_below(sheet, insert);
+        let note = text(sheet, "H1", "note");
+        for ops in [
+            vec![shift.clone()],
+            vec![shift.clone(), note.clone()],
+            vec![note.clone(), shift.clone()],
+        ] {
+            let book = growing_array("SEQUENCE(Data!$F$1)", row);
+            let mut live = Workbook::open(&book).unwrap();
+            length(&mut live, "2");
+            let start = live.model().clone();
+            live.apply_ops(ops.clone(), OPTIONS).unwrap();
+            let edited = live.model().clone();
+            if !insert {
+                live.undo(OPTIONS).unwrap();
+            }
+            length(&mut live, "3");
+            assert_eq!(value(&live, "A5"), number(3.0), "{ops:?}");
+
+            let saved = live.save().unwrap();
+            let state = live
+                .recovery_checkpoint_with_history(1, None, true)
+                .unwrap();
+            let (restored, ..) = Workbook::restore_recovery_checkpoint(&state).unwrap();
+            for mut workbook in [live, restored] {
+                refused(&mut workbook, !insert);
+                length(&mut workbook, "2");
+                step(&mut workbook, !insert).unwrap();
+                let back = if insert { &start } else { &edited };
+                assert_eq!(workbook.model(), back, "{ops:?}");
+                assert_eq!(value(&workbook, "A5"), number(99.0), "{ops:?}");
+            }
+
+            let mut reopened = Workbook::open(&saved).unwrap();
+            assert!(!step(&mut reopened, !insert).unwrap().applied);
+            assert_eq!(value(&reopened, "A6"), number(99.0), "{ops:?}");
         }
-        length(&mut workbook, "3");
-        assert_eq!(value(&workbook, "A5"), number(3.0));
-        refused(&mut workbook, !insert, "A6");
-        length(&mut workbook, "2");
-        if insert {
-            workbook.undo(options).unwrap();
+    }
+}
+
+/// An insertion beside an array makes it longer when its formula reads across the new cells. The undo
+/// takes them out of the result again, and is refused only if that moved the number into it.
+#[test]
+fn undo_takes_back_an_insertion_that_made_the_array_beside_it_longer() {
+    let down = |row| growing_array("SEQUENCE(ROWS(C4:C5))", row);
+    let across = |column| {
+        book_with(&format!(
+            r#"<row r="3"><c r="A3"><f t="array" ref="A3:B3">SEQUENCE(1,COLUMNS(B5:C5))</f><v>1</v></c><c r="B3"><f ca="1"/><v>2</v></c><c r="{column}3"><v>99</v></c></row>"#
+        ))
+    };
+    for (book, rows, third, through) in [
+        (down(6), true, "A5", true),
+        (down(5), true, "A5", false),
+        (across("D"), false, "C3", true),
+        (across("C"), false, "C3", false),
+    ] {
+        let mut workbook = Workbook::open(&book).unwrap();
+        let sheet = other(&workbook);
+        workbook.recalculate_all(OPTIONS);
+        let start = workbook.model().clone();
+        let (at, count) = (2, 1);
+        let insertion = match rows {
+            true => shift_below(sheet, true),
+            false => Op::InsertCols { sheet, at, count },
+        };
+        workbook.apply_ops(vec![insertion], OPTIONS).unwrap();
+        assert_eq!(value(&workbook, third), number(3.0));
+        let edited = workbook.model().clone();
+        if through {
+            workbook.undo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &start);
+            workbook.redo(OPTIONS).unwrap();
+            assert_eq!(workbook.model(), &edited);
+            workbook.undo(OPTIONS).unwrap();
             assert_eq!(workbook.model(), &start);
         } else {
-            workbook.redo(options).unwrap();
+            let error = workbook.undo(OPTIONS).unwrap_err().to_string();
+            assert!(error.contains("cannot be safely rewritten"), "{error}");
+            assert_eq!(workbook.model(), &edited);
         }
-        assert_eq!(value(&workbook, "A5"), number(99.0));
+    }
+}
+
+/// Without empty formulas a deletion may take a cell of the result. The undo puts the result back as
+/// one of the array, not as a typed value that blocks it.
+#[test]
+fn undo_of_a_deletion_through_an_array_restores_its_result() {
+    let mut workbook = Workbook::open(&book_with(concat!(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A5">SEQUENCE(ROWS(C3:C5))</f><v>1</v></c></row>"#,
+        r#"<row r="4"><c r="A4"><v>2</v></c></row><row r="5"><c r="A5"><v>3</v></c></row>"#,
+    )))
+    .unwrap();
+    workbook.recalculate_all(OPTIONS);
+    let start = workbook.model().clone();
+    let deletion = shift_below(other(&workbook), false);
+    workbook.apply_ops(vec![deletion], OPTIONS).unwrap();
+    assert_eq!(value(&workbook, "A4"), number(2.0));
+    let edited = workbook.model().clone();
+    assert_ne!(edited, start);
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model(), &start);
+    workbook.redo(OPTIONS).unwrap();
+    assert_eq!(workbook.model(), &edited);
+}
+
+/// A format without a value may move into the array, a formula may not, even one that shows nothing.
+/// The refused step stays the next one to undo. Later edits and their undo go on.
+#[test]
+fn a_refused_undo_stays_the_next_step() {
+    let book = growing_array("SEQUENCE(ROWS(C4:C5))", 9);
+    let open = || {
+        let mut workbook = Workbook::open(&book).unwrap();
+        workbook.recalculate_all(OPTIONS);
+        workbook
+    };
+
+    let mut workbook = open();
+    let sheet = other(&workbook);
+    let below = betteroffice_xlsx::CellRange::new(at("A5"), at("A5"));
+    let percent = betteroffice_xlsx::NumberFormatMutation::Percent;
+    workbook
+        .set_range_number_format(sheet, below, percent, OPTIONS)
+        .unwrap();
+    let start = workbook.model().clone();
+    let formatted = start.sheet(sheet).unwrap().cell(at("A5")).unwrap();
+    assert!(formatted.style.is_some() && formatted.value == CellValue::Empty);
+    let insertion = shift_below(sheet, true);
+    workbook
+        .apply_ops(vec![insertion.clone()], OPTIONS)
+        .unwrap();
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    workbook.undo(OPTIONS).unwrap();
+    assert_eq!(workbook.model(), &start);
+
+    let mut workbook = open();
+    let silent = formula_cell(sheet, "A5", r#"IF(TRUE,"")"#);
+    workbook.apply_ops(vec![silent], OPTIONS).unwrap();
+    let nothing = CellValue::Text { value: "".into() };
+    assert_eq!(value(&workbook, "A5"), nothing);
+    workbook.apply_ops(vec![insertion], OPTIONS).unwrap();
+    assert_eq!(value(&workbook, "A5"), number(3.0));
+    let edited = workbook.model().clone();
+    let depth = workbook.history_state().undo_depth;
+    for _ in 0..2 {
+        let error = workbook.undo(OPTIONS).unwrap_err().to_string();
+        assert!(error.contains("cannot be safely rewritten"), "{error}");
+        assert_eq!(workbook.model(), &edited);
+        assert_eq!(workbook.history_state().undo_depth, depth);
+        let note = text(sheet, "H1", "note");
+        workbook.apply_ops(vec![note], OPTIONS).unwrap();
+        workbook.undo(OPTIONS).unwrap();
+        assert_eq!(workbook.model(), &edited);
+    }
+    assert_eq!(value(&workbook, "A6"), nothing);
+}
+
+/// No row edit gets into a shared session, so its undo and redo have none to cut an array with.
+#[test]
+fn a_shared_session_takes_no_row_edit_beside_an_array() {
+    let book = growing_array("SEQUENCE(Data!$F$1)", 6);
+    let mut people = [7, 8].map(|client| Workbook::open_collaborative(&book, client).unwrap());
+    let sheet = other(&people[0]);
+    let sync = |people: &mut [Workbook; 2]| {
+        for (from, to) in [(0, 1), (1, 0)] {
+            let state = people[from].encode_state_as_update_v1();
+            people[to].apply_update_v1(&state, OPTIONS).unwrap();
+        }
+        for workbook in people {
+            assert_eq!(value(workbook, "A6"), number(99.0));
+        }
+    };
+    let refused = |people: &mut [Workbook; 2]| {
+        for workbook in people {
+            for insert in [true, false] {
+                let before = workbook.model().clone();
+                let longer = formula_cell(sheet, "A3", "{1;2;3}");
+                let ops = vec![shift_below(sheet, insert), longer];
+                let error = workbook.apply_ops(ops, OPTIONS).unwrap_err();
+                let shared = betteroffice_xlsx::Error::CollaborativeStructureOperation;
+                assert_eq!(error.to_string(), shared.to_string());
+                assert_eq!(workbook.model(), &before);
+            }
+        }
+    };
+    refused(&mut people);
+    write(&mut people[0], at("F1"), &["3"], EditHistory::Separate);
+    sync(&mut people);
+    refused(&mut people);
+    assert!(people[0].undo(OPTIONS).unwrap().applied);
+    sync(&mut people);
+    assert!(people[0].redo(OPTIONS).unwrap().applied);
+    sync(&mut people);
+    for workbook in &people {
+        let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+        assert_eq!(value(&saved, "A6"), number(99.0));
     }
 }
 
