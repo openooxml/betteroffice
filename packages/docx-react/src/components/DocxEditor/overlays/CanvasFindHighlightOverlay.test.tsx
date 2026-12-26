@@ -169,9 +169,11 @@ test('resolves only the matches on the pages in view, and follows scrolling', as
   act(() => {
     document.dispatchEvent(new Event('scroll'));
   });
-  await waitFor(() => expect(queried).toEqual([9, 10, 11]));
-  // those pages are not painted yet
-  expect(target.querySelector('[data-testid="canvas-find-highlights"]')).toBeNull();
+  await waitFor(() => {
+    expect(queried).toEqual([9, 10, 11]);
+    // those pages are not painted yet
+    expect(target.querySelector('[data-testid="canvas-find-highlights"]')).toBeNull();
+  });
 
   queried.length = 0;
   act(() => mountPage(10));
