@@ -1797,7 +1797,7 @@ fn markdown_keeps_text_inert_and_links_safe() {
         markdown.contains("## Q1 &lt;b&gt;\\|\\#\\_\\`x\\`&amp; \\{y\\} (visibility unknown)\n")
     );
     assert!(markdown.contains(
-        "| 1 | line one    &lt;img src=x onerror=alert\\(1\\)&gt; after | a\\|b &lt;/a&gt;&lt;script&gt;alert\\(1\\)&lt;/script&gt; |"
+        "| 1 | line one<br><br>&lt;img src=x onerror=alert\\(1\\)&gt; after | a\\|b &lt;/a&gt;&lt;script&gt;alert\\(1\\)&lt;/script&gt; |"
     ));
     for forbidden in [
         "<img",
@@ -2361,7 +2361,7 @@ fn markdown_fits_exactly_without_a_truncation_reserve() {
 
 const FORMULA_NOTE: &str = "Formulas without a stored result are shown as the formula.";
 const LINE_BREAK_NOTE: &str =
-    "Line breaks and control characters inside cell text are shown as spaces.";
+    "Control characters in cells and line breaks in formulas are shown as spaces.";
 
 #[test]
 fn markdown_distinguishes_missing_formula_results_from_empty_text() {
@@ -2527,6 +2527,50 @@ fn markdown_shows_shared_and_array_formulas_on_included_hidden_sheets() {
         to_json(&rendered.anchors[2].anchor),
         json!({"kind": "range", "sheet": {"sheetId": "sheet:1", "index": 1, "name": "Secret"}, "a1": "A1:B3"})
     );
+}
+
+#[test]
+fn markdown_shows_line_breaks_in_cells() {
+    for (text, shown, note) in [
+        ("Payment&#10;Date", "Payment<br>Date", false),
+        ("a|b&#10;&lt;br&gt;", "a|b<br>&lt;br&gt;", false),
+        ("&#10;one&#10;&#10;two", "<br>one<br><br>two", false),
+        ("Head&#10;&#10;", "Head", false),
+        ("Head_x000D_", "Head", false),
+        ("&#10;", "", false),
+        ("a&#9;b&#10;c", "a b<br>c", true),
+    ] {
+        let sheet = |merge: &str| {
+            let cell = |at: &str, text: &str| {
+                format!(
+                    r#"<c r="{at}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>"#
+                )
+            };
+            let (text, end) = (cell("A1", text), cell("B1", "end"));
+            let xml = format!(
+                r#"<sheetData><row r="1">{text}{end}</row><row r="2"/></sheetData>{merge}"#
+            );
+            let content = export(&one_sheet_package(&xml, &[], Vec::new()), json!({}));
+            render_xlsx_markdown(&content, &XlsxMarkdownOptions::default()).unwrap()
+        };
+        let plain = sheet("");
+        let row = format!("| 1 | {} | end |\n", shown.replace('|', r"\|"));
+        assert!(plain.markdown.contains(&row), "{}", plain.markdown);
+        let merged = sheet(r#"<mergeCells count="1"><mergeCell ref="A1:A2"/></mergeCells>"#);
+        let cell = format!(r#"data-merge="A1:A2">{shown}</td><td>end</td>"#);
+        assert!(merged.markdown.contains(&cell), "{}", merged.markdown);
+        for rendered in [plain, merged] {
+            let noted = rendered
+                .diagnostics
+                .iter()
+                .any(|d| d.message == LINE_BREAK_NOTE);
+            assert_eq!(noted, note, "{text}");
+        }
+    }
+    let mut content = export(&fixture(), json!({}));
+    content.sheets[0].tables[0].columns[0] = "Payment\nDate".to_owned();
+    let rendered = render_xlsx_markdown(&content, &XlsxMarkdownOptions::default()).unwrap();
+    assert!(rendered.markdown.contains("columns Payment<br>Date, Qty"));
 }
 
 #[test]

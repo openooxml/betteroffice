@@ -78,6 +78,14 @@ function edited(args: string[], summary: string) {
   expect(stderr).toBe(`${summary}\n`);
 }
 
+test('plain text keeps a table row on one line and other line breaks', () => {
+  expect(markdownToText('| <br>a_b<br>c | d_e<br> | f_g |\n| --- | --- | --- |\n> | h<br><br>i | j |'))
+    .toBe('a_b c\td_e\tf_g\n\nh i\tj');
+  const nested = '<tr><td><p>user_id|user_name|</p><table>\n<tr><td><p>b|c</p></td></tr>\n</table>\n<p>d|e</p></td></tr>';
+  expect(markdownToText(nested.replaceAll('|', '<br>'))).toBe(nested.replaceAll('|', ' '));
+  expect(markdownToText('# Title<br>second line\n\n- **Ann**: one<br>two')).toBe('Title\nsecond line\n\nAnn: one\ntwo');
+});
+
 test('plain text keeps equations as written and shows escaped dollar signs', () => {
   const equation = String.raw`$x_{1}\text{\_}y_{2}=\{4\}\text{ a*b*c}$`;
   expect(markdownToText(String.raw`**Pay** \$5 when ${equation} and $$a\ast b\ast c$$`))
@@ -243,6 +251,21 @@ test('XLSX text reports the engine truncation and quiet suppresses its warning',
   });
 }, timeout);
 
+test('XLSX plain text keeps the column names of a table on one line', async () => {
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const zip = await JSZip.loadAsync(await implicitFontWorkbook());
+  const sheet = 'xl/worksheets/sheet1.xml';
+  const xml = (await zip.file(sheet)!.async('string')).replace('>Item<', '>Sold&#10;item<');
+  zip.file(sheet, xml.replace('</worksheet>', `<tableParts count="1"><tablePart xmlns:r="${rels}" r:id="rId1"/></tableParts></worksheet>`));
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+  zip.file('xl/tables/table1.xml', `<table xmlns="${main}" id="1" name="Orders" displayName="Orders" ref="A1:C4"><tableColumns count="3"><tableColumn id="1" name="Sold&#10;item"/><tableColumn id="2" name="Revenue"/><tableColumn id="3" name="Cost"/></tableColumns></table>`);
+  await withFile('xlsx', await zip.generateAsync({ type: 'uint8array' }), async file => {
+    expect(ok(run(['text', file])).stdout).toContain('columns Sold<br>item, Revenue, Cost');
+    expect(ok(run(['text', file, '--format', 'txt'])).stdout).toContain('columns Sold item, Revenue, Cost');
+  });
+}, timeout);
+
 test('XLSX cells, CSV, single-cell formulas and literal values', async () => {
   await withFile('xlsx', await implicitFontWorkbook(), async (file, directory) => {
     const output = readJson<{ cells: Array<{ a1: string; displayText: string }> }>(['cells', file, 'Sales']);
@@ -257,6 +280,9 @@ test('XLSX cells, CSV, single-cell formulas and literal values', async () => {
     edited(['set', target, 'Sales!A1', 'cat cat', '--in-place'], 'Set Sales!A1.');
     edited(['replace', target, 'cat', 'dog', '--in-place'], 'Replaced text in 1 cell.');
     expect(ok(run(['read', target, 'Sales!A1'])).stdout.trim()).toBe('dog cat');
+    edited(['set', target, 'Sales!A1', '\nSold\nitem', '--in-place'], 'Set Sales!A1.');
+    expect(ok(run(['text', target])).stdout).toContain('| <br>Sold<br>item | Revenue |');
+    expect(ok(run(['text', target, '--format', 'txt'])).stdout).toContain('\tSold item\tRevenue\t');
   });
 }, timeout);
 
