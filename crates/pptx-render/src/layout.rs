@@ -2414,12 +2414,7 @@ impl<'a> LayoutBuilder<'a> {
                 .or(source.and_then(|base| base.description.as_deref())),
             shape.decorative || source.is_some_and(|base| base.decorative),
         );
-        let title = shape
-            .placeholder
-            .as_ref()
-            .and_then(|placeholder| placeholder.placeholder_type.as_deref())
-            .is_some_and(|kind| matches!(kind, "title" | "ctrTitle"));
-        if title && self.title_shape.is_none() {
+        if is_title(shape.placeholder.as_ref()) && self.title_shape.is_none() {
             self.title_shape = Some(shape.id.clone());
         }
         let outer = std::mem::replace(&mut self.alt_scope, alt_scope);
@@ -3942,21 +3937,11 @@ impl<'a> LayoutBuilder<'a> {
             } else {
                 &mut resolved
             };
-            let steps = [
-                (100_000, 0),
-                (100_000, 10_000),
-                (100_000, 20_000),
-                (92_500, 20_000),
-                (85_000, 20_000),
-                (77_500, 20_000),
-                (70_000, 20_000),
-                (62_500, 20_000),
-                (55_000, 20_000),
-                (47_500, 20_000),
-                (40_000, 20_000),
-                (32_500, 20_000),
-                (25_000, 20_000),
-            ];
+            let steps = if is_title(cascade.placeholder) {
+                TITLE_FIT_STEPS
+            } else {
+                TEXT_FIT_STEPS
+            };
             let mut low = 0;
             let mut high = steps.len() - 1;
             while low < high {
@@ -7694,6 +7679,32 @@ fn line_font_size_px(clusters: &[ShapedCluster], scale: f32) -> f32 {
         .iter()
         .map(|cluster| points_to_px(autofit_size_pt(cluster.style.line_font_size_pt, scale)))
         .fold(0.0_f32, f32::max)
+}
+
+/// The font scales and line spacing cuts edited text is fitted with, in thousandths of a percent.
+const TEXT_FIT_STEPS: &[(u32, u32)] = &[
+    (100_000, 0),
+    (100_000, 10_000),
+    (100_000, 20_000),
+    (92_500, 20_000),
+    (85_000, 20_000),
+    (77_500, 20_000),
+    (70_000, 20_000),
+    (62_500, 20_000),
+    (55_000, 20_000),
+    (47_500, 20_000),
+    (40_000, 20_000),
+    (32_500, 20_000),
+    (25_000, 20_000),
+];
+
+/// PowerPoint shrinks a title once, to 90 %, and lets it overflow after that.
+const TITLE_FIT_STEPS: &[(u32, u32)] = &[(100_000, 0), (90_000, 0)];
+
+fn is_title(placeholder: Option<&Placeholder>) -> bool {
+    placeholder
+        .and_then(|placeholder| placeholder.placeholder_type.as_deref())
+        .is_some_and(|kind| matches!(kind, "title" | "ctrTitle"))
 }
 
 /// Round normal-autofit sizes to whole points, preserving authored sizes otherwise.
