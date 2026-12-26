@@ -65,12 +65,26 @@ fn a_call_alone_in_a_cell_reads_its_array_constant_whole() {
         ("INDEX({1,2;3,4},B1,A1)", n(3.0)),
         ("INDEX({5,6,7},3)", n(7.0)),
         ("INDEX({5;6;7},2)", n(6.0)),
-        ("INDEX({1,2;3,4},2)", n(3.0)),
         ("INDEX({5,6,7},2.9)", n(6.0)),
         ("INDEX({1,2;3,4},3,1)", e(ErrorValue::Ref)),
         ("INDEX({1,2;3,4},2,-1)", e(ErrorValue::Value)),
     ] {
         assert_eq!(entered(formula), expected, "{formula}");
+    }
+}
+
+#[test]
+fn a_constant_read_whole_counts_against_the_budget() {
+    let mut workbook = Workbook::default();
+    workbook.sheets.push(Sheet::new("Data"));
+    for (formula, cells) in [
+        ("MMULT({1,2;3,4},{1;1})", 6),
+        ("SERIESSUM(2,0,1,{1,1,1})", 3),
+    ] {
+        let context = EvalContext::new(&workbook, SheetId(0));
+        let before = context.remaining_cells();
+        evaluate_entered_formula(&parse_formula(formula).unwrap(), &context, formula);
+        assert_eq!(before - context.remaining_cells(), cells, "{formula}");
     }
 }
 
@@ -85,6 +99,8 @@ fn other_uses_of_array_constants_stay_as_they_are() {
         ("SERIESSUM(0.5,0,1,A1:B1)", n(2.0)),
         ("INDEX(A1:B2,2,2)", n(4.0)),
         ("INDEX({1,2;3,4},0,2)", e(ErrorValue::Value)),
+        ("INDEX({1,2;3,4},2)", e(ErrorValue::Value)),
+        ("INDEX({1,2;3,4},B1)", e(ErrorValue::Value)),
         ("INDEX({5,6,7},MATCH(4,B1:B2,0))", e(ErrorValue::Value)),
     ] {
         assert_eq!(entered(formula), expected, "{formula}");

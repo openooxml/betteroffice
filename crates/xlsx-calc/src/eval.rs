@@ -985,6 +985,21 @@ fn call_over_constants(func: &Func, args: &[Expr], ctx: &EvalContext<'_>) -> Opt
     fn read(expr: &Expr) -> bool {
         constant(expr) || matches!(expr, Expr::Range { .. }) || single(expr)
     }
+    fn place(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(value) => *value >= 1.0,
+            Expr::Unary { op, expr } if matches!(**expr, Expr::Number(_)) => *op != UnaryOp::Neg,
+            _ => single(expr),
+        }
+    }
+    /// one place alone counts only along a single row or column.
+    fn places_fit(source: &Expr, places: &[Expr]) -> bool {
+        let Expr::ArrayLiteral { cols, values } = source else {
+            return false;
+        };
+        let line = *cols == 1 || *cols == values.len();
+        (places.len() == 2 || places.len() == 1 && line) && places.iter().all(place)
+    }
     match (func, args) {
         (Func::Mmult, [left, right])
             if (constant(left) || constant(right)) && read(left) && read(right) =>
@@ -996,7 +1011,7 @@ fn call_over_constants(func: &Func, args: &[Expr], ctx: &EvalContext<'_>) -> Opt
         {
             Some(crate::functions::math::seriessum_over_constants(args, ctx))
         }
-        (Func::Index, [source, places @ ..]) if constant(source) && places.iter().all(single) => {
+        (Func::Index, [source, places @ ..]) if constant(source) && places_fit(source, places) => {
             let unsupported = ctx.unsupported_checkpoint();
             let mut picked = vec![source.clone()];
             for place in places {

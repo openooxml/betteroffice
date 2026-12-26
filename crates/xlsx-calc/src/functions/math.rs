@@ -1446,6 +1446,9 @@ fn constant_matrix(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Result<Matrix, E
     let Expr::ArrayLiteral { cols, values } = arg else {
         return None;
     };
+    if !ctx.consume_cells(values.len() as u64) {
+        return Some(Err(ErrorValue::Num));
+    }
     let mut numbers = Vec::with_capacity(values.len());
     for value in values {
         match evaluate(value, ctx) {
