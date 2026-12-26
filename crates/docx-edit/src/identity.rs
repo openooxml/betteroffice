@@ -5599,12 +5599,19 @@ fn admit_row_splices(
             });
             continue;
         }
-        if patch_tables
-            || old_payload != new_payload
-            || old_keys.iter().chain(&new_keys).any(Vec::is_empty)
-        {
+        if patch_tables || old_payload != new_payload {
             return None;
         }
+        // A row without cells is covered by merges that start in the row above and goes with it.
+        fn with_covered(rows: &[serde_json::Value]) -> Option<Vec<&[serde_json::Value]>> {
+            rows.chunk_by(|_, row| cells(row).is_some_and(|cells| cells.is_empty()))
+                .map(|rows| (!cells(&rows[0])?.is_empty()).then_some(rows))
+                .collect()
+        }
+        let old_rows = with_covered(old_rows)?;
+        let new_rows = with_covered(new_rows)?;
+        let old_keys: Vec<_> = old_keys.into_iter().filter(|key| !key.is_empty()).collect();
+        let new_keys: Vec<_> = new_keys.into_iter().filter(|key| !key.is_empty()).collect();
         let old_map: HashMap<&str, usize> = old_keys
             .iter()
             .enumerate()
@@ -5649,6 +5656,9 @@ fn admit_row_splices(
         for (at, stories) in new_keys.iter().enumerate() {
             if old_map.contains_key(stories[0]) {
                 continue;
+            }
+            if new_rows[at].len() > 1 {
+                return None;
             }
             let anchor = if let Some(previous) = new_keys[..at]
                 .iter()

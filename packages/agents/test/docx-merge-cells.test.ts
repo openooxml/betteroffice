@@ -111,7 +111,7 @@ test('merge moves a source cell comment range and reference with its UTF-16 text
   } finally { doc.close(); }
 });
 
-test.todo('merged comment survivor retains its full-width rowspan after reopen (requires reverted continuation reseeding)', async () => {
+test('merged comment survivor retains its full-width rowspan after reopen', async () => {
   const commented = '<w:p><w:commentRangeStart w:id="7"/><w:r><w:t>B😀</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:p>';
   const doc = await openDocx(await source(table(row(cell('A') + cell('', commented)) + row(cell('C') + cell('D')), 2), true));
   try {

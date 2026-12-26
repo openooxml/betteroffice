@@ -2689,73 +2689,68 @@ pub(super) fn recorded_entries(
     Some(entries)
 }
 
-fn unchanged_placeholder_tables(
+impl RowSpan {
+    /// Whether this source row holds only paragraphs the model does not, as merges cover it whole.
+    fn covered(&self, recorded: &RecordedParagraphs, removed: &BTreeSet<u32>) -> bool {
+        !self.paragraphs.is_empty()
+            && self.paragraphs.iter().all(|at| {
+                let ordinal = *at as u32;
+                !recorded.written.contains_key(&ordinal) && !removed.contains(&ordinal)
+            })
+    }
+
+    /// Whether this written row holds only placeholder paragraphs.
+    fn placeholder(&self, entries: &[Option<usize>]) -> bool {
+        !self.paragraphs.is_empty() && self.paragraphs.iter().all(|at| entries[*at].is_none())
+    }
+}
+
+/// `None` unless each row covered whole by merges still follows the row it follows in the source,
+/// so that its source XML can stay: it goes with that row, and no row comes between them.
+fn covered_rows_stay(
     source_rows: &[RowSpan],
     target_rows: &[RowSpan],
     entries: &[Option<usize>],
     recorded: &RecordedParagraphs,
     removed: &BTreeSet<u32>,
 ) -> Option<()> {
-    let tables: BTreeSet<usize> = target_rows
-        .iter()
-        .filter(|row| {
-            !row.paragraphs.is_empty() && row.paragraphs.iter().all(|at| entries[*at].is_none())
-        })
+    let covered = |row: &RowSpan| row.covered(recorded, removed);
+    let placeholder = |row: &RowSpan| row.placeholder(entries);
+    let tables: BTreeSet<usize> = (source_rows.iter().filter(|row| covered(row)))
+        .chain(target_rows.iter().filter(|row| placeholder(row)))
         .map(|row| row.table)
-        .chain(
-            source_rows
-                .iter()
-                .filter(|row| {
-                    !row.paragraphs.is_empty()
-                        && row.paragraphs.iter().all(|at| {
-                            !recorded.written.contains_key(&(*at as u32))
-                                && !removed.contains(&(*at as u32))
-                        })
-                })
-                .map(|row| row.table),
-        )
         .collect();
     for table in tables {
-        let source: Vec<_> = source_rows
-            .iter()
-            .filter(|row| row.table == table)
-            .collect();
-        let target: Vec<_> = target_rows
-            .iter()
-            .filter(|row| row.table == table)
-            .collect();
-        if source.len() != target.len() {
-            return None;
-        }
-        let mut identified = false;
-        for (source, target) in source.iter().zip(&target) {
-            if source.cells != target.cells
-                || source.paragraphs.len() != target.paragraphs.len()
-                || source
-                    .paragraphs
-                    .iter()
-                    .any(|at| removed.contains(&(*at as u32)))
+        let of_table = |row: &&RowSpan| row.table == table;
+        let source: Vec<_> = source_rows.iter().filter(of_table).collect();
+        let target: Vec<_> = target_rows.iter().filter(of_table).collect();
+        let mut written = target
+            .chunk_by(|_, row| placeholder(row))
+            .map(|rows| {
+                let ordinals: Vec<_> = (rows[0].paragraphs.iter())
+                    .filter_map(|at| recorded.order[entries[*at]?])
+                    .collect();
+                (rows, ordinals)
+            })
+            .filter(|(rows, ordinals)| {
+                rows.len() > 1 || placeholder(rows[0]) || !ordinals.is_empty()
+            });
+        for rows in source.chunk_by(|_, row| covered(row)) {
+            let ordinals: Vec<_> = (rows[0].paragraphs.iter().map(|at| *at as u32))
+                .filter(|ordinal| recorded.written.contains_key(ordinal))
+                .collect();
+            if ordinals.is_empty() {
+                (rows[0].paragraphs.iter()).find(|at| removed.contains(&(**at as u32)))?;
+                continue;
+            }
+            let (kept, actual) = written.next()?;
+            if actual != ordinals
+                || !(kept.iter().map(|row| row.cells)).eq(rows.iter().map(|row| row.cells))
             {
                 return None;
             }
-            let expected: Vec<_> = source
-                .paragraphs
-                .iter()
-                .map(|at| *at as u32)
-                .filter(|ordinal| recorded.written.contains_key(ordinal))
-                .collect();
-            let actual = target
-                .paragraphs
-                .iter()
-                .filter_map(|at| entries[*at])
-                .map(|at| recorded.order[at])
-                .collect::<Option<Vec<_>>>()?;
-            if actual != expected {
-                return None;
-            }
-            identified |= !expected.is_empty();
         }
-        if !identified {
+        if written.next().is_some() {
             return None;
         }
     }
@@ -2798,7 +2793,14 @@ fn row_edits<'a>(
         return Some(edits);
     }
     let entries = recorded_entries(serialized, recorded)?;
-    unchanged_placeholder_tables(&source_rows, &target_rows, &entries, recorded, removed)?;
+    covered_rows_stay(&source_rows, &target_rows, &entries, recorded, removed)?;
+    let covered_below = |at: usize| {
+        let table = source_rows[at].table;
+        source_rows[at + 1..]
+            .iter()
+            .filter(move |row| row.table == table)
+            .take_while(move |row| row.covered(recorded, removed))
+    };
     for row in &mut target_rows {
         row.paragraphs = row
             .paragraphs
@@ -2839,22 +2841,29 @@ fn row_edits<'a>(
         {
             return None;
         }
-        let source_row = source_rows
+        let source_at = source_rows
             .iter()
-            .find(|row| row.paragraphs.contains(&(anchor.ordinal() as usize)))?;
+            .position(|row| row.paragraphs.contains(&(anchor.ordinal() as usize)))?;
+        let source_row = &source_rows[source_at];
         if source_row.table != row.table || !pairs_within(&serialized[row.span.clone()])? {
             return None;
         }
         let position = match anchor {
             S13SpliceAnchor::Before(_) => source_row.span.start,
-            S13SpliceAnchor::After(_) => source_row.span.end,
+            S13SpliceAnchor::After(_) => {
+                covered_below(source_at)
+                    .last()
+                    .unwrap_or(source_row)
+                    .span
+                    .end
+            }
         };
         edits.inserted.extend(indices);
         edits
             .edits
             .push((position..position, 1, &serialized[row.span.clone()]));
     }
-    for row in &source_rows {
+    for (at, row) in source_rows.iter().enumerate() {
         let dropped = |at: &usize| removed.contains(&(*at as u32));
         if !row.paragraphs.iter().any(dropped)
             || row
@@ -2891,14 +2900,16 @@ fn row_edits<'a>(
         edits
             .removed
             .extend(row.paragraphs.iter().map(|at| *at as u32));
-        let mut start = row.span.start;
-        for kept in row_bookmark_spans(source, &row.span)? {
-            if start < kept.start {
-                edits.edits.push((start..kept.start, 2, ""));
+        for row in std::iter::once(row).chain(covered_below(at)) {
+            let mut start = row.span.start;
+            for kept in row_bookmark_spans(source, &row.span)? {
+                if start < kept.start {
+                    edits.edits.push((start..kept.start, 2, ""));
+                }
+                start = kept.end;
             }
-            start = kept.end;
+            edits.edits.push((start..row.span.end, 2, ""));
         }
-        edits.edits.push((start..row.span.end, 2, ""));
     }
     Some(edits)
 }
@@ -6902,35 +6913,105 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_only_row_cell_or_paragraph_count_changes_write_the_whole_part() {
+    fn row_edits_below_a_row_covered_whole_keep_its_source() {
+        let bookmark = r#"<w:bookmarkStart w:id="1" w:name="b"/><w:bookmarkEnd w:id="1"/>"#;
+        let below = concat!(
+            "<w:tr><w:tc><w:tcPr><w:tcW w:w=\"10\" w:type=\"dxa\"/></w:tcPr>",
+            "<w:p w14:paraId=\"0000000F\"><w:r><w:t>below</w:t></w:r></w:p></w:tc></w:tr>",
+        );
+        let source = single_column_merged_table_body()
+            .replace("<w:vMerge/>", "<w:vMerge/><w:noWrap/>")
+            .replace("</w:tbl>", &format!("{bookmark}{below}</w:tbl>"));
+        let edited = |source: &str, edit: &dyn Fn(&mut Vec<serde_json::Value>), part| {
+            saved_document(
+                source,
+                |content| {
+                    without_continued_content(content);
+                    edit(content[1]["rows"].as_array_mut().unwrap());
+                },
+                Some(part),
+            )
+        };
+        let saved = edited(
+            &source,
+            &|rows| {
+                let mut row = rows[2].clone();
+                row.as_object_mut().unwrap().remove("leadingBookmarks");
+                row["cells"][0]["content"][0] =
+                    new_paragraph(&row["cells"][0]["content"][0], "00000010", "added");
+                rows.insert(2, row);
+            },
+            json!({"paragraphs": [0, 1, 3, 4], "inserted": [S13SpliceAnchor::After(1)]}),
+        );
+        let (head, tail) = source.split_at(source.find("<w:bookmarkStart").unwrap());
+        assert!(saved.starts_with(head) && saved.ends_with(tail), "{saved}");
+        let new = &saved[head.len()..saved.len() - tail.len()];
+        assert!(
+            new.starts_with("<w:tr>") && new.contains("<w:t>added</w:t>"),
+            "{new}"
+        );
+        let plain = source.replace(bookmark, "");
+        let saved = edited(
+            &plain,
+            &|rows| drop(rows.remove(2)),
+            json!({"paragraphs": [0, 1, 4], "removed": [3]}),
+        );
+        assert_eq!(saved, plain.replace(below, ""));
+        let saved = edited(
+            &source,
+            &|rows| drop(rows.drain(..2)),
+            json!({"paragraphs": [0, 3, 4], "removed": [1]}),
+        );
+        let merged = source.find("<w:tr>").unwrap()..head.len();
+        assert_eq!(saved, source.replace(&source[merged], ""));
+    }
+
+    #[test]
+    fn paragraphs_added_beside_a_row_covered_whole_keep_its_source() {
         let source = single_column_merged_table_body().replace(
             "<w:p w14:paraId=\"0000000C\"/>",
             "<w:p w14:paraId=\"0000000C\"/><w:p w14:paraId=\"0000000E\"/>",
         );
-        for add_cell in [false, true] {
-            let edit = |content: &mut Vec<serde_json::Value>| {
+        let saved = saved_document(
+            &source,
+            |content| {
                 without_continued_content(content);
-                if add_cell {
-                    let cells = content[1]["rows"][1]["cells"].as_array_mut().unwrap();
-                    cells.push(cells[0].clone());
-                }
-                let new = new_paragraph(&content[0], "00000010", "new");
-                content.insert(1, new);
-            };
-            let saved = saved_document(
-                &source,
-                edit,
-                Some(json!({
-                    "paragraphs": [0, 1, 4],
-                    "inserted": [S13SpliceAnchor::After(0)],
-                })),
-            );
-            assert_eq!(saved, saved_document(&source, edit, None));
-            assert_eq!(
-                saved.matches("<w:tc>").count(),
-                if add_cell { 3 } else { 2 }
-            );
-        }
+                let cell = content[1]["rows"][0]["cells"][0]["content"]
+                    .as_array_mut()
+                    .unwrap();
+                let new = new_paragraph(&cell[0], "00000010", "new");
+                cell.push(new);
+            },
+            Some(json!({
+                "paragraphs": [0, 1, 4],
+                "inserted": [S13SpliceAnchor::After(1)],
+            })),
+        );
+        let (head, tail) = source.split_at(source.find("</w:tc>").unwrap());
+        assert!(saved.starts_with(head) && saved.ends_with(tail), "{saved}");
+        assert!(saved.contains("<w:t>new</w:t>"), "{saved}");
+    }
+
+    #[test]
+    fn placeholder_only_row_cell_count_changes_write_the_whole_part() {
+        let source = single_column_merged_table_body();
+        let edit = |content: &mut Vec<serde_json::Value>| {
+            without_continued_content(content);
+            let cells = content[1]["rows"][1]["cells"].as_array_mut().unwrap();
+            cells.push(cells[0].clone());
+            let new = new_paragraph(&content[0], "00000010", "new");
+            content.insert(1, new);
+        };
+        let saved = saved_document(
+            &source,
+            edit,
+            Some(json!({
+                "paragraphs": [0, 1, 3],
+                "inserted": [S13SpliceAnchor::After(0)],
+            })),
+        );
+        assert_eq!(saved, saved_document(&source, edit, None));
+        assert_eq!(saved.matches("<w:tc>").count(), 3);
     }
 
     #[test]

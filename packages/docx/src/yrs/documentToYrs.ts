@@ -2025,7 +2025,7 @@ function projectRow(
       }),
     });
   });
-  if (cells.length === 0) {
+  if (row.cells.length === 0) {
     const outer = cellOuterEdges(table.rows.length, rowIndex, 0, totalColumns, totalColumns);
     cells.push({
       extraRunFormatting: tableCellRunFormatting(table, tableStyle, rowIndex, 0, totalColumns, styleColumns),
