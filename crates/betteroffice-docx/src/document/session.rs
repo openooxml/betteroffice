@@ -51,6 +51,14 @@ const STANDALONE_CLIENT_ID: u64 = 1;
 const SEED_CLIENT_START: u64 = (1 << 53) - (1 << 49);
 const MAX_CLIENT_ID: u64 = SEED_CLIENT_START - 1;
 
+/// Runs work on an editing session with the localized Normal name of the document's opening,
+/// which every later read of the source needs.
+fn on_session_stack<T>(depth: usize, localized_normal: &str, run: impl FnOnce() -> T) -> T {
+    docx_parse::nesting::with_nesting_stack(depth, || {
+        docx_parse::styles::with_localized_normal_name(localized_normal, run)
+    })
+}
+
 pub(super) fn validate_client_id(client_id: u64) -> Result<()> {
     if !(2..=MAX_CLIENT_ID).contains(&client_id) {
         return Err(Error::InvalidClientId {
@@ -470,7 +478,7 @@ impl Document {
         if let Some(refusal) = self.batch_refusal(request)? {
             return Ok(Err(refusal));
         }
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+        on_session_stack(self.nesting_depth, &self.localized_normal, || {
             let mut replica = self.replica(1)?;
             let session_request = replica.request(request);
             let mut validation = match replica.doc.validate_edits(&session_request)? {
@@ -607,7 +615,7 @@ impl Document {
     }
 
     pub(super) fn check_collaborative_source(&self) -> Result<()> {
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+        on_session_stack(self.nesting_depth, &self.localized_normal, || {
             let mut budget = ParseBudget::new(&self.parse_limits);
             let path = office_document_path(&self.original_parts, &mut budget)?;
             let mut stories = BTreeSet::from([
@@ -769,7 +777,7 @@ impl Document {
     }
 
     fn read_session<T>(&self, read: impl FnOnce(&Replica) -> Result<T>) -> Result<T> {
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+        on_session_stack(self.nesting_depth, &self.localized_normal, || {
             read(&self.replica(self.client_id())?)
         })
     }
@@ -903,7 +911,8 @@ impl Document {
         report_model_ids: bool,
         op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'a>>,
     ) -> Result<Outcome> {
-        docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
+        let localized_normal = self.localized_normal.clone();
+        on_session_stack(self.nesting_depth, &localized_normal, || {
             let mut replica = self.replica(client_id)?;
             let op = op(self, &replica.doc)?;
             let preserve_link = match &op {
@@ -1199,15 +1208,13 @@ impl Document {
     }
 
     fn seed_replica(&self, seeded: &EditingDoc) -> Result<()> {
-        self.parse_as_opened(|| {
-            seed_from_docx_with_generation_and_limits(
-                seeded,
-                &self.source,
-                &self.seed[..32],
-                &self.parse_limits,
-                true,
-            )
-        })
+        seed_from_docx_with_generation_and_limits(
+            seeded,
+            &self.source,
+            &self.seed[..32],
+            &self.parse_limits,
+            true,
+        )
         .map_err(invalid_sync)
     }
 

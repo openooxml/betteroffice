@@ -862,7 +862,7 @@ impl Document {
                     whole_model_write: false,
                 });
             }
-            let paragraph_ids = self.session_save_plan()?;
+            let paragraph_ids = self.parse_as_opened(|| self.session_save_plan())?;
             let whole_model_write = paragraph_ids.is_none();
             let request = self.save_request(
                 Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
@@ -929,15 +929,13 @@ impl Document {
         let session = EditingDoc::new(1);
         #[cfg(test)]
         session_save_tests::count_session_seed();
-        let seeded = self.parse_as_opened(|| {
-            seed_from_docx_with_generation_and_limits(
-                &session,
-                &self.source,
-                &self.seed[..32],
-                &self.parse_limits,
-                false,
-            )
-        });
+        let seeded = seed_from_docx_with_generation_and_limits(
+            &session,
+            &self.source,
+            &self.seed[..32],
+            &self.parse_limits,
+            false,
+        );
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());
         if seeded.is_err() {

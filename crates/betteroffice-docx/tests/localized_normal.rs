@@ -53,25 +53,29 @@ fn an_edited_document_keeps_the_name_it_was_opened_with() {
 
 #[test]
 fn a_later_edit_writes_the_size_the_localized_style_overrides() {
-    let mut document = open_localized();
-    let request = json!({
-        "expectVersion": document.version().as_str(),
-        "steps": [{
-            "op": "formatText",
-            "target": { "kind": "paragraph", "story": "body", "paraId": "00000001" },
-            "set": { "fontSizePt": 20 },
-        }],
-    });
-    let request = EditRequest::from_json(&request.to_string())
-        .unwrap()
-        .unwrap();
-    assert!(document.apply_edits(&request).unwrap().unwrap().applied);
+    let collaborative =
+        with_localized_normal_name("Normalny", || Document::open_collaborative(&package(), 7));
+    for mut document in [open_localized(), collaborative.unwrap()] {
+        let request = json!({
+            "expectVersion": document.version().as_str(),
+            "steps": [{
+                "op": "formatText",
+                "target": { "kind": "paragraph", "story": "body", "paraId": "00000001" },
+                "set": { "fontSizePt": 20 },
+            }],
+        });
+        let request = EditRequest::from_json(&request.to_string())
+            .unwrap()
+            .unwrap();
+        assert!(document.apply_edits(&request).unwrap().unwrap().applied);
 
-    let parts = parts_of(&document.save().unwrap());
-    let (_, xml) = parts
-        .iter()
-        .find(|(name, _)| name == "word/document.xml")
-        .unwrap();
-    let xml = std::str::from_utf8(xml).unwrap();
-    assert!(xml.contains(r#"<w:sz w:val="40"/>"#), "{xml}");
+        let parts = parts_of(&document.save().unwrap());
+        let (_, xml) = parts
+            .iter()
+            .find(|(name, _)| name == "word/document.xml")
+            .unwrap();
+        let xml = std::str::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"<w:sz w:val="40"/>"#), "{xml}");
+        assert_eq!(xml.matches("<w:sz ").count(), 1, "{xml}");
+    }
 }
