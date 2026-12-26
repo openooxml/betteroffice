@@ -2711,6 +2711,11 @@ impl StyleResolver {
         if let Some(num_pr) = direct_num_pr {
             formatting["numPr"] = num_pr.clone();
         }
+        self.paragraph_values(formatting)
+    }
+
+    /// The pilcrow properties seeding gives a paragraph saved with `formatting`.
+    pub(crate) fn paragraph_values(&self, formatting: Value) -> JsonObject {
         let paragraph = json!({ "type": "paragraph", "formatting": formatting, "content": [] });
         para_attrs_to_ppr(paragraph_attrs(&paragraph, self, &[], &[], None))
     }
@@ -7907,7 +7912,9 @@ fn visit_story(
                     breaks,
                     opaque_sequences,
                 } = paragraph_units(block, &context.styles, None, &context.source_json);
-                if ppr.contains_key("numPr") && !ppr.contains_key("_originalRunBoundaries") {
+                if (ppr.contains_key("numPr") || ppr.contains_key(crate::PPR_CHANGE))
+                    && !ppr.contains_key("_originalRunBoundaries")
+                {
                     let runs = units
                         .iter()
                         .map(|unit| {

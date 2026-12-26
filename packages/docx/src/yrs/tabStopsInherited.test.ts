@@ -24,24 +24,29 @@ const tabsXml = (...stops: TabStop[]) => `<w:tabs>${stops.map(({ position, align
 const PAGE = tab(7200, 'right', 'dot');
 const style = (id: string, basedOn: string, ...stops: TabStop[]) =>
   `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${id}"/><w:basedOn w:val="${basedOn}"/><w:pPr>${tabsXml(...stops)}</w:pPr></w:style>`;
+const LEAD_RUN = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:b/><w:i/><w:color w:val="C00000"/><w:sz w:val="40"/>';
 const STYLES = `<w:styles xmlns:w="${W}"><w:docDefaults><w:pPrDefault><w:pPr>${tabsXml(tab(5000))}</w:pPr></w:pPrDefault></w:docDefaults>` +
   '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
   style('Entry', 'Normal', tab(600), PAGE) +
   style('Child', 'Entry', tab(600, 'clear'), tab(1000)) +
   `<w:style w:type="paragraph" w:styleId="Lead"><w:name w:val="Lead"/><w:pPr>${tabsXml(tab(1500))}<w:spacing w:before="240"/><w:jc w:val="center"/></w:pPr>` +
-  '<w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style>' +
+  `<w:rPr>${LEAD_RUN}</w:rPr></w:style><w:style w:type="character" w:styleId="Loud"><w:name w:val="Loud"/><w:rPr><w:b/></w:rPr></w:style>` +
   '<w:style w:type="paragraph" w:styleId="Listed"><w:name w:val="Listed"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style></w:styles>';
 const NUMBERING = `<w:numbering xmlns:w="${W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>` +
   '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>';
 
-function fixture(ppr: string): Uint8Array {
+const RUN = '<w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r>';
+const paragraph = (ppr: string, runs = RUN) => `<w:p><w:pPr>${ppr}</w:pPr>${runs}</w:p>`;
+const fixture = (ppr: string, runs?: string) => body(paragraph(ppr, runs));
+
+function body(content: string): Uint8Array {
   return buildDocxFromParts(new Map([
     ['word/_rels/document.xml.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       `<Relationship Id="rIdStyles" Type="${R}/styles" Target="styles.xml"/>` +
       `<Relationship Id="rIdNumbering" Type="${R}/numbering" Target="numbering.xml"/></Relationships>`)],
     ['word/numbering.xml', toBytes(NUMBERING)],
     ['word/styles.xml', toBytes(STYLES)],
-    ['word/document.xml', toBytes(`<w:document xmlns:w="${W}"><w:body><w:p><w:pPr>${ppr}</w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>` +
+    ['word/document.xml', toBytes(`<w:document xmlns:w="${W}"><w:body>${content}` +
       '<w:p><w:r><w:t>Two</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>')],
   ]));
 }
@@ -188,6 +193,88 @@ it.each([
   expect(xml.match(/<w:pPr>.*?<\/w:pPr>/s)![0]).toBe(`<w:pPr>${earlier}</w:pPr>`);
   expect(xml).not.toContain('<w:rPr>');
   expect((await open(saved)).session.yrsBlocksForStory('body')).toEqual(before.session.yrsBlocksForStory('body'));
+});
+
+const run = (rpr: string, text = 'text') => `<w:r>${rpr && `<w:rPr>${rpr}</w:rPr>`}<w:t>${text}</w:t></w:r>`;
+const LINK = `<w:hyperlink w:anchor="x">${run('<w:b/>', 'link')}</w:hyperlink>`;
+const FIELD = (rpr: string) => `<w:fldSimple w:instr=" AUTHOR ">${run(rpr)}</w:fldSimple>`;
+const tracked = (style: string) => `<w:pPrChange w:id="7" w:author="Ann"><w:pPr>${style}</w:pPr></w:pPrChange>`;
+const runProperties = (bytes: Uint8Array) => {
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  return [...xml.matchAll(/<w:rPr>.*?<\/w:rPr>/gs)].map(([element]) => element);
+};
+const blocks = (session: YrsSession) => session.yrsBlocksForStory('body');
+
+describe.each([
+  ['bold', run('<w:b/>') + run('')],
+  ['italic', run('<w:i/>') + run('')],
+  ['size', run('<w:sz w:val="40"/>') + run('')],
+  ['colour', run('<w:color w:val="C00000"/>') + run('')],
+  ['font', run('<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>') + run('')],
+  ['everything the other style sets', run(LEAD_RUN) + run('')],
+  ['bold switched off', run('<w:b w:val="0"/>') + run('')],
+  ['a character style', run('<w:rStyle w:val="Loud"/>') + run('<w:rStyle w:val="Loud"/><w:b/>') + run('')],
+  ['a link', run('<w:b/>') + LINK + run('')],
+  ['a field', FIELD('<w:b/>') + run('') + run('<w:b/>')],
+  ['a line break', '<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t><w:br/></w:r>' + run('')],
+  ['no text', ''],
+])('rejecting a change of the style with %s', (_name, runs) => {
+  it.each([['a plain style', LEAD, ENTRY], ['a bold style', ENTRY, LEAD], ['no style', LEAD, '']])(
+    'keeps the direct formatting of the runs under %s', async (_style, current, earlier) => {
+      const { session } = await open(fixture(current + tracked(earlier), runs));
+      const before = (await open(fixture(earlier, runs))).session;
+      session.rejectChange(all(session));
+      expect(blocks(session)).toEqual(blocks(before));
+      const saved = await save(session);
+      // A save leaves out a colour that the style gives as well.
+      const written = earlier === LEAD ? runs.replaceAll('<w:color w:val="C00000"/>', '').replaceAll('<w:rPr></w:rPr>', '') : runs;
+      expect(runProperties(saved)).toEqual(runProperties(fixture(earlier, written)));
+      expect(blocks((await open(saved)).session)).toEqual(blocks(before));
+    });
+});
+
+it('rejecting a change of the style keeps direct formatting after the text was edited', async () => {
+  const runs = run('<w:b/>', 'bold') + run('', 'plain');
+  const { session } = await open(fixture(LEAD + tracked(ENTRY), runs));
+  const paraId = session.paragraphs('body')[0]!.paraId;
+  session.insertText({ story: 'body', paraId, offset: 2 }, 'xx');
+  session.rejectChange(all(session));
+  const expected = (await open(fixture(ENTRY, run('<w:b/>', 'boxxld') + run('', 'plain')))).session;
+  const saved = await save(session);
+  expect(blocks((await open(saved)).session)).toEqual(blocks(expected));
+});
+
+it('rejecting a change of the style in a table cell keeps the direct formatting', async () => {
+  const table = (ppr: string) => body('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>' +
+    `${paragraph(ppr, run('<w:b/>') + run(''))}</w:tc></w:tr></w:tbl>`);
+  const { session } = await open(table(LEAD + tracked(ENTRY)));
+  const before = (await open(table(ENTRY))).session;
+  session.rejectChange({ revisionId: session.listRevisions()[0]!.revisionId });
+  expect(blocks(session)).toEqual(blocks(before));
+  const saved = await save(session);
+  expect(runProperties(saved)).toEqual(['<w:rPr><w:b/></w:rPr>']);
+  expect(blocks((await open(saved)).session)).toEqual(blocks(before));
+});
+
+it('rejecting a change of the style together with a change of the runs', async () => {
+  const change = '<w:rPrChange w:id="8" w:author="Ann"><w:rPr><w:b/></w:rPr></w:rPrChange>';
+  const { session } = await open(fixture(LEAD + tracked(ENTRY), run(`<w:b/><w:i/>${change}`) + run('')));
+  const before = (await open(fixture(ENTRY, run('<w:b/>') + run('')))).session;
+  session.rejectChange(all(session));
+  expect(blocks(session)).toEqual(blocks(before));
+  const saved = await save(session);
+  expect(blocks((await open(saved)).session)).toEqual(blocks(before));
+});
+
+it('rejecting a change from the file and a later suggestion brings back the first style', async () => {
+  const runs = run('<w:b/>') + run('');
+  const { session } = await open(fixture(LEAD + tracked(ENTRY), runs));
+  const before = (await open(fixture(ENTRY, runs))).session;
+  session.applyParagraphStyle(first(session), 'Child', BY);
+  session.rejectChange(all(session));
+  expect(blocks(session)).toEqual(blocks(before));
+  const saved = await save(session);
+  expect(blocks((await open(saved)).session)).toEqual(blocks(before));
 });
 
 it('a removed stop of a parent style stays removed', async () => {
