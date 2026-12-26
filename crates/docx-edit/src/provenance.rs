@@ -11,9 +11,8 @@ use yrs::types::{Attrs, DeepObservable, Delta, EntryChange, Event, Events, PathS
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, Assoc, ClientID, Doc, ID, IndexedSequence, MapRef, Observable, OffsetKind, Options, Out,
-    ReadTxn, Snapshot, StateVector, StickyIndex, Subscription, Text, TextRef, Transact,
-    TransactionMut, Update,
+    Any, Assoc, ClientID, Doc, ID, IndexedSequence, MapRef, Observable, Out, ReadTxn, Snapshot,
+    StateVector, StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::{GENERATION, SESSION};
@@ -644,15 +643,23 @@ const STORY_WALKS: u32 = 64;
 pub(crate) struct UnitPositions<'a, T> {
     txn: &'a T,
     deleted: HashMap<ClientID, Vec<(u32, u32)>>,
-    replica: OnceCell<Option<Doc>>,
+    replica: OnceCell<Option<EditingDoc>>,
     stories: RefCell<HashMap<String, StoryUnits>>,
 }
 
 #[derive(Default)]
 struct StoryUnits {
     walks: u32,
-    /// The clock, width and offset of each piece of the story, by client and in clock order.
-    index: Option<HashMap<ClientID, Vec<(u32, u32, u32)>>>,
+    index: Option<StoryIndex>,
+}
+
+/// The pieces of a story, found by the clocks of their units.
+#[derive(Default)]
+struct StoryIndex {
+    /// The first clock of each piece and its place in `pieces`, by client and in clock order.
+    clocks: HashMap<ClientID, Vec<(u32, u32)>>,
+    /// The width and offset of each piece.
+    pieces: Vec<(u32, u32)>,
 }
 
 impl<'a, T: ReadTxn> UnitPositions<'a, T> {
@@ -695,9 +702,10 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
             units.index = self.index(name);
         }
         let indexed = units.index.as_ref().and_then(|index| {
-            let pieces = index.get(&id.client)?;
-            let at = pieces.partition_point(|(clock, ..)| *clock <= id.clock);
-            let (clock, width, offset) = pieces.get(at.checked_sub(1)?)?;
+            let clocks = index.clocks.get(&id.client)?;
+            let at = clocks.partition_point(|(clock, _)| *clock <= id.clock);
+            let (clock, piece) = clocks.get(at.checked_sub(1)?)?;
+            let (width, offset) = index.pieces.get(*piece as usize)?;
             (id.clock - clock < *width).then(|| offset + id.clock - clock)
         });
         indexed.or_else(|| {
@@ -708,21 +716,18 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
 
     /// Yrs names the units of a story only when it compares two snapshots, which takes a
     /// transaction that can write, so a replica is asked.
-    fn index(&self, name: &str) -> Option<HashMap<ClientID, Vec<(u32, u32, u32)>>> {
+    fn index(&self, name: &str) -> Option<StoryIndex> {
         let replica = self.replica.get_or_init(|| {
-            let mut options = Options::with_client_id(ClientID::new(1));
-            options.offset_kind = OffsetKind::Utf16;
-            let doc = Doc::with_options(options);
-            doc.get_or_insert_map(STORIES);
-            let state = self.txn.encode_state_as_update_v1(&StateVector::default());
-            let update = Update::decode_v1(&state).ok()?;
-            doc.transact_mut().apply_update(update).ok()?;
-            Some(doc)
+            let state =
+                crate::deterministic::encode_state_as_update_v1(self.txn, &StateVector::default());
+            let replica = EditingDoc::build(1, true);
+            replica.apply_verbatim_v1(&state).ok()?;
+            Some(replica)
         });
-        let mut txn = replica.as_ref()?.transact_mut();
+        let mut txn = replica.as_ref()?.doc.transact_mut();
         let story = crate::story_text(&txn, name)?;
         let now = txn.snapshot();
-        let mut index = HashMap::<_, Vec<_>>::new();
+        let mut index = StoryIndex::default();
         let mut offset = 0u32;
         for piece in story.diff_range(
             &mut txn,
@@ -742,15 +747,18 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
                     _ => None,
                 });
             if let Some(id) = id {
+                let piece = u32::try_from(index.pieces.len()).ok()?;
+                index.pieces.push((width, offset));
                 index
+                    .clocks
                     .entry(id.client)
                     .or_default()
-                    .push((id.clock, width, offset));
+                    .push((id.clock, piece));
             }
             offset = offset.checked_add(width)?;
         }
-        for pieces in index.values_mut() {
-            pieces.sort_unstable();
+        for clocks in index.clocks.values_mut() {
+            clocks.sort_unstable();
         }
         Some(index)
     }
@@ -1800,7 +1808,7 @@ mod tests {
 
     #[test]
     fn a_story_index_finds_each_unit_where_a_walk_does() {
-        let doc = crate::EditingDoc::build(7, true).doc;
+        let doc = EditingDoc::build(7, true).doc;
         let stories = doc.get_or_insert_map(STORIES);
         let story = {
             let mut txn = doc.transact_mut();
@@ -1820,8 +1828,9 @@ mod tests {
         let positions = UnitPositions::new(&txn);
         let index = positions.index("body").unwrap();
         let mut seen = 0;
-        for (client, pieces) in index {
-            for (clock, width, offset) in pieces {
+        for (client, clocks) in index.clocks {
+            for (clock, piece) in clocks {
+                let (width, offset) = index.pieces[piece as usize];
                 for at in 0..width {
                     let id = ID::new(client, clock + at);
                     let walked = StickyIndex::from_id(id, Assoc::After).get_offset(&txn);
