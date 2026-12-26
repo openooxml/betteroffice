@@ -353,6 +353,12 @@
         "left": "左揃え",
         "center": "中央揃え",
         "right": "右揃え"
+      },
+      "indentFromLeft": "左端からのインデント",
+      "indentRange": "インデントは {min}～{max} twips の範囲で入力してください。",
+      "altText": {
+        "title": "タイトル",
+        "description": "説明"
       }
     },
     "footnoteProperties": {

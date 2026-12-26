@@ -23,7 +23,7 @@ use super::run::{
     append_generated, nonempty, nonempty_trimmed, normalized_tracked_id, write_shading,
 };
 use super::sdt::serialize_block_content;
-use super::xml_writer::{XmlWriter, int_attr};
+use super::xml_writer::{XmlWriter, escape_xml, int_attr};
 
 pub fn serialize_table(
     table: &Table,
@@ -176,7 +176,7 @@ pub fn serialize_table_formatting(
             ("w:tblDescription", formatting.description.as_deref()),
         ] {
             if let Some(value) = value {
-                empty_attr(&mut body, name, "w:val", value);
+                write_multiline_attr(&mut body, name, value);
             }
         }
     }
@@ -675,6 +675,15 @@ fn empty_attr(writer: &mut XmlWriter, element: &'static str, name: &'static str,
         .start_element(element)
         .attribute(name, value)
         .end_element();
+}
+
+/// Writes tabs and line breaks as references, which a reader does not turn into spaces.
+fn write_multiline_attr(writer: &mut XmlWriter, element: &str, value: &str) {
+    let value = escape_xml(value)
+        .replace('\t', "&#9;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;");
+    writer.append_serialized(&format!("<{element} w:val=\"{value}\"/>"));
 }
 
 fn wrap_properties(element: &str, body: String) -> String {
@@ -1289,6 +1298,20 @@ mod tests {
             "<w:trPr><w:gridBefore w:val=\"1\"/><w:gridAfter w:val=\"2\"/>\
              <w:wBefore w:w=\"500\" w:type=\"dxa\"/><w:wAfter w:w=\"10\" w:type=\"pct\"/>\
              <w:cantSplit/></w:trPr>"
+        );
+    }
+
+    #[test]
+    fn line_breaks_and_tabs_in_a_title_and_description_are_written_as_references() {
+        let formatting = TableFormatting {
+            caption: Some("a\tb".to_owned()),
+            description: Some("one & two\nthree\r\nfour".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serialize_table_formatting(Some(&formatting), None),
+            "<w:tblPr><w:tblCaption w:val=\"a&#9;b\"/>\
+             <w:tblDescription w:val=\"one &amp; two&#10;three&#13;&#10;four\"/></w:tblPr>"
         );
     }
 }

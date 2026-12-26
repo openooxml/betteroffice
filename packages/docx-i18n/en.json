@@ -353,6 +353,12 @@
         "left": "Left",
         "center": "Center",
         "right": "Right"
+      },
+      "indentFromLeft": "Indent from left",
+      "indentRange": "Enter an indent from {min} to {max} twips.",
+      "altText": {
+        "title": "Title",
+        "description": "Description"
       }
     },
     "footnoteProperties": {

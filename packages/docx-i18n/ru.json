@@ -353,6 +353,12 @@
         "left": "Слева",
         "center": "По центру",
         "right": "Справа"
+      },
+      "indentFromLeft": "Отступ слева",
+      "indentRange": "Введите отступ от {min} до {max} твипов.",
+      "altText": {
+        "title": "Название",
+        "description": "Описание"
       }
     },
     "footnoteProperties": {

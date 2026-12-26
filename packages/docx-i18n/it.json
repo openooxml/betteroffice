@@ -353,6 +353,12 @@
         "left": "Sinistra",
         "center": "Al centro",
         "right": "Destra"
+      },
+      "indentFromLeft": "Rientro da sinistra",
+      "indentRange": "Inserisci un rientro da {min} a {max} twips.",
+      "altText": {
+        "title": "Titolo",
+        "description": "Descrizione"
       }
     },
     "footnoteProperties": {

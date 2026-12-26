@@ -353,6 +353,12 @@
         "left": "Ліворуч",
         "center": "По центру",
         "right": "Праворуч"
+      },
+      "indentFromLeft": "Відступ зліва",
+      "indentRange": "Введіть відступ від {min} до {max} твіпів.",
+      "altText": {
+        "title": "Назва",
+        "description": "Опис"
       }
     },
     "footnoteProperties": {

@@ -57,6 +57,9 @@ export interface TableContextInfo {
   canSplitCell?: boolean;
   rowSpan?: number;
   columnSpan?: number;
+  tableIndent?: number;
+  tableCaption?: string;
+  tableDescription?: string;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
 }

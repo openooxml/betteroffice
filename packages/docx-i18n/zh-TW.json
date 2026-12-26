@@ -353,6 +353,12 @@
         "left": "左",
         "center": "置中",
         "right": "右"
+      },
+      "indentFromLeft": "左邊縮排",
+      "indentRange": "請輸入 {min} 到 {max} twips 之間的縮排。",
+      "altText": {
+        "title": "標題",
+        "description": "描述"
       }
     },
     "footnoteProperties": {

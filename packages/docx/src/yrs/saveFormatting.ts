@@ -233,17 +233,26 @@ export interface TableSaveAttrs extends Record<string, unknown> {
   _originalResolvedMargins?: TableSaveAttrs['cellMargins'];
   look?: TableFormatting['look'];
   bidi?: boolean;
+  indent?: TableFormatting['indent'];
+  caption?: string;
+  description?: string;
   _originalFormatting?: TableFormatting;
   tblPrChange?: TablePropertyChange[] | null;
 }
 
+/** Table properties that seeding keeps only in the original formatting and an edit moves out of it. */
+const OWN_TABLE_KEYS = ['indent', 'caption', 'description'] as const;
+
 export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting | undefined {
+  const own: TableFormatting = Object.fromEntries(
+    OWN_TABLE_KEYS.filter((key) => attrs[key] != null).map((key) => [key, attrs[key]])
+  );
   const margins = sameValue(attrs.cellMargins, attrs._originalResolvedMargins)
     ? attrs._originalFormatting?.cellMargins
     : attrs.cellMargins ? measurementMargins(attrs.cellMargins) : undefined;
   if (attrs._originalFormatting) {
     const orig = attrs._originalFormatting;
-    const result = { ...orig };
+    const result = { ...orig, ...own };
     if (attrs.styleId !== (orig.styleId || undefined)) result.styleId = attrs.styleId || undefined;
     if (attrs.justification !== (orig.justification || undefined)) {
       result.justification = attrs.justification || undefined;
@@ -278,7 +287,8 @@ export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting |
     attrs.floating ||
     margins ||
     attrs.look ||
-    attrs.bidi;
+    attrs.bidi ||
+    Object.keys(own).length > 0;
   if (!hasFormatting) return undefined;
   return {
     styleId: attrs.styleId || undefined,
@@ -295,6 +305,7 @@ export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting |
     cellMargins: margins,
     look: attrs.look || undefined,
     bidi: attrs.bidi || undefined,
+    ...own,
   };
 }
 

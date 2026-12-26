@@ -353,6 +353,12 @@
         "left": "左对齐",
         "center": "居中",
         "right": "右对齐"
+      },
+      "indentFromLeft": "左缩进",
+      "indentRange": "请输入 {min} 到 {max} twips 之间的缩进。",
+      "altText": {
+        "title": "标题",
+        "description": "说明"
       }
     },
     "footnoteProperties": {

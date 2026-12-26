@@ -353,6 +353,12 @@
         "left": "Do lewej",
         "center": "Do środka",
         "right": "Do prawej"
+      },
+      "indentFromLeft": "Wcięcie z lewej",
+      "indentRange": "Podaj wcięcie od {min} do {max} twips.",
+      "altText": {
+        "title": "Tytuł",
+        "description": "Opis"
       }
     },
     "footnoteProperties": {

@@ -4,9 +4,11 @@
  * Modal for editing table-level settings:
  * - Preferred width (twips or percentage)
  * - Alignment (left, center, right)
+ * - Indent from the left margin (twips)
+ * - Title and description for screen readers
  */
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useId } from 'react';
 import type { CSSProperties } from 'react';
 import { useTranslation } from '../../i18n';
 
@@ -18,11 +20,17 @@ export interface TableProperties {
   width?: number | null;
   widthType?: string | null;
   justification?: 'left' | 'center' | 'right' | null;
+  /** Twips from the left margin. */
+  indent?: number | null;
+  /** Title and description for screen readers. */
+  caption?: string | null;
+  description?: string | null;
 }
 
 export interface TablePropertiesDialogProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Called with the changed properties only, and not at all when nothing changed. */
   onApply: (props: TableProperties) => void;
   currentProps?: Record<string, unknown>;
 }
@@ -92,6 +100,13 @@ const selectStyle: CSSProperties = {
   ...inputStyle,
 };
 
+const textareaStyle: CSSProperties = {
+  ...inputStyle,
+  minHeight: 60,
+  resize: 'vertical',
+  fontFamily: 'inherit',
+};
+
 const footerStyle: CSSProperties = {
   padding: '12px 20px 16px',
   borderTop: '1px solid var(--doc-border)',
@@ -108,6 +123,18 @@ const btnStyle: CSSProperties = {
   cursor: 'pointer',
 };
 
+const errorStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--doc-error)',
+  lineHeight: 1.5,
+};
+
+const MAX_INDENT_TWIPS = 31680;
+const ALT_TEXT_FIELDS = [
+  ['caption', 'dialogs.tableProperties.altText.title', 'input'],
+  ['description', 'dialogs.tableProperties.altText.description', 'textarea'],
+] as const;
+
 // ============================================================================
 // COMPONENT
 // ============================================================================
@@ -119,38 +146,58 @@ export function TablePropertiesDialog({
   currentProps,
 }: TablePropertiesDialogProps): React.ReactElement | null {
   const { t } = useTranslation();
+  const id = useId();
   const [width, setWidth] = useState<number>(Number(currentProps?.width) || 0);
   const [widthType, setWidthType] = useState<string>(String(currentProps?.widthType || 'auto'));
   const [justification, setJustification] = useState<string>(
     String(currentProps?.justification || 'left')
   );
+  const shown = typeof currentProps?.indent === 'number' ? (currentProps as TableProperties) : null;
+  const [edits, setEdits] = useState<{ indent?: string; caption?: string; description?: string }>({});
+
+  const indentText = justification === 'left' ? edits.indent?.trim() : undefined;
+  const indentChanged = !!indentText && Number(indentText) !== shown?.indent;
+  const indentError = indentChanged && !(Math.abs(Number(indentText)) <= MAX_INDENT_TWIPS);
 
   useEffect(() => {
     if (isOpen) {
       setWidth(Number(currentProps?.width) || 0);
       setWidthType(String(currentProps?.widthType || 'auto'));
       setJustification(String(currentProps?.justification || 'left'));
+      setEdits({});
     }
   }, [isOpen, currentProps]);
 
   const handleApply = useCallback(() => {
+    if (indentError) return;
     const props: TableProperties = {};
-    if (widthType === 'auto') {
-      props.width = null;
-      props.widthType = 'auto';
-    } else {
-      props.width = width;
+    if (
+      widthType !== String(currentProps?.widthType || 'auto') ||
+      (widthType !== 'auto' && width !== (Number(currentProps?.width) || 0))
+    ) {
+      props.width = widthType === 'auto' ? null : width;
       props.widthType = widthType;
     }
-    props.justification = justification as 'left' | 'center' | 'right';
-    onApply(props);
+    if (justification !== String(currentProps?.justification || 'left')) {
+      props.justification = justification as 'left' | 'center' | 'right';
+    }
+    const indent = Math.round(Number(indentText));
+    if (indentChanged && indent !== shown?.indent) props.indent = indent;
+    for (const [key] of ALT_TEXT_FIELDS) {
+      const text = edits[key];
+      if (text !== undefined && text !== (shown?.[key] ?? '')) props[key] = text || null;
+    }
+    if (Object.keys(props).length > 0) onApply(props);
     onClose();
-  }, [width, widthType, justification, onApply, onClose]);
+  }, [width, widthType, justification, edits, indentText, indentChanged, indentError, shown, currentProps, onApply, onClose]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      // Enter and Escape here belong to the input method.
+      if (e.nativeEvent.isComposing) return;
       if (e.key === 'Escape') onClose();
-      if (e.key === 'Enter') handleApply();
+      // Enter starts a new line in the description.
+      if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement)) handleApply();
     },
     [onClose, handleApply]
   );
@@ -215,6 +262,56 @@ export function TablePropertiesDialog({
               <option value="right">{t('dialogs.tableProperties.alignOptions.right')}</option>
             </select>
           </div>
+
+          {shown && (
+            <>
+              <div style={rowStyle}>
+                <label htmlFor={`${id}-indent`} style={labelStyle}>{t('dialogs.tableProperties.indentFromLeft')}</label>
+                <input
+                  id={`${id}-indent`}
+                  type="number"
+                  style={inputStyle}
+                  min={-MAX_INDENT_TWIPS}
+                  max={MAX_INDENT_TWIPS}
+                  aria-invalid={indentError}
+                  aria-describedby={indentError ? `${id}-indent-error` : undefined}
+                  disabled={justification !== 'left'}
+                  value={edits.indent ?? shown.indent ?? ''}
+                  onChange={(e) => {
+                    const { value } = e.target;
+                    setEdits((current) => ({ ...current, indent: value }));
+                  }}
+                />
+                <span style={{ fontSize: 11, color: 'var(--doc-text-muted)' }}>
+                  {t('dialogs.tableProperties.units.twips')}
+                </span>
+              </div>
+              {indentError && (
+                <div id={`${id}-indent-error`} role="alert" style={errorStyle}>
+                  {t('dialogs.tableProperties.indentRange', { min: -MAX_INDENT_TWIPS, max: MAX_INDENT_TWIPS })}
+                </div>
+              )}
+              <fieldset style={{ ...bodyStyle, border: 0, margin: 0, padding: 0 }}>
+                <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
+                  {t('dialogs.imageProperties.altText')}
+                </legend>
+                {ALT_TEXT_FIELDS.map(([key, label, Field]) => (
+                  <div key={key} style={rowStyle}>
+                    <label htmlFor={`${id}-${key}`} style={labelStyle}>{t(label)}</label>
+                    <Field
+                      id={`${id}-${key}`}
+                      style={Field === 'textarea' ? textareaStyle : inputStyle}
+                      value={edits[key] ?? shown[key] ?? ''}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+                        const { value } = e.target;
+                        setEdits((current) => ({ ...current, [key]: value }));
+                      }}
+                    />
+                  </div>
+                ))}
+              </fieldset>
+            </>
+          )}
         </div>
 
         <div style={footerStyle}>
@@ -228,7 +325,10 @@ export function TablePropertiesDialog({
               backgroundColor: 'var(--doc-primary)',
               color: 'var(--doc-on-primary)',
               borderColor: 'var(--doc-primary)',
+              opacity: indentError ? 0.6 : 1,
+              cursor: indentError ? 'not-allowed' : 'pointer',
             }}
+            disabled={indentError}
             onClick={handleApply}
           >
             {t('common.apply')}
