@@ -353,7 +353,14 @@
         "left": "Kiri",
         "center": "Tengah",
         "right": "Kanan"
-      }
+      },
+      "rowHeight": "Tinggi baris",
+      "heightRules": {
+        "atLeast": "Minimal",
+        "exact": "Tepat"
+      },
+      "allowRowBreak": "Izinkan baris terbagi di beberapa halaman",
+      "columnWidth": "Lebar kolom"
     },
     "footnoteProperties": {
       "title": "Properti Catatan Kaki & Catatan Akhir",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "Aktifkan/Nonaktifkan Bungkus Teks",
     "height": "Tinggi",
     "toggleHeaderRow": "Aktifkan/Nonaktifkan Baris Header",
+    "distributeRows": "Sebarkan Baris Secara Merata",
     "distributeColumns": "Sebarkan Kolom Secara Merata",
     "autoFit": "Sesuaikan Otomatis dengan Isi",
     "tableProperties": "Properti Tabel...",
@@ -742,6 +750,7 @@
     "linkRemoved": "Tautan dihapus",
     "linkCopied": "Tautan disalin ke papan klip",
     "pasteFailed": "Tempel tidak dapat diselesaikan. Tidak ada yang diubah.",
+    "tableChangeFailed": "Perubahan tabel tidak dapat diselesaikan. Tidak ada yang diubah.",
     "cutRefused": "Pilihan berisi objek yang tidak dapat dipotong. Tidak ada yang diubah.",
     "failedToSave": "Gagal menyimpan dokumen",
     "documentInput": "Masukan dokumen",

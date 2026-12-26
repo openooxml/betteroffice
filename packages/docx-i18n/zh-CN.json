@@ -353,7 +353,14 @@
         "left": "左对齐",
         "center": "居中",
         "right": "右对齐"
-      }
+      },
+      "rowHeight": "行高",
+      "heightRules": {
+        "atLeast": "最小值",
+        "exact": "固定值"
+      },
+      "allowRowBreak": "允许跨页断行",
+      "columnWidth": "列宽"
     },
     "footnoteProperties": {
       "title": "脚注和尾注属性",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "切换文本换行",
     "height": "高度",
     "toggleHeaderRow": "切换标题行",
+    "distributeRows": "平均分布各行",
     "distributeColumns": "平均分布各列",
     "autoFit": "根据内容自动调整",
     "tableProperties": "表格属性...",
@@ -742,6 +750,7 @@
     "linkRemoved": "链接已删除",
     "linkCopied": "链接已复制到剪贴板",
     "pasteFailed": "无法完成粘贴。未做任何更改。",
+    "tableChangeFailed": "无法完成表格更改。未做任何更改。",
     "cutRefused": "所选内容包含无法剪切的对象。未做任何更改。",
     "failedToSave": "保存文档失败",
     "documentInput": "文档输入",

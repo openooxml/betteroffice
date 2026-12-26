@@ -20,7 +20,7 @@ import { cellsForCaret, readCellSelection, resolveLiveCell, rootOf, selectedCell
 import { toggleAcross } from './cellSelectionFormatting';
 import { tableAnchors, tableRowGrid } from './storyPlainText';
 import {
-  applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
+  applyTableCommand, isTableCommandKind, liveTableAncestors, MAX_TABLE_TWIPS, MIN_COLUMN_TWIPS, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
@@ -200,7 +200,6 @@ const nullable = (validate: (value: unknown) => boolean) => (value: unknown) => 
 const boolean = (value: unknown) => typeof value === 'boolean';
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
 const positive = (value: unknown) => number(value) && (value as number) > 0 && Number.isFinite((value as number) * 2);
-const MIN_COLUMN_TWIPS = 300;
 const MIN_ROW_TWIPS = 15;
 const oneOf = (...values: string[]) => (value: unknown) => typeof value === 'string' && values.includes(value);
 
@@ -232,6 +231,31 @@ function validBorders(value: unknown): boolean {
     }) && string((entry as { style?: unknown }).style) && (entry as { style: string }).style.trim().length > 0;
   });
 }
+
+/** Word's largest row height and column width, 22 inches. */
+const twipsFrom = (low: number) => (value: unknown) =>
+  Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= MAX_TABLE_TWIPS;
+
+function validRowPatch(value: unknown): boolean {
+  return object(value) && Object.keys(value).length > 0 && fields(value, {
+    height: (height) => height === 'auto' || (object(height) && Object.keys(height).length === 1 &&
+      twipsFrom(MIN_ROW_TWIPS)(height.atLeast ?? height.exact)),
+    cantSplit: boolean,
+  });
+}
+
+function validColumnWidthPatch(value: unknown): boolean {
+  return object(value) && value.width !== undefined && fields(value, {
+    width: (width) => width === 'equal' || twipsFrom(MIN_COLUMN_TWIPS)(width),
+  });
+}
+
+const TABLE_PROPERTY_PATCHES: Record<string, (value: unknown) => boolean> = {
+  patch: validTablePatch, rows: validRowPatch, columnWidth: validColumnWidthPatch,
+  equalRows: (value) => value === undefined,
+  format: (value) => object(value) && Object.keys(value).length > 0 &&
+    fields(value, { table: validTablePatch, rows: validRowPatch, columnWidth: validColumnWidthPatch }),
+};
 
 function validTablePatch(value: unknown): boolean {
   if (!object(value)) return false;
@@ -530,7 +554,7 @@ function validCommandIntent(
       if (!validBorders(payload.borders)) return refuse('invalid-payload');
       break;
     case 'setTableProperties':
-      if (payload.op !== 'patch' || !validTablePatch(payload.patch) ||
+      if (!string(payload.op) || !Object.hasOwn(TABLE_PROPERTY_PATCHES, payload.op) || !TABLE_PROPERTY_PATCHES[payload.op]!(payload.patch) ||
         (payload.expectVersion !== undefined && !string(payload.expectVersion))) return refuse('invalid-payload');
       break;
     case 'insertImage':

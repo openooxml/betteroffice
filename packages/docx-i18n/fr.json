@@ -353,7 +353,14 @@
         "left": "Gauche",
         "center": "Centre",
         "right": "Droite"
-      }
+      },
+      "rowHeight": "Hauteur de ligne",
+      "heightRules": {
+        "atLeast": "Au moins",
+        "exact": "Exactement"
+      },
+      "allowRowBreak": "Autoriser le fractionnement de la ligne sur plusieurs pages",
+      "columnWidth": "Largeur de colonne"
     },
     "footnoteProperties": {
       "title": "Propriétés des notes de bas de page et de fin",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "Activer/Désactiver le retour à la ligne",
     "height": "Hauteur",
     "toggleHeaderRow": "Activer/Désactiver la ligne d'en-tête",
+    "distributeRows": "Uniformiser la hauteur des lignes",
     "distributeColumns": "Uniformiser la largeur des colonnes",
     "autoFit": "Ajuster automatiquement au contenu",
     "tableProperties": "Propriétés du tableau...",
@@ -742,6 +750,7 @@
     "linkRemoved": "Lien supprimé",
     "linkCopied": "Lien copié dans le presse-papiers",
     "pasteFailed": "Le collage n’a pas pu être effectué. Rien n’a été modifié.",
+    "tableChangeFailed": "La modification du tableau n’a pas pu être effectuée. Rien n’a été modifié.",
     "cutRefused": "La sélection contient des objets qui ne peuvent pas être coupés. Rien n’a été modifié.",
     "failedToSave": "Échec de l'enregistrement du document",
     "documentInput": "Saisie dans le document",

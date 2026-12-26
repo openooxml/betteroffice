@@ -4,10 +4,12 @@
  * Modal for editing table-level settings:
  * - Preferred width (twips or percentage)
  * - Alignment (left, center, right)
+ * - Height and page splitting of the selected rows, width of the selected columns
  */
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import type { CSSProperties } from 'react';
+import type { DocxTableValue } from '../../commands/types';
 import { useTranslation } from '../../i18n';
 
 // ============================================================================
@@ -20,11 +22,49 @@ export interface TableProperties {
   justification?: 'left' | 'center' | 'right' | null;
 }
 
+/** Sizes at the selection, in twips. */
+export interface TableSizes extends Pick<DocxTableValue, 'rowHeight' | 'rowCantSplit' | 'columnWidth'> {
+  /** Height an automatic row is shown at. */
+  shownRowHeight?: number;
+  /** The minimum height that keeps an automatic row as high as it is shown. */
+  keptRowHeight?: number;
+}
+
+/** The sizes changed in the dialog. */
+export interface TableSizeChange {
+  rows?: { height?: NonNullable<DocxTableValue['rowHeight']>; cantSplit?: boolean };
+  columnWidth?: number;
+}
+
+const MAX_TWIPS = 31680;
+const MIN_ROW_TWIPS = 15;
+const MIN_COLUMN_TWIPS = 300;
+
+function sizeFields(sizes: TableSizes | undefined) {
+  const height = sizes?.rowHeight;
+  return {
+    heightRule: typeof height !== 'object' ? 'auto' : 'exact' in height ? 'exact' : 'atLeast',
+    height: null as number | null,
+    cantSplit: sizes?.rowCantSplit === true,
+    columnWidth: Math.round(sizes?.columnWidth ?? 0),
+  };
+}
+
+/** The height a row starts from under `rule`, until one is typed. */
+function startHeight(sizes: TableSizes | undefined, rule: string) {
+  const height = sizes?.rowHeight;
+  const own = typeof height !== 'object' ? null : 'exact' in height ? height.exact : height.atLeast;
+  const kept = rule === 'atLeast' ? sizes?.keptRowHeight : undefined;
+  return Math.round(own ?? kept ?? sizes?.shownRowHeight ?? 0);
+}
+
 export interface TablePropertiesDialogProps {
   isOpen: boolean;
   onClose: () => void;
-  onApply: (props: TableProperties) => void;
+  onApply: (props: TableProperties, change?: TableSizeChange) => void;
   currentProps?: Record<string, unknown>;
+  /** Shows the row and column fields. */
+  currentSizes?: TableSizes;
 }
 
 // ============================================================================
@@ -117,6 +157,7 @@ export function TablePropertiesDialog({
   onClose,
   onApply,
   currentProps,
+  currentSizes,
 }: TablePropertiesDialogProps): React.ReactElement | null {
   const { t } = useTranslation();
   const [width, setWidth] = useState<number>(Number(currentProps?.width) || 0);
@@ -124,18 +165,38 @@ export function TablePropertiesDialog({
   const [justification, setJustification] = useState<string>(
     String(currentProps?.justification || 'left')
   );
+  const id = useId();
+  const [sizes, setSizes] = useState(() => sizeFields(currentSizes));
+  const opened = sizeFields(currentSizes);
+  const start = startHeight(currentSizes, sizes.heightRule);
+  const height = sizes.height ?? start;
+  const heightChanged =
+    sizes.heightRule !== opened.heightRule || (sizes.heightRule !== 'auto' && height !== start);
+  const columnChanged = sizes.columnWidth !== opened.columnWidth;
+  const within = (value: number, min: number) =>
+    Number.isInteger(value) && value >= min && value <= MAX_TWIPS;
+  const invalidHeight =
+    heightChanged && sizes.heightRule !== 'auto' && !within(height, MIN_ROW_TWIPS);
+  const invalidColumn = columnChanged && !within(sizes.columnWidth, MIN_COLUMN_TWIPS);
 
   useEffect(() => {
     if (isOpen) {
       setWidth(Number(currentProps?.width) || 0);
       setWidthType(String(currentProps?.widthType || 'auto'));
       setJustification(String(currentProps?.justification || 'left'));
+      setSizes(sizeFields(currentSizes));
     }
-  }, [isOpen, currentProps]);
+  }, [isOpen, currentProps, currentSizes]);
 
-  const handleApply = useCallback(() => {
+  const handleApply = () => {
+    if (invalidHeight || invalidColumn) return;
     const props: TableProperties = {};
-    if (widthType === 'auto') {
+    const widthKept =
+      widthType === String(currentProps?.widthType || 'auto') &&
+      (widthType === 'auto' || width === (Number(currentProps?.width) || 0));
+    if (columnChanged && widthKept) {
+      // The table takes the width its columns add up to.
+    } else if (widthType === 'auto') {
       props.width = null;
       props.widthType = 'auto';
     } else {
@@ -143,19 +204,54 @@ export function TablePropertiesDialog({
       props.widthType = widthType;
     }
     props.justification = justification as 'left' | 'center' | 'right';
-    onApply(props);
+    const rows: NonNullable<TableSizeChange['rows']> = {};
+    if (heightChanged) {
+      rows.height =
+        sizes.heightRule === 'auto'
+          ? 'auto'
+          : sizes.heightRule === 'exact'
+            ? { exact: height }
+            : { atLeast: height };
+    }
+    if (sizes.cantSplit !== opened.cantSplit) rows.cantSplit = sizes.cantSplit;
+    const change: TableSizeChange = {
+      ...(Object.keys(rows).length > 0 ? { rows } : {}),
+      ...(columnChanged ? { columnWidth: sizes.columnWidth } : {}),
+    };
+    onApply(props, Object.keys(change).length > 0 ? change : undefined);
     onClose();
-  }, [width, widthType, justification, onApply, onClose]);
+  };
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-      if (e.key === 'Enter') handleApply();
-    },
-    [onClose, handleApply]
-  );
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') onClose();
+    if (e.key === 'Enter') handleApply();
+  };
 
   if (!isOpen) return null;
+
+  const twipsInput = (
+    label: string,
+    value: number,
+    min: number,
+    invalid: boolean,
+    onChange: (value: number) => void
+  ) => (
+    <>
+      <input
+        type="number"
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        style={{ ...inputStyle, minWidth: 0 }}
+        min={min}
+        max={MAX_TWIPS}
+        value={value || ''}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <span style={{ fontSize: 11, color: 'var(--doc-text-muted)' }}>
+        {t('dialogs.tableProperties.units.twips')}
+      </span>
+    </>
+  );
 
   return (
     <div style={overlayStyle} onClick={onClose} onKeyDown={handleKeyDown}>
@@ -215,6 +311,48 @@ export function TablePropertiesDialog({
               <option value="right">{t('dialogs.tableProperties.alignOptions.right')}</option>
             </select>
           </div>
+
+          {currentSizes && (
+            <>
+              <div style={rowStyle}>
+                <label style={labelStyle} htmlFor={`${id}-height-rule`}>
+                  {t('dialogs.tableProperties.rowHeight')}
+                </label>
+                <select
+                  id={`${id}-height-rule`}
+                  style={selectStyle}
+                  value={sizes.heightRule}
+                  onChange={(e) => setSizes({ ...sizes, heightRule: e.target.value })}
+                >
+                  <option value="auto">{t('dialogs.tableProperties.widthTypes.auto')}</option>
+                  <option value="atLeast">{t('dialogs.tableProperties.heightRules.atLeast')}</option>
+                  <option value="exact">{t('dialogs.tableProperties.heightRules.exact')}</option>
+                </select>
+                {sizes.heightRule !== 'auto' &&
+                  twipsInput(t('tableAdvanced.height'), height, MIN_ROW_TWIPS, invalidHeight, (height) =>
+                    setSizes({ ...sizes, height })
+                  )}
+              </div>
+              <label style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={!sizes.cantSplit}
+                  onChange={(e) => setSizes({ ...sizes, cantSplit: !e.target.checked })}
+                />{' '}
+                {t('dialogs.tableProperties.allowRowBreak')}
+              </label>
+              <div style={rowStyle}>
+                <span style={labelStyle}>{t('dialogs.tableProperties.columnWidth')}</span>
+                {twipsInput(
+                  t('dialogs.tableProperties.columnWidth'),
+                  sizes.columnWidth,
+                  MIN_COLUMN_TWIPS,
+                  invalidColumn,
+                  (columnWidth) => setSizes({ ...sizes, columnWidth })
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         <div style={footerStyle}>
@@ -228,7 +366,9 @@ export function TablePropertiesDialog({
               backgroundColor: 'var(--doc-primary)',
               color: 'var(--doc-on-primary)',
               borderColor: 'var(--doc-primary)',
+              opacity: invalidHeight || invalidColumn ? 0.5 : 1,
             }}
+            disabled={invalidHeight || invalidColumn}
             onClick={handleApply}
           >
             {t('common.apply')}

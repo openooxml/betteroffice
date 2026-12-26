@@ -353,7 +353,14 @@
         "left": "שמאל",
         "center": "מרכז",
         "right": "ימין"
-      }
+      },
+      "rowHeight": "גובה שורה",
+      "heightRules": {
+        "atLeast": "לפחות",
+        "exact": "בדיוק"
+      },
+      "allowRowBreak": "אפשר פיצול שורה בין עמודים",
+      "columnWidth": "רוחב עמודה"
     },
     "footnoteProperties": {
       "title": "מאפייני הערות שוליים והערות סיום",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "הפעל/בטל גלישת טקסט",
     "height": "גובה",
     "toggleHeaderRow": "הפעל/בטל שורת כותרת",
+    "distributeRows": "פזר שורות באופן שווה",
     "distributeColumns": "פזר עמודות באופן שווה",
     "autoFit": "התאם אוטומטית לתוכן",
     "tableProperties": "מאפייני טבלה...",
@@ -742,6 +750,7 @@
     "linkRemoved": "הקישור הוסר",
     "linkCopied": "הקישור הועתק ללוח",
     "pasteFailed": "לא ניתן היה להשלים את ההדבקה. לא שונה דבר.",
+    "tableChangeFailed": "לא ניתן היה להשלים את שינוי הטבלה. לא שונה דבר.",
     "cutRefused": "הבחירה מכילה אובייקטים שלא ניתן לגזור. לא שונה דבר.",
     "failedToSave": "שגיאה בשמירת המסמך",
     "documentInput": "קלט מסמך",

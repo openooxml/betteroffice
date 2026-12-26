@@ -353,7 +353,14 @@
         "left": "Sol",
         "center": "Orta",
         "right": "Sağ"
-      }
+      },
+      "rowHeight": "Satır yüksekliği",
+      "heightRules": {
+        "atLeast": "En az",
+        "exact": "Tam"
+      },
+      "allowRowBreak": "Satırın sayfalar arasında bölünmesine izin ver",
+      "columnWidth": "Sütun genişliği"
     },
     "footnoteProperties": {
       "title": "Dipnot ve son not özellikleri",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "Sarmamayı aç/kapa",
     "height": "Yükseklik",
     "toggleHeaderRow": "Başlık satırını aç/kapa",
+    "distributeRows": "Satırları eşit dağıt",
     "distributeColumns": "Sütunları eşit dağıt",
     "autoFit": "İçeriğe otomatik sığdır",
     "tableProperties": "Tablo özellikleri...",
@@ -742,6 +750,7 @@
     "linkRemoved": "Bağlantı kaldırıldı",
     "linkCopied": "Bağlantı panoya kopyalandı",
     "pasteFailed": "Yapıştırma tamamlanamadı. Hiçbir şey değiştirilmedi.",
+    "tableChangeFailed": "Tablo değişikliği tamamlanamadı. Hiçbir şey değiştirilmedi.",
     "cutRefused": "Seçim, kesilemeyen nesneler içeriyor. Hiçbir şey değiştirilmedi.",
     "failedToSave": "Belge kaydedilemedi",
     "documentInput": "Belge girişi",

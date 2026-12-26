@@ -62,7 +62,7 @@ are refused until then.
 | splitTableCell | table-op | splitCell Tables.ts:257 (liveAnchor :256 is read-only) | no | as insertTableRow; liveAnchors rejects an incomplete payload | selection: resolveCommandSelection, readCommandSelection |
 | setTableCellShading | table-op | setCellShading Tables.ts:262 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableBorders | table-op | setCellBorders Tables.ts:265 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
-| setTableProperties | table-op | setTableProperties Tables.ts:268 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
+| setTableProperties | table-op | setTableProperties, setColumnWidths, setRowFormats (applyTableCommand); preflight reads equalRowHeights and shownColumnWidths | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | pasteFragment | none | applyClipboardFragment (clipboardFragment.ts:839): deleteRange :857, insertTableFragment :869 (new table), insertText/insertImage | n/a | the pasted fragment needs tblPr, grid and rows; copying an incomplete table throws the coded refusal (fragmentFromPayload) | selection: resolveCommandSelection, readCommandSelection |
 | replacePasteFragment | none | engine.undo (refused unless the last paste is the latest change), then applyClipboardFragment over the last paste's range, as pasteFragment | n/a | as pasteFragment | selection: the last paste's range, taken from the pasteFragment selection and checked by commandSelectionRange |
 | insertPageBreak | none | engine.insertPageBreak Actions:1345 | n/a | none | selection: resolveCommandSelection, readCommandSelection |

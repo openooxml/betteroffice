@@ -21,6 +21,8 @@ import type {
   YrsTextMatch,
   YrsLoc,
   YrsInlineFormatDelta,
+  YrsTableLoc,
+  YrsTableReceipt,
 } from './index';
 import type {
   CollaborationTextInsertion,
@@ -49,7 +51,7 @@ import type { Comment } from '../types/content';
 import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
-import type { DocxSvgMedia } from './residentCommandProtocol';
+import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
 import { resolveHostJsonCommentMedia } from './hostMedia';
@@ -178,6 +180,20 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /**
+   * The heights that paint rows `first` to `last` of a table as high as the tallest of them, each
+   * with the exact height in twips that does the same.
+   * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
+   */
+  equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight, exact: number][] | null | undefined;
+  /** Whether the style of a table keeps a row on one page. The row's own setting comes first. */
+  styleCantSplit(table: YrsTableLoc, row: number): boolean;
+  /** The width in twips each column of a table is laid out at. `undefined` and `null` as for `equalRowHeights`. */
+  shownColumnWidths(table: YrsTableLoc): number[] | null | undefined;
+  /** Sets the widths of the first grid columns of a table in one change. */
+  setColumnWidths(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
+  /** Formats rows of a table in one change; an omitted property keeps its value. */
+  setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
   moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
   /**
@@ -976,6 +992,19 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.set_column_width(JSON.stringify(at), width))),
     setRowHeight: (at, height, rule) => applyCommandMutation(at.story, () =>
       JSON.parse(session.set_row_height(JSON.stringify(at), height, rule))),
+    equalRowHeights: (table, first, last) => {
+      const heights = session.equal_row_heights(JSON.stringify(table), first, last);
+      return heights === undefined ? undefined : JSON.parse(heights);
+    },
+    styleCantSplit: (table, row) => session.style_cant_split(JSON.stringify(table), row),
+    shownColumnWidths: (table) => {
+      const widths = session.shown_column_widths(JSON.stringify(table));
+      return widths === undefined ? undefined : JSON.parse(widths);
+    },
+    setColumnWidths: (table, widths) => applyCommandMutation(table.story, () =>
+      JSON.parse(session.set_column_widths(JSON.stringify(table), JSON.stringify(widths)))),
+    setRowFormats: (table, formats) => applyCommandMutation(table.story, () =>
+      JSON.parse(session.set_row_formats(JSON.stringify(table), JSON.stringify(formats)))),
     beginUndoCapture: ensureUndo,
     setUndoInputTime: (span) => {
       if (span) session.set_undo_input_time(span[0], span[1]);

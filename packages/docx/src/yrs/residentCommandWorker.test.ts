@@ -3944,6 +3944,25 @@ const OUTER_TABLE = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblG
 const syntheticParagraphs = (count: number) => Array.from({ length: count }, (_, index) =>
   '<w:p w14:paraId="' + (index + 1).toString(16).padStart(8, '0') + '"><w:r><w:t>Seed paragraph ' + index + '</w:t></w:r></w:p>').join('');
 
+test('equal rows use the layout after typed text and repeat as a noop', async () => {
+  const row = (index: number, properties: string) => `<w:tr>${properties}<w:tc><w:p><w:r><w:t>Row ${index}</w:t></w:r></w:p></w:tc></w:tr>`;
+  const bodyXml = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid>${Array.from({ length: 80 }, (_, index) =>
+    row(index, index === 79 ? '<w:trPr><w:trHeight w:val="600" w:hRule="atLeast"/></w:trPr>' : '')).join('')}</w:tbl><w:p/>`;
+  const { client, engine } = await openWorker({ bodyXml, prepare(engine) {
+    const story = 'body:t0:r0c0';
+    return { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 5 };
+  } });
+  const heights = () => (engine.tablePayload('body', 0) as unknown as { rows: { trPr?: { height?: number } }[] }).rows.map(({ trPr }) => trPr?.height);
+  try {
+    const typed = await client.edit(intent(1, 0, 'insertText', { text: '!' }));
+    const equal = await client.edit(intent(2, typed.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(equal.outcomes[0]?.status).toBe('applied');
+    expect(heights()).toEqual(new Array(80).fill(600));
+    const again = await client.edit(intent(3, equal.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(again.outcomes[0]?.status).toBe('noop');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('round two page release retains a matching review preview frame', async () => {
   const { client } = await openWorker({ bodyXml: syntheticParagraphs(120), displayWindow: [0, 2] });
   try {

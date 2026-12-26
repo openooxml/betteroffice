@@ -77,9 +77,13 @@ test('worker table formatting gates match hybrid', () => {
     'borderLeft', 'borderRight'] as const) {
     expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
   }
+  for (const action of [{ type: 'rowHeight', height: 400 }, { type: 'rowCantSplit', cantSplit: true },
+    { type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }] as const) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
+  }
   for (const action of [{ type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
-    { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' }, { type: 'rowHeight', height: 400 },
-    { type: 'toggleHeaderRow' }, { type: 'distributeColumns' }, { type: 'autoFitContents' }] as const) {
+    { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' },
+    { type: 'toggleHeaderRow' }, { type: 'autoFitContents' }] as const) {
     expect(controller.commands.store.getState('tableAction', action as never))
       .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
   }

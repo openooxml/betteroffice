@@ -20,6 +20,8 @@ import type { DocxCommandEnvironment } from '../../../commands/evaluate';
 import type { DocxCommandArgs, DocxCommandId, DocxCommandResult, DocxImageTransform } from '../../../commands/types';
 import type { DocxCommentInsertion, DocxDocumentChange, DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
+import { paintedRowHeight } from './tableResize';
+import type { TableSizeChange, TableSizes } from '../../dialogs/TablePropertiesDialog';
 import { geometryMatchesDocument, type PeerlessViewSnapshot } from './viewStore';
 import { sameShellView } from './shellSnapshot';
 import { readWorkerSelection } from './clipboard';
@@ -49,6 +51,7 @@ export class WorkerReadSupersededError extends Error {}
 const OPEN_WAIT_MS = 120_000;
 const MAX_WAITING_ROUNDS = 64;
 const COMMENT_CLEANUP_MS = 400;
+const TABLE_LAYOUT_WAIT_MS = 3_000;
 const PROPOSAL_FAILURES = {
   'stale-version': true, 'missing-target': true, 'ambiguous-target': true, 'content-mismatch': true, 'overlapping-steps': true,
   'locked-target': true, 'read-only': true, 'tracked-revision-conflict': true, unsupported: true, 'invalid-step': true,
@@ -110,7 +113,10 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   openSplitCell?(defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>): void;
   openTableProperties?(initialProps: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null },
-    apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }) => Promise<DocxCommandResult>): void;
+    apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }, change?: TableSizeChange) => Promise<DocxCommandResult>,
+    sizes: TableSizes): void;
+  /** A size command, or a change applied in Table properties, was refused and changed nothing. */
+  onTableChangeRefused?(): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -228,7 +234,8 @@ export function createPeerlessShellController(initial: Options) {
       tableActions: new Set(['selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
-        'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
+        'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
+        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
       selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? null,
         fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? null } : null,
@@ -592,6 +599,25 @@ export function createPeerlessShellController(initial: Options) {
             const props = (args as { props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } }).props;
             return submit({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
           }
+          case 'rowHeight': {
+            const { height, rule } = args as Extract<DocxCommandArgs['tableAction'], { type: 'rowHeight' }>;
+            return submit({ kind: 'setTableProperties', payload: { op: 'rows', patch: {
+              height: height === null || rule === 'auto' ? 'auto' : rule === 'exact' ? { exact: Math.round(height) } : { atLeast: Math.round(height) },
+            } } });
+          }
+          case 'rowCantSplit':
+            return submit({ kind: 'setTableProperties', payload: { op: 'rows', patch: {
+              cantSplit: (args as Extract<DocxCommandArgs['tableAction'], { type: 'rowCantSplit' }>).cantSplit,
+            } } });
+          case 'distributeRows': case 'columnWidth': case 'distributeColumns': {
+            const originBinding = binding;
+            const shown = await selectedShownTable();
+            if ('ok' in shown) return tellRefused(shown);
+            return tellRefused(unlessPending(originBinding, await submit({ kind: 'setTableProperties', payload: key === 'distributeRows'
+              ? { op: 'equalRows', ...shown.at }
+              : { op: 'columnWidth', ...shown.at, patch: { width: key === 'distributeColumns' ? 'equal'
+                : Math.round((args as Extract<DocxCommandArgs['tableAction'], { type: 'columnWidth' }>).width) } } })));
+          }
           case 'openTableProperties': {
             if (!options.openTableProperties) break;
             const deferred = commands.defer('tableAction', args as DocxCommandArgs['tableAction'], 'selection');
@@ -599,6 +625,8 @@ export function createPeerlessShellController(initial: Options) {
             if (!selected) return { ok: false, failure: { code: 'command-failed', message: 'Table selection is unavailable.' } };
             const originBinding = binding;
             const originMode = mode();
+            await tableShown();
+            if (binding !== originBinding) return tableNotShown(originBinding);
             const opened = await query({ kind: 'properties', target: { kind: 'tableSelection', selection: selected } });
             if (binding !== originBinding) return { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
             if (mode() !== originMode || !sameSelection(selected, snapshot.view?.workerSelection)) {
@@ -606,9 +634,16 @@ export function createPeerlessShellController(initial: Options) {
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            options.openTableProperties(opened.value.properties, (props) =>
-              deferred.complete(() => applyQuery(opened, { kind: 'setTableProperties',
-                payload: { op: 'patch', patch: props, expectVersion: opened.version, selection: captured } })));
+            const { rowHeight, rowCantSplit } = snapshot.view?.editState?.tableContext ?? {};
+            const shownRowHeight = snapshot.view?.geometry?.documentVersion === opened.version ? paintedRowHeight(snapshot.view) : undefined;
+            options.openTableProperties(opened.value.properties, async (props, change) => tellRefused(await deferred.complete(async () => {
+              if (change?.columnWidth !== undefined && !await tableShown()) return tableNotShown(originBinding);
+              const at = { expectVersion: opened.version, selection: captured };
+              return unlessPending(originBinding, await applyQuery(opened, { kind: 'setTableProperties', payload: !change ? { op: 'patch', patch: props, ...at }
+                : { op: 'format', ...at, patch: { table: props, ...(change.rows ? { rows: change.rows } : {}),
+                  ...(change.columnWidth === undefined ? {} : { columnWidth: { width: change.columnWidth } }) } } }));
+            })), { rowHeight, rowCantSplit, columnWidth: opened.value.shownColumnWidth,
+              shownRowHeight: opened.value.exactRowHeight ?? shownRowHeight, keptRowHeight: opened.value.keptRowHeight });
             return { ok: true, status: 'opened' };
           }
           default: break;
@@ -1075,13 +1110,14 @@ export function createPeerlessShellController(initial: Options) {
     if (admitted.status !== 'submitted') return { ok: false, reason: admitted.reason === 'read-only' ? 'read-only' : 'unsupported' };
     return refreshPageNumbersResult(current, admitted.ticket);
   };
-  const whenLayoutComplete: DocxEditorRef['whenLayoutComplete'] = ({ timeoutMs = 30000 } = {}) => new Promise<number>((resolve, reject) => {
+  /** Resolves with the view once pending input is applied and `settled` holds for what is shown. */
+  const whenLayout = (settled: (view: PeerlessViewSnapshot) => boolean, timeoutMs: number) => new Promise<PeerlessViewSnapshot>((resolve, reject) => {
     let current: PeerlessEditSessionBinding | null = null;
     let flushed = false;
     let stop: (() => void) | undefined;
     const settle = (error: Error | null) => {
       clearTimeout(timeout); waits.delete(check); stop?.(); stop = undefined;
-      if (error) reject(error); else resolve(current?.viewStore.getSnapshot().geometry?.pages.length ?? 0);
+      if (error) reject(error); else resolve(current!.viewStore.getSnapshot());
     };
     const check = () => {
       if (closed) return settle(new Error('Editor was closed'));
@@ -1089,7 +1125,7 @@ export function createPeerlessShellController(initial: Options) {
       if (current) {
         if (binding !== current) return settle(new Error('Document was replaced'));
         const view = current.viewStore.getSnapshot();
-        if (flushed && view.geometry && view.presentedThroughSeq >= view.throughSeq && !view.geometry.layoutProvisional) settle(null);
+        if (flushed && view.geometry && !view.geometry.layoutProvisional && settled(view)) settle(null);
         return;
       }
       if (snapshot.status !== 'ready' || !binding) return;
@@ -1104,6 +1140,29 @@ export function createPeerlessShellController(initial: Options) {
     waits.add(check);
     check();
   });
+  const whenLayoutComplete: DocxEditorRef['whenLayoutComplete'] = async ({ timeoutMs = 30000 } = {}) =>
+    (await whenLayout((view) => view.presentedThroughSeq >= view.throughSeq, timeoutMs)).geometry?.pages.length ?? 0;
+  const tableNotShown = (origin: PeerlessEditSessionBinding | null): DocxCommandResult => ({ ok: false, failure: binding === origin
+    ? { code: 'command-failed', message: 'The table is not laid out yet.' } : { code: 'document-replaced', message: 'Document was replaced.' } });
+  const unlessPending = (origin: PeerlessEditSessionBinding | null, result: DocxCommandResult) =>
+    result.ok || result.failure.message !== 'layout-pending' ? result : tableNotShown(origin);
+  const tellRefused = (result: DocxCommandResult) => {
+    if (!result.ok && result.failure.code !== 'document-replaced') options.onTableChangeRefused?.();
+    return result;
+  };
+  /** Whether the current document is laid out in time. */
+  const tableShown = () => whenLayout(geometryMatchesDocument, TABLE_LAYOUT_WAIT_MS).then(() => true, () => false);
+  /** The selection once its table is laid out, or a failure when another cell is selected meanwhile. */
+  const selectedShownTable = async () => {
+    const originBinding = binding;
+    const before = snapshot.view?.workerSelection;
+    if (!await tableShown()) return tableNotShown(originBinding);
+    const selection = snapshot.view?.workerSelection;
+    if (before && !sameParagraphs(before, selection)) {
+      return { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } } satisfies DocxCommandResult;
+    }
+    return { at: selection ? { selection } : {} };
+  };
   const exportStructuredWithPages: DocxEditorRef['exportStructuredWithPages'] = async (config) => {
     const current = await opened();
     await flush();
@@ -1452,6 +1511,11 @@ function sameIdentity(first: PeerlessViewSnapshot['identity'], second: PeerlessV
 function sameSelection(first: DocxCommandSelection, second: DocxCommandSelection | null | undefined) {
   return second && (['anchor', 'focus'] as const).every(key => first[key].story === second[key].story &&
     first[key].paraId === second[key].paraId && first[key].offset === second[key].offset);
+}
+
+/** Like `sameSelection`, but typing in between may have moved the caret. */
+function sameParagraphs(first: DocxCommandSelection, second: DocxCommandSelection | null | undefined) {
+  return second && (['anchor', 'focus'] as const).every(key => first[key].story === second[key].story && first[key].paraId === second[key].paraId);
 }
 
 function workerStyleOptions(styles: DocxDocumentReadValues['toolbarMetadata']['styles'], translate: DocxCommandEnvironment['translate']): DocxCommandEnvironment['styles'] {

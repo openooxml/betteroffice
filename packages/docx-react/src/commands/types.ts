@@ -58,7 +58,11 @@ export type DocxTableAction =
   | { type: 'cellTextDirection'; direction: string | null }
   | { type: 'toggleNoWrap' }
   | { type: 'rowHeight'; height: number | null; rule?: 'auto' | 'atLeast' | 'exact' }
+  | { type: 'rowCantSplit'; cantSplit: boolean }
+  | { type: 'distributeRows' }
   | { type: 'toggleHeaderRow' }
+  /** Width in twips of the selected columns. */
+  | { type: 'columnWidth'; width: number }
   | { type: 'distributeColumns' }
   | { type: 'autoFitContents' }
   | {
@@ -99,6 +103,12 @@ export type DocxTableValue = {
   /** RGB hex without `#`. */
   fillColor: string | null;
   justification: string | null;
+  /** Height in twips of the row at the selection; `auto` follows its content. */
+  rowHeight?: 'auto' | { atLeast: number } | { exact: number };
+  /** Whether the row at the selection stays on one page. */
+  rowCantSplit?: boolean;
+  /** Width in twips of the column at the selection. */
+  columnWidth?: number;
 };
 
 /**

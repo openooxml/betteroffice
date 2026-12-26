@@ -353,7 +353,14 @@
         "left": "Trái",
         "center": "Giữa",
         "right": "Phải"
-      }
+      },
+      "rowHeight": "Chiều cao hàng",
+      "heightRules": {
+        "atLeast": "Ít nhất",
+        "exact": "Chính xác"
+      },
+      "allowRowBreak": "Cho phép ngắt hàng qua các trang",
+      "columnWidth": "Độ rộng cột"
     },
     "footnoteProperties": {
       "title": "Thuộc tính chú thích cuối trang & chú thích cuối tài liệu",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "Bật/tắt không ngắt dòng",
     "height": "Chiều cao",
     "toggleHeaderRow": "Bật/tắt hàng tiêu đề",
+    "distributeRows": "Phân bố hàng đều",
     "distributeColumns": "Phân bố cột đều",
     "autoFit": "Tự động vừa với nội dung",
     "tableProperties": "Thuộc tính bảng...",
@@ -742,6 +750,7 @@
     "linkRemoved": "Đã xóa liên kết",
     "linkCopied": "Đã sao chép liên kết vào bảng tạm",
     "pasteFailed": "Không thể hoàn tất thao tác dán. Không có gì thay đổi.",
+    "tableChangeFailed": "Không thể hoàn tất thay đổi bảng. Không có gì thay đổi.",
     "cutRefused": "Vùng chọn chứa đối tượng không thể cắt. Không có gì thay đổi.",
     "failedToSave": "Không thể lưu tài liệu",
     "documentInput": "Đầu vào tài liệu",

@@ -4,6 +4,7 @@ import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import { commandSelectionRange } from './residentCommandAnchors';
 import { resolveLiveCell as resolveTableCell } from './residentCommandTableSelection';
+import { resolveTableTarget } from './residentCommandTables';
 import { resolveResidentObject } from './residentObjectGeometry';
 import { getDocumentWatermark, setDocumentWatermark } from '../docx/watermarkApi';
 import { updateFinalSectionProperties, resolvedFinalSectionProperties } from '../editor/finalSection';
@@ -28,7 +29,13 @@ export type ResidentPropertySnapshot =
   | { kind: 'watermark'; watermark: Watermark | null }
   | { kind: 'hyperlink'; range: YrsStoryRange; hyperlink: YrsHyperlinkAttrs | null }
   | { kind: 'object'; handle: string; properties: Record<string, unknown> }
-  | { kind: 'table'; properties: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } };
+  | { kind: 'table'; properties: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null };
+    /** Width of the selected column as laid out, in twips. Missing without a layout of the current document. */
+    shownColumnWidth?: number;
+    /** The minimum height in twips that keeps the selected row as high as it is laid out. It leaves out cell margins and borders. */
+    keptRowHeight?: number;
+    /** The exact height that keeps the focused row as high as it is laid out. */
+    exactRowHeight?: number };
 
 export function packageMetadata(document: Document): ResidentPackageMetadata {
   const pkg = document.package;
@@ -118,11 +125,16 @@ export function readResidentProperties(engine: ResidentEngineSession, target: Re
     const payload = engine.tablePayload(cell.story, cell.tableIndex) as { tblPr?: Record<string, unknown> } | null;
     if (!payload) return null;
     const tblPr = payload.tblPr ?? {};
+    const at = resolveTableTarget(engine, target.selection)?.range.head ?? cell;
+    const shownColumnWidth = engine.shownColumnWidths(at)?.[at.column];
+    const kept = engine.equalRowHeights(at, at.row, at.row)?.[0];
     return { kind: 'table', properties: {
       width: typeof tblPr.width === 'number' ? tblPr.width : null,
       widthType: typeof tblPr.widthType === 'string' ? tblPr.widthType : 'auto',
       justification: tblPr.justification === 'center' || tblPr.justification === 'right' ? tblPr.justification : 'left',
-    } };
+    }, ...(shownColumnWidth === undefined ? {} : { shownColumnWidth }),
+    ...(kept ? { exactRowHeight: kept[2] } : {}),
+    ...(typeof kept?.[1] === 'object' && 'atLeast' in kept[1] ? { keptRowHeight: kept[1].atLeast } : {}) };
   }
   if (target.kind === 'section') {
     const properties = sectionProperties(engine.propertyDocument(), target.section);

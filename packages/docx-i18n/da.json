@@ -353,7 +353,14 @@
         "left": "Venstre",
         "center": "Centrer",
         "right": "Højre"
-      }
+      },
+      "rowHeight": "Rækkehøjde",
+      "heightRules": {
+        "atLeast": "Mindst",
+        "exact": "Præcis"
+      },
+      "allowRowBreak": "Tillad, at rækken deles over flere sider",
+      "columnWidth": "Kolonnebredde"
     },
     "footnoteProperties": {
       "title": "Egenskaber for fodnoter og slutnoter",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "Slå ombrydning til eller fra",
     "height": "Højde",
     "toggleHeaderRow": "Slå overskriftsrække til eller fra",
+    "distributeRows": "Fordel rækker jævnt",
     "distributeColumns": "Fordel kolonner jævnt",
     "autoFit": "Tilpas automatisk til indhold",
     "tableProperties": "Tabelsegenskaber...",
@@ -742,6 +750,7 @@
     "linkRemoved": "Linket er fjernet",
     "linkCopied": "Linket er kopieret til udklipsholderen",
     "pasteFailed": "Indsættelsen kunne ikke gennemføres. Der er ikke ændret noget.",
+    "tableChangeFailed": "Tabelændringen kunne ikke gennemføres. Der er ikke ændret noget.",
     "cutRefused": "Markeringen indeholder objekter, der ikke kan klippes. Der er ikke ændret noget.",
     "failedToSave": "Dokumentet kunne ikke gemmes",
     "documentInput": "Dokumentinput",

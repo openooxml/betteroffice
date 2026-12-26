@@ -353,7 +353,14 @@
         "left": "왼쪽",
         "center": "가운데",
         "right": "오른쪽"
-      }
+      },
+      "rowHeight": "행 높이",
+      "heightRules": {
+        "atLeast": "최소",
+        "exact": "고정"
+      },
+      "allowRowBreak": "페이지 끝에서 행을 자동으로 나누기",
+      "columnWidth": "열 너비"
     },
     "footnoteProperties": {
       "title": "각주 및 미주 속성",
@@ -685,6 +692,7 @@
     "toggleNoWrap": "줄 바꿈 안 함 설정/해제",
     "height": "높이",
     "toggleHeaderRow": "머리글 행 설정/해제",
+    "distributeRows": "행 높이를 같게 배분",
     "distributeColumns": "열 너비를 같게 배분",
     "autoFit": "내용에 자동 맞춤",
     "tableProperties": "표 속성...",
@@ -742,6 +750,7 @@
     "linkRemoved": "링크가 제거되었습니다",
     "linkCopied": "링크가 클립보드에 복사되었습니다",
     "pasteFailed": "붙여넣기를 완료할 수 없습니다. 변경된 내용이 없습니다.",
+    "tableChangeFailed": "표 변경을 완료할 수 없습니다. 변경된 내용이 없습니다.",
     "cutRefused": "선택 영역에 잘라낼 수 없는 개체가 있습니다. 변경된 내용이 없습니다.",
     "failedToSave": "문서를 저장하지 못했습니다",
     "documentInput": "문서 입력",

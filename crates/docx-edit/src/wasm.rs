@@ -1768,6 +1768,28 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Sets the widths, in twips, of the first grid columns of the table `table_json`
+    /// ([`TableLocator`]) names; `widths_json` is a JSON array of them.
+    /// Always a plain local edit.
+    pub fn set_column_widths(
+        &self,
+        table_json: &str,
+        widths_json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_column_widths(table_json, widths_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The width in twips each column of the table `table_json` ([`TableLocator`]) names is
+    /// laid out at, as a JSON array. `undefined` while the layout is not of the current
+    /// document, `null` for a table it does not hold.
+    pub fn shown_column_widths(&self, table_json: &str) -> Result<Option<String>, JsValue> {
+        self.core
+            .shown_column_widths(table_json)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the height, in twips, and the `w:hRule` of the row holding the cell
     /// `at_json` ([`CellLoc`]) names. Always a plain local edit. Errors unless
     /// `height_twips` is finite and positive and `rule` is `atLeast` or `exact`.
@@ -1779,6 +1801,39 @@ impl EditSession {
     ) -> Result<String, JsValue> {
         self.core
             .set_row_height(at_json, height_twips, rule)
+            .map_err(JsValue::from)
+    }
+
+    /// The heights that paint rows `first_row` to `last_row` of the table `table_json`
+    /// ([`TableLocator`]) names as high as the tallest of them: a JSON array of
+    /// `[row, height, exact]` with a [`RowHeight`](crate::RowHeight) and the exact height that
+    /// does the same, in twips. `undefined` while the layout is not of the current document,
+    /// `null` for a table it does not hold.
+    pub fn equal_row_heights(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<Option<String>, JsValue> {
+        self.core
+            .equal_row_heights(table_json, first_row, last_row)
+            .map_err(JsValue::from)
+    }
+
+    /// Whether the style of the table `table_json` ([`TableLocator`]) names keeps row `row`
+    /// on one page. The row's own setting comes first.
+    pub fn style_cant_split(&self, table_json: &str, row: u32) -> Result<bool, JsValue> {
+        self.core
+            .style_cant_split(table_json, row)
+            .map_err(JsValue::from)
+    }
+
+    /// Formats rows of the table `table_json` ([`TableLocator`]) names. `formats_json` is a
+    /// JSON array of `[first, last, format]` with [`RowFormat`](crate::RowFormat) objects.
+    /// Always a plain local edit.
+    pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> Result<String, JsValue> {
+        self.core
+            .set_row_formats(table_json, formats_json)
             .map_err(JsValue::from)
     }
 

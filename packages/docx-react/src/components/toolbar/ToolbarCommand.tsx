@@ -509,6 +509,7 @@ const TABLE_ALIGNMENTS: readonly { align: 'left' | 'center' | 'right'; labelKey:
 
 const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKey }[] = [
   { action: { type: 'toggleHeaderRow' }, labelKey: 'tableAdvanced.toggleHeaderRow' },
+  { action: { type: 'distributeRows' }, labelKey: 'tableAdvanced.distributeRows' },
   { action: { type: 'distributeColumns' }, labelKey: 'tableAdvanced.distributeColumns' },
   { action: { type: 'autoFitContents' }, labelKey: 'tableAdvanced.autoFit' },
   { action: { type: 'toggleNoWrap' }, labelKey: 'tableAdvanced.toggleNoWrap' },
