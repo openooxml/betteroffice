@@ -123,6 +123,12 @@ const btnStyle: CSSProperties = {
   cursor: 'pointer',
 };
 
+const errorStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--doc-error)',
+  lineHeight: 1.5,
+};
+
 const MAX_INDENT_TWIPS = 31680;
 const ALT_TEXT_FIELDS = [
   ['caption', 'dialogs.tableProperties.altText.title', 'input'],
@@ -149,6 +155,10 @@ export function TablePropertiesDialog({
   const shown = typeof currentProps?.indent === 'number' ? (currentProps as TableProperties) : null;
   const [edits, setEdits] = useState<{ indent?: string; caption?: string; description?: string }>({});
 
+  const indentText = justification === 'left' ? edits.indent?.trim() : undefined;
+  const indentChanged = !!indentText && Number(indentText) !== shown?.indent;
+  const indentError = indentChanged && !(Math.abs(Number(indentText)) <= MAX_INDENT_TWIPS);
+
   useEffect(() => {
     if (isOpen) {
       setWidth(Number(currentProps?.width) || 0);
@@ -159,6 +169,7 @@ export function TablePropertiesDialog({
   }, [isOpen, currentProps]);
 
   const handleApply = useCallback(() => {
+    if (indentError) return;
     const props: TableProperties = {};
     if (
       widthType !== String(currentProps?.widthType || 'auto') ||
@@ -170,18 +181,15 @@ export function TablePropertiesDialog({
     if (justification !== String(currentProps?.justification || 'left')) {
       props.justification = justification as 'left' | 'center' | 'right';
     }
-    const indentText = edits.indent?.trim();
     const indent = Math.round(Number(indentText));
-    if (indentText && Number.isFinite(indent) && indent !== shown?.indent && justification === 'left') {
-      props.indent = Math.max(-MAX_INDENT_TWIPS, Math.min(indent, MAX_INDENT_TWIPS));
-    }
+    if (indentChanged && indent !== shown?.indent) props.indent = indent;
     for (const [key] of ALT_TEXT_FIELDS) {
       const text = edits[key];
       if (text !== undefined && text !== (shown?.[key] ?? '')) props[key] = text || null;
     }
     if (Object.keys(props).length > 0) onApply(props);
     onClose();
-  }, [width, widthType, justification, edits, shown, currentProps, onApply, onClose]);
+  }, [width, widthType, justification, edits, indentText, indentChanged, indentError, shown, currentProps, onApply, onClose]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -265,6 +273,8 @@ export function TablePropertiesDialog({
                   style={inputStyle}
                   min={-MAX_INDENT_TWIPS}
                   max={MAX_INDENT_TWIPS}
+                  aria-invalid={indentError}
+                  aria-describedby={indentError ? `${id}-indent-error` : undefined}
                   disabled={justification !== 'left'}
                   value={edits.indent ?? shown.indent ?? ''}
                   onChange={(e) => {
@@ -276,6 +286,11 @@ export function TablePropertiesDialog({
                   {t('dialogs.tableProperties.units.twips')}
                 </span>
               </div>
+              {indentError && (
+                <div id={`${id}-indent-error`} role="alert" style={errorStyle}>
+                  {t('dialogs.tableProperties.indentRange', { min: -MAX_INDENT_TWIPS, max: MAX_INDENT_TWIPS })}
+                </div>
+              )}
               <fieldset style={{ ...bodyStyle, border: 0, margin: 0, padding: 0 }}>
                 <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
                   {t('dialogs.imageProperties.altText')}
@@ -310,7 +325,10 @@ export function TablePropertiesDialog({
               backgroundColor: 'var(--doc-primary)',
               color: 'var(--doc-on-primary)',
               borderColor: 'var(--doc-primary)',
+              opacity: indentError ? 0.6 : 1,
+              cursor: indentError ? 'not-allowed' : 'pointer',
             }}
+            disabled={indentError}
             onClick={handleApply}
           >
             {t('common.apply')}

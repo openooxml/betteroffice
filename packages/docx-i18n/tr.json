@@ -355,6 +355,7 @@
         "right": "Sağ"
       },
       "indentFromLeft": "Soldan girinti",
+      "indentRange": "Girintiyi {min} ile {max} twip arasında girin.",
       "altText": {
         "title": "Başlık",
         "description": "Açıklama"

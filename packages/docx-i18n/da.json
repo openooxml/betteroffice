@@ -355,6 +355,7 @@
         "right": "Højre"
       },
       "indentFromLeft": "Indrykning fra venstre",
+      "indentRange": "Angiv en indrykning fra {min} til {max} twips.",
       "altText": {
         "title": "Titel",
         "description": "Beskrivelse"

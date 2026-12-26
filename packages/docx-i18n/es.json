@@ -355,6 +355,7 @@
         "right": "Derecha"
       },
       "indentFromLeft": "Sangría a la izquierda",
+      "indentRange": "Introduzca una sangría de {min} a {max} twips.",
       "altText": {
         "title": "Título",
         "description": "Descripción"

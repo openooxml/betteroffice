@@ -355,6 +355,7 @@
         "right": "يمين"
       },
       "indentFromLeft": "مسافة بادئة من اليسار",
+      "indentRange": "أدخل مسافة بادئة من {min} إلى {max} twips.",
       "altText": {
         "title": "عنوان",
         "description": "الوصف"

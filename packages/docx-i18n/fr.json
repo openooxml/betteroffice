@@ -355,6 +355,7 @@
         "right": "Droite"
       },
       "indentFromLeft": "Retrait à gauche",
+      "indentRange": "Saisissez un retrait compris entre {min} et {max} twips.",
       "altText": {
         "title": "Titre",
         "description": "Description"

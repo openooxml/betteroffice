@@ -355,6 +355,7 @@
         "right": "Phải"
       },
       "indentFromLeft": "Thụt lề từ trái",
+      "indentRange": "Nhập thụt lề từ {min} đến {max} twips.",
       "altText": {
         "title": "Tiêu đề",
         "description": "Mô tả"

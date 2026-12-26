@@ -355,6 +355,7 @@
         "right": "दाएं"
       },
       "indentFromLeft": "बाएँ से इंडेंट",
+      "indentRange": "{min} से {max} twips तक का इंडेंट दर्ज करें।",
       "altText": {
         "title": "शीर्षक",
         "description": "विवरण"
