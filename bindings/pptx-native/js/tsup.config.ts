@@ -3,7 +3,7 @@ import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nativeEnginePlugin } from '../../../scripts/native-engine';
-import { packageBoundary } from '../../../scripts/package-boundary';
+import { packageBoundaryEsbuild } from '../../../scripts/package-boundary';
 import { buildWorkerStubs } from '../../../scripts/worker-stub';
 
 const source = '../../../packages/pptx';
@@ -37,7 +37,7 @@ export default defineConfig({
   minify: true,
   external,
   esbuildPlugins: [
-    packageBoundary(fileURLToPath(new URL(`${source}/`, import.meta.url))),
+    packageBoundaryEsbuild(fileURLToPath(new URL(`${source}/`, import.meta.url))),
     nativeEnginePlugin('pptx'),
   ],
   esbuildOptions(options) {

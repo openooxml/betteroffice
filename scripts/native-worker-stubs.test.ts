@@ -3,7 +3,7 @@ import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { build } from 'esbuild';
-import { nativeEnginePlugin } from './native-engine';
+import { nativeEngineEsbuildPlugin } from './native-engine';
 import { validateNativeWorker } from './worker-entry-check.mjs';
 import type { WorkerStub } from './worker-stub';
 
@@ -46,7 +46,7 @@ for (const format of formats) {
     const stubs = workerStubs!(format, out);
     const config = (await import(join(root, `bindings/${format}-native/js/tsup.config.ts`))).default;
     const external: string[] = [...[config].flat()[0].external, '@betteroffice/fonts', '@betteroffice/fonts/*'];
-    await buildWorkerStubs!(format, out, { plugins: [nativeEnginePlugin(format)], external });
+    await buildWorkerStubs!(format, out, { plugins: [nativeEngineEsbuildPlugin(format)], external });
     const failures: string[] = [];
     for (const stub of stubs) {
       const contents = await readFile(stub.outfile, 'utf8');
