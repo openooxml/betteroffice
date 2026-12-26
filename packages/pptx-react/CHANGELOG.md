@@ -1,5 +1,70 @@
 # @betteroffice/pptx-react
 
+## 0.8.0
+
+### Minor Changes
+
+- e6b8d59: Slide text links now open by default when clicked in the `readOnly` view. The optional `onLinkClick` prop receives the destination and can cancel navigation with `event.preventDefault()`.
+- b5e0137: Add `blockMarkers`, on by default, to PowerPoint Markdown exports in a new last argument `markdownOptions` (Rust: `export_markdown_with_options`, `export_pptx_markdown_with_options`; Python: `block_markers`); `false` omits numbered comments and leaves `anchors` empty. Rust literals listing every field of `PptxMarkdownOptions` must add `block_markers`.
+- f39f162: The `paste` command now pastes copied PNG or JPEG pictures onto the slide by default in the worker editor.
+- 8ce08be: Paste a copied PNG or JPEG picture onto the slide with the keyboard. Enabled by default in the worker editor.
+- 1b57f74: **Breaking:** `PptxEditStep`, `ProposalEdit` and `PptxProposalEdit` gain `setShapeRotation`, which has no `expect`. Handle it in exhaustive switches.
+- 1b57f74: `setShapeRotation` and Python `set_shape_rotation` turn a shape, picture or group around its center to an angle in clockwise degrees. Edit batches and proposals accept it too. Tables and charts cannot be rotated.
+- 2a35bca: PowerPoint Markdown exports now show text in symbol fonts as the characters a reader sees. Structured text and field runs include `displayText` (`display_text` in Rust) when the displayed characters differ from the stored `text`.
+- 67f5423: Adds `showSlidePanel` and `showNotes` to `PptxEditor`. Set either to `false` to hide the slide panel or the speaker notes field. Both are shown by default.
+
+### Patch Changes
+
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 0bd0e0d: When the toolbar has an overflow menu, the first menu you open no longer waits for its code after a busy start.
+- 05ff174: `addLine` and Python `add_line` can route a bent connector between box sides with `fromSide` and `toSide`, an optional `detour`, and `adjustValues` for its bends. The slide canvas also paints the parts of a shape that lie outside its frame, such as a callout's tail.
+- bf92408: Deleting an animated shape or group now removes its animations from the saved PowerPoint file. The other animations keep playing in the same order, as in PowerPoint.
+- 7165144: In Safari, Backspace and Delete now remove text from slides in the default PowerPoint editor.
+- 998a512: The package README now says that the `fonts` prop is optional.
+- e5eae0f: You can keep editing and saving when the PowerPoint editor rejects a shape adjustment or paragraph deletion without changing the slide.
+- f983a03: Slide previews in the presentation editor now finish loading when the browser is busy.
+- fd355bc: SmartArt labels are placed where PowerPoint puts them. In the worker editor, a click on SmartArt selects the graphic as one object, which can be moved, and a click on artwork from the slide layout or master clears the selection.
+- e5eae0f: Typing in a presentation stays fast after you insert a picture.
+- 802541a: Share one picture file check between the editors. No user-visible change.
+- Updated dependencies [6c06b4f]
+- Updated dependencies [f3611bd]
+- Updated dependencies [2ab98a4]
+- Updated dependencies [439482c]
+- Updated dependencies [a18e167]
+- Updated dependencies [05000e6]
+- Updated dependencies [ad80b88]
+- Updated dependencies [2929668]
+- Updated dependencies [e40d305]
+- Updated dependencies [102981d]
+- Updated dependencies [c4ff0ef]
+- Updated dependencies [05ff174]
+- Updated dependencies [bf92408]
+- Updated dependencies [c489126]
+- Updated dependencies [b5e0137]
+- Updated dependencies [8a77280]
+- Updated dependencies [b5e0137]
+- Updated dependencies [2a35bca]
+- Updated dependencies [b5e0137]
+- Updated dependencies [b5e0137]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [e5eae0f]
+- Updated dependencies [b9f725a]
+- Updated dependencies [ef3735e]
+- Updated dependencies [c389727]
+- Updated dependencies [07a9605]
+- Updated dependencies [467dc13]
+- Updated dependencies [1b57f74]
+- Updated dependencies [1b57f74]
+- Updated dependencies [fd355bc]
+- Updated dependencies [f8249bc]
+- Updated dependencies [2a35bca]
+- Updated dependencies [e5eae0f]
+  - @betteroffice/pptx@0.8.0
+  - @betteroffice/fonts@0.6.1
+  - @betteroffice/pptx-i18n@0.8.0
+
 ## 0.7.1
 
 ### Patch Changes

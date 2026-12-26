@@ -1,5 +1,15 @@
 # @betteroffice/vsdx
 
+## 0.3.3
+
+### Patch Changes
+
+- 9f3b177: VSDX diagrams render faster when shapes inherit many ShapeSheet rows.
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 5db4f61: VSDX pages render faster, especially those with many connectors.
+- Updated dependencies [05000e6]
+  - @betteroffice/fonts@0.6.1
+
 ## 0.3.2
 
 ### Patch Changes
