@@ -3491,7 +3491,9 @@ impl EditingDoc {
             )));
         }
         let before = (data.grid.clone(), data.rows.clone());
-        data.grid.resize(columns, Any::Number(0.0));
+        if data.grid.len() < columns {
+            ensure_grid(&mut data, columns);
+        }
         for (column, width) in data.grid.iter_mut().zip(widths_twips) {
             *column = Any::Number(*width);
         }
@@ -4723,6 +4725,26 @@ mod tests {
         let grid = table_value(&all).1;
         assert_eq!(grid[0].as_f64(), Some(700.0));
         assert_eq!(grid[1].as_f64(), Some(widths[1]));
+    }
+
+    #[test]
+    fn widths_for_the_first_columns_leave_no_later_column_without_one() {
+        let doc = EditingDoc::new(74);
+        let body = "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/></w:tblPr><w:tr>\
+                    <w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(body).bytes()).unwrap();
+        let table = TableLocator::new("body", 0);
+        {
+            let mut txn = doc.transact_for(&direct());
+            let (_, node, _) = table_at(&txn, &table).unwrap();
+            let mut data = read_table(&node, &txn).unwrap();
+            data.grid.clear();
+            write_table(&mut txn, &node, &data);
+        }
+        doc.set_column_widths(&direct(), &table, &[700.0]).unwrap();
+        let value = table_value(&doc);
+        assert_eq!(value.1, serde_json::json!([700, 2000]));
+        assert_eq!(value.2[0]["cells"][1]["tcPr"]["width"], 2000.0);
     }
 
     #[test]
