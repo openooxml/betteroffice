@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use docx_parse::paragraph_patch::DonorV1;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::branch::{Branch, BranchID};
 use yrs::types::text::YChange;
 use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
@@ -366,7 +365,7 @@ impl Provenance {
 }
 
 pub(crate) fn state_digest(txn: &impl ReadTxn) -> [u8; CHECKSUM_BYTES] {
-    Sha256::digest(crate::deterministic::encode_state_as_update_v1(
+    crate::sha256::digest(crate::deterministic::encode_state_as_update_v1(
         txn,
         &StateVector::default(),
     ))
@@ -1302,7 +1301,7 @@ impl EditingDoc {
         proof.outgoing = Some(Outgoing {
             epoch: self.committed_epoch(),
             base,
-            digest: Sha256::digest(update).into(),
+            digest: crate::sha256::digest(update).into(),
         });
     }
 
@@ -1346,7 +1345,7 @@ impl EditingDoc {
         if txn.has_missing_updates() {
             return Vec::new();
         }
-        let digest = Sha256::digest(bytes).into();
+        let digest = crate::sha256::digest(bytes).into();
         let base = match base {
             Some(base) if base.len() <= OPENING_BYTES => {
                 let Ok(vector) = StateVector::decode_v1(base) else {
@@ -1469,7 +1468,7 @@ fn encode_sidecar(
             entries,
         };
         serde_json::to_writer(&mut bytes, &sidecar).ok()?;
-        let checksum = Sha256::digest(&bytes);
+        let checksum = crate::sha256::digest(&bytes);
         bytes.extend_from_slice(&checksum);
         Some(bytes)
     };
@@ -1503,12 +1502,12 @@ fn decode_sidecar(txn: &impl ReadTxn, bytes: &[u8], sidecar: &[u8]) -> Option<In
         return None;
     }
     let (data, checksum) = sidecar.split_at(sidecar.len().checked_sub(CHECKSUM_BYTES)?);
-    if data.is_empty() || &Sha256::digest(data)[..] != checksum {
+    if data.is_empty() || &crate::sha256::digest(data)[..] != checksum {
         return None;
     }
     let incoming: Incoming = serde_json::from_slice(&data[1..]).ok()?;
     if generation(txn)?.as_str() != incoming.generation
-        || incoming.digest != <[u8; CHECKSUM_BYTES]>::from(Sha256::digest(bytes))
+        || incoming.digest != <[u8; CHECKSUM_BYTES]>::from(crate::sha256::digest(bytes))
         || txn.store().pending_update().is_some()
         || txn.store().pending_ds().is_some()
         || incoming.entries.iter().any(|(key, entry)| {

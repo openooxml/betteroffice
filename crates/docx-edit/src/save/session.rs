@@ -24,7 +24,6 @@ use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use ooxml_opc::RetainedPackage;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::types::text::YChange;
 use yrs::{Any, Map, Out, ReadTxn, Text, Transact};
 
@@ -1200,7 +1199,7 @@ fn validate_source_options(
     let Some(sources) = &options.source_paragraphs else {
         return Ok(SelectiveBody::default());
     };
-    if !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
+    if !format!("{:x}", crate::sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
         return Err(SessionSaveError::Write(
             "the main document part is not the one the source paragraphs address".to_owned(),
         ));

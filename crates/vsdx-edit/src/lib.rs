@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use sha2::{Digest, Sha256};
 use yrs::updates::decoder::{Decode, Decoder, DecoderV1};
 use yrs::updates::encoder::Encode;
 use yrs::{
@@ -13,6 +12,7 @@ use yrs::{
 
 mod diagram;
 mod model;
+mod sha256;
 mod undo;
 
 #[cfg(feature = "wasm")]
@@ -49,7 +49,7 @@ impl DiagramSession {
             vsdx_parse::parse_vsdx(bytes).map_err(|error| EditError::Parse(error.to_string()))?;
         Self::from_package_with_fingerprint(
             package,
-            format!("{:x}", Sha256::digest(bytes)),
+            format!("{:x}", sha256::digest(bytes)),
             client_id,
         )
     }
@@ -59,7 +59,7 @@ impl DiagramSession {
             serde_json::to_vec(&package).map_err(|error| EditError::Json(error.to_string()))?;
         Self::from_package_with_fingerprint(
             package,
-            format!("{:x}", Sha256::digest(json)),
+            format!("{:x}", sha256::digest(json)),
             client_id,
         )
     }
