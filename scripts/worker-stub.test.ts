@@ -172,7 +172,7 @@ test('a docx build into another directory writes both worker stubs there and non
     () => null,
   )));
   const before = await snapshot();
-  const build = spawnSync(process.execPath, ['x', 'tsup', '--out-dir', out], {
+  const build = spawnSync(process.execPath, ['x', 'tsdown', '--out-dir', out], {
     cwd: docx,
     encoding: 'utf8',
     env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=8192' },

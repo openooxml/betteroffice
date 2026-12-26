@@ -14,7 +14,7 @@ test('rebuilding the fonts package keeps the decoder and still clears stale outp
     writeFileSync(decoder, 'decoder');
     writeFileSync(join(out, 'stale.js'), 'stale');
 
-    const build = spawnSync('bun', ['x', 'tsup', '--out-dir', out], { cwd: fonts, encoding: 'utf8' });
+    const build = spawnSync('bun', ['x', 'tsdown', '--out-dir', out], { cwd: fonts, encoding: 'utf8' });
     if (build.status !== 0) throw new Error(build.stdout + build.stderr);
 
     expect(readFileSync(decoder, 'utf8')).toBe('decoder');

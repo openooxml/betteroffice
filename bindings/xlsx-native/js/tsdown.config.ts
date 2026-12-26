@@ -1,13 +1,15 @@
-import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'tsup';
 import { rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { nativeEnginePlugin } from '../../../scripts/native-engine';
-import { buildWorkerStubs } from '../../../scripts/worker-stub';
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'tsdown';
+import { nativeEngineEsbuildPlugin, nativeEnginePlugin } from '../../../scripts/native-engine.ts';
+import { buildWorkerStubs } from '../../../scripts/worker-stub.ts';
 
 const source = '../../../packages/xlsx';
 const dist = '../dist';
-const external = ['node:*', '@betteroffice/fonts', '@betteroffice/fonts/*', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin', '#session-worker'];
+const fonts = ['@betteroffice/fonts', '@betteroffice/fonts-cjk', '@betteroffice/fonts-intl', '@betteroffice/fonts-latin'];
+const external = ['node:*', /^@betteroffice\/fonts(-cjk|-intl|-latin)?(\/|$)/, '#session-worker'];
+export const esbuildExternal = ['node:*', ...fonts.flatMap((name) => [name, name + '/*']), '#session-worker'];
 const browser = 'throw new Error("@betteroffice/xlsx-native runs on Node.js, Bun and Deno; use @betteroffice/xlsx in browsers");\n';
 
 export default defineConfig({
@@ -23,28 +25,24 @@ export default defineConfig({
     'sessionWorker.missing': `${source}/src/session/sessionWorker.missing.ts`,
   },
   outDir: dist,
+  tsconfig: `${source}/tsconfig.json`,
   format: ['esm'],
+  fixedExtension: false,
   dts: {
+    sourcemap: false,
     compilerOptions: {
       paths: { '#session-worker': [fileURLToPath(new URL('../../../packages/xlsx/src/session/sessionWorker.node.ts', import.meta.url))] },
     },
   },
-  tsconfig: `${source}/tsconfig.json`,
-  splitting: true,
-  external,
   sourcemap: false,
   clean: true,
   treeshake: true,
   minify: true,
-  esbuildPlugins: [nativeEnginePlugin('xlsx')],
-  esbuildOptions(options) {
-    options.chunkNames = 'chunk-[hash]';
-  },
+  external,
+  plugins: [nativeEnginePlugin('xlsx')],
+  outputOptions: { chunkFileNames: 'chunk-[hash].js' },
   onSuccess: async () => {
-    await buildWorkerStubs('xlsx', dist, {
-      plugins: [nativeEnginePlugin('xlsx')],
-      external,
-    });
+    await buildWorkerStubs('xlsx', dist, { plugins: [nativeEngineEsbuildPlugin('xlsx')], external: esbuildExternal });
     await rename(join(dist, 'xlsxSessionWorker.node.js'), join(dist, 'xlsxSessionWorker.node.mjs'));
     await writeFile(join(dist, 'package.json'), JSON.stringify({
       type: 'module',

@@ -139,14 +139,28 @@ export function nativeBuildSource(format: keyof typeof NATIVE_ENGINES, path: str
   return undefined;
 }
 
-/** esbuild plugin linking the native engine and asset modules of a format. */
+/**
+ * Rolldown plugin linking the native engine and asset modules of a format: an engine or asset
+ * module inside the wasm package is replaced by its -native twin at load time.
+ */
 export function nativeEnginePlugin(format: keyof typeof NATIVE_ENGINES) {
+  return {
+    name: 'betteroffice-native-engine',
+    load(id: string) {
+      if (!NATIVE_ENGINE_FILTER.test(id)) return null;
+      return nativeBuildSource(format, id) ?? null;
+    },
+  };
+}
+
+/** esbuild plugin with the same replacement, for the worker-stub bundles esbuild still builds. */
+export function nativeEngineEsbuildPlugin(format: keyof typeof NATIVE_ENGINES) {
   return {
     name: 'betteroffice-native-engine',
     setup(build: PluginBuild) {
       build.onLoad({ filter: NATIVE_ENGINE_FILTER }, ({ path }) => {
         const contents = nativeBuildSource(format, path);
-        return contents === undefined ? undefined : { contents, loader: 'ts' };
+        return contents === undefined ? undefined : { contents, loader: 'ts' as const };
       });
     },
   };
