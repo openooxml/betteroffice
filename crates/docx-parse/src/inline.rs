@@ -1344,6 +1344,10 @@ fn decode_typed_inline(node_type: &str, value: &serde_json::Value) -> Option<Inl
 }
 
 impl InlineNode {
+    pub(crate) fn is_deletion(&self) -> bool {
+        matches!(self, Self::Tracked(change) if change.node_type == "deletion")
+    }
+
     pub(crate) fn has_tracked_control(&self, control: bool, revision: bool) -> bool {
         let (children, control, revision) = match self {
             Self::InlineSdt(sdt) => (&sdt.content, true, revision),

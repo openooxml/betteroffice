@@ -603,7 +603,7 @@ describe.each(PATHS)('$name', (path) => {
   });
 
   describe.each(['footnote', 'endnote'] as const)('%s reference with both marks', (note) => {
-    it('is saved inside its insertion only, without the suggested deletion', async () => {
+    it('is saved inside the suggested deletion inside its insertion', async () => {
       const inserted = shapeOf(note, 'insertion');
       const saved = await path.open(fixture(firstParagraph(wrapped(inserted))), (session) => {
         suggestDeletingReference(session);
@@ -611,9 +611,8 @@ describe.each(PATHS)('$name', (path) => {
       });
       const first = bodyParagraphs(saved)[0] ?? '';
       expect(first).toMatch(new RegExp(
-        `${opening(inserted)}<w:r>${RUN_PROPERTIES}<w:${note}Reference w:id="1"/></w:r></w:ins>`
+        `${opening(inserted)}<w:del [^>]*><w:r>${RUN_PROPERTIES}<w:${note}Reference w:id="1"/></w:r></w:del></w:ins>`
       ));
-      expect(first).not.toMatch(/<w:del\b/);
     });
   });
 });

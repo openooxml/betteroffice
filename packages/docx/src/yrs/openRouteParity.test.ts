@@ -29,22 +29,10 @@ const documents = [
 beforeAll(preloadListWasm, 60_000);
 
 const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
-  'column-break': ['blocks.body:body.length', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text'],
   'crates/betteroffice-docx/tests/corpus/fixtures/wordprocessingml-comprehensive.docx': [
-    'blocks.body:body.length', 'fonts', 'layout', 'paint[].noteAreas[].y', 'paint[].primitives.length',
-  ],
-  'crates/docx-edit/tests/fixtures/compatibility-spacing/break-default.docx': [
-    'blocks.body:body.length', 'layout', 'paint[].primitives.length',
-  ],
-  'crates/docx-edit/tests/fixtures/compatibility-spacing/break-enabled.docx': [
-    'blocks.body:body.length', 'layout', 'paint[].primitives.length',
+    'fonts', 'layout', 'paint[].noteAreas[].y', 'paint[].primitives.length',
   ],
   'crates/docx-edit/tests/fixtures/footnote-anchor.docx': ['fonts', 'layout', 'paint[].noteAreas[].y'],
-  'crates/docx-edit/tests/fixtures/header-footer-reservation/continuous-title-page-at-page-break.docx': [
-    'blocks.body:body.length', 'layout', 'paint[].columnBounds[].x', 'paint[].columnBounds[].y',
-    'paint[].contentBounds.x', 'paint[].contentBounds.y', 'paint[].header.rId', 'paint[].primitives.length',
-    'paint[].sectionId', 'paint[].sectionIndex', 'paint[].sectionPageIndex',
-  ],
   'crates/docx-edit/tests/fixtures/layout-request/request-edges.docx': ['layout', 'paint[].noteAreas[].y'],
   'crates/docx-edit/tests/fixtures/page-fragments/pages.docx': [
     'fonts', 'layout', 'paint[].noteAreas[].height', 'paint[].noteAreas[].y', 'paint[].primitives.length',
@@ -69,14 +57,6 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
   ],
   'normal-latin-mark': ['blocks.body:body[].attrs.defaultFontFamily', 'fonts', 'layout', 'paint[].primitives[].lang'],
   'numbering-restart': ['blocks.body:body[].attrs.listMarker', 'paint[].primitives[].text'],
-  'page-break-alone': ['blocks.body:body.length', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text'],
-  'page-break-before-section': [
-    'blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length', 'paint[].primitives[].text',
-    'paint[].sectionId', 'paint[].sectionIndex', 'paint[].sectionPageIndex',
-  ],
-  'page-break-before-text': [
-    'blocks.body:body.length', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text',
-  ],
   'page-break-in-run': ['blocks.body:body[].sectionMarkIneligible'],
   'picture-bullet': [
     'blocks.body:body[].attrs.leadingInlineBox', 'layout', 'paint[].primitives[].glyphs[].x',
@@ -97,9 +77,6 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
   ],
   'themed-defaults': [
     'blocks.body:body[].attrs.defaultFontSize', 'fonts', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text',
-  ],
-  'two-page-breaks': [
-    'blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length', 'paint[].primitives[].text',
   ],
 };
 

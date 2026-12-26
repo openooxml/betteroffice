@@ -14,7 +14,9 @@ use docx_edit::structured::{
     export_docx_markdown_with_options, export_docx_structured, export_package_structured,
     render_docx_markdown,
 };
-use docx_edit::{EditCtx, EditingDoc, InlineFormatDelta, RawOp, StoryRange, seed_from_docx};
+use docx_edit::{
+    ChangeTarget, EditCtx, EditingDoc, InlineFormatDelta, RawOp, StoryRange, seed_from_docx,
+};
 use fixture::{Package, image, para, run};
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -1957,6 +1959,129 @@ fn page_and_column_breaks_stay_where_the_source_has_them() {
         labels(paragraph(&edited, "0A000001")),
         ["BeforeAfter"],
         "a break deleted in the session is gone"
+    );
+}
+
+#[test]
+fn ordinary_breaks_stay_in_place_beside_nested_deleted_breaks() {
+    let column_break = r#"<w:r><w:br w:type="column"/></w:r>"#;
+    let nested_page = format!(
+        r#"<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">{}</w:del></w:ins>"#,
+        page_break()
+    );
+    let nested_column = format!(
+        r#"<w:ins w:id="14" w:author="Alice"><w:del w:id="15" w:author="Bob">{column_break}</w:del></w:ins>"#
+    );
+    let control_nested = format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="16"/></w:sdtPr><w:sdtContent>{}{nested_page}{}</w:sdtContent></w:sdt>"#,
+        run("In"),
+        run("Sdt")
+    );
+    let xml = [
+        para(
+            "0A000011",
+            &format!("{}{}{}{nested_page}", run("A"), page_break(), run("B")),
+        ),
+        para(
+            "0A000012",
+            &format!("{}{column_break}{}{nested_column}", run("A"), run("B")),
+        ),
+        para(
+            "0A000013",
+            &format!("{}{}{}{control_nested}", run("X"), page_break(), run("Y")),
+        ),
+        para("0A000014", &run("End")),
+    ]
+    .concat();
+    let bytes = Package::new(&xml).bytes();
+    let doc = open(&bytes);
+    for content in [
+        export(&bytes, &options(RevisionView::Markup)),
+        doc.export_structured(&options(RevisionView::Markup))
+            .unwrap()
+            .content,
+    ] {
+        assert_eq!(
+            labels(paragraph(&content, "0A000011")),
+            ["A", "<Page>", "B", "<Page>"]
+        );
+        let page_inlines = inlines(paragraph(&content, "0A000011"));
+        assert!(page_inlines[1].revisions.is_empty());
+        assert_eq!(
+            page_inlines[3]
+                .revisions
+                .iter()
+                .map(|revision| (revision.kind, revision.author.as_deref()))
+                .collect::<Vec<_>>(),
+            [(RevisionKind::Deletion, Some("Bob"))]
+        );
+        assert_eq!(
+            labels(paragraph(&content, "0A000012")),
+            ["A", "<Column>", "B", "<Column>"]
+        );
+        assert_eq!(
+            control_tree(inlines(paragraph(&content, "0A000013"))),
+            ["X", "<Page>", "Y", "[In <Page> Sdt]"]
+        );
+        assert!(
+            body(&content)
+                .iter()
+                .all(|block| !matches!(block.content, BlockKind::Break { .. })),
+            "ordinary and nested deleted breaks do not spill after their paragraphs"
+        );
+    }
+    for content in [
+        export(&bytes, &options(RevisionView::Accepted)),
+        doc.export_structured(&options(RevisionView::Accepted))
+            .unwrap()
+            .content,
+    ] {
+        assert_eq!(
+            labels(paragraph(&content, "0A000011")),
+            ["A", "<Page>", "B"]
+        );
+        assert_eq!(
+            labels(paragraph(&content, "0A000012")),
+            ["A", "<Column>", "B"]
+        );
+        assert_eq!(
+            control_tree(inlines(paragraph(&content, "0A000013"))),
+            ["X", "<Page>", "Y", "[InSdt]"]
+        );
+        assert!(
+            body(&content)
+                .iter()
+                .all(|block| !matches!(block.content, BlockKind::Break { .. })),
+            "accepted view keeps ordinary breaks inline and drops deleted breaks"
+        );
+    }
+    doc.accept_change(
+        &EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+        &ChangeTarget::Revision("13".to_owned()),
+    )
+    .unwrap();
+    doc.accept_change(
+        &EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+        &ChangeTarget::Revision("15".to_owned()),
+    )
+    .unwrap();
+    let after_accept = doc
+        .export_structured(&options(RevisionView::Markup))
+        .unwrap()
+        .content;
+    assert_eq!(
+        labels(paragraph(&after_accept, "0A000011")),
+        ["A", "<Page>", "B"]
+    );
+    assert_eq!(
+        labels(paragraph(&after_accept, "0A000012")),
+        ["A", "<Column>", "B"]
+    );
+    assert!(
+        body(&after_accept)
+            .iter()
+            .all(|block| !matches!(block.content, BlockKind::Break { .. })),
+        "accepting nested deleted breaks drops them cleanly while keeping ordinary breaks in place"
     );
 }
 

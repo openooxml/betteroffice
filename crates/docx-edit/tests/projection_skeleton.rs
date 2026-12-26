@@ -194,6 +194,32 @@ fn projects_source_and_session_revisions_as_tracked_wrappers() {
     );
 }
 
+#[test]
+fn projects_a_deletion_inside_another_reviewers_insertion() {
+    let doc = seeded(
+        r#"<w:p w14:paraId="00000031"><w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:rPr><w:b/></w:rPr><w:delText>bold </w:delText></w:r><w:r><w:delText>struck</w:delText></w:r></w:del></w:ins></w:p>"#,
+    );
+    let projection = doc.project_document(&ProjectionInput::default()).unwrap();
+    let [ParagraphContent::Tracked(outer)] = paragraph(&body(&projection)[0]).content.as_slice()
+    else {
+        panic!("expected an insertion");
+    };
+    let [InlineNode::Tracked(inner)] = outer.content.as_slice() else {
+        panic!("expected a single nested deletion");
+    };
+    assert_eq!(outer.node_type, "insertion");
+    assert_eq!(outer.info.author, "Alice");
+    assert_eq!(inner.node_type, "deletion");
+    assert_eq!(inner.info.author, "Bob");
+    assert_eq!(inner.info.id, 13.0);
+    assert_eq!(inner.content.len(), 2);
+    let plain = seeded(
+        r#"<w:p w14:paraId="00000031"><w:r><w:rPr><w:b/></w:rPr><w:t>bold </w:t></w:r><w:r><w:t>struck</w:t></w:r></w:p>"#,
+    );
+    let baseline = plain.project_document(&ProjectionInput::default()).unwrap();
+    assert_eq!(projection.deferred, baseline.deferred);
+}
+
 const REVISION_41_1_PLACEHOLDER: u64 = 7_265_403_427_571_727;
 
 fn suggested_insertion(body: &str) -> EditingDoc {

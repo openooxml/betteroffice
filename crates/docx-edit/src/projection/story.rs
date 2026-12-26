@@ -524,22 +524,42 @@ fn lower_items(
                             None,
                         ));
                     }
-                    let runs = slices
+                    let mut runs = slices
                         .into_iter()
                         .map(|(text, source)| {
                             runs::make_run(context, &story.state, attrs, &text, &mark, source)
                                 .map(InlineNode::Run)
                         })
                         .collect::<Result<Vec<_>, _>>()?;
+                    if has_mark(item, "ins") && has_mark(item, "del") {
+                        if node_type == "insertion"
+                            && let Some(("deletion", info)) =
+                                revision_mark(context, story, item, "del", "deletion")
+                        {
+                            runs = vec![InlineNode::Tracked(Box::new(TrackedInline {
+                                node_type: "deletion".to_owned(),
+                                info,
+                                content: runs,
+                            }))];
+                        } else {
+                            story.defer_here(ProjectionFamily::Markers, "del");
+                        }
+                    }
                     match content.last_mut() {
                         Some(ParagraphContent::Tracked(previous))
                             if previous.node_type == node_type
-                                && (previous.info.id == info.id
-                                    || previous.info.id.to_bits() == info.id.to_bits())
-                                && previous.info.author == info.author
-                                && previous.info.date == info.date =>
+                                && same_revision(&previous.info, &info) =>
                         {
-                            previous.content.extend(runs);
+                            if let (Some(InlineNode::Tracked(last)), [InlineNode::Tracked(first)]) =
+                                (previous.content.last_mut(), runs.as_mut_slice())
+                                && last.node_type == "deletion"
+                                && first.node_type == "deletion"
+                                && same_revision(&last.info, &first.info)
+                            {
+                                last.content.append(&mut first.content);
+                            } else {
+                                previous.content.extend(runs);
+                            }
                         }
                         _ => content.push(ParagraphContent::Tracked(TrackedInline {
                             node_type: node_type.to_owned(),
@@ -679,8 +699,11 @@ fn lower_items(
     Ok(content)
 }
 
-/// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
-/// a deletion inside an insertion is deferred.
+fn same_revision(a: &TrackedChangeInfo, b: &TrackedChangeInfo) -> bool {
+    (a.id == b.id || a.id.to_bits() == b.id.to_bits()) && a.author == b.author && a.date == b.date
+}
+
+/// The outer revision of a text segment.
 fn tracked_mark(
     context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
@@ -696,12 +719,19 @@ fn tracked_mark(
         (false, true) => ("del", "deletion"),
         _ => return None,
     };
+    revision_mark(context, story, item, key, kind)
+}
+
+fn revision_mark(
+    context: &mut ProjectionContext<'_, '_>,
+    story: &mut StoryPosition<'_>,
+    item: &StorySegment,
+    key: &str,
+    kind: &'static str,
+) -> Option<(&'static str, TrackedChangeInfo)> {
     let stamp = item.attributes.get(key);
     if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
         return None;
-    }
-    if key == "ins" && has_mark(item, "del") {
-        story.defer_here(ProjectionFamily::Markers, "del");
     }
     let Some(Any::Map(value)) = stamp else {
         return None;

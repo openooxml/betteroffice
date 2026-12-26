@@ -4343,7 +4343,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
                         "insertion" | "deletion" | "moveFrom" | "moveTo"
                     ) {
                         let previous = std::mem::replace(&mut self.in_revision, true);
-                        self.tracked(&change.content)?;
+                        self.tracked(change)?;
                         self.in_revision = previous;
                     }
                 }
@@ -4353,14 +4353,17 @@ impl<'a> SelectiveParagraphIndex<'a> {
         Some(())
     }
 
-    fn tracked(&mut self, content: &[InlineNode]) -> Option<()> {
-        for item in content {
+    fn tracked(&mut self, change: &crate::paragraph::TrackedInline) -> Option<()> {
+        for item in &change.content {
             match item {
                 _ if self.in_control => self.inline(item)?,
                 InlineNode::Run(run) => self.run(run)?,
                 InlineNode::Hyperlink(link) => self.hyperlink(link)?,
                 InlineNode::InlineSdt(_) => self.inline(item)?,
-                InlineNode::Tracked(_) if item.has_tracked_control(false, true) => {
+                InlineNode::Tracked(_)
+                    if (change.node_type == "insertion" && item.is_deletion())
+                        || item.has_tracked_control(false, true) =>
+                {
                     self.inline(item)?
                 }
                 _ => {}
@@ -4415,7 +4418,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
             }
             InlineNode::Tracked(change) => {
                 let previous = std::mem::replace(&mut self.in_revision, true);
-                self.tracked(&change.content)?;
+                self.tracked(change)?;
                 self.in_revision = previous;
                 Some(())
             }

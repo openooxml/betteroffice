@@ -1295,7 +1295,11 @@ function trackedToUnits(
       opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
-    } else if (inControl || child.type === 'inlineSdt' || hasTrackedControlContent(child)) {
+    } else if (
+      inControl || child.type === 'inlineSdt' ||
+      (content.type === 'insertion' && child.type === 'deletion') ||
+      hasTrackedControlContent(child)
+    ) {
       const nested = inlineContainerUnits(child, styleFormatting, styleResolver, opaqueSequences, inControl);
       const attrs = marksToYrsAttrs([mark]);
       units.push(...nested.map((unit) => ({
@@ -1766,54 +1770,115 @@ function paragraphUnits(
   return { units, commentMarks, rawMarks, ppr: paraAttrsToPpr(attrs), opaqueSequences };
 }
 
-type ParagraphToken = 'pageBreak' | 'visible';
+interface FlowToken {
+  kind: 'pageBreak' | 'columnBreak' | 'visible';
+  marks: readonly MarkDescriptor[];
+}
 
-function runTokens(run: Run, tokens: ParagraphToken[]): void {
+function pushTrackedMark(
+  marks: readonly MarkDescriptor[],
+  marker: MarkDescriptor
+): MarkDescriptor[] {
+  const index = marks.findIndex((mark) => mark.name === marker.name);
+  if (index < 0) return [...marks, marker];
+  const copy = [...marks];
+  copy[index] = marker;
+  return copy;
+}
+
+function runTokens(run: Run, marks: readonly MarkDescriptor[], tokens: FlowToken[]): void {
   for (const content of run.content) {
-    if (content.type === 'break' && content.breakType === 'page') tokens.push('pageBreak');
-    else if (content.type !== 'text' || content.text.length > 0) tokens.push('visible');
+    if (content.type === 'break' && (content.breakType === 'page' || content.breakType === 'column')) {
+      tokens.push({
+        kind: content.breakType === 'column' ? 'columnBreak' : 'pageBreak',
+        marks,
+      });
+    } else if (content.type !== 'text' || content.text.length > 0) {
+      tokens.push({ kind: 'visible', marks: [] });
+    }
   }
 }
 
-function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphToken[]): void {
+function inlineTokens(
+  content: readonly ParagraphContent[],
+  tokens: FlowToken[],
+  inControl = false,
+  marks: readonly MarkDescriptor[] = []
+): void {
   for (const item of content) {
-    if (item.type === 'run') runTokens(item, tokens);
+    if (item.type === 'run') runTokens(item, marks, tokens);
     else if (item.type === 'hyperlink') {
-      for (const child of item.children) if (child.type === 'run') runTokens(child, tokens);
+      for (const child of item.children) if (child.type === 'run') runTokens(child, marks, tokens);
     } else if (item.type === 'simpleField') {
-      for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
+      for (const child of item.content) if (child.type === 'run') runTokens(child, marks, tokens);
     } else if (item.type === 'complexField') {
-      for (const child of [...item.fieldCode, ...item.fieldResult]) runTokens(child, tokens);
-    } else if (item.type === 'inlineSdt') inlineTokens(item.content as ParagraphContent[], tokens);
-    else if (
+      for (const child of [...item.fieldCode, ...item.fieldResult]) runTokens(child, marks, tokens);
+    } else if (item.type === 'inlineSdt') {
+      inlineTokens(item.content as ParagraphContent[], tokens, true, marks);
+    } else if (
       item.type === 'insertion' ||
       item.type === 'deletion' ||
       item.type === 'moveFrom' ||
       item.type === 'moveTo'
     ) {
-      for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
-    } else if (item.type === 'mathEquation') tokens.push('visible');
+      const kind = item.type === 'insertion' || item.type === 'moveTo' ? 'insertion' : 'deletion';
+      const marker = trackedMark(item.info, kind, item.type === 'moveFrom' || item.type === 'moveTo');
+      const nestedMarks = pushTrackedMark(marks, marker);
+      for (const child of item.content) {
+        if (child.type === 'run') runTokens(child, nestedMarks, tokens);
+        else if (
+          inControl ||
+          child.type === 'inlineSdt' ||
+          (item.type === 'insertion' && child.type === 'deletion') ||
+          hasTrackedControlContent(child)
+        ) {
+          inlineTokens([child as ParagraphContent], tokens, inControl, nestedMarks);
+        }
+      }
+    } else if (item.type === 'mathEquation') tokens.push({ kind: 'visible', marks: [] });
   }
 }
 
 function paragraphStartsWithPageBreak(paragraph: Paragraph): boolean {
-  const tokens: ParagraphToken[] = [];
+  const tokens: FlowToken[] = [];
   inlineTokens(paragraph.content, tokens);
-  return tokens[0] === 'pageBreak';
+  const first = tokens[0];
+  return (
+    first?.kind === 'pageBreak' &&
+    first.marks.length === 0 &&
+    tokens.some((token) => token.kind === 'visible')
+  );
 }
 
-function paragraphHasNonLeadingPageBreak(paragraph: Paragraph): boolean {
-  const tokens: ParagraphToken[] = [];
+function lastColumnBreakSplit(tokens: readonly FlowToken[]): number {
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    if (tokens[index]!.kind === 'columnBreak') return index + 1;
+  }
+  return 0;
+}
+
+function paragraphFlowBreaks(paragraph: Paragraph): { leading: FlowToken[]; trailing: FlowToken[] } {
+  const tokens: FlowToken[] = [];
   inlineTokens(paragraph.content, tokens);
-  let leading = false;
+  if (!tokens.some((token) => token.kind === 'visible')) {
+    const split = lastColumnBreakSplit(tokens);
+    return { leading: tokens.slice(0, split), trailing: tokens.slice(split) };
+  }
+  let leading: FlowToken | null = null;
+  const trailing: FlowToken[] = [];
   let visible = false;
   for (const token of tokens) {
-    if (token === 'pageBreak') {
-      if (visible || leading) return true;
-      leading = true;
-    } else visible = true;
+    if (token.kind === 'pageBreak' || token.kind === 'columnBreak') {
+      if (visible || leading !== null) trailing.push(token);
+      else leading = token;
+    } else {
+      visible = true;
+    }
   }
-  return false;
+  return {
+    leading: leading && (leading.kind === 'columnBreak' || leading.marks.length > 0) ? [leading] : [],
+    trailing,
+  };
 }
 
 
@@ -2438,6 +2503,12 @@ function visitStory(
     const blockId = takeBlockId(cursor, storyId, block);
     if (blockId === null) continue;
     if (block.type === 'paragraph') {
+      const flowBreaks = options.includePageBreaks ? paragraphFlowBreaks(block) : null;
+      if (flowBreaks) {
+        for (const token of flowBreaks.leading) {
+          plan.units.push(embedUnit(token.kind, {}, token.marks));
+        }
+      }
       const paragraph = paragraphUnits(
         block,
         context.styleResolver,
@@ -2472,8 +2543,10 @@ function visitStory(
           paraId: blockId,
         })
       );
-      if (options.includePageBreaks && paragraphHasNonLeadingPageBreak(block)) {
-        plan.units.push(embedUnit('pageBreak', {}));
+      if (flowBreaks) {
+        for (const token of flowBreaks.trailing) {
+          plan.units.push(embedUnit(token.kind, {}, token.marks));
+        }
       }
       lastKind = 'paragraph';
       continue;

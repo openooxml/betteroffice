@@ -5114,8 +5114,15 @@ mod tests {
                 crate::seed::parse_docx_leading_blocks(&bytes, leading).unwrap();
             snapshot(envelope, Some(&parts), &options, end.as_ref()).unwrap()
         };
-        let (whole, part) = (export(100), export(2));
-        assert!(!whole.past_end && !part.past_end && export(1).past_end);
+        let (whole, part) = (export(100), export(3));
+        assert!(!whole.past_end && !part.past_end && export(2).past_end);
+        assert_eq!(
+            serde_json::to_string(&whole.structure)
+                .unwrap()
+                .matches(r#""breakType":"page""#)
+                .count(),
+            3
+        );
         assert!(part.structure.truncated);
         assert_eq!(part.structure, whole.structure);
     }
