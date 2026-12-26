@@ -55,6 +55,8 @@ export interface TableContextInfo {
   columnCount?: number;
   hasMultiCellSelection?: boolean;
   canSplitCell?: boolean;
+  headerRows?: number;
+  selectedRows?: { first: number; last: number };
   rowSpan?: number;
   columnSpan?: number;
   cellBorderColor?: ColorValue;

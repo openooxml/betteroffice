@@ -1223,6 +1223,15 @@ export function wrapSession(
           )
       );
     },
+    setTableHeaderRows: (table, count) => {
+      ensureUndo(table.story);
+      return mutate(
+        () =>
+          markReceiptStories(
+            JSON.parse(session.set_table_header_rows(JSON.stringify(table), count)) as YrsTableReceipt
+          )
+      );
+    },
     setTableWidth: (table, widthTwips) => {
       ensureUndo(table.story);
       return mutate(

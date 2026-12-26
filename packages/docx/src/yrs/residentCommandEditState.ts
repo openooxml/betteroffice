@@ -1,7 +1,7 @@
 import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
-import { tableAnchors, type TablePayload } from './storyPlainText';
+import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
   DocxCommandTableContext,
   DocxEditState,
@@ -110,6 +110,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const headerRows = leadingHeaderRows(payload);
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -118,6 +119,8 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     hasMultiCellSelection: multiCell,
     ...(multiCell && selected ? { cells: { anchor: { ...selected.anchor }, head: { ...selected.head } } } : {}),
     canSplitCell: true,
+    ...(headerRows ? { headerRows } : {}),
+    selectedRows: selectedTableRows(anchors, sameTable && selected ? selected : { anchor: focused, head: focused }),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
     ...(cellBorderColor ? { cellBorderColor } : {}),

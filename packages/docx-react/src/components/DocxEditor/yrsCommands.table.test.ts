@@ -7,6 +7,7 @@ import {
   currentYrsSplitCellConfig,
   currentYrsTableContext,
   currentYrsTableProperties,
+  toggledHeaderRows,
   yrsCellLocFromStory,
   yrsCellStory,
   yrsTableSelectionStories,
@@ -85,6 +86,28 @@ test('table state reads its own table, not the whole story', async () => {
     story,
   ]);
   expect(wholeStoryReads).toBe(0);
+});
+
+test('the header row toggle covers every row of a merged cell', async () => {
+  const session = await createYrsSession();
+  sessions.push(session);
+  const { paraId } = session.createStory('body', 'before');
+  const { table } = session.insertTable({ story: 'body', paraId, offset: 0 }, 4, 3);
+  const at = (row: number, column: number) => ({ ...table, row, column });
+  session.mergeCells({ anchor: at(0, 0), head: at(1, 0) });
+  session.mergeCells({ anchor: at(1, 1), head: at(2, 1) });
+  const select = (anchor: ReturnType<typeof at>, head = anchor) => {
+    const story = yrsCellStory(session, head)!;
+    session.setSelection({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 });
+    session.setCellSelection({ anchor, head });
+    return currentYrsTableContext(session)!;
+  };
+  expect(toggledHeaderRows(select(at(0, 2)))).toBe(1);
+  expect(toggledHeaderRows(select(at(0, 0)))).toBe(2);
+  expect(select(at(0, 1), at(0, 2)).selectedRows).toEqual({ first: 0, last: 0 });
+  expect(select(at(0, 0), at(0, 1)).selectedRows).toEqual({ first: 0, last: 2 });
+  session.setTableHeaderRows(table, 2);
+  expect(toggledHeaderRows(select(at(0, 0)))).toBe(0);
 });
 
 test('cell locations read the cells an edit created', () => {

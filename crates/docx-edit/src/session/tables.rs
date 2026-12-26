@@ -205,6 +205,16 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn set_table_header_rows(&self, table_json: &str, count: u32) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .set_table_header_rows(&EditCtx::local("", ""), &table, count)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
     pub fn set_table_width(&self, table_json: &str, width_twips: f64) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         let receipt = self

@@ -20,6 +20,8 @@ export interface TablePayload {
     grid?: unknown[];
     rows: TablePayloadRow[];
 }
+/** @internal How many leading rows repeat on every page the table runs onto. */
+export declare function leadingHeaderRows(payload: TablePayload): number;
 /** @internal */
 export interface TableCellAnchor {
     row: number;
@@ -28,6 +30,20 @@ export interface TableCellAnchor {
     colspan: number;
     story: string;
 }
+/** @internal The rows a cell selection covers, including all of every merged cell it touches. */
+export declare function selectedTableRows(anchors: TableCellAnchor[], { anchor, head }: {
+    anchor: {
+        row: number;
+        column: number;
+    };
+    head: {
+        row: number;
+        column: number;
+    };
+}): {
+    first: number;
+    last: number;
+};
 /** Plain text of one non-table embed; tables use {@link tablePlainText}. @internal */
 export declare function embedPlainText(reader: PlainTextReader, kind: string, payload: Record<string, unknown>): string;
 /** Tab-separated rows, without grid padding for oversized blocks. @internal */

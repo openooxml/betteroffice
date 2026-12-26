@@ -3405,6 +3405,44 @@ impl EditingDoc {
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
+    /// Repeats the first `count` rows at the top of every page the table runs
+    /// onto (`w:tblHeader`) and stops every other row repeating.
+    pub fn set_table_header_rows(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        count: u32,
+    ) -> OpResult<TableReceipt> {
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let count = count as usize;
+        if count > data.rows.len() {
+            return Err(invalid(format!(
+                "{count} header rows exceed the table's {} rows",
+                data.rows.len()
+            )));
+        }
+        let mut changed = false;
+        for (index, row) in data.rows.iter_mut().enumerate() {
+            let header = index < count;
+            if matches!(row.tr_pr.get("isHeader"), Some(Any::Bool(true))) != header {
+                row.tr_pr.insert("isHeader".to_owned(), Any::Bool(header));
+                changed = true;
+            }
+        }
+        if changed {
+            write_table(&mut txn, &table, &data);
+        }
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
     /// Sets the table-wide preferred width in twips (`tblPr.widthType = dxa`).
     pub fn set_table_width(
         &self,
@@ -4495,6 +4533,26 @@ mod tests {
         );
         let (_, _, rows) = table_value(&doc);
         assert_eq!(rows[0]["trPr"]["height"].as_f64(), Some(400.0));
+    }
+
+    #[test]
+    fn set_table_header_rows_marks_only_the_leading_rows() {
+        let doc = seed_table();
+        let table = TableLocator::new("body", 0);
+        let headers = |doc: &EditingDoc| {
+            let (_, _, rows) = table_value(doc);
+            [0, 1].map(|row: usize| rows[row]["trPr"]["isHeader"] == true)
+        };
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(headers(&doc), [true, false]);
+        let state = doc.encode_state_as_update_v1();
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(doc.encode_state_as_update_v1(), state);
+        doc.set_table_header_rows(&direct(), &table, 2).unwrap();
+        assert_eq!(headers(&doc), [true, true]);
+        assert!(doc.set_table_header_rows(&direct(), &table, 3).is_err());
+        doc.set_table_header_rows(&direct(), &table, 0).unwrap();
+        assert_eq!(headers(&doc), [false, false]);
     }
 
     #[test]

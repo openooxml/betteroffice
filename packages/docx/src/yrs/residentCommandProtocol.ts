@@ -79,6 +79,10 @@ export interface DocxCommandTableContext {
   /** The selected cells, when more than one is selected. */
   cells?: YrsTableRange;
   canSplitCell: boolean;
+  /** How many leading rows repeat on every page. */
+  headerRows?: number;
+  /** The first and last selected row, including all of every merged cell the selection touches. */
+  selectedRows?: { first: number; last: number };
   rowSpan?: number;
   columnSpan?: number;
   justification?: string;
@@ -380,6 +384,8 @@ export interface DocxCommandPayloads {
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
+  /** Repeats the first `count` rows of the selected table on every page. */
+  setTableHeaderRows: DocxSelectionIntent & { count: number };
   setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };
