@@ -27,7 +27,7 @@ use crate::target::{
 };
 use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, MAX_UPDATE_BYTES, ShapeKind,
-    ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TextStyle, TextStylePatch,
+    ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TableDraft, TextStyle, TextStylePatch,
 };
 
 const MAX_STEPS: usize = 128;
@@ -298,6 +298,11 @@ pub enum EditStep {
         target: ShapeTarget,
         adjustments: BTreeMap<String, f64>,
     },
+    /// Adds a table on top of the slide's shapes; its receipt targets the new shape.
+    AddTable {
+        target: SlideTarget,
+        draft: TableDraft,
+    },
     /// Clockwise degrees around the shape's center.
     SetShapeRotation { target: ShapeTarget, degrees: f64 },
 }
@@ -313,6 +318,9 @@ impl EditStep {
             Self::InsertText { text, .. }
             | Self::ReplaceText { text, .. }
             | Self::SetSlideNotes { text, .. } => units(text),
+            Self::AddTable { draft, .. } => {
+                draft.cells.iter().flatten().map(|text| units(text)).sum()
+            }
             _ => 0,
         }
     }
@@ -571,6 +579,7 @@ enum Effect {
     Fill(Option<String>),
     Stroke(ShapeStroke),
     Adjust(BTreeMap<String, f64>),
+    Table(Box<TableDraft>),
     Rotation(f64),
 }
 
@@ -740,6 +749,7 @@ impl Plan {
 struct Staged {
     stage: DeckSession,
     update: Update,
+    added: Vec<(u32, String)>,
 }
 
 fn unsupported(message: impl Into<String>, target: &EditTarget) -> EditFailure {
@@ -1427,6 +1437,24 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
                 effect,
             ))
         }
+        EditStep::AddTable { target, draft } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            crate::table::validate_draft(draft).map_err(|error| invalid(error, &requested))?;
+            Ok(Planned {
+                index,
+                target: requested,
+                slide_id: slide.id.clone(),
+                shape_id: None,
+                story_id: None,
+                claims: Vec::new(),
+                paragraphs: Vec::new(),
+                exclusive: false,
+                property: None,
+                effect: Some(Effect::Table(Box::new(draft.clone()))),
+                location: Location::Target,
+            })
+        }
         EditStep::SetShapeRotation { target, degrees } => {
             let requested = EditTarget::Shape(target.clone());
             let shape = top_level_shape(deck, target, &requested)?;
@@ -1460,10 +1488,12 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
 }
 
 /// Runs the plan on `stage`: effects that keep offsets first, then text changes from the end
-/// of each story backwards, so every captured offset stays valid when its step runs.
-fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
+/// of each story backwards, so every captured offset stays valid when its step runs. Returns the
+/// shapes that steps added.
+fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<Vec<(u32, String)>> {
     let context = EditCtx::local("batch");
-    let run = |planned: &Planned| -> EditResult<()> {
+    let mut added = Vec::new();
+    let mut run = |planned: &Planned| -> EditResult<()> {
         let slide = planned.slide_id.as_str();
         let shape = planned.shape_id.as_deref().unwrap_or_default();
         let story = planned.story_id.as_deref().unwrap_or_default();
@@ -1515,6 +1545,12 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             Some(Effect::Adjust(adjustments)) => {
                 stage.set_shape_adjust(&context, slide, shape, adjustments)?;
             }
+            Some(Effect::Table(draft)) => {
+                added.push((
+                    planned.index,
+                    stage.add_table(&context, slide, draft)?.shape_id,
+                ));
+            }
             Some(Effect::Rotation(degrees)) => {
                 stage.set_shape_rotation(&context, slide, shape, *degrees)?;
             }
@@ -1531,7 +1567,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             EditError::InvalidState(format!("staged step {} failed: {error}", planned.index))
         })?;
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Receipts in request order; unapplied receipts keep their pre-batch targets.
@@ -1669,7 +1705,7 @@ impl DeckSession {
         }
         let base_state = self.doc.transact().state_vector();
         let stage = self.stage()?;
-        execute(&stage, &plan.steps)?;
+        let added = execute(&stage, &plan.steps)?;
         let staged = match stage.validated_snapshot() {
             Ok(staged) => staged,
             Err(error) => {
@@ -1713,7 +1749,11 @@ impl DeckSession {
             );
         }
         self.rehearse(&base, &bytes, &stage, &staged)?;
-        Ok(Ok(Some(Staged { stage, update })))
+        Ok(Ok(Some(Staged {
+            stage,
+            update,
+            added,
+        })))
     }
 
     fn check_commit(&self, plan: &Plan) -> Result<(), EditRefusal> {
@@ -1767,7 +1807,7 @@ impl DeckSession {
     /// failures come back as an [`EditRefusal`] with the deck, history and id allocation
     /// untouched; `Err` means an internal failure. An applied batch commits one transaction.
     pub fn apply_edits(&self, request: &EditRequest) -> EditResult<EditOutcome> {
-        let plan = match self.plan(request)? {
+        let mut plan = match self.plan(request)? {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -1791,6 +1831,13 @@ impl DeckSession {
             EditHistory::None => Adoption::Untracked,
         };
         self.adopt(&staged.stage, staged.update, adoption)?;
+        for (index, shape_id) in staged.added {
+            let planned = &mut plan.steps[index as usize];
+            planned.target = EditTarget::Shape(ShapeTarget {
+                slide_id: planned.slide_id.clone(),
+                shape_id,
+            });
+        }
         Ok(Ok(plan.application(true, self.version())))
     }
 }

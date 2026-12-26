@@ -1,0 +1,375 @@
+use pptx_edit::{
+    DeckSession, EditCtx, EditError, EditOutcome, EditRequest, EditTarget, ProposalEdit,
+    ProposalRequest, ShapeRect, ShapeSnapshot, TableDraft, TableInsertPosition, TextStyle,
+    TextStylePatch,
+};
+use pptx_parse::{GraphicFrameData, Table};
+use serde_json::{Value, json};
+
+const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+const STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
+const RECT: ShapeRect = ShapeRect {
+    x: 100_000,
+    y: 200_000,
+    width: 4_000_000,
+    height: 1_000_001,
+};
+
+fn draft() -> TableDraft {
+    TableDraft {
+        name: "Sales".into(),
+        rect: RECT,
+        rows: 2,
+        columns: 3,
+        cells: vec![
+            vec!["Region".into(), "Q1 & Q2".into(), "Q3".into()],
+            vec!["North".into()],
+        ],
+    }
+}
+
+fn local() -> EditCtx {
+    EditCtx::local("test")
+}
+
+fn open(client_id: u64) -> (DeckSession, String) {
+    let deck = DeckSession::open(DECK, client_id).unwrap();
+    let slide = deck.snapshot().unwrap().slides[0].id.clone();
+    (deck, slide)
+}
+
+fn last(deck: &DeckSession, slide: usize) -> ShapeSnapshot {
+    let snapshot = deck.snapshot().unwrap();
+    snapshot.slides[slide].shapes.last().unwrap().clone()
+}
+
+fn table(shape: &ShapeSnapshot) -> &Table {
+    match &shape.graphic {
+        Some(GraphicFrameData::Table(table)) => table,
+        other => panic!("not a table: {other:?}"),
+    }
+}
+
+fn texts(shape: &ShapeSnapshot) -> Vec<String> {
+    shape
+        .text_stories
+        .iter()
+        .map(|story| {
+            let runs = |paragraph: &pptx_edit::ParagraphSnapshot| {
+                paragraph.runs.iter().map(|run| run.text.clone()).collect()
+            };
+            story
+                .paragraphs
+                .iter()
+                .map(runs)
+                .collect::<Vec<String>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+fn slide_xml(bytes: &[u8], number: usize) -> String {
+    let path = format!("ppt/slides/slide{number}.xml");
+    let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+    let (_, xml) = parts.into_iter().find(|(name, _)| *name == path).unwrap();
+    String::from_utf8(xml).unwrap()
+}
+
+fn edit(deck: &DeckSession, steps: Value) -> EditOutcome {
+    let request: EditRequest =
+        serde_json::from_value(json!({"expectVersion": deck.version(), "steps": steps})).unwrap();
+    deck.apply_edits(&request).unwrap()
+}
+
+#[test]
+fn a_new_table_saves_and_reopens_the_same() {
+    let (deck, slide) = open(901);
+    let receipt = deck.add_table(&local(), &slide, &draft()).unwrap();
+    let added = last(&deck, 0);
+    assert_eq!(added.id, receipt.shape_id);
+    assert_eq!(table(&added).grid, [1_333_333, 1_333_333, 1_333_334]);
+    let heights: Vec<_> = table(&added).rows.iter().map(|row| row.height).collect();
+    assert_eq!(heights, [500_000, 500_001]);
+
+    let saved = deck.save().unwrap();
+    let xml = slide_xml(&saved, 1);
+    assert!(xml.contains(&format!("<a:tableStyleId>{STYLE}</a:tableStyleId>")));
+    assert!(xml.contains("<a:t>Q1 &amp; Q2</a:t>"));
+
+    let reopened = DeckSession::open(&saved, 902).unwrap();
+    let after = last(&reopened, 0);
+    assert_eq!(table(&after).grid, table(&added).grid);
+    assert_eq!(table(&after).properties, table(&added).properties);
+    assert_eq!(texts(&after), ["Region", "Q1 & Q2", "Q3", "North", "", ""]);
+    assert_eq!(texts(&added), texts(&after));
+    assert_eq!(
+        (after.x, after.y, after.width, after.height),
+        (RECT.x, RECT.y, RECT.width, RECT.height)
+    );
+    let reopened_slide = &reopened.snapshot().unwrap().slides[0].id;
+    for cell in [0, 3] {
+        let run = |deck: &DeckSession, slide: &str, shape: &ShapeSnapshot| {
+            let story = &shape.text_stories[cell].id;
+            let story = deck.story_formatting(slide, &shape.id, story).unwrap();
+            story.paragraphs[0].runs[0].style.clone()
+        };
+        assert_eq!(
+            run(&deck, &slide, &added),
+            run(&reopened, reopened_slide, &after)
+        );
+    }
+    let header = deck
+        .story_formatting(&slide, &added.id, &added.text_stories[0].id)
+        .unwrap();
+    assert_eq!(header.paragraphs[0].runs[0].style.bold, Some(true));
+}
+
+#[test]
+fn one_undo_removes_a_new_table_and_redo_restores_it() {
+    let (deck, slide) = open(903);
+    let before = deck.snapshot().unwrap();
+    deck.add_table(&local(), &slide, &draft()).unwrap();
+    let after = deck.snapshot().unwrap();
+    assert!(deck.undo());
+    assert_eq!(deck.snapshot().unwrap(), before);
+    assert!(deck.redo());
+    assert_eq!(deck.snapshot().unwrap(), after);
+}
+
+#[test]
+fn a_new_table_takes_row_column_and_text_edits_before_and_after_saving() {
+    let edit = |deck: &DeckSession, slide: &str| {
+        let id = last(deck, 0).id;
+        let after = TableInsertPosition::After;
+        deck.insert_table_row(&local(), slide, &id, 1, after, &["South".into()])
+            .unwrap();
+        deck.insert_table_column(&local(), slide, &id, 2, after, &["Q4".into()])
+            .unwrap();
+        deck.delete_table_column(&local(), slide, &id, 1).unwrap();
+        let story = last(deck, 0).text_stories[4].id.clone();
+        deck.insert_text(&local(), &story, 0, "12", &TextStyle::default())
+            .unwrap();
+        let patch = TextStylePatch {
+            italic: Some(true),
+            ..TextStylePatch::default()
+        };
+        deck.format_text(&local(), &story, 0, 2, &patch).unwrap();
+        let first = last(deck, 0).text_stories[0].id.clone();
+        deck.insert_paragraph_break(&local(), &first, 6).unwrap();
+    };
+    let expected = ["Region\n", "Q3", "Q4", "North", "12", "", "South", "", ""];
+    let (deck, slide) = open(904);
+    deck.add_table(&local(), &slide, &draft()).unwrap();
+    let fresh = deck.save().unwrap();
+    let blank = deck.snapshot().unwrap();
+    edit(&deck, &slide);
+    let saved = DeckSession::open(&deck.save().unwrap(), 905).unwrap();
+
+    let reopened = DeckSession::open(&fresh, 906).unwrap();
+    let reopened_slide = reopened.snapshot().unwrap().slides[0].id.clone();
+    edit(&reopened, &reopened_slide);
+    let resaved = DeckSession::open(&reopened.save().unwrap(), 907).unwrap();
+
+    for current in [&deck, &saved, &reopened, &resaved] {
+        let shape = last(current, 0);
+        assert_eq!(texts(&shape), expected);
+        assert_eq!(table(&shape).grid.len(), 3);
+        assert_eq!(table(&shape).rows.len(), 3);
+        let run = &shape.text_stories[4].paragraphs[0].runs[0];
+        assert_eq!(run.style.italic, Some(true));
+    }
+    assert_eq!(table(&last(&saved, 0)).grid, table(&last(&deck, 0)).grid);
+    while deck.snapshot().unwrap() != blank {
+        assert!(deck.undo());
+    }
+}
+
+#[test]
+fn a_new_table_reaches_a_collaborating_replica() {
+    let (left, slide) = open(908);
+    let (right, _) = open(909);
+    left.set_collaborative().unwrap();
+    right.set_collaborative().unwrap();
+    left.add_table(&local(), &slide, &draft()).unwrap();
+    right
+        .apply_update_v1(&left.encode_state_as_update_v1())
+        .unwrap();
+    let story = last(&right, 0).text_stories[5].id.clone();
+    right
+        .insert_text(&local(), &story, 0, "7", &TextStyle::default())
+        .unwrap();
+    left.apply_update_v1(&right.encode_state_as_update_v1())
+        .unwrap();
+    assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+    assert_eq!(left.save().unwrap(), right.save().unwrap());
+    assert_eq!(texts(&last(&left, 0))[5], "7");
+}
+
+#[test]
+fn batches_add_tables_and_return_their_ids() {
+    let (deck, slide) = open(910);
+    let before = deck.snapshot().unwrap();
+    let steps = json!([
+        {"op": "addTable", "target": {"slideId": slide}, "draft": draft()},
+        {"op": "setSlideNotes", "target": {"slideId": slide}, "text": "Notes"},
+        {"op": "addTable", "target": {"slideId": slide}, "draft":
+            {"rect": RECT, "rows": 1, "columns": 1}},
+    ]);
+    let applied = edit(&deck, steps).unwrap();
+    let snapshot = deck.snapshot().unwrap();
+    let shapes = &snapshot.slides[0].shapes;
+    let new: Vec<_> = shapes[shapes.len() - 2..]
+        .iter()
+        .map(|shape| (shape.id.clone(), shape.name.clone()))
+        .collect();
+    let ids: Vec<_> = [0, 2]
+        .map(|step| match &applied.receipts[step].target {
+            EditTarget::Shape(target) => target.shape_id.clone(),
+            other => panic!("not a shape: {other:?}"),
+        })
+        .into();
+    assert_eq!(ids, [new[0].0.clone(), new[1].0.clone()]);
+    assert_eq!([&new[0].1, &new[1].1], ["Sales", "Table"]);
+    assert_eq!(applied.changed_slides, std::slice::from_ref(&slide));
+    assert!(deck.undo());
+    assert_eq!(deck.snapshot().unwrap(), before);
+
+    let version = deck.version();
+    let refused = edit(
+        &deck,
+        json!([
+            {"op": "setSlideNotes", "target": {"slideId": slide}, "text": "Other"},
+            {"op": "addTable", "target": {"slideId": slide}, "draft":
+                {"rect": RECT, "rows": 76, "columns": 1}},
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(refused.failure.step_index, Some(1));
+    assert!(refused.failure.message.contains("1 to 75 rows"));
+    assert_eq!(deck.version(), version);
+}
+
+#[test]
+fn a_proposal_adds_a_table_and_edits_it_by_reference() {
+    let (deck, slide) = open(911);
+    let before = deck.snapshot().unwrap();
+    let edits: Vec<ProposalEdit> = serde_json::from_value(json!([
+        {"type": "addTable", "ref": "sales", "slideId": slide, "draft": draft()},
+        {"type": "insertTableRow", "slideId": slide, "shapeId": "@sales", "index": 1,
+            "position": "after", "cells": ["South"]},
+    ]))
+    .unwrap();
+    let proposal = deck
+        .propose(ProposalRequest {
+            agent_id: "agent".into(),
+            note: None,
+            edits,
+        })
+        .unwrap();
+    assert_eq!(deck.snapshot().unwrap(), before);
+    assert!(deck.accept_proposal(&proposal.id, false).unwrap().applied);
+    let added = last(&deck, 0);
+    assert_eq!(texts(&added)[6], "South");
+    let reopened = DeckSession::open(&deck.save().unwrap(), 912).unwrap();
+    assert_eq!(texts(&last(&reopened, 0)), texts(&added));
+    assert!(deck.undo());
+    assert_eq!(deck.snapshot().unwrap(), before);
+}
+
+#[test]
+fn a_new_table_can_be_resized_duplicated_and_deleted() {
+    let (deck, slide) = open(913);
+    let before = slide_xml(&deck.save().unwrap(), 1);
+    let id = deck.add_table(&local(), &slide, &draft()).unwrap().shape_id;
+    let rect = ShapeRect {
+        width: 6_000_000,
+        ..RECT
+    };
+    deck.set_shape_rect(&local(), &slide, &id, rect).unwrap();
+    let position = TableInsertPosition::Before;
+    deck.insert_table_row(&local(), &slide, &id, 1, position, &["West".into()])
+        .unwrap();
+    deck.duplicate_slide(&local(), &slide, 1).unwrap();
+    let copy = last(&deck, 1);
+    assert_ne!(copy.id, id);
+    deck.insert_text(
+        &local(),
+        &copy.text_stories[4].id,
+        0,
+        "Copy",
+        &TextStyle::default(),
+    )
+    .unwrap();
+    let reopened = DeckSession::open(&deck.save().unwrap(), 914).unwrap();
+    let (original, copied) = (last(&reopened, 0), last(&reopened, 1));
+    assert_eq!(original.width, 6_000_000);
+    assert_eq!(table(&original).grid.iter().sum::<i64>(), 6_000_000);
+    assert_eq!(texts(&original)[3..6], ["West", "", ""]);
+    assert_eq!(texts(&copied)[3..6], ["West", "Copy", ""]);
+
+    let copy_slide = deck.snapshot().unwrap().slides[1].id.clone();
+    deck.delete_slide(&local(), &copy_slide).unwrap();
+    deck.remove_shape(&local(), &slide, &id).unwrap();
+    assert_eq!(slide_xml(&deck.save().unwrap(), 1), before);
+}
+
+#[test]
+fn a_new_slide_can_hold_a_new_table() {
+    let (deck, _) = open(915);
+    let slide = deck.insert_slide(&local(), 0, None).unwrap().slide_id;
+    deck.add_table(&local(), &slide, &draft()).unwrap();
+    let reopened = DeckSession::open(&deck.save().unwrap(), 916).unwrap();
+    assert_eq!(texts(&last(&reopened, 0))[0], "Region");
+}
+
+#[test]
+fn refused_tables_leave_the_deck_unchanged() {
+    let (deck, slide) = open(917);
+    let version = deck.version();
+    let cases = [
+        TableDraft { rows: 0, ..draft() },
+        TableDraft {
+            columns: 76,
+            ..draft()
+        },
+        TableDraft { rows: 1, ..draft() },
+        TableDraft {
+            columns: 2,
+            ..draft()
+        },
+        TableDraft {
+            rect: ShapeRect { width: 2, ..RECT },
+            ..draft()
+        },
+        TableDraft {
+            cells: vec![vec!["two\nlines".into()]],
+            ..draft()
+        },
+        TableDraft {
+            rows: 75,
+            columns: 5,
+            rect: ShapeRect {
+                width: 5_000_000,
+                height: 5_000_000,
+                ..RECT
+            },
+            cells: vec![vec!["\u{6587}".repeat(16_000); 5]; 75],
+            ..draft()
+        },
+    ];
+    for case in &cases {
+        let error = deck.add_table(&local(), &slide, case).unwrap_err();
+        assert!(matches!(error, EditError::InvalidTable(_)), "{error}");
+    }
+    let empty = TableDraft {
+        rect: ShapeRect { height: 0, ..RECT },
+        ..draft()
+    };
+    assert!(deck.add_table(&local(), &slide, &empty).is_err());
+    assert!(matches!(
+        deck.add_table(&local(), "missing", &draft()),
+        Err(EditError::SlideNotFound(_))
+    ));
+    assert_eq!(deck.version(), version);
+    assert!(!deck.can_undo());
+}

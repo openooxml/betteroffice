@@ -190,6 +190,7 @@ export type {
   SlidePrimitive,
   SlideReceipt,
   SlideSnapshot,
+  TableDraft,
   SlideLayoutSnapshot,
   HeaderFooterSettings,
   SlideHeaderFooterText,

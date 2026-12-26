@@ -427,6 +427,17 @@ class Presentation:
             x=x, y=y, width=width, height=height, name=name,
         )
 
+    def add_table(
+        self, slide: SlideKey, rows: int, columns: int, *,
+        x: int, y: int, width: int, height: int,
+        cells: "list[list[str]] | None" = None,
+        name: "str | None" = None,
+    ) -> ShapeEdit:
+        return self._inner.add_table(
+            slide, rows, columns, x=x, y=y, width=width, height=height,
+            cells=cells or [], name=name,
+        )
+
     def add_text_box(
         self,
         slide: SlideKey,

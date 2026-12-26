@@ -4109,7 +4109,7 @@ pub(crate) fn map_string_array<T: ReadTxn>(
     }
 }
 
-fn string_array(values: &[String]) -> Any {
+pub(crate) fn string_array(values: &[String]) -> Any {
     Any::Array(Arc::from(
         values
             .iter()

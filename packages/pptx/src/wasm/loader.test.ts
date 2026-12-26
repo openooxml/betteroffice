@@ -984,6 +984,39 @@ test('inserted pictures render, synchronize, arrange and reopen with their bytes
   } finally { source.dispose(); peer.dispose(); }
 });
 
+test('a new table renders, takes text and rows, synchronizes and reopens', () => {
+  const fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+  const source = openPresentation(fixture, { clientId: 9411, fonts });
+  const peer = openPresentation(fixture, { clientId: 9412, fonts });
+  const texts = (deck: PresentationHandle) => deck.snapshot().slides[0]!.shapes.slice(-1)[0]!.textStories
+    .map((story) => story.paragraphs.map((paragraph) => paragraph.runs.map((run) => run.text).join('')).join('\n'));
+  try {
+    const slideId = source.snapshot().slides[0]!.id;
+    const rect = { x: 0, y: 0, width: 6_000_000, height: 1_000_000 };
+    const { shapeId } = source.addTable(slideId, { rect, rows: 2, columns: 2, cells: [['Region', 'Q1']] });
+    const added = source.snapshot().slides[0]!.shapes.slice(-1)[0]!;
+    expect([added.id, added.kind, added.name]).toEqual([shapeId, 'graphicFrame', 'Table']);
+    source.insertText(`story:${shapeId}:table:1:0`, 0, 'North', {});
+    expect(source.layoutSlide(0).primitives.some((primitive) => primitive.shapeId === shapeId)).toBe(true);
+    peer.applyUpdate(source.encodeStateAsUpdate());
+    expect(peer.snapshot()).toEqual(source.snapshot());
+    source.insertTableRow(slideId, shapeId, 1, 'after', ['South']);
+    expect(texts(source)).toEqual(['Region', 'Q1', 'North', '', 'South', '']);
+    const reopened = openPresentation(source.save(), { clientId: 9413, fonts });
+    try { expect(texts(reopened)).toEqual(texts(source)); } finally { reopened.dispose(); }
+
+    const batch = source.applyEdits({ expectVersion: source.version(), steps: [
+      { op: 'addTable', target: { slideId }, draft: { rect, rows: 1, columns: 1 } },
+    ] });
+    const newest = source.snapshot().slides[0]!.shapes.slice(-1)[0]!.id;
+    expect(batch.ok && batch.receipts[0]!.target).toEqual({ kind: 'shape', slideId, shapeId: newest });
+    const proposal = source.propose('agent', null, [{ type: 'addTable', slideId, draft: { rect, rows: 1, columns: 2 } }]);
+    expect(source.acceptProposal(proposal.id).applied).toBe(true);
+    expect(texts(source)).toEqual(['', '']);
+    expect(() => source.addTable(slideId, { rect, rows: 0, columns: 1 })).toThrow('1 to 75 rows');
+  } finally { source.dispose(); peer.dispose(); }
+});
+
 describe('host undo and comment controls', () => {
   for (const mode of ['auto', 'manual'] as const) {
     test(`setStoryParagraphs restores the entire story in one ${mode} undo`, () => {

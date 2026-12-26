@@ -69,6 +69,7 @@ import type {
   LineDraft,
   ParagraphAlignment,
   PictureDraft,
+  TableDraft,
   PresetShapeDraft,
   Profiled,
   ProfiledLayout,
@@ -269,6 +270,7 @@ export interface PresentationHandle extends CollaborationReplica {
   addShape(slideId: string, draft: PresetShapeDraft): ShapeReceipt;
   addLine(slideId: string, draft: LineDraft): ShapeReceipt;
   addPicture(slideId: string, draft: PictureDraft): ShapeReceipt;
+  addTable(slideId: string, draft: TableDraft): ShapeReceipt;
   setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
   setShapeStroke(
     slideId: string,
@@ -357,7 +359,7 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
@@ -1238,6 +1240,9 @@ function openPresentationInternal(
     },
     addPicture(slideId, draft): ShapeReceipt {
       return jsonWasmCall(() => doc.addPictureJson(JSON.stringify({ slideId, ...draft })), true);
+    },
+    addTable(slideId, draft): ShapeReceipt {
+      return jsonWasmCall(() => doc.addTableJson(JSON.stringify({ slideId, draft })), true);
     },
     setShapeFill(slideId, shapeId, color): ShapeFillReceipt {
       return jsonWasmCall(

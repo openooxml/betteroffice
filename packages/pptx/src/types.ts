@@ -422,6 +422,23 @@ export interface PresetShapeDraft {
   textAnchor?: TextVerticalAnchor;
 }
 
+/**
+ * A new table with even column widths and row heights, a header row and banded rows, in the
+ * deck's default table style. Its cells start with the story ids
+ * `story:{shapeId}:table:{row}:{column}`, counted from zero.
+ */
+export interface TableDraft {
+  /** Defaults to `Table`. */
+  name?: string;
+  rect: ShapeRect;
+  /** 1 to 75, as in PowerPoint. */
+  rows: number;
+  /** 1 to 75, as in PowerPoint. */
+  columns: number;
+  /** Cell texts row by row; missing rows and cells stay empty. */
+  cells?: string[][];
+}
+
 export interface PictureDraft {
   name: string;
   rect: ShapeRect;

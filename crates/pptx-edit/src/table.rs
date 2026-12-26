@@ -1,11 +1,27 @@
-use pptx_parse::{GraphicFrameData, Table, TableRowSource, TableStructure};
+use pptx_parse::{
+    GraphicFrameData, Table, TableCell, TableProperties, TableRow, TableRowSource, TableStructure,
+    TextBody, TextParagraph,
+};
 use serde::{Deserialize, Serialize};
 use yrs::types::{AsPrelim, text::YChange};
-use yrs::{Any, In, Map, Out, ReadTxn, Text, TextRef, Transact};
+use yrs::{Any, Array, In, Map, MapPrelim, Out, ReadTxn, Text, TextRef, Transact};
 
-use crate::deck::{map_number, map_string, map_string_array, required_map, shape_ref};
-use crate::story::{materialize_paragraph_joins, snapshot_story, story_ref};
-use crate::{DeckSession, EditCtx, EditError, EditResult, PARA_ID, STORIES, ShapeSnapshot};
+use crate::deck::{
+    map_number, map_string, map_string_array, required_map, shape_ref, slide_ref,
+    slide_shape_order, string_array, validate_rect,
+};
+use crate::story::{materialize_paragraph_joins, seed_plain_story, snapshot_story, story_ref};
+use crate::{
+    DeckSession, EditCtx, EditError, EditResult, PARA_ID, SHAPES, STORIES, ShapeReceipt,
+    ShapeSnapshot, TableDraft, TextStyle,
+};
+
+/// The most rows or columns PowerPoint inserts at once.
+const MAX_NEW_TABLE_SIDE: u32 = 75;
+const MAX_CELL_UNITS: usize = 16_000;
+const MAX_NEW_TABLE_BYTES: usize = 16 * 1024 * 1024;
+/// Medium Style 2 - Accent 1, which PowerPoint gives tables in decks without a default.
+const DEFAULT_TABLE_STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +63,99 @@ enum Action<'a> {
 }
 
 impl DeckSession {
+    pub fn add_table(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &TableDraft,
+    ) -> EditResult<ShapeReceipt> {
+        validate_draft(draft)?;
+        let style_id = self
+            .package()
+            .table_styles
+            .default_style_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_TABLE_STYLE.to_owned());
+        let empty = TableCell::from_text(TextBody {
+            paragraphs: vec![TextParagraph::default()],
+            ..TextBody::default()
+        });
+        let table = Table {
+            grid: even_parts(draft.rect.width, draft.columns),
+            properties: TableProperties {
+                first_row: true,
+                band_row: true,
+                style_id: Some(style_id),
+                ..TableProperties::default()
+            },
+            rows: even_parts(draft.rect.height, draft.rows)
+                .into_iter()
+                .map(|height| TableRow {
+                    height,
+                    cells: vec![empty.clone(); draft.columns as usize],
+                })
+                .collect(),
+        };
+        let graphic_json = serde_json::to_string(&GraphicFrameData::Table(table))
+            .map_err(|error| EditError::Json(error.to_string()))?;
+        let (order, index, shapes, stories) = {
+            let txn = self.doc.transact();
+            let order = slide_shape_order(&slide_ref(&txn, slide_id)?, &txn)?;
+            let index = order.len(&txn);
+            (
+                order,
+                index,
+                required_map(&txn, SHAPES)?,
+                required_map(&txn, STORIES)?,
+            )
+        };
+        let shape_id = self.next_id("shape");
+        let mut story_ids = Vec::with_capacity((draft.rows * draft.columns) as usize);
+        let mut txn = self.transact_for(context);
+        for row in 0..draft.rows as usize {
+            for column in 0..draft.columns as usize {
+                let story_id = format!("story:{shape_id}:table:{row}:{column}");
+                let text = draft
+                    .cells
+                    .get(row)
+                    .and_then(|cells| cells.get(column))
+                    .map_or("", String::as_str);
+                seed_plain_story(
+                    &stories,
+                    &mut txn,
+                    &story_id,
+                    &self.next_id("para"),
+                    text,
+                    &TextStyle::default(),
+                );
+                story_ids.push(story_id);
+            }
+        }
+        let shape = shapes.insert(&mut txn, shape_id.as_str(), MapPrelim::default());
+        shape.insert(&mut txn, "id", shape_id.as_str());
+        shape.insert(&mut txn, "sourceId", 0_f64);
+        shape.insert(&mut txn, "kind", "graphicFrame");
+        shape.insert(&mut txn, "name", draft.name.as_str());
+        shape.insert(&mut txn, "x", draft.rect.x as f64);
+        shape.insert(&mut txn, "y", draft.rect.y as f64);
+        shape.insert(&mut txn, "width", draft.rect.width as f64);
+        shape.insert(&mut txn, "height", draft.rect.height as f64);
+        shape.insert(&mut txn, "rotationDeg", 0_f64);
+        shape.insert(&mut txn, "flipH", false);
+        shape.insert(&mut txn, "flipV", false);
+        shape.insert(&mut txn, "geometry", "rect");
+        shape.insert(&mut txn, "graphicJson", graphic_json);
+        shape.insert(&mut txn, "textStories", string_array(&story_ids));
+        shape.insert(&mut txn, "children", string_array(&[]));
+        order.push_back(&mut txn, shape_id.as_str());
+        Ok(ShapeReceipt {
+            slide_id: slide_id.to_owned(),
+            shape_id,
+            index,
+        })
+    }
+
     pub fn insert_table_row(
         &self,
         context: &EditCtx,
@@ -305,15 +414,7 @@ impl DeckSession {
                     )));
                 }
                 for text in cells {
-                    if text.contains(['\r', '\n']) {
-                        return Err(invalid(
-                            "cells text must not contain line breaks; give each cell one line of text",
-                        ));
-                    }
-                    crate::model::validate_xml_text(text)?;
-                    if text.encode_utf16().count() > 16_000 {
-                        return Err(invalid("cells text must fit in 16000 UTF-16 units"));
-                    }
+                    validate_cell_text(text)?;
                 }
                 if rows
                     .saturating_add(1)
@@ -642,6 +743,70 @@ impl DeckSession {
             new_cell_refs,
         }))
     }
+}
+
+fn validate_cell_text(text: &str) -> EditResult<()> {
+    if text.contains(['\r', '\n']) {
+        return Err(invalid(
+            "cells text must not contain line breaks; give each cell one line of text",
+        ));
+    }
+    crate::model::validate_xml_text(text)?;
+    if text.encode_utf16().count() > MAX_CELL_UNITS {
+        return Err(invalid("cells text must fit in 16000 UTF-16 units"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_draft(draft: &TableDraft) -> EditResult<()> {
+    validate_rect(draft.rect)?;
+    crate::model::validate_xml_text(&draft.name)?;
+    for (field, count, size) in [
+        ("rows", draft.rows, draft.rect.height),
+        ("columns", draft.columns, draft.rect.width),
+    ] {
+        if !(1..=MAX_NEW_TABLE_SIDE).contains(&count) {
+            return Err(invalid(format!(
+                "a new table has 1 to {MAX_NEW_TABLE_SIDE} {field}, not {count}"
+            )));
+        }
+        if size < i64::from(count) {
+            return Err(invalid(format!(
+                "the table is too small for {count} {field}"
+            )));
+        }
+    }
+    if draft.cells.len() > draft.rows as usize {
+        return Err(invalid(format!(
+            "cells has {} rows; supply at most {}",
+            draft.cells.len(),
+            draft.rows
+        )));
+    }
+    for row in &draft.cells {
+        if row.len() > draft.columns as usize {
+            return Err(invalid(format!(
+                "a row of cells has {} entries; supply at most {}",
+                row.len(),
+                draft.columns
+            )));
+        }
+        row.iter().try_for_each(|text| validate_cell_text(text))?;
+    }
+    if draft.cells.iter().flatten().map(String::len).sum::<usize>() > MAX_NEW_TABLE_BYTES {
+        return Err(invalid(
+            "the cells of a new table hold at most 16 MiB of text",
+        ));
+    }
+    Ok(())
+}
+
+/// `total` in `count` whole parts that differ by at most one and add up to it.
+fn even_parts(total: i64, count: u32) -> Vec<i64> {
+    let count = i64::from(count);
+    (0..count)
+        .map(|part| total * (part + 1) / count - total * part / count)
+        .collect()
 }
 
 fn resize(size: i64, delta: i64, parts: impl Iterator<Item = i64>) -> EditResult<i64> {

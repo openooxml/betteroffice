@@ -7,9 +7,10 @@ use base64::Engine as _;
 use ooxml_drawingml::{ColorValue, ShapeFill};
 use pptx_parse::{
     BackgroundWrite, Bullet, CommentAuthorWrite, CommentFlavor, CommentSlide, CommentWrite,
-    CommentsWrite, DeckWrite, InheritedTransform, LinkTextColor, NotesWrite, ParagraphWrite,
-    PictureAdd, PptxPackage, RunProperties, RunWrite, ShapeAdd, ShapeNode, ShapePatch, ShapeWrite,
-    SlideWrite, TextAutofit, TextTarget, TextWrite,
+    CommentsWrite, DeckWrite, GraphicFrameData, InheritedTransform, LinkTextColor, NotesWrite,
+    ParagraphWrite, PictureAdd, PptxPackage, RunProperties, RunWrite, ShapeAdd, ShapeNode,
+    ShapePatch, ShapeWrite, SlideWrite, Table, TableAdd, TableRowAdd, TextAutofit, TextTarget,
+    TextWrite,
 };
 use yrs::Transact;
 
@@ -1110,6 +1111,9 @@ fn shape_add(
     if shape.kind == ShapeKind::Picture {
         return picture_shape_add(shape);
     }
+    if let (0, Some(GraphicFrameData::Table(table))) = (shape.source_id, &shape.graphic) {
+        return table_shape_add(shape, table, east_asian_fonts);
+    }
     if shape.kind != ShapeKind::Shape {
         return Err(EditError::Write(format!(
             "shape {} cannot be written as a new shape",
@@ -1178,20 +1182,54 @@ fn shape_add(
         inset_bottom: shape.text_insets.and_then(|insets| insets.bottom),
         paragraphs,
         picture: None,
+        table: None,
     })
 }
 
-fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
-    let pending = shape.pending_media.as_ref().ok_or_else(|| {
-        EditError::Write(format!(
-            "shape {} is a picture but carries no pending image data",
+fn table_shape_add(
+    shape: &ShapeSnapshot,
+    table: &Table,
+    east_asian_fonts: &EastAsianFonts,
+) -> EditResult<ShapeAdd> {
+    crate::table::validate_table(table)?;
+    let columns = table.grid.len();
+    if shape.text_stories.len() != table.rows.len() * columns {
+        return Err(EditError::Write(format!(
+            "table {} does not have one text story per cell",
             shape.id
-        ))
-    })?;
-    let media_bytes = base64::engine::general_purpose::STANDARD
-        .decode(&pending.base64)
-        .map_err(|error| EditError::Write(format!("invalid pending image data: {error}")))?;
+        )));
+    }
+    let rows = table
+        .rows
+        .iter()
+        .zip(shape.text_stories.chunks(columns))
+        .map(|(row, stories)| {
+            let cells = stories
+                .iter()
+                .map(|story| {
+                    let fonts = east_asian_fonts.get(&story.id).map(Vec::as_slice);
+                    paragraph_writes(story, None, fonts)
+                })
+                .collect::<EditResult<Vec<_>>>()?;
+            Ok(TableRowAdd {
+                height: row.height,
+                cells,
+            })
+        })
+        .collect::<EditResult<Vec<_>>>()?;
     Ok(ShapeAdd {
+        table: Some(TableAdd {
+            grid: table.grid.clone(),
+            properties: table.properties.clone(),
+            rows,
+        }),
+        ..frame_add(shape)
+    })
+}
+
+/// A new object that carries no autoshape formatting of its own.
+fn frame_add(shape: &ShapeSnapshot) -> ShapeAdd {
+    ShapeAdd {
         name: shape.name.clone(),
         geometry: "rect".to_owned(),
         text_box: false,
@@ -1214,10 +1252,27 @@ fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
         inset_right: None,
         inset_bottom: None,
         paragraphs: None,
+        picture: None,
+        table: None,
+    }
+}
+
+fn picture_shape_add(shape: &ShapeSnapshot) -> EditResult<ShapeAdd> {
+    let pending = shape.pending_media.as_ref().ok_or_else(|| {
+        EditError::Write(format!(
+            "shape {} is a picture but carries no pending image data",
+            shape.id
+        ))
+    })?;
+    let media_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&pending.base64)
+        .map_err(|error| EditError::Write(format!("invalid pending image data: {error}")))?;
+    Ok(ShapeAdd {
         picture: Some(PictureAdd {
             media_bytes,
             content_type: pending.content_type.clone(),
         }),
+        ..frame_add(shape)
     })
 }
 
