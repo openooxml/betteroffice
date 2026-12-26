@@ -129,6 +129,7 @@ mod search;
 mod section_margins;
 mod sections;
 mod session_ids;
+mod sha256;
 mod shape_styles;
 pub use sections::SectionInfo;
 mod seed;

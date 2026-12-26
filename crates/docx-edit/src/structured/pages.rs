@@ -460,7 +460,7 @@ fn hex(digest: &[u8]) -> String {
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+    hex(&crate::sha256::digest(bytes))
 }
 
 /// Hashes the compact JSON of `value` without building it.

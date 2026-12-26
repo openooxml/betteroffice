@@ -11,6 +11,7 @@ import type {
 } from '@betteroffice/pptx/worker';
 import { measureEchoPosition } from './localEchoPainter';
 import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
+import { hitEditable } from '../../../../shared/pptxEditableHit';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
 import { PptxCommandRefusedError } from '../commands/PptxCommandRefusedError';
 
@@ -810,7 +811,8 @@ export function createPeerlessViewStore(
       void operation.then(settle, settle);
       let target: PresentationCommandSelected | null | undefined;
       if (intent.kind === 'selectAtPoint' && !intent.payload.drag) {
-        const hit = hitGeometry(geometry, intent.payload);
+        const { payload } = intent;
+        const hit = hitEditable(geometry, (index) => hitGeometry(index, payload));
         target = hit?.kind === 'text' ? { slideId: intent.payload.frame.slideId,
           shapeId: hit.shapeId, storyId: hit.storyId, anchor: hit.position, focus: hit.position,
           affinity: hit.affinity ?? 'downstream' } : null;
@@ -932,7 +934,7 @@ export function createPeerlessViewStore(
 
   if (echoEnabled) peerlessEchoStores.add(store);
   controllers.set(store, {
-    install, known, reference, hit: (point, borderScale) => hitGeometry(geometry, point, undefined, borderScale),
+    install, known, reference, hit: (point, borderScale) => hitEditable(geometry, (index) => hitGeometry(index, point, undefined, borderScale)),
     navigate: (motion, extend) => allowsSelection() ? navigateGeometry(geometry, view.selection, motion, extend) : null,
     inTableCell: () => allowsSelection() && (pendingSelection?.inTableCell ?? Boolean(navigateGeometry(geometry, view.selection, 'nextCell', false))),
     finishComposition() {

@@ -60,6 +60,16 @@ test('supplied bold Arial keeps the regular Arial face', () => {
   expect(watched.resolve('Arial', false, false)).toBeFunction();
 });
 
+test('supplied Aptos Narrow loads no face behind it, and supplied Segoe UI keeps its glyph fallback', () => {
+  const loader: BundledFontLoader = async () => bytes;
+  const provider = { ...providerOf(loader), resolveGlyphFallback: () => loader };
+  const supplied = ['Aptos Narrow', 'Segoe UI', 'Segoe UI Black'].map((family) => ({ family, bold: false, italic: false }));
+  const { provider: watched } = recordFaceLoads(provider, fonts, supplied);
+  expect(watched.resolveGlyphFallback!('aptos narrow', false, false, 'word')).toBeUndefined();
+  expect(watched.resolveGlyphFallback!('Aptos Narrow', true, false, 'word')).toBeFunction();
+  for (const family of ['Segoe UI', 'Segoe UI Black']) expect(watched.resolveGlyphFallback!(family, false, false, 'word')).toBeFunction();
+});
+
 test('a failed load is recorded with its face and family and still rejects, through the loader and its read-only bytes', async () => {
   const offline = new Error('offline');
   const inner: BundledFontLoader = Object.assign(() => Promise.reject(offline), { readOnlyBytes: () => Promise.reject(offline) });

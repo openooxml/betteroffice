@@ -2265,7 +2265,8 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&FormatConventions>,
     ) -> Result<Vec<Vec<CellEdit>>> {
-        let (rows, cols) = self.validate_bounded_range(sheet, range)?;
+        self.sheet(sheet)?;
+        let (rows, cols) = self.validate_read_range(range)?;
         let names = DefinedFunctionNames::new(&self.model.defined_names);
         let names = names.visible_from(Some(sheet));
         let mut cells = Vec::with_capacity(rows as usize);
@@ -3342,6 +3343,8 @@ impl Workbook {
         self.ensure_charts_follow(&preview, &inverse)?;
         self.ensure_preserved_fragments_follow(&preview, &origins)?;
         let annotations_move = self.ensure_annotations_follow(&preview, &origins, &axes)?;
+        let scales_move =
+            crate::conditional::color_scales_move(&preview, &self.preserved.axes, &axes);
         if self.is_collaborative() {
             refuse_rule_growth(&self.model, &preview)?;
         }
@@ -3362,7 +3365,10 @@ impl Workbook {
             apply: StagedApply::new(preview, inverse),
             origins,
             axes,
-            auxiliary_changed: proposals_changed || drawings_move || annotations_move,
+            auxiliary_changed: proposals_changed
+                || drawings_move
+                || annotations_move
+                || scales_move,
         })
     }
 
@@ -4799,8 +4805,13 @@ impl Workbook {
     }
 
     fn validate_bounded_range(&self, sheet: SheetId, range: CellRange) -> Result<(u64, u64)> {
-        validate_range(range)?;
         self.ensure_worksheet_sheet(sheet)?;
+        self.validate_read_range(range)
+    }
+
+    /// Checks a range that is only read, which any kind of sheet allows.
+    fn validate_read_range(&self, range: CellRange) -> Result<(u64, u64)> {
+        validate_range(range)?;
         let rows = u64::from(range.end.row - range.start.row + 1);
         let columns = u64::from(range.end.col - range.start.col + 1);
         if rows * columns > MAX_RANGE_CELLS {
@@ -8484,6 +8495,7 @@ impl Workbook {
         let (mut formats, pending) = cache.effects(
             (self.model_epoch, self.calculated_now),
             &self.last_calculation.limited_cells,
+            &self.preserved.axes,
             &self.model,
             sheet,
             rows,

@@ -1238,6 +1238,20 @@ describe('peerless worker input', () => {
     await independent.result;
   });
 
+  for (const [name, status, outcome] of [
+    ['fails when a sheet switch before it is refused itself', 'refused', 'failed'],
+    ['goes on when a sheet switch before it is cancelled with another entry', 'cancelled', 'saved'],
+  ] as const) {
+    test(`Save under way ${name}`, async () => {
+      const { coordinator, ack } = peerlessHarness();
+      const switched = coordinator.command({ kind: 'setActiveSheet', payload: { args: [1] } });
+      const saving = coordinator.save().then(() => 'saved', () => 'failed');
+      ack(1, status);
+      expect(await switched.result.then(() => 'applied', () => status)).toBe(status);
+      expect(await saving).toBe(outcome);
+    });
+  }
+
   test('delayed Save fences paste but excludes the later Enter commit', async () => {
     const { coordinator, sent, saved, draft, ack } = peerlessHarness();
     const capture = deferred<string>();
