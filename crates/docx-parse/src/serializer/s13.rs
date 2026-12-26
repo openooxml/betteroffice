@@ -29,7 +29,7 @@ use crate::relationships::{
 };
 use crate::table::{Table, TableCell};
 use crate::vml::Watermark;
-use crate::xml::{ParseBudget, ParseError, XmlElement, namespaces, parse_xml};
+use crate::xml::{ParseBudget, ParseError, XmlElement, namespaces, parse_xml, strict_namespace};
 
 use super::comment_references::{ParagraphLocation, normalize_comment_references};
 use super::context::{S13SaveReport, SerializerContext};
@@ -46,14 +46,17 @@ use super::paragraph_ids::{
 };
 use super::part_links;
 use super::parts::{
-    serialize_comments_extended_part, serialize_comments_extensible_part,
+    document_root, serialize_comments_extended_part, serialize_comments_extensible_part,
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
     serialize_footnotes_part, serialize_header_footer_part,
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
 use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
-use super::splice::{changes_comment_references, dropped_by_formatting, dropped_structure};
+use super::splice::{
+    changes_comment_references, dropped_by_formatting, dropped_structure, required_prefixes,
+    root_bindings,
+};
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -1163,7 +1166,7 @@ fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
                     });
                 if group && let Some(id) = id {
                     let mut span = xml[start..tag.range.end].to_owned();
-                    let Some(required) = super::splice::required_prefixes(&span) else {
+                    let Some(required) = required_prefixes(&span) else {
                         continue;
                     };
                     let required: Vec<String> = required.into_iter().map(str::to_owned).collect();
@@ -4290,10 +4293,41 @@ pub fn build_patched_document_xml(
     replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
 
     let mut patched = original_xml.to_owned();
-    for (span, replacement) in replacements {
+    for (span, replacement) in &replacements {
         patched.replace_range(span.start..span.end, replacement);
     }
-    Some(patched)
+    let written = replacements.iter().map(|(_, xml)| *xml);
+    declares_prefixes(original_xml, serialized_xml, &patched, written)?.then_some(patched)
+}
+
+const UNDECLARED_PREFIX: &str = "a changed paragraph needs a prefix the source does not declare";
+
+/// Whether `patched`, the `source` with the `written` paragraphs, declares every prefix these
+/// use, and the source's root none of them for another namespace than the root of `serialized`.
+/// The Strict namespace of a prefix is not another one.
+fn declares_prefixes<'a>(
+    source: &str,
+    serialized: &str,
+    patched: &str,
+    written: impl IntoIterator<Item = &'a str>,
+) -> Option<bool> {
+    let bound = root_bindings(source)?;
+    let expected = root_bindings(serialized)?;
+    let mut below_root = false;
+    for xml in written {
+        for prefix in required_prefixes(xml)? {
+            match (bound.get(prefix), expected.get(prefix)) {
+                (None, _) => below_root = true,
+                (Some(uri), Some(expected))
+                    if uri != expected && strict_namespace(expected) != Some(*uri) =>
+                {
+                    return Some(false);
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(!below_root || required_prefixes(patched)?.is_empty())
 }
 
 /// Census of every `w:p` a full serialize would emit for this model. The walk
@@ -4612,8 +4646,12 @@ fn build_selective_document_xml(
     replacements.sort_unstable_by(|(left, _), (right, _)| right.start.cmp(&left.start));
 
     let mut patched = original_xml.to_owned();
-    for (span, replacement) in replacements {
-        patched.replace_range(span.start..span.end, &replacement);
+    for (span, replacement) in &replacements {
+        patched.replace_range(span.start..span.end, replacement);
+    }
+    let written = replacements.iter().map(|(_, xml)| xml.as_str());
+    if declares_prefixes(original_xml, &document_root(document), &patched, written) != Some(true) {
+        return Err(save_error(UNDECLARED_PREFIX));
     }
     Ok(Some(patched))
 }
@@ -4751,8 +4789,12 @@ fn build_source_patched_document_xml(
         return Err(save_error("source paragraphs overlap"));
     }
     let mut patched = original_xml.to_owned();
-    for (span, replacement) in replacements {
-        patched.replace_range(span, &replacement);
+    for (span, replacement) in &replacements {
+        patched.replace_range(span.clone(), replacement);
+    }
+    let written = replacements.iter().map(|(_, xml)| xml.as_str());
+    if declares_prefixes(original_xml, &document_root(document), &patched, written) != Some(true) {
+        return Err(save_error(UNDECLARED_PREFIX));
     }
     if !required.is_empty() {
         let saved = parse(patched.as_bytes())?;
@@ -5558,14 +5600,14 @@ mod tests {
     #[test]
     fn selective_patch_preserves_every_untouched_byte() {
         let original = concat!(
-            "<?xml version=\"1.0\"?><w:document><w:body>",
+            "<?xml version=\"1.0\"?><w:document xmlns:w=\"urn:w\" xmlns:w14=\"urn:w14\"><w:body>",
             "<w:p w14:paraId=\"AAAA\"><w:r><w:t> old A </w:t></w:r></w:p>",
             "<!-- authored spacing -->",
             "<w:p custom=\"x\" w14:paraId='BBBB'><w:r><w:t>old B</w:t></w:r></w:p>",
             "</w:body></w:document>"
         );
         let serialized = concat!(
-            "<w:document><w:body>",
+            "<w:document xmlns:w=\"urn:w\" xmlns:w14=\"urn:w14\"><w:body>",
             "<w:p w14:paraId=\"AAAA\"><w:r><w:t>new A</w:t></w:r></w:p>",
             "<w:p w14:paraId='BBBB'><w:r><w:t>new B</w:t></w:r></w:p>",
             "</w:body></w:document>"
@@ -5586,6 +5628,35 @@ mod tests {
         let single = "<w:p w14:paraId=\"A\"/>";
         assert!(build_patched_document_xml(duplicate, duplicate, &["A".to_owned()]).is_none());
         assert!(build_patched_document_xml(single, duplicate, &["A".to_owned()]).is_none());
+    }
+
+    #[test]
+    fn selective_patch_needs_every_prefix_declared_for_its_namespace() {
+        let part = |root: &str, body: &str, content: &str| {
+            format!(
+                r#"<w:document xmlns:w="urn:w" xmlns:w14="urn:w14"{root}><w:body{body}><w:p w14:paraId="A">{content}</w:p></w:body></w:document>"#
+            )
+        };
+        let math = format!(r#" xmlns:m="{}""#, namespaces::M);
+        let strict = r#" xmlns:m="http://purl.oclc.org/ooxml/officeDocument/math""#;
+        let own = r#" xmlns:x="urn:x""#;
+        for (root, body, content, kept) in [
+            (math.as_str(), "", "<m:oMath/>", true),
+            (strict, "", "<m:oMath/>", true),
+            ("", math.as_str(), "<m:oMath/>", true),
+            (own, "", "<x:a/>", true),
+            ("", "", "<m:oMath/>", false),
+            (r#" xmlns:m="urn:other""#, "", "<m:oMath/>", false),
+        ] {
+            let source = part(root, body, "old");
+            let patched =
+                build_patched_document_xml(&source, &part(&math, "", content), &["A".to_owned()]);
+            assert_eq!(
+                patched,
+                kept.then(|| part(root, body, content)),
+                "{root}{body}"
+            );
+        }
     }
 
     #[test]
@@ -6752,6 +6823,35 @@ mod tests {
         .unwrap();
         let saved = write_docx_s13(request, &base_package(&xml)).unwrap();
         String::from_utf8(part_map(&saved)["word/document.xml"].clone()).unwrap()
+    }
+
+    #[test]
+    fn source_paragraph_save_refuses_a_prefix_the_source_does_not_declare() {
+        let omml = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        let save = |declared: &str| {
+            let xml = format!(
+                r#"<w:document xmlns:w="{}"{declared}><w:body><w:p/></w:body></w:document>"#,
+                namespaces::W
+            );
+            let request = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [{ "type": "paragraph", "content": [
+                    { "type": "mathEquation", "display": "inline", "ommlXml": omml }
+                ]}]},
+                "options": { "updateModifiedDate": false },
+                "selective": { "sourceParagraphs": {
+                    "partSha256": format!("{:x}", Sha256::digest(xml.as_bytes())),
+                    "paragraphs": [{ "path": [0, 0], "block": 0 }]
+                }}
+            }))
+            .unwrap();
+            write_docx_s13(request, &base_package(&xml))
+        };
+        let math = r#" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+        let saved = part_map(&save(math).unwrap());
+        assert!(String::from_utf8_lossy(&saved["word/document.xml"]).contains(omml));
+        let refused = save("").unwrap_err().to_string();
+        assert!(refused.contains(UNDECLARED_PREFIX));
     }
 
     #[test]

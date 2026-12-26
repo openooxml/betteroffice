@@ -660,6 +660,11 @@ fn bindings<'a>(xml: &'a str, tag: &Tag<'a>) -> HashMap<&'a str, &'a str> {
         .collect()
 }
 
+/// The prefixes the root element of `xml` binds, with their namespaces.
+pub(crate) fn root_bindings(xml: &str) -> Option<HashMap<&str, &str>> {
+    Some(bindings(xml, &root_tag(xml)?))
+}
+
 pub(crate) fn root_with_prefixes<'s>(
     source: &'s str,
     serialized: &str,

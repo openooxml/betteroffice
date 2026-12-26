@@ -194,14 +194,19 @@ pub fn serialize_document_body(
     Ok(output)
 }
 
+/// The root tag of a main part, declaring every prefix its paragraphs may be written with.
+pub(super) fn document_root(body: &DocumentBody) -> String {
+    let custom = custom_bindings_attributes(&body.custom_root_bindings);
+    let ignorable = story_ignorable(&body.custom_root_bindings);
+    format!("<w:document {DOCUMENT_NAMESPACES}{custom}{ignorable}>")
+}
+
 pub fn serialize_document_part(
     body: &DocumentBody,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let body_xml = serialize_document_body(body, context)?;
-    let custom = custom_bindings_attributes(&body.custom_root_bindings);
-    let ignorable = story_ignorable(&body.custom_root_bindings);
-    let root = format!("<w:document {DOCUMENT_NAMESPACES}{custom}{ignorable}>");
+    let root = document_root(body);
     let body_xml = format!("<w:body>{body_xml}</w:body>");
     let canonical = || format!("{XML_DECLARATION}{root}{body_xml}</w:document>");
     let Some(source) = context.document_root() else {
