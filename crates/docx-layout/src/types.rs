@@ -2281,6 +2281,10 @@ pub struct LayoutOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note_separator_heights: Option<crate::footnotes::NoteSeparatorHeights>,
     pub body_break_type: Option<SectionBreakType>,
+    /// DOCX sections fill columns in sequence unless a continuous section follows.
+    /// Omitted for standalone layout clients which request balanced columns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub balance_at_continuous_breaks_only: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section_page_restarts: Option<Vec<Option<SectionPageRestart>>>,
     /// Per section, the body margins of the pages that show a header or

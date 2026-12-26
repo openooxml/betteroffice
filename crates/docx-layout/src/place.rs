@@ -691,6 +691,8 @@ fn layout_document_recording_columns(
         options.body_break_type,
     )?;
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
+    plan.balance_at_continuous_breaks_only =
+        options.balance_at_continuous_breaks_only.unwrap_or(false);
 
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
 
@@ -830,6 +832,8 @@ pub fn layout_document_incremental_with_display_reuse<F: PartialEq>(
         options.body_break_type,
     )?;
     plan.section_page_restarts = options.section_page_restarts.clone().unwrap_or_default();
+    plan.balance_at_continuous_breaks_only =
+        options.balance_at_continuous_breaks_only.unwrap_or(false);
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
     let restart = restart_index(&plan.keep_with_next, dirty_index);
     let preceding_empty = |index: usize| {
@@ -1201,9 +1205,13 @@ fn continuous_horizontal_frame(plan: &LayoutPlan, section_index: usize) -> bool 
     changed
 }
 
-fn section_ends_with_next_column(plan: &LayoutPlan, section_index: usize) -> bool {
-    plan.break_indices.get(section_index).is_some()
-        && break_type_after_section(plan, section_index) == Some(SectionBreakType::NextColumn)
+fn balance_before_break(plan: &LayoutPlan, section_index: usize) -> bool {
+    let next = break_type_after_section(plan, section_index);
+    if plan.balance_at_continuous_breaks_only {
+        next == Some(SectionBreakType::Continuous)
+    } else {
+        next != Some(SectionBreakType::NextColumn)
+    }
 }
 
 /// Whether placement balances a section's columns where its column region opens.
@@ -1219,7 +1227,7 @@ fn section_balances_columns(
         .as_ref()
         .map_or(1.0, |columns| columns.count)
         > 1.0
-        && !section_ends_with_next_column(plan, section_index)
+        && balance_before_break(plan, section_index)
 }
 
 /// The index of a section's first block.
@@ -1631,7 +1639,7 @@ fn place<F: PartialEq>(
                         .as_ref()
                         .map_or(1.0, |c| c.count)
                         > 1.0
-                    && !section_ends_with_next_column(plan, section_idx + 1)
+                    && balance_before_break(plan, section_idx + 1)
                     && !crate::column_balancing::section_has_own_page_break(measured, i)
                 {
                     hooks::balance_terminal_continuous_text_columns_with_marks(
@@ -6405,6 +6413,42 @@ mod pagination_rule_tests {
                     assert_eq!(images[0].0 < index, wrap == "behind");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn docx_columns_flow_to_the_bottom_except_before_a_continuous_section() {
+        for start in [
+            None,
+            Some(SectionBreakType::NextPage),
+            Some(SectionBreakType::Continuous),
+        ] {
+            let body = paragraph(1, 6, 10.0, json!({}));
+            let columns = json!({"count": 2, "gap": 10});
+            let mut last = input(vec![body.clone()]);
+            last.options.columns = Some(serde_json::from_value(columns.clone()).unwrap());
+            last.options.body_break_type = start;
+            last.options.balance_at_continuous_breaks_only = Some(true);
+            let result = layout_document(&mut last).unwrap();
+            assert_eq!(paragraph_slices(&result, 1.0), vec![(0, 0, 6)]);
+
+            let mut followed = input(vec![
+                body,
+                json!({
+                    "block": {"kind":"sectionBreak","id":"end","columns":columns},
+                    "measure":{"kind":"sectionBreak"}
+                }),
+                paragraph(2, 1, 10.0, json!({})),
+            ]);
+            followed.options.body_break_type = start;
+            followed.options.balance_at_continuous_breaks_only = Some(true);
+            let result = layout_document(&mut followed).unwrap();
+            let expected = if start == Some(SectionBreakType::Continuous) {
+                vec![(0, 0, 3), (0, 3, 6)]
+            } else {
+                vec![(0, 0, 6)]
+            };
+            assert_eq!(paragraph_slices(&result, 1.0), expected);
         }
     }
 
