@@ -4831,7 +4831,7 @@ impl EditingDoc {
                 .map(|(story, state)| (story.clone(), (state.fingerprint, state.comments.clone())))
                 .collect::<BTreeMap<_, _>>()
         };
-        let snapshot = OnceCell::new();
+        let positions = OnceCell::new();
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
                 continue;
@@ -5027,9 +5027,10 @@ impl EditingDoc {
                                 }
                                 let proof = || {
                                     crate::provenance::positioned_edits(
-                                        &txn,
-                                        snapshot.get_or_init(|| txn.snapshot()),
-                                        &crate::story_text(&txn, story)?,
+                                        positions.get_or_init(|| {
+                                            crate::provenance::UnitPositions::new(&txn)
+                                        }),
+                                        story,
                                         metadata.as_ref()?.seed_identity(story)?,
                                         &by_key.get(key.as_str())?.map,
                                         widths,

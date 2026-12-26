@@ -4800,6 +4800,44 @@ fn editor_save_positions_typing_that_content_cannot_align() {
 }
 
 #[test]
+fn editor_save_positions_typing_in_many_paragraphs() {
+    let count = 40;
+    let body: String = (1..=count)
+        .map(|id| {
+            let (first, second) = (text("letter "), text("aabb tail"));
+            format!(r#"<w:p w14:paraId="{id:08X}">{first}{second}</w:p>"#)
+        })
+        .collect();
+    let source = package_with_document(
+        format!("<w:document {NS}><w:body>{body}<w:sectPr/></w:body></w:document>"),
+        None,
+    );
+    let host = Host::new(Arc::new(|| 0), Arc::new(|| 0), Arc::new(|| 0.0));
+    let session = EditSessionCore::new(71, host);
+    session.open_docx(&source, true, None, None).unwrap();
+    for id in 1..=count {
+        session
+            .insert_text("body", &format!("{id:08X}"), 7 + id % 3, "a", None, None)
+            .unwrap();
+    }
+    let plan: serde_json::Value = serde_json::from_str(
+        &session
+            .paragraph_save_plan_with_local_provenance(false)
+            .unwrap(),
+    )
+    .unwrap();
+    let part = &plan["splicedParts"][0];
+    assert_eq!(part["legacyParagraphs"], json!([]));
+    let from: Vec<_> = part["paragraphPatches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|patch| patch["textEdits"][0]["from"].as_u64().unwrap() as u32)
+        .collect();
+    assert_eq!(from, (1..=count).map(|id| 7 + id % 3).collect::<Vec<_>>());
+}
+
+#[test]
 fn recorded_splice_preserves_smart_tag_and_custom_xml_in_unchanged_paragraphs() {
     let smart_tag = r#"<w:smartTag w:uri="urn:pr1" w:element="place"><w:r><w:t>Ancient</w:t></w:r></w:smartTag>"#;
     let custom_xml = r#"<w:customXml w:uri="urn:pr1" w:element="tagged"><w:r><w:t>Tagged</w:t></w:r></w:customXml>"#;
