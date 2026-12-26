@@ -22,7 +22,7 @@ use yrs::{
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
 use crate::ops::{paragraph_content_before, utf16_len};
-use crate::seed::border_side_sources;
+use crate::seed::{any_from_value, border_side_sources};
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{
     DEL, EditCtx, EditingDoc, HYPERLINK, INS, KIND_KEY, PARA_ID, PILCROW_KIND, ParagraphIdOrigin,
@@ -393,22 +393,16 @@ fn authored_border(value: &Any) -> Any {
     }
 }
 
-/// `tcPr.borders` for a freshly inserted table: Word's Table Grid rules, a
-/// single 0.5pt (`w:sz="4"`) black line on every edge.
-fn default_cell_borders() -> Any {
-    let edge = to_any_map(HashMap::from([
+/// The edge of a new table that cannot take the Table Grid style: the rules of that style, a
+/// single 0.5pt (`w:sz="4"`) black line.
+fn default_edge() -> Any {
+    to_any_map(HashMap::from([
         ("style".to_owned(), Any::from("single")),
         ("size".to_owned(), Any::Number(4.0)),
         (
             "color".to_owned(),
             to_any_map(HashMap::from([("rgb".to_owned(), Any::from("000000"))])),
         ),
-    ]));
-    to_any_map(HashMap::from([
-        ("top".to_owned(), edge.clone()),
-        ("bottom".to_owned(), edge.clone()),
-        ("left".to_owned(), edge.clone()),
-        ("right".to_owned(), edge),
     ]))
 }
 
@@ -2249,19 +2243,40 @@ impl EditingDoc {
         let revision = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let borders = default_cell_borders();
+        let source = self.source_metadata();
+        let style = source
+            .as_deref()
+            .and_then(|source| source.table_style_named("Table Grid"));
+        // A copy in a document without the style, or a peer without the file, has only the borders
+        // of the cells. Row and column edits keep those in place, so a style that draws its edges
+        // differently draws them alone.
+        let edge = match source.as_deref().zip(style.as_deref()) {
+            Some((source, style)) => source
+                .uniform_table_edge(style)
+                .map(any_from_value)
+                .transpose()
+                .map_err(invalid)?,
+            None => Some(default_edge()),
+        };
+        let borders = edge.map(|edge| {
+            let sides = ["top", "bottom", "left", "right"];
+            to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into())
+        });
         let mut table_rows = Vec::with_capacity(rows as usize);
         for row in 0..rows as usize {
             let mut cells = Vec::with_capacity(columns as usize);
             for column in 0..columns as usize {
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
                 let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
+                let mut tc_pr = HashMap::from([
+                    ("rowspan".to_owned(), Any::Number(1.0)),
+                    ("colspan".to_owned(), Any::Number(1.0)),
+                ]);
+                if let Some(borders) = &borders {
+                    tc_pr.insert("borders".to_owned(), borders.clone());
+                }
                 cells.push(CellData {
-                    tc_pr: HashMap::from([
-                        ("rowspan".to_owned(), Any::Number(1.0)),
-                        ("colspan".to_owned(), Any::Number(1.0)),
-                        ("borders".to_owned(), borders.clone()),
-                    ]),
+                    tc_pr,
                     story: story_id.clone(),
                 });
                 created_story_ids.push(story_id);
@@ -2274,11 +2289,15 @@ impl EditingDoc {
             table_rows.push(RowData { tr_pr, cells });
         }
         let width = (9360.0 / columns as f64).floor().max(1.0);
+        let mut tbl_pr = HashMap::from([
+            ("width".to_owned(), Any::Number(9360.0)),
+            ("widthType".to_owned(), Any::from("dxa")),
+        ]);
+        if let Some(style) = style {
+            tbl_pr.insert("styleId".to_owned(), Any::from(style));
+        }
         let data = TableData {
-            tbl_pr: HashMap::from([
-                ("width".to_owned(), Any::Number(9360.0)),
-                ("widthType".to_owned(), Any::from("dxa")),
-            ]),
+            tbl_pr,
             grid: vec![Any::Number(width); columns as usize],
             rows: table_rows,
         };
