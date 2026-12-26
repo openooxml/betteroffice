@@ -602,7 +602,7 @@ fn parse_paragraph_contents(
         let scopes = [scopes, inner.as_slice()].concat();
         let normalized;
         let child = if tracked_context == TrackedContext::Deletion
-            && (in_control || matches!(child.local_name(), "r" | "sdt"))
+            && (in_control || matches!(child.local_name(), "r" | "sdt" | "fldSimple"))
         {
             normalized = normalize_deletion_element(child);
             &normalized
@@ -791,6 +791,8 @@ fn parse_paragraph_contents(
                             ParagraphContent::Inline(
                                 node @ (InlineNode::Run(_)
                                 | InlineNode::Hyperlink(_)
+                                | InlineNode::SimpleField(_)
+                                | InlineNode::ComplexField(_)
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
                             ParagraphContent::Tracked(change) => {
@@ -871,10 +873,13 @@ fn parse_paragraph_contents(
         let completed = field.finish();
         if let Some(parent) = fields.last_mut() {
             parent.absorb_nested(completed);
-        } else {
+        } else if in_control || !is_revision(element) {
             output.push(ParagraphContent::Inline(InlineNode::ComplexField(
                 Box::new(completed),
             )));
+        } else {
+            let result = completed.field_result.into_iter();
+            output.extend(result.map(|run| ParagraphContent::Inline(InlineNode::Run(run))));
         }
     }
     assign_marker_offsets(&mut output);
@@ -1191,6 +1196,10 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
             _ => None,
         })
         .collect()
+}
+
+fn is_revision(element: &XmlElement) -> bool {
+    matches!(element.local_name(), "ins" | "del" | "moveFrom" | "moveTo")
 }
 
 fn holds_field(element: &XmlElement) -> bool {

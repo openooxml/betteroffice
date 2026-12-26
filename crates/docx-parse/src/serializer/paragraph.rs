@@ -214,7 +214,11 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
             ParagraphContent::Tracked(change) => change.content.iter().any(|node| {
                 (matches!(
                     node,
-                    InlineNode::Run(_) | InlineNode::Hyperlink(_) | InlineNode::InlineSdt(_)
+                    InlineNode::Run(_)
+                        | InlineNode::Hyperlink(_)
+                        | InlineNode::SimpleField(_)
+                        | InlineNode::ComplexField(_)
+                        | InlineNode::InlineSdt(_)
                 ) || node.has_tracked_control(false, true))
                     && has_comment_reference(node, marker.id)
             }),
@@ -1470,6 +1474,12 @@ fn serialize_tracked_change(
                 _ if context.in_control => {
                     upcoming.look_ahead(index, context);
                     serialize_inline_node(item, context)?
+                }
+                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => {
+                    context.deletion = deletion;
+                    let result = serialize_inline_node(item, context);
+                    context.deletion = false;
+                    result?
                 }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
                 InlineNode::Hyperlink(link) => {

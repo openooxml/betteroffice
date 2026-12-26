@@ -897,6 +897,25 @@ fn accepts_and_rejects_source_revisions() {
 }
 
 #[test]
+fn a_field_in_a_source_insertion_is_kept_or_refused() {
+    let field = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>7</w:t></w:r></w:fldSimple>"#;
+    let tracked = TRACKED.replace("<w:r><w:t>added</w:t></w:r>", field);
+    assert_ne!(tracked, TRACKED);
+    let source = package(&format!("{}{tracked}", body()));
+    let session = open(&source);
+    let epsilon = key(&session, "body", "Epsilon");
+    session
+        .insert_text("body", &epsilon, 0, "typed ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&session).bytes);
+    assert!(xml.contains(&tracked), "{xml}");
+
+    let target = serde_json::json!({"revisionId": "11"}).to_string();
+    session.accept_change(&target).unwrap();
+    refuses_an_unsourced("unsourcedField", &session);
+}
+
+#[test]
 fn accepts_a_negative_revision_by_its_listed_id() {
     let tracked = concat!(
         r#"<w:p w14:paraId="1A000030"><w:r><w:t xml:space="preserve">Zeta </w:t></w:r>"#,

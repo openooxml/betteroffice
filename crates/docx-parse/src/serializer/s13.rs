@@ -4357,6 +4357,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
         for item in content {
             match item {
                 _ if self.in_control => self.inline(item)?,
+                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => self.inline(item)?,
                 InlineNode::Run(run) => self.run(run)?,
                 InlineNode::Hyperlink(link) => self.hyperlink(link)?,
                 InlineNode::InlineSdt(_) => self.inline(item)?,
