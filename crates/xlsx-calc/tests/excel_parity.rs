@@ -135,6 +135,26 @@ fn subnormal_results_are_stored_as_zero() {
     ]);
 }
 
+/// [MS-OI29500] 2.1.1018 POWER: "Office returns #NUM! for POWER(0,0)", and
+/// `^` is the same operation. other powers of zero and to zero are untouched.
+#[test]
+fn zero_to_the_power_of_zero_is_a_number_error() {
+    check(&[
+        ("0^0", e(ErrorValue::Num)),
+        ("POWER(0,0)", e(ErrorValue::Num)),
+        ("ZZ1^ZZ2", e(ErrorValue::Num)),
+        ("(1-1)^FALSE", e(ErrorValue::Num)),
+        ("(-0)^0", e(ErrorValue::Num)),
+        ("SUM({0,2}^0)", e(ErrorValue::Num)),
+        ("IFERROR(0^0,7)", n(7.0)),
+        ("0^1", n(0.0)),
+        ("POWER(0,2.5)", n(0.0)),
+        ("2^0", n(1.0)),
+        ("POWER(-3,0)", n(1.0)),
+        ("SUM({3,2}^0)", n(2.0)),
+    ]);
+}
+
 /// Excel 365 for Mac result: numbers become text with 15 significant
 /// digits, plain unless the plain form (sign excluded) is longer than 20
 /// characters, then scientific with a signed two-digit-or-more exponent.

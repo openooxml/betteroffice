@@ -4,7 +4,7 @@
 use xlsx_model::numfmt::fifteen_digits;
 use xlsx_model::{CellValue, ErrorValue};
 
-use crate::eval::{Area, EvalContext, as_area, err, evaluate, num, to_text};
+use crate::eval::{Area, EvalContext, as_area, err, evaluate, num, raised, to_text};
 use crate::fmath;
 use crate::parser::Expr;
 
@@ -1580,7 +1580,7 @@ pub(crate) fn power(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         return err(ErrorValue::Value);
     }
     match (nth_number(args, ctx, 0), nth_number(args, ctx, 1)) {
-        (Ok(x), Ok(y)) => finite(fmath::pow(x, y)),
+        (Ok(x), Ok(y)) => raised(x, y),
         (Err(e), _) | (_, Err(e)) => err(e),
     }
 }

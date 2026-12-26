@@ -1438,6 +1438,17 @@ pub(crate) fn coerced(
     result
 }
 
+/// `base` to the power of `exponent`. excel gives `#NUM!` for zero to the power
+/// of zero, where ieee arithmetic gives 1.
+pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
+    let power = fmath::pow(base, exponent);
+    if power.is_finite() && (base != 0.0 || exponent != 0.0) {
+        num(power)
+    } else {
+        err(ErrorValue::Num)
+    }
+}
+
 fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
     match op {
         BinaryOp::Add => num(a + b),
@@ -1450,14 +1461,7 @@ fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
                 num(a / b)
             }
         }
-        BinaryOp::Pow => {
-            let r = fmath::pow(a, b);
-            if r.is_finite() {
-                num(r)
-            } else {
-                err(ErrorValue::Num)
-            }
-        }
+        BinaryOp::Pow => raised(a, b),
         _ => unreachable!("non-arithmetic op"),
     }
 }
