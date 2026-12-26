@@ -1046,12 +1046,12 @@ test('table properties apply sizes together with the table settings', async () =
   viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection });
   const openTableProperties = mock((_initial: unknown, _apply: (props: unknown, change?: unknown) => Promise<unknown>, _sizes: unknown) => {});
   read.mockImplementation(async () => ({ status: 'ok', version: 'native', value: { version: 'native', paragraphs: [] } }));
-  const readAt = mock(async () => ({ status: 'ok', version: 'native', value: { kind: 'table', properties: { justification: 'center' }, shownColumnWidth: 4680, keptRowHeight: 200 } }));
+  const readAt = mock(async () => ({ status: 'ok', version: 'native', value: { kind: 'table', properties: { justification: 'center' }, shownColumnWidth: 4680, keptRowHeight: 200, exactRowHeight: 280 } }));
   const onTableChangeRefused = mock(() => {});
   controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1, openTableProperties, onTableChangeRefused } as never);
   expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
   const [, apply, sizes] = openTableProperties.mock.calls[0]!;
-  expect(sizes).toEqual({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 4680, shownRowHeight: 300, keptRowHeight: 200 });
+  expect(sizes).toEqual({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 4680, shownRowHeight: 280, keptRowHeight: 200 });
   expect(await apply({ justification: 'left' }, { rows: { cantSplit: false }, columnWidth: 1500 })).toMatchObject({ ok: true });
   expect((submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent)).toEqual([{ kind: 'setTableProperties', payload: {
     op: 'format', patch: { table: { justification: 'left' }, rows: { cantSplit: false }, columnWidth: { width: 1500 } },
@@ -1069,6 +1069,7 @@ test('table properties apply sizes together with the table settings', async () =
   expect(onTableChangeRefused).toHaveBeenCalledTimes(4);
 
   show('changed while opening');
+  readAt.mockImplementation(async () => ({ status: 'ok', version: 'native', value: { kind: 'table', properties: { justification: 'center' } } }) as never);
   expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
   expect((openTableProperties.mock.calls[2]![2] as { shownRowHeight?: number }).shownRowHeight).toBeUndefined();
 });

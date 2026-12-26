@@ -5214,16 +5214,19 @@ pub struct EqualRowHeight {
     pub exact: bool,
     /// The row's own height in px; `None` when its padding and borders fill it.
     pub height: Option<f64>,
+    /// The exact height that paints the row the same.
+    pub exact_height: f64,
 }
 
 /// Heights that paint the source rows `first..=last` of a measured table as high as the tallest
 /// of them. A minimum height excludes the cell padding and borders of its row, so rows that
-/// differ in those get different heights.
+/// differ in those get different heights. `nested` is whether the table is in a cell.
 pub fn equal_row_heights(
     table: &TableBlock,
     extent: &TableExtent,
     first: usize,
     last: usize,
+    nested: bool,
 ) -> Vec<EqualRowHeight> {
     let count = table.rows.len().min(extent.rows.len());
     let source = |index: usize| {
@@ -5234,39 +5237,113 @@ pub fn equal_row_heights(
     let chosen: Vec<usize> = (0..count)
         .filter(|&index| (first..=last).contains(&source(index)))
         .collect();
-    let tallest = chosen
-        .iter()
-        .map(|&index| extent.rows[index].height)
-        .fold(0.0, f64::max);
     let grid = crate::table_grid::resolve_cell_grid(table);
     let (top_border, bottom_border) = outer_border_heights(table, &grid);
+    let shared: Vec<Option<(f64, f64)>> = chosen
+        .iter()
+        .map(|&index| {
+            (!nested)
+                .then(|| padding_shared_by_a_minimum(table, extent, index))
+                .flatten()
+        })
+        .collect();
+    let around = |index: usize, padding: f64| {
+        let cells = &table.rows[index].cells;
+        let borders = cells.iter().map(cell_border_height).fold(0.0, f64::max);
+        let top = if index == 0 { top_border / 2.0 } else { 0.0 };
+        let bottom = if index + 1 == count {
+            bottom_border / 2.0
+        } else {
+            0.0
+        };
+        padding + borders + top + bottom
+    };
+    let tallest = chosen
+        .iter()
+        .zip(&shared)
+        .map(|(&index, shared)| {
+            let needed = shared.map_or(0.0, |(padding, content)| content + around(index, padding));
+            extent.rows[index].height.max(needed)
+        })
+        .fold(0.0, f64::max);
     chosen
         .into_iter()
-        .map(|index| {
+        .zip(shared)
+        .map(|(index, shared)| {
             let row = &table.rows[index];
-            let is_last = index + 1 == count;
-            let around = if row.is_exact_height() {
-                if is_last { bottom_border } else { 0.0 }
+            let exact_height = tallest
+                - if index + 1 == count {
+                    bottom_border
+                } else {
+                    0.0
+                };
+            let height = if row.is_exact_height() {
+                exact_height
             } else {
-                let padding = row
-                    .cells
-                    .iter()
-                    .filter(|cell| cell.row_span.unwrap_or(1.0) <= 1.0)
-                    .map(cell_padding_height)
-                    .fold(0.0, f64::max);
-                let borders = row.cells.iter().map(cell_border_height).fold(0.0, f64::max);
-                let top = if index == 0 { top_border / 2.0 } else { 0.0 };
-                let bottom = if is_last { bottom_border / 2.0 } else { 0.0 };
-                padding + borders + top + bottom
+                let padding = shared.map_or_else(
+                    || {
+                        row.cells
+                            .iter()
+                            .filter(|cell| cell.row_span.unwrap_or(1.0) <= 1.0)
+                            .map(cell_padding_height)
+                            .fold(0.0, f64::max)
+                    },
+                    |(padding, _)| padding,
+                );
+                tallest - around(index, padding)
             };
-            let height = tallest - around;
             EqualRowHeight {
                 source_row: source(index),
                 exact: row.is_exact_height(),
                 height: (height > 0.0).then_some(height),
+                exact_height,
             }
         })
         .collect()
+}
+
+/// The cells of a row with a minimum height share their widest top and bottom padding, those of a
+/// row with `w:hRule="auto"` and a height do not. For such a row, the padding a minimum would give
+/// it and the highest content of its cells.
+fn padding_shared_by_a_minimum(
+    table: &TableBlock,
+    extent: &TableExtent,
+    index: usize,
+) -> Option<(f64, f64)> {
+    let row = &table.rows[index];
+    let spans = |cell: &crate::types::TableCell| cell.row_span.unwrap_or(1.0).max(1.0) as usize;
+    let merged = table.rows[..index]
+        .iter()
+        .enumerate()
+        .any(|(above, row)| row.cells.iter().any(|cell| above + spans(cell) > index))
+        || row
+            .cells
+            .iter()
+            .any(|cell| spans(cell) > 1 || cell.merge_continuation == Some(true));
+    if row.height_rule.as_deref() != Some("auto")
+        || row.height.is_none()
+        || merged
+        || row
+            .cells
+            .iter()
+            .any(|cell| !matches!(cell.text_direction.as_deref(), None | Some("lr" | "lrTb")))
+    {
+        return None;
+    }
+    let (top, bottom) = row
+        .cells
+        .iter()
+        .filter_map(|cell| cell.padding.as_ref())
+        .fold((0.0_f64, 0.0_f64), |(top, bottom), padding| {
+            (top.max(padding.top), bottom.max(padding.bottom))
+        });
+    let content = row
+        .cells
+        .iter()
+        .zip(&extent.rows[index].cells)
+        .map(|(cell, measured)| measured.height - cell_padding_height(cell))
+        .fold(0.0, f64::max);
+    Some((top + bottom, content))
 }
 
 /// The widest top border of the first row and bottom border of the last one.

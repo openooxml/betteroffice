@@ -55,6 +55,8 @@ export type ResidentPropertySnapshot = {
     shownColumnWidth?: number;
     /** The minimum height in twips that keeps the selected row as high as it is laid out. It leaves out cell margins and borders. */
     keptRowHeight?: number;
+    /** The exact height that keeps the focused row as high as it is laid out. */
+    exactRowHeight?: number;
 };
 export declare function packageMetadata(document: Document): ResidentPackageMetadata;
 export declare function withPackageMetadata(document: Document, metadata: ResidentPackageMetadata): Document;

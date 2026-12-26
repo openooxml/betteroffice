@@ -643,7 +643,7 @@ export function createPeerlessShellController(initial: Options) {
                 : { op: 'format', ...at, patch: { table: props, ...(change.rows ? { rows: change.rows } : {}),
                   ...(change.columnWidth === undefined ? {} : { columnWidth: { width: change.columnWidth } }) } } }));
             })), { rowHeight, rowCantSplit, columnWidth: opened.value.shownColumnWidth,
-              shownRowHeight, keptRowHeight: opened.value.keptRowHeight });
+              shownRowHeight: opened.value.exactRowHeight ?? shownRowHeight, keptRowHeight: opened.value.keptRowHeight });
             return { ok: true, status: 'opened' };
           }
           default: break;

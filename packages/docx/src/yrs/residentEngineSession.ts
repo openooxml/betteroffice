@@ -181,7 +181,8 @@ export type ResidentEngineSession = Pick<
   | 'yrsBlocksForStory'
 > & {
   /**
-   * The heights that paint rows `first` to `last` of a table as high as the tallest of them.
+   * The heights that paint rows `first` to `last` of a table as high as the tallest of them, each
+   * with the exact height in twips that does the same.
    * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
    */
   equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight, exact: number][] | null | undefined;

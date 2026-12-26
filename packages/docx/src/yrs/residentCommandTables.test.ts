@@ -508,6 +508,15 @@ test('equal_rows_are_painted_as_high_as_the_tallest_one_and_stay_so', async () =
     .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
 }, TIMEOUT);
 
+test('equal_rows_refuse_a_height_no_row_may_be_given', async () => {
+  const tall = `<w:tc><w:tcPr/><w:p><w:r><w:t>C</w:t>${'<w:br/><w:t>x</w:t>'.repeat(130)}</w:r></w:p></w:tc>`;
+  const arm = await inCell('A', table([cell('A') + cell('B'), tall + cell('D')]) + paragraph('After'));
+  const before = JSON.stringify(payload(arm));
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'equalRows' })))
+    .toMatchObject({ status: 'refused', reason: 'invalid-table-size' });
+  expect(JSON.stringify(payload(arm))).toBe(before);
+}, TIMEOUT);
+
 const shownColumns = (arm: Arm): number[] => JSON.parse(arm.native.retained_kernel_inputs_json()).measured
   .find(({ measure }: { measure: { kind: string } }) => measure.kind === 'table').measure.columnWidths
   .map((width: number) => Math.round(width * 15));

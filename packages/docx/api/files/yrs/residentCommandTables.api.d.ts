@@ -7,6 +7,7 @@ export type TableCommandIntent = Extract<DocxCommandIntent, {
     kind: TableCommandKind;
 }>;
 export declare const MIN_COLUMN_TWIPS = 300;
+export declare const MAX_TABLE_TWIPS = 31680;
 export interface DocxTableCommandTarget {
     /** Width of every laid-out column once the command is applied. */
     columnWidths?: number[];

@@ -19,6 +19,7 @@ export type TableCommandKind =
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
 
 export const MIN_COLUMN_TWIPS = 300;
+export const MAX_TABLE_TWIPS = 31680;
 
 export interface DocxTableCommandTarget {
   /** Width of every laid-out column once the command is applied. */
@@ -212,6 +213,8 @@ export function preflightTableCommand(
       const heights = engine.equalRowHeights(resolved.table, first, last);
       if (heights === undefined) return { reason: 'layout-pending' };
       if (heights === null) return { reason: 'unsupported-table-rows' };
+      if (heights.some(([, height]) => typeof height === 'object' &&
+        ('exact' in height ? height.exact : height.atLeast) > MAX_TABLE_TWIPS)) return { reason: 'invalid-table-size' };
       return { target: { ...resolved, near: null,
         rowFormats: heights.map(([row, height]) => [row, row, { height }] as const) } };
     }

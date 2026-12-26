@@ -20,7 +20,7 @@ import { cellsForCaret, readCellSelection, resolveLiveCell, rootOf, selectedCell
 import { toggleAcross } from './cellSelectionFormatting';
 import { tableAnchors, tableRowGrid } from './storyPlainText';
 import {
-  applyTableCommand, isTableCommandKind, liveTableAncestors, MIN_COLUMN_TWIPS, nearTable,
+  applyTableCommand, isTableCommandKind, liveTableAncestors, MAX_TABLE_TWIPS, MIN_COLUMN_TWIPS, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
@@ -233,7 +233,6 @@ function validBorders(value: unknown): boolean {
 }
 
 /** Word's largest row height and column width, 22 inches. */
-const MAX_TABLE_TWIPS = 31680;
 const twipsFrom = (low: number) => (value: unknown) =>
   Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= MAX_TABLE_TWIPS;
 

@@ -90,6 +90,7 @@ impl Open {
         else {
             panic!("the table is laid out");
         };
+        let rows: Vec<_> = rows.iter().map(|&(row, height, _)| (row, height)).collect();
         let formats: Vec<_> = rows
             .iter()
             .map(|&(row, height)| {
@@ -158,6 +159,64 @@ fn rows_with_other_padding_borders_and_rules_are_painted_equally_high_and_stay_s
     assert_eq!(open.equal(&at, 0, 5), stored);
     assert_eq!(open.engine.doc().encode_state_vector_v1(), version);
     assert_equal(&heights(&open.measured()), tallest);
+}
+
+#[test]
+fn a_row_with_an_automatic_height_and_other_padding_in_each_cell_is_equal_at_once() {
+    let padding = |side: &str| format!(r#"<w:tcMar><w:{side} w:w="300" w:type="dxa"/></w:tcMar>"#);
+    for lines in [1, 4] {
+        let automatic = row(
+            r#"<w:trHeight w:val="900" w:hRule="auto"/>"#,
+            &[
+                cell(&padding("top"), lines),
+                cell(&padding("bottom"), lines),
+            ],
+        );
+        let rows = [row("", &[cell("", 1), cell("", 1)]), automatic];
+        let open = Open::new(&table(&rows));
+        let at = TableLocator::new("body", 0);
+        let stored = open.equal(&at, 0, 1);
+        let after = heights(&open.measured());
+        assert_equal(&after, after[1]);
+        assert_eq!(open.equal(&at, 0, 1), stored);
+
+        let outer = format!("<w:tc><w:tcPr/>{}<w:p/></w:tc>", table(&rows));
+        let open = Open::new(&table(&[row("", &[outer, cell("", 1)])]));
+        open.equal(&TableLocator::new("body:t0:r0c0", 0), 0, 1);
+        let nested = heights(&open.measured()["rows"][0]["cells"][0]["blocks"][0]);
+        assert_equal(&nested, nested[1]);
+    }
+}
+
+#[test]
+fn the_exact_height_that_keeps_a_row_leaves_out_the_bottom_border_of_the_table() {
+    let thick =
+        r#"<w:tcBorders><w:bottom w:val="single" w:sz="96" w:color="000000"/></w:tcBorders>"#;
+    let plain = [cell("", 1), cell("", 1)];
+    let open = Open::new(&table(&[
+        row("", &plain),
+        row("", &[cell(thick, 2), cell(thick, 1)]),
+    ]));
+    let at = TableLocator::new("body", 0);
+    let before = heights(&open.measured());
+    for index in [0, 1] {
+        let LaidOutTable::Known(rows) = open.engine.equal_row_heights(&at, index, index).unwrap()
+        else {
+            panic!("the table is laid out");
+        };
+        let format = RowFormat {
+            height: Some(RowHeight::Exact(rows[0].2)),
+            cant_split: None,
+        };
+        open.engine
+            .doc()
+            .set_row_formats(&EditCtx::local("", ""), &at, &[(index, index, format)])
+            .unwrap();
+        open.lay_out();
+    }
+    let after = heights(&open.measured());
+    assert_equal(&after[..1], before[0]);
+    assert_equal(&after[1..], before[1]);
 }
 
 #[test]

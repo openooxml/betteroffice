@@ -33,7 +33,9 @@ export type ResidentPropertySnapshot =
     /** Width of the selected column as laid out, in twips. Missing without a layout of the current document. */
     shownColumnWidth?: number;
     /** The minimum height in twips that keeps the selected row as high as it is laid out. It leaves out cell margins and borders. */
-    keptRowHeight?: number };
+    keptRowHeight?: number;
+    /** The exact height that keeps the focused row as high as it is laid out. */
+    exactRowHeight?: number };
 
 export function packageMetadata(document: Document): ResidentPackageMetadata {
   const pkg = document.package;
@@ -125,13 +127,14 @@ export function readResidentProperties(engine: ResidentEngineSession, target: Re
     const tblPr = payload.tblPr ?? {};
     const at = resolveTableTarget(engine, target.selection)?.range.head ?? cell;
     const shownColumnWidth = engine.shownColumnWidths(at)?.[at.column];
-    const kept = engine.equalRowHeights(at, at.row, at.row)?.[0]?.[1];
+    const kept = engine.equalRowHeights(at, at.row, at.row)?.[0];
     return { kind: 'table', properties: {
       width: typeof tblPr.width === 'number' ? tblPr.width : null,
       widthType: typeof tblPr.widthType === 'string' ? tblPr.widthType : 'auto',
       justification: tblPr.justification === 'center' || tblPr.justification === 'right' ? tblPr.justification : 'left',
     }, ...(shownColumnWidth === undefined ? {} : { shownColumnWidth }),
-    ...(typeof kept === 'object' && 'atLeast' in kept ? { keptRowHeight: kept.atLeast } : {}) };
+    ...(kept ? { exactRowHeight: kept[2] } : {}),
+    ...(typeof kept?.[1] === 'object' && 'atLeast' in kept[1] ? { keptRowHeight: kept[1].atLeast } : {}) };
   }
   if (target.kind === 'section') {
     const properties = sectionProperties(engine.propertyDocument(), target.section);

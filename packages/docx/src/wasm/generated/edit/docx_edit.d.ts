@@ -493,8 +493,9 @@ export class EditSession {
     /**
      * The heights that paint rows `first_row` to `last_row` of the table `table_json`
      * ([`TableLocator`]) names as high as the tallest of them: a JSON array of
-     * `[row, height]` with [`RowHeight`](crate::RowHeight) values. `undefined` while the
-     * layout is not of the current document, `null` for a table it does not hold.
+     * `[row, height, exact]` with a [`RowHeight`](crate::RowHeight) and the exact height that
+     * does the same, in twips. `undefined` while the layout is not of the current document,
+     * `null` for a table it does not hold.
      */
     equal_row_heights(table_json: string, first_row: number, last_row: number): string | undefined;
     /**
