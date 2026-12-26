@@ -2,4 +2,4 @@
 '@betteroffice/docx-react': patch
 ---
 
-The page no longer freezes for a long time while the cards of thousands of tracked changes move to their places beside the document.
+Typing in a document with thousands of tracked changes no longer waits while the position of every change card is measured again and again.
