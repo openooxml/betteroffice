@@ -397,7 +397,7 @@ pub(crate) fn shape_base(shape: &ShapeNode) -> &ShapeBase {
     }
 }
 
-fn insert_json<T: serde::Serialize>(
+pub(crate) fn insert_json<T: serde::Serialize>(
     map: &MapRef,
     txn: &mut TransactionMut<'_>,
     key: &str,
@@ -684,9 +684,8 @@ impl DeckSession {
         }
         let mut source_shapes = ShapeEntries::default();
         if !mapping.is_empty() {
-            let shapes = required_map(&txn, SHAPES)?;
             for id in live_shape_order(&slide_shape_order(&slide, &txn)?, &txn)? {
-                collect_shape_entries(&shapes, &txn, &id, &mut HashSet::new(), &mut source_shapes)?;
+                collect_shape_entries(&txn, &id, &mut HashSet::new(), &mut source_shapes)?;
             }
         }
         let mut used_targets = HashSet::new();
@@ -755,7 +754,7 @@ impl DeckSession {
             let roots = live_shape_order(&slide_shape_order(&source, &txn)?, &txn)?;
             let mut entries = ShapeEntries::default();
             for id in &roots {
-                collect_shape_entries(&shapes, &txn, id, &mut HashSet::new(), &mut entries)?;
+                collect_shape_entries(&txn, id, &mut HashSet::new(), &mut entries)?;
             }
             let new_id = self.next_free_id("slide", &slides, &txn);
             let rename = |id: &str| -> String {
@@ -771,7 +770,12 @@ impl DeckSession {
                 let mut shape = source_shape.as_prelim(&txn);
                 let new_shape_id = rename(&id);
                 shape.insert("id".into(), new_shape_id.clone().into());
-                let children = map_string_array(&source_shape, &txn, "children")?;
+                if let Some(group) =
+                    map_string(&source_shape, &txn, GROUP_ID).filter(|group| !group.is_empty())
+                {
+                    shape.insert(GROUP_ID.into(), rename(&group).into());
+                }
+                let children = live_children(&txn, &id)?;
                 shape.insert(
                     "children".into(),
                     string_array(&children.iter().map(|id| rename(id)).collect::<Vec<_>>()).into(),
@@ -1606,25 +1610,13 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let slide = slide_ref(&txn, slide_id)?;
         let order = slide_shape_order(&slide, &txn)?;
-        let ids = live_shape_order(&order, &txn)?;
+        let ids = clean_shape_order(&order, &mut txn)?;
         let length = ids.len() as u32;
         let from_index =
             ids.iter()
                 .position(|id| id == shape_id)
                 .ok_or_else(|| EditError::ShapeNotFound(shape_id.to_owned()))? as u32;
         let target = to_index(length, from_index).min(length - 1);
-        let mut seen = HashSet::new();
-        let live: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let stale: Vec<u32> = string_array_ref(&order, &txn)
-            .iter()
-            .enumerate()
-            .filter_map(|(index, id)| {
-                (!live.contains(id.as_str()) || !seen.insert(id.clone())).then_some(index as u32)
-            })
-            .collect();
-        for index in stale.into_iter().rev() {
-            order.remove(&mut txn, index);
-        }
         if target != from_index {
             order.remove(&mut txn, from_index);
             order.insert(&mut txn, target, shape_id);
@@ -2922,10 +2914,100 @@ pub(crate) fn live_shape_order<T: ReadTxn>(order: &ArrayRef, txn: &T) -> EditRes
         .into_iter()
         .filter(|id| {
             shapes.contains_key(txn, id)
-                && !entry_is_deleted(&shapes, txn, id)
+                && is_listed(&shapes, txn, id, "", 0)
                 && seen.insert(id.clone())
         })
         .collect())
+}
+
+/// The group a shape was put in, or empty once it is back on the slide. When peers group
+/// the same shape at once, this one value settles which of their groups holds it.
+pub(crate) const GROUP_ID: &str = "groupId";
+/// The rectangle a group made here places its shapes in.
+pub(crate) const CHILD_FRAME: &str = "childFrameJson";
+
+fn is_listed<T: ReadTxn>(shapes: &MapRef, txn: &T, id: &str, parent: &str, depth: usize) -> bool {
+    if entry_is_deleted(shapes, txn, id) {
+        return false;
+    }
+    let Some(shape) = live_entry(shapes, txn, id) else {
+        return true;
+    };
+    let placed = match map_string(&shape, txn, GROUP_ID) {
+        Some(group) if group != parent => {
+            parent.is_empty() && live_entry(shapes, txn, &group).is_none()
+        }
+        _ => true,
+    };
+    placed && !is_vacated(shapes, txn, id, &shape, depth)
+}
+
+/// Whether every shape of a group made here ended up elsewhere.
+fn is_vacated<T: ReadTxn>(
+    shapes: &MapRef,
+    txn: &T,
+    id: &str,
+    shape: &MapRef,
+    depth: usize,
+) -> bool {
+    depth < MAX_SHAPE_DEPTH
+        && shape.contains_key(txn, CHILD_FRAME)
+        && !map_string_array(shape, txn, "children")
+            .unwrap_or_default()
+            .iter()
+            .any(|child| is_listed(shapes, txn, child, id, depth + 1))
+}
+
+/// A group's shapes, without those that were deleted or are in another group by now.
+pub(crate) fn live_children<T: ReadTxn>(txn: &T, shape_id: &str) -> EditResult<Vec<String>> {
+    let shapes = required_map(txn, SHAPES)?;
+    let Some(shape) = shapes
+        .get(txn, shape_id)
+        .and_then(|value| value.cast::<MapRef>().ok())
+    else {
+        return Err(EditError::ShapeNotFound(shape_id.to_owned()));
+    };
+    let mut children = map_string_array(&shape, txn, "children")?;
+    children.retain(|id| is_listed(&shapes, txn, id, shape_id, 0));
+    Ok(children)
+}
+
+/// Drops stale and repeated entries, so positions in `order` count live shapes.
+pub(crate) fn clean_shape_order(
+    order: &ArrayRef,
+    txn: &mut TransactionMut<'_>,
+) -> EditResult<Vec<String>> {
+    let ids = live_shape_order(order, txn)?;
+    let mut seen = HashSet::new();
+    let live: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let stale: Vec<u32> = string_array_ref(order, txn)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, id)| {
+            (!live.contains(id.as_str()) || !seen.insert(id.clone())).then_some(index as u32)
+        })
+        .collect();
+    for index in stale.into_iter().rev() {
+        order.remove(txn, index);
+    }
+    Ok(ids)
+}
+
+pub(crate) fn slide_snapshot<T: ReadTxn>(
+    txn: &T,
+    package: &PptxPackage,
+    slide_id: &str,
+) -> EditResult<SlideSnapshot> {
+    slide_ref(txn, slide_id)?;
+    snapshot_slide(
+        &required_map(txn, SLIDES)?,
+        &required_map(txn, SHAPES)?,
+        &required_map(txn, STORIES)?,
+        package,
+        txn,
+        slide_id,
+        &mut ShapeWalk::default(),
+    )
 }
 
 fn snapshot_slide<T: ReadTxn>(
@@ -3529,7 +3611,7 @@ pub(crate) fn shape_parts<T: ReadTxn>(
     let shape = live_entry(shapes, txn, shape_id)
         .ok_or_else(|| EditError::InvalidState(format!("missing shape {shape_id}")))?;
     let story_ids = map_string_array(&shape, txn, "textStories")?;
-    let child_ids = map_string_array(&shape, txn, "children")?;
+    let child_ids = live_children(txn, shape_id)?;
     let fill: Option<ShapeFill> = optional_json::<ShapeFill, _>(&shape, txn, "fillJson")?
         .filter(|fill| fill.pattern.is_none());
     let outline: Option<ShapeOutline> = optional_json(&shape, txn, "outlineJson")?;
@@ -3564,6 +3646,7 @@ pub(crate) fn shape_parts<T: ReadTxn>(
         rotation_deg: map_number(&shape, txn, "rotationDeg").unwrap_or_default(),
         flip_h: map_bool(&shape, txn, "flipH").unwrap_or_default(),
         flip_v: map_bool(&shape, txn, "flipV").unwrap_or_default(),
+        child_frame: optional_json(&shape, txn, CHILD_FRAME)?,
         inherited: None,
         hidden: map_bool(&shape, txn, "hidden").unwrap_or_default(),
         text_box: map_bool(&shape, txn, "textBox").unwrap_or_default(),
@@ -3788,6 +3871,7 @@ fn baseline_shape(
         },
         flip_h: transform.flip_h,
         flip_v: transform.flip_v,
+        child_frame: None,
         inherited: None,
         hidden: base.hidden,
         text_box: false,
@@ -4017,7 +4101,9 @@ pub(crate) fn slide_shape_order<T: ReadTxn>(slide: &MapRef, txn: &T) -> EditResu
 fn require_shape_membership<T: ReadTxn>(txn: &T, slide_id: &str, shape_id: &str) -> EditResult<()> {
     let slide = slide_ref(txn, slide_id)?;
     let order = slide_shape_order(&slide, txn)?;
-    if array_index(&order, txn, shape_id).is_some() {
+    if array_index(&order, txn, shape_id).is_some()
+        && is_listed(&required_map(txn, SHAPES)?, txn, shape_id, "", 0)
+    {
         Ok(())
     } else {
         Err(EditError::ShapeNotFound(shape_id.to_owned()))
@@ -4025,10 +4111,9 @@ fn require_shape_membership<T: ReadTxn>(txn: &T, slide_id: &str, shape_id: &str)
 }
 
 fn tombstone_shapes(txn: &mut TransactionMut<'_>, root_shape_ids: &[String]) -> EditResult<()> {
-    let shapes = required_map(txn, SHAPES)?;
     let mut entries = ShapeEntries::default();
     for shape_id in root_shape_ids {
-        collect_shape_entries(&shapes, txn, shape_id, &mut HashSet::new(), &mut entries)?;
+        collect_shape_entries(txn, shape_id, &mut HashSet::new(), &mut entries)?;
     }
     for shape_id in entries.shape_ids {
         shape_ref(txn, &shape_id)?.remove(txn, "id");
@@ -4043,7 +4128,6 @@ struct ShapeEntries {
 }
 
 fn collect_shape_entries<T: ReadTxn>(
-    shapes: &MapRef,
     txn: &T,
     shape_id: &str,
     visiting: &mut HashSet<String>,
@@ -4063,12 +4147,8 @@ fn collect_shape_entries<T: ReadTxn>(
         visiting.remove(shape_id);
         return Ok(());
     }
-    let shape = shapes
-        .get(txn, shape_id)
-        .and_then(|value| value.cast::<MapRef>().ok())
-        .ok_or_else(|| EditError::ShapeNotFound(shape_id.to_owned()))?;
-    for child_id in map_string_array(&shape, txn, "children")? {
-        collect_shape_entries(shapes, txn, &child_id, visiting, entries)?;
+    for child_id in live_children(txn, shape_id)? {
+        collect_shape_entries(txn, &child_id, visiting, entries)?;
     }
     visiting.remove(shape_id);
     entries.seen_shape_ids.insert(shape_id.to_owned());
@@ -4109,7 +4189,7 @@ pub(crate) fn map_string_array<T: ReadTxn>(
     }
 }
 
-fn string_array(values: &[String]) -> Any {
+pub(crate) fn string_array(values: &[String]) -> Any {
     Any::Array(Arc::from(
         values
             .iter()

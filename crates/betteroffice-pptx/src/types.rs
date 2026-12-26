@@ -28,8 +28,8 @@ pub use pptx_edit::{
     SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot,
     StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode,
     TextInsets, TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch,
-    TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
-    UpdateOrigin, UpdateSubscription,
+    TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode,
+    UngroupReceipt, UpdateEvent, UpdateOrigin, UpdateSubscription,
 };
 pub use pptx_edit::{
     Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind, ProposalEdit, ProposalError,

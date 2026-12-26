@@ -135,6 +135,17 @@ class PptxShapeStrokeStep(_Step):
     stroke: Dict[str, Any]
 
 
+class PptxGroupShapesStep(TypedDict):
+    op: Literal["groupShapes"]
+    target: PptxSlideTarget
+    shapeIds: List[str]
+
+
+class PptxUngroupShapesStep(TypedDict):
+    op: Literal["ungroupShapes"]
+    target: PptxShapeTarget
+
+
 PptxEditStep = Union[
     PptxInsertTextStep,
     PptxReplaceTextStep,
@@ -148,6 +159,8 @@ PptxEditStep = Union[
     PptxShapeRectStep,
     PptxShapeFillStep,
     PptxShapeStrokeStep,
+    PptxGroupShapesStep,
+    PptxUngroupShapesStep,
 ]
 
 

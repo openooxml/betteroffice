@@ -87,6 +87,8 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['addLine', ['ref', 'slideId', 'draft']],
       ['addPicture', ['ref', 'slideId', 'draft']],
       ['removeShape', ['slideId', 'shapeId']],
+      ['groupShapes', ['ref', 'slideId', 'shapeIds']],
+      ['ungroupShapes', ['slideId', 'shapeId']],
       ['reorderShape', ['slideId', 'shapeId', 'to']],
       ['insertTableRow', ['slideId', 'shapeId', 'index', 'position', 'cells']],
       ['deleteTableRow', ['slideId', 'shapeId', 'index']],
@@ -151,7 +153,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
     const validStrokeProp = (value: unknown) => onlyKeys(value, ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd']) &&
       validLineEndProp((value as Record<string, unknown>).headEnd) &&
       validLineEndProp((value as Record<string, unknown>).tailEnd);
-    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'removeShape', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
+    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'removeShape', 'groupShapes', 'ungroupShapes', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
     for (const candidate of edits) {
       if (!candidate || typeof candidate !== 'object') return null;
       const keys = fields.get(candidate.type);
@@ -180,7 +182,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
         else return null;
       } else {
         if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'setSlideNotes'].includes(edit.type)) return null;
-        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'removeShape' || edit.type === 'reorderShape') return null;
+        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'removeShape' || edit.type === 'groupShapes' || edit.type === 'ungroupShapes' || edit.type === 'reorderShape') return null;
         if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground') return null;
         if (edit.type === 'insertTableRow' || edit.type === 'deleteTableRow' || edit.type === 'insertTableColumn' || edit.type === 'deleteTableColumn') return null;
         if (edit.type === 'insertSlide' || edit.type === 'duplicateSlide' || edit.type === 'deleteSlide' || edit.type === 'moveSlide') return null;

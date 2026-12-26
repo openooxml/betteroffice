@@ -7,9 +7,9 @@ use base64::Engine as _;
 use ooxml_drawingml::{ColorValue, ShapeFill};
 use pptx_parse::{
     BackgroundWrite, Bullet, CommentAuthorWrite, CommentFlavor, CommentSlide, CommentWrite,
-    CommentsWrite, DeckWrite, InheritedTransform, LinkTextColor, NotesWrite, ParagraphWrite,
-    PictureAdd, PptxPackage, RunProperties, RunWrite, ShapeAdd, ShapeNode, ShapePatch, ShapeWrite,
-    SlideWrite, TextAutofit, TextTarget, TextWrite,
+    CommentsWrite, DeckWrite, GroupAdd, InheritedTransform, LinkTextColor, NotesWrite,
+    ParagraphWrite, PictureAdd, PptxPackage, RunProperties, RunWrite, ShapeAdd, ShapeNode,
+    ShapePatch, ShapeWrite, SlideWrite, TextAutofit, TextTarget, TextWrite,
 };
 use yrs::Transact;
 
@@ -264,6 +264,7 @@ fn deck_write(
                             &slide.shapes,
                             &base.shapes,
                             context.source_shapes,
+                            &source_shapes(&slide.id, &base.shapes),
                             autofit,
                             &context,
                             session,
@@ -292,6 +293,7 @@ fn deck_write(
                         &slide.shapes,
                         &base.shapes,
                         context.source_shapes,
+                        &source_shapes(&slide.id, &base.shapes),
                         autofit,
                         &context,
                         session,
@@ -304,11 +306,16 @@ fn deck_write(
             None => SlideWrite::Add {
                 name: slide.name.clone(),
                 layout_part_path: slide.layout_part_path.clone(),
-                shapes: slide
-                    .shapes
-                    .iter()
-                    .map(|shape| shape_add(shape, autofit, &context, &run_data.fonts))
-                    .collect::<EditResult<Vec<_>>>()?,
+                shapes: shape_writes(
+                    &slide.shapes,
+                    &[],
+                    &[],
+                    &source_shapes(&slide.id, &[]),
+                    autofit,
+                    &context,
+                    session,
+                    run_data,
+                )?,
                 background: slide.background.clone().map(Box::new),
             },
         };
@@ -698,10 +705,28 @@ fn keep_older_table_widths(
     }
 }
 
+/// The slide's shapes as the file has them, at whatever level.
+struct SourceShapes<'a> {
+    slide_id: &'a str,
+    by_id: HashMap<&'a str, &'a ShapeSnapshot>,
+}
+
+fn source_shapes<'a>(slide_id: &'a str, baseline: &'a [ShapeSnapshot]) -> SourceShapes<'a> {
+    let mut by_id = HashMap::new();
+    let mut pending: Vec<&ShapeSnapshot> = baseline.iter().collect();
+    while let Some(shape) = pending.pop() {
+        pending.extend(&shape.children);
+        by_id.insert(shape.id.as_str(), shape);
+    }
+    SourceShapes { slide_id, by_id }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn shape_writes(
     current: &[ShapeSnapshot],
     baseline: &[ShapeSnapshot],
     source: &[ShapeNode],
+    anywhere: &SourceShapes<'_>,
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
     session: &DeckSession,
@@ -728,6 +753,7 @@ fn shape_writes(
                         base,
                         &source[index],
                         group_children(source, index),
+                        anywhere,
                         autofit,
                         context,
                         session,
@@ -735,12 +761,77 @@ fn shape_writes(
                     )?),
                 }
             }
-            None => ShapeWrite::Add(Box::new(shape_add(
-                shape,
-                autofit,
-                context,
-                &run_data.fonts,
-            )?)),
+            None => match anywhere.by_id.get(shape.id.as_str()) {
+                Some(base) => {
+                    let (source_path, node) = crate::group::source_path(anywhere.slide_id, shape)
+                        .zip(crate::group::source_node(
+                            context.source_shapes,
+                            anywhere.slide_id,
+                            shape,
+                        ))
+                        .ok_or_else(|| {
+                            EditError::Write(format!(
+                                "shape {} no longer addresses its source shape",
+                                shape.id
+                            ))
+                        })?;
+                    ShapeWrite::Move {
+                        source_path,
+                        patch: Box::new(shape_patch(
+                            shape,
+                            base,
+                            node,
+                            match node {
+                                ShapeNode::Group(group) => &group.children,
+                                _ => &[],
+                            },
+                            anywhere,
+                            autofit,
+                            context,
+                            session,
+                            run_data,
+                        )?),
+                    }
+                }
+                None if shape.kind == ShapeKind::Group => {
+                    let frame = shape.child_frame.ok_or_else(|| {
+                        EditError::Write(format!("group {} has no child rectangle", shape.id))
+                    })?;
+                    ShapeWrite::Group(Box::new(GroupAdd {
+                        name: shape.name.clone(),
+                        title: shape.title.clone(),
+                        description: shape.description.clone(),
+                        hidden: shape.hidden,
+                        x: shape.x,
+                        y: shape.y,
+                        width: shape.width,
+                        height: shape.height,
+                        rotation_deg: shape.rotation_deg,
+                        flip_h: shape.flip_h,
+                        flip_v: shape.flip_v,
+                        child_x: frame.x,
+                        child_y: frame.y,
+                        child_width: frame.width,
+                        child_height: frame.height,
+                        children: shape_writes(
+                            &shape.children,
+                            &[],
+                            &[],
+                            anywhere,
+                            autofit,
+                            context,
+                            session,
+                            run_data,
+                        )?,
+                    }))
+                }
+                None => ShapeWrite::Add(Box::new(shape_add(
+                    shape,
+                    autofit,
+                    context,
+                    &run_data.fonts,
+                )?)),
+            },
         };
         writes.push(write);
     }
@@ -782,6 +873,7 @@ fn shape_patch(
     base: &ShapeSnapshot,
     source: &ShapeNode,
     source_children: &[ShapeNode],
+    anywhere: &SourceShapes<'_>,
     autofit: &HashMap<String, TextAutofit>,
     context: &SlideContext<'_>,
     session: &DeckSession,
@@ -824,6 +916,9 @@ fn shape_patch(
                     flip_vertical: shape.flip_v,
                 })
         });
+    }
+    if (shape.flip_h, shape.flip_v) != (base.flip_h, base.flip_v) {
+        patch.flips = Some((shape.flip_h, shape.flip_v));
     }
     if shape.fill != base.fill {
         patch.fill = Some(
@@ -906,6 +1001,7 @@ fn shape_patch(
             &shape.children,
             &base.children,
             source_children,
+            anywhere,
             autofit,
             context,
             session,

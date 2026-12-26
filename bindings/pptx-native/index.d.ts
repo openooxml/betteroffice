@@ -86,6 +86,8 @@ export declare class PptxDocument {
   addShapeJson(args: string): string
   addLineJson(args: string): string
   addPictureJson(args: string): string
+  groupShapesJson(args: string): string
+  ungroupShapesJson(args: string): string
   removeShapeJson(args: string): string
   bringShapeToFrontJson(args: string): string
   sendShapeToBackJson(args: string): string

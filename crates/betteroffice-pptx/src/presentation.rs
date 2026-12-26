@@ -20,7 +20,7 @@ use pptx_edit::{
     ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot,
     TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextParagraphDraft,
     TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode,
-    UpdateEvent, UpdateSubscription, ValidationOutcome,
+    UngroupReceipt, UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -718,6 +718,26 @@ impl Presentation {
         Ok(self
             .session
             .set_shape_adjust(context, slide_id, shape_id, adjustments)?)
+    }
+
+    /// Groups two or more shapes of a slide, on the layer of the topmost one.
+    pub fn group_shapes(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_ids: &[String],
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.group_shapes(context, slide_id, shape_ids)?)
+    }
+
+    /// Puts the shapes of a group back on the slide, where the group drew them.
+    pub fn ungroup_shapes(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+    ) -> Result<UngroupReceipt> {
+        Ok(self.session.ungroup_shapes(context, slide_id, shape_id)?)
     }
 
     /// Turns a shape around its center to `degrees` clockwise.

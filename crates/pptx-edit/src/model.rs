@@ -146,6 +146,10 @@ pub struct ShapeSnapshot {
     pub rotation_deg: f64,
     pub flip_h: bool,
     pub flip_v: bool,
+    /// The rectangle a group made in this session places its shapes in; it is drawn at the
+    /// group's own. A group from the file keeps this in its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_frame: Option<ShapeRect>,
     /// The geometry the shape draws at, present only while it has none of
     /// its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -593,6 +597,16 @@ pub struct ShapeStrokeReceipt {
     pub shape_id: String,
     pub before: Option<ShapeStroke>,
     pub after: Option<ShapeStroke>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UngroupReceipt {
+    pub slide_id: String,
+    /// The group that is gone.
+    pub shape_id: String,
+    /// Its shapes in paint order, now on the slide itself.
+    pub shape_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

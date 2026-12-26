@@ -438,6 +438,25 @@ const rows: Row<Pptx>[] = [
     mutates: true,
     call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
   },
+  {
+    method: 'PptxDocument.groupShapesJson',
+    mutates: true,
+    call: ({ doc }) => doc.groupShapesJson(json({
+      slideId: ids(doc, 'Body').slideId,
+      shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+    })),
+  },
+  {
+    method: 'PptxDocument.ungroupShapesJson',
+    mutates: true,
+    call: ({ doc }) => {
+      const group = JSON.parse(doc.groupShapesJson(json({
+        slideId: ids(doc, 'Body').slideId,
+        shapeIds: ['Body', 'Picture'].map((name) => ids(doc, name).shapeId),
+      })));
+      return doc.ungroupShapesJson(json({ slideId: group.slideId, shapeId: group.shapeId }));
+    },
+  },
   { method: 'PptxDocument.removeShapeJson', mutates: true, call: ({ doc }) => doc.removeShapeJson(json(ids(doc, 'Picture'))) },
   { method: 'PptxDocument.bringShapeToFrontJson', mutates: true, call: ({ doc }) => doc.bringShapeToFrontJson(json(ids(doc, 'Title'))) },
   { method: 'PptxDocument.sendShapeToBackJson', mutates: true, call: ({ doc }) => doc.sendShapeToBackJson(json(ids(doc, 'Picture'))) },

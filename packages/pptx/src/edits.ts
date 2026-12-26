@@ -119,7 +119,11 @@ export type PptxEditStep =
       stroke: ShapeStroke;
       /** The authored outline, as `snapshot()` reports it. */
       expect?: { outline: ShapeOutline | null };
-    };
+    }
+  /** Groups two or more of the slide's shapes; its receipt targets the new group. */
+  | { op: 'groupShapes'; target: PptxSlideTarget; shapeIds: string[] }
+  /** Puts a group's shapes back on the slide, where the group drew them. */
+  | { op: 'ungroupShapes'; target: PptxShapeTarget };
 
 export interface PptxEditRequest {
   /** The version the targets were read at; a changed deck refuses with `stale-version`. */

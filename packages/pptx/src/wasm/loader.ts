@@ -77,6 +77,7 @@ import type {
   PptxTextMatch,
   PptxTextSearchOptions,
   ShapeAdjustReceipt,
+  UngroupReceipt,
   ShapeDraft,
   ShapeFillReceipt,
   ShapeReceipt,
@@ -280,6 +281,10 @@ export interface PresentationHandle extends CollaborationReplica {
     shapeId: string,
     adjustments: Record<string, number>
   ): ShapeAdjustReceipt;
+  /** Groups two or more shapes of the slide, on the layer of the topmost one. */
+  groupShapes(slideId: string, shapeIds: string[]): ShapeReceipt;
+  /** Puts the shapes of a group back on the slide, where the group drew them. */
+  ungroupShapes(slideId: string, shapeId: string): UngroupReceipt;
   /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
   setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
@@ -358,7 +363,7 @@ const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
   'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
-  'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+  'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -1256,6 +1261,12 @@ function openPresentationInternal(
         () => doc.setShapeAdjustJson(JSON.stringify({ slideId, shapeId, adjustments })),
         true
       );
+    },
+    groupShapes(slideId, shapeIds): ShapeReceipt {
+      return jsonWasmCall(() => doc.groupShapesJson(JSON.stringify({ slideId, shapeIds })), true);
+    },
+    ungroupShapes(slideId, shapeId): UngroupReceipt {
+      return jsonWasmCall(() => doc.ungroupShapesJson(JSON.stringify({ slideId, shapeId })), true);
     },
     setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
       return jsonWasmCall(
