@@ -817,12 +817,14 @@ impl CellTextStyle {
 
 impl SourceMetadata {
     /// The id of the table style called `name`: Word keeps the names of its own styles in English
-    /// whatever their ids.
+    /// whatever their ids. Case does not count, nor do the aliases after a comma.
     pub(crate) fn table_style_named(&self, name: &str) -> Option<String> {
         let mut styles = self.styles.styles.iter();
         let (id, _) = styles.find(|(_, style)| {
             string(field(Some(style), "type")) == Some("table")
-                && string(field(Some(style), "name")) == Some(name)
+                && string(field(Some(style), "name"))
+                    .and_then(|names| names.split(',').next())
+                    .is_some_and(|own| own.trim().eq_ignore_ascii_case(name))
         })?;
         Some(id.clone())
     }

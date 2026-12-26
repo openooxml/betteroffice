@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { parseDocx } from '../docx';
-import { repackDocx } from '../docx/rezip';
+import { createEmptyDocx, repackDocx } from '../docx/rezip';
 import { rezipPartsToArrayBuffer, toBytes, type PartsMap } from '../docx/rezip/parts';
 import type { Document, Table } from '../types/document';
 import { preloadEditWasm } from '../wasm/edit';
+import { readTableFragment } from './clipboardFragment';
 import { createYrsSession } from './index';
 import { yrsToDocument } from './yrsToDocument';
 
@@ -148,13 +149,44 @@ describe('a table inserted into a document without a bordered table style', () =
       }
       const saved = yrsToDocument(session, parsed);
       expect(onlyTable(saved).formatting).toMatchObject({ styleId: 'Tabela-Siatka' });
-      expect(onlyTable(saved).formatting?.borders).toBeUndefined();
+      expect(onlyTable(saved).formatting?.borders).toEqual({
+        top: expect.objectContaining({ style: 'single', size: 4 }),
+        insideH: expect.objectContaining({ style: 'single', size: 4 }),
+      });
       reopened.seedFromDocx(new Uint8Array(await repackDocx(saved)));
       expect(cells(reopened)).toEqual(shown);
       session.undo();
       expect(cells(session)).toEqual([]);
     } finally {
       session.destroy();
+      reopened.destroy();
+    }
+  });
+
+  it('keeps its borders in a copy, on screen and saved, where the document has no Table Grid', async () => {
+    const source = await createYrsSession({ clientId: 51005 });
+    const target = await createYrsSession({ clientId: 51006 });
+    const reopened = await createYrsSession({ clientId: 51007 });
+    try {
+      source.seedFromDocx(new Uint8Array(await createEmptyDocx()));
+      source.insertTable({ story: 'body', paraId: source.paragraphs('body')[0].paraId, offset: 0 }, 2, 2);
+      const fragment = readTableFragment(source, { story: 'body', tableIndex: 0 });
+      const bytes = blankDocx();
+      const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+      target.seedFromDocx(bytes);
+      target.insertTableFragment({ story: 'body', paraId: target.paragraphs('body')[0].paraId, offset: 0 }, fragment);
+      reopened.seedFromDocx(new Uint8Array(await repackDocx(yrsToDocument(target, parsed))));
+      const line = expect.objectContaining({ width: 2 / 3, style: 'solid' });
+      for (const session of [target, reopened]) {
+        const blocks = session.yrsBlocksForStory('body') as { kind: string; rows: { cells: { borders?: unknown }[] }[] }[];
+        const cells = blocks.find(({ kind }) => kind === 'table')!.rows.flatMap((row) => row.cells);
+        expect(cells.map(({ borders }) => borders)).toEqual(
+          Array(4).fill(expect.objectContaining({ top: line, right: line, bottom: line, left: line }))
+        );
+      }
+    } finally {
+      source.destroy();
+      target.destroy();
       reopened.destroy();
     }
   });

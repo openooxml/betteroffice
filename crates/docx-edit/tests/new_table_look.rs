@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
 use docx_edit::{
     CellLoc, EditCtx, EngineSession, FormatPolicy, ParaAttrDelta, ParaSelector, Patch, Position,
     ResolvedStyleProjection, TableLocator, TableRange, seed_from_docx,
 };
+use docx_layout::types::LayoutBlock;
 use serde_json::{Value, json};
 use yrs::Any;
 
@@ -187,9 +189,6 @@ fn a_new_table_takes_the_table_grid_of_the_document_under_any_id() {
     let (engine, _) = new_table(&package);
     let table = payload(&engine);
     assert_eq!(table["tblPr"]["styleId"], "Tabela-Siatka");
-    for cell in table["rows"][0]["cells"].as_array().unwrap() {
-        assert_eq!(cell["tcPr"]["borders"], Value::Null);
-    }
     let look = look(&engine);
     assert_close(&look.rows, &[ROW, ROW]);
     assert_close(&look.left, &[MARGIN + BORDER, MARGIN, MARGIN]);
@@ -283,5 +282,89 @@ fn a_new_table_without_a_table_grid_in_the_document_has_borders_of_its_own() {
     assert_eq!(table["tblPr"]["styleId"], Value::Null);
     for cell in table["rows"][0]["cells"].as_array().unwrap() {
         assert_eq!(cell["tcPr"]["borders"]["top"]["style"], "single");
+    }
+}
+
+/// The color of the top, right, bottom and left border of every cell of the first table, if drawn.
+fn borders(engine: &EngineSession) -> Vec<[Option<String>; 4]> {
+    let blocks = yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default()).unwrap();
+    let table = blocks
+        .iter()
+        .find_map(|block| match block {
+            LayoutBlock::Table(table) => Some(table),
+            _ => None,
+        })
+        .unwrap();
+    let cells = table.rows.iter().flat_map(|row| &row.cells);
+    cells
+        .map(|cell| {
+            let sides = cell.borders.as_ref();
+            [
+                sides.and_then(|sides| sides.top.as_ref()),
+                sides.and_then(|sides| sides.right.as_ref()),
+                sides.and_then(|sides| sides.bottom.as_ref()),
+                sides.and_then(|sides| sides.left.as_ref()),
+            ]
+            .map(|side| {
+                side.filter(|side| side.width.is_some_and(|width| width > 0.0))
+                    .and_then(|side| side.color.clone())
+            })
+        })
+        .collect()
+}
+
+/// New tables with a black and a red Table Grid, and the borders these draw.
+fn grids() -> [(EngineSession, Vec<[Option<String>; 4]>); 2] {
+    let red = TABLE_GRID.replace(r#"w:sz="4""#, r#"w:sz="4" w:color="C00000""#);
+    [(TABLE_GRID, "#000000"), (red.as_str(), "#C00000")].map(|(grid, color)| {
+        let (engine, _) = new_table(&document(&format!("{NORMAL_TABLE}{grid}"), "<w:p/>"));
+        let drawn = vec![[(); 4].map(|_| Some(color.to_owned())); 6];
+        assert_eq!(borders(&engine), drawn);
+        (engine, drawn)
+    })
+}
+
+#[test]
+fn a_peer_without_the_file_draws_the_borders_of_a_new_table() {
+    for (engine, drawn) in grids() {
+        let peer = EngineSession::new(99003);
+        let state = engine.doc().encode_state_as_update_v1();
+        peer.doc().apply_update_v1(&state).unwrap();
+        assert_eq!(borders(&peer), drawn);
+    }
+}
+
+#[test]
+fn a_copy_of_a_new_table_keeps_its_borders_in_a_document_without_the_style() {
+    for (engine, drawn) in grids() {
+        let mut copied = payload(&engine);
+        for row in copied["rows"].as_array_mut().unwrap() {
+            for cell in row["cells"].as_array_mut().unwrap() {
+                let end = json!({ "kind": "pilcrow", "properties": {}, "attributes": {} });
+                *cell = json!({ "tcPr": cell["tcPr"], "content": [end] });
+            }
+        }
+        let target = EngineSession::new(99004);
+        seed_from_docx(target.doc(), &document(NORMAL_TABLE, "<w:p/>")).unwrap();
+        target
+            .doc()
+            .insert_table_fragment(&ctx(), Position::new("body", 0), &copied)
+            .unwrap();
+        assert_eq!(borders(&target), drawn);
+    }
+}
+
+#[test]
+fn the_name_table_grid_counts_in_any_case_and_with_aliases() {
+    for (name, found) in [
+        ("table grid", true),
+        ("Table Grid,Grid", true),
+        ("Table Grid Light", false),
+        ("Grid,Table Grid", false),
+    ] {
+        let grid = TABLE_GRID.replace("Table Grid", name);
+        let (engine, _) = new_table(&document(&format!("{NORMAL_TABLE}{grid}"), "<w:p/>"));
+        let style = &payload(&engine)["tblPr"]["styleId"];
+        assert_eq!(style == "Tabela-Siatka", found, "{name}");
     }
 }
