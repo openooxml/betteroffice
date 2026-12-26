@@ -1888,6 +1888,28 @@ fn ensure_grid(data: &mut TableData, columns: usize) {
     data.grid = vec![Any::Number(width); columns];
 }
 
+/// Adds the columns that the grid lacks and keeps the widths it has. The new ones share what is left
+/// of the table's width, or else are as wide as the others on average.
+fn complete_grid(data: &mut TableData, columns: usize) {
+    let known = data.grid.len();
+    if known >= columns {
+        return;
+    }
+    let taken: f64 = data
+        .grid
+        .iter()
+        .filter_map(|width| any_number(Some(width)))
+        .sum();
+    let width = any_number(data.tbl_pr.get("width"))
+        .map(|table| (table - taken) / (columns - known) as f64)
+        .filter(|width| *width >= 1.0)
+        .or_else(|| (taken > 0.0).then(|| taken / known as f64))
+        .unwrap_or(9360.0 / columns as f64)
+        .floor()
+        .max(1.0);
+    data.grid.resize(columns, Any::Number(width));
+}
+
 /// Gives each cell the dxa width of the grid columns it spans, and each row that of those it skips.
 fn refresh_cell_widths(data: &mut TableData, mut cell_anchors: Vec<CellAnchor>) -> OpResult<()> {
     for anchor in &mut cell_anchors {
@@ -3491,9 +3513,7 @@ impl EditingDoc {
             )));
         }
         let before = (data.grid.clone(), data.rows.clone());
-        if data.grid.len() < columns {
-            ensure_grid(&mut data, columns);
-        }
+        complete_grid(&mut data, columns);
         for (column, width) in data.grid.iter_mut().zip(widths_twips) {
             *column = Any::Number(*width);
         }
@@ -4728,23 +4748,37 @@ mod tests {
     }
 
     #[test]
-    fn widths_for_the_first_columns_leave_no_later_column_without_one() {
-        let doc = EditingDoc::new(74);
-        let body = "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/></w:tblPr><w:tr>\
-                    <w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>";
-        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(body).bytes()).unwrap();
+    fn widths_for_the_first_columns_leave_the_later_ones_as_they_are() {
+        let row = "<w:tc><w:p/></w:tc>".repeat(3);
+        let body = format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"4500\" w:type=\"dxa\"/></w:tblPr><w:tr>{row}</w:tr></w:tbl>"
+        );
         let table = TableLocator::new("body", 0);
-        {
-            let mut txn = doc.transact_for(&direct());
-            let (_, node, _) = table_at(&txn, &table).unwrap();
-            let mut data = read_table(&node, &txn).unwrap();
-            data.grid.clear();
-            write_table(&mut txn, &node, &data);
+        for (stored, wide, expected) in [
+            (vec![], 4500.0, [700, 1500, 1500]),
+            (vec![1000.0, 2500.0], 4500.0, [700, 2500, 1000]),
+            (vec![1000.0, 2500.0], 3000.0, [700, 2500, 1750]),
+            (vec![1000.0, 2500.0, 400.0], 4500.0, [700, 2500, 400]),
+        ] {
+            let doc = EditingDoc::new(74);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            {
+                let mut txn = doc.transact_for(&direct());
+                let (_, node, _) = table_at(&txn, &table).unwrap();
+                let mut data = read_table(&node, &txn).unwrap();
+                data.grid = stored.into_iter().map(Any::Number).collect();
+                data.tbl_pr.insert("width".to_owned(), Any::Number(wide));
+                write_table(&mut txn, &node, &data);
+            }
+            doc.set_column_widths(&direct(), &table, &[700.0]).unwrap();
+            let value = table_value(&doc);
+            assert_eq!(value.1, serde_json::json!(expected));
+            for (column, width) in expected.into_iter().enumerate() {
+                let cell = &value.2[0]["cells"][column];
+                assert_eq!(cell["tcPr"]["width"], f64::from(width));
+            }
         }
-        doc.set_column_widths(&direct(), &table, &[700.0]).unwrap();
-        let value = table_value(&doc);
-        assert_eq!(value.1, serde_json::json!([700, 2000]));
-        assert_eq!(value.2[0]["cells"][1]["tcPr"]["width"], 2000.0);
     }
 
     #[test]
