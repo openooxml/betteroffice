@@ -876,10 +876,9 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// used for another namespace or a loader-sensitive name under another prefix, an element of another
 /// namespace inside a `w` element, and an unprefixed attribute on a WordprocessingML element. It is
 /// refused too where a `w:t`, `w:delText`, `w:instrText`, `w:delInstrText` or `m:t` holds an
-/// element or, without `xml:space="preserve"` in scope, a leading or trailing space, and where
-/// other text that is not only whitespace between tags holds a carriage return. Other whitespace
-/// (tabs, line breaks and inner runs of spaces in text, attribute-value normalization) is left as
-/// written: kept bytes read in Word as they did before the save.
+/// element or, without `xml:space="preserve"` in scope, a leading or trailing space. Other
+/// whitespace (tabs, line breaks and inner runs of spaces in text, attribute-value normalization)
+/// is left as written: kept bytes read in Word as they did before the save.
 pub fn reads_as_written(xml: &[u8]) -> bool {
     matches!(repaired(xml), std::borrow::Cow::Borrowed(_)) && PlainXml::new(xml).accepts()
 }
@@ -1059,13 +1058,7 @@ impl<'a> PlainXml<'a> {
                 if !run.iter().all(is_xml_space) {
                     return false;
                 }
-            } else if run.windows(3).any(|window| window == b"]]>")
-                || (run.contains(&b'\r')
-                    && self.open.last().is_some_and(|open| open.text.is_none())
-                    && !(run.iter().all(is_xml_space)
-                        && xml.get(self.at) == Some(&b'<')
-                        && xml[..start].last() == Some(&b'>')))
-            {
+            } else if run.windows(3).any(|window| window == b"]]>") {
                 return false;
             }
             match xml.get(self.at) {
@@ -2641,6 +2634,9 @@ mod tests {
             part("<w:p w:val=\"a\tb\r\nc\"/>"),
             part("<w:p>\r\n<w:r/>\r\n</w:p>"),
             part("<w:p><w:r><w:t>a\tb\r\nc&#10;d&#x9;e</w:t></w:r></w:p>"),
+            part(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData>QUFB\r\nQkJC\rQ0ND\n&#13;</w:fldData></w:fldChar></w:r></w:p>",
+            ),
         ] {
             assert!(reads_as_written(xml.as_bytes()), "{xml}");
         }
@@ -2764,7 +2760,6 @@ mod tests {
                     "<w:p xml:space=\"preserve\"><w:r><w:t xml:space=\"default\">a </w:t></w:r></w:p>",
                 ),
             ),
-            ("carriage return in other text", part("<w:p>a\r</w:p>")),
             ("unbound element", part("<x:p/>")),
             ("unbound attribute", part("<w:p x:a=\"1\"/>")),
             ("element with the xmlns prefix", part("<xmlns:p/>")),
