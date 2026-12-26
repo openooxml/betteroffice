@@ -87,6 +87,8 @@ import type {
   ShapeZOrderReceipt,
   SlideDisplayList,
   SlideReceipt,
+  SlideTransition,
+  SlideTransitionReceipt,
   StorySnapshot,
   TextReceipt,
   TextParagraphDraft,
@@ -263,6 +265,8 @@ export interface PresentationHandle extends CollaborationReplica {
   moveSlide(slideId: string, toIndex: number): SlideReceipt;
   /** Sets a slide's speaker notes; empty text clears them. */
   setSlideNotes(slideId: string, text: string): void;
+  /** Gives every listed slide the same transition, as one undo step; `null` removes it. */
+  setSlideTransition(slideIds: readonly string[], transition: SlideTransition | null): SlideTransitionReceipt;
   setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
@@ -357,7 +361,7 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideTransition', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
@@ -1162,6 +1166,9 @@ function openPresentationInternal(
     },
     setSlideNotes(slideId, text): void {
       jsonWasmCall(() => doc.setSlideNotesJson(JSON.stringify({ slideId, text })), true);
+    },
+    setSlideTransition(slideIds, transition): SlideTransitionReceipt {
+      return jsonWasmCall(() => doc.setSlideTransitionJson(JSON.stringify({ slideIds, transition })), true);
     },
     addComment(slideId, comment): CommentReceipt {
       return jsonWasmCall(

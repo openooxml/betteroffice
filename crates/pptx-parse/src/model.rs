@@ -221,6 +221,8 @@ pub struct Slide {
     /// `p:sld/@show` negated; `None` in packages stored before slide visibility was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Box<crate::SlideTransition>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

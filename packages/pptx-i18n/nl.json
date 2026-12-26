@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Indeling gewijzigd",
     "backgroundChanged": "Achtergrond gewijzigd",
+    "transitionChanged": "Overgang gewijzigd",
     "rowInserted": "Rij ingevoegd",
     "rowDeleted": "Rij verwijderd",
     "columnInserted": "Kolom ingevoegd",

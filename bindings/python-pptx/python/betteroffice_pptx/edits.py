@@ -105,6 +105,12 @@ class PptxSlideBackgroundStep(_Step):
     background: Union[Dict[str, Any], None]
 
 
+class PptxSlideTransitionStep(TypedDict):
+    op: Literal["setSlideTransition"]
+    target: PptxSlideTarget
+    transition: Union[Dict[str, Any], None]
+
+
 class PptxShapeAdjustStep(TypedDict):
     op: Literal["setShapeAdjust"]
     target: PptxShapeTarget
@@ -143,6 +149,7 @@ PptxEditStep = Union[
     PptxParagraphAlignmentStep,
     PptxSlideNotesStep,
     PptxSlideBackgroundStep,
+    PptxSlideTransitionStep,
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxShapeRectStep,

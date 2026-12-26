@@ -2038,6 +2038,51 @@ fn slide_property_variants_preview_accept_reject_and_undo() {
 }
 
 #[test]
+fn a_transition_proposal_changes_one_slide_and_goes_stale_with_it() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 552).unwrap();
+    let before = session.snapshot().unwrap();
+    let slide = before.slides[0].id.as_str();
+    let edit = |transition: serde_json::Value| -> ProposalEdit {
+        serde_json::from_value(serde_json::json!({
+            "type": "setSlideTransition", "slideId": slide, "transition": transition,
+        }))
+        .unwrap()
+    };
+    let push = edit(serde_json::json!({"effect": {"type": "push"}, "durationMs": 800}));
+    let proposal = session.propose(request(vec![push.clone()])).unwrap();
+    assert_eq!(proposal.changes.len(), 1);
+    assert_eq!(proposal.changes[0].slide_id, slide);
+    assert_eq!(
+        session.proposal_slide_strip(&proposal.id).unwrap()[0].status,
+        pptx_edit::ProposalStripStatus::Changed
+    );
+    assert_eq!(session.snapshot().unwrap(), before);
+    let preview = session.preview_proposal(&proposal.id).unwrap();
+    session.accept_proposal(&proposal.id, false).unwrap();
+    let accepted = session.snapshot().unwrap();
+    assert_eq!(accepted, preview.snapshot);
+    assert_eq!(
+        accepted.slides[0].transition.as_ref().unwrap().duration_ms,
+        Some(800)
+    );
+
+    let removal = session
+        .propose(request(vec![edit(serde_json::Value::Null)]))
+        .unwrap();
+    session
+        .set_slide_transition(&EditCtx::local("person"), &[slide], None)
+        .unwrap();
+    assert_eq!(session.proposals().unwrap()[0].stale_targets, [slide]);
+    assert!(session.reject_proposal(&removal.id));
+    assert!(
+        serde_json::from_value::<ProposalEdit>(serde_json::json!({
+            "type": "setSlideTransition", "slideId": slide,
+        }))
+        .is_err()
+    );
+}
+
+#[test]
 fn slide_property_refs_and_background_clear_are_atomic() {
     let session = DeckSession::open(SLIDE_PROPS_DECK, 551).unwrap();
     let before = session.snapshot().unwrap();

@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Tata letak diubah",
     "backgroundChanged": "Latar belakang diubah",
+    "transitionChanged": "Transisi diubah",
     "rowInserted": "Baris disisipkan",
     "rowDeleted": "Baris dihapus",
     "columnInserted": "Kolom disisipkan",

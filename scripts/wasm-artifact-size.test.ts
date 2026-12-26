@@ -21,8 +21,8 @@ interface Budget {
  * their own budgets in `wasm-size-budget.test.ts`.
  */
 const BUDGETS: Budget[] = [
-  { name: 'pptx', wasm: 'packages/pptx/src/wasm/generated/pptx_wasm_bg.wasm', raw: 8_155_000, br: 2_640_000 },
-  { name: 'pptx editor core', wasm: 'packages/pptx/src/wasm/generated/pptx_wasm_lean_bg.wasm', raw: 7_580_000, br: 2_470_000 },
+  { name: 'pptx', wasm: 'packages/pptx/src/wasm/generated/pptx_wasm_bg.wasm', raw: 8_575_000, br: 2_640_000 },
+  { name: 'pptx editor core', wasm: 'packages/pptx/src/wasm/generated/pptx_wasm_lean_bg.wasm', raw: 7_965_000, br: 2_470_000 },
   { name: 'pptx preflight', wasm: 'packages/pptx/src/wasm/generated/preflight/pptx_preflight_bg.wasm', raw: 179_000, br: 71_600 },
   { name: 'pptx metafile svg', wasm: 'packages/pptx/src/wasm/generated/metafile_svg_wasm_bg.wasm', raw: 318_000, br: 145_000 },
   { name: 'xlsx', wasm: 'packages/xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', raw: 7_980_000, br: 2_600_000 },

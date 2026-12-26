@@ -329,6 +329,14 @@ struct SetSlideNotesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetSlideTransitionArgs {
+    slide_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::batch::nullable")]
+    transition: Option<crate::SlideTransition>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
@@ -1174,6 +1182,15 @@ impl Document {
             .set_slide_notes(&local_context(), &args.slide_id, &args.text)
             .map_err(message_error)?;
         json(())
+    }
+
+    pub fn set_slide_transition_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideTransitionArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_transition(&local_context(), &args.slide_ids, args.transition.as_ref())
+                .map_err(message_error)?,
+        )
     }
 
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {

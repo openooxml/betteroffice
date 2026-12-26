@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout alterado",
     "backgroundChanged": "Plano de fundo alterado",
+    "transitionChanged": "Transição alterada",
     "rowInserted": "Linha inserida",
     "rowDeleted": "Linha excluída",
     "columnInserted": "Coluna inserida",

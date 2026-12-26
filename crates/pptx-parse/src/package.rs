@@ -199,6 +199,7 @@ fn parse_package(
             color_map_override: parse_color_map_override(&root),
             notes,
             hidden: Some(!bool_attribute(&root, "show", true)),
+            transition: crate::transition::parse_transition(&root).map(Box::new),
         });
     }
 
@@ -1689,6 +1690,7 @@ mod tests {
                 color_map_override: None,
                 notes: String::new(),
                 hidden: Some(false),
+                transition: None,
             }
         }
 

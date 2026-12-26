@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Zmieniono układ",
     "backgroundChanged": "Zmieniono tło",
+    "transitionChanged": "Zmieniono przejście",
     "rowInserted": "Wstawiono wiersz",
     "rowDeleted": "Usunięto wiersz",
     "columnInserted": "Wstawiono kolumnę",

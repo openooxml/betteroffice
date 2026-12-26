@@ -572,7 +572,7 @@ fn collect_declared(element: &XmlElement, declared: &mut HashSet<String>) {
     }
 }
 
-fn collect_used(element: &XmlElement, used: &mut HashSet<String>) {
+pub(crate) fn collect_used(element: &XmlElement, used: &mut HashSet<String>) {
     if let Some((prefix, _)) = element.name.split_once(':') {
         used.insert(prefix.to_owned());
     }

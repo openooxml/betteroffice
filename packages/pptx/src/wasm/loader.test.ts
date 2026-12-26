@@ -1717,3 +1717,28 @@ test('adds native lines and dashed/arrowed strokes with zero-axis resize, propos
     } finally { reopened.dispose(); }
   } finally { source.dispose(); }
 });
+
+test('one transition reaches every slide, reopens, and is undone in one step', async () => {
+  const source = openPresentation(await readFile(resolve(root, 'crates/pptx-edit/tests/fixtures/proposal-slide-props.pptx')));
+  try {
+    source.insertSlide(1);
+    const before = source.snapshot();
+    const ids = before.slides.map((slide) => slide.id);
+    const transition = { effect: { type: 'split', orientation: 'vertical', motion: 'in' }, durationMs: 1200, advanceOnClick: false, advanceAfterMs: 3000 } as const;
+    const receipt = source.setSlideTransition(ids, transition);
+    expect(receipt).toEqual({ changedSlides: ids, after: { ...transition, speed: 'slow' } });
+    expect(source.setSlideTransition(ids, transition).changedSlides).toEqual([]);
+    const reopened = openPresentation(source.save());
+    try {
+      expect(reopened.snapshot().slides.map((slide) => slide.transition)).toEqual(ids.map(() => receipt.after!));
+      expect(reopened.setSlideTransition([reopened.snapshot().slides[0]!.id], null)).toMatchObject({ after: null });
+      expect(reopened.snapshot().slides[0]!.transition).toBeUndefined();
+    } finally { reopened.dispose(); }
+    source.undo();
+    expect(source.snapshot()).toEqual(before);
+    expect(() => source.setSlideTransition(ids, undefined as never)).toThrow();
+    expect(() => source.setSlideTransition([ids[0]!, 'missing'], null)).toThrow();
+    expect(() => source.setSlideTransition(ids, { effect: { type: 'other', name: 'vortex' } })).toThrow('can only be kept');
+    expect(source.snapshot()).toEqual(before);
+  } finally { source.dispose(); }
+});

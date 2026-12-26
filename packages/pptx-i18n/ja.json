@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "レイアウトを変更",
     "backgroundChanged": "背景を変更",
+    "transitionChanged": "画面切り替えを変更",
     "rowInserted": "行を挿入しました",
     "rowDeleted": "行を削除しました",
     "columnInserted": "列を挿入しました",

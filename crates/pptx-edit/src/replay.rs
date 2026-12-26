@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::peer::{PeerError, PeerOpening};
 use crate::{
     CommentFlavor, DeckSession, EditCtx, EditRequest, LineDraft, PictureDraft, PresetShapeDraft,
-    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, TextStyle, TextStylePatch,
+    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, SlideTransition, TextStyle,
+    TextStylePatch,
 };
 
 const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -80,6 +81,7 @@ enum Op {
     DeleteSlide(String),
     MoveSlide(String, u32),
     SetSlideNotes(String, String),
+    SetSlideTransition(Vec<String>, Option<SlideTransition>),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
     AddShape(String, PresetShapeDraft),
@@ -506,6 +508,10 @@ impl WireOp {
                 let (id, text) = tuple(a, 2, 2)?;
                 Op::SetSlideNotes(id, text)
             }
+            "setSlideTransition" => {
+                let (ids, transition) = tuple(a, 2, 2)?;
+                Op::SetSlideTransition(ids, transition)
+            }
             "addTextBox" => {
                 let (id, draft) = tuple(a, 2, 2)?;
                 Op::AddTextBox(id, draft)
@@ -699,6 +705,9 @@ impl Op {
             Self::SetSlideNotes(id, text) => {
                 session.set_slide_notes(&ctx, id, text)?;
                 Ok(Value::Null)
+            }
+            Self::SetSlideTransition(ids, transition) => {
+                value(session.set_slide_transition(&ctx, ids, transition.as_ref())?)
             }
             Self::AddTextBox(id, draft) => value(session.add_text_box(&ctx, id, draft)?),
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
@@ -1112,6 +1121,7 @@ mod tests {
             json!({"method":"moveSlide","args":[new_slide,0]}),
             json!({"method":"addUndoBoundary","args":[]}),
             json!({"method":"setSlideNotes","args":[slide,"speaker notes"]}),
+            json!({"method":"setSlideTransition","args":[[slide],{"effect":{"type":"push","direction":"up"},"durationMs":900}]}),
             json!({"method":"addTextBox","args":[slide,{"name":"New text","rect":rect,"text":"Box","style":{}}]}),
             json!({"method":"addShape","args":[slide,{"name":"Rectangle","geometry":"rect","rect":rect,"fill":"#123456"}]}),
             json!({"method":"addPicture","args":[slide,{"name":"Image","rect":rect,"contentType":"image/png","mediaBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII="}]}),

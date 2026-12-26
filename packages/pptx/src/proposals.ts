@@ -10,6 +10,7 @@ import type {
   ShapeSnapshot,
   ShapeStroke,
   SlideDisplayList,
+  SlideTransition,
   TextParagraphDraft,
   TextStyleSnapshot,
 } from './types';
@@ -74,7 +75,8 @@ export type ProposalEdit =
   | { type: 'setShapeRotation'; slideId: string; shapeId: string; degrees: number }
   | { type: 'setSlideLayout'; slideId: string; layoutPartPath: string; mapping?: [string, number][] }
   | { type: 'setSlideBackground'; slideId: string; background: ShapeFill | null }
-  | { type: 'setSlideNotes'; slideId: string; text: string };
+  | { type: 'setSlideNotes'; slideId: string; text: string }
+  | { type: 'setSlideTransition'; slideId: string; transition: SlideTransition | null };
 
 export interface ProposalStripEntry {
   slideId: string;

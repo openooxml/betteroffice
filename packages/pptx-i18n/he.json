@@ -183,6 +183,7 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "הפריסה השתנתה",
     "backgroundChanged": "הרקע השתנה",
+    "transitionChanged": "המעבר השתנה",
     "rowInserted": "נוספה שורה",
     "rowDeleted": "נמחקה שורה",
     "columnInserted": "נוספה עמודה",

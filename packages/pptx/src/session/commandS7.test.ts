@@ -774,3 +774,27 @@ test('worker reorderShape resolves slide and shape refs created in the same prop
     expect(session.handle().canUndo()).toBe(false);
   } finally { await session.dispose(); }
 });
+
+test('worker transitions reach the listed slides, with undo and proposals', async () => {
+  const bytes = await readFile(new URL('../../../../crates/pptx-edit/tests/fixtures/proposal-slide-props.pptx', import.meta.url));
+  const session = await open(bytes);
+  try {
+    const before = session.handle().snapshot();
+    const ids = before.slides.map((slide) => slide.id);
+    const transition = { effect: { type: 'wipe', direction: 'down' }, speed: 'fast' };
+    let seq = 0;
+    let state = await session.command(session.state, ++seq, { kind: 'invoke', payload: { ...input, method: 'setSlideTransition', args: [ids, transition] } });
+    expect(state.outcomes[0]!.status).toBe('applied');
+    const after = { ...transition, advanceOnClick: true };
+    expect(session.handle().snapshot().slides.map((slide) => slide.transition)).toEqual(ids.map(() => after) as never);
+    state = await session.command(state, ++seq, { kind: 'undo', payload: input });
+    expect(session.handle().snapshot()).toEqual(before);
+    const edit = { type: 'setSlideTransition', slideId: ids[0]!, transition };
+    state = await session.command(state, ++seq, { kind: 'invoke', payload: { ...input, method: 'propose', args: ['Writer', null, [edit]] } });
+    expect(state.outcomes[0]!.status).toBe('applied');
+    state = await session.command(state, ++seq, { kind: 'invoke', payload: { ...input, method: 'acceptProposal', args: [session.handle().listProposals()[0]!.id] } });
+    expect(session.handle().snapshot().slides[0]!.transition).toEqual(after as never);
+    state = await session.command(state, ++seq, { kind: 'invoke', payload: { ...input, method: 'propose', args: ['Writer', null, [{ ...edit, transition: { effect: { type: 'other', name: 'vortex' } } }]] } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  } finally { await session.dispose(); }
+});

@@ -891,6 +891,32 @@ fn shape_steps_follow_the_existing_shape_policy() {
 }
 
 #[test]
+fn transition_batches_apply_once_and_undo() {
+    let session = open();
+    let slide = read(&session).slides[0].id.clone();
+    let step = |transition: Value| json!({"op": "setSlideTransition", "target": {"slideId": slide}, "transition": transition});
+    let wipe = json!({"effect": {"type": "wipe", "direction": "up"}, "speed": "slow", "advanceAfterMs": 2000});
+    assert!(!edit(&session, json!([step(Value::Null)])).unwrap().applied);
+    let applied = edit(&session, json!([step(wipe.clone())])).unwrap();
+    assert_eq!(applied.changed_slides, [slide.as_str()]);
+    let stored = serde_json::to_value(&read(&session).slides[0].transition).unwrap();
+    assert_eq!(stored["effect"], wipe["effect"]);
+    assert_eq!(stored["advanceOnClick"], json!(true));
+    assert!(!edit(&session, json!([step(wipe.clone())])).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(read(&session).slides[0].transition, None);
+    assert_eq!(
+        refused(edit(&session, json!([step(wipe), step(Value::Null)]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+    let other = json!({"effect": {"type": "other", "name": "vortex"}});
+    assert_eq!(
+        refused(edit(&session, json!([step(other)]))).code,
+        EditFailureCode::InvalidStep
+    );
+}
+
+#[test]
 fn adjustment_batches_validate_apply_clamp_and_undo() {
     let session = open();
     let before = read(&session);

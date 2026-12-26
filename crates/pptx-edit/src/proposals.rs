@@ -9,7 +9,8 @@ use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
     PresetShapeDraft, ShapeDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke,
-    TableColumnWidth, TableInsertPosition, TextParagraphDraft, TextStyle, TextStylePatch,
+    SlideTransition, TableColumnWidth, TableInsertPosition, TextParagraphDraft, TextStyle,
+    TextStylePatch,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -172,6 +173,11 @@ pub enum ProposalEdit {
     SetSlideNotes {
         slide_id: String,
         text: String,
+    },
+    SetSlideTransition {
+        slide_id: String,
+        #[serde(deserialize_with = "crate::batch::nullable")]
+        transition: Option<SlideTransition>,
     },
 }
 
@@ -624,6 +630,7 @@ impl DeckSession {
                             | ProposalEdit::SetStoryParagraphs { .. }
                             | ProposalEdit::SetSlideLayout { .. }
                             | ProposalEdit::SetSlideBackground { .. }
+                            | ProposalEdit::SetSlideTransition { .. }
                             | ProposalEdit::InsertTableRow { .. }
                             | ProposalEdit::DeleteTableRow { .. }
                             | ProposalEdit::InsertTableColumn { .. }
@@ -873,6 +880,7 @@ fn resolve_edit(
         | ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. }
+        | ProposalEdit::SetSlideTransition { slide_id, .. }
         | ProposalEdit::AddTextBox { slide_id, .. }
         | ProposalEdit::AddShape { slide_id, .. }
         | ProposalEdit::AddLine { slide_id, .. }
@@ -1226,6 +1234,12 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         } => {
             session.set_slide_background(&context, slide_id, background.as_ref())?;
         }
+        ProposalEdit::SetSlideTransition {
+            slide_id,
+            transition,
+        } => {
+            session.set_slide_transition(&context, &[slide_id], transition.as_ref())?;
+        }
         ProposalEdit::SetSlideNotes { slide_id, text } => {
             session.set_slide_notes(&context, slide_id, text)?
         }
@@ -1340,6 +1354,7 @@ fn target(
         | ProposalEdit::AddPicture { slide_id, .. }
         | ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
+        | ProposalEdit::SetSlideTransition { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. } => Ok((slide_id.clone(), None)),
     }
 }
@@ -1434,6 +1449,7 @@ fn changes_for(
                             edit,
                             ProposalEdit::SetSlideLayout { .. }
                                 | ProposalEdit::SetSlideBackground { .. }
+                                | ProposalEdit::SetSlideTransition { .. }
                                 | ProposalEdit::InsertTableRow { .. }
                                 | ProposalEdit::DeleteTableRow { .. }
                                 | ProposalEdit::InsertTableColumn { .. }
@@ -1682,6 +1698,7 @@ fn stale_targets(
                 | ProposalEdit::AddPicture { .. }
                 | ProposalEdit::SetSlideLayout { .. }
                 | ProposalEdit::SetSlideBackground { .. }
+                | ProposalEdit::SetSlideTransition { .. }
         ) {
             continue;
         }
@@ -1709,6 +1726,14 @@ fn stale_targets(
                     .map_or(Some(slide_id.as_str()), |id| id.as_deref()),
                 true,
             ),
+            ProposalEdit::SetSlideTransition { slide_id, .. } => {
+                if let Some(before) = original(slide_id)
+                    && live(slide_id).map(|slide| &slide.transition) != Some(&before.transition)
+                {
+                    stale.insert(slide_id.clone());
+                }
+                continue;
+            }
             ProposalEdit::SetSlideBackground { slide_id, .. } => {
                 if let Some(before) = original(slide_id)
                     && live(slide_id).map(|slide| effective_background(package, slide))
