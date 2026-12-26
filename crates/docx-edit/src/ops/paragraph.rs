@@ -2805,8 +2805,13 @@ impl RunRebase<'_> {
         common
     }
 
-    /// The tracked formatting changes of a run with their earlier attributes moved too.
-    fn tracked(&mut self, attrs: &BTreeMap<String, Any>) -> Option<Any> {
+    /// The tracked formatting changes of a run with their earlier attributes moved too. A change of
+    /// this session names only effective formatting as the earlier one, so `candidates` stand in.
+    fn tracked(
+        &mut self,
+        attrs: &BTreeMap<String, Any>,
+        candidates: &[Option<Any>],
+    ) -> Option<Any> {
         let Some(Any::Array(changes)) = attrs.get(crate::format::RPR_CHANGE) else {
             return None;
         };
@@ -2823,7 +2828,12 @@ impl RunRebase<'_> {
                     .iter()
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect();
-                earlier.extend(self.changes(&earlier, fields.get("previousFormatting")));
+                let moved = if is_file_revision(change) {
+                    self.changes(&earlier, present(fields.get("previousFormatting")))
+                } else {
+                    self.common_changes(&earlier, candidates)
+                };
+                earlier.extend(moved);
                 earlier.retain(|_, value| *value != Any::Null);
                 let mut fields = fields.as_ref().clone();
                 fields.insert(
@@ -2837,12 +2847,14 @@ impl RunRebase<'_> {
     }
 }
 
-/// The live text from `start` on, cut where the recorded runs meet, each part with the direct
-/// formatting of the runs it may come from. An edit leaves the text before and after it in place.
+/// Maps surviving text to its original runs and limits new text to the runs at each edit.
 fn placed_runs(
     boundaries: Option<&Any>,
     chunks: &[Chunk],
     start: u32,
+    story: &TextRef,
+    txn: &impl ReadTxn,
+    listed: bool,
 ) -> Vec<(u32, u32, Vec<Option<Any>>)> {
     let mut recorded = String::new();
     let mut runs = Vec::new();
@@ -2868,50 +2880,251 @@ fn placed_runs(
             _ => "\u{fffc}",
         })
         .collect();
-    let same = |(a, b): &(char, char)| a == b;
-    let prefix: usize = recorded
-        .chars()
-        .zip(live.chars())
-        .take_while(same)
-        .map(|(next, _)| next.len_utf8())
-        .sum();
-    let suffix: usize = recorded[prefix..]
-        .chars()
-        .rev()
-        .zip(live[prefix..].chars().rev())
-        .take_while(same)
-        .map(|(next, _)| next.len_utf8())
-        .sum();
-    let edited = |text: &str| {
-        let end = &text[..text.len() - suffix];
-        (
-            crate::ops::utf16_len(&text[..prefix]),
-            crate::ops::utf16_len(end),
-        )
-    };
-    let (from, recorded_to) = edited(&recorded);
-    let (_, to) = edited(&live);
+    if recorded == live {
+        return runs
+            .into_iter()
+            .map(|(from, to, fmt)| (start + from, start + to, vec![fmt]))
+            .collect();
+    }
     let mut placed = Vec::new();
-    for (run_start, run_end, formatting) in &runs {
-        if *run_start < from {
-            let end = (*run_end).min(from);
-            placed.push((start + run_start, start + end, vec![formatting.clone()]));
+    let gap = |from: u32, to: u32, left: u32, right: u32| {
+        let first = runs.partition_point(|(_, end, _)| *end < left);
+        let last = runs.partition_point(|(begin, _, _)| *begin <= right);
+        let candidates = runs[first..last]
+            .iter()
+            .map(|(_, _, fmt)| fmt.clone())
+            .collect();
+        (start + from, start + to, candidates)
+    };
+    let length = crate::ops::utf16_len(&live);
+    // Seeded characters precede the pilcrow in the original Yrs clock. Their ids distinguish
+    // repeated text, including identical letters inserted on both sides of a run.
+    let mark = (!listed)
+        .then(|| story.sticky_index(txn, start + length, Assoc::After))
+        .flatten()
+        .and_then(|index| index.id().copied())
+        .and_then(|id| Some((id.client, id.clock.checked_sub(offset)?)));
+    let mut matches = Vec::new();
+    if let Some((client, first)) = mark {
+        let units: Vec<_> = recorded.encode_utf16().collect();
+        let mut at = 0;
+        let mut next = 0;
+        for ch in live.chars() {
+            let len = ch.len_utf16() as u32;
+            if let Some(id) = story
+                .sticky_index(txn, start + at, Assoc::After)
+                .and_then(|i| i.id().copied())
+                && id.client == client
+                && let Some(old) = id.clock.checked_sub(first)
+                && old >= next
+                && old < offset
+                && units.get(old as usize..(old + len) as usize)
+                    == Some(ch.encode_utf16(&mut [0; 2]))
+            {
+                matches.push((old, at, len));
+                next = old + len;
+            }
+            at += len;
         }
-        if *run_end > recorded_to {
-            let begin = (*run_start).max(recorded_to) - recorded_to + to;
-            let end = run_end - recorded_to + to;
-            placed.push((start + begin, start + end, vec![formatting.clone()]));
+    } else {
+        use ooxml_diff::{DiffKind, DiffLimits, LimitFallback, diff_tokens};
+        let old: Vec<_> = recorded.chars().collect();
+        let new: Vec<_> = live.chars().collect();
+        let limits = DiffLimits::new(65536, 1_000_000, LimitFallback::ReplaceMiddle);
+        if let Ok(diff) = diff_tokens(&old, &new, limits) {
+            let (mut original, mut at) = (0, 0);
+            for hunk in diff.hunks {
+                if hunk.kind == DiffKind::Equal {
+                    for ch in &old[hunk.old] {
+                        let len = ch.len_utf16() as u32;
+                        matches.push((original, at, len));
+                        original += len;
+                        at += len;
+                    }
+                } else {
+                    original += old[hunk.old]
+                        .iter()
+                        .map(|ch| ch.len_utf16() as u32)
+                        .sum::<u32>();
+                    at += new[hunk.new]
+                        .iter()
+                        .map(|ch| ch.len_utf16() as u32)
+                        .sum::<u32>();
+                }
+            }
         }
     }
-    if from < to {
-        let candidates = runs
-            .into_iter()
-            .filter(|(run_start, run_end, _)| *run_start <= recorded_to && *run_end >= from)
-            .map(|(_, _, formatting)| formatting)
-            .collect();
-        placed.push((start + from, start + to, candidates));
+    let (mut left, mut from, mut run) = (0, 0, 0);
+    for (old, at, len) in matches {
+        if at > from {
+            placed.push(gap(from, at, left, old));
+        }
+        let previous = run;
+        while runs[run].1 <= old {
+            run += 1;
+        }
+        if from > 0
+            && at == from
+            && previous == run
+            && let Some(last) = placed.last_mut()
+        {
+            last.1 += len;
+        } else {
+            placed.push((start + at, start + at + len, vec![runs[run].2.clone()]));
+        }
+        left = old + len;
+        from = at + len;
+    }
+    if from < length {
+        placed.push(gap(from, length, left, offset));
     }
     placed
+}
+
+/// The key of a paragraph change that lists the direct formatting of the runs once a change of
+/// them was rejected: the runs recorded with the paragraph still have the rejected formatting.
+pub(super) const RUN_FORMATTING: &str = "runFormatting";
+
+fn is_file_revision(change: &Any) -> bool {
+    let Any::Map(change) = change else {
+        return false;
+    };
+    matches!(change.get("info"), Some(Any::Map(info)) if !matches!(info.get("id"), Some(Any::String(_))))
+}
+
+/// The recorded formatting of the paragraph's runs: a list kept with one of `changes`, or the runs
+/// read with the paragraph.
+fn recorded_runs(
+    source: &crate::seed::SourceMetadata,
+    story_id: &str,
+    map: &MapRef,
+    txn: &TransactionMut<'_>,
+    changes: &[Any],
+) -> (Option<Any>, bool) {
+    let kept = changes.iter().rev().find_map(|change| match change {
+        Any::Map(change) => change.get(RUN_FORMATTING).cloned(),
+        _ => None,
+    });
+    let listed = kept.is_some();
+    let runs = kept
+        .or_else(|| match map.get(txn, "_originalRunBoundaries") {
+            Some(Out::Any(runs)) => present(Some(&runs)).cloned(),
+            _ => None,
+        })
+        .or_else(|| {
+            source.restyle_run_boundaries(story_id, &crate::map_string(map, txn, PARA_ID)?)
+        });
+    (runs, listed)
+}
+
+/// Lists the direct formatting the runs in `chunks` have once their file changes that `rejects`
+/// selects within `span` are rejected, with each of the paragraph's own `changes`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn keep_rejected_run_formatting(
+    story: &TextRef,
+    source: &crate::seed::SourceMetadata,
+    txn: &mut TransactionMut<'_>,
+    story_id: &str,
+    map: &MapRef,
+    chunks: &[Chunk],
+    span: (u32, u32),
+    rejects: impl Fn(&Any) -> bool,
+) {
+    let Some(Out::Any(Any::Array(changes))) = map.get(txn, PPR_CHANGE) else {
+        return;
+    };
+    let rejected = |chunk: &Chunk| {
+        let Some(Any::Array(changes)) = chunk.attrs.get(crate::format::RPR_CHANGE) else {
+            return None;
+        };
+        let change = changes.iter().find(|change| rejects(change))?;
+        let Any::Map(fields) = change else {
+            return None;
+        };
+        (chunk.start < span.1 && chunk.end() > span.0 && is_file_revision(change))
+            .then(|| present(fields.get("previousFormatting")).cloned())
+    };
+    if !chunks.iter().any(|chunk| rejected(chunk).is_some()) {
+        return;
+    }
+    let (runs, listed) = recorded_runs(source, story_id, map, txn, &changes);
+    let style = crate::map_string(map, txn, "pStyle");
+    let reads_as = |formatting: &Option<Any>, attrs: &BTreeMap<String, Any>| {
+        source
+            .seeded_run_attrs(story_id, style.as_deref(), formatting.as_ref())
+            .is_ok_and(|seeded| {
+                run_signature(&seeded.into_iter().collect()) == run_signature(attrs)
+            })
+    };
+    let start = chunks.first().map_or(0, |chunk| chunk.start);
+    let placed = placed_runs(runs.as_ref(), chunks, start, story, txn, listed);
+    let mut list = Vec::new();
+    for chunk in chunks {
+        let earlier = rejected(chunk);
+        let field = (!listed)
+            .then(|| recorded_field_formatting(chunk, &*txn))
+            .flatten();
+        let units: Vec<u16> = match &chunk.kind {
+            ChunkKind::Text(text) => text.encode_utf16().collect(),
+            _ => vec![0xfffc],
+        };
+        let is_tab = matches!(&chunk.kind, ChunkKind::Embed(Some(map))
+            if crate::map_string(map, &*txn, KIND_KEY).as_deref() == Some("tab"));
+        for (from, to, candidates) in &placed {
+            let (from, to) = (chunk.start.max(*from), chunk.end().min(*to));
+            if from >= to {
+                continue;
+            }
+            let formatting = field.clone().unwrap_or_else(|| {
+                candidates
+                    .iter()
+                    .find(|formatting| candidates.len() == 1 || reads_as(formatting, &chunk.attrs))
+                    .or(candidates.first())
+                    .cloned()
+                    .unwrap_or_else(|| present(chunk.attrs.get("runStyle")).cloned())
+            });
+            let cuts = match &earlier {
+                Some(_) => [from, span.0.clamp(from, to), span.1.clamp(from, to), to],
+                None => [from, to, to, to],
+            };
+            for (index, cut) in cuts.windows(2).enumerate() {
+                if cut[0] >= cut[1] {
+                    continue;
+                }
+                let text = String::from_utf16_lossy(
+                    &units[(cut[0] - chunk.start) as usize..(cut[1] - chunk.start) as usize],
+                );
+                let (formatting, kept) = match &earlier {
+                    Some(earlier) if index == 1 => (earlier.clone(), false),
+                    _ => (formatting.clone(), true),
+                };
+                let shown = if is_tab {
+                    "\t".to_owned()
+                } else {
+                    text.clone()
+                };
+                list.push(Any::Map(Arc::new(HashMap::from([
+                    ("text".to_owned(), Any::from(shown)),
+                    ("storyText".to_owned(), Any::from(text)),
+                    ("formatting".to_owned(), formatting.unwrap_or(Any::Null)),
+                    ("kept".to_owned(), Any::Bool(kept)),
+                ]))));
+            }
+        }
+    }
+    let list = Any::Array(Arc::from(list));
+    let changes: Vec<_> = changes
+        .iter()
+        .map(|change| match change {
+            Any::Map(fields) => {
+                let mut fields = fields.as_ref().clone();
+                fields.insert(RUN_FORMATTING.to_owned(), list.clone());
+                Any::Map(Arc::new(fields))
+            }
+            _ => change.clone(),
+        })
+        .collect();
+    map.insert(txn, PPR_CHANGE, Any::Array(Arc::from(changes)));
 }
 
 fn restore_run_styles(
@@ -2919,16 +3132,17 @@ fn restore_run_styles(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     chunks: &[Chunk],
-    boundaries: Option<&Any>,
+    (boundaries, listed): (Option<&Any>, bool),
     start: u32,
 ) {
-    let placed = placed_runs(boundaries, chunks, start);
+    let placed = placed_runs(boundaries, chunks, start, story, txn, listed);
     for chunk in chunks {
         if !carries_run_formatting(chunk, &*txn) {
             continue;
         }
-        let tracked = rebase.tracked(&chunk.attrs);
-        let field = recorded_field_formatting(chunk, &*txn)
+        let field = (!listed)
+            .then(|| recorded_field_formatting(chunk, &*txn))
+            .flatten()
             .map(|formatting| vec![(chunk.start, chunk.end(), vec![formatting])]);
         for (from, to, candidates) in field.as_ref().unwrap_or(&placed) {
             let (from, to) = (chunk.start.max(*from), chunk.end().min(*to));
@@ -2942,8 +3156,8 @@ fn restore_run_styles(
                 candidates.as_slice()
             };
             let mut changes = rebase.common_changes(&chunk.attrs, candidates);
-            if let Some(tracked) = &tracked {
-                changes.insert(crate::format::RPR_CHANGE.to_owned(), tracked.clone());
+            if let Some(tracked) = rebase.tracked(&chunk.attrs, candidates) {
+                changes.insert(crate::format::RPR_CHANGE.to_owned(), tracked);
             }
             if !changes.is_empty() {
                 let attrs = changes
@@ -2968,6 +3182,7 @@ pub(super) fn restore_paragraph_style(
     pilcrow: u32,
     map: &MapRef,
     earlier: &HashMap<String, Any>,
+    change: &Any,
 ) {
     let style = match earlier.get("styleId") {
         Some(Any::String(style)) => Some(style.as_ref()),
@@ -2990,8 +3205,7 @@ pub(super) fn restore_paragraph_style(
         })
         .map_or(0, |last| last + 1);
     let content = &before[first..];
-    let retained = crate::map_string(map, txn, PARA_ID)
-        .and_then(|para_id| source.restyle_run_boundaries(story_id, &para_id));
+    let (runs, listed) = recorded_runs(source, story_id, map, txn, std::slice::from_ref(change));
     let mut rebase = RunRebase {
         source,
         story_id,
@@ -3004,7 +3218,7 @@ pub(super) fn restore_paragraph_style(
         txn,
         story,
         content,
-        previous.get("_originalRunBoundaries").or(retained.as_ref()),
+        (runs.as_ref(), listed),
         content.first().map_or(pilcrow, |chunk| chunk.start),
     );
     let unnumbered = present(earlier.get("numPr")).is_none();

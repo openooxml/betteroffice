@@ -42,8 +42,8 @@ use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, Transactio
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::paragraph::{
-    TABS, follow_restored_paragraph, inherit_tab_stops, paragraph_formatting,
-    restore_paragraph_style, sync_original_formatting,
+    TABS, follow_restored_paragraph, inherit_tab_stops, keep_rejected_run_formatting,
+    paragraph_formatting, restore_paragraph_style, sync_original_formatting,
 };
 use crate::ops::table::resolve_table_row_revisions;
 use crate::ops::{
@@ -288,7 +288,9 @@ fn restore_paragraph_properties(
         && style(previous) != style(current)
     {
         let earlier = previous.cloned().unwrap_or_default();
-        restore_paragraph_style(source, txn, story_id, story, chunks, pilcrow, map, &earlier);
+        restore_paragraph_style(
+            source, txn, story_id, story, chunks, pilcrow, map, &earlier, change,
+        );
         return true;
     }
     // A change read from a file does not hold the direct formatting that a save starts from.
@@ -497,6 +499,28 @@ fn resolve_story(
             before
         })
         .collect();
+    if mode == ResolveMode::Reject
+        && let Some(source) = source
+    {
+        let mut first = 0;
+        for (slot, chunk) in chunks.iter().enumerate() {
+            if let ChunkKind::Pilcrow(map) = &chunk.kind {
+                keep_rejected_run_formatting(
+                    story,
+                    source,
+                    txn,
+                    story_id,
+                    map,
+                    &chunks[first..slot],
+                    (span_start, span_end),
+                    |change| active_stamp(Some(change.clone()), filter).is_some(),
+                );
+            }
+            if matches!(chunk.kind, ChunkKind::Pilcrow(_)) || chunk.is_block_embed(txn) {
+                first = slot + 1;
+            }
+        }
+    }
     let mut removed = 0;
     let mut next_block_revisions = None;
     let mut restyled = false;
