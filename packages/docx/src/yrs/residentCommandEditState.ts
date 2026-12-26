@@ -123,6 +123,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       .find((entry) => typeof entry === 'number' && entry >= 0);
     if (value !== undefined) cellMargins[side] = value;
   }
+  const ownNoWrap = (properties?._originalFormatting as { noWrap?: unknown } | null | undefined)?.noWrap;
   const verticalAlign = properties?.verticalAlign;
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
@@ -138,7 +139,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
     cellMargins,
-    cellNoWrap: properties?.noWrap === true,
+    cellNoWrap: properties?.noWrap === true || (ownNoWrap !== false && engine.styleNoWrap(focused)),
     ...(verticalAlign === 'top' || verticalAlign === 'center' || verticalAlign === 'bottom' ? { cellVerticalAlign: verticalAlign } : {}),
   };
 }

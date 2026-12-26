@@ -427,9 +427,7 @@ pub fn serialize_table_cell_formatting(
         }
         write_borders(&mut body, formatting.borders.as_ref(), "w:tcBorders");
         write_shading(&mut body, formatting.shading.as_ref());
-        if formatting.no_wrap == Some(true) {
-            body.start_element("w:noWrap").end_element();
-        }
+        on_off(&mut body, "w:noWrap", formatting.no_wrap);
         write_margins(&mut body, formatting.margins.as_ref(), "w:tcMar");
         if let Some(value) = nonempty(formatting.text_direction.as_deref()) {
             empty_attr(&mut body, "w:textDirection", "w:val", value);

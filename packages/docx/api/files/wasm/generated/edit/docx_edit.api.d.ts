@@ -1228,6 +1228,7 @@ export class EditSession {
      * a `null` value removes that key. `range_json` is a [`TableRange`].
      * Always a plain local edit. Errors when the patch touches `rowspan`,
      * `colspan`, `gridSpan` or `vMerge`, which only merge and split may set.
+     * A `noWrap` of `false` also turns off the one of the table style.
      */
     set_cell_text_format(range_json: string, patch_json: string): string;
     /**
@@ -1480,6 +1481,11 @@ export class EditSession {
      * Current style and document-default language overrides as JSON.
      */
     style_languages_json(): string;
+    /**
+     * Whether the table style keeps the text of the cell `at_json` ([`CellLoc`])
+     * names from wrapping. The cell's own setting comes first.
+     */
+    style_no_wrap(at_json: string): boolean;
     /**
      * The `payload` of the story's `table_index`-th table embed, as
      * `story_segments` gives it, or `None` when the story has no such
@@ -2196,6 +2202,7 @@ export interface InitOutput {
     readonly editsession_story_segment_units: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_style_languages_json: (a: number) => [number, number];
+    readonly editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;
     readonly editsession_toggle_mark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];

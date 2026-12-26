@@ -714,6 +714,44 @@ impl UnseededTableStyle<'_> {
         (attrs.remove("borders"), background)
     }
 
+    /// Whether the table's style turns on `key` of its `trPr` or `tcPr` for the cell in grid columns
+    /// `start_column..end_column` of row `row_index`. `trPr` takes only the parts for whole rows.
+    pub(crate) fn turns_on(
+        &self,
+        properties: &str,
+        key: &str,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+        rowspan: usize,
+    ) -> bool {
+        let (style, _) = table_style_borders(field(Some(&self.table), "formatting"), self.styles);
+        let parts = array(field(style, "tblStylePr"));
+        table_style_regions(
+            &self.table,
+            style,
+            row_index,
+            start_column,
+            end_column,
+            self.columns,
+            rowspan,
+        )
+        .into_iter()
+        .filter(|(region, _)| {
+            matches!(*region, "band1Horz" | "band2Horz" | "firstRow" | "lastRow")
+                || (properties != "trPr" && *region != "wholeTable")
+        })
+        .filter_map(|(region, _)| {
+            let part = parts
+                .iter()
+                .find(|part| string(field(Some(part), "type")) == Some(region));
+            boolean(field(field(part, properties), key))
+        })
+        .next_back()
+        .or_else(|| boolean(field(field(style, properties), key)))
+            == Some(true)
+    }
+
     /// Whether the table has a style: its own, else the default table style.
     pub(crate) fn styled(&self) -> bool {
         table_style_borders(field(Some(&self.table), "formatting"), self.styles)
@@ -832,6 +870,24 @@ impl SourceMetadata {
             columns,
             edge_columns,
         }
+    }
+
+    /// Whether the table style `style_id`, else the default one, turns on `key` of its `trPr` or
+    /// `tcPr` in any of its parts.
+    pub(crate) fn table_style_turns_on(
+        &self,
+        style_id: Option<&str>,
+        properties: &str,
+        key: &str,
+    ) -> bool {
+        let style = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let on = |part: Option<&Value>| boolean(field(field(part, properties), key)) == Some(true);
+        on(style)
+            || array(field(style, "tblStylePr"))
+                .iter()
+                .any(|part| on(Some(part)))
     }
 
     pub(crate) fn table_cell_margins(

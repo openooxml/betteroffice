@@ -1735,6 +1735,7 @@ impl EditSession {
     /// a `null` value removes that key. `range_json` is a [`TableRange`].
     /// Always a plain local edit. Errors when the patch touches `rowspan`,
     /// `colspan`, `gridSpan` or `vMerge`, which only merge and split may set.
+    /// A `noWrap` of `false` also turns off the one of the table style.
     pub fn set_cell_text_format(
         &self,
         range_json: &str,
@@ -1743,6 +1744,12 @@ impl EditSession {
         self.core
             .set_cell_text_format(range_json, patch_json)
             .map_err(JsValue::from)
+    }
+
+    /// Whether the table style keeps the text of the cell `at_json` ([`CellLoc`])
+    /// names from wrapping. The cell's own setting comes first.
+    pub fn style_no_wrap(&self, at_json: &str) -> Result<bool, JsValue> {
+        self.core.style_no_wrap(at_json).map_err(JsValue::from)
     }
 
     /// Merges the sides of the JSON object `borders_json` into every selected

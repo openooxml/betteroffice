@@ -607,6 +607,62 @@ test('cell_format_survives_a_save', async () => {
   expect((await save())[0]).not.toContain('noWrap');
 }, TIMEOUT);
 
+const stylesXml = (properties: string) => '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+  '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+  `<w:style w:type="table" w:styleId="Base"><w:name w:val="Base"/>${properties}</w:style>` +
+  '<w:style w:type="table" w:styleId="Look"><w:name w:val="Look"/><w:basedOn w:val="Base"/></w:style></w:styles>';
+const styled = (xml: string) => xml.replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Look"/><w:tblLook w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>');
+
+const noWraps = async (arm: Arm) => {
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
+  return { saved, flags: xml.match(/<w:tc>.*?<\/w:tc>/gs)!.map((entry) => entry.match(/<w:noWrap[^>]*>/)?.[0] ?? null) };
+};
+
+test('no_wrap_from_the_table_style_is_shown_and_can_be_turned_off', async () => {
+  const bodyXml = styled(table([
+    cell('A') + cell('B', '<w:noWrap/>') + cell('C', '<w:noWrap w:val="0"/>') + cell('D'),
+  ], 4)) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml: stylesXml('<w:tcPr><w:noWrap/></w:tcPr>') });
+  for (const [text, before] of [['A', true], ['B', true], ['C', false]] as const) {
+    await inCellOn(arm, text);
+    expect([text, tableContext(arm)?.cellNoWrap]).toEqual([text, before]);
+    expect(formatCells(arm, { noWrap: false }).status).toBe(before ? 'applied' : 'noop');
+    expect(tableContext(arm)?.cellNoWrap).toBe(false);
+  }
+  const off = '<w:noWrap w:val="0"/>';
+  const { saved, flags } = await noWraps(arm);
+  expect(flags).toEqual([off, off, off, null]);
+  const again = await openCommandEngine([], { bytes: saved });
+  await inCellOn(again, 'A');
+  expect(tableContext(again)?.cellNoWrap).toBe(false);
+  expect(formatCells(again, { noWrap: true }).status).toBe('applied');
+  expect((await noWraps(again)).flags).toEqual(['<w:noWrap/>', off, off, null]);
+}, TIMEOUT);
+
+test('an_own_no_wrap_setting_survives_other_changes_of_its_cell_and_new_rows', async () => {
+  const bodyXml = styled(table([cell('A', '<w:noWrap w:val="0"/>') + cell('B')])) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml: stylesXml('<w:tcPr><w:noWrap/></w:tcPr>') });
+  await inCellOn(arm, 'A');
+  expect(formatCells(arm, { verticalAlign: 'center' }).status).toBe('applied');
+  const off = '<w:noWrap w:val="0"/>';
+  expect((await noWraps(arm)).flags).toEqual([off, null]);
+  expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
+  expect((await noWraps(arm)).flags).toEqual([off, null, off, null]);
+  expect(execute(arm, tableCommand(arm, 'splitTableCell', { rows: 1, columns: 2 })).status).toBe('applied');
+  expect((await noWraps(arm)).flags).toEqual([off, off, null, off, null]);
+}, TIMEOUT);
+
+test('no_wrap_from_a_part_of_the_table_style_is_read_from_the_place_of_the_cell', async () => {
+  const bodyXml = styled(table([cell('A') + cell('B'), cell('C') + cell('D')])) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml,
+    stylesXml: stylesXml('<w:tblStylePr w:type="firstRow"><w:tcPr><w:noWrap/></w:tcPr></w:tblStylePr>') });
+  for (const [text, noWrap] of [['A', true], ['B', true], ['C', false]] as const) {
+    await inCellOn(arm, text);
+    expect([text, tableContext(arm)?.cellNoWrap]).toEqual([text, noWrap]);
+  }
+}, TIMEOUT);
+
 test('deleting_the_last_row_removes_the_table_beside_it', async () => {
   const xml = paragraph('Before') + table([cell('Only') + cell('Alone')]) + paragraph('After');
   const arm = await inCell('Only', xml);
