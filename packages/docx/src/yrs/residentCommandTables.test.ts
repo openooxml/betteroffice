@@ -5,6 +5,7 @@ import {
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
 import type { YrsCellBorders } from './index';
+import { readTableFragment } from './clipboardFragment';
 import { projectDocxEditState } from './residentCommandEditState';
 import { tableAnchors, type TablePayload } from './storyPlainText';
 
@@ -809,6 +810,35 @@ test.each([
   expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
   expect(fills(arm)).toEqual([band, 'FF0000', band]);
   expect(fills(await reopened(arm))).toEqual([band, 'FF0000', band]);
+}, TIMEOUT);
+
+const direct = (span = '') => `${span}<w:tcBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="00FF00"/></w:tcBorders>` +
+  '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/><w:vAlign w:val="bottom"/>';
+const single = table([cell('c'), cell('f', direct()), cell('b', direct())], 1);
+test.each([
+  ['an_inserted_row', single, 'insertTableRow', { side: 'below' }, [['b*'], ['c'], ['f*'], ['*']]],
+  ['an_inserted_column', single, 'insertTableColumn', { side: 'right' }, [['b*', '*'], ['c', ''], ['f*', '*']]],
+  ['a_split_cell', table([cell('c') + cell('d'), cell('f', direct('<w:gridSpan w:val="2"/>')), cell('b', direct()) + cell('e')]),
+    'splitTableCell', { rows: 1, columns: 2 }, [['b*', 'e'], ['c', 'd'], ['f*', '*']]],
+] as const)('%s_keeps_the_formatting_it_took_over_when_sorted', async (_, rows, kind, change, expected) => {
+  const arm = await inCell('f', rows + paragraph('Between') + paragraph('After'));
+  expect(execute(arm, tableCommand(arm, kind, change)).status).toBe('applied');
+  const paraId = arm.engine.paragraphs('body').find((entry) => entry.text === 'After')!.paraId;
+  const copied = readTableFragment({
+    tablePayload: arm.engine.tablePayload, storySegments: arm.engine.geometryReader.storySegments,
+  }, { story: 'body', tableIndex: 0 });
+  arm.engine.insertTableFragment({ story: 'body', paraId, offset: 0 }, copied);
+  // The last row goes first, in the table and in its pasted copy.
+  const order = expected.length === 4 ? [3, 0, 1, 2] : [2, 0, 1];
+  for (const tableIndex of [0, 1]) arm.engine.reorderTableRows({ story: 'body', tableIndex }, order);
+  const shown = (from: Arm, index: number) => payload(from, 'body', index)!.rows.map((row) => row.cells.map(({ story, tcPr }) => {
+    const { backgroundColor, verticalAlign, borders } = (tcPr ?? {}) as { backgroundColor?: string; verticalAlign?: string; borders?: YrsCellBorders };
+    const own = [backgroundColor === 'FF0000', verticalAlign === 'bottom', borders?.top?.color?.rgb === '00FF00'];
+    expect(new Set(own).size).toBe(1);
+    return cellText(from, story!) + (own[0] ? '*' : '');
+  }));
+  const saved = await reopened(arm);
+  for (const from of [arm, saved]) for (const index of [0, 1]) expect(shown(from, index)).toEqual(expected as unknown as string[][]);
 }, TIMEOUT);
 
 test('the_edit_state_tells_whether_the_first_row_is_formatted_as_a_header', async () => {

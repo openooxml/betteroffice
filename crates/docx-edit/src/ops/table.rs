@@ -1346,7 +1346,12 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
     set_spans(&mut cell, 1, 1);
     cell.tc_pr.remove("colwidth");
     cell.tc_pr.remove("cellMarker");
-    cell.tc_pr.remove("_originalFormatting");
+    // The rest tells the cell's own shading from the table style's, as in the source cell.
+    if let Some(Any::Map(original)) = cell.tc_pr.get_mut("_originalFormatting") {
+        let original = Arc::make_mut(original);
+        original.remove("gridSpan");
+        original.remove("vMerge");
+    }
     cell
 }
 
@@ -3799,6 +3804,57 @@ mod tests {
         }
         assert_eq!(rows[1]["cells"][1]["tcPr"][BACKGROUND], "FF0000");
         assert_eq!(rows[0]["cells"][1]["tcPr"].get(BACKGROUND), None);
+    }
+
+    #[test]
+    fn cells_made_from_one_with_its_own_shading_keep_it_when_sorted() {
+        let table = TableLocator::new("body", 0);
+        let shaded = || {
+            let doc = seed_table();
+            edit_rows(&doc, |rows| {
+                rows[0].cells[0].tc_pr.extend([
+                    (BACKGROUND.to_owned(), Any::from("FF0000")),
+                    (RESOLVED_FILL.to_owned(), Any::from("FF0000")),
+                    (
+                        "_originalFormatting".to_owned(),
+                        Any::from_json(
+                            r#"{"shading":{"fill":{"rgb":"FF0000"}},"gridSpan":2,"vMerge":"restart"}"#,
+                        )
+                        .unwrap(),
+                    ),
+                ]);
+            });
+            doc
+        };
+        let check = |doc: &EditingDoc, order: &[u32], red: &[(usize, usize)]| {
+            doc.reorder_rows(&direct(), &table, order).unwrap();
+            let (_, _, rows) = table_value(doc);
+            for (row, cells) in rows.as_array().unwrap().iter().enumerate() {
+                for (column, cell) in cells["cells"].as_array().unwrap().iter().enumerate() {
+                    let own = red.contains(&(row, column));
+                    let fill = cell["tcPr"].get(BACKGROUND).and_then(Value::as_str);
+                    assert_eq!(fill, own.then_some("FF0000"), "{row} {column}");
+                }
+            }
+            rows
+        };
+        let doc = shaded();
+        doc.insert_row(&direct(), &cell(0, 0), true).unwrap();
+        let rows = check(&doc, &[2, 0, 1], &[(1, 0), (2, 0)]);
+        assert_eq!(
+            rows[2]["cells"][0]["tcPr"]["_originalFormatting"],
+            serde_json::json!({"shading": {"fill": {"rgb": "FF0000"}}})
+        );
+
+        let doc = shaded();
+        doc.insert_column(&direct(), &cell(0, 0), true).unwrap();
+        check(&doc, &[1, 0], &[(1, 0), (1, 1)]);
+
+        let doc = shaded();
+        doc.merge_cells(&direct(), &TableRange::new(cell(0, 0), cell(0, 1)))
+            .unwrap();
+        doc.split_cell(&direct(), &cell(0, 0)).unwrap();
+        check(&doc, &[1, 0], &[(1, 0), (1, 1)]);
     }
 
     #[test]
