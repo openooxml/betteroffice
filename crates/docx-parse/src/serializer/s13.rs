@@ -4098,10 +4098,16 @@ fn block_has_hyperlink(block: &BlockContent) -> bool {
     }
 }
 
+/// Whether a link in a field, a control or a tracked change may need a new relationship: one
+/// without a relationship id, and every one in both a control and a tracked change.
+fn needs_relationship(link: &Hyperlink, control: bool, revision: bool) -> bool {
+    control && revision || link.relationship_id.as_deref().is_none_or(str::is_empty)
+}
+
 fn inline_has_hyperlink(node: &InlineNode, control: bool, revision: bool) -> bool {
     match node {
         InlineNode::Hyperlink(link) => {
-            control && revision
+            needs_relationship(link, control, revision)
                 || link
                     .structured_children
                     .as_ref()
@@ -4139,7 +4145,7 @@ fn visit_inline_hyperlinks(
 ) {
     let children = match node {
         InlineNode::Hyperlink(link) => {
-            if control && revision {
+            if needs_relationship(link, control, revision) {
                 visit(link);
             }
             link.structured_children
