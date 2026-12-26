@@ -198,6 +198,9 @@ with `~` escaping a literal `*`, `?`, or `~`.
   compute from it; both are listed. A name that is not called keeps plain
   `#NAME?`, which a handler may answer. After a sheet rename, a listed
   `Sheet1!Foo` shows the old sheet name until its next recalculation.
+  `IFERROR(__xludf.DUMMYFUNCTION("…"), value)`, which Google Sheets exports for
+  a call Excel does not have, gives the value when it is the whole formula of a
+  cell and the value is a number, a text or a logical.
 - **Array results** spill from a dynamic-array anchor into the cells beside
   it and report `#SPILL!` when an authored value or formula is in the way.
   Array evaluation is charged against the recalculation budget, and a formula

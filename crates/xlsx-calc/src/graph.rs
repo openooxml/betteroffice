@@ -1477,6 +1477,7 @@ impl DepGraph {
     pub(crate) fn uncomputable_calls_at(&self, sheet: SheetId, cell: CellRef) -> Vec<String> {
         self.deps
             .get(&NodeKey::new(sheet, cell))
+            .filter(|entry| crate::functions::sheets_value(&entry.ast).is_none())
             .map_or_else(Vec::new, |entry| self.uncomputable_calls(sheet, &entry.ast))
     }
 

@@ -924,6 +924,9 @@ pub(crate) fn evaluate_cell_formula(
     ctx: &EvalContext<'_>,
     source: Option<&str>,
 ) -> CellValue {
+    if let Some(value) = crate::functions::sheets_value(expr) {
+        return evaluate(value, ctx);
+    }
     if let Expr::FuncCall {
         func: Some(func),
         args,
