@@ -27,12 +27,19 @@ const style = (id: string, basedOn: string, ...stops: TabStop[]) =>
 const STYLES = `<w:styles xmlns:w="${W}"><w:docDefaults><w:pPrDefault><w:pPr>${tabsXml(tab(5000))}</w:pPr></w:pPrDefault></w:docDefaults>` +
   '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
   style('Entry', 'Normal', tab(600), PAGE) +
-  style('Child', 'Entry', tab(600, 'clear'), tab(1000)) + '</w:styles>';
+  style('Child', 'Entry', tab(600, 'clear'), tab(1000)) +
+  `<w:style w:type="paragraph" w:styleId="Lead"><w:name w:val="Lead"/><w:pPr>${tabsXml(tab(1500))}<w:spacing w:before="240"/><w:jc w:val="center"/></w:pPr>` +
+  '<w:rPr><w:b/><w:sz w:val="40"/></w:rPr></w:style>' +
+  '<w:style w:type="paragraph" w:styleId="Listed"><w:name w:val="Listed"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style></w:styles>';
+const NUMBERING = `<w:numbering xmlns:w="${W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>` +
+  '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>';
 
 function fixture(ppr: string): Uint8Array {
   return buildDocxFromParts(new Map([
     ['word/_rels/document.xml.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
-      `<Relationship Id="rIdStyles" Type="${R}/styles" Target="styles.xml"/></Relationships>`)],
+      `<Relationship Id="rIdStyles" Type="${R}/styles" Target="styles.xml"/>` +
+      `<Relationship Id="rIdNumbering" Type="${R}/numbering" Target="numbering.xml"/></Relationships>`)],
+    ['word/numbering.xml', toBytes(NUMBERING)],
     ['word/styles.xml', toBytes(STYLES)],
     ['word/document.xml', toBytes(`<w:document xmlns:w="${W}"><w:body><w:p><w:pPr>${ppr}</w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>` +
       '<w:p><w:r><w:t>Two</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>')],
@@ -157,6 +164,31 @@ it.each([['with stops', tabsXml(tab(2000)), [tab(600), tab(2000), tab(5000), PAG
     expect(shown(session)).toEqual([...effective]);
     expect(shown((await open(await save(session))).session)).toEqual([...effective]);
   });
+
+const ENTRY = '<w:pStyle w:val="Entry"/>';
+const LEAD = '<w:pStyle w:val="Lead"/>';
+it.each([
+  ['with its own stops', LEAD, ENTRY + tabsXml(tab(2000))],
+  ['when neither has own stops', LEAD, ENTRY],
+  ['when only the rejected formatting has own stops', LEAD + tabsXml(tab(3000)), ENTRY],
+  ['when the earlier paragraph had no style', LEAD, tabsXml(tab(2000))],
+  ['instead of a numbered style', '<w:pStyle w:val="Listed"/>', LEAD],
+  ['instead of a style with a list', LEAD + '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', ENTRY],
+  ['with direct formatting beside the style', ENTRY + '<w:jc w:val="right"/>', LEAD + tabsXml(tab(400)) + '<w:spacing w:before="60"/>'],
+])('rejecting a change of the style brings back the earlier style %s', async (_name, current, earlier) => {
+  const change = `<w:pPrChange w:id="7" w:author="Ann"><w:pPr>${earlier}</w:pPr></w:pPrChange>`;
+  const { session, document } = await open(fixture(current + change));
+  const before = await open(fixture(earlier));
+  session.rejectChange(all(session));
+  expect(shown(session)).toEqual(shown(before.session));
+  expect(session.yrsBlocksForStory('body')).toEqual(before.session.yrsBlocksForStory('body'));
+  expect(textAfterTab(session, document)).toBe(textAfterTab(before.session, before.document));
+  const saved = await save(session);
+  const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
+  expect(xml.match(/<w:pPr>.*?<\/w:pPr>/s)![0]).toBe(`<w:pPr>${earlier}</w:pPr>`);
+  expect(xml).not.toContain('<w:rPr>');
+  expect((await open(saved)).session.yrsBlocksForStory('body')).toEqual(before.session.yrsBlocksForStory('body'));
+});
 
 it('a removed stop of a parent style stays removed', async () => {
   const { session } = await open(fixture('<w:pStyle w:val="Child"/>'));

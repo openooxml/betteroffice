@@ -788,7 +788,7 @@ impl EditingDoc {
                     &mut txn,
                     target,
                     paragraph_chunks(&snapshots[target.story_id.as_str()], &target.bounds),
-                    style_id,
+                    Some(style_id),
                     styles,
                     &mut inherited,
                 );
@@ -1801,19 +1801,19 @@ struct RestyleInheritance {
 }
 
 type RestyleInheritanceCache =
-    HashMap<(Option<String>, String, Option<String>), RestyleInheritance>;
+    HashMap<(Option<String>, Option<String>, Option<String>), RestyleInheritance>;
 
 fn restyle_inheritance<'a>(
     cache: &'a mut RestyleInheritanceCache,
     styles: &crate::seed::StyleResolver,
     previous_style: Option<&str>,
-    current_style: &str,
+    current_style: Option<&str>,
     run_style: Option<&str>,
 ) -> &'a RestyleInheritance {
     cache
         .entry((
             previous_style.map(str::to_owned),
-            current_style.to_owned(),
+            current_style.map(str::to_owned),
             run_style.map(str::to_owned),
         ))
         .or_insert_with(|| {
@@ -1825,9 +1825,9 @@ fn restyle_inheritance<'a>(
             };
             RestyleInheritance {
                 previous: inherited(previous_style),
-                current: inherited(Some(current_style)),
+                current: inherited(current_style),
                 previous_defaults: styles.default_run_attrs(previous_style, run_style),
-                current_defaults: styles.default_run_attrs(Some(current_style), run_style),
+                current_defaults: styles.default_run_attrs(current_style, run_style),
             }
         })
 }
@@ -1884,7 +1884,7 @@ fn rebase_paragraph_runs(
     txn: &mut TransactionMut<'_>,
     target: &TargetPara,
     chunks: &[Chunk],
-    style_id: &str,
+    style_id: Option<&str>,
     styles: &crate::seed::StyleResolver,
     cache: &mut RestyleInheritanceCache,
 ) {
@@ -1957,6 +1957,27 @@ fn rebase_paragraph_runs(
         );
     }
 }
+
+/// The pilcrow keys that number a paragraph.
+const LIST_KEYS: [&str; 17] = [
+    "numPr",
+    "numPrFromStyle",
+    crate::LIST_DEF,
+    crate::list_definitions::LIST_LEVEL_INDENTS,
+    "listNumFmt",
+    "listIsBullet",
+    "listMarker",
+    "listMarkerHidden",
+    "listMarkerBold",
+    "listMarkerItalic",
+    "listMarkerColor",
+    "listLevelNumFmts",
+    "listAbstractNumId",
+    "listStartOverride",
+    "listMarkerFontFamily",
+    "listMarkerFontSize",
+    "listMarkerSuffix",
+];
 
 /// Plans applying `style` to one paragraph: every style-resolved pilcrow key takes the style's
 /// value or clears, the source direct formatting drops those keys, the controlled run marks take
@@ -2047,25 +2068,7 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
     }
     if !direct_numbering {
         if clears_numbering {
-            for key in [
-                "numPr",
-                "numPrFromStyle",
-                crate::LIST_DEF,
-                crate::list_definitions::LIST_LEVEL_INDENTS,
-                "listNumFmt",
-                "listIsBullet",
-                "listMarker",
-                "listMarkerHidden",
-                "listMarkerBold",
-                "listMarkerItalic",
-                "listMarkerColor",
-                "listLevelNumFmts",
-                "listAbstractNumId",
-                "listStartOverride",
-                "listMarkerFontFamily",
-                "listMarkerFontSize",
-                "listMarkerSuffix",
-            ] {
+            for key in LIST_KEYS {
                 if present(properties.get(key)).is_some() {
                     changes.push((key.to_owned(), None));
                 }
@@ -2724,6 +2727,93 @@ pub(super) fn inherit_tab_stops(
     let stops =
         docx_parse::tabs::cascade_tab_stops(&styled, &read_tab_stops(map, txn), existing_pos);
     map.insert(txn, TABS, Any::Array(Arc::from(stops)));
+}
+
+/// Rebases the paragraph that ends at `pilcrow` from its style to the one of `earlier`, the direct
+/// formatting that the pilcrow already holds again.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn restore_paragraph_style(
+    source: &crate::seed::SourceMetadata,
+    txn: &mut TransactionMut<'_>,
+    story_id: &str,
+    story: &TextRef,
+    chunks: &[Chunk],
+    pilcrow: u32,
+    map: &MapRef,
+    earlier: &HashMap<String, Any>,
+) {
+    let style = match earlier.get("styleId") {
+        Some(Any::String(style)) => Some(style.as_ref()),
+        _ => None,
+    };
+    let live = crate::map_string(map, txn, "pStyle");
+    let previous = paragraph_formatting(map, txn);
+    let original = match previous.get("_originalFormatting") {
+        Some(Any::Map(original)) => Some(original),
+        _ => None,
+    };
+    let start = chunks[..chunks.partition_point(|chunk| chunk.start < pilcrow)]
+        .iter()
+        .rev()
+        .find(|chunk| matches!(chunk.kind, ChunkKind::Pilcrow(_)))
+        .map_or(0, Chunk::end);
+    let target = TargetPara {
+        story_id: story_id.to_owned(),
+        story: story.clone(),
+        bounds: ParaBounds {
+            para_id: crate::map_string(map, txn, PARA_ID).unwrap_or_default(),
+            start,
+            pilcrow,
+        },
+        map: map.clone(),
+    };
+    let styles = source.story_styles(story_id);
+    rebase_paragraph_runs(
+        txn,
+        &target,
+        paragraph_chunks(chunks, &target.bounds),
+        style,
+        &styles,
+        &mut RestyleInheritanceCache::new(),
+    );
+    let unnumbered = present(earlier.get("numPr")).is_none();
+    if unnumbered {
+        for key in LIST_KEYS {
+            map.remove(txn, key);
+        }
+    }
+    let mut rejected = styles.paragraph_defaults(
+        live.as_deref(),
+        numbering_off(original.and_then(|original| original.get("numPr"))).as_ref(),
+    );
+    let mut restored =
+        styles.paragraph_defaults(style, numbering_off(earlier.get("numPr")).as_ref());
+    for key in crate::seed::style_resolved_keys() {
+        if matches!(key, TABS | DEFAULT_TEXT_FORMATTING) || earlier.contains_key(key) {
+            continue;
+        }
+        let [old, new] = [&mut rejected, &mut restored].map(|defaults| {
+            defaults
+                .remove(key)
+                .and_then(|value| crate::seed::any_from_value(value).ok())
+        });
+        let current = previous.get(key);
+        let indent = matches!(key, INDENT_LEFT | "indentFirstLine" | "hangingIndent");
+        if current.is_none() || current == old.as_ref() || (indent && unnumbered) {
+            let direct =
+                key == "hangingIndent" && present(earlier.get("indentFirstLine")).is_some();
+            set_or_remove(txn, map, key, new.filter(|_| !direct));
+        }
+    }
+    map.remove(txn, "styleId");
+    set_or_remove(txn, map, "pStyle", style.map(Any::from));
+    set_or_remove(txn, map, TABS, earlier.get(TABS).cloned());
+    inherit_tab_stops(source, txn, story_id, map);
+    let mut direct = earlier.clone();
+    if let Some(run) = original.and_then(|original| original.get("runProperties")) {
+        direct.insert("runProperties".to_owned(), run.clone());
+    }
+    map.insert(txn, "_originalFormatting", Any::Map(Arc::new(direct)));
 }
 
 fn sort_tab_stops(stops: &mut [Any]) {

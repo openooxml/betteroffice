@@ -41,7 +41,9 @@ use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, Transactio
 
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
-use crate::ops::paragraph::{TABS, inherit_tab_stops, sync_original_formatting};
+use crate::ops::paragraph::{
+    TABS, inherit_tab_stops, restore_paragraph_style, sync_original_formatting,
+};
 use crate::ops::table::resolve_table_row_revisions;
 use crate::ops::{
     After, Chunk, ChunkKind, inherit_block_revisions, is_move_pair, remove_units, snapshot,
@@ -229,10 +231,14 @@ fn property_map<'a>(change: &'a Any, key: &str) -> Option<&'a HashMap<String, An
 /// properties the change introduced are removed, then the previous values are
 /// written back. Introducing `numPr` also clears the derived list attributes.
 /// Schema-managed keys are never touched.
+#[allow(clippy::too_many_arguments)]
 fn restore_paragraph_properties(
     txn: &mut TransactionMut<'_>,
     source: Option<&SourceMetadata>,
     story_id: &str,
+    story: &TextRef,
+    chunks: &[Chunk],
+    pilcrow: u32,
     map: &MapRef,
     change: &Any,
 ) {
@@ -272,6 +278,17 @@ fn restore_paragraph_properties(
             }
         }
     }
+    // A change read from a file names the style as `styleId`: writing its keys back leaves the live style.
+    let style = |formatting: Option<&HashMap<String, Any>>| {
+        formatting.and_then(|formatting| formatting.get("styleId").cloned())
+    };
+    if let Some(source) = source
+        && style(previous) != style(current)
+    {
+        let earlier = previous.cloned().unwrap_or_default();
+        restore_paragraph_style(source, txn, story_id, story, chunks, pilcrow, map, &earlier);
+        return;
+    }
     // A change read from a file does not hold the direct formatting that a save starts from.
     let holds = |formatting: Option<&HashMap<String, Any>>, key: &str| {
         formatting.is_some_and(|formatting| formatting.contains_key(key))
@@ -287,10 +304,14 @@ fn restore_paragraph_properties(
 /// Resolves the `pPrChange` records on one pilcrow. Matching records are
 /// consumed — rejecting restores their captured properties, accepting only
 /// drops them — and non-matching records stay for a later resolve.
+#[allow(clippy::too_many_arguments)]
 fn resolve_paragraph_property_changes(
     txn: &mut TransactionMut<'_>,
     source: Option<&SourceMetadata>,
     story_id: &str,
+    story: &TextRef,
+    chunks: &[Chunk],
+    pilcrow: u32,
     map: &MapRef,
     mode: ResolveMode,
     filter: Option<&str>,
@@ -306,7 +327,9 @@ fn resolve_paragraph_property_changes(
         if active_stamp(Some(change.clone()), filter).is_some() {
             record(resolved, Some(&change));
             if mode == ResolveMode::Reject {
-                restore_paragraph_properties(txn, source, story_id, map, &change);
+                restore_paragraph_properties(
+                    txn, source, story_id, story, chunks, pilcrow, map, &change,
+                );
             }
         } else {
             remaining.push(change);
@@ -471,7 +494,16 @@ fn resolve_story(
         match &chunk.kind {
             ChunkKind::Pilcrow(map) => {
                 resolve_paragraph_property_changes(
-                    txn, source, story_id, map, mode, filter, resolved,
+                    txn,
+                    source,
+                    story_id,
+                    story,
+                    &chunks,
+                    chunk.start,
+                    map,
+                    mode,
+                    filter,
+                    resolved,
                 );
                 // A suggested split/merge stamps BOTH the pilcrow unit's text attr and the
                 // pPr marker; either signal (matching the filter) selects the mark.

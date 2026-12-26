@@ -743,12 +743,13 @@ function propertyChanges(changes: unknown[]): unknown[] {
   });
 }
 
-/** The change with the paragraph's own earlier tab stops, cleared ones included: rejecting it must not bring those back. */
-function withOwnTabStops(change: unknown): unknown {
+/** The change with the paragraph's earlier style and its own earlier tab stops, cleared ones included: rejecting it must bring back neither more nor less. */
+function withOwnFormatting(change: unknown): unknown {
   const value = asObject(change);
-  const previous = value?.previousFormatting as (ParagraphFormatting & Pick<ParagraphSaveAttrs, '_originalFormatting'>) | undefined;
+  const previous = value?.previousFormatting as (ParagraphFormatting & Pick<ParagraphSaveAttrs, '_originalFormatting'> & { pStyle?: string }) | undefined;
   const tabs = previous?._originalFormatting?.tabs;
-  return tabs ? { ...value, previousFormatting: { ...previous, tabs } } : change;
+  const styleId = previous?.pStyle;
+  return tabs || styleId ? { ...value, previousFormatting: { ...previous, ...(tabs && { tabs }), ...(styleId && { styleId }) } } : change;
 }
 
 /** Serialized ids for a session revision's deletion and insertion. */
@@ -2993,7 +2994,7 @@ function paragraphFromStory(
   if (pPrIns) paragraph.pPrIns = pPrIns;
   if (pPrDel) paragraph.pPrDel = pPrDel;
   if (Array.isArray(properties.pPrChange) && properties.pPrChange.length > 0) {
-    paragraph.propertyChanges = propertyChanges(properties.pPrChange).map(withOwnTabStops) as Paragraph['propertyChanges'];
+    paragraph.propertyChanges = propertyChanges(properties.pPrChange).map(withOwnFormatting) as Paragraph['propertyChanges'];
   }
   if (properties.sectPr) {
     paragraph.sectionProperties = properties.sectPr as Paragraph['sectionProperties'];
