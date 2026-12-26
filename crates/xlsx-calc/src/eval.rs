@@ -1625,14 +1625,17 @@ pub(crate) fn to_bool(v: &CellValue) -> Result<bool, ErrorValue> {
 }
 
 pub(crate) fn parse_num(s: &str) -> Option<f64> {
-    let s = s.trim();
-    if let Ok(value) = s.parse::<f64>() {
-        return value.is_finite().then_some(value);
+    let mut body = s.trim();
+    let mut percents = 0;
+    while let Some(rest) = body.strip_suffix('%') {
+        body = rest.trim_end();
+        percents += 1;
     }
-    if let Some(rest) = s.strip_suffix('%') {
-        return parse_num(rest).map(|value| value / 100.0);
-    }
-    parse_mixed_fraction(s).or_else(|| parse_clock(s))
+    let value = match body.parse::<f64>() {
+        Ok(value) => value.is_finite().then_some(value),
+        Err(_) => parse_mixed_fraction(body).or_else(|| parse_clock(body)),
+    };
+    value.map(|value| (0..percents).fold(value, |value, _| value / 100.0))
 }
 
 /// a mixed number — `"1 1/4"` — as excel coerces it. a bare `"1/4"` is not

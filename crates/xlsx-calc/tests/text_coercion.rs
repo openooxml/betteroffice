@@ -62,6 +62,28 @@ fn value_error() -> CellValue {
 }
 
 #[test]
+fn percent_signs_are_read_in_one_pass() {
+    let formulas = ["A1*1", "VALUE(A1)"].map(str::to_owned);
+    for (text, expected) in [
+        ("5%", number(5.0 / 100.0)),
+        ("5%%", number(5.0 / 100.0 / 100.0)),
+        (" 5 % % ", number(5.0 / 100.0 / 100.0)),
+        ("-5%", number(-5.0 / 100.0)),
+        ("1 1/2%", number(1.5 / 100.0)),
+        ("12:00%", number(0.5 / 100.0)),
+        ("%", value_error()),
+        ("%5", value_error()),
+        ("%".repeat(32_767).as_str(), value_error()),
+        (format!("5{}", "%".repeat(32_766)).as_str(), number(0.0)),
+        (format!("5{}", " %".repeat(16_383)).as_str(), number(0.0)),
+    ] {
+        let shown: String = text.chars().take(12).collect();
+        let expected = vec![expected; formulas.len()];
+        assert_eq!(recalc(text, &[], None, &formulas), expected, "{shown}");
+    }
+}
+
+#[test]
 fn currency_text_coerces_in_operators_and_functions_with_format_evidence() {
     for (text, expected) in [
         ("£0.00", 0.0),
