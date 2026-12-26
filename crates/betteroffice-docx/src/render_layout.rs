@@ -510,6 +510,18 @@ mod font_table_tests {
 
     #[cfg(feature = "fonts-latin")]
     #[test]
+    fn a_bundled_alternate_comes_before_a_registered_one_named_after_it() {
+        let hints = alt_name("Willow, Cambria, Orchard");
+        let mut doc = open("Garden", "", &hints);
+        let orchard = doc.register_font("Orchard", false, false, CARLITO).unwrap();
+        let (face, width, report) = drawn(&doc);
+        assert_ne!(face, orchard);
+        assert_eq!(width, drawn(&open("Cambria", "", "")).1);
+        assert_eq!(report, ["Garden -> Caladea"]);
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
     fn a_metric_compatible_stand_in_is_kept_against_an_alternate() {
         let mut doc = open("Calibri", "", &alt_name("Arial"));
         doc.register_font("Arial", false, false, LIBERATION)

@@ -278,14 +278,16 @@ impl FontRegistry {
                 continue;
             }
             for family in &need.alternates {
+                let key = chain_key(family, need.bold, need.italic);
                 let alternate = FontRequirement {
-                    key: chain_key(family, need.bold, need.italic),
+                    key: key.clone(),
                     family: family.clone(),
                     alternates: Vec::new(),
                     ..need.clone()
                 };
                 self.resolve(manager, &[alternate])?;
-                if self.alternate_of(need).is_some() {
+                // A later alternate may already have a face: only the one just loaded ends the search.
+                if self.alternate_of(need).is_some_and(|(_, used)| used == key) {
                     break;
                 }
             }
