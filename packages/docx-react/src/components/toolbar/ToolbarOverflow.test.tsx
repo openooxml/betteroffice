@@ -1,6 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { generateThemeTintShadeMatrix } from '@betteroffice/docx/utils';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -591,8 +592,8 @@ function choose(path: string[]) {
 }
 
 describe('overflow coverage', () => {
-  function mountDefault(children?: React.ReactNode) {
-    const harness = testBinding();
+  function mountDefault(children?: React.ReactNode, initial?: Parameters<typeof testBinding>[0]) {
+    const harness = testBinding(initial);
     const controller = createDocxCommandController();
     controller.attach(harness.binding);
     render(
@@ -790,6 +791,23 @@ describe('overflow coverage', () => {
       await act(async () => {});
       expect(harness.calls.at(-1)?.args).toEqual(args);
     }
+  });
+
+  test('a table that could not be fitted to its contents says so', async () => {
+    const harness = mountDefault(undefined, { tableActions: new Set(['autoFitContents', 'addRowAbove']) });
+    const shown = async (action: string) => {
+      const before = toast.getHistory().length;
+      choose(['Table', action]);
+      await act(() => new Promise<void>((done) => setTimeout(done, 0)));
+      return toast.getHistory().slice(before).map((notice) => 'title' in notice && notice.title);
+    };
+    expect(await shown('Auto-fit to contents')).toEqual([]);
+    harness.state.result = () => ({ ok: false, failure: { code: 'command-failed', message: 'layout-pending' } });
+    expect(await shown('Auto-fit to contents')).toEqual(['The command could not be completed.']);
+    expect(await shown('Insert row above')).toEqual([]);
+    harness.state.result = () => ({ ok: false, failure: { code: 'target-changed', message: 'moved' } });
+    expect(await shown('Auto-fit to contents')).toEqual(['The content this action was opened for changed before it could be applied.']);
+    expect(harness.calls).toHaveLength(4);
   });
 
   test('custom values are asked for in an accessible dialog', async () => {

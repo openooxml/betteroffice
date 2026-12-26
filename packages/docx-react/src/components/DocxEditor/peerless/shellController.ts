@@ -581,7 +581,8 @@ export function createPeerlessShellController(initial: Options) {
             return submit({ kind: 'setTableBorders', payload: { borders: preset.tableBorders } });
           }
           case 'autoFitContents': {
-            const selected = snapshot.view?.workerSelection;
+            const table = () => snapshot.view?.editState?.tableContext;
+            const clicked = table();
             const fit = () => submit({ kind: 'autoFitTable', payload: {} });
             const result = await fit();
             if (result.ok || result.failure.message !== 'layout-pending') return result;
@@ -590,7 +591,8 @@ export function createPeerlessShellController(initial: Options) {
             } catch {
               return result;
             }
-            return selected && sameSelection(selected, snapshot.view?.workerSelection) ? fit()
+            const current = table();
+            return clicked && current && clicked.story === current.story && clicked.tableIndex === current.tableIndex ? fit()
               : { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } };
           }
           case 'splitCell': {

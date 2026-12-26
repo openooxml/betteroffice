@@ -978,6 +978,25 @@ test('fitting a table to its contents submits once and again after a pending lay
   expect(submit).toHaveBeenCalledTimes(4);
 });
 
+test('a fit waiting for the layout follows the table, not the caret', async () => {
+  for (const [tableIndex, expected, submits] of [[0, { ok: true, status: 'executed' }, 2], [1, { ok: false, failure: { code: 'target-changed' } }, 1]] as const) {
+    const { controller, viewStore, submit } = tableFixture();
+    const moved = () => {
+      const state = viewStore.getSnapshot();
+      const at = { story: `body:t${tableIndex}:r0c0`, paraId: 'cell', offset: 2 };
+      viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection: { anchor: at, focus: at },
+        editState: { ...state.editState!, tableContext: { ...state.editState!.tableContext!, tableIndex } } });
+      viewStore.installFrameGeometry({ identity: viewStore.getSnapshot().identity, coversThroughSeq: 0, frameEpoch: 1, layoutRevision: 1,
+        pages: [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] }],
+        caret: null, selectionRects: [] });
+      return { status: 'refused', reason: 'layout-pending' };
+    };
+    submit.mockImplementationOnce(() => ({ status: 'submitted', ticket: { ack: Promise.resolve().then(moved) } }) as never);
+    expect(await controller.commands.store.execute('tableAction', { type: 'autoFitContents' })).toMatchObject(expected);
+    expect(submit).toHaveBeenCalledTimes(submits);
+  }
+});
+
 test('table structure gates follow last row and column, merge selection and suggesting mode', async () => {
   const single = tableFixture({ rowCount: 1, columnCount: 1, hasMultiCellSelection: false });
   expect(single.controller.commands.store.getState('tableAction', 'deleteRow'))
