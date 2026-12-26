@@ -188,8 +188,10 @@ function sortedOrder(
   if (header && first === top) first += 1;
   if (last <= first) return 'too-few-rows';
   const moved = sortRows(rows.slice(first, last + 1).map((row) => row.cells.map((cell) => cellText(engine, cell.story))), keys, language);
-  return typeof moved === 'string' ? moved
-    : rows.map((_, row) => row < first || row > last ? row : first + moved[row - first]!);
+  if (typeof moved === 'string') return moved;
+  const order = rows.map((_, row) => row < first || row > last ? row : first + moved[row - first]!);
+  return order.every((from, to) => from === to) || !engine.tableRowsSharingRanges(table).some((row) => order[row] !== row)
+    ? order : 'range-across-rows';
 }
 
 function liveAnchors(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {

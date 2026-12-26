@@ -890,6 +890,7 @@
       "mergedCells": "Tabellen har flettede celler. Opdel dem først.",
       "pendingRevisions": "Tabellen har sporede ændringer. Acceptér eller afvis dem først.",
       "tooFewRows": "Sortering kræver mindst to rækker ud over overskriften.",
+      "rangeAcrossRows": "Et bogmærke, en kommentar, et felt eller en redigeringstilladelse strækker sig over flere rækker.",
       "notANumber": "Nogle af værdierne kan ikke læses som tal.",
       "ambiguousNumber": "Nogle tal, f.eks. 1,250, kan være tusinder eller decimaltal. Skriv tusinder uden skilletegn.",
       "notADate": "Nogle af værdierne kan ikke læses som datoer.",

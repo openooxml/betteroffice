@@ -890,6 +890,7 @@
       "mergedCells": "Tabel memiliki sel gabungan. Pisahkan terlebih dahulu.",
       "pendingRevisions": "Tabel memiliki perubahan terlacak. Terima atau tolak terlebih dahulu.",
       "tooFewRows": "Pengurutan memerlukan setidaknya dua baris selain header.",
+      "rangeAcrossRows": "Sebuah bookmark, komentar, bidang, atau izin pengeditan mencakup beberapa baris.",
       "notANumber": "Beberapa nilai tidak dapat dibaca sebagai angka.",
       "ambiguousNumber": "Beberapa angka, seperti 1,250, bisa berarti ribuan atau desimal. Tulis ribuan tanpa pemisah.",
       "notADate": "Beberapa nilai tidak dapat dibaca sebagai tanggal.",

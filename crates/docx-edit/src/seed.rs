@@ -6714,20 +6714,12 @@ fn table_cell_style_properties(
     })
 }
 
-/// The table style regions active for a cell in precedence order, each with whether the cell
-/// sits on the region's top, bottom, left and right edge.
-fn table_style_regions(
-    table: &Value,
-    style: Option<&Value>,
-    row_index: usize,
-    start_column: usize,
-    end_column: usize,
-    columns: usize,
-    rowspan: usize,
-) -> Vec<(&'static str, [bool; 4])> {
-    let formatting = field(Some(table), "formatting");
-    let style_formatting = field(style, "tblPr");
-    let look = field(formatting, "look").or_else(|| field(style_formatting, "look"));
+/// Which parts of its style a table applies: its own look, else that of the style.
+fn table_look<'a>(
+    formatting: Option<&'a Value>,
+    style: Option<&'a Value>,
+) -> impl Fn(&str, u32) -> bool + 'a {
+    let look = field(formatting, "look").or_else(|| field(field(style, "tblPr"), "look"));
     let mask = string(field(look, "value"))
         .and_then(|value| u32::from_str_radix(value, 16).ok())
         .unwrap_or(if look.is_none() { 0x04a0 } else { 0 });
@@ -6741,13 +6733,36 @@ fn table_style_regions(
     ]
     .into_iter()
     .any(|key| boolean(field(look, key)).is_some());
-    let flag = |key, bit| {
+    move |key, bit| {
         if named {
             boolean(field(look, key)) == Some(true)
         } else {
             mask & bit != 0
         }
-    };
+    }
+}
+
+/// Whether a table of the parsed model shape formats its first row as a header.
+pub(crate) fn table_has_header_row(table: &Value, source: Option<&SourceMetadata>) -> bool {
+    let formatting = field(Some(table), "formatting");
+    let style = source.and_then(|source| table_style_borders(formatting, &source.styles).0);
+    table_look(formatting, style)("firstRow", 0x20)
+}
+
+/// The table style regions active for a cell in precedence order, each with whether the cell
+/// sits on the region's top, bottom, left and right edge.
+fn table_style_regions(
+    table: &Value,
+    style: Option<&Value>,
+    row_index: usize,
+    start_column: usize,
+    end_column: usize,
+    columns: usize,
+    rowspan: usize,
+) -> Vec<(&'static str, [bool; 4])> {
+    let formatting = field(Some(table), "formatting");
+    let style_formatting = field(style, "tblPr");
+    let flag = table_look(formatting, style);
     let first_row = flag("firstRow", 0x20);
     let last_row = flag("lastRow", 0x40);
     let first_column = flag("firstColumn", 0x80);

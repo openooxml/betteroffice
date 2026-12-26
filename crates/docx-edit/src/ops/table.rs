@@ -7,7 +7,7 @@
 //! rewrites them together in one transaction, and creates/removes cell stories
 //! in that same transaction.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1087,6 +1087,15 @@ fn style_fill(cell: &CellData) -> Option<Option<Any>> {
     (!own && fill == cell.tc_pr.get(RESOLVED_FILL)).then(|| fill.cloned())
 }
 
+/// The table in the shape its style is resolved with.
+fn style_table<T: ReadTxn>(table: &MapRef, txn: &T, data: &TableData) -> Value {
+    let rows = match table.get(txn, "rows") {
+        Some(Out::Any(Any::Array(rows))) => rows,
+        _ => Arc::default(),
+    };
+    crate::bridge::unseeded_style_table(&data.tbl_pr, &data.grid, &rows)
+}
+
 fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
     let mut ends = vec![0; rows];
     for anchor in anchors {
@@ -2094,6 +2103,52 @@ impl EditingDoc {
         let txn = self.yrs_doc().transact();
         let (_, table, _) = table_at(&txn, locator)?;
         Ok(crate::embed_payload(&table, &txn))
+    }
+
+    /// Whether the look of `locator`'s table, or of its style, formats the first row as a header.
+    pub fn table_has_header_row(&self, locator: &TableLocator) -> OpResult<bool> {
+        let tbl_pr = match self.table_payload(locator)?.remove("tblPr") {
+            Some(Any::Map(tbl_pr)) => tbl_pr,
+            _ => Arc::default(),
+        };
+        Ok(crate::seed::table_has_header_row(
+            &crate::bridge::unseeded_style_table(&tbl_pr, &[], &[]),
+            self.source_metadata().as_deref(),
+        ))
+    }
+
+    /// The rows of `locator`'s table that hold one end of a bookmark, comment, field or
+    /// permission whose other end is elsewhere, and all rows when an end sits between two rows.
+    /// Read from the source package, so ranges made since it was opened do not count.
+    pub fn table_rows_sharing_ranges(&self, locator: &TableLocator) -> OpResult<Vec<u32>> {
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, locator)?;
+        let data = read_table(&table, &txn)?;
+        drop(txn);
+        Ok((self.rows_sharing_ranges(locator, &data).into_iter())
+            .map(|row| row as u32)
+            .collect())
+    }
+
+    fn rows_sharing_ranges(&self, locator: &TableLocator, data: &TableData) -> BTreeSet<usize> {
+        let xml = || {
+            let part = self.source_metadata()?.read().story_part(&locator.story)?;
+            let bytes = self.source_index()?.bytes();
+            let package = ooxml_opc::RetainedPackage::from_bytes(bytes).ok()?;
+            let at = package.parts().position(|(path, _)| path == part)?;
+            String::from_utf8(package.read(at).ok()?).ok()
+        };
+        let Some(xml) = xml() else {
+            return BTreeSet::new();
+        };
+        let rows: Vec<_> = (data.rows.iter())
+            .map(|row| {
+                (row.cells.iter())
+                    .flat_map(|cell| self.seeded_ordinals(&cell.story))
+                    .collect()
+            })
+            .collect();
+        docx_parse::row_ranges::rows_sharing_ranges(&xml, &rows).unwrap_or_default()
     }
 
     /// Story-global position of the table embed. Used by wasm awareness state
@@ -3417,7 +3472,8 @@ impl EditingDoc {
     }
 
     /// Puts the rows in `order`, which lists every current row index once and keeps leading
-    /// repeating header rows first. Errors when the table has merged cells or suggested rows.
+    /// repeating header rows first. Errors when the table has merged cells or suggested rows, or
+    /// when a moved row is one of [`Self::table_rows_sharing_ranges`].
     /// Shading that comes from the table style stays with the position, so banding is kept.
     pub fn reorder_rows(
         &self,
@@ -3449,8 +3505,35 @@ impl EditingDoc {
                 return Err(invalid("cannot reorder rows with merged cells"));
             }
         }
-        let style_fills: Vec<Vec<_>> = (data.rows.iter())
-            .map(|row| row.cells.iter().map(style_fill).collect())
+        let moves = |row: &usize| order[*row] as usize != *row;
+        if (0..order.len()).any(|row| moves(&row))
+            && self.rows_sharing_ranges(locator, &data).iter().any(moves)
+        {
+            return Err(invalid("cannot reorder rows that share a range"));
+        }
+        let own_fill = |row: &RowData| row.cells.iter().any(|cell| style_fill(cell).is_none());
+        let source = self
+            .source_metadata()
+            .filter(|_| data.rows.iter().any(own_fill));
+        // What the style would show under a cell with its own shading, which hides it.
+        let style = source.as_deref().map(|source| {
+            source.unseeded_table_style(
+                style_table(&table, &txn, &data),
+                (self.source_index())
+                    .and_then(|index| serde_json::to_value(index.render_theme()).ok()),
+            )
+        });
+        let style_fills: Vec<Vec<_>> = (data.rows.iter().enumerate())
+            .map(|(at, row)| {
+                (row.cells.iter().enumerate())
+                    .map(|(column, cell)| {
+                        style_fill(cell).or_else(|| {
+                            let style = style.as_ref()?;
+                            Some(style.cell(at, column, column + 1, 1).1.map(Any::from))
+                        })
+                    })
+                    .collect()
+            })
             .collect();
         let mut rows: Vec<_> = data.rows.into_iter().map(Some).collect();
         data.rows = order

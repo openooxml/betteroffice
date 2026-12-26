@@ -6,11 +6,19 @@ export interface TableNumber {
 
 const UNIT = String.raw`(?:%|zł|pln|eur|usd|gbp|chf|\p{L}{0,3}\p{Sc})`;
 const NUMBER = new RegExp(String.raw`^(?<open>\()?(?<sign>[+\-−]?) ?(?:(?<before>${UNIT}) ?(?<inner>[+\-−]?) ?)?` +
-  String.raw`(?<whole>\d{1,3}(?<gap>[ .,])\d{3}(?:\k<gap>\d{3})*|\d+)(?:(?<mark>[.,])(?<fraction>\d+))?` +
+  String.raw`(?<whole>\d{1,3}(?<gap>[ .,])\d{3}(?:\k<gap>\d{3})*|\d{1,2}(?:,\d{2})+,\d{3}|\d+)(?:(?<mark>[.,])(?<fraction>\d+))?` +
   String.raw`(?<close>\))?(?: ?(?<after>${UNIT}))?$`, 'iu');
-const STARTS_LIKE_A_NUMBER = new RegExp(String.raw`^[(+\-−\s]*(?:${UNIT}[(+\-−\s]*)?[.,]?\p{Nd}`, 'iu');
+const STARTS_LIKE_A_NUMBER = new RegExp(String.raw`^[(+\-− ]*(?:${UNIT}[(+\-− ]*)?[.,]?\d`, 'iu');
 
-const numberParts = (text: string) => NUMBER.exec(text.replace(/[\u00a0\u202f\t ]+/g, ' ').trim())?.groups;
+/** `text` with the decimal digits of any script as Latin ones. */
+export function latinDigits(text: string): string {
+  return text.replace(/\p{Nd}/gu, (digit) => {
+    const code = digit.codePointAt(0)!;
+    // The zero of a script ends in 0 or, where no digit does, in 6.
+    const zero = /\p{Nd}/u.test(String.fromCodePoint(code & ~15)) ? 0 : 6;
+    return code > 0xffff ? digit : String((code & 15) - zero);
+  });
+}
 
 const MARKS = new Map<string, { decimal: string; group: string }>();
 
@@ -27,9 +35,23 @@ function numberMarks(language: string) {
   return marks;
 }
 
+/** `text` with Latin digits, a missing whole part as 0 and its marks as `language` writes them with those digits. */
+function plainNumber(text: string, language: string): string {
+  const { decimal, group } = numberMarks(language);
+  return latinDigits(text).replace(/[\u200e\u200f\u061c]/g, '').replace(/٫/g, decimal).replace(/٬/g, group).replace(/٪/g, '%')
+    .replace(/(\d)['’](?=\d{3})/g, '$1 ').replace(/[\u00a0\u202f\t ]+/g, ' ').trim()
+    .replace(/^([^\d.,]*)(?=[.,]\d)/, (before) => `${before}0`);
+}
+
+function numberParts(text: string, language: string) {
+  const parts = NUMBER.exec(plainNumber(text, language))?.groups;
+  // `1,25,000`, as in India, has commas only.
+  return parts && { ...parts, gap: parts.gap ?? (/,\d\d,/.test(parts.whole ?? '') ? ',' : undefined) } as Partial<Record<string, string>>;
+}
+
 /** Whether `text` can only be a number of another convention than that of `language`, as `1,234.56`, `1,234,567` and `12.5` in Polish. */
 export function writtenOtherwise(text: string, language: string): boolean {
-  const { whole = '', gap, mark } = numberParts(text) ?? {};
+  const { whole = '', gap, mark } = numberParts(text, language) ?? {};
   const { decimal } = numberMarks(language);
   return mark === undefined ? whole.length > 7 && gap === decimal : mark !== gap && mark !== decimal;
 }
@@ -43,8 +65,8 @@ export function writtenOtherwise(text: string, language: string): boolean {
  * {@link writtenOtherwise}.
  */
 export function readTableNumber(text: string, language: string, mixed: boolean): TableNumber | 'not-a-number' | 'ambiguous-number' | null {
-  if (!STARTS_LIKE_A_NUMBER.test(text.trim())) return null;
-  const found = numberParts(text);
+  if (!STARTS_LIKE_A_NUMBER.test(plainNumber(text, language))) return null;
+  const found = numberParts(text, language);
   if (!found) return 'not-a-number';
   const { decimal, group } = numberMarks(language);
   const { open, sign, before, inner, gap, mark, close, after } = found;

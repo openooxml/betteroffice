@@ -890,6 +890,7 @@
       "mergedCells": "Le tableau contient des cellules fusionnées. Fractionnez-les d’abord.",
       "pendingRevisions": "Le tableau contient des modifications suivies. Acceptez-les ou refusez-les d’abord.",
       "tooFewRows": "Le tri nécessite au moins deux lignes en plus de l’en-tête.",
+      "rangeAcrossRows": "Un signet, un commentaire, un champ ou une autorisation de modification s’étend sur plusieurs lignes.",
       "notANumber": "Certaines valeurs ne peuvent pas être lues comme des nombres.",
       "ambiguousNumber": "Certains nombres, comme 1,250, peuvent être des milliers ou des décimales. Écrivez les milliers sans séparateur.",
       "notADate": "Certaines valeurs ne peuvent pas être lues comme des dates.",

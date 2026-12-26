@@ -890,6 +890,7 @@
       "mergedCells": "The table has merged cells. Split them first.",
       "pendingRevisions": "The table has tracked changes. Accept or reject them first.",
       "tooFewRows": "Sorting needs at least two rows besides the header.",
+      "rangeAcrossRows": "A bookmark, comment, field or editing permission spans several rows.",
       "notANumber": "Some of the values can't be read as numbers.",
       "ambiguousNumber": "Some numbers, such as 1,250, could be thousands or fractions. Write thousands without a separator.",
       "notADate": "Some of the values can't be read as dates.",

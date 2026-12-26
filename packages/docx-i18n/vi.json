@@ -890,6 +890,7 @@
       "mergedCells": "Bảng có ô đã trộn. Hãy tách chúng trước.",
       "pendingRevisions": "Bảng có thay đổi được theo dõi. Hãy chấp nhận hoặc từ chối chúng trước.",
       "tooFewRows": "Để sắp xếp cần ít nhất hai hàng ngoài hàng tiêu đề.",
+      "rangeAcrossRows": "Dấu trang, chú thích, trường hoặc quyền chỉnh sửa trải dài qua nhiều hàng.",
       "notANumber": "Một số giá trị không thể đọc là số.",
       "ambiguousNumber": "Một số số, chẳng hạn như 1,250, có thể là hàng nghìn hoặc số thập phân. Hãy viết hàng nghìn không có dấu phân cách.",
       "notADate": "Một số giá trị không thể đọc là ngày.",

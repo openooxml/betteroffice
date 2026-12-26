@@ -890,6 +890,7 @@
       "mergedCells": "Tabloda birleştirilmiş hücreler var. Önce bunları bölün.",
       "pendingRevisions": "Tabloda izlenen değişiklikler var. Önce bunları kabul edin veya reddedin.",
       "tooFewRows": "Sıralamak için başlık dışında en az iki satır gerekir.",
+      "rangeAcrossRows": "Bir yer işareti, açıklama, alan veya düzenleme izni birden çok satıra yayılıyor.",
       "notANumber": "Bazı değerler sayı olarak okunamıyor.",
       "ambiguousNumber": "1,250 gibi bazı sayılar binlik veya ondalık olabilir. Binlikleri ayırıcı kullanmadan yazın.",
       "notADate": "Bazı değerler tarih olarak okunamıyor.",

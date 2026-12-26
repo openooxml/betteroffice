@@ -20,6 +20,7 @@ const REASONS: Readonly<Record<string, TranslationKey>> = {
   'merged-cells': 'commands.reasons.mergedCells',
   'pending-revisions': 'commands.reasons.pendingRevisions',
   'too-few-rows': 'commands.reasons.tooFewRows',
+  'range-across-rows': 'commands.reasons.rangeAcrossRows',
   'not-a-number': 'commands.reasons.notANumber',
   'ambiguous-number': 'commands.reasons.ambiguousNumber',
   'not-a-date': 'commands.reasons.notADate',

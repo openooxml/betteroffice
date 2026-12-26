@@ -2910,12 +2910,7 @@ fn lower_table<T: ReadTxn>(
             {
                 let theme = (!env.theme_colors.is_empty())
                     .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
-                let mut table = unseeded_style_table(tbl_pr, grid, row_values);
-                for key in ["styleRowBandSize", "styleColBandSize"] {
-                    if let Some(size) = original.and_then(|props| map_number(props, key)) {
-                        table["formatting"][key] = Value::from(size);
-                    }
-                }
+                let table = unseeded_style_table(tbl_pr, grid, row_values);
                 let resolved = source.unseeded_table_style(table, theme);
                 cell_text = Some(cell_text::CellText::new(
                     crate::seed::CellTextStyle::new(Arc::clone(source)),
@@ -4524,15 +4519,21 @@ fn style_cell_margins(
 }
 
 /// The current table grid and properties used to resolve cell styles.
-fn unseeded_style_table(
+pub(crate) fn unseeded_style_table(
     tbl_pr: &std::collections::HashMap<String, Any>,
     grid: &[Any],
     rows: &[Any],
 ) -> Value {
-    let formatting: serde_json::Map<String, Value> = ["styleId", "look", "bidi", "borders"]
+    let mut formatting: serde_json::Map<String, Value> = ["styleId", "look", "bidi", "borders"]
         .into_iter()
         .filter_map(|key| Some((key.to_owned(), tbl_pr.get(key).and_then(any_json)?)))
         .collect();
+    let original = tbl_pr.get("_originalFormatting").and_then(any_map);
+    for key in ["styleRowBandSize", "styleColBandSize"] {
+        if let Some(size) = original.and_then(|props| map_number(props, key)) {
+            formatting.insert(key.to_owned(), Value::from(size));
+        }
+    }
     let rows: Vec<Value> = rows
         .iter()
         .filter_map(any_map)

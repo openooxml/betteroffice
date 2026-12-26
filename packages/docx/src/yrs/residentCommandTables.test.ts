@@ -660,6 +660,9 @@ const sortBy = (arm: Arm, patch: object, extra: object = {}) => execute(arm, tab
   op: 'sort', patch: { header: true, rows: 'all', language: 'pl', ...patch }, ...extra,
 }));
 
+const tableStyle = (id: string, properties: string) => '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+  `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/>${properties}</w:style></w:styles>`;
+
 async function reopened(arm: Arm): Promise<Arm> {
   const saved = await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false });
   return openCommandEngine([], { bytes: new Uint8Array(saved) });
@@ -707,6 +710,41 @@ test('a_sort_that_cannot_be_made_says_why_and_changes_nothing', async () => {
   expect(sortBy(merged, { keys })).toMatchObject({ status: 'refused', reason: 'merged-cells' });
 }, TIMEOUT);
 
+const RANGES: [name: string, start: string, end: string][] = [
+  ['bookmark', '<w:bookmarkStart w:id="5" w:name="span"/>', '<w:bookmarkEnd w:id="5"/>'],
+  ['comment', '<w:commentRangeStart w:id="0"/>', '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>'],
+  ['permission', '<w:permStart w:id="9" w:edGrp="everyone"/>', '<w:permEnd w:id="9"/>'],
+  ['field', '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>QUOTE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>',
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'],
+];
+const ranged = (before: string, text: string, after: string) => cell(text).replace('<w:p>', `<w:p>${before}`).replace('</w:p>', `${after}</w:p>`);
+
+test.each(RANGES)('a_%s_over_two_rows_keeps_them_from_being_sorted', async (_, start, end) => {
+  const keys = [{ column: 0, direction: 'ascending' }];
+  const arm = await inCell('b', table([ranged(start, 'c', ''), cell('b'), ranged('', 'a', end)], 1) + paragraph('After'));
+  expect(sortBy(arm, { keys, header: false })).toMatchObject({ status: 'refused', reason: 'range-across-rows' });
+  expect(firstColumn(arm).slice(1)).toEqual(['b', 'a']);
+  expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [2, 1, 0])).toThrow('share a range');
+
+  // Neither end moves with the first row as a header and the last one already in place.
+  const inside = await inCell('b', table([ranged(start, 'x', ''), cell('b'), cell('a'), ranged('', 'c', end)], 1) + paragraph('After'));
+  expect(sortBy(inside, { keys }).status).toBe('applied');
+  expect(firstColumn(inside).slice(1)).toEqual(['a', 'b', 'c']);
+}, TIMEOUT);
+
+test.each(RANGES)('a_%s_within_a_row_does_not_keep_it_from_being_sorted', async (_, start, end) => {
+  const arm = await inCell('b', table([ranged(start, 'c', end), cell('b'), cell('a')], 1) + paragraph('After'));
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(payload(arm)!.rows.map((row) => arm.engine.paragraphs(row.cells[0]!.story)[0]!.text.replace('\ufffc', ''))).toEqual(['a', 'b', expect.any(String)]);
+}, TIMEOUT);
+
+test('a_bookmark_between_rows_keeps_the_table_from_being_sorted', async () => {
+  const bodyXml = table([cell('c'), cell('b'), cell('a')], 1).replace('</w:tr><w:tr>', '</w:tr><w:bookmarkStart w:id="6" w:name="rows"/><w:tr>')
+    .replace('</w:tbl>', '<w:bookmarkEnd w:id="6"/></w:tbl>') + paragraph('After');
+  expect(sortBy(await inCell('b', bodyXml), { keys: [{ column: 0, direction: 'ascending' }], header: false }))
+    .toMatchObject({ status: 'refused', reason: 'range-across-rows' });
+}, TIMEOUT);
+
 test('sorting_the_selected_rows_leaves_the_others', async () => {
   const arm = await inCell('Żak', people);
   selectCells(arm, [1, 0], [3, 1]);
@@ -722,9 +760,8 @@ test('rows_repeated_on_every_page_stay_first', async () => {
 }, TIMEOUT);
 
 test('sorting_keeps_the_banding_of_the_table_style_and_saves_none_of_it', async () => {
-  const stylesXml = '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
-    '<w:style w:type="table" w:styleId="Banded"><w:name w:val="Banded"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
-    '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="DDEEFF"/></w:tcPr></w:tblStylePr></w:style></w:styles>';
+  const stylesXml = tableStyle('Banded', '<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
+    '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="DDEEFF"/></w:tcPr></w:tblStylePr>');
   const own = '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>';
   const bodyXml = table([cell('c') + cell('1'), cell('b', own) + cell('2'), cell('a') + cell('3'), cell('d') + cell('4')])
     .replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Banded"/><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>') + paragraph('After');
@@ -737,9 +774,28 @@ test('sorting_keeps_the_banding_of_the_table_style_and_saves_none_of_it', async 
   const sorted = [['DDEEFF', 'DDEEFF'], ['FF0000', null], ['DDEEFF', 'DDEEFF'], [null, null]];
   expect(fills(arm)).toEqual(sorted);
   expect(sortBy(arm, { keys: [{ column: 0, direction: 'descending' }], header: false }).status).toBe('applied');
-  expect(fills(arm).map(([, plain]) => plain)).toEqual(['DDEEFF', null, 'DDEEFF', null]);
-  const saved = await reopened(arm);
-  expect(fills(saved)).toEqual([['DDEEFF', 'DDEEFF'], [null, null], ['FF0000', 'DDEEFF'], [null, null]]);
+  const descending = [['DDEEFF', 'DDEEFF'], [null, null], ['FF0000', 'DDEEFF'], [null, null]];
+  expect(fills(arm)).toEqual(descending);
+  expect(fills(await reopened(arm))).toEqual(descending);
+}, TIMEOUT);
+
+test.each([
+  ['a_theme', '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="Test"><a:accent1><a:srgbClr val="00FF00"/></a:accent1></a:clrScheme></a:themeElements></a:theme>', 'CCFFCC'],
+  ['no_theme', undefined, null],
+])('a_cell_sorted_to_where_one_had_its_own_shading_takes_the_style_color_with_%s', async (_, themeXml, color) => {
+  const stylesXml = tableStyle('Banded', '<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
+    '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:fill="D9E2F3" w:themeFill="accent1" w:themeFillTint="33"/></w:tcPr></w:tblStylePr>');
+  const bodyXml = table([cell('b', '<w:shd w:val="clear" w:color="auto" w:fill="FF0000"/>'), cell('a'), cell('c')], 1)
+    .replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Banded"/><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>') + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml, themeXml });
+  await inCellOn(arm, 'a');
+  const fills = (from: Arm) => payload(from)!.rows.map((row) => row.cells[0]!.tcPr?.backgroundColor ?? null);
+  const band = fills(arm)[2];
+  expect(band).toMatch(/^[0-9A-F]{6}$/);
+  if (color) expect(band).toBe(color);
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(fills(arm)).toEqual([band, 'FF0000', band]);
+  expect(fills(await reopened(arm))).toEqual([band, 'FF0000', band]);
 }, TIMEOUT);
 
 test('the_edit_state_tells_whether_the_first_row_is_formatted_as_a_header', async () => {
@@ -747,6 +803,14 @@ test('the_edit_state_tells_whether_the_first_row_is_formatted_as_a_header', asyn
     ['', true], ['<w:tblLook w:val="0400"/>', false], ['<w:tblLook w:val="0020"/>', true], ['<w:tblLook w:firstRow="0" w:noVBand="1"/>', false],
   ] as const) {
     const arm = await inCell('A', body.replace('<w:tblGrid>', `<w:tblPr>${look}</w:tblPr><w:tblGrid>`));
+    expect([look, projectDocxEditState(arm.engine, arm.state).tableContext?.headerRow]).toEqual([look, headerRow]);
+  }
+  // The look of the style counts where the table has none.
+  const stylesXml = tableStyle('Plain', '<w:tblPr><w:tblLook w:val="0400"/></w:tblPr>');
+  for (const [look, headerRow] of [['', false], ['<w:tblLook w:val="0020"/>', true]] as const) {
+    const bodyXml = body.replace('<w:tblGrid>', `<w:tblPr><w:tblStyle w:val="Plain"/>${look}</w:tblPr><w:tblGrid>`);
+    const arm = await openCommandEngine([], { bodyXml, stylesXml });
+    await inCellOn(arm, 'A');
     expect([look, projectDocxEditState(arm.engine, arm.state).tableContext?.headerRow]).toEqual([look, headerRow]);
   }
 }, TIMEOUT);

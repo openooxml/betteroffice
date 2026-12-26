@@ -890,6 +890,7 @@
       "mergedCells": "De tabel bevat samengevoegde cellen. Splits deze eerst.",
       "pendingRevisions": "De tabel bevat bijgehouden wijzigingen. Accepteer of weiger deze eerst.",
       "tooFewRows": "Om te sorteren zijn naast de koprij minstens twee rijen nodig.",
+      "rangeAcrossRows": "Een bladwijzer, opmerking, veld of bewerkingsmachtiging beslaat meerdere rijen.",
       "notANumber": "Sommige waarden kunnen niet als getal worden gelezen.",
       "ambiguousNumber": "Sommige getallen, zoals 1,250, kunnen duizendtallen of decimalen zijn. Schrijf duizendtallen zonder scheidingsteken.",
       "notADate": "Sommige waarden kunnen niet als datum worden gelezen.",

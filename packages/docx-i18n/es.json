@@ -890,6 +890,7 @@
       "mergedCells": "La tabla tiene celdas combinadas. Divídalas primero.",
       "pendingRevisions": "La tabla tiene cambios con seguimiento. Acéptelos o rechácelos primero.",
       "tooFewRows": "Para ordenar se necesitan al menos dos filas además del encabezado.",
+      "rangeAcrossRows": "Un marcador, un comentario, un campo o un permiso de edición abarca varias filas.",
       "notANumber": "Algunos valores no se pueden leer como números.",
       "ambiguousNumber": "Algunos números, como 1,250, podrían ser millares o decimales. Escriba los millares sin separador.",
       "notADate": "Algunos valores no se pueden leer como fechas.",

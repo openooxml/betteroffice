@@ -56,6 +56,7 @@ pub mod paragraph;
 pub mod paragraph_identity;
 pub mod paragraph_patch;
 pub mod relationships;
+pub mod row_ranges;
 pub mod s2;
 pub mod s3;
 pub mod s4;

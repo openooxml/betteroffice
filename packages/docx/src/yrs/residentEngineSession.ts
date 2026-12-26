@@ -180,6 +180,10 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /** Whether a table formats its first row as a header, by its own look or else that of its style. */
+  tableHasHeaderRow(table: YrsTableLoc): boolean;
+  /** The rows of a table that hold one end of a bookmark, comment, field or permission whose other end is elsewhere. */
+  tableRowsSharingRanges(table: YrsTableLoc): number[];
   /** Puts the rows of a table in `order`, their current indexes in the new order. */
   reorderTableRows(table: YrsTableLoc, order: readonly number[]): YrsTableReceipt;
   /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
@@ -944,6 +948,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
+    tableHasHeaderRow: table => session.table_has_header_row(JSON.stringify(table)),
+    tableRowsSharingRanges: table => Array.from(session.table_rows_sharing_ranges(JSON.stringify(table))),
     reorderTableRows: (table, order) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.reorder_rows(JSON.stringify(table), Uint32Array.from(order)));
       markProjectionStories(receipt.changedStoryIds);

@@ -1488,11 +1488,21 @@ export class EditSession {
      */
     style_languages_json(): string;
     /**
+     * Whether the table `table_json` ([`TableLocator`]) names formats its first row as a
+     * header, by its own look or else that of its style.
+     */
+    table_has_header_row(table_json: string): boolean;
+    /**
      * The `payload` of the story's `table_index`-th table embed, as
      * `story_segments` gives it, or `None` when the story has no such
      * table. Errors on an unknown story.
      */
     table_payload(story: string, table_index: number): string | undefined;
+    /**
+     * The rows of the table `table_json` ([`TableLocator`]) names that hold one end of a range
+     * whose other end is elsewhere, so sorting must not move them.
+     */
+    table_rows_sharing_ranges(table_json: string): Uint32Array;
     take_base_latin_miss(): boolean;
     /**
      * Applies one run mark over `[start, end)`. `mark_json`:
@@ -2206,7 +2216,9 @@ export interface InitOutput {
     readonly editsession_story_segment_units: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_style_languages_json: (a: number) => [number, number];
+    readonly editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;
     readonly editsession_toggle_mark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_track_undo: (a: number) => void;

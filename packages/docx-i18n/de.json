@@ -890,6 +890,7 @@
       "mergedCells": "Die Tabelle enthält verbundene Zellen. Teilen Sie sie zuerst.",
       "pendingRevisions": "Die Tabelle enthält nachverfolgte Änderungen. Nehmen Sie sie zuerst an oder lehnen Sie sie ab.",
       "tooFewRows": "Zum Sortieren sind außer der Überschrift mindestens zwei Zeilen nötig.",
+      "rangeAcrossRows": "Eine Textmarke, ein Kommentar, ein Feld oder eine Bearbeitungsberechtigung erstreckt sich über mehrere Zeilen.",
       "notANumber": "Einige Werte können nicht als Zahlen gelesen werden.",
       "ambiguousNumber": "Einige Zahlen, z. B. 1,250, können Tausender oder Dezimalzahlen sein. Schreiben Sie Tausender ohne Trennzeichen.",
       "notADate": "Einige Werte können nicht als Datum gelesen werden.",

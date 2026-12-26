@@ -1,4 +1,4 @@
-import { readTableNumber, writtenOtherwise } from './tableNumber';
+import { latinDigits, readTableNumber, writtenOtherwise } from './tableNumber';
 
 /** Order of table rows by one column; without `type` the values decide between date, number and text. */
 export interface DocxTableSortKey {
@@ -50,7 +50,7 @@ const DATE = new RegExp(String.raw`^(?:(?<one>\d{1,2})(?<gap>[.\-/])(?<two>\d{1,
  * with or without a time. `monthFirst` reads `3/2/25` as March 2; with dots the day always comes first.
  */
 export function readTableDate(text: string, language: string, monthFirst = dateWords(language).monthFirst): number | null {
-  const found = DATE.exec(text.replace(/\s+/g, ' ').trim())?.groups;
+  const found = DATE.exec(latinDigits(text).replace(/\s+/g, ' ').trim())?.groups;
   if (!found) return null;
   const { one, gap, two, end, iso, isoMonth, isoDay, day, name, later, year, hours = 0, minutes = 0 } = found;
   if (day !== undefined && later !== undefined) return null;

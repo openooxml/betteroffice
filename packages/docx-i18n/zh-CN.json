@@ -890,6 +890,7 @@
       "mergedCells": "表格中有合并的单元格。请先将其拆分。",
       "pendingRevisions": "表格中有修订。请先接受或拒绝这些修订。",
       "tooFewRows": "除标题外，至少需要两行才能排序。",
+      "rangeAcrossRows": "书签、批注、域或编辑权限跨越多行。",
       "notANumber": "某些值无法识别为数字。",
       "ambiguousNumber": "某些数字（例如 1,250）可能表示千位分隔，也可能是小数。请不使用分隔符书写千位数。",
       "notADate": "某些值无法识别为日期。",

@@ -30,6 +30,25 @@ test('numbers_and_letters_are_ordered_as_in_the_language', () => {
   expect(sorted(['zebra', 'öl', 'ost'], {}, 'sv')).toEqual(['ost', 'zebra', 'öl']);
 });
 
+test('numbers_are_read_in_the_digits_and_groups_of_the_language', () => {
+  for (const [language, values] of [
+    ['ar', ['٩', '١٠', '١٬٢٣٤٫٥', '١٢٬٣٤٥']], ['fa', ['۹۹٫۵', '۱۰۰']], ['hi', ['९९,९९९', '१,२५,०००', '12,34,567']],
+    ['en', ['99,999', '1,25,000', '12,34,567.50']], ['pl', ['9', '1,25,000']], ['de-CH', ['999', '1’234', '1’234’567']],
+    ['ar', ['\u200f-٥', '\u200f٣']], ['ar', ['٪٣', '٤٪']],
+  ] as const) {
+    for (const type of [undefined, 'number'] as const) expect(sorted([...values].reverse(), { type }, language)).toEqual([...values]);
+  }
+  expect(sorted(['٣/٢/٢٠٢٥', '٢/٤/٢٠٢٥'], { type: 'date' }, 'fr')).toEqual(['٣/٢/٢٠٢٥', '٢/٤/٢٠٢٥']);
+  for (const wrong of ['1,2,345', '1,25,00', '1.25.000']) expect([wrong, sorted([wrong, '2'], { type: 'number' }, 'en')]).toEqual([wrong, 'not-a-number']);
+});
+
+test('a_fraction_needs_no_whole_part', () => {
+  expect(sorted(['1', '.5', '-.5'], { type: 'number' }, 'en')).toEqual(['-.5', '.5', '1']);
+  expect(sorted(['1', ',5', '0,25'])).toEqual(['0,25', ',5', '1']);
+  expect(sorted(['$1', '$.25'], {}, 'en')).toEqual(['$.25', '$1']);
+  expect(sorted(['.5.5', '1'], { type: 'number' }, 'en')).toBe('not-a-number');
+});
+
 test('years_of_two_digits_are_read_as_in_word', () => {
   for (const [text, year, month, day] of [
     ['01.02.25', 2025, 2, 1], ['31.12.29', 2029, 12, 31], ['1.01.30', 1930, 1, 1], ['1-2-99', 1999, 2, 1], ['1/2/00 r.', 2000, 2, 1], ['29.02.24, 10:30', 2024, 2, 29],

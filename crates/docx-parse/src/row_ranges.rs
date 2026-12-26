@@ -1,0 +1,141 @@
+//! Ranges that start in one table row and end in another, which moving either row would break.
+
+use std::collections::{BTreeSet, HashMap};
+
+use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
+
+const RANGES: [&str; 5] = [
+    "bookmark",
+    "commentRange",
+    "perm",
+    "moveFromRange",
+    "moveToRange",
+];
+
+/// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold, with one end
+/// of a range whose other end is elsewhere; all of them when an end sits between two rows. A
+/// marker without a counterpart in `xml` is no range. `None` when `xml` cannot be scanned.
+pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet<usize>> {
+    let row_of: HashMap<usize, usize> = paragraph_occurrences(xml)?
+        .iter()
+        .filter_map(|paragraph| {
+            let row = (rows.iter()).position(|row| row.contains(&paragraph.ordinal))?;
+            Some((paragraph.tag.start, row))
+        })
+        .collect();
+    // The open `w:tbl` and `w:tr` elements, each as whether it is a row and where it starts.
+    let mut open: Vec<(bool, usize)> = Vec::new();
+    let mut table = None;
+    let mut source_rows: HashMap<usize, usize> = HashMap::new();
+    let mut starts: HashMap<(&str, String), Vec<Vec<(bool, usize)>>> = HashMap::new();
+    let mut ranges = Vec::new();
+    for tag in tags(xml)? {
+        if let Some(&row) = row_of.get(&tag.range.start)
+            && let [.., (false, tbl), (true, tr)] = open[..]
+        {
+            table.get_or_insert(tbl);
+            source_rows.insert(tr, row);
+        }
+        let name = tag.name.strip_prefix("w:").unwrap_or_default();
+        if matches!(name, "tbl" | "tr") {
+            if tag.end {
+                open.pop();
+            } else if !tag.empty {
+                open.push((name == "tr", tag.range.start));
+            }
+            continue;
+        }
+        if tag.end {
+            continue;
+        }
+        let value = |name| attribute(&tag, name).and_then(|range| unescaped(xml, range));
+        let (key, starting) = if name == "fldChar" {
+            match value("w:fldCharType").as_deref() {
+                Some("begin") => (("field", String::new()), true),
+                Some("end") => (("field", String::new()), false),
+                _ => continue,
+            }
+        } else {
+            let Some((kind, starting)) = (name.strip_suffix("Start").map(|kind| (kind, true)))
+                .or_else(|| Some((name.strip_suffix("End")?, false)))
+                .filter(|(kind, _)| RANGES.contains(kind))
+            else {
+                continue;
+            };
+            ((kind, value("w:id").unwrap_or_default()), starting)
+        };
+        if starting {
+            starts.entry(key).or_default().push(open.clone());
+        } else if let Some(start) = starts.get_mut(&key).and_then(Vec::pop) {
+            ranges.push([start, open.clone()]);
+        }
+    }
+    let between =
+        |at: &Vec<(bool, usize)>| table.is_some_and(|table| at.last() == Some(&(false, table)));
+    let mut shared = BTreeSet::new();
+    for ends in &ranges {
+        if ends.iter().any(between) {
+            return Some((0..rows.len()).collect());
+        }
+        let [start, end] = ends.each_ref().map(|at| {
+            at.iter()
+                .find_map(|(_, element)| source_rows.get(element).copied())
+        });
+        if start != end {
+            shared.extend(start.into_iter().chain(end));
+        }
+    }
+    Some(shared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shared(rows: [&str; 3], between: &str) -> Vec<usize> {
+        let [a, b, c] = rows.map(|p| format!("<w:tr><w:tc><w:p>{p}</w:p></w:tc></w:tr>"));
+        let xml = format!(
+            "<w:body><w:bookmarkStart w:id=\"90\"/><w:p/><w:tbl>{a}{between}{b}{c}</w:tbl><w:p/><w:bookmarkEnd w:id=\"90\"/></w:body>"
+        );
+        let rows = [[1], [2], [3]].map(BTreeSet::from);
+        let found = rows_sharing_ranges(&xml, &rows).unwrap();
+        found.into_iter().collect()
+    }
+
+    #[test]
+    fn only_ranges_that_leave_their_row_are_shared() {
+        for kind in RANGES {
+            let start = format!("<w:{kind}Start w:id=\"1\"/>");
+            let end = format!("<w:{kind}End w:id=\"1\"/>");
+            let whole = format!("{start}{end}");
+            assert_eq!(shared([&whole, "", ""], ""), [0; 0], "{kind}");
+            assert_eq!(shared([&start, "", &end], ""), [0, 2], "{kind}");
+            assert_eq!(shared(["", &end, ""], &start), [0, 1, 2], "{kind}");
+            assert_eq!(shared(["", &start, ""], ""), [0; 0], "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_field_over_two_rows_is_shared_and_one_nested_in_a_row_is_not() {
+        let begin = "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>";
+        let end = "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>";
+        let nested = format!("{begin}{begin}{end}{end}");
+        assert_eq!(shared([&nested, "", ""], ""), [0; 0]);
+        assert_eq!(shared(["", &format!("{begin}{nested}"), end], ""), [1, 2]);
+    }
+
+    #[test]
+    fn a_range_over_the_rows_of_a_nested_table_stays_in_its_row() {
+        let nested = "<w:r/></w:p><w:tbl><w:tr><w:tc><w:p><w:bookmarkStart w:id=\"1\"/></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:bookmarkEnd w:id=\"1\"/></w:p></w:tc></w:tr></w:tbl><w:p>";
+        let xml = format!(
+            "<w:tbl><w:tr><w:tc><w:p>{nested}</w:p></w:tc></w:tr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>"
+        );
+        let outer = [BTreeSet::from([0, 3]), BTreeSet::from([4])];
+        assert_eq!(rows_sharing_ranges(&xml, &outer), Some(BTreeSet::new()));
+        let inner = [BTreeSet::from([1]), BTreeSet::from([2])];
+        assert_eq!(
+            rows_sharing_ranges(&xml, &inner),
+            Some(BTreeSet::from([0, 1]))
+        );
+    }
+}

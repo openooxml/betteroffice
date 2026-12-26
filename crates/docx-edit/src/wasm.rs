@@ -1782,6 +1782,22 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Whether the table `table_json` ([`TableLocator`]) names formats its first row as a
+    /// header, by its own look or else that of its style.
+    pub fn table_has_header_row(&self, table_json: &str) -> Result<bool, JsValue> {
+        self.core
+            .table_has_header_row(table_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The rows of the table `table_json` ([`TableLocator`]) names that hold one end of a range
+    /// whose other end is elsewhere, so sorting must not move them.
+    pub fn table_rows_sharing_ranges(&self, table_json: &str) -> Result<Vec<u32>, JsValue> {
+        self.core
+            .table_rows_sharing_ranges(table_json)
+            .map_err(JsValue::from)
+    }
+
     /// Puts the rows of the table `table_json` ([`TableLocator`]) names in `order`, the
     /// current row indexes in their new order. Always a plain local edit. Errors unless
     /// `order` holds every row once and keeps repeating header rows first, and when the

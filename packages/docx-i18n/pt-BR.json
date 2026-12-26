@@ -890,6 +890,7 @@
       "mergedCells": "A tabela tem células mescladas. Divida-as primeiro.",
       "pendingRevisions": "A tabela tem alterações controladas. Aceite-as ou rejeite-as primeiro.",
       "tooFewRows": "Para classificar, são necessárias pelo menos duas linhas além do cabeçalho.",
+      "rangeAcrossRows": "Um indicador, comentário, campo ou permissão de edição abrange várias linhas.",
       "notANumber": "Alguns valores não podem ser lidos como números.",
       "ambiguousNumber": "Alguns números, como 1,250, podem ser milhares ou decimais. Escreva os milhares sem separador.",
       "notADate": "Alguns valores não podem ser lidos como datas.",

@@ -890,6 +890,7 @@
       "mergedCells": "Tabela ma scalone komórki. Najpierw je podziel.",
       "pendingRevisions": "Tabela ma śledzone zmiany. Najpierw je zaakceptuj lub odrzuć.",
       "tooFewRows": "Do sortowania potrzebne są co najmniej dwa wiersze poza nagłówkiem.",
+      "rangeAcrossRows": "Zakładka, komentarz, pole lub uprawnienie do edycji obejmuje kilka wierszy.",
       "notANumber": "Niektórych wartości nie można odczytać jako liczb.",
       "ambiguousNumber": "Niektóre liczby, na przykład 1,250, mogą oznaczać tysiące albo ułamki. Zapisz tysiące bez separatora.",
       "notADate": "Niektórych wartości nie można odczytać jako dat.",

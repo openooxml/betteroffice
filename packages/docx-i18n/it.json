@@ -890,6 +890,7 @@
       "mergedCells": "La tabella contiene celle unite. Dividile prima di continuare.",
       "pendingRevisions": "La tabella contiene revisioni. Accettale o rifiutale prima di continuare.",
       "tooFewRows": "Per ordinare servono almeno due righe oltre all'intestazione.",
+      "rangeAcrossRows": "Un segnalibro, un commento, un campo o un'autorizzazione di modifica si estende su più righe.",
       "notANumber": "Alcuni valori non possono essere letti come numeri.",
       "ambiguousNumber": "Alcuni numeri, come 1,250, potrebbero essere migliaia o decimali. Scrivi le migliaia senza separatore.",
       "notADate": "Alcuni valori non possono essere letti come date.",

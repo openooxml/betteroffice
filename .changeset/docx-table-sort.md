@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-The table menu sorts rows by the current column, up or down, and a dialog sorts by up to three columns as text, numbers or dates. A refused sort says why. `tableAction` adds `sortTable` and `openTableSort`.
+The table menu sorts rows by the current column, and a dialog by up to three columns as text, numbers or dates (`tableAction` types `sortTable` and `openTableSort`). **Breaking:** `LocaleStrings` gains required keys for the menu, the dialog and refused sorts.

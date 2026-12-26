@@ -1,4 +1,3 @@
-import type { TableLook } from '../types/formatting';
 import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
@@ -81,11 +80,6 @@ function validTablePayload(value: unknown): value is TablePayload {
         typeof cell.story === 'string' && (cell.tcPr === undefined || object(cell.tcPr))));
 }
 
-function formatsHeaderRow(look?: TableLook): boolean {
-  if (look && Object.values(look).some((flag) => typeof flag === 'boolean')) return look.firstRow === true;
-  return (Number.parseInt(look?.value ?? (look ? '0' : '04A0'), 16) & 0x20) !== 0;
-}
-
 function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxCommandTableContext | null {
   const focused = resolveLiveCell(engine, story);
   if (!focused || ![focused.tableIndex, focused.row, focused.column].every(Number.isSafeInteger)) return null;
@@ -124,7 +118,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     hasMultiCellSelection: multiCell,
     ...(multiCell && selected ? { cells: { anchor: { ...selected.anchor }, head: { ...selected.head } } } : {}),
     canSplitCell: true,
-    headerRow: formatsHeaderRow(payload.tblPr?.look as TableLook | undefined),
+    headerRow: engine.tableHasHeaderRow({ story: focused.story, tableIndex: focused.tableIndex }),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
     ...(cellBorderColor ? { cellBorderColor } : {}),
