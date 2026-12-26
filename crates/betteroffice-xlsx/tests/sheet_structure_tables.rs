@@ -527,13 +527,13 @@ fn a_table_that_reaches_the_last_row_takes_rows() {
 
 /// Excel writes `<f ca="1"/>` for a cell filled by the array formula of another cell.
 #[test]
-fn an_empty_formula_does_not_block_a_row_insert() {
+fn an_empty_formula_does_not_block_a_row_insert_beside_its_array() {
     let book = book_with(
         r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
     );
     let options = CalculationOptions::default();
     for observed in [false, true] {
-        for (at_row, second) in [(0, "A5"), (3, "A4")] {
+        for (at_row, second) in [(0, "A5"), (4, "A4")] {
             let mut workbook = Workbook::open(&book).unwrap();
             let observer = observed.then(|| workbook.observe_update_v1(|_| {}).unwrap());
             let sheet = other(&workbook);
@@ -563,6 +563,74 @@ fn an_empty_formula_does_not_block_a_row_insert() {
     }
 }
 
+/// The next result would overwrite what such an edit puts among the cells of the array.
+#[test]
+fn an_edit_through_an_array_with_empty_formulas_is_refused() {
+    let book = book_with(concat!(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:B5">{1,2;3,4;5,6}</f><v>1</v></c><c r="B3"><f ca="1"/><v>2</v></c></row>"#,
+        r#"<row r="4"><c r="A4"><f ca="1"/><v>3</v></c><c r="B4"><f ca="1"/><v>4</v></c></row>"#,
+        r#"<row r="5"><c r="A5"><f ca="1"/><v>5</v></c><c r="B5"><f ca="1"/><v>6</v></c></row>"#,
+        r#"<row r="6"><c r="A6"><v>99</v></c></row>"#,
+    ));
+    let options = CalculationOptions::default();
+    let mut workbook = Workbook::open(&book).unwrap();
+    let sheet = other(&workbook);
+    let rows = |insert, at, count| match insert {
+        true => Op::InsertRows { sheet, at, count },
+        false => Op::DeleteRows { sheet, at, count },
+    };
+    let row = |row, before| Op::MoveRows {
+        sheet,
+        row,
+        count: 1,
+        before,
+    };
+    let opened = workbook.model().clone();
+    let mut through = vec![
+        rows(true, 3, 1),
+        rows(true, 4, 2),
+        rows(false, 2, 1),
+        rows(false, 3, 1),
+        rows(false, 4, 2),
+        Op::InsertCols {
+            sheet,
+            at: 1,
+            count: 1,
+        },
+        Op::DeleteCols {
+            sheet,
+            at: 0,
+            count: 1,
+        },
+    ];
+    if cfg!(feature = "unstable-track-moves") {
+        through.extend([row(3, 7), row(7, 3)]);
+    }
+    for op in through {
+        let error = edit(&mut workbook, op.clone()).unwrap_err();
+        assert!(
+            error.contains("cannot be safely rewritten"),
+            "{op:?}: {error}"
+        );
+        assert_eq!(workbook.model(), &opened, "{op:?}");
+    }
+    for (op, left) in [
+        (rows(true, 2, 1), Some("A7")),
+        (rows(true, 5, 1), Some("A7")),
+        (rows(false, 0, 2), Some("A4")),
+        (rows(false, 2, 3), Some("A3")),
+        (rows(false, 5, 1), None),
+    ] {
+        edit(&mut workbook, op.clone()).unwrap();
+        workbook.recalculate_all(options);
+        if let Some(left) = left {
+            assert_eq!(value(&workbook, left), number(99.0), "{op:?}");
+        }
+        workbook.undo(options).unwrap();
+        assert_eq!(workbook.model(), &opened, "{op:?}");
+    }
+}
+
 /// The reader keeps no range of more than 262,144 cells, so such an array cannot move.
 #[test]
 fn an_array_too_large_to_keep_refuses_a_row_edit() {
@@ -579,7 +647,7 @@ fn an_array_too_large_to_keep_refuses_a_row_edit() {
     assert!(error.contains("cannot be safely rewritten"), "{error}");
 }
 
-/// The empty formula of an array stays behind when its first cell goes or its result gets shorter.
+/// The empty formula of an array stays behind when its result gets shorter.
 #[test]
 fn an_empty_formula_left_by_an_array_blocks_neither_undo_nor_edits() {
     let book = book_with(
@@ -589,18 +657,6 @@ fn an_empty_formula_left_by_an_array_blocks_neither_undo_nor_edits() {
     let mut workbook = Workbook::open(&book).unwrap();
     let sheet = other(&workbook);
     let count = 1;
-    let first = Op::DeleteRows {
-        sheet,
-        at: 2,
-        count,
-    };
-    edit(&mut workbook, first).unwrap();
-    workbook.undo(options).unwrap();
-    assert_eq!(value(&workbook, "A3"), number(5.0));
-    assert_eq!(value(&workbook, "A4"), number(6.0));
-    workbook.encode_state_as_update_v1();
-
-    let mut workbook = Workbook::open(&book).unwrap();
     edit(&mut workbook, formula_cell(sheet, "A3", "{5}")).unwrap();
     let shorter = workbook.model().clone();
     let above = Op::InsertRows {

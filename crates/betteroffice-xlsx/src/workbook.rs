@@ -3265,6 +3265,7 @@ impl Workbook {
             refuse_created_table_shift(staged, op)?;
             self.ensure_table_formulas_stay(staged, op)?;
             self.ensure_data_tables_stay(staged, op)?;
+            ensure_arrays_stay_whole(staged, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
@@ -7957,6 +7958,61 @@ fn shifts_cells(op: &Op) -> bool {
             | Op::InsertCols { .. }
             | Op::DeleteCols { .. }
     )
+}
+
+/// Refuses a row or column edit through the cells an array formula fills, in a workbook that marks
+/// such cells with empty formulas: the next result would overwrite what the edit put there.
+fn ensure_arrays_stay_whole(model: &WorkbookModel, op: &Op) -> Result<()> {
+    let (Op::InsertRows { sheet, .. }
+    | Op::DeleteRows { sheet, .. }
+    | Op::InsertCols { sheet, .. }
+    | Op::DeleteCols { sheet, .. }
+    | Op::MoveRows { sheet, .. }
+    | Op::MoveCols { sheet, .. }) = *op
+    else {
+        return Ok(());
+    };
+    let mut arrays = model
+        .sheet(sheet)
+        .into_iter()
+        .flat_map(Sheet::array_formulas);
+    let Some((cell, _)) = arrays.find(|(_, filled)| cuts(*filled, op)) else {
+        return Ok(());
+    };
+    let mut cells = model.sheets.iter().flat_map(Sheet::iter_cells);
+    let empty = |formula: &str| formula.trim().is_empty();
+    if cells.any(|(_, cell)| cell.formula.as_deref().is_some_and(empty)) {
+        return Err(xlsx_ops::OpError::FormulaNotRewritable { sheet, cell }.into());
+    }
+    Ok(())
+}
+
+/// Whether the row or column edit `op` takes some of `range` and leaves some, or opens a gap in it.
+fn cuts(range: CellRange, op: &Op) -> bool {
+    let rows = (range.start.row, range.end.row);
+    let cols = (range.start.col, range.end.col);
+    let splits = |(first, last): (u32, u32), at: u32| first < at && at <= last;
+    let takes_part = |(first, last): (u32, u32), at: u32, count: u32| {
+        let end = at.saturating_add(count);
+        count > 0 && at <= last && first < end && (first < at || end <= last)
+    };
+    let moves_apart = |tracks: (u32, u32), at: u32, count: u32, before: u32| {
+        let stays = before >= at && before <= at.saturating_add(count);
+        !stays && (takes_part(tracks, at, count) || splits(tracks, before))
+    };
+    match *op {
+        Op::InsertRows { at, count, .. } => count > 0 && splits(rows, at),
+        Op::InsertCols { at, count, .. } => count > 0 && splits(cols, at),
+        Op::DeleteRows { at, count, .. } => takes_part(rows, at, count),
+        Op::DeleteCols { at, count, .. } => takes_part(cols, at, count),
+        Op::MoveRows {
+            row, count, before, ..
+        } => moves_apart(rows, row, count, before),
+        Op::MoveCols {
+            col, count, before, ..
+        } => moves_apart(cols, col, count, before),
+        _ => false,
+    }
 }
 
 /// Whether a formula in a cell of `model` reads a table.

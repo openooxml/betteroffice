@@ -2049,6 +2049,7 @@ fn delete_rows(
     let hyperlink_restores = remap_hyperlink_locations(wb, op);
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
+    let deleted_arrays = deleted_array_formulas(s, op);
     let deleted = shift_cells(s, op);
     let old_row_styles = s.row_styles.clone();
     s.row_styles = std::mem::take(&mut s.row_styles)
@@ -2086,6 +2087,7 @@ fn delete_rows(
             cell: CellState::from(&c),
         });
     }
+    inv.extend(restore_array_formulas(sheet, deleted_arrays));
     for (row, h) in dropped_heights {
         inv.push(Op::RestoreRowDimension {
             sheet,
@@ -2198,6 +2200,7 @@ fn delete_cols(
     let s = sheet_mut(wb, sheet)?;
     let old_hyperlinks = s.hyperlinks.clone();
     let old_col_styles = s.col_styles.clone();
+    let deleted_arrays = deleted_array_formulas(s, op);
     let deleted = shift_cells(s, op);
     let dropped_widths = shift_col_widths_down(s, at, count);
     let dropped_hidden = shift_number_map_down(&mut s.hidden_col_widths, at, count)
@@ -2222,6 +2225,7 @@ fn delete_cols(
             cell: CellState::from(&c),
         });
     }
+    inv.extend(restore_array_formulas(sheet, deleted_arrays));
     for (col, w) in dropped_widths {
         inv.push(Op::RestoreColDimension {
             sheet,
@@ -2249,6 +2253,26 @@ fn delete_cols(
 /// address was dropped, for the inverse.
 fn shift_cells(s: &mut Sheet, op: &Op) -> Vec<(CellRef, Cell)> {
     s.remap_cells(|at| remap_ref(at, op))
+}
+
+/// The array formulas whose own cell `op` deletes, each with the cells its result fills.
+fn deleted_array_formulas(s: &Sheet, op: &Op) -> Vec<(CellRef, CellRange)> {
+    s.array_formulas()
+        .filter(|(anchor, _)| remap_ref(*anchor, op).is_none())
+        .collect()
+}
+
+fn restore_array_formulas(
+    sheet: SheetId,
+    arrays: Vec<(CellRef, CellRange)>,
+) -> impl Iterator<Item = Op> {
+    arrays
+        .into_iter()
+        .map(move |(anchor, spill)| Op::RestoreArrayFormula {
+            sheet,
+            anchor,
+            spill,
+        })
 }
 
 /// The size of the run an insert at `at` lands inside: the entries either side of it, when they are
