@@ -840,7 +840,14 @@ pub fn merge_paragraph_formatting(
                 result.borders = Some(merge_borders(target.borders.as_ref(), source));
             }
             overlay(&mut result.shading, &source.shading);
-            overlay(&mut result.tabs, &source.tabs);
+            if let Some(direct) = source.tabs.as_deref() {
+                result.tabs = Some(match target.tabs.as_deref() {
+                    Some(base) => {
+                        crate::tabs::cascade_tab_stops(base, direct, |t| Some(t.position))
+                    }
+                    None => direct.to_vec(),
+                });
+            }
             overlay(&mut result.keep_next, &source.keep_next);
             overlay(&mut result.keep_lines, &source.keep_lines);
             overlay(&mut result.widow_control, &source.widow_control);
@@ -1689,6 +1696,38 @@ mod tests {
                 Some(formatting)
             );
         }
+    }
+
+    #[test]
+    fn tab_cascade_across_styles_respects_positions_and_clear() {
+        let parse = |tabs: &str| {
+            let xml = root(&format!("<w:pPr><w:tabs>{tabs}</w:tabs></w:pPr>"));
+            parse_paragraph_properties(Some(&xml), None).unwrap()
+        };
+        let parent = parse(
+            r#"<w:tab w:pos="600" w:val="left"/><w:tab w:pos="4800" w:val="right" w:leader="dot"/>"#,
+        );
+        let child = parse(r#"<w:tab w:pos="600" w:val="clear"/><w:tab w:pos="300" w:val="left"/>"#);
+        let effective = merge_paragraph_formatting(Some(&parent), Some(&child)).unwrap();
+        let stops = effective.tabs.unwrap();
+        assert_eq!(stops.len(), 3);
+        assert_eq!(stops[0].position, 300.0);
+        assert_eq!(stops[1].alignment, "clear");
+        assert_eq!(stops[2].leader.as_deref(), Some("dot"));
+
+        let replaced =
+            parse(r#"<w:tab w:pos="4800" w:val="clear"/><w:tab w:pos="4800" w:val="decimal"/>"#);
+        let effective = merge_paragraph_formatting(Some(&parent), Some(&replaced)).unwrap();
+        let stops: Vec<_> = effective
+            .tabs
+            .iter()
+            .flatten()
+            .map(|stop| (stop.position, stop.alignment.as_str()))
+            .collect();
+        assert_eq!(
+            stops,
+            [(600.0, "left"), (4800.0, "clear"), (4800.0, "decimal")]
+        );
     }
 
     #[test]
