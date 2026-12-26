@@ -184,7 +184,9 @@ export type ResidentEngineSession = Pick<
    * The heights that paint rows `first` to `last` of a table as high as the tallest of them.
    * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
    */
-  equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight][] | null | undefined;
+  equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight, exact: number][] | null | undefined;
+  /** Whether the style of a table keeps a row on one page. The row's own setting comes first. */
+  styleCantSplit(table: YrsTableLoc, row: number): boolean;
   /** The width in twips each column of a table is laid out at. `undefined` and `null` as for `equalRowHeights`. */
   shownColumnWidths(table: YrsTableLoc): number[] | null | undefined;
   /** Sets the widths of the first grid columns of a table in one change. */
@@ -993,6 +995,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const heights = session.equal_row_heights(JSON.stringify(table), first, last);
       return heights === undefined ? undefined : JSON.parse(heights);
     },
+    styleCantSplit: (table, row) => session.style_cant_split(JSON.stringify(table), row),
     shownColumnWidths: (table) => {
       const widths = session.shown_column_widths(JSON.stringify(table));
       return widths === undefined ? undefined : JSON.parse(widths);

@@ -248,6 +248,14 @@ impl EditSessionCore {
         laid_out_json(self.engine.equal_row_heights(&table, first_row, last_row))
     }
 
+    pub fn style_cant_split(&self, table_json: &str, row: u32) -> EngineResult<bool> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .style_cant_split(&table, row)
+            .map_err(EngineError::message)
+    }
+
     pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         let formats: Vec<(u32, u32, RowFormat)> =

@@ -674,6 +674,48 @@ test('row_height_and_page_splitting_survive_a_save', async () => {
   expect(rows[1]).toMatch(/<w:trHeight (?=[^>]*w:val="567")(?=[^>]*w:hRule="exact")/);
 }, TIMEOUT);
 
+const stylesXml = (properties: string) => '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+  '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+  `<w:style w:type="table" w:styleId="Base"><w:name w:val="Base"/>${properties}</w:style>` +
+  '<w:style w:type="table" w:styleId="Look"><w:name w:val="Look"/><w:basedOn w:val="Base"/></w:style></w:styles>';
+const styled = (xml: string) => xml.replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Look"/><w:tblLook w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>');
+
+test('a_row_kept_whole_by_its_table_style_can_be_allowed_to_break', async () => {
+  const [whole, own] = ['', '<w:trPr><w:cantSplit/></w:trPr>'].map((row) => row + cell(row ? 'B' : 'A'));
+  const bodyXml = styled(table([whole!, own!, '<w:trPr><w:cantSplit w:val="0"/></w:trPr>' + cell('C'), cell('D')], 1)) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml: stylesXml('<w:trPr><w:cantSplit/></w:trPr>') });
+  const cantSplit = () => projectDocxEditState(arm.engine, arm.state).tableContext?.rowCantSplit;
+  const set = (value: boolean) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'rows', patch: { cantSplit: value } })).status;
+  for (const [text, before] of [['A', true], ['B', true], ['C', false]] as const) {
+    await inCellOn(arm, text);
+    expect([text, cantSplit()]).toEqual([text, before]);
+    expect(set(false)).toBe(before ? 'applied' : 'noop');
+    expect(cantSplit()).toBe(false);
+  }
+  await inCellOn(arm, 'D');
+  expect(set(true)).toBe('noop');
+  await inCellOn(arm, 'C');
+  expect(set(true)).toBe('applied');
+  expect(cantSplit()).toBe(true);
+  const saved = await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false });
+  const out = new TextDecoder().decode(unzipContainer(new Uint8Array(saved))['word/document.xml']);
+  const flags = out.match(/<w:tr[ >].*?<\/w:tr>/gs)!.map((row) => row.match(/<w:cantSplit[^>]*>/)?.[0] ?? null);
+  expect(flags).toEqual(['<w:cantSplit w:val="0"/>', '<w:cantSplit w:val="0"/>', '<w:cantSplit/>', null]);
+  const again = await openCommandEngine([], { bytes: new Uint8Array(saved) });
+  await inCellOn(again, 'A');
+  expect(projectDocxEditState(again.engine, again.state).tableContext?.rowCantSplit).toBe(false);
+}, TIMEOUT);
+
+test('a_row_kept_whole_by_the_header_row_of_its_style_is_read_from_its_place', async () => {
+  const bodyXml = styled(table([cell('A'), cell('B')], 1)) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml,
+    stylesXml: stylesXml('<w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit/></w:trPr></w:tblStylePr>') });
+  for (const [text, whole] of [['A', true], ['B', false]] as const) {
+    await inCellOn(arm, text);
+    expect(projectDocxEditState(arm.engine, arm.state).tableContext?.rowCantSplit).toBe(whole);
+  }
+}, TIMEOUT);
+
 test('several_table_formats_apply_and_undo_as_one_step_or_not_at_all', async () => {
   const arm = await inCell('B');
   const [first] = shownColumns(arm);

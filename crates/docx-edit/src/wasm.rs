@@ -1819,6 +1819,14 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Whether the style of the table `table_json` ([`TableLocator`]) names keeps row `row`
+    /// on one page. The row's own setting comes first.
+    pub fn style_cant_split(&self, table_json: &str, row: u32) -> Result<bool, JsValue> {
+        self.core
+            .style_cant_split(table_json, row)
+            .map_err(JsValue::from)
+    }
+
     /// Formats rows of the table `table_json` ([`TableLocator`]) names. `formats_json` is a
     /// JSON array of `[first, last, format]` with [`RowFormat`](crate::RowFormat) objects.
     /// Always a plain local edit.

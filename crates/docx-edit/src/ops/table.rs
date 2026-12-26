@@ -430,10 +430,8 @@ fn default_cell_borders() -> Any {
     ]))
 }
 
-fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
-    let rows = data
-        .rows
-        .iter()
+fn row_values(rows: &[RowData]) -> Vec<Any> {
+    rows.iter()
         .map(|row| {
             let cells = row
                 .cells
@@ -450,10 +448,32 @@ fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
                 ("cells".to_owned(), to_any_array(cells)),
             ]))
         })
-        .collect();
+        .collect()
+}
+
+/// The style of a table, when it turns on `key` of its `trPr` or `tcPr` somewhere.
+fn style_turning_on<'a>(
+    source: Option<&'a crate::seed::SourceMetadata>,
+    data: &TableData,
+    properties: &str,
+    key: &str,
+) -> Option<crate::seed::UnseededTableStyle<'a>> {
+    let source = source?;
+    let style_id = match data.tbl_pr.get("styleId") {
+        Some(Any::String(id)) => Some(id.as_ref()),
+        _ => None,
+    };
+    if !source.table_style_turns_on(style_id, properties, key) {
+        return None;
+    }
+    let table = crate::bridge::style_table(&data.tbl_pr, &data.grid, &row_values(&data.rows));
+    Some(source.unseeded_table_style(table, None))
+}
+
+fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
     map.insert(txn, "tblPr", to_any_map(data.tbl_pr.clone()));
     map.insert(txn, "grid", to_any_array(data.grid.clone()));
-    map.insert(txn, "rows", to_any_array(rows));
+    map.insert(txn, "rows", to_any_array(row_values(&data.rows)));
 }
 
 fn span(cell: &CellData) -> OpResult<(usize, usize)> {
@@ -1365,7 +1385,19 @@ fn selected_anchors(data: &TableData, range: &TableRange) -> OpResult<Vec<CellAn
         .collect())
 }
 
-fn format_row(row: &mut RowData, format: &RowFormat) {
+/// A row's own `w:cantSplit`, which may turn off that of the table style.
+fn own_cant_split(row: &RowData) -> Option<bool> {
+    let Some(Any::Map(original)) = row.tr_pr.get("_originalFormatting") else {
+        return None;
+    };
+    match original.get("cantSplit") {
+        Some(Any::Bool(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+/// `inherited` is whether the table style keeps the row on one page.
+fn format_row(row: &mut RowData, format: &RowFormat, inherited: bool) {
     let height = match format.height {
         Some(RowHeight::AtLeast(value)) => Some((value, "atLeast")),
         Some(RowHeight::Exact(value)) => Some((value, "exact")),
@@ -1378,24 +1410,20 @@ fn format_row(row: &mut RowData, format: &RowFormat) {
         row.tr_pr.remove("height");
         row.tr_pr.remove("heightRule");
     }
-    if let Some(cant_split) = format.cant_split {
+    if let Some(cant_split) = format.cant_split
+        && own_cant_split(row).unwrap_or(inherited) != cant_split
+    {
         let mut original = match row.tr_pr.get("_originalFormatting") {
             Some(Any::Map(original)) => original.as_ref().clone(),
             _ => HashMap::new(),
         };
-        let kept = match original.get("cantSplit") {
-            Some(value) => cant_split && *value == Any::Bool(true),
-            None => !cant_split,
-        };
-        if cant_split {
-            original.insert("cantSplit".to_owned(), Any::Bool(true));
+        if cant_split || inherited {
+            original.insert("cantSplit".to_owned(), Any::Bool(cant_split));
         } else {
             original.remove("cantSplit");
         }
-        if !kept {
-            row.tr_pr
-                .insert("_originalFormatting".to_owned(), Any::Map(original.into()));
-        }
+        row.tr_pr
+            .insert("_originalFormatting".to_owned(), Any::Map(original.into()));
     }
 }
 
@@ -3580,6 +3608,18 @@ impl EditingDoc {
             .map(|cell| cell.story.clone()))
     }
 
+    /// Whether the style of a table keeps row `row` on one page. The row's own setting comes first.
+    pub fn style_cant_split(&self, locator: &TableLocator, row: u32) -> OpResult<bool> {
+        let source = self.source_metadata();
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, locator)?;
+        let data = read_table(&table, &txn)?;
+        Ok(
+            style_turning_on(source.as_deref(), &data, "trPr", "cantSplit")
+                .is_some_and(|style| style.turns_on("trPr", "cantSplit", row as usize, 0, 1, 1)),
+        )
+    }
+
     /// Formats rows of a table, each entry the rows `first..=last`, and writes the table once.
     /// Changes nothing when they already have the format.
     pub fn set_row_formats(
@@ -3597,9 +3637,18 @@ impl EditingDoc {
                 ));
             }
         }
+        let source = self.source_metadata();
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
+        let style = if formats
+            .iter()
+            .any(|(.., format)| format.cant_split.is_some())
+        {
+            style_turning_on(source.as_deref(), &data, "trPr", "cantSplit")
+        } else {
+            None
+        };
         let mut changed = false;
         for (first, last, format) in formats {
             let rows = data
@@ -3607,9 +3656,13 @@ impl EditingDoc {
                 .get_mut(*first as usize..=*last as usize)
                 .filter(|rows| !rows.is_empty())
                 .ok_or_else(|| invalid(format!("rows {first} to {last} are outside the table")))?;
-            for row in rows {
+            for (index, row) in (*first as usize..).zip(rows) {
                 let before = row.tr_pr.clone();
-                format_row(row, format);
+                let inherited = format.cant_split.is_some()
+                    && style
+                        .as_ref()
+                        .is_some_and(|style| style.turns_on("trPr", "cantSplit", index, 0, 1, 1));
+                format_row(row, format, inherited);
                 changed |= row.tr_pr != before;
             }
         }

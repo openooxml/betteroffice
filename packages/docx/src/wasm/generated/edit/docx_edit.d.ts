@@ -1502,6 +1502,11 @@ export class EditSession {
      */
     story_segments(story: string): string;
     /**
+     * Whether the style of the table `table_json` ([`TableLocator`]) names keeps row `row`
+     * on one page. The row's own setting comes first.
+     */
+    style_cant_split(table_json: string, row: number): boolean;
+    /**
      * Current style and document-default language overrides as JSON.
      */
     style_languages_json(): string;
@@ -2226,6 +2231,7 @@ export interface InitOutput {
     readonly editsession_story_segment_unit_digests: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_story_segment_units: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_style_cant_split: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly editsession_style_languages_json: (a: number) => [number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;
