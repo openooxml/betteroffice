@@ -4518,6 +4518,18 @@ fn lower_cell_borders(
             .and_then(any_map)
             .and_then(|border| lower_cell_border(border, env))
     };
+    // an unreadable color paints black instead of failing the PNG and PDF export
+    let diagonal = |key: &str| {
+        line(key).map(|mut border| {
+            border.color = border
+                .color
+                .filter(|hex| {
+                    hex.len() == 7 && hex[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .or_else(|| Some("#000000".to_owned()));
+            border
+        })
+    };
     let side = |key: &str| {
         line(key).or_else(|| {
             Some(CellBorderSpec {
@@ -4533,8 +4545,8 @@ fn lower_cell_borders(
         right: side("right"),
         bottom: side("bottom"),
         left: side("left"),
-        tl2br: line("tl2br"),
-        tr2bl: line("tr2bl"),
+        tl2br: diagonal("tl2br"),
+        tr2bl: diagonal("tr2bl"),
     })
 }
 

@@ -434,6 +434,26 @@ test('diagonal_borders_of_a_file_survive_shading_and_border_changes_in_a_save', 
   expect(removed).not.toMatch(/tl2br|tr2bl/);
 }, TIMEOUT);
 
+test('cleared_diagonals_stay_none_over_the_table_style_after_a_save_and_reopen', async () => {
+  const line = 'w:val="single" w:sz="8" w:space="0" w:color="FF0000"';
+  const w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const stylesXml = `<w:styles ${w}><w:style w:type="table" w:styleId="Crossed"><w:name w:val="Crossed"/><w:tcPr><w:tcBorders><w:tl2br ${line}/><w:tr2bl ${line}/></w:tcBorders></w:tcPr></w:style></w:styles>`;
+  const styled = table([cell('A', `<w:tcBorders><w:tl2br ${line}/></w:tcBorders>`) + cell('B')])
+    .replace('<w:tblGrid>', '<w:tblPr><w:tblStyle w:val="Crossed"/></w:tblPr><w:tblGrid>');
+  const arm = await openCommandEngine([], { bodyXml: paragraph('Before') + styled + paragraph('After'), stylesXml });
+  await inCellOn(arm, 'A');
+  const none = { style: 'none', size: 0, color: { rgb: '000000' } };
+  expect(setBorders(arm, { tl2br: none, tr2bl: none })).toBe('applied');
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const [first, second] = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  expect(first).toContain('<w:tcBorders><w:tl2br w:val="none"/><w:tr2bl w:val="none"/></w:tcBorders>');
+  expect(second).not.toMatch(/tl2br|tr2bl/);
+  const reopened = await openCommandEngine([], { bytes: saved });
+  await inCellOn(reopened, 'A');
+  expect(payload(reopened)!.rows[0]!.cells[0]!.tcPr?.borders).toMatchObject({ tl2br: { style: 'none' }, tr2bl: { style: 'none' } });
+  expect(cellDiagonals(reopened)).toEqual({ down: false, up: false });
+}, TIMEOUT);
+
 test('table_formatting_refusals_leave_state_unchanged', async () => {
   const arm = await inCell();
   const line = { style: 'single', size: 4, color: { rgb: '000000' } };

@@ -278,3 +278,22 @@ fn diagonal_borders_of_a_file_paint_from_corner_to_corner() {
     assert_line(&lines[0], 1.0, "#000000", "solid");
     assert_line(&lines[1], 2.0, "#FF0000", "solid");
 }
+
+#[test]
+fn a_diagonal_with_an_unreadable_color_paints_black() {
+    let xml = build_table(1, 2, "", |_, c| match c {
+        0 => vec![
+            ("tl2br", ("single", 6, "zz")),
+            ("tr2bl", ("single", 6, "zzzzzz")),
+        ],
+        _ => vec![
+            ("tl2br", ("single", 6, "auto")),
+            ("tr2bl", ("single", 6, "ff0000")),
+        ],
+    });
+    let colors: Vec<String> = table_border_lines(&xml)
+        .iter()
+        .map(|line| line["color"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(colors, ["#000000", "#000000", "#000000", "#FF0000"]);
+}

@@ -855,13 +855,14 @@ test('table structure actions submit the worker table commands without a selecti
 
 test('diagonal border actions draw a missing line and remove a drawn one', async () => {
   const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
+  const none = { style: 'none', size: 0, color: { rgb: '000000' } };
   for (const drawn of [false, true]) {
     const { controller, submit } = tableFixture({ cellDiagonals: { down: drawn, up: !drawn } });
     expect(await controller.commands.store.execute('tableAction', 'borderDiagonalDown')).toMatchObject({ ok: true, status: 'executed' });
     expect(await controller.commands.store.execute('tableAction', 'borderDiagonalUp')).toMatchObject({ ok: true, status: 'executed' });
     expect((submit.mock.calls as unknown as Array<[unknown]>).map(([intent]) => intent)).toEqual([
-      { kind: 'setTableBorders', payload: { borders: { tl2br: drawn ? null : pen } } },
-      { kind: 'setTableBorders', payload: { borders: { tr2bl: drawn ? pen : null } } },
+      { kind: 'setTableBorders', payload: { borders: { tl2br: drawn ? none : pen } } },
+      { kind: 'setTableBorders', payload: { borders: { tr2bl: drawn ? pen : none } } },
     ]);
   }
 });
@@ -870,11 +871,12 @@ test('table border actions submit hybrid presets and pen state', async () => {
   const { controller, submit, viewStore } = tableFixture();
   const pen = { style: 'single', size: 4, color: { rgb: '000000' } };
   const all = (border: typeof pen) => ({ top: border, bottom: border, left: border, right: border, insideH: border, insideV: border });
+  const none = { style: 'none', size: 0, color: { rgb: '000000' } };
   const cases: Array<[unknown, unknown]> = [
     ['borderAll', { kind: 'setTableBorders', payload: { borders: all(pen) } }],
     ['borderOutside', { kind: 'setTableBorders', payload: { borders: { top: pen, bottom: pen, left: pen, right: pen } } }],
     ['borderInside', { kind: 'setTableBorders', payload: { borders: { insideH: pen, insideV: pen } } }],
-    ['borderNone', { kind: 'setTableBorders', payload: { borders: { ...all({ style: 'none', size: 0, color: { rgb: '000000' } }), tl2br: null, tr2bl: null } } }],
+    ['borderNone', { kind: 'setTableBorders', payload: { borders: { ...all(none), tl2br: none, tr2bl: none } } }],
     ['borderTop', { kind: 'setTableBorders', payload: { borders: { top: pen } } }],
     ['borderBottom', { kind: 'setTableBorders', payload: { borders: { bottom: pen } } }],
     ['borderLeft', { kind: 'setTableBorders', payload: { borders: { left: pen } } }],

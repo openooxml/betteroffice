@@ -169,12 +169,10 @@ export function useTableDialogs({
           });
         case 'borderInside':
           return applyBorders({ insideH: borderSpecRef.current, insideV: borderSpecRef.current });
-        case 'borderNone':
-          return applyBorders({
-            ...allBorders({ style: 'none', size: 0, color: { rgb: '000000' } }),
-            tl2br: null,
-            tr2bl: null,
-          });
+        case 'borderNone': {
+          const none = { style: 'none', size: 0, color: { rgb: '000000' } };
+          return applyBorders({ ...allBorders(none), tl2br: none, tr2bl: none });
+        }
         case 'borderTop':
         case 'borderBottom':
         case 'borderLeft':
