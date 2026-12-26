@@ -18,7 +18,7 @@ test('applies only the changed indent, title and description', () => {
   const change = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
   expect(['Indent from left', 'Title', 'Description'].map((name) => field(name).value)).toEqual(['0', 'Orders', '']);
   fireEvent.click(view.getByText('Apply'));
-  expect(onApply).toHaveBeenLastCalledWith(table);
+  expect(onApply).not.toHaveBeenCalled();
   change('Indent from left', '-120.4');
   change('Title', '');
   change('Description', 'By month');
@@ -33,7 +33,7 @@ test('applies only the changed indent, title and description', () => {
   expect(field('Indent from left').disabled).toBe(true);
   change('Description', 'By month');
   fireEvent.click(view.getByText('Apply'));
-  expect(onApply).toHaveBeenLastCalledWith({ ...table, justification: 'center', description: 'By month' });
+  expect(onApply).toHaveBeenLastCalledWith({ justification: 'center', description: 'By month' });
 });
 
 test('shows no indent, title or description where the editor does not report them', () => {
@@ -42,13 +42,39 @@ test('shows no indent, title or description where the editor does not report the
   const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={() => {}} />);
   expect(view.queryByLabelText('Indent from left')).toBeNull();
   expect(view.queryByLabelText('Title')).toBeNull();
+  fireEvent.change(view.getByDisplayValue('5000'), { target: { value: '2500' } });
   fireEvent.click(view.getByText('Apply'));
-  expect(onApply).toHaveBeenCalledWith(table);
+  expect(onApply).toHaveBeenCalledWith({ width: 2500, widthType: 'pct' });
+});
+
+test('Apply without a change closes the dialog and sets nothing', () => {
+  const onApply = mock(() => {});
+  const onClose = mock(() => {});
+  const currentProps = { width: null, widthType: 'auto', justification: null, ...details };
+  const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={onClose} />);
+  fireEvent.change(view.getByLabelText('Indent from left'), { target: { value: '' } });
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test('a description keeps its line breaks and Enter adds one', () => {
+  const onApply = mock(() => {});
+  const currentProps = { ...table, ...details, description: 'By month\nand region' };
+  const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={() => {}} />);
+  const description = view.getByLabelText('Description') as HTMLTextAreaElement;
+  expect(description.value).toBe('By month\nand region');
+  fireEvent.keyDown(description, { key: 'Enter' });
+  expect(onApply).not.toHaveBeenCalled();
+  fireEvent.change(description, { target: { value: `${description.value}s` } });
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply).toHaveBeenCalledWith({ description: 'By month\nand regions' });
 });
 
 test('Enter that confirms composed text keeps the dialog open', () => {
   const onApply = mock(() => {});
   const view = render(<TablePropertiesDialog isOpen currentProps={{ ...table, ...details }} onApply={onApply} onClose={() => {}} />);
+  fireEvent.change(view.getByLabelText('Title'), { target: { value: 'Sales' } });
   fireEvent.keyDown(view.getByLabelText('Title'), { key: 'Enter', isComposing: true });
   expect(onApply).not.toHaveBeenCalled();
   fireEvent.keyDown(view.getByLabelText('Title'), { key: 'Enter' });

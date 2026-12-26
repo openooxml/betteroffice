@@ -20,7 +20,7 @@ export interface TableProperties {
   width?: number | null;
   widthType?: string | null;
   justification?: 'left' | 'center' | 'right' | null;
-  /** Twips from the left margin. Applied, like the title and description, only when changed. */
+  /** Twips from the left margin. */
   indent?: number | null;
   /** Title and description for screen readers. */
   caption?: string | null;
@@ -30,6 +30,7 @@ export interface TableProperties {
 export interface TablePropertiesDialogProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Called with the changed properties only, and not at all when nothing changed. */
   onApply: (props: TableProperties) => void;
   currentProps?: Record<string, unknown>;
 }
@@ -99,6 +100,13 @@ const selectStyle: CSSProperties = {
   ...inputStyle,
 };
 
+const textareaStyle: CSSProperties = {
+  ...inputStyle,
+  minHeight: 60,
+  resize: 'vertical',
+  fontFamily: 'inherit',
+};
+
 const footerStyle: CSSProperties = {
   padding: '12px 20px 16px',
   borderTop: '1px solid var(--doc-border)',
@@ -117,8 +125,8 @@ const btnStyle: CSSProperties = {
 
 const MAX_INDENT_TWIPS = 31680;
 const ALT_TEXT_FIELDS = [
-  ['caption', 'dialogs.tableProperties.altText.title'],
-  ['description', 'dialogs.tableProperties.altText.description'],
+  ['caption', 'dialogs.tableProperties.altText.title', 'input'],
+  ['description', 'dialogs.tableProperties.altText.description', 'textarea'],
 ] as const;
 
 // ============================================================================
@@ -152,30 +160,26 @@ export function TablePropertiesDialog({
 
   const handleApply = useCallback(() => {
     const props: TableProperties = {};
-    if (widthType === 'auto') {
-      props.width = null;
-      props.widthType = 'auto';
-    } else {
-      props.width = width;
+    if (
+      widthType !== String(currentProps?.widthType || 'auto') ||
+      (widthType !== 'auto' && width !== (Number(currentProps?.width) || 0))
+    ) {
+      props.width = widthType === 'auto' ? null : width;
       props.widthType = widthType;
     }
-    props.justification = justification as 'left' | 'center' | 'right';
-    const details: TableProperties = {};
+    if (justification !== String(currentProps?.justification || 'left')) {
+      props.justification = justification as 'left' | 'center' | 'right';
+    }
     const indentText = edits.indent?.trim();
     const indent = Math.round(Number(indentText));
     if (indentText && Number.isFinite(indent) && indent !== shown?.indent && justification === 'left') {
-      details.indent = Math.max(-MAX_INDENT_TWIPS, Math.min(indent, MAX_INDENT_TWIPS));
+      props.indent = Math.max(-MAX_INDENT_TWIPS, Math.min(indent, MAX_INDENT_TWIPS));
     }
     for (const [key] of ALT_TEXT_FIELDS) {
       const text = edits[key];
-      if (text !== undefined && text !== (shown?.[key] ?? '')) details[key] = text || null;
+      if (text !== undefined && text !== (shown?.[key] ?? '')) props[key] = text || null;
     }
-    const tableChanged =
-      widthType !== String(currentProps?.widthType || 'auto') ||
-      (widthType !== 'auto' && width !== (Number(currentProps?.width) || 0)) ||
-      justification !== String(currentProps?.justification || 'left');
-    if (Object.keys(details).length === 0) onApply(props);
-    else onApply(tableChanged ? { ...props, ...details } : details);
+    if (Object.keys(props).length > 0) onApply(props);
     onClose();
   }, [width, widthType, justification, edits, shown, currentProps, onApply, onClose]);
 
@@ -184,7 +188,8 @@ export function TablePropertiesDialog({
       // Enter and Escape here belong to the input method.
       if (e.nativeEvent.isComposing) return;
       if (e.key === 'Escape') onClose();
-      if (e.key === 'Enter') handleApply();
+      // Enter starts a new line in the description.
+      if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement)) handleApply();
     },
     [onClose, handleApply]
   );
@@ -275,15 +280,14 @@ export function TablePropertiesDialog({
                 <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
                   {t('dialogs.imageProperties.altText')}
                 </legend>
-                {ALT_TEXT_FIELDS.map(([key, label]) => (
+                {ALT_TEXT_FIELDS.map(([key, label, Field]) => (
                   <div key={key} style={rowStyle}>
                     <label htmlFor={`${id}-${key}`} style={labelStyle}>{t(label)}</label>
-                    <input
+                    <Field
                       id={`${id}-${key}`}
-                      type="text"
-                      style={inputStyle}
+                      style={Field === 'textarea' ? textareaStyle : inputStyle}
                       value={edits[key] ?? shown[key] ?? ''}
-                      onChange={(e) => {
+                      onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
                         const { value } = e.target;
                         setEdits((current) => ({ ...current, [key]: value }));
                       }}

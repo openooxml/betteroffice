@@ -489,10 +489,22 @@ test('table_indent_title_and_description_change_undo_and_survive_a_save', async 
     expect(set({ indent: null, caption: '', description: null }).status).toBe('applied');
     expect(context()).toMatchObject({ tableIndent: 0, tableCaption: '', tableDescription: '' });
     expect(await saved()).not.toMatch(/tblInd|tblCaption|tblDescription/);
-    for (const patch of [{ indent: 1.5 }, { indent: 31681 }, { indent: '5' }, { caption: 1 }, { description: true }]) {
+    for (const patch of [{ indent: 1.5 }, { indent: 31681 }, { indent: '5' }, { caption: 1 }, { description: true }, { caption: 'a\ud800b' }]) {
       expect(set(patch)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
     }
   }
+}, TIMEOUT);
+
+test('line_breaks_and_tabs_in_a_table_description_survive_a_save', async () => {
+  const arm = await inCell();
+  const text = 'One & two\nthree\tfour\r\nfive';
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { caption: 'a\tb', description: text } })).status).toBe('applied');
+  const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  expect(xml).toContain('<w:tblCaption w:val="a&#9;b"/>');
+  expect(xml).toContain('<w:tblDescription w:val="One &amp; two&#10;three&#9;four&#13;&#10;five"/>');
+  const reopened = await inCell('A', xml.match(/<w:body>(.*)<\/w:body>/s)![1]);
+  expect(projectDocxEditState(reopened.engine, reopened.state).tableContext).toMatchObject({ tableCaption: 'a\tb', tableDescription: text });
 }, TIMEOUT);
 
 test('an_inserted_table_saves_its_indent_and_title', async () => {
