@@ -1177,7 +1177,7 @@ export class DocxAgentDocument {
   private async fork(clientId?: number, sourceBuffer?: ArrayBuffer | null): Promise<YrsSession> {
     this.index();
     const engine = await engineFor(this.session, 'docx');
-    const draft = await engine.module.yrs.createYrsSession({ clientId });
+    const draft = await engine.module.yrs.createYrsSession({ clientId, localizedNormalName: this.session.localizedNormalName });
     try {
       const source = sourceBuffer === undefined ? this.session.materializeDocx()?.originalBuffer : sourceBuffer;
       const state = this.session.encodeState();

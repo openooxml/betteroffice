@@ -54,7 +54,7 @@ export function createPngExporter(session: YrsSession) {
   };
 
   async function layOut(state: Uint8Array, metadata: Uint8Array, media: string, source: ArrayBuffer, fonts: Held['fonts'], fontProvider: Held['fontProvider']): Promise<Held['laidOut'] extends Promise<infer T> ? T : never> {
-    const copy = await createYrsSession();
+    const copy = await createYrsSession({ localizedNormalName: session.localizedNormalName });
     try {
       const bytes = new Uint8Array(source);
       const host = copy.openDocx(bytes, false, { mediaTokens: true });

@@ -1,4 +1,5 @@
 ---
+'@betteroffice/agents': patch
 '@betteroffice/docx': minor
 '@betteroffice/docx-native': minor
 '@betteroffice/docx-react': minor
