@@ -830,6 +830,8 @@
     "removeRepeatingItem": "Quitar elemento"
   },
   "commands": {
+    "insertFootnote": "Insertar nota al pie",
+    "removeFootnote": "Quitar nota al pie",
     "paragraphStyle": "Estilo de párrafo",
     "fontFamily": "Fuente",
     "imageWrap": "Ajuste de texto",

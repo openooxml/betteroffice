@@ -830,6 +830,8 @@
     "removeRepeatingItem": "Öğeyi kaldır"
   },
   "commands": {
+    "insertFootnote": "Dipnot ekle",
+    "removeFootnote": "Dipnotu kaldır",
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
     "imageWrap": "Metin Kaydırma",

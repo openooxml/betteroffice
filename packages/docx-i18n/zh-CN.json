@@ -830,6 +830,8 @@
     "removeRepeatingItem": "删除项"
   },
   "commands": {
+    "insertFootnote": "插入脚注",
+    "removeFootnote": "删除脚注",
     "paragraphStyle": "段落样式",
     "fontFamily": "字体",
     "imageWrap": "文字环绕",

@@ -1396,6 +1396,8 @@ function inlineContentForItem(
       const endnote = item.payload.endnoteRefId;
       return {
         type: 'run',
+        // A reference from the file is written bare; one a command added keeps its style.
+        ...(item.payload.keepsRunStyle === true ? { formatting: format(item.attributes) } : {}),
         content: [
           footnote !== undefined
             ? { type: 'footnoteRef', id: revisionId(footnote) }
@@ -3504,6 +3506,14 @@ function restoreNoteMarks(
   const restored = [...projected];
   restored[index] = cloneProjectedParagraph(target, { content: [...marks, ...target.content] });
   return restored;
+}
+
+/** The number mark of a note added in this session. */
+function addedNoteMark(document: Document, type: 'footnote' | 'endnote'): Paragraph {
+  const footnote = type === 'footnote';
+  const named = document.package.styles?.styles.find(style => style.name?.toLowerCase() === `${type} reference`)?.styleId;
+  return { type: 'paragraph', content: [{ type: 'run', formatting: { styleId: named ?? (footnote ? 'FootnoteReference' : 'EndnoteReference') },
+    content: [{ type: footnote ? 'footnoteRefMark' : 'endnoteRefMark' }] }] };
 }
 
 /**
@@ -5675,7 +5685,7 @@ function projectStories(
       return context.storyIds.has(storyId) && shouldProject(storyId)
         ? {
             ...note,
-            content: restoreNoteMarks(context.storyToBlocks(storyId), note.content),
+            content: restoreNoteMarks(context.storyToBlocks(storyId), note.content.length ? note.content : [addedNoteMark(base, note.type)]),
             verbatimXml: undefined,
           }
         : note;

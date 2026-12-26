@@ -579,6 +579,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
+    if (kind === 'insertFootnote') await engine.loadFootnoteIds();
     const result = await applyCommand(prepared, context);
     if (!fontRequirementsHinted && ((result.status === 'applied' && commandMayNeedNewFonts(kind, payload)) ||
       (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {
@@ -1696,7 +1697,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertFootnote' || kind === 'removeFootnote' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||

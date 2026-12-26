@@ -19,7 +19,7 @@ const attribute = (tag: string, name: string) => {
 const relationshipsOf = (path: string) => path.replace(/([^/]*)$/, '_rels/$1.rels');
 
 /** The main document of the package `saved`, and the relationships of it that lead to a part. Unpacks only the parts it reads. */
-function mainDocument(saved: ArrayBuffer) {
+export function mainDocument(saved: ArrayBuffer) {
   let unpacked: Map<string, Uint8Array> | undefined;
   const parts = () => unpacked ??= new Map(Object.entries(unzipContainer(new Uint8Array(saved))));
   const directory = readModelSaveDirectory(saved);
@@ -39,8 +39,14 @@ function mainDocument(saved: ArrayBuffer) {
   const main = (text('_rels/.rels').match(RELATIONSHIP) ?? []).find(tag => attribute(tag, 'Type').endsWith('/officeDocument'));
   const document = (main && targetOf('_rels/.rels', main)) ?? 'word/document.xml';
   const relationships = relationshipsOf(document);
-  const present = () => new Set((text(relationships).match(RELATIONSHIP) ?? []).filter(tag => targetOf(relationships, tag)).map(tag => attribute(tag, 'Id')));
-  return { parts, document, xml: text(document), present };
+  const related = () => (text(relationships).match(RELATIONSHIP) ?? []).filter(tag => targetOf(relationships, tag));
+  const present = () => new Set(related().map(tag => attribute(tag, 'Id')));
+  /** The path of the part that the main document names by a type ending in `kind`. */
+  const partOf = (kind: string) => {
+    const found = related().find(tag => attribute(tag, 'Type').endsWith(`/${kind}`));
+    return found && targetOf(relationships, found);
+  };
+  return { parts, document, text, xml: text(document), present, partOf };
 }
 
 /** At least the headers and footers outside `opened` that the main document of `saved` names without having their relationship or part. */

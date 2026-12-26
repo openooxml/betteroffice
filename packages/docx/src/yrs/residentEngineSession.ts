@@ -222,6 +222,9 @@ export type ResidentEngineSession = Pick<
   /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
   storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
+  /** The ids of every footnote in the opened package, the separators included; empty until `loadFootnoteIds` has run. */
+  readonly openedFootnoteIds: readonly number[];
+  loadFootnoteIds(): Promise<void>;
   partStory(relationshipId: string): string;
   partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
   propertyDocument(): Document;
@@ -422,9 +425,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     return result;
   };
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
-  /** What `save` writes, without references to new headers and footers whose part is gone. Later saves start from what `save` wrote. */
-  const withoutMissingReferences = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
-    const saved = await save();
+  const savedNotes = new Set<string>();
+  let footnoteIds: { opened: ArrayBuffer | undefined; ids: number[] } | null = null;
+  /** What `save` writes, without references to new headers and footers whose part is gone, and without notes whose reference is. Later saves start from what `save` wrote. */
+  const withoutMissingReferences = async (record: ResidentSaveRecord, save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
+    const written = await save();
+    const saved = record.base ? (await import('./noteSave')).withoutUnreferencedNotes(written, record.base, partBase?.originalBuffer, savedNotes) : written;
     if (!partBase) return saved;
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
@@ -795,6 +801,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const changed = session.set_section_margins(section, JSON.stringify(margins));
       if (changed) { marginsTouched = true; sectionLayout = sectionSnapshot = null; projectionStories.add('body'); }
       return changed;
+    },
+    get openedFootnoteIds() { return footnoteIds?.opened === partBase?.originalBuffer ? footnoteIds?.ids ?? [] : []; },
+    loadFootnoteIds: async () => {
+      const opened = partBase?.originalBuffer;
+      if (footnoteIds?.opened !== opened || !footnoteIds) footnoteIds = { opened, ids: (await import('./noteSave')).openedFootnoteIds(opened) };
     },
     propertyDocument: hostDocument,
     setPropertyDocument: input => {
@@ -1173,7 +1184,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const { saveEditorDocument } = await import('./editorSave');
       const facade = parsedFacade;
       const base = record.base ?? partBase;
-      return withoutMissingReferences(async () => {
+      return withoutMissingReferences(record, async () => {
         const { document, pending, revision } = await projectParsedDocument(facade, base, host);
         const saved = await saveEditorDocument(facade, document, comments, record);
         document.originalBuffer = saved;
@@ -1259,7 +1270,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     save: async (source, hostJson, host, comments, record, stories, yieldSave) => {
       const { saveResidentDocument } = await import('./residentSave');
       if (yieldSave) await yieldSave();
-      return withoutMissingReferences(() => saveResidentDocument(
+      return withoutMissingReferences(record, () => saveResidentDocument(
         session, clientId, source, hostJson, sourceProjectionHost(host), comments, record, projectionStories, stories, yieldSave
       ));
     },

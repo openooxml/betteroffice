@@ -6,7 +6,7 @@ import { injectReplyRangeMarkers, injectTCReplyRangeMarkers } from '../docx/inje
 import { writeDocumentWithRust } from '../docx/rustSaveFacade';
 import type { Comment } from '../types/content';
 import type { Document, Endnote, Footnote, HeaderFooter, Section } from '../types/document';
-import { editorSaveKeys } from './editorSaveKeys';
+import { addsOnlyFootnotes, editorSaveKeys } from './editorSaveKeys';
 import type { YrsSession } from './index';
 import { dirtyProjectionStory } from './dirtyProjectionStories';
 import { checkedSaveModel, type SaveModel } from './commentRangeCheck';
@@ -163,9 +163,10 @@ async function writeEditorDocument(
   const source = sessionSourcePackage(session);
   const keys = editorSaveKeys(document, comments);
   engineProgress();
+  const footnotesAdded = source !== null && keys.metadata !== source.keys.metadata && addsOnlyFootnotes(document, source.keys.metadata);
   if (
     !source ||
-    keys.metadata !== source.keys.metadata ||
+    (keys.metadata !== source.keys.metadata && !footnotesAdded) ||
     saves.full ||
     (original !== saves.saved && !sameBytes(original, source.buffer))
   ) {
@@ -181,7 +182,8 @@ async function writeEditorDocument(
     ?.source?.partUri.slice(1);
   const patches = (part: string): boolean =>
     (!commentsChanged || part !== 'word/comments.xml') &&
-    (!injectedMarkers || (bodyPart !== undefined && part !== bodyPart));
+    (!injectedMarkers || (bodyPart !== undefined && part !== bodyPart)) &&
+    (!footnotesAdded || part !== 'word/footnotes.xml');
   const { bytes, keptUnchanged, structureDropped } = await writeSessionSave(
     session,
     document,
@@ -190,7 +192,7 @@ async function writeEditorDocument(
     {},
     patches,
     true,
-    () => true,
+    (part) => !footnotesAdded || part !== 'word/footnotes.xml',
     yieldSave
   );
   const saved = bytes.buffer as ArrayBuffer;

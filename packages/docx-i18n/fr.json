@@ -830,6 +830,8 @@
     "removeRepeatingItem": "Supprimer l’élément"
   },
   "commands": {
+    "insertFootnote": "Insérer une note de bas de page",
+    "removeFootnote": "Supprimer la note de bas de page",
     "paragraphStyle": "Style de paragraphe",
     "fontFamily": "Police",
     "imageWrap": "Habillage du texte",

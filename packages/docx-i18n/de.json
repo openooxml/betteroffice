@@ -830,6 +830,8 @@
     "removeRepeatingItem": "Element entfernen"
   },
   "commands": {
+    "insertFootnote": "Fußnote einfügen",
+    "removeFootnote": "Fußnote entfernen",
     "paragraphStyle": "Absatzformatvorlage",
     "fontFamily": "Schriftart",
     "imageWrap": "Textumbruch",

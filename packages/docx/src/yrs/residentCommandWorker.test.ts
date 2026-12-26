@@ -53,7 +53,7 @@ beforeAll(async () => {
   startWorker = await residentWorkerFactory();
 }, 30_000);
 
-function syntheticDocument(headersFooters = false, notes = false, controls = false, bodyXml?: string, sectPr?: string, commentsXml?: string, commentsExtendedXml?: string, imageMedia = false, headerXml?: string): Uint8Array {
+function syntheticDocument(headersFooters = false, notes: boolean | string = false, controls = false, bodyXml?: string, sectPr?: string, commentsXml?: string, commentsExtendedXml?: string, imageMedia = false, headerXml?: string): Uint8Array {
   const parts = new Map<string, Uint8Array>();
   parts.set('[Content_Types].xml', toBytes(
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
@@ -92,7 +92,8 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
     const relationships = parts.get('word/_rels/document.xml.rels');
     const xml = relationships ? new TextDecoder().decode(relationships) : '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
     parts.set('word/_rels/document.xml.rels', toBytes(xml.replace('</Relationships>', '<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>')));
-    parts.set('word/footnotes.xml', toBytes('<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>'));
+    parts.set('word/footnotes.xml', toBytes('<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      (typeof notes === 'string' ? notes : '<w:footnote w:id="1"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote>') + '</w:footnotes>'));
   }
   if (commentsXml) {
     parts.set('[Content_Types].xml', toBytes(new TextDecoder().decode(parts.get('[Content_Types].xml')!).replace('</Types>',
@@ -114,7 +115,7 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
-export async function openWorker(options: { source?: 'bytes' | 'parsed'; collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
+export async function openWorker(options: { source?: 'bytes' | 'parsed'; collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean | string; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
   /** Also registers a Noto Sans KR subset: Liberation Sans falls back to it, and `Noto Sans KR` names it. */
   korean?: boolean;
   /** With `korean`, also a Dotum view of that subset (Dotum's line metrics), which `돋움` names. */
@@ -156,7 +157,7 @@ export async function openWorker(options: { source?: 'bytes' | 'parsed'; collabo
       },
     };
     let layoutInput = JSON.stringify({ ...JSON.parse(LAYOUT), measurement });
-    if (options.notes) layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] } });
+    if (options.notes === true) layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] } });
     let extras = JSON.stringify({ fontChains: { ...measurement.fontChains, 'calibri|0|0': [fontId] } });
     if (options.headersFooters) {
       layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), regions: { sections: [{
@@ -1765,6 +1766,129 @@ test('worker property queries and section mutations preserve versions undo layou
     expect((await client.documentRead({ kind: 'properties', target: { kind: 'section', section: 'final' } })).value)
       .not.toHaveProperty('properties.marginLeft', 2880);
     expect((await client.edit(intent(4, 2, 'redo', {}))).outcomes[0]?.status).toBe('applied');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+const NOTE_BODY = '<w:p w14:paraId="00000001"><w:r><w:t>First text</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="00000002"><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p w14:paraId="00000003"><w:r><w:t>Last text</w:t></w:r></w:p>';
+
+async function savedNotes(client: Awaited<ReturnType<typeof openWorker>>['client']) {
+  const bytes = (await client.save({ comments: [] })).bytes;
+  const parts = unzipContainer(new Uint8Array(bytes));
+  const text = (path: string) => new TextDecoder().decode(parts[path]);
+  const { parseDocx } = await import('../docx/parser');
+  const reopened = (await parseDocx(bytes)).package;
+  return { bytes, text, references: [...text('word/document.xml').matchAll(/<w:footnoteReference w:id="(\d+)"/g)].map(([, id]) => Number(id)),
+    notes: (reopened.footnotes ?? []).map(note => note.id).sort() };
+}
+
+test.each([undefined, 'bytes', 'parsed'] as const)('a footnote is inserted at the caret, typed in, undone, redone and saved (%p)', async source => {
+  const { client, engine, initial, point } = await openWorker({ bodyXml: NOTE_BODY, ...(source ? { source } : {}) });
+  try {
+    const at = { ...point, offset: 5 };
+    const added = await client.edit(intent(1, 0, 'insertFootnote', { selection: { anchor: at, focus: at } }));
+    expect(added.outcomes[0]).toMatchObject({ status: 'applied' });
+    expect(added.editState?.activePart).toMatchObject({ kind: 'footnote', noteId: 1, story: 'fn:1' });
+    expect(engine.selection()?.head).toMatchObject({ story: 'fn:1', offset: 1 });
+    const frame = applyFrameDeltaOwned(applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame)), decodeFrameDelta(added.frame!.payload.frame));
+    expect(frame.displayList.pages[0]!.noteAreas?.flatMap(area => area.noteIds ?? [])).toEqual([1]);
+    expect((await client.edit(intent(2, 1, 'insertText', { text: 'See page 4.' }))).outcomes[0]?.status).toBe('applied');
+    const saved = await savedNotes(client);
+    expect(saved.references).toEqual([1]);
+    expect(saved.text('word/document.xml')).toContain('<w:t>First</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>');
+    expect(saved.text('word/footnotes.xml')).toMatch(/<w:footnote w:id="1"><w:p[^>]*><w:pPr><w:pStyle w:val="FootnoteText"\/><\/w:pPr>.*<w:rStyle w:val="FootnoteReference"\/><\/w:rPr><w:footnoteRef\/><\/w:r><w:r><w:t xml:space="preserve"> See page 4\.<\/w:t>/);
+    expect(saved.text('word/styles.xml')).toContain('w:styleId="FootnoteText"');
+
+    expect((await client.edit(intent(3, 2, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect((await client.edit(intent(4, 3, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(engine.selection()?.head).toMatchObject({ story: 'body', paraId: point.paraId, offset: 5 });
+    expect(await savedNotes(client)).toMatchObject({ references: [], notes: [] });
+    for (const seq of [5, 6]) expect((await client.edit(intent(seq, seq - 1, 'redo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(await savedNotes(client)).toMatchObject({ references: [1], notes: [1] });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a footnote goes after the selection, into cells and before existing notes, and leaves with its reference', async () => {
+  const { client, engine } = await openWorker({ notes: true, bodyXml: NOTE_BODY.replace('Last text</w:t></w:r>', 'Last text</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>') });
+  try {
+    let seq = 0;
+    let version = 0;
+    const edit = async (kind: string, payload: DocxCommandEnvelope['payload'] = {}) => {
+      const result = await client.edit(intent(++seq, version, kind, payload));
+      version = result.version!;
+      return result.outcomes[0]!;
+    };
+    const cell = engine.geometryReader.storyIds().find(story => story.startsWith('body:'))!;
+    const spot = (story: string, offset: number) => ({ story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset });
+    const first = { anchor: spot('body', 0), focus: spot('body', 5) };
+    expect(await edit('insertFootnote', { selection: first })).toMatchObject({ status: 'applied' });
+    expect(engine.paragraphs('body')[0]!.text).toStartWith('First');
+    expect(await edit('insertFootnote', { selection: { anchor: spot(cell, 4), focus: spot(cell, 4) } })).toMatchObject({ status: 'applied' });
+    let saved = await savedNotes(client);
+    expect(saved).toMatchObject({ references: [2, 3, 1], notes: [1, 2, 3] });
+    expect(saved.text('word/footnotes.xml')).toContain('<w:t>Note</w:t>');
+    expect(saved.text('word/document.xml')).toContain('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="00000002">');
+
+    const after = spot('body', 6);
+    expect(await edit('deleteBackward', { selection: { anchor: after, focus: after } })).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [3, 1], notes: [1, 3] });
+    expect(await edit('undo')).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [2, 3, 1], notes: [1, 2, 3] });
+
+    const inNote = spot('fn:1', 2);
+    expect(await edit('removeFootnote', { selection: { anchor: inNote, focus: inNote } })).toMatchObject({ status: 'applied' });
+    expect(engine.selection()?.head).toMatchObject({ story: 'body', paraId: '00000003', offset: 10 });
+    saved = await savedNotes(client);
+    expect(saved).toMatchObject({ references: [2, 3], notes: [2, 3] });
+    expect(await edit('undo')).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [2, 3, 1], notes: [1, 2, 3] });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a new footnote does not take the id of a separator', async () => {
+  const separator = '<w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>';
+  const { client, point } = await openWorker({ notes: separator, bodyXml: NOTE_BODY });
+  try {
+    const added = await client.edit(intent(1, 0, 'insertFootnote', { selection: { anchor: point, focus: point } }));
+    expect(added.editState?.activePart).toMatchObject({ kind: 'footnote', noteId: 2 });
+    const saved = await savedNotes(client);
+    expect(saved).toMatchObject({ references: [2], notes: [2] });
+    expect([...saved.text('word/footnotes.xml').matchAll(/<w:footnote [^>]*w:id="(\d+)"/g)].map(([, id]) => id)).toEqual(['1', '2']);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('footnotes in a control with locked content are neither added nor removed', async () => {
+  for (const lock of ['contentLocked', 'sdtContentLocked', 'unlocked']) {
+    const bodyXml = `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Held</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>`;
+    const { client, engine } = await openWorker({ notes: true, bodyXml });
+    try {
+      const control = engine.geometryReader.storyIds().find(story => story.startsWith('body:sdt'))!;
+      let seq = 0;
+      const attempt = async (kind: string, story: string) => {
+        const at = { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 0 };
+        const outcome = (await client.edit(intent(++seq, 0, kind, { selection: { anchor: at, focus: at } }))).outcomes[0]!;
+        return 'reason' in outcome ? outcome.reason : outcome.status;
+      };
+      const expected = lock === 'unlocked' ? 'applied' : 'locked-target';
+      expect(await attempt('removeFootnote', 'fn:1')).toBe(expected);
+      if (lock !== 'unlocked') expect(await attempt('insertFootnote', control)).toBe('locked-target');
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('footnotes are refused in notes, headers and suggestions, and removing needs one', async () => {
+  const { client, engine, point } = await openWorker({ notes: true, headersFooters: true });
+  try {
+    let seq = 0;
+    const refusal = async (kind: string, story: string, payload = {}) => {
+      const at = { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 0 };
+      const outcome = (await client.edit(intent(++seq, 0, kind, { selection: { anchor: at, focus: at }, ...payload }))).outcomes[0]!;
+      return 'reason' in outcome ? outcome.reason : outcome.status;
+    };
+    expect(await refusal('insertFootnote', 'fn:1')).toBe('unsupported-story');
+    expect(await refusal('insertFootnote', 'hf:rIdHeader')).toBe('unsupported-story');
+    expect(await refusal('insertFootnote', point.story, { suggesting: { name: 'A', date: '2026-01-01T00:00:00Z' } })).toBe('unsupported-suggesting');
+    expect(await refusal('removeFootnote', 'hf:rIdHeader')).toBe('unknown-footnote');
+    expect(await refusal('removeFootnote', 'body')).toBe('unknown-footnote');
   } finally { client.destroy(); }
 }, TIMEOUT);
 
