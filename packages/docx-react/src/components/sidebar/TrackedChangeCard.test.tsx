@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { resolvePresenceColor, type CollaborationPeer } from '@betteroffice/docx/collaboration';
 import { TrackedChangeCard } from './TrackedChangeCard';
@@ -124,12 +124,12 @@ test('summary orientations count changes, cap distinct avatars and accept every 
 type HarnessRect = { pageIndex: number; x: number; y: number; width: number; height: number };
 const onePage = [{ page: { pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 } }];
 const twoChanges = [change, { ...change, revisionId: 20, author: 'Riley', from: 30, to: 40 }];
-function DotsHarness({ options = { display: 'dots' }, readOnly = false, pages = onePage, changeRects = [{ pageIndex: 0, x: 30, y: 100, width: 50, height: 12 }], changes = twoChanges }:
-  { options?: TrackedChangesOptions; readOnly?: boolean; pages?: typeof onePage; changeRects?: HarnessRect[]; changes?: TrackedChangeEntry[] }) {
+function DotsHarness({ options = { display: 'dots' }, readOnly = false, pages = onePage, changeRects = [{ pageIndex: 0, x: 30, y: 100, width: 50, height: 12 }], changes = twoChanges, placed = changes.length }:
+  { options?: TrackedChangesOptions; readOnly?: boolean; pages?: typeof onePage; changeRects?: HarnessRect[]; changes?: TrackedChangeEntry[]; placed?: number }) {
   const host = useRef<HTMLDivElement>(null), scroller = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState<string | null>(null);
   const items = useCommentSidebarItems({ comments: [], trackedChanges: changes, callbacks: {} });
-  const rects = new Map(items.map(item => [item.id, changeRects]));
+  const rects = new Map(items.slice(0, placed).map(item => [item.id, changeRects]));
   return <div ref={scroller}><div ref={host}><TrackedChangesReview items={items} options={options} pages={pages}
     rects={rects} zoom={1} pageWidth={600} sidebarOpen={false} hostRef={host} scrollerRef={scroller} activeId={active} setActive={setActive}
     select={() => {}} readOnly={readOnly} acceptAll={() => {}}>{options.display !== 'dots' && items.map(item => <div key={item.id}>{item.render({ ...sidebarProps, isExpanded: item.id === active, onToggleExpand: () => setActive(item.id) })}</div>)}</TrackedChangesReview></div></div>;
@@ -305,6 +305,34 @@ test('scrolling the review viewport does not render unchanged tracked change car
   expect(view.getByTestId('review-219').textContent).toContain('120/120 true');
   fireEvent.click(view.getByTestId('review-100').querySelector('button')!);
   await waitFor(() => expect(override.mock.calls.some(([props]) => props.change.revisionId === 101 && props.isActive)).toBe(true));
+});
+
+test('cards that finish moving together are measured once, and only where their change is placed', async () => {
+  const changes = Array.from({ length: 120 }, (_, index) => ({ ...change, revisionId: index + 100 }));
+  const view = render(<DotsHarness options={{ display: 'cards' }} changes={changes} placed={3} />);
+  const scroller = view.container.firstElementChild as HTMLDivElement;
+  const cards = [...view.container.querySelectorAll<HTMLElement>('.docx-review-card')];
+  expect(cards).toHaveLength(120);
+  await waitFor(() => expect(cards.map(card => card.getAttribute('data-ambiguous')).lastIndexOf('true')).toBe(2));
+  const frame = () => act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+  await frame();
+  const rounds = spyOn(scroller, 'getBoundingClientRect');
+  const reads = cards.map(card => spyOn(card, 'getBoundingClientRect'));
+  for (const card of cards) fireEvent.transitionEnd(card.parentElement!);
+  await frame();
+  expect(rounds).toHaveBeenCalledTimes(1);
+  expect(reads.map(read => read.mock.calls.length)).toEqual(cards.map((_, index) => index < 3 ? 1 : 0));
+});
+
+test('a leader follows its card to where the card stops moving', async () => {
+  const view = render(<DotsHarness options={{ display: 'cards' }} />);
+  const card = await waitFor(() => { const card = view.container.querySelector<HTMLElement>('.docx-review-card'); expect(card).not.toBeNull(); return card!; });
+  fireEvent.click(card);
+  const end = () => view.container.querySelector('.docx-review-leader__path')?.getAttribute('d')?.split(' L')[1];
+  await waitFor(() => expect(end()).toBe('0 18'));
+  card.getBoundingClientRect = () => ({ left: 640, top: 240, right: 860, bottom: 300, width: 220, height: 60 }) as DOMRect;
+  fireEvent.transitionEnd(card.parentElement!);
+  await waitFor(() => expect(end()).toBe('640 258'));
 });
 
 test('custom card layout navigation uses current items and select after removing a change', () => {
