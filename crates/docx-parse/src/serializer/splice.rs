@@ -10,7 +10,7 @@ use crate::inline::{InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::paragraph::ParagraphContent;
 use crate::paragraph_identity::{
-    ParagraphOccurrence, Tag, attribute, ensure_ignorable, paragraph_occurrences,
+    ParagraphOccurrence, Tag, UnusualSpots, attribute, ensure_ignorable, paragraph_occurrences,
     patch_paragraph_ids, tags, unescaped,
 };
 use crate::shape::Shape;
@@ -125,6 +125,16 @@ fn breaks_on_own_runs(xml: &str) -> Option<bool> {
     Some(true)
 }
 
+/// The page or column break `tag`, a `w:br`, makes; like the parser, an unprefixed `type` counts.
+fn break_kind(xml: &str, tag: &Tag<'_>) -> Option<&'static str> {
+    let value = attribute(tag, "w:type").or_else(|| attribute(tag, "type"))?;
+    match unescaped(xml, value)?.as_str() {
+        "page" => Some("page"),
+        "column" => Some("column"),
+        _ => None,
+    }
+}
+
 /// The page and column breaks at the start of `paragraph`'s content, in order, before any
 /// text or other run content but Word's page marker; `None` when it is not a plain `w:p`.
 fn leading_breaks(paragraph: &str) -> Option<Vec<&'static str>> {
@@ -151,16 +161,10 @@ fn leading_breaks(paragraph: &str) -> Option<Vec<&'static str>> {
                 continue;
             }
             (["w:p", "w:r"], "w:lastRenderedPageBreak") => {}
-            (["w:p", "w:r"], "w:br") => {
-                match attribute(&tag, "w:type")
-                    .and_then(|range| unescaped(paragraph, range))
-                    .as_deref()
-                {
-                    Some("page") => kinds.push("page"),
-                    Some("column") => kinds.push("column"),
-                    _ => break,
-                }
-            }
+            (["w:p", "w:r"], "w:br") => match break_kind(paragraph, &tag) {
+                Some(kind) => kinds.push(kind),
+                None => break,
+            },
             ([], _) => return None,
             _ => break,
         }
@@ -354,10 +358,7 @@ fn marks(xml: &str) -> Option<Marks> {
             offset += 1;
         }
         if own_run && tag.name == "w:br" {
-            match attribute(&tag, "w:type")
-                .and_then(|range| unescaped(xml, range))
-                .as_deref()
-            {
+            match break_kind(xml, &tag) {
                 Some("page") => marks.page_breaks += 1,
                 Some("column") => marks.column_breaks += 1,
                 _ => {}
@@ -999,6 +1000,15 @@ pub(crate) fn dropped_from_paragraph<'n>(
         .copied()
         .filter(|name| all(&after, name) < all(&before, name))
         .collect()
+}
+
+/// See [`super::s13::drops_markup`].
+pub(crate) fn drops_markup(source: &str, written: &str) -> bool {
+    let (before, after) = (story_counts(source).1, story_counts(written).1);
+    before.into_iter().any(|(name, (all, _))| {
+        !matches!(name, "w:r" | "w:rPr" | "w:t")
+            && after.get(name).is_none_or(|(written, _)| *written < all)
+    })
 }
 
 /// The name of the first element of `xml`, and how many of each element it holds, in all and
@@ -3108,6 +3118,20 @@ pub(super) fn bind_cells(
     wanted.next().is_none().then_some(())
 }
 
+/// Whether a splice of `part` copies every unusual spot or writes its paragraph from the model.
+fn keeps_unusual_spots(
+    spots: &UnusualSpots,
+    part: &S13SplicedPart,
+    patched: &BTreeMap<u32, String>,
+) -> bool {
+    let anchors = part.inserted.iter().map(|anchor| anchor.ordinal());
+    !patched.keys().any(|ordinal| spots.holds(*ordinal))
+        && spots.admits(
+            anchors.chain(part.removed.iter().copied()),
+            !part.table_patches.is_empty(),
+        )
+}
+
 fn splice_story_part_inner(
     source: &str,
     serialized: &str,
@@ -3117,11 +3141,12 @@ fn splice_story_part_inner(
     patched: &BTreeMap<u32, String>,
     options: SpliceOptions<'_>,
 ) -> Option<String> {
-    if !(if options.sections {
-        super::section_patch::splice_source(source).is_some()
+    let spots = if options.sections {
+        super::section_patch::unusual_spots_outside_sections(source)
     } else {
-        crate::xml::reads_as_written(source.as_bytes())
-    }) {
+        UnusualSpots::find(source)
+    };
+    if !keeps_unusual_spots(&spots?, part, patched) {
         return None;
     }
     let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
@@ -4039,11 +4064,11 @@ pub(crate) fn splice_source_direct(
     {
         return None;
     }
-    let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
-    let source: &str = &source;
-    if !crate::xml::reads_as_written(source.as_bytes()) {
+    if !keeps_unusual_spots(&UnusualSpots::find(source)?, part, patched) {
         return None;
     }
+    let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
+    let source: &str = &source;
     let inserted = placed(recorded, &part.inserted)?;
     let occurrences = paragraph_occurrences(source)?;
     let mut spans = BTreeMap::new();
@@ -6304,8 +6329,9 @@ mod tests {
         let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
         let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
         for source in [
-            body(&format!("{first}{second}<!-- note -->")),
-            body(&format!("{first}{second}<?pi x?>")),
+            body(&format!("{first}<!-- note -->{second}")),
+            body(&format!("{first}<?pi x?>{second}")),
+            body(&format!("<x:mark xmlns:x=\"urn:x\"/>{first}{second}")),
             body(&format!("{first}{second}")).replace("<w:t>A</w:t>", "<w:t>A & B</w:t>"),
         ] {
             assert!(!crate::xml::reads_as_written(source.as_bytes()));
@@ -6325,6 +6351,64 @@ mod tests {
                     ..Edit::default()
                 },
             );
+        }
+    }
+
+    #[test]
+    fn edits_away_from_unusual_xml_copy_it() {
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
+        let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
+        for (rest, model) in [
+            (format!("{second}<!-- note -->"), second),
+            (format!("{second}<?pi x?>"), second),
+            (format!("{second}<x:mark xmlns:x=\"urn:x\"/>"), second),
+            (
+                "<w:p kind=\"a\"><w:r><w:t>B</w:t></w:r></w:p>".to_owned(),
+                second,
+            ),
+            (
+                "<w:p><x:mark xmlns:x=\"urn:x\"/><w:r><w:t>B</w:t></w:r></w:p>".to_owned(),
+                second,
+            ),
+            (
+                "<w:p><w:r><w:t>B </w:t></w:r></w:p>".to_owned(),
+                "<w:p><w:r><w:t xml:space=\"preserve\">B </w:t></w:r></w:p>",
+            ),
+        ] {
+            let source = body(&format!("{first}{rest}"));
+            assert!(!crate::xml::reads_as_written(source.as_bytes()));
+            for (written, edit, start) in [
+                (
+                    vec![(Some(0), new), (Some(1), model)],
+                    Edit {
+                        changed: &[0],
+                        ..Edit::default()
+                    },
+                    new.to_owned(),
+                ),
+                (
+                    vec![(Some(0), first), (None, new), (Some(1), model)],
+                    Edit {
+                        inserted: &[S13SpliceAnchor::After(0)],
+                        ..Edit::default()
+                    },
+                    format!("{first}{new}"),
+                ),
+                (
+                    vec![(Some(1), model)],
+                    Edit {
+                        removed: &[0],
+                        ..Edit::default()
+                    },
+                    String::new(),
+                ),
+            ] {
+                assert_eq!(
+                    splice_written(&source, &written, edit, &[], ("", "")),
+                    Some(body(&format!("{start}{rest}")))
+                );
+            }
         }
     }
 
@@ -7202,6 +7286,20 @@ mod tests {
             splice(&nested, &[(0, unmodelled)], &[]),
             Some(nested.clone())
         );
+    }
+
+    #[test]
+    fn an_unprefixed_break_type_counts_as_the_break_the_model_holds() {
+        let edited = "<w:p><w:r><w:t>ax</w:t></w:r></w:p>";
+        for kind in ["page", "column"] {
+            let rest = format!("<w:p><w:r><w:br type=\"{kind}\"/><w:t>b</w:t></w:r></w:p>");
+            let model = rest.replace(" type", " w:type");
+            let source = body(&format!("<w:p><w:r><w:t>a</w:t></w:r></w:p>{rest}"));
+            assert_eq!(
+                splice(&source, &[(0, edited), (1, &model)], &[0]),
+                Some(body(&format!("{edited}{rest}")))
+            );
+        }
     }
 
     #[test]

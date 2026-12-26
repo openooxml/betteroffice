@@ -239,6 +239,65 @@ fn structural_and_formatting_edits_keep_unknown_markup() {
 }
 
 #[test]
+fn refuses_to_drop_what_unusual_xml_in_an_edited_paragraph_holds() {
+    let alpha = r#"<w:p w14:paraId="1A000001"><w:r><w:t>Alpha</w:t></w:r></w:p>"#;
+    let whole = Unsupported::WholePart {
+        part: "word/document.xml".to_owned(),
+    };
+    for content in [
+        "<!-- note --><w:r><w:t>Spot</w:t></w:r>",
+        "<?note text?><w:r><w:t>Spot</w:t></w:r>",
+        "<w:r><w:t>Sp<!-- note -->ot</w:t></w:r>",
+        "<w:r><w:t>Spot</w:t></w:r><w:r><w:t><![CDATA[data]]></w:t></w:r>",
+        r#"<w:r><w:t>Spot</w:t><x:mark xmlns:x="urn:x">data</x:mark></w:r>"#,
+        r#"<w:r><w:rPr><x:mark xmlns:x="urn:x"/></w:rPr><w:t>Spot</w:t></w:r>"#,
+        r#"<w:r kind="a"><w:rPr><w:fitText w:val="900" w:id="1"/></w:rPr><w:t>Spot</w:t></w:r>"#,
+    ] {
+        let holder = format!(r#"<w:p w14:paraId="1A000002">{content}</w:p>"#);
+        let source = package(&format!("{alpha}{holder}{UNTOUCHED}"));
+        let session = open(&source);
+        session
+            .insert_text("body", "1A000001", 1, "Q", None, None)
+            .unwrap();
+        assert_eq!(
+            document_xml(&save(&session).bytes),
+            document_xml(&source).replace("Alpha", "AQlpha")
+        );
+        session
+            .insert_text("body", "1A000002", 1, "Q", None, None)
+            .unwrap();
+        assert_eq!(refusal(&session), whole, "{content}");
+        if !content.contains("kind") {
+            let session = open(&source);
+            session
+                .merge_paragraphs("body", "1A000001", None, None)
+                .unwrap();
+            assert_eq!(refusal(&session), whole, "merged: {content}");
+        }
+    }
+    for (holder, written) in [
+        (
+            r#"<w:p w14:paraId="1A000002" kind="a"><w:r><w:t>Spot</w:t></w:r></w:p>"#,
+            "<w:t>SQpot</w:t>",
+        ),
+        (
+            r#"<w:p w14:paraId="1A000002"><w:r><w:t>Spot </w:t></w:r></w:p>"#,
+            r#"<w:t xml:space="preserve">SQpot </w:t>"#,
+        ),
+    ] {
+        let session = open(&package(&format!("{alpha}{holder}{UNTOUCHED}")));
+        session
+            .insert_text("body", "1A000002", 1, "Q", None, None)
+            .unwrap();
+        let xml = document_xml(&save(&session).bytes);
+        assert!(
+            xml.contains(written) && xml.contains(alpha) && xml.contains(UNTOUCHED),
+            "{xml}"
+        );
+    }
+}
+
+#[test]
 fn refuses_a_header_edit() {
     let session = open(&package(&body()));
     let header = session
@@ -1964,7 +2023,7 @@ fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
         )
     };
     let plain = r#"<w:p w14:paraId="1A000030"><w:r><w:t>Plain</w:t></w:r></w:p>"#;
-    for (space, expected_whole_part) in [("", true), (r#" xml:space="preserve""#, false)] {
+    for space in ["", r#" xml:space="preserve""#] {
         let begin = format!(
             r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText{space}> QUOTE </w:instrText></w:r></w:p>"#
         );
@@ -1984,19 +2043,10 @@ fn read1_n2_refuses_edits_across_nested_and_unclosed_fields() {
                         .unwrap();
                 }
                 let refused = refusal(&session);
-                if expected_whole_part {
-                    assert_eq!(
-                        refused,
-                        Unsupported::WholePart {
-                            part: "word/document.xml".to_owned()
-                        }
-                    );
-                } else {
-                    assert!(
-                        matches!(&refused, Unsupported::Paragraph { kind, .. } if kind == "spanningField"),
-                        "{refused:?} for {before}{plain}{after}, split: {split}"
-                    );
-                }
+                assert!(
+                    matches!(&refused, Unsupported::Paragraph { kind, .. } if kind == "spanningField"),
+                    "{refused:?} for {before}{plain}{after}, split: {split}"
+                );
             }
         }
     }

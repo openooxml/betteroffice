@@ -172,7 +172,8 @@ const ROUTES: Route[] = ['worker', 'loader'];
 let fixtureParts: Parts;
 let fixtureDoc: string;
 let font: Uint8Array;
-let opaque = '';
+/** A comment XML does not allow, so the save writes the whole body from the model. */
+const WHOLE_WRITE = '<!-- a--b -->';
 let startWorker: (clientId?: number) => InProcessResidentWorker;
 let clientId = 84100;
 
@@ -206,7 +207,7 @@ function built(paragraph: string, forced: boolean): Uint8Array {
   const finalSect = fixtureDoc.slice(fixtureDoc.lastIndexOf('<w:sectPr>'), fixtureDoc.lastIndexOf('</w:body>'));
   const body =
     `<w:p w14:paraId="00000001">${run('Intro')}</w:p>` +
-    (forced ? opaque : '') +
+    (forced ? WHOLE_WRITE : '') +
     `<w:p w14:paraId="${BREAK_ID}">${paragraph}</w:p>` +
     `<w:p w14:paraId="${NEXT_ID}">${run('End of section one')}</w:p>` +
     `<w:p w14:paraId="${OTHER_ID}">${run('Section two')}</w:p>`;
@@ -452,8 +453,6 @@ beforeAll(async () => {
   await preloadParseWasm(GEN('parse/docx_parse_bg.wasm'));
   fixtureParts = unzipContainer(new Uint8Array(readFileSync(FIXTURE_PATH)));
   fixtureDoc = dec.decode(fixtureParts[BODY_PART]!);
-  opaque = fixtureDoc.match(/<bofx:block\b[\s\S]*?<\/bofx:block>/)?.[0] ?? '';
-  if (!opaque) throw new Error('the fixture holds no opaque bofx:block');
   font = new Uint8Array(readFileSync(FONT_PATH));
   startWorker = await residentWorkerFactory();
 }, TIMEOUT);

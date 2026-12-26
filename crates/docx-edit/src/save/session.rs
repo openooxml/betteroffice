@@ -8,7 +8,8 @@ use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
 use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
+    ParagraphOccurrence, UnusualSpots, count_asides, holds_foreign_content, paragraph_occurrences,
+    patch_paragraph_ids,
 };
 use docx_parse::paragraph_patch::{InsertedTextV1, PatchErrorCode, UnitV1};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
@@ -133,7 +134,8 @@ pub enum Unsupported {
     Part {
         part: String,
     },
-    /// A body part the save would have to write whole rather than splice.
+    /// A body part the save would have to write whole rather than splice, or in which it would drop
+    /// markup of an edited paragraph that holds an XML comment, foreign element or the like.
     WholePart {
         part: String,
     },
@@ -536,6 +538,9 @@ impl EditingDoc {
         }
         let (insert, body) = InlineInsertion::recorded(self, paragraph, &proof, kind)?;
         let original = String::from_utf8(read_source_part(&index.bytes(), path).ok()?).ok()?;
+        if UnusualSpots::find(&original)?.holds(ordinal) {
+            return None;
+        }
         let candidates = insert.candidates(&original, ordinal, kind)?;
         refuse_written_source_fields_in_xml(
             &index,
@@ -3111,6 +3116,7 @@ fn keeps_body_source(
         .map(|key| written.seeded[key])
         .chain(written.removed.iter().copied())
         .collect();
+    let spots = UnusualSpots::find(original).unwrap_or_default();
     let mut edited_saved = BTreeSet::new();
     let mut ids = BTreeMap::new();
     for paragraph in &original_paragraphs {
@@ -3125,6 +3131,17 @@ fn keeps_body_source(
             let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved_paragraph.ordinal);
+                if spots.holds(ordinal) {
+                    let before = &original[paragraph.tag.start..];
+                    let after = &saved[saved_paragraph.tag.start..];
+                    let before = &before[element_span(before, &[])?];
+                    let after = &after[element_span(after, &[])?];
+                    if count_asides(after) < count_asides(before)
+                        || s13::drops_markup(before, after)
+                    {
+                        return Some(false);
+                    }
+                }
                 if let Some(&child) = written.property_children.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let after = &saved[saved_paragraph.tag.start..];
@@ -3136,6 +3153,12 @@ fn keeps_body_source(
                 }
             } else if paragraph.para_id != saved_paragraph.para_id {
                 ids.insert(ordinal, saved_paragraph.para_id.clone()?);
+            }
+        } else if spots.holds(ordinal) {
+            // Its text may have joined another paragraph, which the content would not follow.
+            let removed = &original[paragraph.tag.start..];
+            if holds_foreign_content(&removed[element_span(removed, &[])?]) {
+                return Some(false);
             }
         }
         while anchors

@@ -437,7 +437,7 @@ fn cell_format_preserves_row_ids_shading_and_borders() {
 }
 
 #[test]
-fn field_replace_with_a_cell_neighbour_edit_uses_the_base_story_fallback() {
+fn field_replace_with_an_unpreserved_instruction_patches_the_neighbour_cell() {
     let field = concat!(
         r#"<w:p w14:paraId="00000001"><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
         r#"<w:r><w:instrText> DATE </w:instrText></w:r>"#,
@@ -455,11 +455,15 @@ fn field_replace_with_a_cell_neighbour_edit_uses_the_base_story_fallback() {
         "content": [{"type": "run", "content": [{"type": "text", "text": "xyz"}]}]
     });
     model_text(model_cell(&mut model, 1), "uvw");
-    assert!(doc.paragraph_save_plan().spliced_parts.is_empty());
-    let (output, warnings) = save_with_base_fallback(&xml, &doc, model);
-    assert!(warnings.is_empty(), "{warnings:?}");
+    let legacy = &doc.paragraph_save_plan().spliced_parts[0].legacy_paragraphs;
+    assert_eq!(legacy.iter().map(|p| p.ordinal).collect::<Vec<_>>(), [0]);
+    let (output, warnings) = save(&xml, &doc, model);
+    assert_eq!(
+        warnings,
+        [r#"DOCX_MINIMAL_PATCH replace counts {"ambiguous":1}"#]
+    );
     assert!(output.contains(r#"<w:p w14:paraId="00000001"><w:r><w:t>xyz</w:t></w:r></w:p>"#));
-    assert!(output.contains(r#"<w:p w14:paraId="00000002"><w:r><w:t>uvw</w:t></w:r></w:p>"#));
+    assert!(output.contains(&paragraph(2, "uvw")), "{output}");
     assert!(!output.contains("fldChar"), "{output}");
     assert!(output.contains(r#"<w:tblCaption w:val="caption"/>"#));
 }

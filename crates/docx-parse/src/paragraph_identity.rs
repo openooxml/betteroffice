@@ -552,6 +552,94 @@ fn table_sequence_tag(path: &[&str], name: &str, declares: bool) -> bool {
     }
 }
 
+/// Which paragraphs of a part hold or adjoin XML that a save may copy but not edit, such as a
+/// comment, an element of another namespace or a `w:t` with an outer space Word drops.
+#[derive(Clone, Debug, Default)]
+pub struct UnusualSpots {
+    inside: BTreeSet<u32>,
+    beside: BTreeSet<u32>,
+    outside: bool,
+}
+
+impl UnusualSpots {
+    /// `None` when no byte of `xml` can be kept, because the parser does not read it as written.
+    pub fn find(xml: &str) -> Option<Self> {
+        let spots = crate::xml::unusual_spots(xml.as_bytes())?;
+        let mut found = Self::default();
+        if spots.is_empty() {
+            return Some(found);
+        }
+        // Each paragraph outside any other, with the ordinals of those in it.
+        let mut paragraphs: Vec<(Range<usize>, Range<u32>)> = Vec::new();
+        let (mut depth, mut count) = (0usize, 0u32);
+        for tag in tags(xml)?.into_iter().filter(|tag| tag.name == "w:p") {
+            if tag.end {
+                depth = depth.checked_sub(1)?;
+            } else {
+                if depth == 0 {
+                    paragraphs.push((tag.range.clone(), count..count));
+                }
+                count += 1;
+                depth += usize::from(!tag.empty);
+            }
+            let (span, ordinals) = paragraphs.last_mut()?;
+            span.end = tag.range.end;
+            ordinals.end = count;
+        }
+        // Indices into `paragraphs`, so that many spots at one paragraph add its ordinals once.
+        let (mut inside, mut beside) = (BTreeSet::new(), BTreeSet::new());
+        for spot in spots {
+            let next = paragraphs.partition_point(|(span, _)| span.start <= spot);
+            let before = next.checked_sub(1);
+            if let Some(at) = before.filter(|at| paragraphs[*at].0.contains(&spot)) {
+                inside.insert(at);
+            } else {
+                found.outside = true;
+                beside.extend(before);
+                beside.extend((next < paragraphs.len()).then_some(next));
+            }
+        }
+        let ordinals = |held: BTreeSet<usize>| {
+            held.into_iter()
+                .flat_map(|at| paragraphs[at].1.clone())
+                .collect()
+        };
+        found.inside = ordinals(inside);
+        found.beside = ordinals(beside);
+        Some(found)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inside.is_empty() && !self.outside
+    }
+
+    /// Whether the paragraph holds such a spot, so an edit of it is written from the model.
+    pub fn holds(&self, ordinal: u32) -> bool {
+        self.inside.contains(&ordinal)
+    }
+
+    /// Whether a save that removes the paragraphs `moved` or inserts others next to them, and
+    /// patches tables if `tables`, leaves the surroundings of every spot between paragraphs alone.
+    pub fn admits(&self, moved: impl IntoIterator<Item = u32>, tables: bool) -> bool {
+        !(tables && self.outside)
+            && !moved
+                .into_iter()
+                .any(|ordinal| self.beside.contains(&ordinal))
+    }
+}
+
+/// How many comments, processing instructions and CDATA sections `xml` holds, where
+/// [`UnusualSpots::find`] accepts it: none of them holds a `<` then.
+pub fn count_asides(xml: &str) -> usize {
+    xml.matches("<!").count() + xml.matches("<?").count()
+}
+
+/// Whether `xml` holds one of [`count_asides`] or an element outside the `w` prefix.
+pub fn holds_foreign_content(xml: &str) -> bool {
+    count_asides(xml) > 0
+        || tags(xml).is_none_or(|tags| tags.iter().any(|tag| !tag.name.starts_with("w:")))
+}
+
 /// Unnested tables outside drawings, textboxes and content controls, merged and
 /// offset cells included: their rows are patched by position, not by grid shape.
 pub fn simple_table_spans(xml: &str) -> Option<Vec<Range<usize>>> {
@@ -776,6 +864,60 @@ mod tests {
              xmlns:mc='{MC_NAMESPACE}' xmlns:x='urn:x' xmlns:alias='{W}' xmlns:q='{strict}'>\
              <w:body>{body}</w:body></w:document>"
         )
+    }
+
+    #[test]
+    fn unusual_spots_name_the_paragraphs_that_hold_or_adjoin_them() {
+        let plain = "<w:p/>";
+        let boxed = "<w:p kind='a'><w:r><w:txbxContent><w:p/></w:txbxContent></w:r></w:p>";
+        for (body, inside, beside) in [
+            (format!("{plain}{TABLE}"), vec![], vec![]),
+            (format!("{plain}{boxed}{plain}"), vec![1, 2], vec![]),
+            (
+                format!("{plain}{plain}<!--c-->{plain}{plain}"),
+                vec![],
+                vec![1, 2],
+            ),
+            (format!("{boxed}<?pi x?>{plain}"), vec![0, 1], vec![0, 1, 2]),
+            (
+                TABLE.replace("<w:p/>", "<w:p/><!--c--><w:p/><w:p/>"),
+                vec![],
+                vec![0, 1],
+            ),
+            (
+                format!("{plain}<x:b>{plain}{plain}{plain}</x:b>{plain}"),
+                vec![],
+                vec![0, 1, 3, 4],
+            ),
+        ] {
+            let spots = UnusualSpots::find(&body_document(&body)).unwrap();
+            assert_eq!(spots.inside, BTreeSet::from_iter(inside), "{body}");
+            assert_eq!(spots.beside, BTreeSet::from_iter(beside), "{body}");
+        }
+        for body in ["<w:p>&nbsp;</w:p>", "<w:p>a & b</w:p>", "<!-- <w:p/> -->"] {
+            assert!(UnusualSpots::find(&body_document(body)).is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn many_unusual_spots_at_many_nested_paragraphs_are_found_in_linear_time() {
+        const COUNT: usize = 20_000;
+        let nested = format!(
+            "<w:p><w:r><w:txbxContent>{}</w:txbxContent></w:r></w:p>",
+            "<w:p/>".repeat(COUNT)
+        );
+        let comments = "<!---->".repeat(COUNT);
+        for body in [
+            nested.replace("</w:r></w:p>", &format!("</w:r>{comments}</w:p>")),
+            format!("{nested}{comments}"),
+        ] {
+            let xml = body_document(&body);
+            let started = std::time::Instant::now();
+            let spots = UnusualSpots::find(&xml).unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(spots.inside.len() + spots.beside.len(), COUNT + 1);
+            assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
+        }
     }
 
     fn check_tables(xml: &str, expected: &[(u32, u32)]) {

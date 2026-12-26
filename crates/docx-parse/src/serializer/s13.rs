@@ -4907,6 +4907,11 @@ fn next_markup(bytes: &[u8], from: usize) -> Option<Markup> {
     Some(Markup { start, end, kind })
 }
 
+/// Whether `written` holds fewer of any element than `source`, runs and their text aside.
+pub fn drops_markup(source: &str, written: &str) -> bool {
+    super::splice::drops_markup(source, written)
+}
+
 /// The byte span of the element `path` reaches by element-child ordinals from the root element
 /// of `xml`, found lexically so the bytes around it can be kept exactly.
 pub fn element_span(xml: &str, path: &[u32]) -> Option<std::ops::Range<usize>> {
