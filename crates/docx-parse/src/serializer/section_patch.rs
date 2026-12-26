@@ -232,12 +232,21 @@ pub(super) fn keep_paragraph_section(
         &mut ParseBudget::new(&limits),
     )
     .ok()?;
-    if parse_section_properties(Some(parsed.root()?)) != *properties {
+    if !describes(properties, parse_section_properties(Some(parsed.root()?))) {
         return None;
     }
     let mut kept = replacement.to_owned();
     kept.replace_range(target.span.clone(), raw);
     Some(kept)
+}
+
+/// Whether `properties` are those of an authored section. Different even pages count only when
+/// the section itself holds them, since they are saved in the settings part.
+fn describes(properties: &SectionProperties, mut authored: SectionProperties) -> bool {
+    if authored.even_and_odd_headers.is_none() {
+        authored.even_and_odd_headers = properties.even_and_odd_headers;
+    }
+    authored == *properties
 }
 
 fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> {
@@ -395,7 +404,7 @@ fn loses_closing_section(
         &mut ParseBudget::new(&limits),
     )
     .ok()?;
-    if parse_section_properties(Some(parsed.root()?)) != *properties {
+    if !describes(properties, parse_section_properties(Some(parsed.root()?))) {
         return None;
     }
     let current = nodes(written, &BTreeMap::new())?;

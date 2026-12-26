@@ -21,6 +21,18 @@ function headerFooterSaveEntries(
     : [];
 }
 
+/** States different even pages, a setting of the whole document, when no section does. */
+function withStatedEvenPages({ document, settings }: Document['package']): Document['package']['document'] {
+  const states = (blocks: BlockContent[]): boolean => blocks.some(block =>
+    block.type === 'paragraph' ? block.sectionProperties?.evenAndOddHeaders !== undefined
+      : block.type === 'blockSdt' && states(block.content));
+  if (!settings || document.finalSectionProperties?.evenAndOddHeaders !== undefined || states(document.content)) return document;
+  return {
+    ...document,
+    finalSectionProperties: { ...document.finalSectionProperties, evenAndOddHeaders: settings.evenAndOddHeaders === true },
+  };
+}
+
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -59,7 +71,7 @@ export async function writeDocumentWithRustOrdinals(
   const pkg = document.package;
   const request = {
     determinism: fixed,
-    document: pkg.document,
+    document: withStatedEvenPages(pkg),
     headerEntries: headerFooterSaveEntries(pkg.headers),
     footerEntries: headerFooterSaveEntries(pkg.footers),
     footnotes: pkg.footnotes ?? [],
