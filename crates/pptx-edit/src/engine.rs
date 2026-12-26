@@ -1029,6 +1029,15 @@ impl Document {
         )
     }
 
+    pub fn set_slide_size_json(&self, args: &str) -> Result<String, EngineError> {
+        let size: crate::SlideSize = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_size(&local_context(), size)
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn comments_json(&self) -> Result<String, EngineError> {
         json(self.session.comments().map_err(message_error)?)
     }

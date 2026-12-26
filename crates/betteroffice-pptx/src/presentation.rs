@@ -17,10 +17,10 @@ use pptx_edit::{
     FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
-    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot,
-    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextParagraphDraft,
-    TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode,
-    UpdateEvent, UpdateSubscription, ValidationOutcome,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSize,
+    SlideSizeReceipt, StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition,
+    TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle, TextStylePatch,
+    TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -631,6 +631,16 @@ impl Presentation {
     /// Sets a slide's speaker notes; empty text clears them.
     pub fn set_slide_notes(&self, context: &EditCtx, slide_id: &str, text: &str) -> Result<()> {
         Ok(self.session.set_slide_notes(context, slide_id, text)?)
+    }
+
+    /// The width and height of every slide, in EMU.
+    pub fn slide_size(&self) -> Result<SlideSize> {
+        Ok(self.session.slide_size()?)
+    }
+
+    /// Changes the size of every slide; shapes keep their position and size.
+    pub fn set_slide_size(&self, context: &EditCtx, size: SlideSize) -> Result<SlideSizeReceipt> {
+        Ok(self.session.set_slide_size(context, size)?)
     }
 
     /// Replaces the slide's background; `None` clears the declaration so the

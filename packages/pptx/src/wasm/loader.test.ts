@@ -1717,3 +1717,26 @@ test('adds native lines and dashed/arrowed strokes with zero-axis resize, propos
     } finally { reopened.dispose(); }
   } finally { source.dispose(); }
 });
+
+test('a new slide size reaches the layout, survives saving, and undoes', () => {
+  const source = openPresentation(fixture, { clientId: 9306 });
+  try {
+    const before = source.snapshot();
+    const wide = source.layoutSlide(0);
+    const size = { width: before.widthEmu, height: before.heightEmu };
+    expect(source.setSlideSize(9_144_000, 9_144_000)).toEqual({ before: size, after: { width: 9_144_000, height: 9_144_000 } });
+    const square = source.layoutSlide(0);
+    expect(square.width).toBe(square.height);
+    expect(source.snapshot().slides).toEqual(before.slides);
+    const reopened = openPresentation(source.save(), { clientId: 9307 });
+    try {
+      expect(reopened.snapshot()).toMatchObject({ widthEmu: 9_144_000, heightEmu: 9_144_000 });
+    } finally { reopened.dispose(); }
+    expect(source.historyStep('undo')).toMatchObject({ applied: true, deckSizeChanged: true });
+    expect(source.snapshot()).toEqual(before);
+    expect(source.layoutSlide(0)).toEqual(wide);
+    source.redo();
+    expect(source.snapshot().widthEmu).toBe(9_144_000);
+    expect(() => source.setSlideSize(1, 9_144_000)).toThrow('914400 to 51206400');
+  } finally { source.dispose(); }
+});

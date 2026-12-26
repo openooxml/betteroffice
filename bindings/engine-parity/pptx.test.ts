@@ -485,6 +485,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.setCommentStatusJson(json({ commentId: seededComment(doc), resolved: true })),
   },
   { method: 'PptxDocument.removeCommentJson', mutates: true, call: ({ doc }) => removeSeededComment(doc) },
+  { method: 'PptxDocument.setSlideSizeJson', mutates: true, call: ({ doc }) => doc.setSlideSizeJson(json({ width: 9_144_000, height: 6_858_000 })) },
   defineRow({
     method: 'PptxDocument.setCommentFlavorJson',
     mutates: true,

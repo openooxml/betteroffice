@@ -314,7 +314,9 @@ fn deck_write(
         };
         slides.push(write);
     }
+    let slide_size = (current.width_emu, current.height_emu);
     Ok(DeckWrite {
+        slide_size: (slide_size != (baseline.width_emu, baseline.height_emu)).then_some(slide_size),
         slides,
         comments: comments_write(current, baseline, package, copy_origins),
         notes: notes_write(current, baseline),

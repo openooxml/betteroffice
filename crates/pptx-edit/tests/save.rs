@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use pptx_edit::{
     CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditError, EditFailureCode, EditRequest,
-    PresetShapeDraft, ShapeDraft, ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, TextStyle,
-    TextStylePatch,
+    PresetShapeDraft, ShapeDraft, ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, SlideSize,
+    TextStyle, TextStylePatch,
 };
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -1163,4 +1163,167 @@ fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
             .and_then(|ph| ph.placeholder_type.as_deref()),
         Some("title")
     );
+}
+
+const PRESENTATION: &str = "ppt/presentation.xml";
+const STANDARD: SlideSize = SlideSize {
+    width: 9_144_000,
+    height: 6_858_000,
+};
+
+fn presentation_xml(bytes: &[u8]) -> String {
+    String::from_utf8(parts(bytes)[PRESENTATION].clone()).unwrap()
+}
+
+fn with_presentation(edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let (_, xml) = entries
+        .iter_mut()
+        .find(|(path, _)| path == PRESENTATION)
+        .unwrap();
+    *xml = edit(std::str::from_utf8(xml).unwrap()).into_bytes();
+    ooxml_opc::rezip_parts(&entries).unwrap()
+}
+
+#[test]
+fn a_new_slide_size_changes_only_the_size_element() {
+    let source = with_presentation(|xml| {
+        xml.replace(
+            r#"<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>"#,
+            "<!-- size -->\n  <p:sldSz  cy='6858000' cx='12192000' type='custom' />",
+        )
+    });
+    for (size, expected) in [
+        (
+            (9_144_000, 6_858_000),
+            "cy='6858000' cx='9144000' type='screen4x3' />",
+        ),
+        (
+            (6_858_000, 9_906_000),
+            "cy='9906000' cx='6858000' type='A4' />",
+        ),
+        ((914_400, 51_206_400), "cy='51206400' cx='914400' />"),
+    ] {
+        let session = DeckSession::open(&source, 7).unwrap();
+        let size = SlideSize {
+            width: size.0,
+            height: size.1,
+        };
+        let before = session.snapshot().unwrap();
+        let receipt = session.set_slide_size(&context(), size).unwrap();
+        assert_eq!(receipt.before.width, 12_192_000);
+        assert_eq!(receipt.after, size);
+        let saved = session.save().unwrap();
+        let mut wanted = parts(&source);
+        let xml = presentation_xml(&source)
+            .replace("cy='6858000' cx='12192000' type='custom' />", expected);
+        wanted.insert(PRESENTATION.to_owned(), xml.into_bytes());
+        assert_eq!(parts(&saved), wanted);
+        let reopened = DeckSession::open(&saved, 8).unwrap();
+        assert_eq!(reopened.slide_size().unwrap(), size);
+        assert_eq!(reopened.snapshot().unwrap().slides, before.slides);
+    }
+}
+
+#[test]
+fn a_missing_slide_size_is_added_in_schema_order() {
+    let source = with_presentation(|xml| {
+        xml.replace(
+            r#"<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>"#,
+            "",
+        )
+    });
+    let session = DeckSession::open(&source, 7).unwrap();
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    let xml = presentation_xml(&session.save().unwrap());
+    assert!(xml.contains("</p:sldIdLst><p:sldSz "));
+    assert_eq!(xml.matches("sldSz").count(), 1);
+    assert_eq!(reopen(&session).slide_size().unwrap(), STANDARD);
+}
+
+#[test]
+fn a_slide_size_undoes_syncs_and_saves_with_new_slides() {
+    let session = open_fixture();
+    let before = session.snapshot().unwrap();
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    let epoch = session.version();
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    assert_eq!(session.version(), epoch);
+    let changed = session.snapshot().unwrap();
+    assert!(session.undo());
+    assert!(!session.can_undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+    assert!(session.redo());
+    assert_eq!(session.snapshot().unwrap(), changed);
+
+    let replica =
+        DeckSession::open_from_update_with_source(&session.encode_state_as_update_v1(), FIXTURE, 9)
+            .unwrap();
+    assert_eq!(replica.slide_size().unwrap(), STANDARD);
+    assert_eq!(
+        parts(&replica.save().unwrap()),
+        parts(&session.save().unwrap())
+    );
+
+    session.insert_slide(&context(), 1, None).unwrap();
+    let reopened = reopen(&session);
+    assert_eq!(reopened.slide_size().unwrap(), STANDARD);
+    assert_eq!(
+        reopened.snapshot().unwrap().slides.len(),
+        before.slides.len() + 1
+    );
+}
+
+#[test]
+fn slide_sizes_outside_the_schema_range_are_refused() {
+    let session = open_fixture();
+    for (width, height) in [(914_399, 6_858_000), (9_144_000, 51_206_401), (-1, 0)] {
+        assert!(matches!(
+            session.set_slide_size(&context(), SlideSize { width, height }),
+            Err(EditError::InvalidSlideSize { .. })
+        ));
+    }
+    let peer = open_fixture();
+    {
+        let mut txn = peer.yrs_doc().transact_mut();
+        let meta = txn.get_map("pptx:meta").unwrap();
+        meta.insert(&mut txn, "widthEmu", 5_f64);
+    }
+    let before = session.snapshot().unwrap();
+    assert!(
+        session
+            .apply_update_v1(&peer.encode_state_as_update_v1())
+            .is_err()
+    );
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn default_placeholders_follow_the_edited_slide_size() {
+    let layout = "ppt/slideLayouts/slideLayout1.xml";
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    for (path, xml) in &mut entries {
+        if path == layout {
+            *xml = br#"<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp></p:spTree></p:cSld></p:sldLayout>"#.to_vec();
+        } else if path.starts_with("ppt/slideMasters/slideMaster") {
+            let master = String::from_utf8(xml.clone()).unwrap();
+            *xml = master.replace("<p:ph ", "<p:unplaced ").into_bytes();
+        }
+    }
+    let source = ooxml_opc::rezip_parts(&entries).unwrap();
+    let session = DeckSession::open(&source, 7).unwrap();
+    let title_width = |index: u32| {
+        session
+            .insert_slide_with_placeholders(&context(), index, Some(layout))
+            .unwrap();
+        let slides = session.snapshot().unwrap().slides;
+        slides[index as usize].shapes[0].width
+    };
+    let wide = title_width(0);
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    let standard = title_width(1);
+    assert!(standard < STANDARD.width);
+    assert_eq!(wide * 9_144, standard * 12_192);
 }

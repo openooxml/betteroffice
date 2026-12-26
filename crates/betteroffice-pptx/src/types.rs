@@ -25,11 +25,12 @@ pub use pptx_edit::{
     PictureDraft, PresetShapeDraft, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
     ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt, SlideDateText,
-    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot,
-    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode,
-    TextInsets, TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch,
-    TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
-    UpdateOrigin, UpdateSubscription,
+    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSize,
+    SlideSizeReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth, TableEdit,
+    TableInsertPosition, TableReceipt, TextAutofitMode, TextInsets, TextParagraphDraft,
+    TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch, TextStyle, TextStylePatch,
+    TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
+    UpdateSubscription,
 };
 pub use pptx_edit::{
     Proposal, ProposalAcceptance, ProposalChange, ProposalChangeKind, ProposalEdit, ProposalError,
