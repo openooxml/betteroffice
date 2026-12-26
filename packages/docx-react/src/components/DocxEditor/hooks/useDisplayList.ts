@@ -1695,11 +1695,13 @@ export function useRustDisplayList(
                     digest: source.digest,
                     ...(source.generation !== undefined ? { generation: String(source.generation) } : {}),
                     heapLimitBytes: workerHeapLimitRef.current,
+                    localizedNormalName: hostEngine.localizedNormalName,
                   })
                 : owner.client
                     .openPreview(source.bytes, source.previewBlocks, {
                       heapLimitBytes: workerHeapLimitRef.current,
                       paragraphBudget: source.previewParagraphBudget,
+                      localizedNormalName: hostEngine.localizedNormalName,
                     })
                     .then((opened) => {
                       if (!opened) throw new WorkerPreviewRefusedError();

@@ -944,3 +944,91 @@ fn ensured_list_attributes_are_written_with_nested_keys_sorted() {
     assert!(json.contains(r#""listDef":{"key":""#), "{json}");
     assert!(json.contains(r#""numPr":{"ilvl":"#), "{json}");
 }
+
+#[test]
+fn later_edits_keep_the_imported_localized_size() {
+    let styles = format!(
+        r#"<w:styles {NS}><w:style w:type="paragraph" w:styleId="Base" w:default="1"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Alternate"><w:name w:val="Normalny"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/></w:style></w:styles>"#
+    );
+    let bytes = Package::new("<w:p/>")
+        .part("styles.xml", "rIdStyles", "styles", "styles", &styles)
+        .bytes();
+    let session = core(1);
+    docx_parse::styles::with_localized_normal_name("Normalny", || {
+        session.seed_from_docx(&bytes, None)
+    })
+    .unwrap();
+    docx_parse::styles::with_localized_normal_name("", || {
+        let resolver = session.paragraph_style_resolver().unwrap();
+        assert_eq!(
+            resolver.as_ref().unwrap().run_attrs(Some("Child"), None)["fontSize"]["size"].as_f64(),
+            Some(20.)
+        );
+    });
+}
+
+#[test]
+fn a_session_materializes_with_the_localized_normal_name_of_its_opening() {
+    let styles = format!(
+        r#"<w:styles {NS}><w:style w:type="paragraph" w:styleId="Base" w:default="1"><w:name w:val="Normal"/><w:rPr><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Local"><w:name w:val="Normalny"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+    );
+    let bytes = Package::new("<w:p/>")
+        .part("styles.xml", "rIdStyles", "styles", "styles", &styles)
+        .bytes();
+    let session = core(1);
+    docx_parse::styles::with_localized_normal_name("Normalny", || {
+        session.seed_from_docx(&bytes, None)
+    })
+    .unwrap();
+    let materialized: Value =
+        serde_json::from_str(&session.materialize_docx().unwrap().unwrap()).unwrap();
+    assert_eq!(
+        materialized["document"]["package"]["styles"]["styles"][0]["rPr"]["fontSize"].as_f64(),
+        Some(20.)
+    );
+}
+
+#[test]
+fn a_session_opens_previews_materializes_and_saves_with_its_localized_normal_name() {
+    let styles = format!(
+        r#"<w:styles {NS}><w:style w:type="paragraph" w:styleId="Base" w:default="1"><w:name w:val="Normal"/><w:rPr><w:sz w:val="40"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Local"><w:name w:val="Normalny"/><w:rPr><w:sz w:val="20"/></w:rPr></w:style></w:styles>"#
+    );
+    let bytes = Package::new("<w:p><w:r><w:t>One</w:t></w:r></w:p>")
+        .part("styles.xml", "rIdStyles", "styles", "styles", &styles)
+        .bytes();
+    let normal_size = |json: &str| {
+        let host: Value = serde_json::from_str(json).unwrap();
+        let envelope = host.get("envelope").unwrap_or(&host);
+        envelope["document"]["package"]["styles"]["styles"][0]["rPr"]["fontSize"].as_f64()
+    };
+    let named = |name: Option<&str>| {
+        let session = core(1);
+        if let Some(name) = name {
+            session.set_localized_normal_name(name);
+        }
+        session
+    };
+    for (name, size) in [
+        (Some("Normalny"), 20.),
+        (Some("Standard"), 40.),
+        (None, 40.),
+    ] {
+        let preview = named(name).open_docx_preview(&bytes, 5).unwrap().unwrap();
+        assert_eq!(normal_size(&preview), Some(size));
+        let session = named(name);
+        let host = session.seed_from_docx(&bytes, None).unwrap();
+        assert_eq!(normal_size(&host), Some(size));
+        let materialized = session.materialize_docx().unwrap().unwrap();
+        assert_eq!(normal_size(&materialized), Some(size));
+        let saved = session.save_docx(&Default::default()).unwrap();
+        let styles_part = |bytes: &[u8]| {
+            let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+            parts
+                .into_iter()
+                .find(|(name, _)| name == "word/styles.xml")
+                .unwrap()
+                .1
+        };
+        assert_eq!(styles_part(&saved.bytes), styles_part(&bytes));
+    }
+}

@@ -1308,6 +1308,12 @@ export class EditSession {
      */
     set_local_lowering(enabled: boolean): void;
     /**
+     * The exact name of the localized Normal style whose font size this
+     * session's documents take over; an empty one turns that off. Set it
+     * before opening.
+     */
+    set_localized_normal_name(name: string): void;
+    /**
      * Whether [`EditSession::open_docx`] seeds images as `media:{n}` tokens,
      * which only a replica opened from the same package resolves, instead of
      * `data:` URLs. Off by default.
@@ -2172,6 +2178,7 @@ export interface InitOutput {
     readonly editsession_set_image_geometry: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_set_image_geometry_at: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
     readonly editsession_set_local_lowering: (a: number, b: number) => void;
+    readonly editsession_set_localized_normal_name: (a: number, b: number, c: number) => void;
     readonly editsession_set_media_tokens: (a: number, b: number) => void;
     readonly editsession_set_paragraph_attr: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly editsession_set_paragraph_attrs: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number];

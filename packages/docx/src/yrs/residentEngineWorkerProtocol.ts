@@ -313,6 +313,8 @@ export type DocxEngineWorkerRequest =
       /** The package's SHA-256, when the caller already took it. */
       digest?: string;
       generation?: string;
+      /** The localized Normal style whose font size the document takes over. */
+      localizedNormalName?: string;
       /** The most the worker's editing core may allocate at once. */
       heapLimitBytes?: number;
       /**

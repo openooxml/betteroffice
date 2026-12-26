@@ -892,6 +892,8 @@ export interface YrsTableInheritance {
 export interface YrsSession extends CollaborationReplica {
     /** The yrs client id this replica writes with. */
     readonly clientId: number;
+    /** See {@link CreateYrsSessionOptions.localizedNormalName}. @internal */
+    readonly localizedNormalName?: string;
     /** Register raw sfnt bytes in the session's measurement/display font store. */
     registerFont(bytes: Uint8Array): number;
     /** Replaces a registered font's outlines with a face whose other tables are unchanged; throws, leaving it as it was, for other bytes. */
@@ -1570,6 +1572,11 @@ export interface CreateYrsSessionOptions {
      * 32-bit id, yjs-style.
      */
     clientId?: number;
+    /**
+     * The exact name of the localized Normal style, such as `Normalny`, whose
+     * font size the opened document's built-in Normal takes over. Off by default.
+     */
+    localizedNormalName?: string;
 }
 /**
  * Creates a yrs editing replica. The first call dynamically imports the edit

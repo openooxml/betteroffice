@@ -19,6 +19,8 @@ export type DocxSourceOpenRequest = ({
         paragraphBudget?: number;
     };
     mediaTokens?: boolean;
+    /** The localized Normal style whose font size a document opened from `bytes` takes over. */
+    localizedNormalName?: string;
     heapLimitBytes?: number;
     generation?: string;
     digest?: string;

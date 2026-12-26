@@ -3769,6 +3769,13 @@ impl EditSession {
         Ok(())
     }
 
+    #[napi(catch_unwind, js_name = "set_localized_normal_name")]
+    pub fn set_localized_normal_name(&self, env: Env, name: String) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?.set_localized_normal_name(&name);
+        Ok(())
+    }
+
     #[napi(catch_unwind, js_name = "set_paragraph_attr")]
     pub fn set_paragraph_attr(
         &self,

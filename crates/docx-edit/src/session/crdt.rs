@@ -202,6 +202,13 @@ impl EditSessionCore {
         self.media_tokens.set(enabled);
     }
 
+    /// The exact name of the localized Normal style whose font size this
+    /// session's documents take over; an empty one turns that off. Set it
+    /// before opening.
+    pub fn set_localized_normal_name(&self, name: &str) {
+        self.localized_normal.replace(Some(name.to_owned()));
+    }
+
     /// The digests mapping the `data:` URLs this replica seeded to
     /// `media:{n}` tokens, for [`EditSessionCore::load_media_sources`]; empty
     /// when it seeded none.

@@ -1108,6 +1108,8 @@ export interface YrsTableInheritance {
 export interface YrsSession extends CollaborationReplica {
   /** The yrs client id this replica writes with. */
   readonly clientId: number;
+  /** See {@link CreateYrsSessionOptions.localizedNormalName}. @internal */
+  readonly localizedNormalName?: string;
 
   // -- resident layout engine (same wasm instance as EditingDoc) --
 
@@ -1853,6 +1855,11 @@ export interface CreateYrsSessionOptions {
    * 32-bit id, yjs-style.
    */
   clientId?: number;
+  /**
+   * The exact name of the localized Normal style, such as `Normalny`, whose
+   * font size the opened document's built-in Normal takes over. Off by default.
+   */
+  localizedNormalName?: string;
 }
 
 /**
@@ -1864,7 +1871,13 @@ export async function createYrsSession(options?: CreateYrsSessionOptions): Promi
   const clientId = requireUnreservedClientId(options?.clientId ?? randomClientId());
   const wasm = await import('./wasm/index');
   await wasm.preloadEditWasm();
-  return wrapSession(wasm.createEditSession(clientId), clientId, undefined, () => import('./renderPng'));
+  return wrapSession(
+    wasm.createEditSession(clientId),
+    clientId,
+    undefined,
+    () => import('./renderPng'),
+    options?.localizedNormalName
+  );
 }
 export type { DocxEngineWorkerSourceOpened } from './residentSourceWorkerClient';
 export { decodeFontFace } from '../wasm/fontDecoder';
