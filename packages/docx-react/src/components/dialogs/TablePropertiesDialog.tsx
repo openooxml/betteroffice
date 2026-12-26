@@ -26,6 +26,8 @@ export interface TableProperties {
 export interface TableSizes extends Pick<DocxTableValue, 'rowHeight' | 'rowCantSplit' | 'columnWidth'> {
   /** Height an automatic row is shown at. */
   shownRowHeight?: number;
+  /** The minimum height that keeps an automatic row as high as it is shown. */
+  keptRowHeight?: number;
 }
 
 /** The sizes changed in the dialog. */
@@ -40,13 +42,20 @@ const MIN_COLUMN_TWIPS = 300;
 
 function sizeFields(sizes: TableSizes | undefined) {
   const height = sizes?.rowHeight;
-  const own = typeof height !== 'object' ? null : 'exact' in height ? height.exact : height.atLeast;
   return {
-    heightRule: own === null ? 'auto' : 'exact' in (height as object) ? 'exact' : 'atLeast',
-    height: Math.round(own ?? sizes?.shownRowHeight ?? 0),
+    heightRule: typeof height !== 'object' ? 'auto' : 'exact' in height ? 'exact' : 'atLeast',
+    height: null as number | null,
     cantSplit: sizes?.rowCantSplit === true,
     columnWidth: Math.round(sizes?.columnWidth ?? 0),
   };
+}
+
+/** The height a row starts from under `rule`, until one is typed. */
+function startHeight(sizes: TableSizes | undefined, rule: string) {
+  const height = sizes?.rowHeight;
+  const own = typeof height !== 'object' ? null : 'exact' in height ? height.exact : height.atLeast;
+  const kept = rule === 'atLeast' ? sizes?.keptRowHeight : undefined;
+  return Math.round(own ?? kept ?? sizes?.shownRowHeight ?? 0);
 }
 
 export interface TablePropertiesDialogProps {
@@ -159,14 +168,15 @@ export function TablePropertiesDialog({
   const id = useId();
   const [sizes, setSizes] = useState(() => sizeFields(currentSizes));
   const opened = sizeFields(currentSizes);
+  const start = startHeight(currentSizes, sizes.heightRule);
+  const height = sizes.height ?? start;
   const heightChanged =
-    sizes.heightRule !== opened.heightRule ||
-    (sizes.heightRule !== 'auto' && sizes.height !== opened.height);
+    sizes.heightRule !== opened.heightRule || (sizes.heightRule !== 'auto' && height !== start);
   const columnChanged = sizes.columnWidth !== opened.columnWidth;
   const within = (value: number, min: number) =>
     Number.isInteger(value) && value >= min && value <= MAX_TWIPS;
   const invalidHeight =
-    heightChanged && sizes.heightRule !== 'auto' && !within(sizes.height, MIN_ROW_TWIPS);
+    heightChanged && sizes.heightRule !== 'auto' && !within(height, MIN_ROW_TWIPS);
   const invalidColumn = columnChanged && !within(sizes.columnWidth, MIN_COLUMN_TWIPS);
 
   useEffect(() => {
@@ -200,8 +210,8 @@ export function TablePropertiesDialog({
         sizes.heightRule === 'auto'
           ? 'auto'
           : sizes.heightRule === 'exact'
-            ? { exact: sizes.height }
-            : { atLeast: sizes.height };
+            ? { exact: height }
+            : { atLeast: height };
     }
     if (sizes.cantSplit !== opened.cantSplit) rows.cantSplit = sizes.cantSplit;
     const change: TableSizeChange = {
@@ -319,7 +329,7 @@ export function TablePropertiesDialog({
                   <option value="exact">{t('dialogs.tableProperties.heightRules.exact')}</option>
                 </select>
                 {sizes.heightRule !== 'auto' &&
-                  twipsInput(t('tableAdvanced.height'), sizes.height, MIN_ROW_TWIPS, invalidHeight, (height) =>
+                  twipsInput(t('tableAdvanced.height'), height, MIN_ROW_TWIPS, invalidHeight, (height) =>
                     setSizes({ ...sizes, height })
                   )}
               </div>

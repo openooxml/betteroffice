@@ -115,6 +115,8 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   openTableProperties?(initialProps: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null },
     apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }, change?: TableSizeChange) => Promise<DocxCommandResult>,
     sizes: TableSizes): void;
+  /** A size command, or a change applied in Table properties, was refused and changed nothing. */
+  onTableChangeRefused?(): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -610,11 +612,11 @@ export function createPeerlessShellController(initial: Options) {
           case 'distributeRows': case 'columnWidth': case 'distributeColumns': {
             const originBinding = binding;
             const shown = await selectedShownTable();
-            if ('ok' in shown) return shown;
-            return unlessPending(originBinding, await submit({ kind: 'setTableProperties', payload: key === 'distributeRows'
+            if ('ok' in shown) return tellRefused(shown);
+            return tellRefused(unlessPending(originBinding, await submit({ kind: 'setTableProperties', payload: key === 'distributeRows'
               ? { op: 'equalRows', ...shown.at }
               : { op: 'columnWidth', ...shown.at, patch: { width: key === 'distributeColumns' ? 'equal'
-                : Math.round((args as Extract<DocxCommandArgs['tableAction'], { type: 'columnWidth' }>).width) } } }));
+                : Math.round((args as Extract<DocxCommandArgs['tableAction'], { type: 'columnWidth' }>).width) } } })));
           }
           case 'openTableProperties': {
             if (!options.openTableProperties) break;
@@ -623,23 +625,25 @@ export function createPeerlessShellController(initial: Options) {
             if (!selected) return { ok: false, failure: { code: 'command-failed', message: 'Table selection is unavailable.' } };
             const originBinding = binding;
             const originMode = mode();
+            await tableShown();
+            if (binding !== originBinding) return tableNotShown(originBinding);
             const opened = await query({ kind: 'properties', target: { kind: 'tableSelection', selection: selected } });
-            const shown = await shownTable(opened.version);
             if (binding !== originBinding) return { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
             if (mode() !== originMode || !sameSelection(selected, snapshot.view?.workerSelection)) {
               return { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } };
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            const { rowHeight, rowCantSplit, columnWidth } = snapshot.view?.editState?.tableContext ?? {};
-            options.openTableProperties(opened.value.properties, (props, change) => deferred.complete(async () => {
-              if (change?.columnWidth !== undefined && !shown && !await shownTable(opened.version)) return tableNotShown(originBinding);
+            const { rowHeight, rowCantSplit } = snapshot.view?.editState?.tableContext ?? {};
+            const shownRowHeight = snapshot.view?.geometry?.documentVersion === opened.version ? paintedRowHeight(snapshot.view) : undefined;
+            options.openTableProperties(opened.value.properties, async (props, change) => tellRefused(await deferred.complete(async () => {
+              if (change?.columnWidth !== undefined && !await tableShown()) return tableNotShown(originBinding);
               const at = { expectVersion: opened.version, selection: captured };
               return unlessPending(originBinding, await applyQuery(opened, { kind: 'setTableProperties', payload: !change ? { op: 'patch', patch: props, ...at }
                 : { op: 'format', ...at, patch: { table: props, ...(change.rows ? { rows: change.rows } : {}),
                   ...(change.columnWidth === undefined ? {} : { columnWidth: { width: change.columnWidth } }) } } }));
-            }), { rowHeight, rowCantSplit, columnWidth,
-              shownRowHeight: shown?.rowHeight });
+            })), { rowHeight, rowCantSplit, columnWidth: opened.value.shownColumnWidth,
+              shownRowHeight, keptRowHeight: opened.value.keptRowHeight });
             return { ok: true, status: 'opened' };
           }
           default: break;
@@ -1142,17 +1146,17 @@ export function createPeerlessShellController(initial: Options) {
     ? { code: 'command-failed', message: 'The table is not laid out yet.' } : { code: 'document-replaced', message: 'Document was replaced.' } });
   const unlessPending = (origin: PeerlessEditSessionBinding | null, result: DocxCommandResult) =>
     result.ok || result.failure.message !== 'layout-pending' ? result : tableNotShown(origin);
-  /**
-   * The height the selected row is shown at, or null when the current document is not laid out in time.
-   * Empty when the document is no longer at `version`.
-   */
-  const shownTable = (version?: string) => whenLayout(geometryMatchesDocument, TABLE_LAYOUT_WAIT_MS).then(
-    (view) => version === undefined || view.geometry?.documentVersion === version ? { rowHeight: paintedRowHeight(view) } : {}, () => null);
+  const tellRefused = (result: DocxCommandResult) => {
+    if (!result.ok && result.failure.code !== 'document-replaced') options.onTableChangeRefused?.();
+    return result;
+  };
+  /** Whether the current document is laid out in time. */
+  const tableShown = () => whenLayout(geometryMatchesDocument, TABLE_LAYOUT_WAIT_MS).then(() => true, () => false);
   /** The selection once its table is laid out, or a failure when another cell is selected meanwhile. */
   const selectedShownTable = async () => {
     const originBinding = binding;
     const before = snapshot.view?.workerSelection;
-    if (!await shownTable()) return tableNotShown(originBinding);
+    if (!await tableShown()) return tableNotShown(originBinding);
     const selection = snapshot.view?.workerSelection;
     if (before && !sameParagraphs(before, selection)) {
       return { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } } satisfies DocxCommandResult;

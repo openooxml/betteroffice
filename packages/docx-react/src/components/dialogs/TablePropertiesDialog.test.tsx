@@ -39,6 +39,21 @@ test('only changed sizes are applied, and a new column width decides the table w
   expect(onApply.mock.lastCall).toEqual([{ justification: 'center' }, { rows: { cantSplit: true }, columnWidth: 2268 }]);
 });
 
+test('an automatic row starts a minimum from the height that keeps it as it is, and an exact one from the shown height', () => {
+  const { view, onApply, button, change } = open({ rowHeight: 'auto', shownRowHeight: 826, keptRowHeight: 426 });
+  const height = () => (view.getByLabelText('Height') as HTMLInputElement).value;
+  change('Row height', 'atLeast');
+  expect(height()).toBe('426');
+  change('Row height', 'exact');
+  expect(height()).toBe('826');
+  change('Row height', 'atLeast');
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[table, { rows: { height: { atLeast: 426 } } }]]);
+  change('Height', '500');
+  change('Row height', 'exact');
+  expect(height()).toBe('500');
+});
+
 test('an automatic row starts from the height it is shown at, and sizes out of range are refused', () => {
   const { view, onApply, button, change } = open({ rowHeight: 'auto', shownRowHeight: 415, columnWidth: 1701 });
   expect(view.queryByLabelText('Height')).toBeNull();

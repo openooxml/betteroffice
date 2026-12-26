@@ -1046,25 +1046,31 @@ test('table properties apply sizes together with the table settings', async () =
   viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection });
   const openTableProperties = mock((_initial: unknown, _apply: (props: unknown, change?: unknown) => Promise<unknown>, _sizes: unknown) => {});
   read.mockImplementation(async () => ({ status: 'ok', version: 'native', value: { version: 'native', paragraphs: [] } }));
-  const readAt = mock(async () => ({ status: 'ok', version: 'native', value: { kind: 'table', properties: { justification: 'center' } } }));
-  controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1, openTableProperties } as never);
+  const readAt = mock(async () => ({ status: 'ok', version: 'native', value: { kind: 'table', properties: { justification: 'center' }, shownColumnWidth: 4680, keptRowHeight: 200 } }));
+  const onTableChangeRefused = mock(() => {});
+  controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1, openTableProperties, onTableChangeRefused } as never);
   expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
   const [, apply, sizes] = openTableProperties.mock.calls[0]!;
-  expect(sizes).toEqual({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 2000, shownRowHeight: 300 });
+  expect(sizes).toEqual({ rowHeight: { atLeast: 400 }, rowCantSplit: true, columnWidth: 4680, shownRowHeight: 300, keptRowHeight: 200 });
   expect(await apply({ justification: 'left' }, { rows: { cantSplit: false }, columnWidth: 1500 })).toMatchObject({ ok: true });
   expect((submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent)).toEqual([{ kind: 'setTableProperties', payload: {
     op: 'format', patch: { table: { justification: 'left' }, rows: { cantSplit: false }, columnWidth: { width: 1500 } },
     expectVersion: 'native', selection } }]);
+  expect(onTableChangeRefused).not.toHaveBeenCalled();
 
   submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'layout-pending' }) } }));
   for (const action of [{ type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }] as const) {
     expect(await controller.commands.store.execute('tableAction', action))
       .toMatchObject({ ok: false, failure: { message: 'The table is not laid out yet.' } });
   }
+  expect(onTableChangeRefused).toHaveBeenCalledTimes(3);
+  await controller.commands.store.execute('tableAction', { type: 'openTableProperties' });
+  expect(await openTableProperties.mock.calls[1]![1]({}, { columnWidth: 1500 })).toMatchObject({ ok: false });
+  expect(onTableChangeRefused).toHaveBeenCalledTimes(4);
 
   show('changed while opening');
   expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
-  expect((openTableProperties.mock.calls[1]![2] as { shownRowHeight?: number }).shownRowHeight).toBeUndefined();
+  expect((openTableProperties.mock.calls[2]![2] as { shownRowHeight?: number }).shownRowHeight).toBeUndefined();
 });
 
 test('table structure gates follow last row and column, merge selection and suggesting mode', async () => {

@@ -750,6 +750,7 @@
     "linkRemoved": "Linket er fjernet",
     "linkCopied": "Linket er kopieret til udklipsholderen",
     "pasteFailed": "Indsættelsen kunne ikke gennemføres. Der er ikke ændret noget.",
+    "tableChangeFailed": "Tabelændringen kunne ikke gennemføres. Der er ikke ændret noget.",
     "cutRefused": "Markeringen indeholder objekter, der ikke kan klippes. Der er ikke ændret noget.",
     "failedToSave": "Dokumentet kunne ikke gemmes",
     "documentInput": "Dokumentinput",
