@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "Style de paragraphe",
     "fontFamily": "Police",
+    "insertEquation": "Insérer une équation",
     "imageWrap": "Habillage du texte",
     "editingMode": "Mode d’édition",
     "review": "Révision",

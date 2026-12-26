@@ -11,6 +11,7 @@ import type { createStyleResolver } from '@betteroffice/docx/styles';
 import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/document';
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
 import {
+  equationRefusal,
   sameYrsSelection,
   type YrsChangeTarget,
   type YrsRevisionInfo,
@@ -704,6 +705,14 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           const { rows, columns } = args as DocxCommandArgs['insertTable'];
           return executed(editor?.command({ type: 'insertTable', rows, columns }) ?? false);
         }
+        case 'insertEquation':
+          try {
+            return executed(editor?.command({ type: 'insertEquation', ...(args as DocxCommandArgs['insertEquation']) }) ?? false);
+          } catch (error) {
+            const message = equationRefusal(error);
+            if (message === null) throw error;
+            return { ok: false, failure: { code: 'invalid-arguments', message } };
+          }
         case 'insertPageBreak':
           return executed(editor?.command({ type: 'insertPageBreak' }) ?? false);
         case 'insertSectionBreakNextPage':

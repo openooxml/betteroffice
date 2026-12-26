@@ -357,6 +357,8 @@ function validArgs<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K] | un
         (value.columns as number) >= 1 &&
         (value.columns as number) <= MAX_TABLE_COLUMNS
       );
+    case 'insertEquation':
+      return isRecord(value) && nonEmpty(value.omml);
     case 'imageWrap':
       return isRecord(value) && typeof value.wrap === 'string' && IMAGE_WRAPS.has(value.wrap);
     case 'imageTransform':
@@ -599,6 +601,8 @@ function evaluate<K extends DocxCommandId>(
     case 'insertLink':
     case 'insertImage':
       return { gate: bodyGate(env) };
+    case 'insertEquation':
+      return { gate: textGate(env) };
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':

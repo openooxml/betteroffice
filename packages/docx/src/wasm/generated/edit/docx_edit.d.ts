@@ -607,6 +607,12 @@ export class EditSession {
      */
     insert_column(at_json: string, after: boolean): string;
     /**
+     * Puts an equation, given as OMML, in place of a range; an equation in the range is replaced.
+     * The receipt is that of `insert_image`. Errors, before anything changes, when the OMML is
+     * not valid.
+     */
+    insert_equation(story: string, start_para: string, start_offset: number, end_para: string, end_offset: number, omml: string, author_name?: string | null, author_date?: string | null): string;
+    /**
      * Inserts one inline image embed at `(story, para_id, offset)`.
      * The embed occupies one story unit. Receipt:
      * `{"revisionId": string|null, "range"}`, the range being where the image
@@ -2047,6 +2053,7 @@ export interface InitOutput {
     readonly editsession_headings_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_history_stories: (a: number) => [number, number];
     readonly editsession_insert_column: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly editsession_insert_equation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_insert_image: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
     readonly editsession_insert_line_break: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly editsession_insert_page_break: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];

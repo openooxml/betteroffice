@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "Gaya paragraf",
     "fontFamily": "Font",
+    "insertEquation": "Sisipkan persamaan",
     "imageWrap": "Lipat Teks",
     "editingMode": "Mode pengeditan",
     "review": "Tinjau",

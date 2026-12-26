@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "Kiểu đoạn văn",
     "fontFamily": "Phông chữ",
+    "insertEquation": "Chèn phương trình",
     "imageWrap": "Bao quanh văn bản",
     "editingMode": "Chế độ chỉnh sửa",
     "review": "Xem xét",

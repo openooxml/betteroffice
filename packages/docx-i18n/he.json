@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "סגנון פסקה",
     "fontFamily": "גופן",
+    "insertEquation": "הוספת משוואה",
     "imageWrap": "גלישת טקסט",
     "editingMode": "מצב עריכה",
     "review": "סקירה",

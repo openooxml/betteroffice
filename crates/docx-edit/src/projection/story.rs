@@ -3,7 +3,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::BlockContent;
-use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_digest};
+use docx_parse::inline::{
+    ComplexField, InlineNode, MathEquation, MathType, Run, RunContent, field_run_digest,
+};
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
 use docx_parse::serializer::xml_writer::js_number;
@@ -650,6 +652,25 @@ fn lower_items(
                         }
                         Lowered::Inline(source.into_iter().collect())
                     }
+                    Lowered::Deferred
+                        if context.native_save && story.id == "body" && kind == "math" =>
+                    {
+                        let Some(equation) = equation(payload) else {
+                            story.defer_here(hook.family(), kind);
+                            index += 1;
+                            continue;
+                        };
+                        if let Some((node_type, info)) = tracked_mark(context, story, item) {
+                            content.push(ParagraphContent::Tracked(TrackedInline {
+                                node_type: node_type.to_owned(),
+                                info,
+                                content: vec![equation],
+                            }));
+                            index += 1;
+                            continue;
+                        }
+                        Lowered::Inline(vec![ParagraphContent::Inline(equation)])
+                    }
                     Lowered::Deferred => {
                         let mut source = fallback.take(story, hook.family(), kind, payload);
                         if kind == "noteRef"
@@ -679,8 +700,8 @@ fn lower_items(
     Ok(content)
 }
 
-/// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
-/// a deletion inside an insertion is deferred.
+/// The wrapper type and info of a segment's insertion or deletion, when nothing else marks it; a
+/// deletion inside an insertion is deferred, and so is text that was tracked in the file.
 fn tracked_mark(
     context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
@@ -697,7 +718,10 @@ fn tracked_mark(
         _ => return None,
     };
     let stamp = item.attributes.get(key);
-    if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
+    if context.save_revision_ids.is_some()
+        && matches!(item.content, SegmentContent::Text(_))
+        && !markers_dispatch::is_session_revision(stamp)
+    {
         return None;
     }
     if key == "ins" && has_mark(item, "del") {
@@ -785,6 +809,21 @@ fn native_inline(
         }
         _ => None,
     }
+}
+
+/// The equation an embed holds whole; `None` when its `m` prefix is not the usual one.
+fn equation(payload: &Attrs) -> Option<InlineNode> {
+    let omml = attr_string(payload, "ommlXml").filter(|omml| omml.starts_with("<m:oMath"))?;
+    Some(InlineNode::Math(MathEquation {
+        node_type: MathType::MathEquation,
+        display: attr_string(payload, "display")
+            .unwrap_or("inline")
+            .to_owned(),
+        omml_xml: omml.to_owned(),
+        plain_text: attr_string(payload, "plainText")
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
+    }))
 }
 
 fn can_replay_field_run(field: &ComplexField) -> bool {

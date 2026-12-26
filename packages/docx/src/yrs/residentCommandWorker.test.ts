@@ -6147,3 +6147,80 @@ test('worker command sessions name OffscreenCanvas when the runtime lacks it', a
   const factory = await residentWorkerFactory({ offscreenCanvas: undefined });
   await expect(openWorker({ factory })).rejects.toThrow('DOCX worker editing paints frames and needs OffscreenCanvas');
 }, TIMEOUT);
+
+const EQUATION = '<m:oMath><m:f><m:num><m:r><m:t>q</m:t></m:r></m:num><m:den><m:r><m:t>7</m:t></m:r></m:den></m:f></m:oMath>';
+const equationsOf = (xml: string) => [...xml.matchAll(/<m:oMath(?:Para)? xmlns:m=[\s\S]*?<\/m:oMath>(?:<\/m:oMathPara>)?/g)].map(([math]) => math.replace(/ xmlns:m="[^"]*"/, ''));
+
+for (const story of ['body', 'header'] as const) {
+  test(`an equation in the ${story} replaces the selection, is drawn at once, undoes, redoes and saves`, async () => {
+    const { client, engine, initial } = await openWorker({ headersFooters: true });
+    try {
+      let version = 0, seq = 0;
+      let frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+      const edit = async (command: string, payload: object = {}, status = 'applied') => {
+        const receipt = await client.edit(intent(++seq, version, command, payload as never));
+        expect(receipt.outcomes[0]?.status).toBe(status as never);
+        version = receipt.version;
+        if (receipt.frame) frame = applyFrameDeltaOwned(frame, decodeFrameDelta(receipt.frame.payload.frame));
+        return receipt;
+      };
+      if (story === 'header') await edit('openPart', { kind: 'header', section: 'final', page: 0, expectVersion: initial.frame.payload.documentVersion! }, 'noop');
+      const typed = await edit('insertText', { text: 'old' });
+      const { story: at, paraId, offset } = typed.selection!.focus;
+      const select = (from: number, to: number) => edit('select', { selection: { anchor: { story: at, paraId, offset: from }, focus: { story: at, paraId, offset: to } } }, 'noop');
+      await select(offset - 3, offset);
+      const placed = await edit('insertEquation', { omml: EQUATION });
+      expect(placed.selection!.focus).toMatchObject({ story: at, offset: offset - 2 });
+      const drawn = () => frame.displayList.pages[0]!.primitives.flatMap(primitive =>
+        primitive.kind === 'text' || primitive.kind === 'glyphRun' ? [primitive.text] : []);
+      const headerDrawn = () => JSON.stringify(frame.displayList);
+      const shows = (text: string) => story === 'body' ? drawn().includes(text) : headerDrawn().includes(`"text":"${text}"`);
+      expect([shows('q'), shows('7')]).toEqual([true, true]);
+      const xml = async () => {
+        const files = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+        return new TextDecoder().decode(files[story === 'body' ? 'word/document.xml' : Object.keys(files).find(name => /^word\/header/.test(name))!]!);
+      };
+      expect(equationsOf(await xml())).toEqual([EQUATION]);
+
+      const display = `<m:oMathPara>${EQUATION.replaceAll('q', 'z')}</m:oMathPara>`;
+      await select(offset - 3, offset - 2);
+      await edit('insertEquation', { omml: display });
+      expect([shows('q'), shows('z')]).toEqual([false, true]);
+      expect(equationsOf(await xml())).toEqual([display]);
+      await edit('undo');
+      expect(equationsOf(await xml())).toEqual([EQUATION]);
+      await edit('undo');
+      expect(await xml()).toContain('old');
+      expect(equationsOf(await xml())).toEqual([]);
+      await edit('redo'); await edit('redo');
+      expect(equationsOf(await xml())).toEqual([display]);
+      const reopened = await parseDocx((await client.save({ comments: [] })).bytes);
+      const content = story === 'body' ? reopened.package.document.content : [...reopened.package.headers!.values()];
+      expect(JSON.stringify(content).match(/"mathEquation"/g)).toHaveLength(1);
+
+      const before = engine.storySegments(at);
+      await select(offset - 3, offset - 2);
+      const refused = await client.edit(intent(++seq, version, 'insertEquation', { omml: '<m:oMath><w:p/></m:oMath>' }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: expect.stringMatching(/^invalid equation: w:p/) });
+      expect(engine.storySegments(at)).toEqual(before);
+      expect((await client.edit(intent(++seq, version, 'insertEquation', { omml: 1 } as never))).outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+}
+
+test('a suggested equation saves as an insertion beside the struck-out text', async () => {
+  const { client, point } = await openWorker();
+  try {
+    const receipt = await client.edit(intent(1, 0, 'insertEquation', {
+      selection: { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 2 } }, omml: EQUATION,
+      suggesting: { name: 'Reviewer', date: '2026-01-01T00:00:00Z' },
+    }));
+    expect(receipt.outcomes[0]?.status).toBe('applied');
+    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
+    expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><w:ins [^>]*><m:oMath [\s\S]*?<\/m:oMath><\/w:ins>/);
+    const reopened = await parseDocx((await client.save({ comments: [] })).bytes);
+    expect(reopened.package.document.content[0]).toMatchObject({ content: expect.arrayContaining([
+      expect.objectContaining({ type: 'insertion', content: [expect.objectContaining({ type: 'mathEquation', display: 'inline' })] }),
+    ]) });
+  } finally { client.destroy(); }
+}, TIMEOUT);

@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "단락 스타일",
     "fontFamily": "글꼴",
+    "insertEquation": "수식 삽입",
     "imageWrap": "텍스트 줄 바꿈",
     "editingMode": "편집 모드",
     "review": "검토",

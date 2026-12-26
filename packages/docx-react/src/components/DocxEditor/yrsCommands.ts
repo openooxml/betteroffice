@@ -33,6 +33,7 @@ export type YrsEditorCommand =
       action: 'rotateCW' | 'rotateCCW' | 'flipH' | 'flipV';
     }
   | { type: 'insertImage'; image: Readonly<Record<string, unknown>> }
+  | { type: 'insertEquation'; omml: string }
   | {
       type: 'contentControlValue';
       pmPos: number;

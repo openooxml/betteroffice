@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "Стиль абзаца",
     "fontFamily": "Шрифт",
+    "insertEquation": "Вставить уравнение",
     "imageWrap": "Обтекание текстом",
     "editingMode": "Режим редактирования",
     "review": "Рецензирование",

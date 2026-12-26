@@ -133,6 +133,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
+export { equationRefusal } from './equationRefusal';
 export * from './clipboardFragment';
 export * from './stories';
 export type { DocxResolvedPointPosition } from './pointPosition';
@@ -1452,6 +1453,11 @@ export interface YrsSession extends CollaborationReplica {
   /** Inserts paragraph-break-free text. Suggesting mode mints a revision. */
   insertText(at: YrsLoc, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
   insertLineBreak(at: YrsLoc, suggesting?: YrsAuthor): YrsReplaceReceipt;
+  /**
+   * Puts an equation in place of a range, inline from `m:oMath` or on its own line from
+   * `m:oMathPara`. Invalid OMML throws before anything changes.
+   */
+  insertEquation(range: YrsStoryRange, omml: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
   /**
    * Deletes a range (plain) or marks it as a suggested deletion (suggesting).
    * A range spanning paragraphs also merges them (pilcrow-as-character).

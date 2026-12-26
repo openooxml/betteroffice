@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
+    "insertEquation": "Denklem ekle",
     "imageWrap": "Metin Kaydırma",
     "editingMode": "Düzenleme modu",
     "review": "Gözden Geçir",

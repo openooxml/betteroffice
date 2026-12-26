@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "段落樣式",
     "fontFamily": "字型",
+    "insertEquation": "插入方程式",
     "imageWrap": "文繞圖",
     "editingMode": "編輯模式",
     "review": "檢閱",

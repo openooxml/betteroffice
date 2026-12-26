@@ -1484,6 +1484,7 @@ fn serialize_tracked_change(
                     context.deletion = false;
                     result?
                 }
+                InlineNode::Math(math) => serialize_math(math)?,
                 InlineNode::Tracked(_) if item.has_tracked_control(false, true) => {
                     serialize_inline_node(item, context)?
                 }

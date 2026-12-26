@@ -832,6 +832,7 @@
   "commands": {
     "paragraphStyle": "نمط الفقرة",
     "fontFamily": "الخط",
+    "insertEquation": "إدراج معادلة",
     "imageWrap": "التفاف النص",
     "editingMode": "وضع التحرير",
     "review": "مراجعة",
