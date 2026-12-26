@@ -5239,12 +5239,24 @@ pub fn equal_row_heights(
         .collect();
     let grid = crate::table_grid::resolve_cell_grid(table);
     let (top_border, bottom_border) = outer_border_heights(table, &grid);
+    // Both the grid and the selected indices are in row order. A merge can start above
+    // the selection, and overlapping spans can end in a different order than they start.
+    let mut spans = grid.iter().filter(|cell| cell.row_span > 1).peekable();
+    let mut merged_until = 0;
     let shared: Vec<Option<(f64, f64)>> = chosen
         .iter()
         .map(|&index| {
-            (!nested)
-                .then(|| padding_shared_by_a_minimum(table, extent, index))
-                .flatten()
+            let row = &table.rows[index];
+            if nested || row.height_rule.as_deref() != Some("auto") || row.height.is_none() {
+                return None;
+            }
+            while let Some(cell) = spans.next_if(|cell| cell.row_index <= index) {
+                merged_until = merged_until.max(cell.row_index + cell.row_span);
+            }
+            if index < merged_until {
+                return None;
+            }
+            padding_shared_by_a_minimum(table, extent, index)
         })
         .collect();
     let around = |index: usize, padding: f64| {
@@ -5311,23 +5323,10 @@ fn padding_shared_by_a_minimum(
     index: usize,
 ) -> Option<(f64, f64)> {
     let row = &table.rows[index];
-    let spans = |cell: &crate::types::TableCell| cell.row_span.unwrap_or(1.0).max(1.0) as usize;
-    let merged = table.rows[..index]
-        .iter()
-        .enumerate()
-        .any(|(above, row)| row.cells.iter().any(|cell| above + spans(cell) > index))
-        || row
-            .cells
-            .iter()
-            .any(|cell| spans(cell) > 1 || cell.merge_continuation == Some(true));
-    if row.height_rule.as_deref() != Some("auto")
-        || row.height.is_none()
-        || merged
-        || row
-            .cells
-            .iter()
-            .any(|cell| !matches!(cell.text_direction.as_deref(), None | Some("lr" | "lrTb")))
-    {
+    if row.cells.iter().any(|cell| {
+        cell.merge_continuation == Some(true)
+            || !matches!(cell.text_direction.as_deref(), None | Some("lr" | "lrTb"))
+    }) {
         return None;
     }
     let (top, bottom) = row
@@ -8355,6 +8354,28 @@ mod tests {
             let layout = crate::compute_layout_input(&mut input).unwrap();
             assert_eq!(layout.pages.len(), 1, "spans {spans:?}");
         }
+    }
+
+    #[test]
+    fn equal_rows_account_for_merges_starting_above_the_selection() {
+        let padded = |id: &str, top: usize, bottom: usize| {
+            json!({
+                "id":id, "padding":{"top":top,"bottom":bottom,"left":0,"right":0},"blocks":[]
+            })
+        };
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id":"table", "columnWidths":[100,100,100],
+            "rows":[
+                {"id":0,"cells":[{"id":"merge","rowSpan":2,"blocks":[]}]},
+                {"id":1,"heightRule":"auto","height":40,"cells":[padded("a",10,0),padded("b",0,10)]},
+                {"id":2,"heightRule":"auto","height":40,"cells":[padded("c",10,0),padded("d",0,10)]}
+            ]
+        })).unwrap();
+        let mut extent = measure_table(&mut table, 300.0, &MeasurementConfig::default()).unwrap();
+        extent.rows[1].height = 100.0;
+        let equal = equal_row_heights(&table, &extent, 1, 2, false);
+        assert_eq!(equal[0].height, Some(90.0));
+        assert_eq!(equal[1].height, Some(80.0));
     }
 
     #[test]
