@@ -37,6 +37,7 @@
     "@betteroffice/fonts": "workspace:^"
   },
   "devDependencies": {
+    "@betteroffice/shared": "workspace:*",
     "@types/bun": "^1.4.2",
     "@types/node": "^26.0.0",
     "tsup": "^8.5.1",

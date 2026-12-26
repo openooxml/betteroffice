@@ -1,4 +1,4 @@
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import type { YrsCellLoc, YrsLoc, YrsStoryRange, YrsTableRange } from './index';
 import { cellSelectionContainsCaret, cellSelectionRanges } from './cellSelectionFormatting';
 import type { DocxCommandSelection, DocxWorkerCommandEngine } from './residentCommandProtocol';

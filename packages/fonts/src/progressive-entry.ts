@@ -1,7 +1,7 @@
 import { readFontAsset } from './asset';
 import type { FontDecoder } from './decode';
 import { openProgressiveFace, type ProgressiveFontFace, type SliceLocation } from './progressive';
-import type { FontCdnReporter } from '../../../shared/fontCdnDiagnostics';
+import type { FontCdnReporter } from '@betteroffice/shared/fontCdnDiagnostics';
 
 export { readFontAsset } from './asset';
 export {

@@ -1,5 +1,5 @@
 export { CollaborationControls } from "./CollaborationControls";
-export { createRoomTransport } from "../../../../shared/editor-host/collaboration/createRoomTransport";
+export { createRoomTransport } from "@betteroffice/shared/editor-host/collaboration/createRoomTransport";
 export {
   COLLAB_RELAY_ORIGIN,
   useCollabRoom,
@@ -15,4 +15,4 @@ export type {
   CollaborationStatus,
   CollaborationTransport,
   CollaborationTransportEvent,
-} from "../../../../shared/editor-host/collaboration/types";
+} from "@betteroffice/shared/editor-host/collaboration/types";

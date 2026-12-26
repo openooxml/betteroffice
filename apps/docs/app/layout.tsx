@@ -3,8 +3,8 @@ import './global.css';
 import type { Metadata, Viewport } from 'next';
 import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
-import { SiteHeader, SiteFooter } from '../../../shared/site/chrome';
-import { btnPrimary } from '../../../shared/site/classes';
+import { SiteHeader, SiteFooter } from '@betteroffice/shared/site/chrome';
+import { btnPrimary } from '@betteroffice/shared/site/classes';
 import { appName, siteUrl } from '@/lib/shared';
 
 export const metadata: Metadata = {

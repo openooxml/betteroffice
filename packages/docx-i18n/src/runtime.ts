@@ -21,7 +21,7 @@
  */
 
 import type { LocaleStrings, TranslationKey } from './index';
-import { createT as createSharedT, deepMerge as mergeDeep } from '../../../shared/i18n/runtime';
+import { createT as createSharedT, deepMerge as mergeDeep } from '@betteroffice/shared/i18n/runtime';
 
 /**
  * Deep-merge a partial locale over a base locale. Null leaves in the

@@ -1,5 +1,5 @@
-import type { XlsxPaintFont, XlsxSessionPaintPixels, XlsxSessionPaintRequest } from '../../../../shared/office-session/xlsxSessionPaint';
-import { cellScriptFamilies, type ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
+import type { XlsxPaintFont, XlsxSessionPaintPixels, XlsxSessionPaintRequest } from '@betteroffice/shared/office-session/xlsxSessionPaint';
+import { cellScriptFamilies, type ScriptFontDisplayList } from '@betteroffice/shared/office-session/xlsxScriptFonts';
 import type { DisplayList, TextCmd } from '../display-list/types';
 import { paintDisplayList } from '../render/canvas2d';
 import { createSheetPictures } from '../render/pictures';

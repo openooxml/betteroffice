@@ -1,6 +1,6 @@
-import { MAX_AWARENESS_PAYLOAD_BYTES } from "../../../../shared/collaboration-limits";
+import { MAX_AWARENESS_PAYLOAD_BYTES } from "@betteroffice/shared/collaboration-limits";
 
-export { MAX_AWARENESS_PAYLOAD_BYTES, MAX_COLLABORATION_FRAME_BYTES } from "../../../../shared/collaboration-limits";
+export { MAX_AWARENESS_PAYLOAD_BYTES, MAX_COLLABORATION_FRAME_BYTES } from "@betteroffice/shared/collaboration-limits";
 
 export const TOP_LEVEL_SYNC = 0;
 export const TOP_LEVEL_AWARENESS = 1;

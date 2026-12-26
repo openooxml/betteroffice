@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { DefaultFontFace, DefaultFontInstallRequest } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontFace, DefaultFontInstallRequest } from '@betteroffice/shared/pptxDefaultFonts';
 import { createCommandFontInstallation } from './commandFontInstallation';
 
 test('browser installation preserves coverage kinds and acknowledges only installed indices', async () => {

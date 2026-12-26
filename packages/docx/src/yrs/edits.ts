@@ -16,14 +16,14 @@ import type {
   OperationFailure,
   OperationRefusal,
   ValidationSuccess,
-} from '../../../../shared/host-contracts/edits';
+} from '@betteroffice/shared/host-contracts/edits';
 
 export type {
   EditSuccess,
   OperationFailure,
   OperationRefusal,
   ValidationSuccess,
-} from '../../../../shared/host-contracts/edits';
+} from '@betteroffice/shared/host-contracts/edits';
 
 import type { DocxContentControlSelector } from './contentControls';
 import type { DocxAnchor } from './readTypes';

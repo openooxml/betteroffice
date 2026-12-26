@@ -14,7 +14,7 @@
  * ```
  */
 import type { LocaleStrings, TFunction, TranslationKey } from './index';
-import { createT as createSharedT, deepMerge as mergeDeep } from '../../../shared/i18n/runtime';
+import { createT as createSharedT, deepMerge as mergeDeep } from '@betteroffice/shared/i18n/runtime';
 
 export type { TFunction };
 

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
-import { parseLargeSet } from '../../shared/large-set';
+import { parseLargeSet } from '@betteroffice/shared/large-set';
 import { mergeReports } from './merge.mjs';
 import { parseCompactNumbered } from './numbered-data.mjs';
 import { compactNumbered, numberReport } from './numbered.mjs';

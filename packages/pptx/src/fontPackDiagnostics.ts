@@ -1,4 +1,4 @@
-import type { FontPackDiagnostic } from '../../../shared/fontPackDiagnostics';
+import type { FontPackDiagnostic } from '@betteroffice/shared/fontPackDiagnostics';
 import { fontPackDiagnostics as installedPackDiagnostics } from './wasm/engine';
 
 export type { FontPackDiagnostic };

@@ -4,13 +4,13 @@ import type { PaintFontCoverage } from '@betteroffice/pptx';
 import type { SlideDisplayList } from '@betteroffice/pptx';
 import type { PresentationCommandFrame } from '@betteroffice/pptx/worker';
 import { buildCompositeRaster, paintedLayerList, buildRaster, createSlideRasterImages, slideRasterCache, zero,
-  type MediaLease, type RasterEntry, type SlideComposite } from '../../../../shared/office-session/render/pptxSlideRaster';
+  type MediaLease, type RasterEntry, type SlideComposite } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 import { invalidateCommandFrameCanvas, rasters, lease, type CommandFrameLease, type CommandFrameRaster } from './commandFrameRasters';
 import type { PeerlessConfirmedFrame, PeerlessPaintCheckpoint, PeerlessViewPainters, PeerlessViewSnapshot } from './peerlessViewStore';
 
 export { commandFrameRaster, retainCommandFrameRaster } from './commandFrameRasters';
 export type { CommandFrameRaster, CommandFrameLease } from './commandFrameRasters';
-export { applyPrimitiveTransform } from '../../../../shared/office-session/render/pptxSlideRaster';
+export { applyPrimitiveTransform } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 export { decodeCommandDisplayList } from '@betteroffice/pptx/worker';
 
 export function createCommandFrameImages(options: { maxDimension?: number; reuse?: object } = {}) {

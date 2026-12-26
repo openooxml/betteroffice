@@ -1,8 +1,8 @@
 import type { DisplayList, PictureSource, TextCmd } from '@betteroffice/xlsx';
 import { xlsxPaintFontOf, xlsxPaintScriptFamilies, type XlsxSessionPaint, type XlsxSessionPaintPixels,
-  type XlsxPaintFont, type XlsxSessionPaintRequest } from '../../../../shared/office-session/xlsxSessionPaint';
-import type { ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
-import type { PaintedTextRun } from '../../../../shared/office-session/xlsxTextRuns';
+  type XlsxPaintFont, type XlsxSessionPaintRequest } from '@betteroffice/shared/office-session/xlsxSessionPaint';
+import type { ScriptFontDisplayList } from '@betteroffice/shared/office-session/xlsxScriptFonts';
+import type { PaintedTextRun } from '@betteroffice/shared/office-session/xlsxTextRuns';
 
 type PaintPixels = XlsxSessionPaintPixels & { transferredBytes: number; copiedBytes: number };
 export const xlsxSessionPaintPixels = new WeakMap<HTMLCanvasElement, () => Promise<PaintPixels>>();

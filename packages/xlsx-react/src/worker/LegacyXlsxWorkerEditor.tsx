@@ -1,4 +1,4 @@
-import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import {
   anchorSelection, clearedCells, copiedRange, createSelectionDataNavigation, mergeAnchorCell, reachesSheetEdge,
   selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges, workbookSelectionMerges,
@@ -22,8 +22,8 @@ import { useDefaultFonts } from '../useDefaultFonts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, MouseEvent, SetStateAction, SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { useContextMenu } from '../../../../shared/react-toolbar/ContextMenu';
-import type { OverflowMenuEntry } from '../../../../shared/react-toolbar/MenuList';
+import { useContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
 import { createXlsxCommandController, XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import { commandReason, type XlsxCommandEnvironment } from '../commands/evaluate';
 import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from '../commands/refusalCause';

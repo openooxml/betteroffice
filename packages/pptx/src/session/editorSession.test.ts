@@ -1,9 +1,9 @@
 import { beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { createSessionClient } from '../../../../shared/office-session/client';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createSessionClient } from '@betteroffice/shared/office-session/client';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { initWasm } from '../wasm/loader';
 import { engineKind, PptxDocument } from '../wasm/engine';
 import { createPresentationSession } from './client';

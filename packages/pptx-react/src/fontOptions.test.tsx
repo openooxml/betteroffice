@@ -18,10 +18,10 @@ import type { FontOptionsOpen } from './fontOptionsRoute';
 import { adaptFontProvider } from './fontOptionsProvider';
 import { peerlessSessionOpener } from './worker/usePeerlessPresentation';
 import { MOUNTED } from './__fixtures__/mounted';
-import { fontFaceLoader, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption } from '../../../shared/pptxDefaultFonts';
-import { createInProcessPair } from '../../../shared/office-session/testing/inProcessTransport';
-import { isHostMessage } from '../../../shared/office-session/protocol';
-import * as slicedFonts from '../../../shared/office-session/render/pptxSlicedFonts';
+import { fontFaceLoader, type FontFaceLoading, type FontFaceLoadRequest, type FontPolicyOption } from '@betteroffice/shared/pptxDefaultFonts';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import * as slicedFonts from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
 import { createPresentationSessionHost } from '../../pptx/src/session/host';
 import { commandFontProvider } from '../../pptx/src/session/commandDefaultFonts';
 import * as coverageScan from '../../pptx/src/session/coverageScan';
@@ -733,7 +733,7 @@ test.each(['bundled', 'provider'] as const)('on-demand src is shared by exact %s
   const provider: FontProvider = { resolve, resolveFamily: resolve, resolveScriptFallback: resolve,
     resolveLastResort: () => async () => null! };
   try {
-    const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+    const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
     const { onReady } = live.mount({ file: await fontDeck(brand.family), fontSource: kind === 'bundled' ? emptyPacks : provider,
       fonts: [brand, { ...brand, weight: 'bold', src: `${brandUrl}?bold` }, { ...brand, style: 'italic', src: `${brandUrl}?italic` },
         { family: 'Unused', src: `${brandUrl}?unused` }] });
@@ -765,7 +765,7 @@ test('an app regular face leaves bold to the exact bundled face', async () => {
   const baseUrl = 'https://font-options.test/exact/';
   const live = liveFontOptions();
   try {
-    const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+    const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
     const { client } = await live.open({ file: await fontDeck('Calibri', 'alpha beta', 'mixed'),
       fontSource: { bundled: { packs: ['latin'], baseUrl } }, fonts: [{ family: 'Calibri', data: baseLatinFaces.Regular }] });
     const runs = pptxWorker.decodeCommandDisplayList(client.state.frame!).primitives.flatMap((item) =>
@@ -781,7 +781,7 @@ test('an app regular face leaves bold to the exact bundled face', async () => {
 });
 
 test.skipIf(engineKind === 'native').each(['available', 'missing', 'woff2'] as const)('PNG asks for the exact app style before bundled (%s)', async (app) => {
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   const baseUrl = `https://font-options.test/png-${app}/`;
   const live = liveFontOptions((input) => String(input) === brandUrl
     ? Promise.resolve(app === 'missing' ? new Response(null, { status: 404 })
@@ -810,7 +810,7 @@ test.skipIf(engineKind === 'native').each(['available', 'missing', 'woff2'] as c
 });
 
 test('the deprecated loader follows app faces', async () => {
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   const live = liveFontOptions(async () => new Response(baseLatinFaces.Regular.slice()));
   const loadFontFace = mock(async () => baseLatinFaces.Regular.slice().buffer);
   const warn = spyOn(console, 'warn').mockImplementation(() => {});
@@ -855,7 +855,7 @@ test.each(['404', 'undecodable WOFF2', 'unsettled'] as const)('an on-demand %s f
 });
 
 test('invalid app bytes fall back to bundled and are fetched again on a later slide', async () => {
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   const baseUrl = 'https://font-options.test/retry/';
   let valid = false;
   const live = liveFontOptions(async (input) => String(input) === brandUrl
@@ -984,7 +984,7 @@ test('deprecated byte faces keep their bytes on the configured route, WOFF2 incl
 
 test('preload fetches every selected Latin face and the unused app face before opening', async () => {
   const baseUrl = 'https://font-options.test/preload/';
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   const response = responseControl();
   const live = liveFontOptions((input) => String(input) === brandUrl ? response.pending : fontAssetResponse(input));
   const release = mock(() => {});
@@ -1009,7 +1009,7 @@ test('preload fetches every selected Latin face and the unused app face before o
 
 test('preload fetches each family dictionary once when faces load one at a time', async () => {
   const baseUrl = 'https://font-options.test/preload-dictionary/';
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   const brandResponse = responseControl();
   const held: Array<() => void> = [];
   const live = liveFontOptions((input) => {
@@ -1048,7 +1048,7 @@ test('preload fetches each family dictionary once when faces load one at a time'
 }, 30_000);
 
 test('provider preload warms the app bytes before any session lookup', async () => {
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   const response = responseControl();
   const live = liveFontOptions(() => response.pending);
   const resolve = mock(() => undefined);
@@ -1101,7 +1101,7 @@ test.each(['failure', 'timeout', 'unmount', 'new file'] as const)('preload handl
 });
 
 test('an open without preload clears the previous preload completion', async () => {
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   const fetch = spyOnFontFetch(async () => new Response(baseLatinFaces.Regular.slice()));
   const defaults = normalizeFontOptions({});
   const first: FontOptionsOpen = { defaults, props: { file: ttf(1), fontSource: emptyPacks, fontLoading: 'preload', fonts: [brand] } };
@@ -1142,7 +1142,7 @@ test('a provider lookup stops after abort even if the first loader settles later
 
 test.each([false, true])('a late opening scan does not repeat host coverage lookup (bold %s)', async (bold) => {
   type Scan = Awaited<ReturnType<typeof coverageScan.scanOpeningSlide>>;
-  const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+  const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
   let finishScan!: (result: Scan) => void;
   const scan = spyOn(coverageScan, 'scanOpeningSlide').mockReturnValue(new Promise((resolve) => { finishScan = resolve; }));
   let finishCoverage!: (bytes: ArrayBuffer) => void;
@@ -1234,7 +1234,7 @@ test.skipIf(engineKind === 'native')('host lookups reach the provider with their
   };
   try {
     await live.control();
-    const { baseLatinFaces } = await import('../../../shared/baseLatinFaces.generated');
+    const { baseLatinFaces } = await import('@betteroffice/shared/baseLatinFaces.generated');
     const { api, client, close } = await live.open({ file: await fontDeck('Simplified Arabic', 'alpha مرحبا こんにちは', true),
       fontSource: provider });
     expect(pptxWorker.decodeCommandDisplayList(client.state.frame!).primitives.some((primitive) =>

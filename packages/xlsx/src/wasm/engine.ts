@@ -1,5 +1,5 @@
-import type { FontPackDiagnostic } from '../../../../shared/fontPackDiagnostics';
-import { importFonts } from '../../../../shared/office-session/fontModules';
+import type { FontPackDiagnostic } from '@betteroffice/shared/fontPackDiagnostics';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
 export {
   default,
   XlsxDocument,

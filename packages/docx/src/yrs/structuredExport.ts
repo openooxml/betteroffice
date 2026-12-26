@@ -9,12 +9,12 @@
  * atom carry the atom's or control's anchor. Ids are deterministic export-tree paths.
  */
 
-import type { OperationRefusal } from '../../../../shared/host-contracts/edits';
+import type { OperationRefusal } from '@betteroffice/shared/host-contracts/edits';
 import type {
   ExportCompletion,
   ExportDiagnostic,
   MarkdownAnchor,
-} from '../../../../shared/host-contracts/exports';
+} from '@betteroffice/shared/host-contracts/exports';
 import type {
   DocxAnchor,
   DocxControlMetadata,

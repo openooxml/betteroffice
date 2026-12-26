@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { ToolbarSymbol } from '../../../../../shared/react-toolbar/icons';
+import { ToolbarSymbol } from '@betteroffice/shared/react-toolbar/icons';
 import {
   add,
   addBox,
@@ -31,7 +31,7 @@ import {
   remove,
   shapes,
   undo,
-} from '../../../../../shared/react-toolbar/symbols';
+} from '@betteroffice/shared/react-toolbar/symbols';
 
 const SYMBOLS = {
   save: download,

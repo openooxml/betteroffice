@@ -1,6 +1,6 @@
-import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, createErrorNormalizer } from '../../../../shared/collaboration-errors';
-import { PipedCollaboration } from '../../../../shared/collaboration-pipe/main';
-import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
+import { CHANGE_TOO_LARGE, DOCUMENT_TOO_LARGE, createErrorNormalizer } from '@betteroffice/shared/collaboration-errors';
+import { PipedCollaboration } from '@betteroffice/shared/collaboration-pipe/main';
+import type { PipeArrival } from '@betteroffice/shared/collaboration-pipe/worker';
 import { collaborationPipeFor } from './asyncReplica';
 import {
   decodeAwarenessUpdate,

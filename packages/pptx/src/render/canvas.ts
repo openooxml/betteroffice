@@ -16,7 +16,7 @@ import type {
   TextBoxPrimitive,
 } from '../types';
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
-import { rasterSurfaceSize } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { rasterSurfaceSize } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
 
 type TextChunks = typeof import('./textChunks');

@@ -28,7 +28,7 @@ export {
   type GlyphCacheOptions,
   type GlyphOutline,
   type GlyphOutlineProvider,
-} from '../../../../../shared/glyphCache';
+} from '@betteroffice/shared/glyphCache';
 
 export { loadGlyphOutlineProvider } from './glyphOutlineWasm';
 

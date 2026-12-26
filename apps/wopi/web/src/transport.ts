@@ -1,4 +1,4 @@
-import type { CollaborationTransport, CollaborationTransportEvent } from "../../../../shared/editor-host/collaboration/types";
+import type { CollaborationTransport, CollaborationTransportEvent } from "@betteroffice/shared/editor-host/collaboration/types";
 import { decodeSequenceAck, encodeSequencedFrame, type SocketSaveBarrier } from "../../src/relay/sequence";
 import { BASELINE_GENERATION_PROTOCOL } from "../../src/baseline";
 import { classifyFrame, SYNC_STEP_2, TOP_LEVEL_SYNC } from "../../src/relay/frames";

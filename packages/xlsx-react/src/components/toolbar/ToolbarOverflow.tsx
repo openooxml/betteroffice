@@ -15,16 +15,16 @@ import {
   OverflowMenu,
   type OverflowMenuEntry,
   type OverflowMenuHandle,
-} from '../../../../../shared/react-toolbar/OverflowMenu';
+} from '@betteroffice/shared/react-toolbar/OverflowMenu';
 import {
   toolbarButtonStyle,
   toolbarMenuStyle,
   toolbarRailStyle,
-} from '../../../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import {
   representsUnit,
   useToolbarOverflow,
-} from '../../../../../shared/react-toolbar/useToolbarOverflow';
+} from '@betteroffice/shared/react-toolbar/useToolbarOverflow';
 import { xlsxCommandController } from '../../commands/createXlsxCommandStore';
 import { useXlsxCommands } from '../../commands/hooks';
 import { useTranslation } from '../../i18n';

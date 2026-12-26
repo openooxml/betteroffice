@@ -1,5 +1,5 @@
-import { createScopeTransport, type SessionScope } from '../../../../shared/office-session/transport';
-import { compileSessionWasm, createWorkerWasmInitializer } from '../../../../shared/office-session/wasm';
+import { createScopeTransport, type SessionScope } from '@betteroffice/shared/office-session/transport';
+import { compileSessionWasm, createWorkerWasmInitializer } from '@betteroffice/shared/office-session/wasm';
 import { sessionWasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
 import { initWasm } from '../wasm/loader';

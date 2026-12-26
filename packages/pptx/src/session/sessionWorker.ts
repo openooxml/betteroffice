@@ -1,4 +1,4 @@
-import { createDeferredSessionWorker } from '../../../../shared/office-session/deferredWorker';
+import { createDeferredSessionWorker } from '@betteroffice/shared/office-session/deferredWorker';
 import { createSessionWorker as createWebWorker } from './sessionWorker.browser';
 
 export function createSessionWorker(): Worker {

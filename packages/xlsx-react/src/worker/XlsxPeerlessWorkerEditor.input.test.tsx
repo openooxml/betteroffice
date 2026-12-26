@@ -5,7 +5,7 @@ import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
 import { formatConventions } from '../formatLocale';
 import type { Translations } from '@betteroffice/xlsx-i18n';
-import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
+import { systemAutosaveTimers } from '@betteroffice/shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
 import { capturedWorkbookCommand, createTestWorkbookSession } from '../../../xlsx/src/session/testHelpers';
 import { workbookSessionInternals } from '../../../xlsx/src/session/replay';

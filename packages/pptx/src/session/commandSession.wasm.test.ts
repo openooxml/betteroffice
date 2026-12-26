@@ -1,9 +1,9 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { engineKind } from '../wasm/engine';
-import { sessionWasmFactory, type WasmTestWorker } from '../../../../shared/office-session/testing/wasmWorker';
-import type { ClientMessage } from '../../../../shared/office-session/protocol';
-import type { FontPolicy } from '../../../../shared/pptxDefaultFonts';
+import { sessionWasmFactory, type WasmTestWorker } from '@betteroffice/shared/office-session/testing/wasmWorker';
+import type { ClientMessage } from '@betteroffice/shared/office-session/protocol';
+import type { FontPolicy } from '@betteroffice/shared/pptxDefaultFonts';
 import type { PresentationCommandOpenOptions } from './commandProtocol';
 
 type Client = typeof import('./commandSession');

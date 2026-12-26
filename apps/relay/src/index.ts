@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { MAX_AWARENESS_PAYLOAD_BYTES, MAX_COLLABORATION_FRAME_BYTES, ROOM_FULL_REASON } from "../../../shared/collaboration-limits";
+import { MAX_AWARENESS_PAYLOAD_BYTES, MAX_COLLABORATION_FRAME_BYTES, ROOM_FULL_REASON } from "@betteroffice/shared/collaboration-limits";
 import {
   classifyFrame,
   RetainedUpdateLog,

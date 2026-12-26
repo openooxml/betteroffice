@@ -1,5 +1,5 @@
-import type { MethodPolicies, SessionState } from '../../../../shared/office-session';
-import type { FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import type { MethodPolicies, SessionState } from '@betteroffice/shared/office-session';
+import type { FontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import type {
   PptxEditRequest,
   PptxEditResult,

@@ -3,8 +3,8 @@ import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import type {
   CommandReason,
   CommandState,
-} from '../../../../shared/host-contracts/commands';
-import type { PluginCommandResult } from '../../../../shared/host-contracts/plugins';
+} from '@betteroffice/shared/host-contracts/commands';
+import type { PluginCommandResult } from '@betteroffice/shared/host-contracts/plugins';
 import type {
   BorderPreset,
   BorderStyle,
@@ -19,7 +19,7 @@ export type {
   CommandReason,
   CommandState,
   JsonValue,
-} from '../../../../shared/host-contracts/commands';
+} from '@betteroffice/shared/host-contracts/commands';
 
 /**
  * Arguments of every XLSX editor command, keyed by command id.

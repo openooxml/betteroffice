@@ -1,4 +1,4 @@
-import { gestureFor, pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { gestureFor, pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import type {
   Selection,
   WorkbookHandle,
@@ -6,8 +6,8 @@ import type {
   XlsxEditRequest,
   XlsxEditResult,
 } from '@betteroffice/xlsx';
-import { grantsCommand, grantsEditBatch, grantsWrite } from '../../../../shared/plugin-host/grants';
-import type { InvocationRefusal, PluginInvocation } from '../../../../shared/plugin-host/runtime';
+import { grantsCommand, grantsEditBatch, grantsWrite } from '@betteroffice/shared/plugin-host/grants';
+import type { InvocationRefusal, PluginInvocation } from '@betteroffice/shared/plugin-host/runtime';
 import {
   UNAVAILABLE_XLSX_COMMANDS,
   type XlsxCommandController,

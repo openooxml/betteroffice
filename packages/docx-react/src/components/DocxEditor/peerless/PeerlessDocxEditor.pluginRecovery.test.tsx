@@ -17,7 +17,7 @@ import * as core from '../hooks/useYrsCoreSession';
 import * as sessionHook from '../hooks/usePeerlessEditSession';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from '../internals/engineChoice';
-import { loadMenuList } from '../../../../../../shared/react-toolbar/menuListLoader';
+import { loadMenuList } from '@betteroffice/shared/react-toolbar/menuListLoader';
 
 await loadMenuList();
 

@@ -1,19 +1,19 @@
-import { fontCdnCacheKey, getFontCdnConfiguration, getPageRemoteFontProvider } from '../../../shared/office-session/fontCdnRuntime';
-import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../shared/fontCdnDiagnostics';
-import { importFonts } from '../../../shared/office-session/fontModules';
-import { nonCjkScriptUnicodeRange } from '../../../shared/office-session/textScripts';
-import { runPieces } from '../../../shared/office-session/xlsxTextRuns';
-import type { SessionFailure } from '../../../shared/office-session/types';
+import { fontCdnCacheKey, getFontCdnConfiguration, getPageRemoteFontProvider } from '@betteroffice/shared/office-session/fontCdnRuntime';
+import { isImplicitFontCdnError, reportImplicitCdnFailure } from '@betteroffice/shared/fontCdnDiagnostics';
+import { importFonts } from '@betteroffice/shared/office-session/fontModules';
+import { nonCjkScriptUnicodeRange } from '@betteroffice/shared/office-session/textScripts';
+import { runPieces } from '@betteroffice/shared/office-session/xlsxTextRuns';
+import type { SessionFailure } from '@betteroffice/shared/office-session/types';
 import {
   cellFontKey, cellScriptFamilies, cellScriptFontKey, cellScriptFontRequests,
   type CellScriptCache, type ScriptFontDisplayList,
-} from '../../../shared/office-session/xlsxScriptFonts';
+} from '@betteroffice/shared/office-session/xlsxScriptFonts';
 import { PngExportError, type DisplayList, type TextCmd, type WorkbookSession, type XlsxFontFace, type XlsxPngFont } from '@betteroffice/xlsx';
 import { FontOptionsError, type FontEnvironment, type FontPack, type FontProvider, type FontWorkerOptions } from '@betteroffice/fonts/options';
 import type { RemoteFontProvider } from '@betteroffice/fonts/remote';
-import type { FontFaceLoader } from '../../../shared/fontFaceRequest';
+import type { FontFaceLoader } from '@betteroffice/shared/fontFaceRequest';
 import { recordXlsxPaintFont, xlsxPaintFontOf, xlsxPaintScriptFamilies,
-  type XlsxSessionPaint } from '../../../shared/office-session/xlsxSessionPaint';
+  type XlsxSessionPaint } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 
 export const xlsxDefaultFontManager = {
   load: importFonts,

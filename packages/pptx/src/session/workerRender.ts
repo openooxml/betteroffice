@@ -1,11 +1,11 @@
-import type { SessionTransport } from '../../../../shared/office-session/transport';
-import { PPTX_RENDER_PORT, type DefaultFontPaintFace, type PptxPaintFont, type PptxRenderReply, type PptxRenderRequest } from '../../../../shared/office-session/render/pptxWorkerRender';
-import { clampToSurface } from '../../../../shared/office-session/render/rects';
-import { readFontTraits } from '../../../../shared/fontTraits';
-import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import { PPTX_RENDER_PORT, type DefaultFontPaintFace, type PptxPaintFont, type PptxRenderReply, type PptxRenderRequest } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
+import { clampToSurface } from '@betteroffice/shared/office-session/render/rects';
+import { readFontTraits } from '@betteroffice/shared/fontTraits';
+import type { DefaultFontFace } from '@betteroffice/shared/pptxDefaultFonts';
 import type { SlideDisplayList } from '../types';
 import { browserPresentationImageBlob, decodeBrowserImageBlob, needsElementDecode } from '../render/browserImage';
-import { buildRaster, createSlideRasterImages, paintRasterDirect, slideRasterCache, zero, type RasterEntry } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { buildRaster, createSlideRasterImages, paintRasterDirect, slideRasterCache, zero, type RasterEntry } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 import { paintSlide, sizeCanvasForSlide, type PaintFontCoverage } from '../render/canvas';
 import { createBrowserFrameImages } from '../render/browserFrameImages';
 import { frameAssetIds } from './frame';

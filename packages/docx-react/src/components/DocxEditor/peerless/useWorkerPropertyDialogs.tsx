@@ -1,4 +1,4 @@
-import { docxInputText } from '../../../../../../shared/docxText';
+import { docxInputText } from '@betteroffice/shared/docxText';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { resolveImageLayoutAttrs, type ImageLayoutCurrentAttrs, type ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { EndnoteProperties, FootnoteProperties } from '@betteroffice/docx/types/document';

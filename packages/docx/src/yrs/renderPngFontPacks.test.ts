@@ -6,7 +6,7 @@ import { BASE_LATIN_FONT_ASSET_URLS } from '../../../fonts/src/base-latin';
 import { fontAssetResponse, fontRuntimeWithoutPacks, withBrowserFontGlobals } from '../../../fonts/src/fontAssets.test-support';
 import { spyOnFontFetch } from '../../../fonts/src/fontFetch.test-support';
 import { createFontRuntime } from '../../../fonts/src/fontRuntime';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
 import { configureDefaultFonts, resolveCompleteFontProvider, resolveDefaultFontProvider } from '../layout/measure';
 import { getGoogleFontEquivalent } from '../utils/fontLoader';
 import { decodeFontFace } from '../wasm/fontDecoder';

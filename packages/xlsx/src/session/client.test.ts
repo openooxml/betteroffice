@@ -2,8 +2,8 @@ import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
 import {
   isClientMessage, isHostMessage, SessionFailure, type SessionTransport,
-} from '../../../../shared/office-session';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+} from '@betteroffice/shared/office-session';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import type { XlsxCellRead } from '../edits';
 import * as workbookWasm from '../wasm/loader';
 import { wasmAssetUrl } from '../wasm/asset';

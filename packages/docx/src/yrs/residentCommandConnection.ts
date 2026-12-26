@@ -1,5 +1,5 @@
-import { isCommandAck, isCommandOutcomeUnknownError } from '../../../../shared/office-session/commands/types';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { isCommandAck, isCommandOutcomeUnknownError } from '@betteroffice/shared/office-session/commands/types';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { discardCommandPresentation } from './residentCommandPresentation';
 import type {
   DocxCommandClient,

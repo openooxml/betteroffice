@@ -11,7 +11,7 @@ import {
   resolveHighlightColor,
   type ThemeMatrixCell,
 } from '@betteroffice/docx/utils';
-import type { OverflowMenuEntry } from '../../../../../shared/react-toolbar/OverflowMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/OverflowMenu';
 import {
   docxCommandController,
   type DocxPendingCommand,

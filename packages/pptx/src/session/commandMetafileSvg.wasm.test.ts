@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
 import { pngPicturesFixture } from '../../test/__fixtures__/pngPicturesFixture';
 import { initWasm } from '../wasm/loader';
 import { engineKind } from '../wasm/engine';

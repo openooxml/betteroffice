@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import Link from "next/link";
-import { SiteHeader, SiteFooter } from "../../../shared/site/chrome";
+import { SiteHeader, SiteFooter } from "@betteroffice/shared/site/chrome";
 import { SITE, SITE_DESCRIPTION, SITE_TITLE } from "./content";
 import { publishedPosts } from "../lib/blog";
 import "./globals.css";

@@ -1,5 +1,5 @@
-import { docxInputText } from '../../../../../../shared/docxText';
-import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
+import { docxInputText } from '@betteroffice/shared/docxText';
+import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 import type {
   PeerlessAdmissionTarget,
   PeerlessInputAdmission,

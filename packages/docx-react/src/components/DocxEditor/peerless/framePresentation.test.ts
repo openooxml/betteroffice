@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import docxPackage from '../../../../../docx/package.json';
-import type { EchoEntry } from '../../../../../../shared/office-session/commands/types';
-import { createPresenter } from '../../../../../../shared/office-session/commands/presenter';
+import type { EchoEntry } from '@betteroffice/shared/office-session/commands/types';
+import { createPresenter } from '@betteroffice/shared/office-session/commands/presenter';
 import { discardCommandPresentation } from '@betteroffice/docx/worker';
 import type { DocxCommandFrame } from '@betteroffice/docx/worker';
 import { createEchoPainter, type PeerlessEchoIntent, type PeerlessEchoPainter } from './echoPainter';

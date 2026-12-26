@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import type { YrsCellLoc, YrsStorySegment } from './index';
 import * as selection from './residentCommandTableSelection';
 const { resolveLiveCell } = selection;

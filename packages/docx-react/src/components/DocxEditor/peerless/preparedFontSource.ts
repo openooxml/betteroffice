@@ -1,8 +1,8 @@
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
 import { decodeFontFace } from '@betteroffice/docx/yrs';
 import type { FontLoading, FontPack, FontProvider, FontEnvironment, FontWorkerOptions } from '@betteroffice/fonts/options';
-import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../../shared/fontCdnDiagnostics';
-import { decodeWoff2AppFace } from '../../../../../../shared/woff2AppFace';
+import { isImplicitFontCdnError, reportImplicitCdnFailure } from '@betteroffice/shared/fontCdnDiagnostics';
+import { decodeWoff2AppFace } from '@betteroffice/shared/woff2AppFace';
 import { baseLatinLoader } from './baseLatinProvider';
 
 export type PreparedSource = Extract<FontEnvironment['source'], { kind: 'bundled' | 'provider' }>;

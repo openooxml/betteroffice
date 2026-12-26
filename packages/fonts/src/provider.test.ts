@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+import { withinTestBudget } from '@betteroffice/shared/office-session/testing/loadBudget';
 import { createFontProvider as createCdnFontProvider } from './cdn';
 import { spyOnFontFetch } from './fontFetch.test-support';
 import {

@@ -1,6 +1,6 @@
 import Link from 'next/link';
-import { SITE } from '../../../shared/sites';
-import { btnGhost, btnPrimary } from '../../../shared/site/classes';
+import { SITE } from '@betteroffice/shared/sites';
+import { btnGhost, btnPrimary } from '@betteroffice/shared/site/classes';
 
 export default function NotFound() {
   return (

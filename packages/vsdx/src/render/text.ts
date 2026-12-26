@@ -1,4 +1,4 @@
-import type { GlyphCache, GlyphOutline } from '../../../../shared/glyphCache';
+import type { GlyphCache, GlyphOutline } from '@betteroffice/shared/glyphCache';
 import type { PageDisplayList, PositionedLine, TextBoxPrimitive, TextRun } from '../types';
 
 type GlyphRun = NonNullable<PositionedLine['glyphRuns']>[number];

@@ -1,5 +1,5 @@
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { installPngFaces, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { installPngFaces, type PngFontFace, type PngRunFont } from '@betteroffice/shared/office-session/pngFonts';
 import type { SlideDisplayList, SlidePrimitive } from '../types';
 import { metafileImageBytes } from './browserImage';
 import { type CanvasImageResolver, paintSlide, slideBackingStore } from './canvas';

@@ -1,5 +1,5 @@
-import { readImageHeader } from '../../../../shared/clipboard-picture/imageHeader';
-import { ownedBuffer } from '../../../../shared/collaboration-pipe/protocol';
+import { readImageHeader } from '@betteroffice/shared/clipboard-picture/imageHeader';
+import { ownedBuffer } from '@betteroffice/shared/collaboration-pipe/protocol';
 
 const IMAGE_TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',

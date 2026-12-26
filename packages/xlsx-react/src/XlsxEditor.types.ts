@@ -8,10 +8,10 @@ import type { CollaborationAwareness, CollaborationReplica } from '@betteroffice
 import type { Translations } from '@betteroffice/xlsx-i18n';
 import type { XlsxCommandStore } from './commands/types';
 import type { XlsxShortcuts } from './commands/shortcuts';
-import type { ShortcutIssue } from '../../../shared/keyboard/resolve';
-import type { FontFaceRequest } from '../../../shared/fontFaceRequest';
+import type { ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
+import type { FontFaceRequest } from '@betteroffice/shared/fontFaceRequest';
 import type { XlsxEditorPluginProps } from './plugins/types';
-import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
+import type { AutosaveInfo, AutosavePolicy, AutosaveState } from '@betteroffice/shared/autosave/autosave';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 import type { XlsxProposalRequest, XlsxProposalResult, XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import type { XlsxWorkerEditorApi } from './worker/createWorkerEditorApi';

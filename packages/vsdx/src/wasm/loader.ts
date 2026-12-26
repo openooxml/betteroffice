@@ -1,6 +1,6 @@
 import initWasmModule, { VsdxDocument, VsdxRenderer, rendererVersion, decodeFontFace as decodePackedFontFace } from './generated/vsdx_wasm.js';
-import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
-import { GlyphCache } from '../../../../shared/glyphCache';
+import { copyDecodedFace, fontBytes, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { glyphSources } from '../render/text';
 import { renderPng as renderEnginePng } from './enginePng';
 import { wasmAssetUrl } from './asset';

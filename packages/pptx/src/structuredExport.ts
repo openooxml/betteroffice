@@ -15,20 +15,20 @@
  * deterministic export-tree paths.
  */
 
-import type { OperationRefusal } from '../../../shared/host-contracts/edits';
+import type { OperationRefusal } from '@betteroffice/shared/host-contracts/edits';
 import type { PptxTextTarget } from './edits';
 import type {
   ExportCompletion,
   ExportDiagnostic,
   MarkdownAnchor,
-} from '../../../shared/host-contracts/exports';
+} from '@betteroffice/shared/host-contracts/exports';
 
 export type {
   ExportCompletion,
   ExportDiagnostic,
   ExportSeverity,
   MarkdownAnchor,
-} from '../../../shared/host-contracts/exports';
+} from '@betteroffice/shared/host-contracts/exports';
 
 /** `session` anchors resolve against the returned version; `snapshot` ones against the content. */
 export type PptxAnchorScope = 'session' | 'snapshot';

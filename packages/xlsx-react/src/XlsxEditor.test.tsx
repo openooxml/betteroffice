@@ -68,7 +68,7 @@ import { XlsxWorkerEditor } from './worker/XlsxWorkerEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { MOUNTED } from './__fixtures__/mounted';
 import { pasteCells } from './__fixtures__/paste';
-import { isClientMessage, isHostMessage } from '../../../shared/office-session/protocol';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
 
 const WASM = resolve(import.meta.dir, '../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm');
 const FIXTURE = resolve(import.meta.dir, '../../xlsx/test-fixtures/sample.xlsx');
@@ -7580,7 +7580,7 @@ describe('async editor host props', () => {
   const autosaveEditor = async (backend: 'worker' | 'in-thread') => {
     let api!: XlsxAsyncEditorApi;
     const saved = mock((_bytes: Uint8Array) => {});
-    const states: import('../../../shared/autosave/autosave').AutosaveState[] = [];
+    const states: import('@betteroffice/shared/autosave/autosave').AutosaveState[] = [];
     const sizes: number[] = [];
     const file = await hostProposalWorkbook([{ name: 'Autosave' }]);
     const onReady = (value: XlsxAsyncEditorApi) => { api = value; };

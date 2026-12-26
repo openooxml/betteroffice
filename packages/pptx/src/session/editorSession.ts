@@ -1,4 +1,4 @@
-import { createWorkerTransport, type SessionTransport } from '../../../../shared/office-session/transport';
+import { createWorkerTransport, type SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createSessionWorker } from './sessionWorker';
 import {
   adoptPresentationPeerIdentity, initWasm, openPresentationPeerDeck,

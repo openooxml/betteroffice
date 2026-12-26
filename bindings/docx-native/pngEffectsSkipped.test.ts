@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import type { DisplayList, ImagePrimitive } from '../../packages/docx/src/layout/render/displayList';
-import { PNG_SKIPPED_EFFECT_KINDS, type PngDiagnostic } from '../../shared/office-session/pngExportError';
+import { PNG_SKIPPED_EFFECT_KINDS, type PngDiagnostic } from '@betteroffice/shared/office-session/pngExportError';
 import { preloadEditWasm } from '../../packages/docx/src/wasm/edit';
 import { skippedEffectKinds as canvasEngineKinds } from '../../packages/docx/src/wasm/engineEdit';
 import { engineKind as canvasModuleKind, renderPng as renderCanvasPng, type DocxPngEngine } from '../../packages/docx/src/wasm/enginePng';

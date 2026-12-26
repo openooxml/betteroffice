@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { MAX_TIFF_BYTES } from '../../../../shared/media';
+import { MAX_TIFF_BYTES } from '@betteroffice/shared/media';
 import type { LayoutBlock } from '../layout/pagination/types';
 import { parseDocx } from '.';
 import { repackDocx } from './rezip';

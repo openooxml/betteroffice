@@ -7,7 +7,7 @@ import {
   toolbarFieldStyle,
   toolbarTheme,
   useFocusRing,
-} from '../../../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import { useTranslation } from '../../i18n';
 
 /** The editor's formula input, shared with whichever chrome renders the formula bar. */

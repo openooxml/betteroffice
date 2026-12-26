@@ -1,4 +1,4 @@
-import { BLOG_PATH } from "../../../shared/sites";
+import { BLOG_PATH } from "@betteroffice/shared/sites";
 import { BLOG, SITE } from "../app/content";
 
 export type BlogAuthor = { name: string; url?: string };

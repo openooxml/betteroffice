@@ -18,7 +18,7 @@ import type {
   DisplayBorderStyle,
   DisplayPaintClip,
 } from './displayList';
-import type { GlyphCache } from '../../../../../shared/glyphCache';
+import type { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { glyphRunRect, textRunRect, type GeoRect } from './displayListGeometry';
 
 /**

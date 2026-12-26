@@ -1,10 +1,10 @@
 import { expect, mock, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { isCommandAck, isCommandEnvelope } from '../../../../shared/office-session/commands/types';
-import { isClientMessage, isHostMessage, type HostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { isCommandAck, isCommandEnvelope } from '@betteroffice/shared/office-session/commands/types';
+import { isClientMessage, isHostMessage, type HostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createPptxWorkerSession } from '../../../pptx/src/session/commandSession';
 import type {
   PresentationCommandAck, PresentationCommandFrame, PresentationCommandIntent, PresentationCommandSelection,

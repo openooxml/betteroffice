@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { WorkbookSession } from '@betteroffice/xlsx';
 import { createAsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
-import { SessionFailure } from '../../../../shared/office-session';
+import { SessionFailure } from '@betteroffice/shared/office-session';
 import { createXlsxCommandController } from '../commands/createXlsxCommandStore';
 import { testSessionCommands } from '../commands/testing';
 import { createAsyncEditorApi } from './createAsyncEditorApi';

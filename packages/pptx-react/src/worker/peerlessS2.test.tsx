@@ -7,9 +7,9 @@ import type {
   PptxWorkerSession, PresentationCommandAck, PresentationCommandClient, PresentationCommandEvents,
   PresentationCommandMethods,
 } from '@betteroffice/pptx/worker';
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { createSharedPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import * as wasm from '../../../pptx/src/wasm/loader';

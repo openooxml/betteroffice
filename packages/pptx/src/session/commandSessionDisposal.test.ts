@@ -1,8 +1,8 @@
 import { configureFontCdn } from '@betteroffice/fonts';
 import { expect, mock, test } from 'bun:test';
-import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import type { FontPackReply } from '../../../../shared/office-session/optionalFontPacks';
-import { isClientMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
+import { getFontCdnConfiguration, setFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import type { FontPackReply } from '@betteroffice/shared/office-session/optionalFontPacks';
+import { isClientMessage, type ClientMessage } from '@betteroffice/shared/office-session/protocol';
 import { createPptxWorkerSession } from './commandSession';
 import type { PresentationCommandOpenOptions, PresentationCommandOpenResult } from './commandProtocol';
 import { createPresentationCommandProjection } from './commandSharedAdapter';

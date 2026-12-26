@@ -1,4 +1,4 @@
-import { validPipePayload, type PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
+import { validPipePayload, type PipeCommandPayload } from '@betteroffice/shared/collaboration-pipe/protocol';
 import { sessionFontDecoder } from './sessionFontDecoder';
 import { DEFAULT_MAX_FRAME_BYTES } from '../collaboration/protocol';
 import { validPresenceCursor } from '../collaboration/presence';
@@ -10,16 +10,16 @@ import { presentationContexts } from '../wasm/presentationContext';
 import { beforePictureDeadline } from '../render/png';
 import { pngExportReply } from './pngExportReply';
 import { PptxDocument, engineKind } from '../wasm/engine';
-import { deferReply, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
-import { isCommandEnvelope } from '../../../../shared/office-session/commands/types';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
-import { isDirectMutation } from '../../../../shared/pptxCommandArguments';
-import { hitEditable } from '../../../../shared/pptxEditableHit';
-import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
-import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
-import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
-import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '../../../../shared/office-session/types';
+import { deferReply, transferable, type TransferResult } from '@betteroffice/shared/office-session/protocol';
+import { isCommandEnvelope } from '@betteroffice/shared/office-session/commands/types';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
+import { isDirectMutation } from '@betteroffice/shared/pptxCommandArguments';
+import { hitEditable } from '@betteroffice/shared/pptxEditableHit';
+import { setFontCdnConfiguration, type FontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { fontCdnCacheKey } from '@betteroffice/shared/office-session/fontCdnRuntime';
+import { slicedFacesSupported } from '@betteroffice/shared/office-session/render/pptxSlicedFonts';
+import { extendTextRange, graphemeBoundaries, textRangeAt } from '@betteroffice/shared/textSelection';
+import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '@betteroffice/shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
@@ -46,7 +46,7 @@ import { presentationEnableBrowserCoverageFallback, presentationRequestedFontFac
 import type {
   DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontFaceLookup, FontPolicy, FontPolicyOption,
   HostFontFaceLoader, RequestedFontFace,
-} from '../../../../shared/pptxDefaultFonts';
+} from '@betteroffice/shared/pptxDefaultFonts';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,

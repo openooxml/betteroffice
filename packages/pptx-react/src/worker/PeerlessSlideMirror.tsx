@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent, RefObject } from 'react';
 import type { SlideDisplayList, TextLinkTarget } from '@betteroffice/pptx';
-import { sanitizeHref } from '../../../../shared/safeHref';
+import { sanitizeHref } from '@betteroffice/shared/safeHref';
 import { useTranslation } from '../i18n';
 import { navigatePeerlessSlide } from './peerlessNavigation';
 import { followSlideLink, type LinkClickHandler } from './slideLinks';
