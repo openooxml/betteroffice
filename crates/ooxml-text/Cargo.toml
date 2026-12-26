@@ -19,7 +19,7 @@ crate-type = ["rlib"]
 base-latin = { workspace = true, optional = true }
 i_overlay = "9.2"
 ooxml-drawingml.workspace = true
-skrifa = "0.45"
+skrifa = "0.50"
 rustybuzz = "0.20"
 unicode-linebreak = "0.1"
 unicode-bidi = "0.3"
