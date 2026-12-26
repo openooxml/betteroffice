@@ -340,6 +340,8 @@
       "widthType": "Jenis lebar",
       "widthLabel": "Lebar",
       "alignmentLabel": "Perataan",
+      "cellMargins": "Margin sel",
+      "cellMarginRange": "Masukkan margin sel dari 0 hingga {max} twip.",
       "widthTypes": {
         "auto": "Otomatis",
         "fixed": "Tetap (twip)",

@@ -340,6 +340,8 @@
       "widthType": "Type de largeur",
       "widthLabel": "Largeur",
       "alignmentLabel": "Alignement",
+      "cellMargins": "Marges de la cellule",
+      "cellMarginRange": "Saisissez des marges de cellule comprises entre 0 et {max} twips.",
       "widthTypes": {
         "auto": "Automatique",
         "fixed": "Fixe (twips)",

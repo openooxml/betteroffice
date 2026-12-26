@@ -169,6 +169,14 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn style_no_wrap(&self, at_json: &str) -> EngineResult<bool> {
+        let at: CellLoc = serde_json::from_str(at_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .style_no_wrap(&at)
+            .map_err(EngineError::message)
+    }
+
     pub fn set_cell_borders(&self, range_json: &str, borders_json: &str) -> EngineResult<String> {
         let range: TableRange = serde_json::from_str(range_json).map_err(EngineError::message)?;
         let borders = parse_any_object(borders_json, "cell borders")?;

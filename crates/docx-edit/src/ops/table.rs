@@ -358,24 +358,34 @@ fn merge_cell_borders<'a>(
     cell: &mut CellData,
     edges: impl IntoIterator<Item = (&'a str, &'a Option<Any>)>,
 ) {
+    merge_cell_sides(cell, "borders", edges);
+}
+
+/// Merges sides into the map under `key` of a cell's `tcPr`; `None` removes a
+/// side, and a map left empty is removed.
+fn merge_cell_sides<'a>(
+    cell: &mut CellData,
+    key: &str,
+    sides: impl IntoIterator<Item = (&'a str, &'a Option<Any>)>,
+) {
     let mut merged = cell
         .tc_pr
-        .get("borders")
+        .get(key)
         .and_then(|value| match value {
             Any::Map(map) => Some(map.as_ref().clone()),
             _ => None,
         })
         .unwrap_or_default();
-    for (edge, value) in edges {
+    for (side, value) in sides {
         match value {
-            Some(value) => merged.insert(edge.to_owned(), value.clone()),
-            None => merged.remove(edge),
+            Some(value) => merged.insert(side.to_owned(), value.clone()),
+            None => merged.remove(side),
         };
     }
     if merged.is_empty() {
-        cell.tc_pr.remove("borders");
+        cell.tc_pr.remove(key);
     } else {
-        cell.tc_pr.insert("borders".to_owned(), to_any_map(merged));
+        cell.tc_pr.insert(key.to_owned(), to_any_map(merged));
     }
 }
 
@@ -412,10 +422,8 @@ fn default_cell_borders() -> Any {
     ]))
 }
 
-fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
-    let rows = data
-        .rows
-        .iter()
+fn row_values(rows: &[RowData]) -> Vec<Any> {
+    rows.iter()
         .map(|row| {
             let cells = row
                 .cells
@@ -432,10 +440,32 @@ fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
                 ("cells".to_owned(), to_any_array(cells)),
             ]))
         })
-        .collect();
+        .collect()
+}
+
+/// The style of a table, when it turns on `key` of its `trPr` or `tcPr` somewhere.
+fn style_turning_on<'a>(
+    source: Option<&'a crate::seed::SourceMetadata>,
+    data: &TableData,
+    properties: &str,
+    key: &str,
+) -> Option<crate::seed::UnseededTableStyle<'a>> {
+    let source = source?;
+    let style_id = match data.tbl_pr.get("styleId") {
+        Some(Any::String(id)) => Some(id.as_ref()),
+        _ => None,
+    };
+    if !source.table_style_turns_on(style_id, properties, key) {
+        return None;
+    }
+    let table = crate::bridge::style_table(&data.tbl_pr, &data.grid, &row_values(&data.rows));
+    Some(source.unseeded_table_style(table, None))
+}
+
+fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
     map.insert(txn, "tblPr", to_any_map(data.tbl_pr.clone()));
     map.insert(txn, "grid", to_any_array(data.grid.clone()));
-    map.insert(txn, "rows", to_any_array(rows));
+    map.insert(txn, "rows", to_any_array(row_values(&data.rows)));
 }
 
 fn span(cell: &CellData) -> OpResult<(usize, usize)> {
@@ -1318,6 +1348,42 @@ fn selected_anchors(data: &TableData, range: &TableRange) -> OpResult<Vec<CellAn
         .collect())
 }
 
+/// A cell's own `w:noWrap`, which may turn off that of the table style.
+fn own_no_wrap(tc_pr: &HashMap<String, Any>) -> Option<bool> {
+    if tc_pr.get("noWrap") == Some(&Any::Bool(true)) {
+        return Some(true);
+    }
+    let Some(Any::Map(original)) = tc_pr.get("_originalFormatting") else {
+        return None;
+    };
+    // `noWrap` of the cell is false both without the property and with one that is off.
+    (original.get("noWrap") == Some(&Any::Bool(false))).then_some(false)
+}
+
+/// Turns no-wrap of a cell off. `inherited` is whether the table style turns it on.
+fn turn_off_no_wrap(tc_pr: &mut HashMap<String, Any>, inherited: bool) {
+    if inherited && own_no_wrap(tc_pr) != Some(false) {
+        let mut original = match tc_pr.get("_originalFormatting") {
+            Some(Any::Map(original)) => original.as_ref().clone(),
+            _ => HashMap::new(),
+        };
+        original.insert("noWrap".to_owned(), Any::Bool(false));
+        tc_pr.insert("_originalFormatting".to_owned(), to_any_map(original));
+    }
+    tc_pr.insert("noWrap".to_owned(), Any::Bool(false));
+}
+
+fn style_no_wrap(style: &crate::seed::UnseededTableStyle<'_>, anchor: &CellAnchor) -> bool {
+    style.turns_on(
+        "tcPr",
+        "noWrap",
+        anchor.row,
+        anchor.column,
+        anchor.column + anchor.colspan,
+        anchor.rowspan,
+    )
+}
+
 fn reset_cell_spans(mut cell: CellData) -> CellData {
     let source_story = Any::from(cell.story.as_str());
     cell.tc_pr
@@ -1326,7 +1392,11 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
     set_spans(&mut cell, 1, 1);
     cell.tc_pr.remove("colwidth");
     cell.tc_pr.remove("cellMarker");
+    let no_wrap_off = own_no_wrap(&cell.tc_pr) == Some(false);
     cell.tc_pr.remove("_originalFormatting");
+    if no_wrap_off {
+        turn_off_no_wrap(&mut cell.tc_pr, true);
+    }
     cell
 }
 
@@ -3197,8 +3267,11 @@ impl EditingDoc {
     }
 
     /// Generic cell-format passthrough. Keys are merged into `tcPr`; a JSON
-    /// `null` removes a key. This covers vertical alignment, margins, text
-    /// direction, no-wrap, and future independently-authored cell properties.
+    /// `null` removes a key. A `margins` object merges its sides into the
+    /// cell's own, and a `null` side removes that side. This covers vertical
+    /// alignment, margins, text direction, no-wrap, and future
+    /// independently-authored cell properties. A `noWrap` of `false` also
+    /// turns off the one of the table style.
     pub fn set_cell_text_format(
         &self,
         ctx: &EditCtx,
@@ -3213,22 +3286,70 @@ impl EditingDoc {
             }
         }
         let locator = range.anchor.table();
+        let source = self.source_metadata();
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let selected = selected_anchors(&data, range)?;
+        let no_wrap_off = patch.get("noWrap") == Some(&Any::Bool(false));
+        let style = if no_wrap_off {
+            style_turning_on(source.as_deref(), &data, "tcPr", "noWrap")
+        } else {
+            None
+        };
+        let margins: Vec<(&str, Option<Any>)> = match patch.get("margins") {
+            Some(Any::Map(sides)) => sides
+                .iter()
+                .map(|(side, value)| {
+                    let keep = !matches!(value, Any::Null | Any::Undefined);
+                    (side.as_str(), keep.then(|| value.clone()))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut changed = false;
         for anchor in selected {
+            let inherited = style
+                .as_ref()
+                .is_some_and(|style| style_no_wrap(style, &anchor));
             let cell = &mut data.rows[anchor.row].cells[anchor.cell_index];
+            let before = cell.tc_pr.clone();
             for (key, value) in patch {
-                if matches!(value, Any::Null | Any::Undefined) {
+                if key == "noWrap" && no_wrap_off {
+                    turn_off_no_wrap(&mut cell.tc_pr, inherited);
+                } else if matches!(value, Any::Null | Any::Undefined) {
                     cell.tc_pr.remove(key);
+                } else if key == "margins" && matches!(value, Any::Map(_)) {
+                    merge_cell_sides(
+                        cell,
+                        key,
+                        margins.iter().map(|(side, value)| (*side, value)),
+                    );
                 } else {
                     cell.tc_pr.insert(key.clone(), value.clone());
                 }
             }
+            changed |= cell.tc_pr != before;
         }
-        write_table(&mut txn, &table, &data);
+        if changed {
+            write_table(&mut txn, &table, &data);
+        }
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// Whether the table style keeps the text of a cell from wrapping. The cell's own setting
+    /// comes first.
+    pub fn style_no_wrap(&self, at: &CellLoc) -> OpResult<bool> {
+        let source = self.source_metadata();
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, &at.table())?;
+        let data = read_table(&table, &txn)?;
+        let Some(style) = style_turning_on(source.as_deref(), &data, "tcPr", "noWrap") else {
+            return Ok(false);
+        };
+        let (anchors, _) = anchors(&data)?;
+        Ok(covering(&anchors, at.row as usize, at.column as usize)
+            .is_some_and(|anchor| style_no_wrap(&style, anchor)))
     }
 
     /// Merges the supplied border sides into every selected cell's
@@ -4623,6 +4744,33 @@ mod tests {
             .filter(|attribute| attribute["name"] == "w14:paraId")
             .count();
         assert_eq!(para_ids, 1);
+    }
+
+    #[test]
+    fn cell_margins_merge_side_by_side_in_every_selected_cell() {
+        let doc = seed_table();
+        let set = |range: &TableRange, margins: &str| {
+            let patch = HashMap::from([("margins".to_owned(), Any::from_json(margins).unwrap())]);
+            doc.set_cell_text_format(&direct(), range, &patch).unwrap();
+        };
+        let margins = |row: usize, column: usize| {
+            let txn = doc.yrs_doc().transact();
+            let (_, table, _) = table_at(&txn, &cell(row as u32, column as u32).table()).unwrap();
+            let data = read_table(&table, &txn).unwrap();
+            data.rows[row].cells[column].tc_pr.get("margins").cloned()
+        };
+        let json = |text: &str| Some(Any::from_json(text).unwrap());
+        set(&TableRange::cell(cell(0, 0)), r#"{"left":300}"#);
+        let row = TableRange {
+            anchor: cell(0, 0),
+            head: cell(0, 1),
+        };
+        set(&row, r#"{"top":200}"#);
+        assert_eq!(margins(0, 0), json(r#"{"left":300,"top":200}"#));
+        assert_eq!(margins(0, 1), json(r#"{"top":200}"#));
+        set(&row, r#"{"top":null}"#);
+        assert_eq!(margins(0, 0), json(r#"{"left":300}"#));
+        assert_eq!(margins(0, 1), None);
     }
 
     #[test]

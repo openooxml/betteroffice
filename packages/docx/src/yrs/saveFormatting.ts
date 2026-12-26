@@ -358,6 +358,7 @@ export interface TableCellSaveAttrs extends Record<string, unknown> {
   textDirection?: TableCellFormatting['textDirection'];
   borders?: TableCellFormatting['borders'];
   margins?: { top?: number; bottom?: number; left?: number; right?: number };
+  noWrap?: boolean;
   _originalFormatting?: TableCellFormatting;
   _originalResolvedFill?: string;
   _originalResolvedBorders?: TableCellSaveAttrs['borders'];
@@ -404,6 +405,7 @@ export function tableCellAttrsToFormatting(
     if (attrs.textDirection !== (orig.textDirection || undefined)) {
       result.textDirection = attrs.textDirection || undefined;
     }
+    if (!!attrs.noWrap !== !!orig.noWrap) result.noWrap = attrs.noWrap || undefined;
     return result;
   }
 
@@ -417,6 +419,7 @@ export function tableCellAttrsToFormatting(
     fill ||
     borders ||
     margins ||
+    attrs.noWrap ||
     attrs.textDirection;
   if (!hasFormatting) return undefined;
   return {
@@ -433,6 +436,7 @@ export function tableCellAttrsToFormatting(
     shading: fill ? { fill: { rgb: fill } } : undefined,
     borders,
     margins,
+    noWrap: attrs.noWrap || undefined,
   };
 }
 

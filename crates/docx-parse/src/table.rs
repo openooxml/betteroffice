@@ -526,7 +526,7 @@ pub fn parse_document_table_cell_properties(
         .to_owned()
     });
     formatting.fit_text = true_child(element, "tcFitText");
-    formatting.no_wrap = true_child(element, "noWrap");
+    formatting.no_wrap = boolean_child(element, "noWrap");
     formatting.hide_mark = true_child(element, "hideMark");
     formatting.conditional_format = parse_conditional_format_style(element.child("w", "cnfStyle"));
     (formatting != TableCellFormatting::default()).then_some(formatting)
@@ -1063,7 +1063,7 @@ mod tests {
         );
         assert_eq!(parsed.grid_span, None);
         assert_eq!(parsed.v_merge.as_deref(), Some("continue"));
-        assert_eq!(parsed.no_wrap, None);
+        assert_eq!(parsed.no_wrap, Some(false));
     }
 
     #[test]

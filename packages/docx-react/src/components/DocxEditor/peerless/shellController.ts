@@ -6,6 +6,7 @@ import { WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, t
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
 import type { YrsCellBorders } from '@betteroffice/docx/yrs';
+import type { TableProperties } from '../../dialogs/TablePropertiesDialog';
 import { getBuiltinTableStyle } from '../../ui/TableStyleGallery';
 import { normalizeFontFamilies } from '@betteroffice/docx/utils/fontOptions';
 import { DEFAULT_FONTS } from '../../ui/FontPicker';
@@ -109,8 +110,11 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   pickImage?(insert: (image: Readonly<Record<string, unknown>>) => Promise<DocxCommandResult>): void;
   openSplitCell?(defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>): void;
-  openTableProperties?(initialProps: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null },
-    apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }) => Promise<DocxCommandResult>): void;
+  openTableProperties?(initialProps: TableProperties, apply: (props: TableProperties) => Promise<DocxCommandResult>): void;
+}
+
+function roundedMargins(margins: NonNullable<TableProperties['cellMargins']>): NonNullable<TableProperties['cellMargins']> {
+  return Object.fromEntries(Object.entries(margins).flatMap(([side, width]) => width === undefined ? [] : [[side, Math.round(width)]]));
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -227,6 +231,7 @@ export function createPeerlessShellController(initial: Options) {
         'insertPageBreak', 'insertSectionBreakNextPage', 'insertSectionBreakContinuous', 'insertLink', 'reviewAccept', 'reviewReject', 'reviewNext', 'reviewPrevious', 'cut', 'copy', 'paste', 'pasteAsPlainText', 'selectAll', ...FORMATTING_COMMANDS]),
       tableActions: new Set(['selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
+        'cellMargins', 'cellVerticalAlign', 'toggleNoWrap',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
@@ -545,6 +550,18 @@ export function createPeerlessShellController(initial: Options) {
             const normalized = color === null || color === undefined || color === '' ? null : color.replace(/^#/, '');
             return submit({ kind: 'setTableCellShading', payload: { color: normalized } });
           }
+          case 'cellMargins': {
+            const { margins } = args as Extract<DocxCommandArgs['tableAction'], { type: 'cellMargins' }>;
+            return submit({ kind: 'setTableProperties', payload: { op: 'cells', patch: { margins: roundedMargins(margins) } } });
+          }
+          case 'cellVerticalAlign':
+            return submit({ kind: 'setTableProperties', payload: { op: 'cells', patch: {
+              verticalAlign: (args as Extract<DocxCommandArgs['tableAction'], { type: 'cellVerticalAlign' }>).align,
+            } } });
+          case 'toggleNoWrap':
+            return submit({ kind: 'setTableProperties', payload: { op: 'cells', patch: {
+              noWrap: !snapshot.view?.editState?.tableContext?.cellNoWrap,
+            } } });
           case 'borderAll': case 'borderOutside': case 'borderInside': case 'borderNone':
           case 'borderTop': case 'borderBottom': case 'borderLeft': case 'borderRight': {
             const pen = borderPen;
@@ -606,9 +623,13 @@ export function createPeerlessShellController(initial: Options) {
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            options.openTableProperties(opened.value.properties, (props) =>
-              deferred.complete(() => applyQuery(opened, { kind: 'setTableProperties',
-                payload: { op: 'patch', patch: props, expectVersion: opened.version, selection: captured } })));
+            const cellMargins = snapshot.view?.editState?.tableContext?.cellMargins;
+            options.openTableProperties({ ...opened.value.properties, cellMargins }, ({ cellMargins: margins, ...table }) => {
+              const origin = { expectVersion: opened.version, selection: captured };
+              return deferred.complete(() => applyQuery(opened, { kind: 'setTableProperties', payload: margins
+                ? { op: 'cells', patch: { margins: roundedMargins(margins) }, ...(Object.keys(table).length ? { table } : {}), ...origin }
+                : { op: 'patch', patch: table, ...origin } }));
+            });
             return { ok: true, status: 'opened' };
           }
           default: break;

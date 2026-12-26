@@ -2,7 +2,9 @@ import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { tableAnchors, type TablePayload } from './storyPlainText';
+import type { CellMargins } from '../types/formatting';
 import type {
+  DocxCellMargins,
   DocxCommandTableContext,
   DocxEditState,
   DocxStoredMarks,
@@ -110,6 +112,19 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const rowFormatting = payload.rows[focusedCell.row]?.trPr?._originalFormatting as { cellMargins?: CellMargins } | null | undefined;
+  const rowMargins = rowFormatting?.cellMargins;
+  const bidi = payload.tblPr?.bidi === true;
+  const own = properties?.margins as Partial<DocxCellMargins> | null | undefined;
+  const inherited = payload.tblPr?.cellMargins as Partial<DocxCellMargins> | null | undefined;
+  const cellMargins: Partial<DocxCellMargins> = {};
+  for (const [side, logical] of [['top'], ['right', bidi ? 'start' : 'end'], ['bottom'], ['left', bidi ? 'end' : 'start']] as const) {
+    const value = [own?.[side], (rowMargins?.[side] ?? (logical && rowMargins?.[logical]))?.value, inherited?.[side]]
+      .find((entry) => typeof entry === 'number' && entry >= 0);
+    if (value !== undefined) cellMargins[side] = value;
+  }
+  const ownNoWrap = (properties?._originalFormatting as { noWrap?: unknown } | null | undefined)?.noWrap;
+  const verticalAlign = properties?.verticalAlign;
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -123,6 +138,9 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
+    cellMargins,
+    cellNoWrap: properties?.noWrap === true || (ownNoWrap !== false && engine.styleNoWrap(focused)),
+    ...(verticalAlign === 'top' || verticalAlign === 'center' || verticalAlign === 'bottom' ? { cellVerticalAlign: verticalAlign } : {}),
   };
 }
 

@@ -830,7 +830,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -862,7 +862,7 @@ test('table structure actions submit the worker table commands without a selecti
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -882,6 +882,29 @@ test('table structure actions submit the worker table commands without a selecti
     .toEqual(cases.map(([, intent]) => ({ intent, options: { fence: true } })));
   submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'invalid-cell-target' }) } }));
   expect(await controller.commands.store.execute('tableAction', 'deleteRow')).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+});
+
+test('cell settings submit one worker command for the selected cells', async () => {
+  const { controller, submit, viewStore } = tableFixture();
+  const run = async (action: unknown, patch: unknown) => {
+    expect(await controller.commands.store.execute('tableAction', action as never)).toMatchObject({ ok: true, status: 'executed' });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload: { op: 'cells', patch } });
+  };
+  await run({ type: 'cellMargins', margins: { top: 56.7, left: 0, right: undefined } }, { margins: { top: 57, left: 0 } });
+  await run({ type: 'cellVerticalAlign', align: 'bottom' }, { verticalAlign: 'bottom' });
+  await run({ type: 'toggleNoWrap' }, { noWrap: true });
+  const current = viewStore.getSnapshot();
+  viewStore.acceptWorkerState(current.identity, { ...current, epoch: 1, selection: null, editState: { ...current.editState!,
+    tableContext: { ...current.editState!.tableContext!, cellMargins: { left: 300 }, cellNoWrap: true, cellVerticalAlign: 'center' } } });
+  expect(controller.commands.store.getState('tableAction').value)
+    .toMatchObject({ cellMargins: { left: 300 }, cellNoWrap: true, cellVerticalAlign: 'center' });
+  await run({ type: 'toggleNoWrap' }, { noWrap: false });
+  submit.mockClear();
+  for (const action of [{ type: 'cellMargins', margins: {} }, { type: 'cellMargins', margins: { top: -1 } },
+    { type: 'cellMargins', margins: { start: 5 } }, { type: 'cellVerticalAlign', align: 'both' }]) {
+    expect(await controller.commands.store.execute('tableAction', action as never)).toMatchObject({ ok: false });
+  }
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('table border actions submit hybrid presets and pen state', async () => {
@@ -937,11 +960,10 @@ test('table border actions submit hybrid presets and pen state', async () => {
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
 });
 
-test('worker route refuses the eight hybrid-unsupported table actions', async () => {
+test('worker route refuses the hybrid-unsupported table actions', async () => {
   const { controller, submit } = tableFixture();
   const actions = [
-    { type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
-    { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' },
+    { type: 'cellTextDirection', direction: 'btLr' },
     { type: 'rowHeight', height: 400, rule: 'exact' }, { type: 'toggleHeaderRow' },
     { type: 'distributeColumns' }, { type: 'autoFitContents' },
   ] as const;
@@ -1043,6 +1065,18 @@ test('table properties open waits for admitted input', async () => {
     intent: { kind: 'setTableProperties', payload: { op: 'patch', patch: { width: null, widthType: 'auto', justification: 'left' }, expectVersion: 'native', selection: { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } } } },
     options: { fence: true },
   }]);
+  submit.mockClear();
+  const at = { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } };
+  for (const [props, change] of [
+    [{ cellMargins: { left: 90 } }, { patch: { margins: { left: 90 } } }],
+    [{ justification: 'left', cellMargins: { top: 5 } }, { patch: { margins: { top: 5 } }, table: { justification: 'left' } }],
+  ]) {
+    expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
+    expect(await captured!.apply(props)).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0])
+      .toEqual({ kind: 'setTableProperties', payload: { op: 'cells', ...change, expectVersion: 'native', selection: at } });
+  }
+  expect(submit).toHaveBeenCalledTimes(2);
   binding.admission.dispose();
 });
 

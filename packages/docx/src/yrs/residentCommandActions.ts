@@ -233,6 +233,19 @@ function validBorders(value: unknown): boolean {
   });
 }
 
+/** Word's largest cell margin, 22 inches. */
+const MAX_CELL_MARGIN_TWIPS = 31680;
+
+function validCellFormat(value: unknown): boolean {
+  const margin = (entry: unknown) => Number.isSafeInteger(entry) && (entry as number) >= 0 && (entry as number) <= MAX_CELL_MARGIN_TWIPS;
+  return object(value) && Object.keys(value).length > 0 && fields(value, {
+    margins: (entry) => object(entry) && Object.keys(entry).length > 0 &&
+      fields(entry, { top: margin, right: margin, bottom: margin, left: margin }),
+    noWrap: boolean,
+    verticalAlign: oneOf('top', 'center', 'bottom'),
+  });
+}
+
 function validTablePatch(value: unknown): boolean {
   if (!object(value)) return false;
   return fields(value, {
@@ -336,7 +349,7 @@ const DOCX_COMMAND_POLICIES = {
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
   deleteTableRow: { keys: [] }, deleteTableColumn: { keys: [] }, deleteTable: { keys: [] },
   mergeTableCells: { keys: [] }, splitTableCell: { keys: ['rows', 'columns'] }, setTableCellShading: { keys: ['color'] },
-  setTableBorders: { keys: ['borders'] }, setTableProperties: { keys: ['op', 'patch', 'expectVersion'] },
+  setTableBorders: { keys: ['borders'] }, setTableProperties: { keys: ['op', 'patch', 'table', 'expectVersion'] },
   resizeObject: { keys: ['handle', 'widthEmu', 'heightEmu', 'widthTwips', 'columnEdge', 'deltaTwips', 'paintedRowTwips', 'rowDeltaTwips', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
   moveObject: { keys: ['handle', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
   moveEmbed: { keys: ['handle', 'expectVersion', 'drop', 'suggesting'], exact: true },
@@ -530,7 +543,8 @@ function validCommandIntent(
       if (!validBorders(payload.borders)) return refuse('invalid-payload');
       break;
     case 'setTableProperties':
-      if (payload.op !== 'patch' || !validTablePatch(payload.patch) ||
+      if (!(payload.op === 'patch' ? validTablePatch(payload.patch) && payload.table === undefined
+        : payload.op === 'cells' && validCellFormat(payload.patch) && (payload.table === undefined || validTablePatch(payload.table))) ||
         (payload.expectVersion !== undefined && !string(payload.expectVersion))) return refuse('invalid-payload');
       break;
     case 'insertImage':

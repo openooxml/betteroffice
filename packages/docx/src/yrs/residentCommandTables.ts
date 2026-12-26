@@ -312,7 +312,10 @@ export function applyTableCommand(
       engine.setCellBorders(target.range, command.payload.borders);
       break;
     case 'setTableProperties':
-      engine.setTableProperties(target.table, command.payload.patch);
+      if (command.payload.op === 'cells') {
+        if (command.payload.table) engine.setTableProperties(target.table, command.payload.table);
+        engine.setCellTextFormat(target.range, command.payload.patch as Readonly<Record<string, unknown>>);
+      } else engine.setTableProperties(target.table, command.payload.patch);
       break;
   }
   if (engine.proposalEngine.version() !== version) state.storedMarks = null;

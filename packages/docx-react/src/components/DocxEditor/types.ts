@@ -8,6 +8,7 @@ import type {
   CollaborationReplica,
   CollaborationUser,
 } from '@betteroffice/docx/collaboration';
+import type { DocxTableValue } from '../../commands/types';
 import type { PointPosition } from '@betteroffice/docx/plugin-api';
 import type { DocxTextRange } from '@betteroffice/docx/yrs';
 
@@ -59,4 +60,7 @@ export interface TableContextInfo {
   columnSpan?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  cellMargins?: DocxTableValue['cellMargins'];
+  cellNoWrap?: boolean;
+  cellVerticalAlign?: DocxTableValue['cellVerticalAlign'];
 }

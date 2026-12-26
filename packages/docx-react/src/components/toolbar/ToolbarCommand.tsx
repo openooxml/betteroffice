@@ -521,13 +521,13 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
   const description = reasonOf(state as DocxCommandState);
   const key = (action: DocxTableAction) =>
     `tableAction-${typeof action === 'string' ? action : JSON.stringify(action)}`;
-  const item = (action: DocxTableAction, label: string, checked?: boolean): OverflowMenuEntry => {
+  const item = (action: DocxTableAction, label: string, checked?: boolean, radio = true): OverflowMenuEntry => {
     const itemState = store.getState('tableAction', action);
     return {
       kind: 'item',
       id: key(action),
       label,
-      ...(checked === undefined ? {} : { radio: true, checked }),
+      ...(checked === undefined ? {} : { radio, checked }),
       disabled: !itemState.enabled,
       description: reasonOf(itemState as DocxCommandState),
       onSelect: () => run(store, 'tableAction', action),
@@ -601,7 +601,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
         'verticalAlignment',
         t('tableAdvanced.verticalAlignment'),
         VERTICAL_ALIGNMENTS.map((entry) =>
-          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey))
+          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey), value?.cellVerticalAlign === entry.align)
         )
       ),
       submenu(
@@ -616,7 +616,11 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
         )
       ),
       { kind: 'separator', id: 'tableAction-separator-options' },
-      ...TABLE_OPTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
+      ...TABLE_OPTIONS.map((entry) =>
+        typeof entry.action === 'object' && entry.action.type === 'toggleNoWrap'
+          ? item(entry.action, t(entry.labelKey), value?.cellNoWrap === true, false)
+          : item(entry.action, t(entry.labelKey))
+      ),
     ],
   };
 }
@@ -1222,6 +1226,8 @@ function CommandTableControls() {
         tableContext={{
           isInTable: state.enabled,
           table: value?.justification ? { attrs: { justification: value.justification } } : undefined,
+          cellNoWrap: value?.cellNoWrap,
+          cellVerticalAlign: value?.cellVerticalAlign,
         }}
         actionState={(action) => {
           const itemState = store.getState('tableAction', action);
