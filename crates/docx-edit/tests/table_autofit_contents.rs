@@ -478,3 +478,20 @@ fn columns_every_row_skips_keep_their_width() {
     let widths = open.engine.fitted_column_widths(&first()).unwrap().unwrap();
     assert!(widths[0] == 3000.0 && widths[1] < 1000.0, "{widths:?}");
 }
+
+#[test]
+fn an_empty_column_without_margins_has_the_same_width_wherever_it_is() {
+    for cells in [
+        [cell("", ""), cell("", "Two words")],
+        [cell("", "Two words"), cell("", "")],
+    ] {
+        let empty = usize::from(cells[1] == cell("", ""));
+        for borders in ["", BORDERS] {
+            let style = format!("{WIDTH}{borders}{NO_MARGINS}");
+            let open = Open::new(&table(&style, &[row(&cells)]));
+            let widths = open.engine.fitted_column_widths(&first()).unwrap().unwrap();
+            assert_eq!(widths[empty], 210.0, "{style}: {widths:?}");
+            open.fit(&first());
+        }
+    }
+}

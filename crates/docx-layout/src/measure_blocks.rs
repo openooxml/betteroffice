@@ -4346,11 +4346,6 @@ pub fn content_fitted_column_widths(
     fitted.preferred_width = None;
     for (row_index, row) in fitted.rows.iter_mut().enumerate() {
         for (index, cell) in row.cells.iter_mut().enumerate() {
-            let inset = if index == 0 || table.bidi == Some(true) {
-                left_border_inset(cell)
-            } else {
-                0.0
-            };
             let (minimum, maximum) = match cell_content_widths(cell, content_width, config) {
                 Some(widths) => widths,
                 None => {
@@ -4362,6 +4357,12 @@ pub fn content_fitted_column_widths(
                     });
                     measured_cell_widths(cell, height, content_width, config)?
                 }
+            };
+            // An empty cell without margins has no width, so its column gets the empty one.
+            let inset = if maximum > 0.0 && (index == 0 || table.bidi == Some(true)) {
+                left_border_inset(cell)
+            } else {
+                0.0
             };
             cell.min_content_width = Some(minimum + inset);
             cell.max_content_width = Some(maximum + inset);
