@@ -531,6 +531,9 @@ pub(crate) struct SourceIndex {
     comment_references: BTreeSet<u32>,
     #[serde(skip)]
     seed_states: OnceLock<SeedStates>,
+    /// The seeded raw marks, where `seed_states` came from a primed session without them.
+    #[serde(skip)]
+    seed_raw_marks: OnceLock<Option<SeedRawMarks>>,
     #[cfg(test)]
     #[serde(skip)]
     reseed_calls: std::sync::atomic::AtomicUsize,
@@ -560,8 +563,10 @@ type SeededUnitDigests = BTreeMap<String, Option<(String, [u8; 32])>>;
 struct SeedStates {
     stories: HashMap<String, Arc<StoryState>>,
     patch_table_styles: crate::seed::PatchTableStyles,
-    raw_marks: Option<Vec<(usize, crate::ResolvedRawMark)>>,
+    raw_marks: Option<SeedRawMarks>,
 }
+
+type SeedRawMarks = Vec<(usize, crate::ResolvedRawMark)>;
 
 fn empty_package_bytes() -> PackageBytes {
     Vec::new().into()
@@ -930,6 +935,7 @@ impl SourceIndex {
             seeded,
             comment_references,
             seed_states: OnceLock::new(),
+            seed_raw_marks: OnceLock::new(),
             #[cfg(test)]
             reseed_calls: std::sync::atomic::AtomicUsize::new(0),
             own_digest: OnceLock::new(),
@@ -1109,6 +1115,18 @@ impl SourceIndex {
         seeded
     }
 
+    pub(crate) fn before_first_comment(&self) -> Option<BTreeSet<String>> {
+        let seed = self.seed_states.get_or_init(|| self.reseeded(true));
+        let body = seed.stories.get("body")?;
+        let first = body.units.iter().position(|u| !u.markers.is_empty())?;
+        Some(
+            body.units[..first]
+                .iter()
+                .filter_map(|u| u.key.clone())
+                .collect(),
+        )
+    }
+
     pub(crate) fn patch_table_styles(&self) -> &crate::seed::PatchTableStyles {
         self.seed_states();
         &self
@@ -1155,6 +1173,33 @@ struct StoryState {
 }
 
 impl StoryState {
+    fn same_commented_suffix(&self, other: &Self) -> bool {
+        let Some(first) = self.units.iter().position(|unit| !unit.markers.is_empty()) else {
+            return false;
+        };
+        let endpoints = self.comments.values().map(Vec::len).sum::<usize>() * 2;
+        self.units.len() == other.units.len()
+            && self
+                .comments
+                .iter()
+                .map(|(id, ranges)| (id, ranges.len()))
+                .eq(other.comments.iter().map(|(id, ranges)| (id, ranges.len())))
+            && self
+                .units
+                .iter()
+                .map(|unit| unit.markers.len())
+                .sum::<usize>()
+                == endpoints
+            && self
+                .units
+                .iter()
+                .zip(&other.units)
+                .enumerate()
+                .all(|(index, (was, now))| {
+                    was.markers == now.markers && (index < first || was.same_projection(now))
+                })
+    }
+
     fn same_projection(&self, other: &Self) -> bool {
         self.root == other.root
             && self.fingerprint == other.fingerprint
@@ -4318,7 +4363,7 @@ impl EditingDoc {
         }
     }
 
-    fn save_raw_marks(&self, txn: &Transaction<'_>) -> Vec<(usize, crate::ResolvedRawMark)> {
+    fn save_raw_marks(&self, txn: &Transaction<'_>) -> SeedRawMarks {
         let mut indexes = HashMap::new();
         let mut marks: Vec<_> = self
             .resolve_raw_marks_in(txn)
@@ -4680,9 +4725,16 @@ impl EditingDoc {
         &self,
         source: &SourceIndex,
         selected: &BTreeSet<String>,
+        reseed_raw_marks: bool,
     ) -> bool {
         let seed = source.seed_states.get_or_init(|| source.reseeded(true));
-        let Some(raw_marks) = &seed.raw_marks else {
+        let raw_marks = seed.raw_marks.as_ref().or_else(|| {
+            let reseeded = || source.reseeded(true).raw_marks;
+            reseed_raw_marks
+                .then(|| source.seed_raw_marks.get_or_init(reseeded).as_ref())
+                .flatten()
+        });
+        let Some(raw_marks) = raw_marks else {
             return false;
         };
         let seeded = &seed.stories;
@@ -4701,7 +4753,7 @@ impl EditingDoc {
                     return was.same_projection(now);
                 }
                 was.root == now.root
-                    && was.comments == now.comments
+                    && (was.comments == now.comments || was.same_commented_suffix(now))
                     && was.units.len() == now.units.len()
                     && was.units.iter().zip(&now.units).all(|(was, now)| {
                         was.same_projection(now)
@@ -7819,6 +7871,149 @@ mod tests {
                 ),
             )
             .bytes()
+    }
+
+    #[test]
+    fn native_save_routes_a_single_text_patch_before_unchanged_comments() {
+        use crate::seed::fixture;
+        for replacement in ["a", "Łódź", "😀", "o\u{0307}", "x\u{00a0}y"] {
+            let body = format!(
+                "{}{}",
+                fixture::para(
+                    "10000001",
+                    r#"<w:r><w:t xml:space="preserve">Copper</w:t></w:r>"#
+                ),
+                fixture::para("10000002", &commented(1, "Silver"))
+            );
+            let bytes = commented_docx(&body, 1);
+            let session = bytes_session(&bytes);
+            let doc = session.engine.doc();
+            doc.delete_range(&ctx(), StoryRange::new("body", 1, 2))
+                .unwrap();
+            doc.insert_text(
+                &ctx(),
+                Position::new("body", 1),
+                replacement,
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+            let saved = doc.save_docx().unwrap();
+            assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+            let xml = |bytes: &[u8]| {
+                String::from_utf8(
+                    ooxml_opc::unzip_parts(bytes)
+                        .unwrap()
+                        .into_iter()
+                        .find(|(part, _)| part == "word/document.xml")
+                        .unwrap()
+                        .1,
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                xml(&saved.bytes).replacen(&format!("C{replacement}pper"), "Copper", 1),
+                xml(&bytes)
+            );
+            doc.insert_text(
+                &ctx(),
+                Position::new("body", 8 + replacement.encode_utf16().count() as u32),
+                "extra ",
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+            assert!(doc.save_docx().is_err());
+        }
+    }
+
+    #[test]
+    fn a_primed_native_save_keeps_comments_and_refuses_what_a_patch_cannot_keep() {
+        use crate::save::session::{SessionSaveError, Unsupported};
+        use crate::seed::fixture;
+        let tab = r#"<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>"#;
+        for extra in ["", tab] {
+            let body = format!(
+                "{}{}",
+                fixture::para("10000001", &format!("<w:r><w:t>Copper</w:t>{extra}</w:r>")),
+                fixture::para("10000002", &commented(1, "Silver"))
+            );
+            for primed in [false, true] {
+                let session = bytes_session(&commented_docx(&body, 1));
+                let doc = session.engine.doc();
+                if primed {
+                    assert!(doc.prime_save_seed_states(4096, 16 * 1024 * 1024));
+                }
+                doc.insert_text(&ctx(), Position::new("body", 3), "X", FormatPolicy::Inherit)
+                    .unwrap();
+                for _ in 0..2 {
+                    let saved = doc.save_docx();
+                    if extra.is_empty() {
+                        assert_eq!(saved.unwrap().report.changed_parts, ["word/document.xml"]);
+                    } else {
+                        assert!(matches!(
+                            saved,
+                            Err(SessionSaveError::Unsupported(Unsupported::Comments))
+                        ));
+                    }
+                }
+                let calls = doc
+                    .source_index()
+                    .unwrap()
+                    .reseed_calls
+                    .load(Ordering::Relaxed);
+                assert_eq!(calls, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn native_field_text_edit_retains_the_later_comment() {
+        use crate::seed::fixture;
+        let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MERGEFIELD Silver </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Silver</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        let entry = format!("{field}<w:r><w:t>Copper</w:t></w:r>{field}");
+        for replacement in ["a", "Łódź", "😀", "o\u{0307}", "x\u{00a0}y"] {
+            let body = format!(
+                "{}{}",
+                fixture::para("10000001", &entry),
+                fixture::para("10000002", &commented(1, "Violet"))
+            );
+            let bytes = commented_docx(&body, 1);
+            let session = bytes_session(&bytes);
+            let doc = session.engine.doc();
+            doc.delete_range(&ctx(), StoryRange::new("body", 2, 3))
+                .unwrap();
+            doc.insert_text(
+                &ctx(),
+                Position::new("body", 2),
+                replacement,
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+            let saved = doc.save_docx().unwrap();
+            assert_eq!(saved.report.changed_parts, ["word/document.xml"]);
+            let xml = |bytes: &[u8]| {
+                String::from_utf8(
+                    ooxml_opc::unzip_parts(bytes)
+                        .unwrap()
+                        .into_iter()
+                        .find(|(part, _)| part == "word/document.xml")
+                        .unwrap()
+                        .1,
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                xml(&saved.bytes).replacen(&format!("C{replacement}pper"), "Copper", 1),
+                xml(&bytes)
+            );
+            doc.insert_text(
+                &ctx(),
+                Position::new("body", 10 + replacement.encode_utf16().count() as u32),
+                "extra ",
+                FormatPolicy::Inherit,
+            )
+            .unwrap();
+            assert!(doc.save_docx().is_err());
+        }
     }
 
     fn multi_chunk_docx() -> Vec<u8> {

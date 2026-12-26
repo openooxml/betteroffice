@@ -1001,6 +1001,15 @@ pub(crate) fn dropped_from_paragraph<'n>(
         .collect()
 }
 
+/// See [`super::s13::drops_markup`].
+pub(crate) fn drops_markup(source: &str, written: &str) -> bool {
+    let (before, after) = (story_counts(source).1, story_counts(written).1);
+    before.into_iter().any(|(name, (all, _))| {
+        !matches!(name, "w:r" | "w:rPr" | "w:t")
+            && after.get(name).is_none_or(|(written, _)| *written < all)
+    })
+}
+
 /// The name of the first element of `xml`, and how many of each element it holds, in all and
 /// outside paragraphs. A record of a tracked property change counts, the old properties in it
 /// do not.

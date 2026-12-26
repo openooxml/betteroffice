@@ -341,10 +341,14 @@ impl BodySourceCheck {
     }
 
     pub(crate) fn verify(
-        self,
+        mut self,
         parts: Option<(&[u8], &[u8])>,
         report: &S13SaveReport,
     ) -> Result<(), SessionSaveError> {
+        let refusal = self.written.keeps_markup.values().next().cloned();
+        if !report.rewrote_paragraphs() {
+            self.written.keeps_markup.clear();
+        }
         if report.kept_unchanged.contains_key(&self.part)
             || parts.and_then(|(before, saved)| {
                 keeps_body_source(
@@ -356,7 +360,9 @@ impl BodySourceCheck {
                 )
             }) != Some(true)
         {
-            return Err(Unsupported::WholePart { part: self.part }.into());
+            return Err(refusal
+                .unwrap_or(Unsupported::WholePart { part: self.part })
+                .into());
         }
         Ok(())
     }
@@ -668,6 +674,7 @@ impl EditingDoc {
         determinism: SerializerDeterminism,
         target: SaveTarget<'_>,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
+        let native = matches!(target, SaveTarget::Native(_));
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
             let part = source.body_part_path().ok_or_else(|| {
                 SessionSaveError::Write("the source package has no main document part".to_owned())
@@ -688,15 +695,34 @@ impl EditingDoc {
         if unchanged {
             return Ok(None);
         }
-        self.refuse_comment_edits(false)?;
+        let prefix = if native && self.refuse_comment_edits(false).is_err() {
+            self.refuse_comment_edits(true)?;
+            Some(source.before_first_comment().ok_or(Unsupported::Comments)?)
+        } else {
+            self.refuse_comment_edits(false)?;
+            None
+        };
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
         let mut page_numbers = None;
-        let plan =
-            self.paragraph_save_plan_with_local_provenance(false, &mut 0, Some(&mut page_numbers));
+        let plan = self.paragraph_save_plan_with_local_provenance(
+            prefix.is_some(),
+            &mut 0,
+            Some(&mut page_numbers),
+        );
         let body_part = body_part(&identities);
         let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
-        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        if let Some(keys) = prefix {
+            if !text_before_comments(&plan, &body_part, &keys)
+                || !self.matches_selective_save_seed(source, &written.changed, true)
+            {
+                return Err(Unsupported::Comments.into());
+            }
+            written.later_comments = true;
+            let ordinals = written.changed.iter().map(|key| written.seeded[key]);
+            written.keeps_markup = ordinals.map(|at| (at, Unsupported::Comments)).collect();
+        }
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -721,6 +747,28 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
+        let closers: Vec<_> = output
+            .deferred
+            .iter()
+            .filter(|deferred| {
+                native && deferred.story_id == BODY_STORY && deferred.kind == "sectionRanges"
+            })
+            .filter_map(|deferred| keys.get(deferred.paragraph?))
+            .filter(|key| written.writes(key))
+            .collect();
+        let section_edit = !closers.is_empty();
+        if section_edit {
+            for key in closers {
+                let ordinal = *written.seeded.get(key).ok_or(Unsupported::Sections)?;
+                written.keeps_markup.insert(ordinal, Unsupported::Sections);
+            }
+            self.refuse_paragraph_section_edits(&source_body.content, &keys)?;
+            let plain = written_body_paragraphs(&plan, &body_part, true)?.plain_text;
+            written.plain_text = plain
+                .into_iter()
+                .filter(|(key, _)| keys.contains(key))
+                .collect();
+        }
         let bookmark = if let Err(refusal) = refuse_deferrals(&output, &keys, &written, false) {
             let (slot, paragraph) = match (target, &refusal) {
                 (
@@ -735,7 +783,8 @@ impl EditingDoc {
                     && options.modified_by.is_none()
                     && options.revision_ids.is_empty()
                     && options.source_paragraphs.is_none()
-                    && !self.holds_pending_update() =>
+                    && !self.holds_pending_update()
+                    && !section_edit =>
                 {
                     (slot, *paragraph)
                 }
@@ -915,8 +964,12 @@ impl EditingDoc {
         let SelectiveBody {
             ordinals: source_ordinals,
             property_children,
+            comment_touches_selection,
         } = body;
         self.refuse_session_state(true)?;
+        if comment_touches_selection && self.refuse_comment_edits(false).is_err() {
+            return Err(Unsupported::Comments.into());
+        }
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -967,7 +1020,7 @@ impl EditingDoc {
             property_children,
             ..WrittenParagraphs::default()
         };
-        if !self.matches_selective_save_seed(source_index, &written.changed) {
+        if !self.matches_selective_save_seed(source_index, &written.changed, false) {
             return Err(SessionSaveError::Write(
                 "the live document has changes outside the selected paragraph runs".to_owned(),
             ));
@@ -1155,6 +1208,7 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
+    comment_touches_selection: bool,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -1231,7 +1285,43 @@ fn validate_source_options(
             property_children.insert(ordinal, child as u32);
         }
     }
+    let mut selected_ordinals = BTreeSet::new();
+    for &index in &selected {
+        if let Some(ordinal) = blocks[index].1.paragraph_ordinal {
+            selected_ordinals.insert(ordinal);
+        }
+    }
+    let mut open_ranges = BTreeSet::new();
+    let mut pending = vec![(body, false)];
+    let mut comment_touches_selection = false;
+    while let Some((node, inside)) = pending.pop() {
+        let selected_node = inside
+            || node
+                .paragraph_ordinal
+                .is_some_and(|ordinal| selected_ordinals.contains(&ordinal));
+        if selected_node
+            && (!open_ranges.is_empty()
+                || matches!(
+                    node.local_name(),
+                    "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                ))
+        {
+            comment_touches_selection = true;
+            break;
+        }
+        if let Some(id) = node.attribute(Some("w"), "id") {
+            if node.matches_name("w", "commentRangeStart") {
+                open_ranges.insert(id);
+            } else if node.matches_name("w", "commentRangeEnd") {
+                open_ranges.remove(id);
+            }
+        }
+        let offset = pending.len();
+        pending.extend(node.child_elements().map(|child| (child, selected_node)));
+        pending[offset..].reverse();
+    }
     Ok(SelectiveBody {
+        comment_touches_selection,
         ordinals: blocks
             .iter()
             .map(|(_, element)| element.paragraph_ordinal)
@@ -1897,6 +1987,9 @@ struct WrittenParagraphs {
     changed: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
+    later_comments: bool,
+    /// Paragraphs whose write may drop no element, and the refusal where it does.
+    keeps_markup: BTreeMap<u32, Unsupported>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -1905,6 +1998,43 @@ impl WrittenParagraphs {
     fn writes(&self, key: &str) -> bool {
         self.changed.contains(key) || (self.spliced && !self.seeded.contains_key(key))
     }
+}
+
+fn text_before_comments(
+    plan: &ParagraphSavePlan,
+    body_part: &str,
+    keys: &BTreeSet<String>,
+) -> bool {
+    let Some(part) = plan.spliced_parts.iter().find(|p| p.part == body_part) else {
+        return false;
+    };
+    let [patch] = part.paragraph_patches.as_slice() else {
+        return false;
+    };
+    let supported = match patch.seed.units.as_slice() {
+        [
+            UnitV1::Atom { atom_kind: a, .. },
+            UnitV1::Text { text, .. },
+            UnitV1::Atom { atom_kind: b, .. },
+        ] if a == "field" && b == "field" => {
+            let end = text.encode_utf16().count();
+            patch
+                .text_edits
+                .iter()
+                .all(|edit| edit.from > 1 && edit.to as usize <= end)
+        }
+        units => !units.is_empty() && units.iter().all(|u| matches!(u, UnitV1::Text { .. })),
+    };
+    supported
+        && keys.contains(&patch.session_key)
+        && part.changed.as_slice() == [patch.ordinal]
+        && part.inserted.is_empty()
+        && part.removed.is_empty()
+        && part.legacy_paragraphs.is_empty()
+        && part.table_patches.is_empty()
+        && patch.para_deltas.is_empty()
+        && patch.run_edits.is_empty()
+        && !patch.text_edits.is_empty()
 }
 
 fn written_body_paragraphs(
@@ -2535,6 +2665,7 @@ fn refuse_deferrals(
             });
         }
         match deferral.paragraph {
+            None if (selective || written.later_comments) && deferral.kind == "commentRanges" => {}
             None if STORY_DEFERRALS_KEPT.contains(&deferral.kind.as_str()) => {}
             None => {
                 return Err(Unsupported::Story {
@@ -3125,6 +3256,16 @@ fn keeps_body_source(
             let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved_paragraph.ordinal);
+                if written.keeps_markup.contains_key(&ordinal) {
+                    let before = &original[paragraph.tag.start..];
+                    let after = &saved[saved_paragraph.tag.start..];
+                    if s13::drops_markup(
+                        &before[element_span(before, &[])?],
+                        &after[element_span(after, &[])?],
+                    ) {
+                        return Some(false);
+                    }
+                }
                 if let Some(&child) = written.property_children.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let after = &saved[saved_paragraph.tag.start..];

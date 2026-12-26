@@ -1540,3 +1540,40 @@ fn a_native_save_writes_the_digits_beside_other_edits() {
         }
     }
 }
+
+#[test]
+fn a_native_save_refuses_new_numbers_beside_comments() {
+    use crate::seed::fixture::namespaces;
+
+    let source = |text: &str| {
+        Package::new(&format!(
+            r#"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>{}<w:p>{MARK}</w:p>
+            <w:p><w:commentRangeStart w:id="1"/><w:r><w:t>Tail</w:t></w:r><w:commentRangeEnd w:id="1"/>
+            <w:r><w:commentReference w:id="1"/></w:r></w:p>"#,
+            toc(&link(&field("99")))
+        ))
+        .part(
+            "comments.xml",
+            "rIdComments",
+            "comments",
+            "comments",
+            &format!(
+                r#"<w:comments {}><w:comment w:id="1" w:author="Ann"><w:p><w:r><w:t>Remark</w:t></w:r></w:p></w:comment></w:comments>"#,
+                namespaces()
+            ),
+        )
+        .bytes()
+    };
+    let (engine, _) = lowering_pages::laid_out(&source("Lead"), 1);
+    let doc = engine.doc();
+    insert(&engine, "body", 1, "X");
+    let saved = doc.save_docx().unwrap().bytes;
+    assert_eq!(document_xml(&saved), document_xml(&source("LXead")));
+    assert_eq!(engine.refresh_page_numbers()["changed"], 1);
+    assert!(matches!(
+        doc.save_docx(),
+        Err(crate::save::session::SessionSaveError::Unsupported(
+            crate::save::session::Unsupported::Comments
+        ))
+    ));
+}

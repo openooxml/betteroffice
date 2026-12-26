@@ -63,6 +63,17 @@ pub struct S13SaveReport {
     pub structure_dropped: Vec<DroppedStructure>,
 }
 
+const REPLACE_COUNTS: &str = "DOCX_MINIMAL_PATCH replace counts";
+
+impl S13SaveReport {
+    /// Whether a changed paragraph was written from the model instead of its patch.
+    pub fn rewrote_paragraphs(&self) -> bool {
+        self.warnings
+            .iter()
+            .any(|warning| warning.starts_with(REPLACE_COUNTS))
+    }
+}
+
 /// The `w:dir` and `w:bdo` elements open where a paragraph is being written, and how many of
 /// them enclose the wrapper element being written.
 #[derive(Clone, Debug, Default)]
@@ -410,7 +421,7 @@ impl SerializerContext {
         if !self.paragraph_replace_counts.is_empty() {
             let counts = std::mem::take(&mut self.paragraph_replace_counts);
             self.warn(format!(
-                "DOCX_MINIMAL_PATCH replace counts {}",
+                "{REPLACE_COUNTS} {}",
                 serde_json::to_string(&counts).expect("string keys and integer counts")
             ));
         }

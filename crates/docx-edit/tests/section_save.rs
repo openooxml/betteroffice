@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use docx_edit::save::session::SessionSaveOptions;
+use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::{EditCtx, EditingDoc, FormatPolicy, Position, seed_from_docx};
 use docx_parse::paragraph_patch::{LegacyParagraphV1, PatchErrorCode};
 use docx_parse::serializer::{S13TablePatch, SectionEdit, SectionEdits, write_docx_s13};
@@ -75,6 +75,57 @@ fn typing_in_the_last_paragraph_of_a_section_keeps_margin_order_and_history() {
             assert_eq!(
                 part(&saved, "word/document.xml"),
                 original.replace("Section end", "Section end!")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_native_save_keeps_the_section_when_another_paragraph_is_rewritten() {
+    let source = package("", |p| p);
+    let doc = open(&source);
+    for (index, text) in [(9, "X"), (2, "f")] {
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", index),
+            text,
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+    }
+    let saved = doc.save_docx().unwrap().bytes;
+    check_saved(&saved, FIRST, "SeXction end");
+    assert_eq!(open(&saved).paragraphs("body").unwrap()[0].text, "Beffore");
+}
+
+#[test]
+fn a_native_save_keeps_the_whole_section_or_refuses() {
+    let foreign = r#"<w14:probe w14:val="1"/>"#;
+    let custom = r#"</w:r><w:customXml w:element="probe"/><w:r><w:t>tail</w:t>"#;
+    for extra in ["", TAB, "<w:pgNum/>", foreign, custom] {
+        let source = package(extra, |p| p);
+        let doc = open(&source);
+        doc.insert_text(
+            &EditCtx::local("", ""),
+            Position::new("body", 9),
+            "X",
+            FormatPolicy::Inherit,
+        )
+        .unwrap();
+        let saved = doc.save_docx();
+        if extra.is_empty() {
+            let original = part(&source, "word/document.xml");
+            assert_eq!(
+                part(&saved.unwrap().bytes, "word/document.xml"),
+                original.replace("Section end", "SeXction end")
+            );
+        } else {
+            assert!(
+                matches!(
+                    saved,
+                    Err(SessionSaveError::Unsupported(Unsupported::Sections))
+                ),
+                "{extra}"
             );
         }
     }
