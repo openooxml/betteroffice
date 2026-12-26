@@ -290,10 +290,13 @@ async function openArms(seed: number, topology: Topology, log: string[]): Promis
   try {
     const { hostJson } = await client.open(source, { generation });
     session = await createYrsSession({ clientId: clientId + (topology === 'A/editor' ? 1 : 0) });
-    const { document: host } = session.openDocx(source.slice(), topology !== 'A/editor', { generation });
+    let host: Document;
     if (topology === 'A/editor') {
-      session.loadState(await client.encodeState());
+      const { state, metadata } = await client.handOver(true);
+      ({ document: host } = session.bootstrapPeer(state, metadata!, source.slice(), decodeDocxHostJson(hostJson, source)));
       session.beginUndoCapture();
+    } else {
+      ({ document: host } = session.openDocx(source.slice(), true, { generation }));
     }
     if (topology === 'C/hydrate') replica = await createYrsSession({ clientId: clientId + 1 });
     session.setSelection({ story: 'body', paraId: '0000B002', offset: 0 });

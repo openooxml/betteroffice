@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -10,8 +11,9 @@ use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events, PathSegment}
 use yrs::updates::decoder::Decode;
 use yrs::updates::encoder::Encode;
 use yrs::{
-    Any, Assoc, ClientID, Doc, ID, IndexedSequence, Observable, Out, ReadTxn, StateVector,
-    StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
+    Any, Assoc, ClientID, Doc, ID, IndexedSequence, MapRef, Observable, OffsetKind, Options, Out,
+    ReadTxn, Snapshot, StateVector, StickyIndex, Subscription, Text, TextRef, Transact,
+    TransactionMut, Update,
 };
 
 use crate::identity::{GENERATION, SESSION};
@@ -631,7 +633,204 @@ pub(crate) struct ProvenEdit {
     pub(crate) to: u32,
     pub(crate) live_from: u32,
     pub(crate) live_to: u32,
-    pub(crate) donor: DonorV1,
+    /// The recorded donor, or none where only the position is known.
+    pub(crate) donor: Option<DonorV1>,
+}
+
+/// Lookups in one story before an index of its units is cheaper than walking to each.
+const STORY_WALKS: u32 = 64;
+
+/// Where the units of a document's stories stand, by their ids.
+pub(crate) struct UnitPositions<'a, T> {
+    txn: &'a T,
+    deleted: HashMap<ClientID, Vec<(u32, u32)>>,
+    replica: OnceCell<Option<Doc>>,
+    stories: RefCell<HashMap<String, StoryUnits>>,
+}
+
+#[derive(Default)]
+struct StoryUnits {
+    walks: u32,
+    /// The clock, width and offset of each piece of the story, by client and in clock order.
+    index: Option<HashMap<ClientID, Vec<(u32, u32, u32)>>>,
+}
+
+impl<'a, T: ReadTxn> UnitPositions<'a, T> {
+    pub(crate) fn new(txn: &'a T) -> Self {
+        let deleted = txn
+            .snapshot()
+            .delete_set
+            .iter()
+            .map(|(client, ranges)| {
+                let mut ranges: Vec<_> = ranges.iter().map(|at| (at.start, at.end)).collect();
+                ranges.sort_unstable();
+                (*client, ranges)
+            })
+            .collect();
+        Self {
+            txn,
+            deleted,
+            replica: OnceCell::new(),
+            stories: RefCell::default(),
+        }
+    }
+
+    fn deleted(&self, client: ClientID, from: u32, to: u32) -> Vec<(u32, u32)> {
+        let ranges = self.deleted.get(&client).map_or(&[][..], Vec::as_slice);
+        ranges[ranges.partition_point(|(_, end)| *end <= from)..]
+            .iter()
+            .take_while(|(start, _)| *start < to)
+            .copied()
+            .collect()
+    }
+
+    fn offset(&self, name: &str, story: &TextRef, id: ID) -> Option<u32> {
+        let mut stories = self.stories.borrow_mut();
+        if !stories.contains_key(name) {
+            stories.insert(name.to_owned(), StoryUnits::default());
+        }
+        let units = stories.get_mut(name)?;
+        units.walks = units.walks.saturating_add(1);
+        if units.walks == STORY_WALKS {
+            units.index = self.index(name);
+        }
+        let indexed = units.index.as_ref().and_then(|index| {
+            let pieces = index.get(&id.client)?;
+            let at = pieces.partition_point(|(clock, ..)| *clock <= id.clock);
+            let (clock, width, offset) = pieces.get(at.checked_sub(1)?)?;
+            (id.clock - clock < *width).then(|| offset + id.clock - clock)
+        });
+        indexed.or_else(|| {
+            let offset = StickyIndex::from_id(id, Assoc::After).get_offset(self.txn)?;
+            (offset.branch.id() == AsRef::<Branch>::as_ref(story).id()).then_some(offset.index)
+        })
+    }
+
+    /// Yrs names the units of a story only when it compares two snapshots, which takes a
+    /// transaction that can write, so a replica is asked.
+    fn index(&self, name: &str) -> Option<HashMap<ClientID, Vec<(u32, u32, u32)>>> {
+        let replica = self.replica.get_or_init(|| {
+            let mut options = Options::with_client_id(ClientID::new(1));
+            options.offset_kind = OffsetKind::Utf16;
+            let doc = Doc::with_options(options);
+            doc.get_or_insert_map(STORIES);
+            let state = self.txn.encode_state_as_update_v1(&StateVector::default());
+            let update = Update::decode_v1(&state).ok()?;
+            doc.transact_mut().apply_update(update).ok()?;
+            Some(doc)
+        });
+        let mut txn = replica.as_ref()?.transact_mut();
+        let story = crate::story_text(&txn, name)?;
+        let now = txn.snapshot();
+        let mut index = HashMap::<_, Vec<_>>::new();
+        let mut offset = 0u32;
+        for piece in story.diff_range(
+            &mut txn,
+            Some(&now),
+            Some(&Snapshot::default()),
+            YChange::identity,
+        ) {
+            let width = crate::out_len(&piece.insert);
+            let id = piece
+                .ychange
+                .map(|change| change.id)
+                .or_else(|| match &piece.insert {
+                    Out::YMap(map) => match AsRef::<Branch>::as_ref(map).id() {
+                        BranchID::Nested(id) => Some(id),
+                        BranchID::Root(_) => None,
+                    },
+                    _ => None,
+                });
+            if let Some(id) = id {
+                index
+                    .entry(id.client)
+                    .or_default()
+                    .push((id.clock, width, offset));
+            }
+            offset = offset.checked_add(width)?;
+        }
+        for pieces in index.values_mut() {
+            pieces.sort_unstable();
+        }
+        Some(index)
+    }
+}
+
+/// The edits of a seeded paragraph, read from which of its seeded units are left and where.
+pub(crate) fn positioned_edits<T: ReadTxn>(
+    positions: &UnitPositions<'_, T>,
+    story_id: &str,
+    (clock, len): (u32, u32),
+    pilcrow: &MapRef,
+    (seed_width, live_width): (u32, u32),
+) -> Option<Proof> {
+    let story = &crate::story_text(positions.txn, story_id)?;
+    let BranchID::Nested(origin) = AsRef::<Branch>::as_ref(story).id() else {
+        return None;
+    };
+    let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(pilcrow).id() else {
+        return None;
+    };
+    let first = mark.clock.checked_sub(seed_width)?;
+    if mark.client != origin.client
+        || origin.clock >= clock
+        || first < clock
+        || mark.clock >= clock.checked_add(len)?
+    {
+        return None;
+    }
+    let offset = |clock| positions.offset(story_id, story, ID::new(mark.client, clock));
+    let start = offset(mark.clock)?.checked_sub(live_width)?;
+    let live_offset = |clock| offset(clock)?.checked_sub(start);
+    let mut deleted = positions.deleted(mark.client, first, mark.clock);
+    deleted.push((mark.clock, mark.clock));
+    let mut edits = Vec::new();
+    let mut previous = (0, 0);
+    let mut edit = |previous: (u32, u32), from: u32, live_from: u32| {
+        if from < previous.0 || live_from < previous.1 {
+            return None;
+        }
+        if (from, live_from) != previous {
+            edits.push(ProvenEdit {
+                from: previous.0,
+                to: from,
+                live_from: previous.1,
+                live_to: live_from,
+                donor: None,
+            });
+        }
+        Some(())
+    };
+    let mut at = first;
+    for (from, to) in deleted {
+        while at < from {
+            let live = live_offset(at)?;
+            // Text typed between two units only moves them apart, so the search can halve.
+            let adjoins = |clock: u32| live_offset(clock) == live.checked_add(clock - at);
+            let (mut last, mut end) = (at, from);
+            if adjoins(end - 1) {
+                last = end - 1;
+            }
+            while end - last > 1 {
+                let middle = last + (end - last) / 2;
+                if adjoins(middle) {
+                    last = middle;
+                } else {
+                    end = middle;
+                }
+            }
+            edit(previous, at - first, live)?;
+            previous = (last + 1 - first, live + (last + 1 - at));
+            at = last + 1;
+        }
+        at = at.max(to);
+    }
+    edit(previous, seed_width, live_width)?;
+    Some(Proof {
+        seed_width,
+        live_width,
+        edits,
+    })
 }
 
 impl Provenance {
@@ -698,7 +897,7 @@ impl Provenance {
                 to,
                 live_from,
                 live_to: live_at.checked_sub(bounds.start)?,
-                donor: splice.donor.clone(),
+                donor: Some(splice.donor.clone()),
             });
             seed_at = to;
         }
@@ -1534,6 +1733,9 @@ fn decode_sidecar(txn: &impl ReadTxn, bytes: &[u8], sidecar: &[u8]) -> Option<In
 
 #[cfg(test)]
 mod tests {
+    use yrs::types::Attrs;
+    use yrs::{Map, MapPrelim, TextPrelim};
+
     use super::*;
 
     #[test]
@@ -1566,5 +1768,40 @@ mod tests {
         let proof = lock_provenance(&proof);
         assert!(proof.unproven("paragraph"));
         assert!(!proof.unproven("neighbor"));
+    }
+
+    #[test]
+    fn a_story_index_finds_each_unit_where_a_walk_does() {
+        let doc = crate::EditingDoc::build(7, true).doc;
+        let stories = doc.get_or_insert_map(STORIES);
+        let story = {
+            let mut txn = doc.transact_mut();
+            let story =
+                stories.insert(&mut txn, "body", TextPrelim::new("one \u{1f600} two three"));
+            story.insert_embed(&mut txn, 4, MapPrelim::default());
+            story
+        };
+        for (at, removed, typed) in [(2, 0, "e"), (9, 3, ""), (0, 1, "\u{e9}"), (6, 0, "xy")] {
+            let mut txn = doc.transact_mut();
+            story.remove_range(&mut txn, at, removed);
+            story.insert(&mut txn, at, typed);
+        }
+        let bold = Attrs::from([("bold".into(), true.into())]);
+        story.format(&mut doc.transact_mut(), 3, 4, bold);
+        let txn = doc.transact();
+        let positions = UnitPositions::new(&txn);
+        let index = positions.index("body").unwrap();
+        let mut seen = 0;
+        for (client, pieces) in index {
+            for (clock, width, offset) in pieces {
+                for at in 0..width {
+                    let id = ID::new(client, clock + at);
+                    let walked = StickyIndex::from_id(id, Assoc::After).get_offset(&txn);
+                    assert_eq!(walked.unwrap().index, offset + at);
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, story.len(&txn));
     }
 }

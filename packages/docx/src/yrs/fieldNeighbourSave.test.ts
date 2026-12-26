@@ -1,0 +1,290 @@
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
+import { preloadEditWasm } from '../wasm/edit';
+import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+
+const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
+const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const PARAGRAPH = '0000001A';
+const sessions: YrsSession[] = [];
+
+beforeAll(async () => {
+  await preloadEditWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'))));
+  await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
+}, 30_000);
+afterEach(() => {
+  for (const session of sessions.splice(0)) session.destroy();
+});
+
+const run = (content: string, properties = '') =>
+  `<w:r>${properties && `<w:rPr>${properties}</w:rPr>`}${content}</w:r>`;
+const text = (value: string, properties = '') => run(`<w:t xml:space="preserve">${value}</w:t>`, properties);
+/** The run a save writes for text typed beside a field. */
+const typed = (value: string, properties = '') =>
+  run(value.trim() === value ? `<w:t>${value}</w:t>` : `<w:t xml:space="preserve">${value}</w:t>`, properties);
+const FIT = '<w:fitText w:val="900" w:id="1"/>';
+const complex = (instruction: string, begin = '', properties = '') =>
+  run(`<w:fldChar w:fldCharType="begin">${begin}</w:fldChar>`, properties) +
+  run(`<w:instrText xml:space="preserve"> ${instruction} </w:instrText>`, properties) +
+  run('<w:fldChar w:fldCharType="separate"/>', properties) + text('(1)', properties) +
+  run('<w:fldChar w:fldCharType="end"/>', properties);
+const FIELDS = {
+  'a field with data': complex('ADDIN X', '<w:fldData xml:space="preserve">QUFB</w:fldData>'),
+  'a merge field': complex('MERGEFIELD Name', '', '<w:noProof/><w:lang w:val="en-GB"/>'),
+  'a simple field': `<w:fldSimple w:instr=" MERGEFIELD Name ">${text('(1)', '<w:noProof/>')}</w:fldSimple>`,
+};
+
+function docx(body: string): Uint8Array {
+  const parts = new Map<string, Uint8Array>();
+  const add = (name: string, content: string) => parts.set(name, toBytes(content));
+  add('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
+  add('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`);
+  add('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="${R}/styles" Target="styles.xml"/></Relationships>`);
+  add('word/styles.xml', `<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style><w:style w:type="character" w:styleId="Cite"><w:name w:val="Cite"/><w:rPr><w:i/></w:rPr></w:style></w:styles>`);
+  add('word/document.xml', `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>${body}<w:sectPr/></w:body></w:document>`);
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
+
+const paragraph = (content: string) => `<w:p w14:paraId="${PARAGRAPH}">${content}</w:p>`;
+
+type Edit = (session: YrsSession, story: string) => void;
+const type = (offset: number, value: string): Edit => (session, story) =>
+  void session.insertText({ story, paraId: PARAGRAPH, offset }, value);
+const range = (story: string, from: number, to: number) => ({
+  story, start: { paraId: PARAGRAPH, offset: from }, end: { paraId: PARAGRAPH, offset: to },
+});
+const remove = (from: number, to: number): Edit => (session, story) =>
+  void session.deleteRange(range(story, from, to));
+const replace = (from: number, to: number, value: string): Edit => (session, story) =>
+  void session.replaceRange(range(story, from, to), value);
+
+async function save(source: Uint8Array, edits: Edit[], story = 'body') {
+  const session = await createYrsSession();
+  sessions.push(session);
+  session.openDocx(source, true);
+  session.beginUndoCapture();
+  for (const edit of edits) {
+    edit(session, story);
+    session.addUndoBoundary();
+  }
+  const bytes = new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  return { bytes, session, body: xml.slice(xml.indexOf('<w:body>') + 8, xml.indexOf('<w:sectPr/>')) };
+}
+
+const saved = async (content: string, ...edits: Edit[]) => (await save(docx(paragraph(content)), edits)).body;
+
+describe.each(Object.entries(FIELDS))('typing beside %s', (_name, field) => {
+  const before = text('Dear') + '<w:proofErr w:type="spellStart"/>' + text(' Anna ', FIT) + '<w:proofErr w:type="spellEnd"/>';
+  const source = before + field + text('. End');
+  const cases: [string, Edit[], string][] = [
+    ['inside the text', [type(8, 'X')], source.replace(' Anna ', ' AnnXa ')],
+    ['before the field', [type(10, 'X')], source.replace(' Anna ', ' Anna X')],
+    ['a space before the field', [type(10, ' ')], source.replace(' Anna ', ' Anna  ')],
+    ['key by key before the field', [...'and '].map((key, at) => type(10 + at, key)), source.replace(' Anna ', ' Anna and ')],
+    ['after the field', [type(11, 'X')], before + field + typed('X') + text('. End')],
+    ['a repeated character after the field', [type(11, '.')], before + field + typed('.') + text('. End')],
+    ['after the text behind the field', [type(12, '.')], source.replace('. End', '.. End')],
+    ['a doubled letter', [type(7, 'n')], source.replace('Anna', 'Annna')],
+    ['a second space in the first run', [type(4, ' ')], source.replace('Dear', 'Dear ')],
+    ['a second space in the second run', [type(5, ' ')], source.replace(' Anna ', '  Anna ')],
+    ['without one of two equal letters', [remove(7, 8)], source.replace('Anna', 'Ana')],
+  ];
+  test.each(cases)('%s', async (_case, edits, expected) => {
+    expect(await saved(source, ...edits)).toBe(paragraph(expected));
+  });
+});
+
+test('a citation keeps its data when text is typed around it', async () => {
+  const field = complex('ADDIN EN.CITE.DATA', '<w:fldData xml:space="preserve">QUFBQUFB\nQkJCQkJC\n</w:fldData>');
+  const cited = (first: string, second: string) => text(first) + text(second) + field + text('.');
+  const cases: [Edit, string, string][] = [
+    [type(5, 'X'), 'CitedX', ' text '],
+    [type(5, 'X '), 'CitedX ', ' text '],
+    [type(6, 't'), 'Cited', ' ttext '],
+    [type(11, ' '), 'Cited', ' text  '],
+    [type(11, 'X'), 'Cited', ' text X'],
+  ];
+  for (const [edit, first, second] of cases) {
+    expect(await saved(cited('Cited', ' text '), edit)).toBe(paragraph(cited(first, second)));
+  }
+});
+
+test('text typed before a field that opens the paragraph gets its own run', async () => {
+  for (const field of Object.values(FIELDS)) {
+    expect(await saved(field + text('.'), type(0, 'X '))).toBe(paragraph(typed('X ') + field + text('.')));
+    expect(await saved(field, type(1, 'X'))).toBe(paragraph(field + typed('X')));
+  }
+});
+
+test('text typed after a field keeps the formatting it shows', async () => {
+  const properties = '<w:rStyle w:val="Cite"/><w:b/><w:color w:val="FF0000"/>';
+  const field = complex('MERGEFIELD Name', '', properties);
+  const source = text('a') + field + text('b');
+  const { bytes, body, session } = await save(docx(`<w:p w14:paraId="${PARAGRAPH}"><w:pPr><w:pStyle w:val="Strong"/></w:pPr>${source}</w:p>`), [type(2, 'X')]);
+  expect(body).toContain(field);
+  const shown = (from: YrsSession) => from.storySegments('body').find((segment) => JSON.stringify(segment).includes('"X'));
+  const reopened = await createYrsSession();
+  sessions.push(reopened);
+  reopened.openDocx(bytes, true);
+  expect(shown(session)).toBeDefined();
+  expect(shown(reopened)).toEqual(shown(session));
+});
+
+test('a repeated character stays on its side of runs that differ only in a property the model lacks', async () => {
+  for (const [left, right] of [[FIT, ''], ['', FIT]] as const) {
+    const source = (first: string, second: string) => paragraph(text(first, left) + text(second, right));
+    const content = text('ab', left) + text('bc', right);
+    expect(await saved(content, type(1, 'b'))).toBe(source('abb', 'bc'));
+    expect(await saved(content, type(2, 'b'))).toBe(source('abb', 'bc'));
+    expect(await saved(content, type(3, 'b'))).toBe(source('ab', 'bbc'));
+    expect(await saved(content, remove(1, 2))).toBe(source('a', 'bc'));
+    expect(await saved(content, remove(2, 3))).toBe(source('ab', 'c'));
+  }
+});
+
+test('a repeated character is placed past formatted runs and a line break', async () => {
+  const source = (last: string) =>
+    text('ab', '<w:b/>') + run('<w:br/>') + text('ab', '<w:i/>') + FIELDS['a simple field'] + text(last, FIT);
+  expect(await saved(source('abba'), type(8, 'b'))).toBe(paragraph(source('abbba')));
+});
+
+test('a replacement that starts with the replaced letter keeps the rest of the paragraph', async () => {
+  const field = FIELDS['a field with data'];
+  expect(await saved(field + text('some text', FIT), replace(6, 10, 'term')))
+    .toBe(paragraph(field + text('some term', FIT)));
+});
+
+test('a replacement whose run cannot be known is written from the model', async () => {
+  const body = await saved(text('ab', FIT) + text('cb'), type(2, 'c'), remove(3, 4), type(3, 'cb'));
+  expect(body.replace(/<[^>]+>/g, '')).toBe('abccbb');
+  expect(body).not.toContain('<w:fitText');
+});
+
+test('an undo gives the source back and later typing still finds its run', async () => {
+  const content = text('ab', FIT) + text('bc') + FIELDS['a field with data'];
+  const undone: Edit[] = [remove(1, 3), (session) => void expect(session.undo()).toBe(true)];
+  expect(await saved(content, ...undone)).toBe(paragraph(content));
+  expect(await saved(content, type(2, 'b'), (session) => void session.undo())).toBe(paragraph(content));
+  expect(await saved(content, ...undone, type(4, 'c'))).toBe(paragraph(content.replace('>bc<', '>bcc<')));
+});
+
+test('a table cell keeps its paragraph', async () => {
+  const cell = (content: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${paragraph(content)}</w:tc></w:tr></w:tbl><w:p w14:paraId="0000001B"/>`;
+  for (const field of Object.values(FIELDS)) {
+    const source = docx(cell(text('ab ', FIT) + field + text('.')));
+    const probe = await createYrsSession();
+    sessions.push(probe);
+    probe.openDocx(source, true);
+    const story = probe.storyIds().find((id) => id !== 'body' && probe.paragraphs(id).some(({ paraId }) => paraId === PARAGRAPH))!;
+    expect((await save(source, [type(3, ' ')], story)).body).toBe(cell(text('ab  ', FIT) + field + text('.')));
+    expect((await save(source, [type(4, 'X')], story)).body).toBe(cell(text('ab ', FIT) + field + typed('X') + text('.')));
+  }
+});
+
+test('a tracked insertion beside a field lands where it was typed', async () => {
+  const field = FIELDS['a field with data'];
+  const body = await saved(text('ab ') + field + text('.'), (session, story) =>
+    void session.insertText({ story, paraId: PARAGRAPH, offset: 3 }, ' ', { name: 'A', date: '2026-01-01T00:00:00Z' }));
+  expect(body).toMatch(/ab <\/w:t><\/w:r><w:ins [^>]*><w:r>(?:(?!<w:r>).)*<w:t xml:space="preserve"> <\/w:t><\/w:r><\/w:ins><w:r><w:fldChar w:fldCharType="begin"/);
+});
+
+test('a saved document takes the same edits again', async () => {
+  const field = FIELDS['a field with data'];
+  const first = await save(docx(paragraph(text('ab ', FIT) + field + text('.'))), [type(3, ' '), type(5, 'X')]);
+  expect(first.body).toBe(paragraph(text('ab  ', FIT) + field + typed('X') + text('.')));
+  const second = await save(first.bytes, [type(6, 'X'), type(3, ' ')]);
+  expect(second.body).toBe(paragraph(text('ab   ', FIT) + field + typed('XX') + text('.')));
+});
+
+describe('an edit the patch declines beside a field keeps the other paragraphs', () => {
+  const data = FIELDS['a field with data'];
+  const other = (paraId: string, first: string) => `<w:p w14:paraId="${paraId}">${text(first)}${data}${text('.')}</w:p>`;
+  const bold = (from: number, to: number): Edit => (session, story) =>
+    void session.toggleMark(range(story, from, to), { type: 'bold' });
+  const cases: [string, (field: string) => string, Edit[]][] = [
+    ['bold over the field', (field) => text('ab ') + field + text(' cd'), [bold(0, 7)]],
+    ['bold over the field, then text before it', (field) => text('ab ') + field + text(' cd'), [bold(0, 7), type(3, 'X')]],
+    ['bold over the field, then text after it', (field) => text('ab ') + field + text(' cd'), [bold(0, 7), type(4, 'X')]],
+    ['text at a bookmark before the field', (field) => '<w:bookmarkStart w:id="1" w:name="m"/>' + text('ab ') + '<w:bookmarkEnd w:id="1"/>' + field, [type(3, 'X')]],
+    ['text at a bookmark after the field', (field) => '<w:bookmarkStart w:id="1" w:name="m"/>' + field + '<w:bookmarkEnd w:id="1"/>' + text('.'), [type(1, 'X')]],
+  ];
+  for (const [name, field] of Object.entries(FIELDS)) {
+    test.each(cases)(`${name}: %s`, async (_case, content, edits) => {
+      const last = other('0000001C', 'Last ');
+      const source = docx(paragraph(content(field)) + other('0000001B', 'Next ') + last);
+      expect((await save(source, edits)).body.endsWith(other('0000001B', 'Next ') + last)).toBe(true);
+      const next: Edit = (session, story) => void session.insertText({ story, paraId: '0000001B', offset: 2 }, 'Q');
+      expect((await save(source, [...edits, next])).body.endsWith(other('0000001B', 'NeQxt ') + last)).toBe(true);
+    });
+  }
+  test('a simple field before a page break: text in the paragraph', async () => {
+    const pageBreak = run('<w:br w:type="page"/>');
+    const rest = other('0000001B', 'Next ') + other('0000001C', 'Last ');
+    const source = paragraph(text('ab ') + FIELDS['a simple field'] + pageBreak + text(' cd'));
+    for (const [offset, value] of [[1, 'aXb (1)| cd'], [6, 'ab (1)| cXd']] as const) {
+      const { body } = await save(docx(source + rest), [type(offset, 'X')]);
+      expect(body.endsWith(rest)).toBe(true);
+      expect(body.slice(0, -rest.length).replace('<w:br w:type="page"/>', '|').replace(/<[^>]+>/g, '')).toBe(value);
+    }
+  });
+});
+
+describe.each(Object.entries(FIELDS))('text beside %s in a wrapper', (_name, field) => {
+  const shown = (session: YrsSession) => session.storySegments('body').flatMap((segment) => {
+    const { kind, text: value, attributes } = segment as { kind: string; text?: string; attributes?: Record<string, unknown> };
+    const scopes = (attributes?.directionScopes ?? []) as { kind: string; val: string }[];
+    return kind === 'text' ? [[value, scopes.map((scope) => `${scope.kind} ${scope.val}`).join(), JSON.stringify(attributes?.hyperlink ?? null)]] : [];
+  });
+  const wrappers: Record<string, [string, string]> = {
+    bdo: ['<w:bdo w:val="rtl">', '</w:bdo>'],
+    dir: ['<w:dir w:val="rtl">', '</w:dir>'],
+    'nested bdo': ['<w:dir w:val="ltr"><w:bdo w:val="rtl">', '</w:bdo></w:dir>'],
+    smartTag: ['<w:smartTag w:uri="u" w:element="e">', '</w:smartTag>'],
+    'smartTag in bdo': ['<w:bdo w:val="rtl"><w:smartTag w:uri="u" w:element="e">', '</w:smartTag></w:bdo>'],
+    hyperlink: ['<w:hyperlink w:anchor="a">', '</w:hyperlink>'],
+  };
+  const places: [string, (open: string, close: string) => string, number][] = [
+    ['after a field that ends it', (open, close) => text('ab ') + open + text('cd') + field + close + text(' ef'), 6],
+    ['after a field that ends it and the paragraph', (open, close) => text('ab ') + open + text('cd') + field + close, 6],
+    ['after a field that fills it', (open, close) => text('ab ') + open + field + close + text(' ef'), 4],
+    ['after a field inside it', (open, close) => text('ab ') + open + text('cd') + field + text('gh') + close + text(' ef'), 6],
+    ['before a field that opens it and the paragraph', (open, close) => open + field + text('cd') + close, 0],
+  ];
+  for (const [wrapper, [open, close]] of Object.entries(wrappers)) {
+    test.each(places)(`${wrapper}: %s`, async (_place, content, offset) => {
+      const { bytes, session } = await save(docx(paragraph(content(open, close))), [type(offset, 'XYZ')]);
+      const reopened = await createYrsSession();
+      sessions.push(reopened);
+      reopened.openDocx(bytes, true);
+      expect(shown(reopened)).toEqual(shown(session));
+    });
+  }
+  test('is written outside a direction it does not have', async () => {
+    const [open, close] = wrappers['nested bdo'];
+    expect(await saved(text('ab ') + open + text('cd') + field + close + text(' ef'), type(6, 'X')))
+      .toBe(paragraph(text('ab ') + open + text('cd') + field + close + typed('X') + text(' ef')));
+    expect(await saved(open + field + text('cd') + close, type(0, 'X')))
+      .toBe(paragraph(typed('X') + open + field + text('cd') + close));
+  });
+});
+
+test('a field whose instruction holds a field with a result keeps its data', async () => {
+  const instruction = (value: string) => run(`<w:instrText xml:space="preserve">${value}</w:instrText>`);
+  const field = run('<w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">QUFB</w:fldData></w:fldChar>') +
+    instruction(' IF ') + complex('MERGEFIELD Kind') + instruction(' = "K" "One" "Two" ') +
+    run('<w:fldChar w:fldCharType="separate"/>') + text('One') + run('<w:fldChar w:fldCharType="end"/>');
+  const source = text('ab ', FIT) + field + text('.');
+  expect(await saved(source, type(1, 'b'))).toBe(paragraph(source.replace('ab ', 'abb ')));
+  expect(await saved(source, type(4, 'X'))).toBe(paragraph(text('ab ', FIT) + field + typed('X') + text('.')));
+});
+
+test('a field that starts a page keeps its data when text is typed after it', async () => {
+  const field = FIELDS['a field with data'].replace('<w:r>', '<w:r><w:lastRenderedPageBreak/>');
+  expect(await saved(text('ab ') + field + text('.'), type(4, 'X')))
+    .toBe(paragraph(text('ab ') + field + typed('X') + text('.')));
+});

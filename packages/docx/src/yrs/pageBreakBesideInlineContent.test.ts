@@ -534,9 +534,10 @@ describe('a page break is put back only where its place is certain', () => {
       name: "a hyperlink of repeated letters 'aaa'",
       content: `<w:r><w:t>A</w:t></w:r>${REPEATED_LINK}${BREAK_WITH_Z}`,
       edit: typeInLink(forced),
-      outcome: MAINS,
+      outcome: forced ? MAINS : RIGHT,
       check: (xml) => {
-        expectAtMainsPlace(xml, /^A\{aaaa\}Z$/);
+        if (forced) expectAtMainsPlace(xml, /^A\{aaaa\}Z$/);
+        else expectInPlace(xml, 'A{aaaa}[PB]Z');
         expect(hyperlinks(xml)).toBe(1);
       },
     })),
@@ -643,7 +644,6 @@ describe('a page break beside inline content whose width may not match keeps tod
 
   const cells: Array<[string, string, Edit, Route[]]> = [
     ['a field whose result is edited in the session', FIELD_RESULT_LINK, EDIT_FIELD_RESULT, ['loader']],
-    ['a field nested in a hyperlink', FIELD_IN_LINK, EDIT_BEFORE, ROUTES],
     ['a field nested in a hyperlink on a forced-full document', FIELD_IN_LINK, EDIT_OTHER, ROUTES],
   ];
 
@@ -655,5 +655,12 @@ describe('a page break beside inline content whose width may not match keeps tod
         expectMovedToNextParagraph(xml);
       }, TIMEOUT);
     }
+  }
+
+  for (const route of ROUTES) {
+    it(`${route} route: a field nested in a hyperlink keeps the break in place when the paragraph is edited before it`, async () => {
+      const xml = savedBody(await save(route, built(BEFORE.content(FIELD_IN_LINK), false), EDIT_BEFORE));
+      expectInPlace(xml, 'HeXad[PB]Tail{Go«1»}');
+    }, TIMEOUT);
   }
 });

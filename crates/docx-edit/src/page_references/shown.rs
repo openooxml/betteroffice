@@ -14,6 +14,18 @@ pub(crate) fn holds_unit(segments: &[StorySegment]) -> bool {
     segments.iter().any(|segment| shown(segment).is_some())
 }
 
+/// The story units before the paragraph mark.
+pub(crate) fn units_width(segments: &[StorySegment]) -> u32 {
+    segments
+        .iter()
+        .map(|segment| match &segment.content {
+            SegmentContent::Text(text) => utf16_len(text),
+            SegmentContent::OtherEmbed { .. } => 1,
+            SegmentContent::Pilcrow(_) => 0,
+        })
+        .sum()
+}
+
 /// A paragraph with each page reference kept as one unit in a hyperlink as the text it shows, the
 /// form its source has.
 pub(crate) struct Shown {
@@ -118,13 +130,13 @@ impl Shown {
     }
 
     /// The donor of `edit` where a page reference counts as text.
-    fn donor(&self, edit: &ProvenEdit) -> DonorV1 {
+    fn donor(&self, edit: &ProvenEdit) -> Option<DonorV1> {
         let number = self
             .numbers
             .iter()
             .map(|(unit, _)| *unit)
             .find(|unit| (edit.from..edit.to).contains(unit));
-        match (&edit.donor, number) {
+        Some(match (edit.donor.as_ref()?, number) {
             (DonorV1::At { at }, _) if edit.from == edit.to && *at < edit.from => DonorV1::At {
                 at: self.offset(edit.from) - (edit.from - at),
             },
@@ -135,7 +147,7 @@ impl Shown {
                 at: self.offset(unit),
             },
             (DonorV1::Pilcrow, None) => DonorV1::Pilcrow,
-        }
+        })
     }
 }
 

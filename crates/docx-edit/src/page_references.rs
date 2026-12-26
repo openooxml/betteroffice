@@ -16,7 +16,7 @@ mod shown;
 
 pub(crate) use alone::renumbered;
 pub(crate) use fields::field_update;
-pub(crate) use shown::{Shown, holds_unit};
+pub(crate) use shown::{Shown, holds_unit, units_width};
 
 impl EditingDoc {
     pub(crate) fn number_copy(&self) -> Option<Self> {

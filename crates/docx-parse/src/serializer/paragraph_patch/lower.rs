@@ -221,6 +221,8 @@ pub(super) struct Lowered {
     pub len: u32,
     pub ppr: Option<usize>,
     pub field_text_runs: BTreeSet<usize>,
+    /// The source of each field that fills whole runs, by its cell.
+    pub field_spans: BTreeMap<usize, Range<usize>>,
     fields: Vec<bool>,
     seeded_field: bool,
 }
@@ -249,8 +251,7 @@ pub(super) fn lower(
         let unsupported_word = node.namespace == WORD
             && matches!(
                 node.local.as_str(),
-                "fldSimple"
-                    | "ins"
+                "ins"
                     | "del"
                     | "moveFrom"
                     | "moveTo"
@@ -267,7 +268,6 @@ pub(super) fn lower(
             || node.namespace == "http://schemas.openxmlformats.org/officeDocument/2006/math"
         {
             let reason = match node.local.as_str() {
-                "fldSimple" | "fldChar" | "instrText" => "field",
                 "drawing" | "pict" | "txbxContent" => "drawing",
                 "sdt" => "sdt",
                 _ if node.namespace == WORD => "tc",
@@ -289,6 +289,7 @@ pub(super) fn lower(
         len: 0,
         ppr,
         field_text_runs: BTreeSet::new(),
+        field_spans: BTreeMap::new(),
         fields: Vec::new(),
         seeded_field: false,
     };
@@ -327,6 +328,8 @@ fn visit(
             continue;
         } else if node.word("sdt") && parent == 0 {
             retain_text_control(at, units, result)?;
+        } else if node.word("fldSimple") {
+            retain_simple_field(at, scope, units, result)?;
         } else if node.word("r") {
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
@@ -338,6 +341,38 @@ fn visit(
             )));
         }
     }
+    Ok(())
+}
+
+fn retain_simple_field(
+    at: usize,
+    scope: usize,
+    units: &[UnitV1],
+    result: &mut Lowered,
+) -> Result<(), Failure> {
+    let unit = units
+        .get(result.cells.len())
+        .filter(|unit| result.fields.is_empty() && field_atom(unit, "simple"))
+        .ok_or_else(|| Failure::structure("field: unsupported element w:fldSimple"))?;
+    let span = result.xml.nodes[at].span.clone();
+    result.field_spans.insert(result.cells.len(), span.clone());
+    result.cells.push(Cell {
+        from: result.len,
+        to: result.len + 1,
+        run: result.runs.len(),
+        node: at,
+        raw: span,
+        unit: unit.clone(),
+        retained: true,
+    });
+    result.runs.push(SourceRun {
+        node: at,
+        properties: None,
+        scope,
+        from: result.len,
+        to: result.len + 1,
+    });
+    result.len += 1;
     Ok(())
 }
 
@@ -426,7 +461,7 @@ fn lower_run(
                 Some("begin") => {
                     if let Some(unit) = units
                         .get(result.cells.len())
-                        .filter(|unit| result.fields.is_empty() && complex_field_atom(unit))
+                        .filter(|unit| result.fields.is_empty() && field_atom(unit, "complex"))
                     {
                         result.cells.push(Cell {
                             from: result.len,
@@ -454,8 +489,12 @@ fn lower_run(
                         .fields
                         .pop()
                         .ok_or_else(|| Failure::structure("field: unmatched end"))?;
-                    if result.fields.is_empty() {
-                        result.seeded_field = false;
+                    if result.fields.is_empty() && std::mem::take(&mut result.seeded_field) {
+                        let field = result.cells.len() - 1;
+                        if let Some(span) = whole_runs(&result.xml, result.cells[field].node, child)
+                        {
+                            result.field_spans.insert(field, span);
+                        }
                     }
                 }
                 _ => return Err(Failure::structure("field: invalid field character")),
@@ -468,14 +507,14 @@ fn lower_run(
             }
             continue;
         }
-        if result.fields.contains(&false) {
-            return Err(Failure::structure("field: unsupported field code content"));
-        }
         if result.seeded_field {
             if node.word("t") {
                 result.field_text_runs.insert(run);
             }
             continue;
+        }
+        if result.fields.contains(&false) {
+            return Err(Failure::structure("field: unsupported field code content"));
         }
         if drawing(node) {
             // The part digest binds retained atoms to bytes that the patch never rewrites.
@@ -609,7 +648,19 @@ fn lower_run(
     Ok(())
 }
 
-fn complex_field_atom(unit: &UnitV1) -> bool {
+/// The runs from the one `begin` opens to the one `end` closes, if they are siblings.
+fn whole_runs(xml: &Xml, begin: usize, end: usize) -> Option<Range<usize>> {
+    let (first, last) = (xml.nodes[begin].parent?, xml.nodes[end].parent?);
+    let opens =
+        xml.nodes[first].children.iter().find(|&&at| {
+            !xml.nodes[at].word("rPr") && !xml.nodes[at].word("lastRenderedPageBreak")
+        }) == Some(&begin);
+    let closes = xml.nodes[last].children.last() == Some(&end);
+    (opens && closes && xml.nodes[first].parent == xml.nodes[last].parent)
+        .then(|| xml.nodes[first].span.start..xml.nodes[last].span.end)
+}
+
+fn field_atom(unit: &UnitV1, kind: &str) -> bool {
     let UnitV1::Atom {
         atom_kind, payload, ..
     } = unit
@@ -618,7 +669,7 @@ fn complex_field_atom(unit: &UnitV1) -> bool {
     };
     atom_kind == "field"
         && payload.get("modelKind").and_then(serde_json::Value::as_str) == Some("field")
-        && payload.get("fieldKind").and_then(serde_json::Value::as_str) == Some("complex")
+        && payload.get("fieldKind").and_then(serde_json::Value::as_str) == Some(kind)
 }
 
 fn push_atom(result: &mut Lowered, run: usize, node: usize, kind: &str, payload: Attrs) {

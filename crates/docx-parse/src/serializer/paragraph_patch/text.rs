@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::ops::Range;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -278,6 +279,7 @@ pub(super) fn write(
     let mut ranges = Vec::new();
     let mut replay: BTreeMap<u32, Vec<UnitV1>> = BTreeMap::new();
     let mut empty_insert = None;
+    let mut field_inserts = Vec::new();
     for edit in &patch.text_edits {
         if edit
             .insert
@@ -341,6 +343,11 @@ pub(super) fn write(
         if scopes.len() > 1 {
             return Err(Failure::structure("hyperlink: text edit crosses a wrapper"));
         }
+        if let Some((at, run)) = beside_field(lowered, edit, current)? {
+            replay.insert(edit.from, inserted_units(edit));
+            field_inserts.push((at..at, run));
+            continue;
+        }
         let donor = choose_donor(lowered, edit, &covered)?;
         if donor.is_some_and(|cell| cell.retained) {
             return Err(Failure::structure("field: insertion uses retained content"));
@@ -349,17 +356,7 @@ pub(super) fn write(
         if let Some(donor) = donor {
             text_runs.insert(donor.run);
         }
-        let units = edit
-            .insert
-            .iter()
-            .flat_map(|insert| {
-                flatten(&[UnitV1::Text {
-                    text: insert.text.clone(),
-                    attrs: insert.attrs.clone(),
-                }])
-            })
-            .collect();
-        replay.insert(edit.from, units);
+        replay.insert(edit.from, inserted_units(edit));
         match (donor, &edit.donor) {
             (Some(donor), DonorV1::At { at }) => {
                 let named = lowered
@@ -480,11 +477,112 @@ pub(super) fn write(
         let replacement = write_run(source, lowered, run, &cells, &inserts)?;
         writes.push((run, replacement));
     }
-    let mut output = apply_bytes(source, coalesce_edits(source, lowered, &writes, &text_runs))?;
+    let mut edits = coalesce_edits(source, lowered, &writes, &text_runs);
+    edits.extend(field_inserts);
+    let mut output = apply_bytes(source, edits)?;
     if let Some(edit) = empty_insert {
         output = write_empty(source, lowered, edit, patch)?;
     }
     Ok((output, result_units))
+}
+
+fn inserted_units(edit: &TextEditV1) -> Vec<UnitV1> {
+    edit.insert
+        .iter()
+        .flat_map(|insert| {
+            flatten(&[UnitV1::Text {
+                text: insert.text.clone(),
+                attrs: insert.attrs.clone(),
+            }])
+        })
+        .collect()
+}
+
+/// The runs that hold text inserted beside the field `edit` names as its donor, and their place.
+fn beside_field(
+    lowered: &Lowered,
+    edit: &TextEditV1,
+    current: bool,
+) -> Result<Option<(usize, String)>, Failure> {
+    let DonorV1::At { at: donor } = edit.donor else {
+        return Ok(None);
+    };
+    let field = lowered.cells.partition_point(|cell| cell.to <= donor);
+    let Some(cell) = lowered.cells.get(field).filter(|cell| {
+        edit.from == edit.to
+            && cell.from == donor
+            && matches!(&cell.unit, UnitV1::Atom { atom_kind, .. } if atom_kind == "field")
+    }) else {
+        return Ok(None);
+    };
+    let span = lowered
+        .field_spans
+        .get(&field)
+        .ok_or_else(|| Failure::structure("field: field shares a run"))?;
+    let after = edit.from == cell.to;
+    if !after && (edit.from != 0 || cell.from != 0) {
+        return Err(donor_error("plan names a different donor"));
+    }
+    let span = outside_directions(
+        &lowered.xml,
+        lowered.runs[cell.run].node,
+        span.clone(),
+        after,
+    )?;
+    let at = if after { span.end } else { span.start };
+    let style = unit_attrs(&cell.unit)
+        .get("runStyle")
+        .and_then(|style| style.get("styleId"))
+        .and_then(Value::as_str)
+        .map(|id| format!("<w:rPr><w:rStyle w:val=\"{}\"/></w:rPr>", escape_xml(id)))
+        .unwrap_or_default();
+    let mut runs = String::new();
+    for insert in &edit.insert {
+        let mut deltas = attr_deltas(&insert.inherit, &insert.attrs);
+        deltas.retain(|delta| match delta.path[0].as_str() {
+            key @ ("boldCs" | "italicCs") => insert.attrs.contains_key(key),
+            key @ ("hyperlink" | "runStyle") => {
+                insert.attrs.get(key) != unit_attrs(&cell.unit).get(key)
+            }
+            _ => true,
+        });
+        let properties =
+            properties::run_properties(&style, &deltas, &insert.inherit, &insert.attrs, current)?;
+        let text = text_xml(&insert.text, |raw, text| Ok(generated_text(raw, text)))?;
+        runs.push_str(&format!("<w:r>{properties}{text}</w:r>"));
+    }
+    Ok(Some((at, runs)))
+}
+
+/// `span` widened to the direction wrappers around it: a field does not take their direction, and
+/// text typed beside one does not either.
+fn outside_directions(
+    xml: &Xml,
+    node: usize,
+    span: Range<usize>,
+    after: bool,
+) -> Result<Range<usize>, Failure> {
+    let (mut inner, mut outside) = (span.clone(), span);
+    let mut at_edge = true;
+    let mut parent = xml.nodes[node].parent;
+    while let Some(at) = parent {
+        let wrapper = &xml.nodes[at];
+        at_edge &= !wrapper.word("hyperlink")
+            && if after {
+                wrapper.children.last().map(|&at| xml.nodes[at].span.end) == Some(inner.end)
+            } else {
+                wrapper.children.first().map(|&at| xml.nodes[at].span.start) == Some(inner.start)
+            };
+        inner = wrapper.span.clone();
+        if wrapper.word("bdo") || wrapper.word("dir") {
+            if !at_edge {
+                return Err(donor_error("insertion inside a direction"));
+            }
+            outside = inner.clone();
+        }
+        parent = wrapper.parent;
+    }
+    Ok(outside)
 }
 
 struct Fragment {
@@ -592,7 +690,7 @@ fn coalesce_edits(
     lowered: &Lowered,
     writes: &[(usize, String)],
     text_runs: &BTreeSet<usize>,
-) -> Vec<(std::ops::Range<usize>, String)> {
+) -> Vec<(Range<usize>, String)> {
     let mut edits = Vec::new();
     let mut start = 0;
     while start < writes.len() {

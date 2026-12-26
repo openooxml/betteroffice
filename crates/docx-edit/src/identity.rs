@@ -30,7 +30,7 @@ use docx_parse::paragraph_identity::{
     ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, paragraph_occurrences,
     parse_paragraph_id,
 };
-use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1};
+use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
     ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, numbers_in_place,
 };
@@ -45,7 +45,7 @@ use yrs::{
 
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
-use crate::page_references::{Shown, holds_unit, renumbered};
+use crate::page_references::{Shown, holds_unit, renumbered, units_width};
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
     map_string, pilcrows, story_ref,
@@ -4859,6 +4859,7 @@ impl EditingDoc {
                 .map(|(story, state)| (story.clone(), (state.fingerprint, state.comments.clone())))
                 .collect::<BTreeMap<_, _>>()
         };
+        let positions = OnceCell::new();
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
                 continue;
@@ -4979,6 +4980,7 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
+                        let widths = (units_width(seeded), units_width(live));
                         let shown = (holds_unit(seeded) || holds_unit(live))
                             .then(|| (Shown::new(seeded), Shown::new(live)));
                         let (seeded, live) = shown.as_ref().map_or((seeded, live), |(was, now)| {
@@ -5044,7 +5046,36 @@ impl EditingDoc {
                             None if equal.is_some() => continue,
                             None => crate::paragraph_patch_plan::diff_paragraph_v1(
                                 seeded, live, context,
-                            ),
+                            )
+                            .or_else(|legacy| {
+                                if legacy.code != PatchErrorCode::AmbiguousAlignment
+                                    || story != live_story
+                                {
+                                    return Err(legacy);
+                                }
+                                let proof = || {
+                                    crate::provenance::positioned_edits(
+                                        positions.get_or_init(|| {
+                                            crate::provenance::UnitPositions::new(&txn)
+                                        }),
+                                        story,
+                                        metadata.as_ref()?.seed_identity(story)?,
+                                        &by_key.get(key.as_str())?.map,
+                                        widths,
+                                    )
+                                };
+                                let Some(proof) = proof() else {
+                                    return Err(legacy);
+                                };
+                                let proof = match shown.as_ref() {
+                                    Some((was, now)) => was.proof(now, &proof),
+                                    None => proof,
+                                };
+                                crate::paragraph_patch_plan::diff_positioned_paragraph(
+                                    seeded, live, context, &proof,
+                                )
+                                .map_err(|_| legacy)
+                            }),
                         };
                         match patch {
                             Ok(patch) => {
