@@ -326,3 +326,28 @@ fn authored_italic_differential_formats_round_trip() {
         );
     }
 }
+
+#[test]
+fn a_color_scale_reads_two_or_three_stops_with_a_color_each() {
+    let kinds = |stops: &str, colors: usize| {
+        let colors = r#"<x:color rgb="FF000000"/>"#.repeat(colors);
+        let rule = format!(
+            r#"<x:cfRule type="colorScale"><x:colorScale>{stops}{colors}</x:colorScale></x:cfRule>"#
+        );
+        xlsx_parse::cf_color_scale(&rule).map(|stops| {
+            let stops = stops.into_iter();
+            stops.map(|stop| (stop.kind, stop.value)).collect()
+        })
+    };
+    let min = r#"<x:cfvo type="min"/>"#;
+    let ten = r#"<x:cfvo type="num" val="10"/>"#;
+    let read = vec![
+        ("min".to_owned(), None),
+        ("num".to_owned(), Some("10".to_owned())),
+    ];
+    assert_eq!(kinds(&(min.to_owned() + ten), 2), Some(read));
+    assert_eq!(kinds(&min.repeat(3), 3).map(|stops| stops.len()), Some(3));
+    for (stops, colors) in [(1, 1), (4, 4), (2, 3), (3, 2), (2, 0)] {
+        assert_eq!(kinds(&min.repeat(stops), colors), None, "{stops} {colors}");
+    }
+}

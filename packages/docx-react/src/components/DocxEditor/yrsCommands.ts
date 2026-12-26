@@ -221,6 +221,18 @@ export function yrsHyperlinkAtSelection(
   };
 }
 
+/** Whether a link that is to show `displayText` shows it already with a page number that a replacement would turn into text. */
+export function keepsLinkedPageNumber(session: YrsSession, link: YrsHyperlinkHit, displayText: string): boolean {
+  const { story, start, end } = link.range;
+  if (displayText.trim() !== link.text.trim() || start.paraId !== end.paraId) return false;
+  let offset = 0;
+  return (session.paragraphSegments(story, start.paraId) ?? []).some((segment) => {
+    const at = offset;
+    offset += segment.kind === 'text' ? segment.text.length : 1;
+    return at >= start.offset && at < end.offset && linkedPageNumber(segment) !== '';
+  });
+}
+
 /** Plain text covered by the current Yrs selection. */
 export function yrsSelectedText(session: YrsSession): string {
   const range = currentYrsSelectionRange(session);

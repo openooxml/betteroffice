@@ -609,6 +609,38 @@ fn carets_and_ranges_resolve_inside_a_merged_run() {
 }
 
 #[test]
+fn tabs_around_a_number_on_one_position_are_read_before_and_after_all_of_it() {
+    let fixture = fixture(LATIN);
+    let numbers = ["104", "\u{5d9}\u{5d0}", "\u{5e7}\u{5db}\u{5d2}"];
+    for (number, rtl) in numbers
+        .into_iter()
+        .flat_map(|number| [(number, false), (number, true)])
+    {
+        let tab = |at: i64| json!({ "kind": "tab", "pmStart": at, "pmEnd": at + 1 });
+        let mut run = text_run(number, 3);
+        run["pmEnd"] = json!(4);
+        let runs = json!([text_run("a", 1), tab(2), run, tab(4)]);
+        let list = painted(
+            &fixture,
+            &build(&fixture, runs, json!({ "bidi": rtl }), FRAG_WIDTH),
+        );
+        let mut read = glyph_runs(&list);
+        read.sort_by_key(|run| run.attrs.logical_order);
+        let read: String = read
+            .iter()
+            .flat_map(|run| {
+                [
+                    run.attrs.separator_before.as_ref().map_or("", |text| text),
+                    run.text.as_str(),
+                    run.attrs.separator_after.as_ref().map_or("", |text| text),
+                ]
+            })
+            .collect();
+        assert_eq!(read, format!("a\t{number}\t"), "right to left: {rtl}");
+    }
+}
+
+#[test]
 fn joining_and_indic_runs_never_echo() {
     for (font, text) in [(NASKH.to_vec(), "مرحبا"), (compressed(DEVANAGARI), "नमस्ते")]
     {

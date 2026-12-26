@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 use std::cmp::Ordering::{Equal, Greater, Less};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -25,7 +25,6 @@ use docx_parse::xml::{ParseBudget, ParseLimits, XmlDocument, XmlElement, XmlNode
 use docx_parse::{BlockContent, S9DocumentWire, story_block_elements};
 use ooxml_opc::RetainedPackage;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::types::text::YChange;
 use yrs::{Any, Map, Out, ReadTxn, Text, Transact};
 
@@ -42,7 +41,7 @@ use crate::projection::{
     ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
     runs,
 };
-use crate::{EditingDoc, SegmentContent};
+use crate::{EditingDoc, SegmentContent, StorySegment};
 
 const DEFAULT_NOW: &str = "1970-01-01T00:00:00.000Z";
 const BODY_STORY: &str = "body";
@@ -314,6 +313,35 @@ pub(crate) struct BodySourceCheck {
 }
 
 impl BodySourceCheck {
+    /// The source part `before` with the new page numbers.
+    fn numbered<'a>(&self, before: &'a [u8]) -> Option<Cow<'a, [u8]>> {
+        match &self.page_numbers {
+            Some(numbers) => Some(Cow::Owned(numbers.write(before)?)),
+            None => Some(Cow::Borrowed(before)),
+        }
+    }
+
+    /// The session keys of the paragraphs with a new page number.
+    fn renumbered(&self) -> HashSet<String> {
+        let numbers = self
+            .page_numbers
+            .iter()
+            .flat_map(|numbers| &numbers.paragraphs);
+        let ordinals: HashSet<u32> = numbers.map(|(ordinal, _)| *ordinal).collect();
+        let paragraphs = self.identities.paragraphs.iter().filter(|identity| {
+            identity.source.as_ref().is_some_and(|source| {
+                source.part_uri.trim_start_matches('/') == self.part
+                    && ordinals.contains(&source.paragraph_ordinal)
+            })
+        });
+        paragraphs
+            .filter_map(|identity| match &identity.paragraph {
+                ParagraphRef::Session { para_id, .. } => Some(para_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn verify(
         self,
         parts: Option<(&[u8], &[u8])>,
@@ -321,12 +349,8 @@ impl BodySourceCheck {
     ) -> Result<(), SessionSaveError> {
         if report.kept_unchanged.contains_key(&self.part)
             || parts.and_then(|(before, saved)| {
-                let numbered = match &self.page_numbers {
-                    Some(numbers) => Cow::Owned(numbers.write(before)?),
-                    None => Cow::Borrowed(before),
-                };
                 keeps_body_source(
-                    &numbered,
+                    &self.numbered(before)?,
                     saved,
                     &self.written,
                     &self.identities,
@@ -1180,7 +1204,7 @@ fn validate_source_options(
     let Some(sources) = &options.source_paragraphs else {
         return Ok(SelectiveBody::default());
     };
-    if !format!("{:x}", Sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
+    if !format!("{:x}", crate::sha256::digest(&bytes)).eq_ignore_ascii_case(&sources.part_sha256) {
         return Err(SessionSaveError::Write(
             "the main document part is not the one the source paragraphs address".to_owned(),
         ));
@@ -2126,18 +2150,17 @@ impl EditingDoc {
         key: &str,
         allocated: Option<&str>,
     ) -> Option<SessionSave> {
-        if check.page_numbers.is_some() {
-            return None;
-        }
         let part = check.part.as_str();
         let ordinal = retained.source_ordinal?;
         let bytes = source.bytes();
         let mut parts = ooxml_opc::unzip_parts(&bytes).ok()?;
         let (_, body) = parts.iter_mut().find(|(path, _)| path == part)?;
-        let xml = std::str::from_utf8(body).ok()?;
+        let numbered = check.numbered(body)?;
+        let renumbered = check.renumbered();
+        let xml = std::str::from_utf8(&numbered).ok()?;
         let mut budget = ParseBudget::new(&source.parse_limits);
         budget.record_source_ordinals();
-        let root = parse_source_part(body, part, &mut budget).ok()??;
+        let root = parse_source_part(&numbered, part, &mut budget).ok()??;
         let paragraph = root
             .child("w", "body")?
             .children_named("w", "p")
@@ -2260,7 +2283,7 @@ impl EditingDoc {
         }
         let fresh = EditingDoc::new(1);
         crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits).ok()?;
-        self.verify_bookmark_segments(&fresh, key, allocated, new)?;
+        self.verify_bookmark_segments(&fresh, key, allocated, new, &renumbered)?;
         Some(SessionSave {
             bytes: saved,
             report: SessionSaveReport {
@@ -2276,6 +2299,7 @@ impl EditingDoc {
         key: &str,
         allocated: Option<&str>,
         new: &str,
+        renumbered: &HashSet<String>,
     ) -> Option<()> {
         let mut expected = self.story_segments(BODY_STORY).ok()?;
         let props = expected
@@ -2297,7 +2321,8 @@ impl EditingDoc {
                 first.remove("marksKey");
             }
         }
-        if fresh.story_segments(BODY_STORY).ok()? != expected {
+        let numbered = |segments| without_number_sources(segments, renumbered);
+        if numbered(fresh.story_segments(BODY_STORY).ok()?) != numbered(expected) {
             return None;
         }
         let stories = |doc: &EditingDoc| {
@@ -2316,7 +2341,8 @@ impl EditingDoc {
         for id in ids {
             if self.story_paragraph_ids(&id).ok()? != fresh.story_paragraph_ids(&id).ok()?
                 || (id != BODY_STORY
-                    && self.story_segments(&id).ok()? != fresh.story_segments(&id).ok()?)
+                    && numbered(self.story_segments(&id).ok()?)
+                        != numbered(fresh.story_segments(&id).ok()?))
             {
                 return None;
             }
@@ -2329,7 +2355,7 @@ impl EditingDoc {
         source: &SourceIndex,
         key: &str,
         old: &str,
-        live: &[crate::StorySegment],
+        live: &[StorySegment],
         collapsed: bool,
     ) -> Option<(String, u32)> {
         let mut text = String::new();
@@ -2434,6 +2460,32 @@ impl EditingDoc {
         }
         (low < width && shift(low)? == length - width).then_some(low)
     }
+}
+
+/// `segments` without what the `paragraphs` keep of the numbers their source had: an update changes
+/// only what is shown.
+fn without_number_sources(
+    mut segments: Vec<StorySegment>,
+    paragraphs: &HashSet<String>,
+) -> Vec<StorySegment> {
+    let mut first = 0;
+    for at in 0..segments.len() {
+        let SegmentContent::Pilcrow(props) = &mut segments[at].content else {
+            continue;
+        };
+        if paragraphs.contains(&props.para_id) {
+            props.values.remove("_originalRunBoundaries");
+            for segment in &mut segments[first..at] {
+                if let SegmentContent::OtherEmbed { payload, .. } = &mut segment.content {
+                    for key in ["fieldData", "resultProjection", crate::seed::LINK_RUNS] {
+                        payload.remove(key);
+                    }
+                }
+            }
+        }
+        first = at + 1;
+    }
+    segments
 }
 
 fn bookmark_run(

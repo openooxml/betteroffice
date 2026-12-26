@@ -32,24 +32,30 @@ export async function renderXlsxRange(
     if (cmd.op !== 'text') continue;
     for (const font of [runFont(cmd, {}), ...(cmd.runs ?? []).map(run => runFont(cmd, run))]) requests.set(JSON.stringify(font), font);
   }
-  const aliases = new Map<string, string>();
+  const aliases = new Map<string, string[]>();
   for (const [key, font] of requests) {
-    let bytes: ArrayBuffer | undefined;
-    try { bytes = await provider.resolve(font.family, font.bold, font.italic)?.(); } catch {}
-    bytes ??= await provider.resolveLastResort(font.family, font.bold, font.italic, 'word')();
-    const alias = await previewFace(GlobalFonts, bytes);
-    if (alias) aliases.set(key, alias);
+    let own: ArrayBuffer | undefined;
+    try { own = await provider.resolve(font.family, font.bold, font.italic)?.(); } catch {}
+    const faces = own ? [own] : await fallbackFaces(provider, font);
+    const names = new Set<string>();
+    for (const face of faces) {
+      const alias = await previewFace(GlobalFonts, face);
+      if (alias) names.add(alias);
+    }
+    if (names.size) aliases.set(key, [...names]);
   }
+  const styled = (names: string[], rest = 'sans-serif') =>
+    ({ fontFamily: names[0], cssFontFamily: [...names.map(name => `"${name}"`), rest].join(', ') });
   const painted = { ...list, commands: list.commands.map(cmd => {
     if (cmd.op !== 'text') return cmd;
-    const alias = aliases.get(JSON.stringify(runFont(cmd, {})));
+    const names = aliases.get(JSON.stringify(runFont(cmd, {})));
     const runs = cmd.runs?.map(run => {
       const font = runFont(cmd, run);
       const face = aliases.get(JSON.stringify(font));
-      return face ? { ...run, fontFamily: face } : alias ? { ...run, fontFamily: font.family } : run;
+      return face ? { ...run, ...styled(face) } : names ? { ...run, fontFamily: font.family } : run;
     });
-    if (!alias) return runs ? { ...cmd, runs } : cmd;
-    return { ...cmd, fontFamily: cmd.chart ? [`"${alias}"`, ...(cmd.fontFamily?.split(',').slice(1) ?? [])].join(',') : alias, ...(runs ? { runs } : {}) };
+    if (!names) return runs ? { ...cmd, runs } : cmd;
+    return { ...cmd, ...styled(names, (cmd.chart && cmd.fontFamily?.split(',').slice(1).join(',')) || undefined), ...(runs ? { runs } : {}) };
   }) };
   const canvas = createCanvas(Math.ceil(Math.fround(Math.fround(viewport.width) * Math.fround(scale))), Math.ceil(Math.fround(Math.fround(viewport.height) * Math.fround(scale))));
   const ctx = canvas.getContext('2d');
@@ -58,6 +64,18 @@ export async function renderXlsxRange(
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   return new Uint8Array(await canvas.encode('png'));
+}
+
+/** Word's last resort for a font, then the face behind it for the characters it lacks. Fails only when neither loads. */
+async function fallbackFaces(provider: BundledFontSource, { family, bold, italic }: { family: string; bold: boolean; italic: boolean }): Promise<ArrayBuffer[]> {
+  const [last, glyph] = await Promise.allSettled([
+    (async () => provider.resolveLastResort(family, bold, italic, 'word')())(),
+    (async () => provider.resolveGlyphFallback?.(family, bold, italic, 'word')?.())(),
+  ]);
+  const behind = glyph.status === 'fulfilled' && glyph.value ? [glyph.value] : [];
+  if (last.status === 'fulfilled') return [last.value, ...behind];
+  if (behind.length) return behind;
+  throw last.reason;
 }
 
 const previewFaces = new Map<string, string>();

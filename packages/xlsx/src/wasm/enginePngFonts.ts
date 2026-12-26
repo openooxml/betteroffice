@@ -19,23 +19,25 @@ const loadFonts = (): Promise<Fonts> => (fontsModule ??= importFonts().catch((er
 type InstalledFace = (face: BundledFontFace | undefined) => Promise<BundledFontFace | undefined>;
 
 /**
- * The face the native engine draws a cell font's Latin text with: the first installed face its font manager
- * resolves the family to, in its order (the family's bundled face, its glyph fallback, then Word's last resort).
+ * The installed faces the native engine draws a cell font's Latin text with, in its font manager's order: the
+ * family's bundled face, its glyph fallback, or Word's last resort. Carlito, which stands in for Aptos Narrow,
+ * comes before the glyph fallback, which draws the characters it lacks.
  */
-async function firstFace(fonts: Fonts, installedFace: InstalledFace, font: PngRunFont): Promise<BundledFontFace> {
+async function latinFaces(fonts: Fonts, installedFace: InstalledFace, font: PngRunFont): Promise<BundledFontFace[]> {
   const primary = await installedFace(fonts.resolveBundledFamilyFace(font.family, font.bold, font.italic));
-  if (primary) return primary;
+  if (primary) return [primary];
   const glyph = await installedFace(fonts.resolveGlyphFallbackFace(font.family, font.bold, font.italic, 'word'));
-  if (glyph) return glyph;
   const last = await installedFace(fonts.resolveLastResortChoice(font.family, font.bold, font.italic, 'word').face);
-  return last ?? fonts.BASE_LATIN_FONTS.find((face) => (face.weight === 700) === font.bold && (face.style === 'italic') === font.italic)!;
+  if (glyph && last?.family === 'Carlito') return [last, glyph];
+  return [glyph ?? last ?? fonts.BASE_LATIN_FONTS.find((face) => (face.weight === 700) === font.bold && (face.style === 'italic') === font.italic)!];
 }
 
 const sameFace = (a: BundledFontFace, b: BundledFontFace) => a.family === b.family && a.weight === b.weight && a.style === b.style;
 
 /**
  * The installed faces the native engine resolves one request to, in its font manager's order: the family's face,
- * a face per script of the text, the family's glyph fallback, then Word's last resort where the family has no face.
+ * a face per script of the text, Carlito where it stands in for the family, the family's glyph fallback, then
+ * Word's last resort where the family has no face.
  */
 async function chainFaces(fonts: Fonts, installedFace: InstalledFace, { font, scripts }: SheetFontRequest): Promise<BundledFontFace[]> {
   const faces: BundledFontFace[] = [];
@@ -45,15 +47,16 @@ async function chainFaces(fonts: Fonts, installedFace: InstalledFace, { font, sc
   for (const script of scripts) {
     push(await installedFace(fonts.resolveScriptFallbackFace(script as BundledFontScript, font.bold, font.italic, font.family)));
   }
-  push(await installedFace(fonts.resolveGlyphFallbackFace(font.family, font.bold, font.italic, 'word')));
   const last = fonts.resolveLastResortChoice(font.family, font.bold, font.italic, 'word');
+  if (!primary && last.face.family === 'Carlito') push(await installedFace(last.face));
+  push(await installedFace(fonts.resolveGlyphFallbackFace(font.family, font.bold, font.italic, 'word')));
   if (!last.onlyIfPrimaryFails || !primary) push(await installedFace(last.face));
   return faces;
 }
 
 /**
  * The faces the native engine draws each font of a sheet with, in order. A font whose text is all in scripts the
- * bundled Latin faces cover gets the one face that draws it, so such a sheet loads nothing more. A font set in
+ * bundled Latin faces cover gets only its Latin faces, so such a sheet loads no script face. A font set in
  * another script anywhere on the sheet gets the native chain: every request for that font resolved in
  * display-list order, the faces joined without repeats, so a character falls through them as it does natively.
  */
@@ -65,12 +68,12 @@ async function sheetChains(fonts: Fonts, installedFace: InstalledFace, requests:
     const chain = chains.get(key) ?? { font: request.font, faces: [] };
     chains.set(key, chain);
     if (!scripted.has(key)) {
-      if (!chain.faces.length) chain.faces.push(await firstFace(fonts, installedFace, request.font));
+      if (!chain.faces.length) chain.faces.push(...await latinFaces(fonts, installedFace, request.font));
       continue;
     }
     for (const face of await chainFaces(fonts, installedFace, request)) if (!chain.faces.some((known) => sameFace(known, face))) chain.faces.push(face);
   }
-  for (const chain of chains.values()) if (!chain.faces.length) chain.faces.push(await firstFace(fonts, installedFace, chain.font));
+  for (const chain of chains.values()) if (!chain.faces.length) chain.faces.push(...await latinFaces(fonts, installedFace, chain.font));
   return chains;
 }
 

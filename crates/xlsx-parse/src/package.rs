@@ -5,11 +5,11 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
 use xlsx_model::sort::sort_by_shared;
-use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
+use xlsx_model::{CellRange, CellRef, RowId, SheetId, Workbook};
 
 use crate::read::{
     IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
-    parse_index, unescape_name, workbook_style_and_string_parts,
+    row_position, unescape_name, workbook_style_and_string_parts,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
@@ -1120,6 +1120,7 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
     reader.config_mut().expand_empty_elements = true;
     let mut depth = 0_usize;
     let mut in_sheet_data = false;
+    let mut previous = None;
     loop {
         match reader.read_event().map_err(xml_err)? {
             Event::Start(e) => {
@@ -1130,13 +1131,15 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
                     && in_sheet_data
                     && e.local_name().as_ref() == b"row"
                     && is_spreadsheet_namespace(reader.resolver().resolve_element(e.name()).0)
-                    && attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok())
                 {
-                    let row = attr(&e, b"r")?.map_or(Ok(0), |row| parse_index(&row, MAX_ROWS))?;
-                    if has_custom_height(&reader, &e)? {
-                        rows.insert(row);
-                    } else {
-                        rows.remove(&row);
+                    let row = row_position(&e, previous)?;
+                    previous = Some(row);
+                    if attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok()) {
+                        if has_custom_height(&reader, &e)? {
+                            rows.insert(row);
+                        } else {
+                            rows.remove(&row);
+                        }
                     }
                 }
                 depth += 1;

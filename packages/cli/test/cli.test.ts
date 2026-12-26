@@ -4,13 +4,16 @@ import { mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from 'node
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import JSZip from 'jszip';
+import type { OfficeDocument } from '@betteroffice/agents';
 import { cliEnv } from '../../agents/test/cli-env';
 import { commentFixture, fixture } from '../../agents/test/fixture';
 import { implicitFontWorkbook, pptxFixture } from '../../agents/test/format-fixtures';
 import { scratchDirectory } from '../../../scripts/test-scratch';
 import manifest from '../package.json';
+import type { DocumentArgs, Values } from '../src/args';
 import { prepareOutput, writeOutput } from '../src/io';
 import { markdownToText } from '../src/presentation';
+import { writeDocument } from '../src/write';
 
 const entry = resolve(import.meta.dir, '../src/cli.ts');
 const preload = resolve(import.meta.dir, 'source-preload.ts');
@@ -211,6 +214,68 @@ test('DOCX revisions and comments expose IDs and survive one-at-a-time and all d
     expect(readJson<{ matches: unknown[] }>(['grep', file, 'draf[t]']).matches).toHaveLength(2);
   });
 }, timeout);
+
+test('DOCX decisions on all changes pass over those that went with an earlier one', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const by = 'w:author="Editor" w:date="2026-01-01T10:00:00Z"';
+  const mark = (tag: string, id: number, content = '') => `<w:${tag} w:id="${id}" ${by}>${content}</w:${tag}>`;
+  const text = (value: string, tag = 't') => `<w:r><w:${tag}>${value}</w:${tag}></w:r>`;
+  const row = (content: string, change = '') => `<w:tr><w:trPr>${change}</w:trPr><w:tc><w:tcPr/><w:p>${content}</w:p></w:tc></w:tr>`;
+  const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>${row(text('Kept row'))}${row(mark('ins', 61, text('Added to the removed row')), mark('del', 60))}${row(mark('del', 63, text('Cut from the added row', 'delText')) + text('Added row'), mark('ins', 62))}</w:tbl><w:p>${mark('ins', 64, text('Last addition'))}</w:p>`;
+  zip.file('word/document.xml', xml.replace('<w:sectPr>', () => `${table}<w:sectPr>`));
+  await withFile('docx', await zip.generateAsync({ type: 'uint8array' }), async (file, directory) => {
+    expect(new Set(readJson<{ items: Array<{ id: string }> }>(['review', file]).items.map(item => item.id)).size).toBe(5);
+    for (const [command, summary, kept, gone] of [
+      ['accept', 'Accepted 5 tracked changes.', ['Kept row', 'Added row', 'Last addition'], ['removed row', 'Cut from']],
+      ['reject', 'Rejected 5 tracked changes.', ['Kept row'], ['removed row', 'added row', 'Added row', 'Last addition']],
+    ] as const) {
+      const output = join(directory, `${command}.docx`);
+      edited([command, file, '--all', '-o', output], summary);
+      expect(readJson<{ items: unknown[] }>(['review', output]).items).toHaveLength(0);
+      const left = ok(run(['text', output])).stdout;
+      for (const words of kept) expect(left).toContain(words);
+      for (const words of gone) expect(left).not.toContain(words);
+      const unknown = run([command, file, '--id', '99', '-o', join(directory, 'unknown.docx')]);
+      expect(unknown.code).toBe(1);
+      expect(unknown.stderr).toContain('UNKNOWN_REVISION');
+    }
+    expect((await readdir(directory)).sort()).toEqual(['accept.docx', 'literal [report]~.docx', 'reject.docx']);
+  });
+}, timeout);
+
+test('DOCX decisions on all changes fail when one is refused or still open', async () => {
+  const decide = (command: 'accept' | 'reject', settle: (revisionId: string, open: Set<string>) => string[]) => {
+    const open = new Set(['1', '2', '3']);
+    const change = ({ revisionId }: { revisionId: string }) => ({ revisionIds: settle(revisionId, open) });
+    const session = { listRevisions: () => [...open].map(revisionId => ({ revisionId })), acceptChange: change, rejectChange: change };
+    const document = { format: 'docx', session, export: async () => new Uint8Array(1) } as unknown as OfficeDocument;
+    return writeDocument(document, { command, operands: [] } as unknown as DocumentArgs, { all: true } as Values);
+  };
+  const missing = (revisionId: string) => new Error(`tracked change "${revisionId}" was not found`);
+  for (const command of ['accept', 'reject'] as const) {
+    const { summary } = await decide(command, (revisionId, open) => {
+      if (!open.delete(revisionId)) throw missing(revisionId);
+      open.delete('2');
+      return [revisionId];
+    });
+    expect(summary).toBe(`${command === 'accept' ? 'Accepted' : 'Rejected'} 3 tracked changes.`);
+    await expect(decide(command, (revisionId, open) => {
+      if (revisionId === '2') throw missing(revisionId);
+      open.delete(revisionId);
+      return [revisionId];
+    })).rejects.toThrow('tracked change "2" was not found');
+    await expect(decide(command, (revisionId, open) => {
+      open.delete(revisionId);
+      if (revisionId === '2') throw new Error('the engine stopped');
+      return [revisionId];
+    })).rejects.toThrow('the engine stopped');
+    await expect(decide(command, (revisionId, open) => {
+      if (revisionId !== '2') open.delete(revisionId);
+      return [revisionId];
+    })).rejects.toThrow(`1 of 3 tracked changes could not be ${command}ed.`);
+  }
+});
 
 test('XLSX replacement refuses results over the cell edit limit', async () => {
   const tail = 'x'.repeat(16000) + '😀 tail';

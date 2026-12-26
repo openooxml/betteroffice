@@ -13,7 +13,6 @@ use pptx_parse::{
     TargetMode, TextBody, TextParagraph, TextRun,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
 
 use super::*;
@@ -652,7 +651,7 @@ impl<T: ReadTxn> Walker<'_, T> {
         let hash = self
             .package
             .part_bytes(part)
-            .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+            .map(|bytes| format!("{:x}", crate::sha256::digest(bytes)));
         self.hashes.insert(part.to_owned(), hash.clone());
         hash
     }
