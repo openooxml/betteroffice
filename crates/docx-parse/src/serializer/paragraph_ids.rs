@@ -102,11 +102,14 @@ pub struct S13SplicedPart {
     pub format_only: Vec<u32>,
 }
 
+/// A table of a spliced part whose rows, cells or properties changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13TablePatch {
+    /// A source paragraph in one of its own cells, not in a table nested in them.
     pub ordinal: u32,
     pub before: Value,
+    /// Null when the table was deleted.
     pub after: Value,
 }
 

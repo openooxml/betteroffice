@@ -581,6 +581,18 @@ fn marker_counts(xml: &str) -> Option<BTreeMap<(String, String), isize>> {
     }
 }
 
+/// Whether the table `written` holds every bookmark and comment marker of the one in the model,
+/// and none more often than that one and the source do.
+pub(super) fn holds_markers(source: &str, written: &str, model: &str) -> Option<bool> {
+    let [source, written, model] = [source, written, model].map(marker_counts);
+    let (source, written, model) = (source?, written?, model?);
+    let count = |markers: &BTreeMap<_, isize>, marker| markers.get(marker).copied().unwrap_or(0);
+    let held = (model.iter()).all(|(marker, wanted)| count(&written, marker) >= *wanted);
+    let single = (written.iter())
+        .all(|(marker, held)| *held <= count(&source, marker).max(count(&model, marker)));
+    Some(held && single)
+}
+
 fn subtract(
     total: &mut BTreeMap<(String, String), isize>,
     part: BTreeMap<(String, String), isize>,
@@ -1632,6 +1644,56 @@ fn keeps_ranges(source: &str, written: &str) -> Option<bool> {
         Some((ranges.unpaired, ranges.all))
     }
     Some(unwrapped(source)? && unwrapped(written)? && crossing(source)? == crossing(written)?)
+}
+
+/// Whether writing the table `source` as `written`, empty when it is deleted, leaves the markup
+/// around it whole: fields start and end inside both, and both hold the same moves and the same
+/// ends of ranges whose other end lies outside the table.
+pub(super) fn keeps_table_ranges(source: &str, written: &str) -> Option<bool> {
+    fn read(xml: &str) -> Option<(Ends<'_>, usize)> {
+        let (mut fields, mut moves) = (0usize, 0);
+        for tag in tags(xml)?.iter().filter(|tag| !tag.end) {
+            let local = local_name(tag.name);
+            if local == "fldChar" {
+                match unescaped(xml, attribute(tag, "w:fldCharType")?)?.as_str() {
+                    "begin" => fields += 1,
+                    "end" => fields = fields.checked_sub(1)?,
+                    _ if fields > 0 => {}
+                    _ => return None,
+                }
+            }
+            moves += usize::from(local.starts_with("move") || local.starts_with("customXmlMove"));
+        }
+        let mut ends = ranges(xml)?.unpaired;
+        ends.retain(|(kind, _, _), _| !matches!(*kind, "spell" | "gram"));
+        (fields == 0).then_some((ends, moves))
+    }
+    Some(read(source)? == read(written)?)
+}
+
+/// The permission markers that take the place of the deleted `table`: those whose other end lies
+/// outside it. `None` when it holds other markup that reaches out of it.
+pub(super) fn deleted_table(table: &str) -> Option<String> {
+    let unpaired = ranges(table)?.unpaired;
+    let mut left = String::new();
+    for tag in tags(table)?.iter().filter(|tag| !tag.end) {
+        let opens = match local_name(tag.name) {
+            "permStart" => true,
+            "permEnd" => false,
+            _ => continue,
+        };
+        let id = unescaped(table, attribute(tag, "w:id")?)?;
+        if unpaired.contains_key(&("perm", id, opens)) {
+            tag.empty.then_some(())?;
+            left.push_str(&table[tag.range.clone()]);
+        }
+    }
+    keeps_table_ranges(table, &left)?.then_some(left)
+}
+
+/// Whether every permission range with an end in `paragraphs` has its other end there too.
+pub(super) fn holds_whole_permissions(paragraphs: &str) -> bool {
+    ranges(paragraphs).is_some_and(|ranges| ranges.unpaired.keys().all(|end| end.0 != "perm"))
 }
 
 fn without_field_characters(xml: &str, local_only: bool) -> Option<String> {
@@ -2789,10 +2851,19 @@ fn row_edits<'a>(
             .any(|(span, _)| span.contains(&row.span.start))
     });
     target_rows.retain(|row| {
-        !excluded
-            .iter()
-            .any(|(_, span)| span.contains(&row.span.start))
+        !excluded.iter().any(|(_, span)| {
+            span.as_ref()
+                .is_some_and(|span| span.contains(&row.span.start))
+        })
     });
+    // A deleted table leaves the ones behind it with other numbers.
+    for rows in [&mut source_rows, &mut target_rows] {
+        let mut numbers = BTreeMap::new();
+        for row in rows {
+            let next = numbers.len();
+            row.table = *numbers.entry(row.table).or_insert(next);
+        }
+    }
     let mut edits = RowEdits::default();
     if source_rows.is_empty() {
         return Some(edits);
@@ -3239,6 +3310,8 @@ fn splice_story_part_inner(
             replaced.insert(ordinal);
         }
     }
+    let restructured =
+        super::table_splice::restructured(source, serialized, recorded, &part.table_patches)?;
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
     let formatting_alone = format_only_part(part);
     let mut restorations = HashMap::new();
@@ -3287,6 +3360,9 @@ fn splice_story_part_inner(
                 && layout.parents.get(ordinal) == Some(&BLOCK_CONTROL_CONTENT))
     };
     for ordinal in replaced.iter().chain(&removed) {
+        if removed.contains(ordinal) && restructured.holds(*ordinal) {
+            continue;
+        }
         let paragraph = &source[spans[ordinal].clone()];
         let admitted = match written.get(ordinal) {
             Some(xml) => {
@@ -3326,7 +3402,7 @@ fn splice_story_part_inner(
         }
     }
     for (at, (anchor, xml)) in inserted.iter().enumerate() {
-        if rows.inserted.contains(&at) {
+        if rows.inserted.contains(&at) || restructured.inserted.contains(&at) {
             continue;
         }
         if !in_story(&anchor.ordinal())
@@ -3446,15 +3522,10 @@ fn splice_story_part_inner(
         recorded,
         &part.table_patches,
         &rendered,
+        &removed,
     )?;
     if !rows.inserted.is_disjoint(&tables.inserted) {
         return None;
-    }
-    for (_, _, xml) in &tables.edits {
-        let prefixes = required_prefixes(xml)?;
-        if !root_binds(&source, serialized, &prefixes, false)? {
-            return None;
-        }
     }
     let mut edits: Vec<(Range<usize>, u8, String)> = rows
         .edits
@@ -3661,12 +3732,13 @@ fn splice_fragments<'a>(
     Some(fragments)
 }
 
-struct XmlPositions<'a> {
-    elements: Vec<(&'a str, Range<usize>, Option<usize>)>,
-    paragraphs: Vec<usize>,
+pub(super) struct XmlPositions<'a> {
+    /// Name, span and parent of each element, in document order.
+    pub(super) elements: Vec<(&'a str, Range<usize>, Option<usize>)>,
+    pub(super) paragraphs: Vec<usize>,
 }
 
-fn xml_positions(xml: &str) -> Option<XmlPositions<'_>> {
+pub(super) fn xml_positions(xml: &str) -> Option<XmlPositions<'_>> {
     let mut positions = XmlPositions {
         elements: Vec::new(),
         paragraphs: Vec::new(),
