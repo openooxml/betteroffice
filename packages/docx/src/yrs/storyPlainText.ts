@@ -1,4 +1,4 @@
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsTableRange } from './index';
 
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
@@ -201,6 +201,50 @@ export function tableAnchors(payload: TablePayload): { anchors: TableCellAnchor[
   });
 
   return { anchors, columns };
+}
+
+/** @internal The rows and columns `range` covers once grown over every merged cell it touches; ends are exclusive. */
+export function expandedCellRange(
+  anchors: readonly TableCellAnchor[],
+  range: YrsTableRange
+): { top: number; bottom: number; left: number; right: number } {
+  let top = Math.min(range.anchor.row, range.head.row);
+  let bottom = Math.max(range.anchor.row, range.head.row) + 1;
+  let left = Math.min(range.anchor.column, range.head.column);
+  let right = Math.max(range.anchor.column, range.head.column) + 1;
+  for (;;) {
+    const beforeTop = top;
+    const beforeBottom = bottom;
+    const beforeLeft = left;
+    const beforeRight = right;
+    for (const anchor of anchors) {
+      const intersects = anchor.row < bottom && anchor.row + anchor.rowspan > top &&
+        anchor.column < right && anchor.column + anchor.colspan > left;
+      if (!intersects) continue;
+      top = Math.min(top, anchor.row);
+      bottom = Math.max(bottom, anchor.row + anchor.rowspan);
+      left = Math.min(left, anchor.column);
+      right = Math.max(right, anchor.column + anchor.colspan);
+    }
+    if (beforeTop === top && beforeBottom === bottom && beforeLeft === left && beforeRight === right) break;
+  }
+  return { top, bottom, left, right };
+}
+
+/**
+ * @internal Whether merging `range` moves text between rows with different pending insertions or deletions.
+ * Resolving one of those rows would then keep or drop text of the other.
+ */
+export function mergeMixesRowSuggestions(payload: TablePayload, range: YrsTableRange): boolean {
+  const { anchors } = tableAnchors(payload);
+  const { top, bottom, left, right } = expandedCellRange(anchors, range);
+  const states = anchors
+    .filter((anchor) => anchor.row >= top && anchor.row < bottom && anchor.column >= left && anchor.column < right)
+    .map(({ row }) => JSON.stringify(['trIns', 'trDel'].map((key) => {
+      const mark = payload.rows[row]!.trPr?.[key] as { id?: unknown; revisionId?: unknown } | null | undefined;
+      return mark ? String(mark.id ?? mark.revisionId) : null;
+    })));
+  return new Set(states).size > 1;
 }
 
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */

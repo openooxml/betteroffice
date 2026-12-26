@@ -1,5 +1,5 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { expandedCellRange, mergeMixesRowSuggestions, tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import type {
   DocxCommandIntent,
   DocxCommandSelection,
@@ -27,6 +27,12 @@ const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
 } satisfies Record<TableCommandKind, true>;
+
+/** Word tracks inserted and deleted rows and deleted tables, and changes columns and merged cells directly. */
+const SUGGESTED_TABLE_COMMANDS: ReadonlySet<TableCommandKind> = new Set<TableCommandKind>([
+  'insertTableRow', 'deleteTableRow', 'deleteTable',
+  'insertTableColumn', 'deleteTableColumn', 'mergeTableCells', 'splitTableCell',
+]);
 
 export function isTableCommandKind(kind: string): kind is TableCommandKind {
   return Object.hasOwn(TABLE_COMMANDS, kind);
@@ -121,17 +127,20 @@ export function preflightTableCommand(
   if (!resolved) {
     const held = unavailableTableHolding(engine, selection.focus.story);
     if (held === undefined) return { reason: 'invalid-cell-target' };
-    if (command.kind !== 'deleteTable' || !held) return { reason: 'table-unavailable' };
+    if (command.kind !== 'deleteTable' || command.payload.suggesting !== undefined || !held) return { reason: 'table-unavailable' };
     resolved = { focused: held.cell, range: { anchor: held.cell, head: held.cell }, table: held.table };
   }
   if (rootOf(resolved.table.story) !== 'body') return { reason: 'invalid-selection' };
-  if (command.payload.suggesting !== undefined &&
-    command.kind !== 'insertTableRow' && command.kind !== 'deleteTableRow') {
+  if (command.payload.suggesting !== undefined && !SUGGESTED_TABLE_COMMANDS.has(command.kind)) {
     return { reason: 'unsupported-suggesting' };
   }
   if (command.kind === 'mergeTableCells' &&
     expandedRangeAnchorCount(engine, resolved.focused, resolved.range) < 2) {
     return { reason: 'invalid-selection' };
+  }
+  if (command.kind === 'mergeTableCells' && command.payload.suggesting !== undefined &&
+    mergeMixesRowSuggestions((engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null)!, resolved.range)) {
+    return { reason: 'unsupported-suggesting' };
   }
   if (command.kind === 'splitTableCell') {
     const found = liveAnchor(engine, resolved.focused);
@@ -169,26 +178,7 @@ function expandedRangeAnchorCount(
 ): number {
   const anchors = liveAnchors(engine, at);
   if (!anchors) return 0;
-  let top = Math.min(range.anchor.row, range.head.row);
-  let bottom = Math.max(range.anchor.row, range.head.row) + 1;
-  let left = Math.min(range.anchor.column, range.head.column);
-  let right = Math.max(range.anchor.column, range.head.column) + 1;
-  for (;;) {
-    const beforeTop = top;
-    const beforeBottom = bottom;
-    const beforeLeft = left;
-    const beforeRight = right;
-    for (const anchor of anchors) {
-      const intersects = anchor.row < bottom && anchor.row + anchor.rowspan > top &&
-        anchor.column < right && anchor.column + anchor.colspan > left;
-      if (!intersects) continue;
-      top = Math.min(top, anchor.row);
-      bottom = Math.max(bottom, anchor.row + anchor.rowspan);
-      left = Math.min(left, anchor.column);
-      right = Math.max(right, anchor.column + anchor.colspan);
-    }
-    if (beforeTop === top && beforeBottom === bottom && beforeLeft === left && beforeRight === right) break;
-  }
+  const { top, bottom, left, right } = expandedCellRange(anchors, range);
   return anchors.filter((anchor) =>
     anchor.row >= top && anchor.row + anchor.rowspan <= bottom &&
     anchor.column >= left && anchor.column + anchor.colspan <= right).length;
@@ -280,7 +270,7 @@ export function applyTableCommand(
     case 'deleteTableColumn': {
       const receipt = command.kind === 'deleteTableRow'
         ? engine.deleteRow(target.range, command.payload.suggesting)
-        : engine.deleteColumn(target.range);
+        : engine.deleteColumn(target.range, command.payload.suggesting);
       if (receipt.deletedTable) {
         place(target.near);
         break;
@@ -290,8 +280,8 @@ export function applyTableCommand(
       break;
     }
     case 'deleteTable':
-      engine.deleteTable(target.table);
-      place(target.near);
+      place(engine.deleteTable(target.table, command.payload.suggesting).deletedTable
+        ? target.near : caretInCellStory(engine, keep.story, keep));
       break;
     case 'mergeTableCells': {
       engine.mergeCells(target.range);

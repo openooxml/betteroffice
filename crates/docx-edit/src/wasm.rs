@@ -1681,16 +1681,31 @@ impl EditSession {
     }
 
     /// Deletes every column the [`TableRange`] `range_json` covers, along with
-    /// the stories of the cells removed. Always a plain local edit.
-    pub fn delete_column(&self, range_json: &str) -> Result<String, JsValue> {
-        self.core.delete_column(range_json).map_err(JsValue::from)
+    /// the stories of the cells removed. A plain local edit even in suggesting
+    /// mode, unless it covers every column: that is suggested as `delete_table`.
+    pub fn delete_column(
+        &self,
+        range_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .delete_column(range_json, author_name, author_date)
+            .map_err(JsValue::from)
     }
 
     /// Removes the table `table_json` ([`TableLocator`]) names plus every one
-    /// of its reachable cell stories. Always a plain local edit; the receipt
-    /// has `deletedTable: true`.
-    pub fn delete_table(&self, table_json: &str) -> Result<String, JsValue> {
-        self.core.delete_table(table_json).map_err(JsValue::from)
+    /// of its reachable cell stories; the receipt has `deletedTable: true`. In
+    /// suggesting mode every row is marked `trDel` instead.
+    pub fn delete_table(
+        &self,
+        table_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .delete_table(table_json, author_name, author_date)
+            .map_err(JsValue::from)
     }
 
     /// Merges the rectangle the [`TableRange`] `range_json` covers into its

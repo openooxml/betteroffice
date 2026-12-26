@@ -1148,16 +1148,26 @@ export function wrapSession(
           )
       );
     },
-    deleteColumn: (range) => {
+    deleteColumn: (range, suggesting) => {
       ensureUndo(range.anchor.story);
       return mutate(
-        () => markReceiptStories(JSON.parse(session.delete_column(JSON.stringify(range))) as YrsTableReceipt)
+        () =>
+          markReceiptStories(
+            JSON.parse(
+              session.delete_column(JSON.stringify(range), suggesting?.name, suggesting?.date)
+            ) as YrsTableReceipt
+          )
       );
     },
-    deleteTable: (table) => {
+    deleteTable: (table, suggesting) => {
       ensureUndo(table.story);
       return mutate(
-        () => markReceiptStories(JSON.parse(session.delete_table(JSON.stringify(table))) as YrsTableReceipt)
+        () =>
+          markReceiptStories(
+            JSON.parse(
+              session.delete_table(JSON.stringify(table), suggesting?.name, suggesting?.date)
+            ) as YrsTableReceipt
+          )
       );
     },
     mergeCells: (range) => {

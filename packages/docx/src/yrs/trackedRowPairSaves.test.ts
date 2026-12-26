@@ -256,6 +256,67 @@ for (const action of ['reject deletion', 'accept insertion', 'undo', 'redo', 'ac
   });
 }
 
+for (const route of ['minimal', 'full'] as const) {
+  for (const action of ['accept', 'reject'] as const) {
+    test(`a suggested table deletion survives a ${route} save and ${action}s after reopening`, async () => {
+      const session = await open(source(table([false, true, false])));
+      session.deleteTable({ story: 'body', tableIndex: 0 }, carol);
+      const saved = route === 'minimal' ? (await save(session)).bytes : new Uint8Array(await saveEditorDocument(session,
+        { ...yrsToDocument(session, session.materializeDocx()!), originalBuffer: undefined }, []));
+      expectRows(saved, ['D', 'ID', 'D']);
+      for (const id of [10, 11, 12]) expect(xml(saved)).toContain(`Text ${id}`);
+
+      const reopened = await open(saved);
+      const deletions = reopened.listRevisions().filter(r => r.kind === 'trDel' || r.kind === 'tableDel');
+      expect(new Set(deletions.map(r => r.author))).toEqual(new Set(['Carol']));
+      for (const revisionId of new Set(deletions.map(r => r.revisionId))) {
+        reopened[action === 'accept' ? 'acceptChange' : 'rejectChange']({ revisionId });
+      }
+      const resolved = (await save(reopened)).bytes;
+      if (action === 'accept') expect(xml(resolved)).not.toMatch(/<w:tbl>|Text 1[012]/);
+      else expectRows(resolved, ['-', 'I', '-']);
+    });
+  }
+}
+
+for (const [name, body, story] of [
+  ['the same table', table([false, false]), 'body'],
+  ['a table inside the deleted row', `${grid}<w:tr><w:tc>${table([false, false])}${paragraph(4)}</w:tc></w:tr></w:tbl>`, 'body:t0:r0c0'],
+] as const) {
+  for (const reopen of [false, true]) {
+    test(`a suggested table deletion and an earlier row deletion in ${name} resolve apart${reopen ? ' after reopening' : ''}`, async () => {
+      const dave = { name: 'Dave', date: '2026-01-08T10:00:00Z' };
+      const nested = story !== 'body';
+      const deletions = (session: YrsSession, at: string) => rows(session, at)
+        .map(({ trPr }) => (trPr.trDel as { author: string } | undefined)?.author);
+      for (const first of ['Carol', 'Dave']) {
+        for (const actions of [['reject', 'reject'], ['reject', 'accept'], ['accept', 'reject'], ['accept', 'accept']]) {
+          let session = await open(source(body));
+          remove(session);
+          session.deleteTable({ story, tableIndex: 0 }, dave);
+          if (reopen) session = await open((await save(session)).bytes);
+          expect(deletions(session, 'body')).toEqual(nested ? ['Carol'] : ['Carol', 'Dave']);
+          if (nested) expect(deletions(session, story)).toEqual(['Dave', 'Dave']);
+
+          const other = first === 'Carol' ? 'Dave' : 'Carol';
+          for (const [author, action] of [[first, actions[0]], [other, actions[1]]]) {
+            const ids = session.listRevisions().filter(revision => revision.author === author).map(r => r.revisionId);
+            for (const revisionId of new Set(ids)) session[action === 'accept' ? 'acceptChange' : 'rejectChange']({ revisionId });
+          }
+          const accepted = (author: string) => actions[author === first ? 0 : 1] === 'accept';
+          const text = xml((await save(session)).bytes);
+          const kept = nested
+            ? [!accepted('Carol') && !accepted('Dave'), !accepted('Carol') && !accepted('Dave')]
+            : [!accepted('Carol'), !accepted('Dave')];
+          expect([10, 11].map(id => text.includes(`Text ${id}`))).toEqual(kept);
+          if (nested) expect(text.includes('Text 4')).toBe(!accepted('Carol'));
+          expect(text).not.toMatch(/<w:trPr>[^]*?<w:del\b/);
+        }
+      }
+    });
+  }
+}
+
 test('a pair already in the source opens and saves with both authors', async () => {
   const original = table([true, false]).replace('</w:trPr>', '<w:del w:author="Carol" w:id="33"/></w:trPr>');
   const session = await open(source(original));

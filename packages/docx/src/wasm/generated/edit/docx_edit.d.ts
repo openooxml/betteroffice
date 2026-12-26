@@ -303,9 +303,10 @@ export class EditSession {
     decode_font(bytes: Uint8Array): Uint8Array;
     /**
      * Deletes every column the [`TableRange`] `range_json` covers, along with
-     * the stories of the cells removed. Always a plain local edit.
+     * the stories of the cells removed. A plain local edit even in suggesting
+     * mode, unless it covers every column: that is suggested as `delete_table`.
      */
-    delete_column(range_json: string): string;
+    delete_column(range_json: string, author_name?: string | null, author_date?: string | null): string;
     /**
      * Deletes `[start, end)`. Because a range crossing a paragraph boundary
      * includes the boundary pilcrow, a plain delete also merges those
@@ -325,10 +326,10 @@ export class EditSession {
     delete_story(story_id: string): void;
     /**
      * Removes the table `table_json` ([`TableLocator`]) names plus every one
-     * of its reachable cell stories. Always a plain local edit; the receipt
-     * has `deletedTable: true`.
+     * of its reachable cell stories; the receipt has `deletedTable: true`. In
+     * suggesting mode every row is marked `trDel` instead.
      */
-    delete_table(table_json: string): string;
+    delete_table(table_json: string, author_name?: string | null, author_date?: string | null): string;
     /**
      * The number of text batches applied directly to the live document.
      */
@@ -2000,11 +2001,11 @@ export interface InitOutput {
     readonly editsession_create_story: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_created_list_definitions_json: (a: number) => [number, number];
     readonly editsession_decode_font: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly editsession_delete_column: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_delete_column: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_delete_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly editsession_delete_row: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_delete_story: (a: number, b: number, c: number) => [number, number];
-    readonly editsession_delete_table: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_delete_table: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_direct_batches_applied: (a: number) => number;
     readonly editsession_display_hit_test_regions_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_display_range_rects_batch: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];

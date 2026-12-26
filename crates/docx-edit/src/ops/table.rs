@@ -1863,6 +1863,12 @@ fn remove_row_at(
     Ok(())
 }
 
+fn rows_without_deletion(data: &TableData) -> Vec<usize> {
+    (0..data.rows.len())
+        .filter(|&row| matching_row_revision(data.rows[row].tr_pr.get(TR_DEL), None).is_none())
+        .collect()
+}
+
 pub(crate) fn table_removed_in_view<T: ReadTxn>(table: &MapRef, txn: &T, accept: bool) -> bool {
     let Ok(data) = read_table(table, txn) else {
         return false;
@@ -2747,6 +2753,33 @@ impl EditingDoc {
         receipt(locator, Some(&data), created, Vec::new(), new_para_ids)
     }
 
+    /// Marks `rows` deleted under one revision, leaving their content in place. Without rows
+    /// nothing changes and the receipt names no revision.
+    fn suggest_row_deletion(
+        &self,
+        ctx: &EditCtx,
+        txn: &mut TransactionMut<'_>,
+        locator: TableLocator,
+        table: &MapRef,
+        mut data: TableData,
+        rows: Vec<usize>,
+    ) -> OpResult<TableReceipt> {
+        if rows.is_empty() {
+            return receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new());
+        }
+        let revision_id = self.next_id(txn);
+        let revision = revision_value(&revision_id, &ctx.revision_author());
+        for row in rows {
+            data.rows[row]
+                .tr_pr
+                .insert(TR_DEL.to_owned(), revision.clone());
+        }
+        write_table(txn, table, &data);
+        let mut receipt = receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())?;
+        receipt.revision_ids.push(revision_id);
+        Ok(receipt)
+    }
+
     /// Deletes every row touched by `range`. Cells crossing the deletion band
     /// shrink; a cell anchored in a deleted row but extending below it moves to
     /// the first surviving row. Deleting every row removes the whole table.
@@ -2758,15 +2791,8 @@ impl EditingDoc {
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         if ctx.is_suggesting() {
-            let revision_id = self.next_id(&txn);
-            let revision = revision_value(&revision_id, &ctx.revision_author());
-            for row in &mut data.rows[rect.top..rect.bottom] {
-                row.tr_pr.insert(TR_DEL.to_owned(), revision.clone());
-            }
-            write_table(&mut txn, &table, &data);
-            let mut receipt = receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())?;
-            receipt.revision_ids.push(revision_id);
-            return Ok(receipt);
+            let rows = (rect.top..rect.bottom).collect();
+            return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
         }
         if rect.top == 0 && rect.bottom == data.rows.len() {
             return delete_table_in_txn(
@@ -2807,7 +2833,8 @@ impl EditingDoc {
     }
 
     /// Deletes every grid column touched by `range`. Colspans crossing the
-    /// deletion band shrink. Deleting all columns removes the whole table.
+    /// deletion band shrink. Deleting all columns removes the whole table, or
+    /// suggests that while suggesting; other column deletions are never tracked.
     pub fn delete_column(&self, ctx: &EditCtx, range: &TableRange) -> OpResult<TableReceipt> {
         let locator = range.anchor.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
@@ -2817,6 +2844,10 @@ impl EditingDoc {
         let rect = checked_rect(&data, range)?;
         let (_, columns) = anchors(&data)?;
         if rect.left == 0 && rect.right == columns {
+            if ctx.is_suggesting() {
+                let rows = rows_without_deletion(&data);
+                return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
+            }
             return delete_table_in_txn(
                 &mut txn,
                 &locator,
@@ -2871,17 +2902,24 @@ impl EditingDoc {
     }
 
     /// Removes the structural embed and every cell story reachable beneath it.
+    /// While suggesting, every row is marked deleted instead, as Word does, except
+    /// rows with a pending deletion, which keep it as a change of its own; a table
+    /// without readable rows cannot carry the marks and is refused.
     pub fn delete_table(&self, ctx: &EditCtx, locator: &TableLocator) -> OpResult<TableReceipt> {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (parent_story, table, table_story_index) = table_at(&txn, locator)?;
         let data = match read_table(&table, &txn) {
-            Err(OpError::TableUnavailable) => {
+            Err(OpError::TableUnavailable) if !ctx.is_suggesting() => {
                 parent_story.remove_range(&mut txn, table_story_index, 1);
                 return receipt(locator.clone(), None, Vec::new(), Vec::new(), Vec::new());
             }
             read => read?,
         };
+        if ctx.is_suggesting() {
+            let rows = rows_without_deletion(&data);
+            return self.suggest_row_deletion(ctx, &mut txn, locator.clone(), &table, data, rows);
+        }
         delete_table_in_txn(&mut txn, locator, &parent_story, table_story_index, &data)
     }
 
@@ -4279,6 +4317,157 @@ mod tests {
             accepted.paragraphs("body:t0:r1c0"),
             Err(crate::EditError::StoryNotFound(_))
         ));
+    }
+
+    #[test]
+    fn suggested_table_deletion_marks_every_row_and_resolves_as_one_revision() {
+        let every_column = TableRange::new(cell(0, 0), cell(0, 1));
+        for (whole_table, accept) in [(true, true), (true, false), (false, true), (false, false)] {
+            let doc = seed_table();
+            let before = table_value(&doc);
+            let deletion = if whole_table {
+                doc.delete_table(&suggesting(), &cell(0, 0).table())
+            } else {
+                doc.delete_column(&suggesting(), &every_column)
+            }
+            .unwrap();
+            assert!(!deletion.deleted_table && deletion.deleted_story_ids.is_empty());
+            assert_eq!(deletion.revision_ids.len(), 1);
+            let (_, _, rows) = table_value(&doc);
+            assert_eq!(rows.as_array().unwrap().len(), 2);
+            for row in rows.as_array().unwrap() {
+                assert_eq!(row["trPr"][TR_DEL]["author"], "Ada");
+                assert_eq!(row["trPr"][TR_DEL], rows[0]["trPr"][TR_DEL]);
+            }
+
+            let target = crate::ChangeTarget::Revision(deletion.revision_ids[0].clone());
+            if accept {
+                doc.accept_change(&direct(), &target).unwrap();
+                assert!(
+                    project_story(&doc, "body")
+                        .unwrap()
+                        .iter()
+                        .all(|item| !matches!(item, CanonicalItem::Table { .. }))
+                );
+                assert!(matches!(
+                    doc.paragraphs("body:t0:r1c0"),
+                    Err(crate::EditError::StoryNotFound(_))
+                ));
+            } else {
+                doc.reject_change(&direct(), &target).unwrap();
+                assert_eq!(table_value(&doc), before);
+            }
+        }
+    }
+
+    #[test]
+    fn suggested_table_deletion_leaves_an_earlier_row_deletion_apart() {
+        let every_column = TableRange::new(cell(0, 0), cell(0, 1));
+        let marks = |doc: &EditingDoc| -> Vec<Option<String>> {
+            let (_, _, rows) = table_value(doc);
+            let author = |row: &serde_json::Value| {
+                let mark = &row["trPr"][TR_DEL];
+                mark["author"].as_str().map(str::to_owned)
+            };
+            rows.as_array().unwrap().iter().map(author).collect()
+        };
+        for earlier in ["Bob", "Ada"] {
+            for whole_table in [true, false] {
+                let suggest = |doc: &EditingDoc| {
+                    if whole_table {
+                        doc.delete_table(&suggesting(), &cell(0, 0).table())
+                    } else {
+                        doc.delete_column(&suggesting(), &every_column)
+                    }
+                    .unwrap()
+                };
+                // Each step resolves the table's or the row's deletion; `None` is an unmarked row.
+                for (steps, expected) in [
+                    (
+                        [("table", false), ("row", true)],
+                        [vec![None, Some(earlier)], vec![None]],
+                    ),
+                    (
+                        [("table", false), ("row", false)],
+                        [vec![None, Some(earlier)], vec![None, None]],
+                    ),
+                    (
+                        [("row", false), ("table", false)],
+                        [vec![Some("Ada"), None], vec![None, None]],
+                    ),
+                    (
+                        [("row", false), ("table", true)],
+                        [vec![Some("Ada"), None], vec![None]],
+                    ),
+                    (
+                        [("row", true), ("table", false)],
+                        [vec![Some("Ada")], vec![None]],
+                    ),
+                    (
+                        [("table", true), ("row", false)],
+                        [vec![Some(earlier)], vec![None]],
+                    ),
+                    (
+                        [("table", true), ("row", true)],
+                        [vec![Some(earlier)], vec![]],
+                    ),
+                    (
+                        [("row", true), ("table", true)],
+                        [vec![Some("Ada")], vec![]],
+                    ),
+                ] {
+                    let doc = seed_table();
+                    let author = EditCtx::local(earlier, "2026-01-02T00:00:00Z").suggesting();
+                    let row = doc
+                        .delete_row(&author, &TableRange::cell(cell(1, 0)))
+                        .unwrap();
+                    let table = suggest(&doc);
+                    assert_eq!(marks(&doc), [Some("Ada".into()), Some(earlier.into())]);
+                    let before = table_value(&doc);
+                    assert!(suggest(&doc).revision_ids.is_empty());
+                    assert_eq!(table_value(&doc), before);
+
+                    for ((which, accept), expected) in steps.into_iter().zip(expected) {
+                        let receipt = if which == "row" { &row } else { &table };
+                        let target = crate::ChangeTarget::Revision(receipt.revision_ids[0].clone());
+                        if accept {
+                            doc.accept_change(&direct(), &target).unwrap();
+                        } else {
+                            doc.reject_change(&direct(), &target).unwrap();
+                        }
+                        if expected.is_empty() {
+                            let items = project_story(&doc, "body").unwrap();
+                            let is_table =
+                                |item: &CanonicalItem| matches!(item, CanonicalItem::Table { .. });
+                            assert!(!items.iter().any(is_table), "{steps:?}");
+                        } else {
+                            let expected: Vec<_> = expected
+                                .iter()
+                                .map(|mark| mark.map(str::to_owned))
+                                .collect();
+                            assert_eq!(marks(&doc), expected, "{steps:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn suggested_table_deletion_keeps_the_mark_of_a_suggested_row() {
+        let doc = seed_table();
+        let bob = EditCtx::local("Bob", "2026-01-02T00:00:00Z").suggesting();
+        let inserted = doc.insert_row(&bob, &cell(1, 0), true).unwrap();
+        doc.delete_table(&suggesting(), &cell(0, 0).table())
+            .unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert_eq!(rows[2]["trPr"][TR_INS]["author"], "Bob");
+        assert_eq!(rows[2]["trPr"][TR_DEL]["author"], "Ada");
+        let insertion = crate::ChangeTarget::Revision(inserted.revision_ids[0].clone());
+        doc.reject_change(&direct(), &insertion).unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[1]["trPr"][TR_DEL]["author"], "Ada");
     }
 
     #[test]
