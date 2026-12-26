@@ -805,7 +805,7 @@ fn encoded(value: &impl Codec) -> Vec<u8> {
 
 fn preserved_history(count: usize) -> Vec<RecoveryPreservedHistory> {
     (0..count)
-        .map(|_| RecoveryPreservedHistory {
+        .map(|index| RecoveryPreservedHistory {
             before: RecoveryPreserved {
                 state: 0,
                 axes: vec![None],
@@ -817,6 +817,7 @@ fn preserved_history(count: usize) -> Vec<RecoveryPreservedHistory> {
             proposals_before: None,
             proposals_after: None,
             active_sheet: None,
+            closed: index % 2 == 1,
         })
         .collect()
 }

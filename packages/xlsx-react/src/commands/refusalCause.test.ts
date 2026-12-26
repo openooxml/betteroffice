@@ -45,6 +45,11 @@ describe('refusal banner mapping', () => {
     }
   });
 
+  test('a step from before an unrecorded header rename is declined without a cause', () => {
+    const message = 'A table column was renamed outside the undo history since this step, so the step cannot be undone or redone.';
+    expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
+  });
+
   test('a fill refusal names the fill message and says nothing changed', () => {
     const error = new PeerlessWorkerCommandRefusal(structural('fill'), null, null,
       { kind: 'fillRange', payload: { args: [0, 'A1', 'A1:A2'] } } as never);

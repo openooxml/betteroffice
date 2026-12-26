@@ -523,6 +523,9 @@ const CREATED_TABLE_SHIFT = /^table .+ covers cells this edit would move, and ta
 /** A row or column edit, or its undo or redo, that a table cannot follow. */
 const TABLE_STAYS = /^Table .+\. Edit it in another application\.$/;
 
+/** A row or column edit recorded before a header rename that the undo history does not hold. */
+const STEP_CLOSED = /^A table column was renamed outside the undo history since this step, .+\.$/;
+
 const INVALID_TABLE = new RegExp(`^(?:${[
   '.+ is not a built-in table style$',
   '.+ is not a valid table name: ',
@@ -586,7 +589,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (error.message === 'calculation context is unavailable for collaborative workbooks') {
     return new WorkbookCommandRefusal('unsupported');
   }
-  if (['applyOps', 'undo', 'redo'].includes(method ?? '') && TABLE_STAYS.test(error.message)) {
+  if ((['applyOps', 'undo', 'redo'].includes(method ?? '') && TABLE_STAYS.test(error.message)) ||
+    (['undo', 'redo'].includes(method ?? '') && STEP_CLOSED.test(error.message))) {
     return structuralRefusal(error.message);
   }
   if (method === 'undo' && error.message === "undo would remove a sheet that holds collaborators' edits") {

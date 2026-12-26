@@ -51,6 +51,7 @@ const APPLY_OPS_REFUSALS: readonly RegExp[] = [
   /^cannot move sheet \d+ tracks: .+$/,
   /^table .+ covers cells this edit would move, and tables cannot be moved yet$/,
   /^Table .+\. Edit it in another application\.$/,
+  /^A table column was renamed outside the undo history since this step, .+\.$/,
 ];
 
 /** The engine refusals `moveRange` reports for a range move it will not perform. */

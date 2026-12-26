@@ -100,6 +100,7 @@ impl Codec for RecoveryPreservedHistory {
         if let Some(pair) = recorded {
             pair.write(w);
         }
+        self.closed.write(w);
     }
 
     fn read(r: &mut Reader<'_>) -> SnapshotResult<Self> {
@@ -124,6 +125,7 @@ impl Codec for RecoveryPreservedHistory {
             } else {
                 None
             },
+            closed: Codec::read(r)?,
         })
     }
 }

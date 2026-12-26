@@ -694,6 +694,197 @@ fn a_table_that_keeps_a_formula_on_cells_stays_while_a_formula_reads_it() {
     assert_eq!(saved, source.replace("A1:A7", "A2:A8"));
 }
 
+const OPTIONS: CalculationOptions = CalculationOptions { now_serial: None };
+
+/// Writes `inputs` into the cells of `Data` from `from` to the right.
+fn write(workbook: &mut Workbook, from: CellRef, inputs: &[&str], history: EditHistory) {
+    let to = CellRef::new(from.row, from.col + inputs.len() as u32 - 1);
+    let request = EditRequest {
+        expect_version: workbook.version(),
+        source: Default::default(),
+        history,
+        calculation: Default::default(),
+        steps: vec![EditStep::new(EditOperation::SetCellInputs {
+            target: RangeTarget {
+                sheet_id: "sheet:1".into(),
+                range: RangeAddress::A1 {
+                    a1: format!("{}:{}", from.to_a1(), to.to_a1()),
+                },
+            },
+            inputs: vec![inputs.iter().map(|input| (*input).into()).collect()],
+        })],
+    };
+    workbook.apply_edits(&request).unwrap().unwrap();
+}
+
+fn insert_rows(sheet: u32, at: u32) -> Op {
+    Op::InsertRows {
+        sheet: SheetId(sheet),
+        at,
+        count: 1,
+    }
+}
+
+fn text(sheet: SheetId, address: &str, text: &str) -> Op {
+    Op::SetCell {
+        sheet,
+        at: at(address),
+        cell: betteroffice_xlsx::CellState {
+            value: CellValue::Text { value: text.into() },
+            ..Default::default()
+        },
+    }
+}
+
+fn formula_cell(sheet: SheetId, address: &str, formula: &str) -> Op {
+    Op::SetCell {
+        sheet,
+        at: at(address),
+        cell: betteroffice_xlsx::CellState {
+            formula: Some(formula.into()),
+            ..Default::default()
+        },
+    }
+}
+
+/// A step holds the column names, and the formulas that use them, from when it was recorded. After
+/// a rename outside the history, no row or column edit from before it is undone or redone.
+#[test]
+fn a_row_edit_from_before_a_rename_outside_the_history_is_refused() {
+    let columns = r#"count="1"><tableColumn id="1" name="Amt"/>"#;
+    let part = table(1, "Amounts", "A1:B7", "Amt").replace(
+        columns,
+        r#"count="2"><tableColumn id="1" name="Amt"/><tableColumn id="2" name="Qty"/>"#,
+    );
+    let source = book_with_table(&part);
+    let insert_column = Op::InsertCols {
+        sheet: SheetId(1),
+        at: 0,
+        count: 1,
+    };
+    let rename_sheet = Op::RenameSheet {
+        sheet: SheetId(0),
+        name: "Erste".into(),
+    };
+    for (step, names) in [
+        (vec![insert_rows(1, 0)], ["Quiet", "Qty"]),
+        (vec![insert_rows(1, 3)], ["Amt", "Quiet"]),
+        (vec![insert_column], ["Amt", "Quiet"]),
+        (vec![insert_rows(0, 0)], ["Quiet", "Qty"]),
+        (vec![insert_rows(0, 0)], ["Qty", "Amt"]),
+        (vec![rename_sheet, insert_rows(0, 50)], ["Quiet", "Qty"]),
+    ] {
+        for undone in [false, true] {
+            let case = format!("{step:?} {names:?} {undone}");
+            let mut workbook = Workbook::open_recalculated(&source, OPTIONS).unwrap();
+            edit(&mut workbook, text(SheetId(1), "B1", "Qty")).unwrap();
+            let sum = "SUM(Amounts[Amt])+First!A3";
+            edit(&mut workbook, formula_cell(SheetId(3), "A3", sum)).unwrap();
+            workbook.apply_ops(step.clone(), OPTIONS).unwrap();
+            if undone {
+                workbook.undo(OPTIONS).unwrap();
+            }
+            let start = workbook.model().tables[0].range.start;
+            write(&mut workbook, start, &names, EditHistory::None);
+            let before = workbook.model().clone();
+            let refused = match undone {
+                true => workbook.redo(OPTIONS),
+                false => workbook.undo(OPTIONS),
+            };
+            let error = refused.unwrap_err().to_string();
+            let expected = "renamed outside the undo history";
+            assert!(error.contains(expected), "{case}: {error}");
+            assert_eq!(workbook.model(), &before, "{case}");
+
+            let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+            let mut restored = Workbook::restore_recovery_checkpoint(&saved.unwrap())
+                .unwrap()
+                .0;
+            let refused = match undone {
+                true => restored.redo(OPTIONS),
+                false => restored.undo(OPTIONS),
+            };
+            assert_eq!(refused.unwrap_err().to_string(), error, "{case}");
+
+            edit(&mut workbook, insert_rows(1, 0)).unwrap();
+            assert!(workbook.undo(OPTIONS).unwrap().applied, "{case}");
+            assert_eq!(workbook.model().tables, before.tables, "{case}");
+            assert_eq!(formula(&workbook, "A3"), {
+                let cells = &before.sheets[3];
+                cells.cell(at("A3")).and_then(|cell| cell.formula.clone())
+            });
+            if !undone {
+                assert!(workbook.undo(OPTIONS).is_err(), "{case}");
+            }
+        }
+    }
+}
+
+/// Only a rename closes a step, and only a row or column edit: a value written outside the history,
+/// a formula whose column never existed and an older cell edit leave undo as it is.
+#[test]
+fn a_step_stays_open_without_a_rename_outside_the_history() {
+    let source = book_with_table(&table(1, "Amounts", "A1:A7", "Amt"));
+    let mut workbook = Workbook::open_recalculated(&source, OPTIONS).unwrap();
+    let broken = "SUM(Amounts[Nope])";
+    edit(&mut workbook, formula_cell(SheetId(0), "B2", broken)).unwrap();
+    let before = workbook.model().sheets[0].clone();
+    let delete = Op::DeleteRows {
+        sheet: SheetId(0),
+        at: 1,
+        count: 1,
+    };
+    edit(&mut workbook, delete).unwrap();
+    write(&mut workbook, at("A2"), &["5"], EditHistory::None);
+    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+    let (mut restored, _, _, reset) =
+        Workbook::restore_recovery_checkpoint(&saved.unwrap()).unwrap();
+    assert!(!reset);
+    for workbook in [&mut workbook, &mut restored] {
+        assert!(workbook.undo(OPTIONS).unwrap().applied);
+        assert_eq!(workbook.model().sheets[0], before);
+        assert_eq!(value(workbook, "A1"), number(25.0));
+    }
+
+    edit(&mut workbook, text(SheetId(0), "C1", "note")).unwrap();
+    write(&mut workbook, at("A1"), &["Quiet"], EditHistory::None);
+    assert!(workbook.undo(OPTIONS).unwrap().applied);
+    assert_eq!(workbook.model().sheets[0], before);
+    assert_eq!(workbook.model().tables[0].columns, ["Quiet"]);
+    assert_eq!(value(&workbook, "A1"), number(25.0));
+}
+
+/// A rename in the history is undone with its step, also after a checkpoint, which keeps the whole
+/// table list for it, and also where the header differs from the column name in case.
+#[test]
+fn a_recorded_rename_next_to_a_row_edit_is_undone_with_it() {
+    let sheet = SheetId(1);
+    let source = book_with_table(&table(1, "Amounts", "A1:A7", "AMT"));
+    for step in [
+        vec![insert_rows(1, 0), text(sheet, "A2", "Total")],
+        vec![text(sheet, "A1", "Total"), insert_rows(1, 0)],
+    ] {
+        for restored in [false, true] {
+            let mut workbook = Workbook::open_recalculated(&source, OPTIONS).unwrap();
+            workbook.apply_ops(step.clone(), OPTIONS).unwrap();
+            for (undo, expected) in [(true, "AMT"), (false, "Total"), (true, "AMT")] {
+                if restored {
+                    let saved = workbook.recovery_checkpoint_with_history(1, None, true);
+                    let saved = saved.unwrap();
+                    workbook = Workbook::restore_recovery_checkpoint(&saved).unwrap().0;
+                }
+                if undo {
+                    workbook.undo(OPTIONS).unwrap();
+                } else {
+                    workbook.redo(OPTIONS).unwrap();
+                }
+                assert_eq!(workbook.model().tables[0].columns, [expected]);
+                assert_eq!(value(&workbook, "A1"), number(21.0));
+            }
+        }
+    }
+}
+
 /// Only the names of the columns need the column list, so a part that lists its columns twice, for
 /// two kinds of readers, still follows a row.
 #[test]

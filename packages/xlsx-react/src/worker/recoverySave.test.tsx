@@ -465,6 +465,47 @@ test('public recovery restores sheet identities when undo crosses a checkpoint',
   } finally { opener.mockRestore(); await run.dispose(); }
 });
 
+test('public recovery keeps a row edit closed after a rename outside the history', async () => {
+  const zip = await JSZip.loadAsync(await initialPaintBook());
+  const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const types = await zip.file('[Content_Types].xml')!.async('string');
+  zip.file('[Content_Types].xml', types.replace('</Types>',
+    '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/></Types>'));
+  const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+  zip.file('xl/worksheets/sheet1.xml', xml
+    .replace('</c></row><row r="20">', '</c><c r="C1" t="inlineStr"><is><t>Amt</t></is></c></row><row r="20">')
+    .replace('</worksheet>', `<tableParts count="1"><tablePart xmlns:r="${rels}" r:id="rIdT"/></tableParts></worksheet>`));
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels',
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdT" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+  zip.file('xl/tables/table1.xml',
+    '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" displayName="Amounts" ref="C1:C3"><tableColumns count="1"><tableColumn id="1" name="Amt"/></tableColumns></table>');
+  const host = crashableHost();
+  const opener = recoveryWorker();
+  const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }), host.wrap,
+    { includeEditState: true, calculation });
+  const { run, api } = recoveryEditor(session);
+  const submit = (seq: number, kind: 'applyOps' | 'applyEdits' | 'undo', args: unknown[]) => run.session.submit({
+    ...session.commandIdentity, seq, basis: session.confirmedBasis, kind, payload: { args } } as never);
+  const applied = { status: 'applied', committed: true };
+  try {
+    expect(await submit(1, 'applyOps', [[{ type: 'insertRows', sheet: 0, at: 9, count: 1 }]])).toMatchObject(applied);
+    const target = { sheetId: session.state.sheets[0].id, range: { kind: 'a1', a1: 'C1' } };
+    expect(await submit(2, 'applyEdits', [{ expectVersion: session.confirmedBasis.version, history: 'none',
+      steps: [{ op: 'setCellInputs', target, inputs: [['Quiet']] }] }])).toMatchObject(applied);
+    await run.session.submit(recoveryCommand(session, 3, 10, 'typed'));
+    expect(await workbookSessionRecovery.get(session)!.capture(() => true)).toBe(true);
+    expect(await submit(4, 'undo', [])).toMatchObject(applied);
+    expect(await submit(5, 'undo', [])).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false,
+      result: { failure: { cause: 'other' } } });
+    expect(session.failure).toBeUndefined();
+    await run.session.submit(recoveryCommand(session, 6, 11, 'after'));
+    await crashAndWait(session, host);
+    const { bytes } = await api.recoverySave();
+    expect(await recoveredInputs(bytes, 'A11:A12')).toEqual(['', 'after']);
+    expect(await recoveredInputs(bytes, 'C1')).toEqual(['Quiet']);
+  } finally { opener.mockRestore(); await run.dispose(); }
+});
+
 test('public recovery accepts matching refusals and dependency cancellations', async () => {
   const host = crashableHost();
   const opener = recoveryWorker();

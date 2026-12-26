@@ -3403,6 +3403,8 @@ describe('workbook commands', () => {
       ['applyOps', 'Table Sales cannot lose its header or totals row. Edit it in another application.', 'table'],
       ['undo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
       ['redo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
+      ['undo', 'A table column was renamed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
+      ['redo', 'A table column was renamed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
       ['applyOps', 'cannot move sheet 1 tracks: the run or its destination is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: the source run is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: moving rows or columns is not supported yet', 'other'],

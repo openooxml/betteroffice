@@ -362,6 +362,8 @@ struct PreservedStateHistory {
     proposals_before: Option<Vec<Proposal>>,
     proposals_after: Option<Vec<Proposal>>,
     active_sheet: Option<ActiveSheetHistory>,
+    /// Whether the step can no longer be undone or redone, see [`Workbook::close_shifting_steps`].
+    closed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -3575,6 +3577,7 @@ impl Workbook {
         let Some(ops) = self.undo.next_undo().map(<[Op]>::to_vec) else {
             return Ok(MutationResult::default());
         };
+        ensure_open(self.preserved_undo.last())?;
         self.ensure_table_formulas_history(&ops)?;
         self.ensure_table_header_history(
             &ops,
@@ -3689,6 +3692,7 @@ impl Workbook {
         let Some(ops) = self.undo.next_redo().map(<[Op]>::to_vec) else {
             return Ok(MutationResult::default());
         };
+        ensure_open(self.preserved_redo.last())?;
         self.ensure_table_formulas_history(&ops)?;
         self.ensure_table_header_history(
             &ops,
@@ -4997,17 +5001,34 @@ impl Workbook {
     /// Refuses a history step that an edit would be refused for, before it changes anything.
     fn ensure_table_formulas_history(&self, ops: &[Op]) -> Result<()> {
         let slot = self.source_package.as_ref();
-        if !ops.iter().any(shifts_cells) || !slot.is_some_and(PackageSlot::tables_may_name_cells) {
+        let Some(last) = ops.iter().rposition(shifts_cells) else {
             return Ok(());
+        };
+        if !slot.is_some_and(PackageSlot::tables_may_name_cells) {
+            return Ok(());
+        }
+        if last == 0 {
+            return self.ensure_table_formulas_stay(&self.model, &ops[0]);
         }
         let mut preview = self.model.clone();
         let mut batch =
             xlsx_ops::InPlaceBatch::without_inverse(&mut preview).with_cell_restoration(true);
-        for op in ops {
+        for op in &ops[..last] {
             self.ensure_table_formulas_stay(batch.workbook(), op)?;
             batch.apply(op)?;
         }
-        Ok(())
+        self.ensure_table_formulas_stay(batch.workbook(), &ops[last])
+    }
+
+    /// Closes the recorded row and column edits to undo and redo. They hold the column names, and
+    /// the formulas that use them, from before a rename outside the history.
+    fn close_shifting_steps(&mut self) {
+        let (undo, redo) = self.undo.recovery_stacks();
+        let undo = self.preserved_undo.iter_mut().zip(undo);
+        let redo = self.preserved_redo.iter_mut().zip(redo);
+        for (entry, ops) in undo.chain(redo) {
+            entry.closed |= ops.iter().any(shifts_cells);
+        }
     }
 
     /// Refuses row and column edits that leave a comment or data validation of a source sheet
@@ -5703,6 +5724,7 @@ impl Workbook {
                 proposals_before: None,
                 proposals_after: None,
                 active_sheet: None,
+                closed: false,
             });
             self.preserved_redo.clear();
         }
@@ -7886,6 +7908,15 @@ pub(crate) fn entered_formula(
 
 fn validate_cell_state(state: &CellState) -> Result<()> {
     validate_cell_input_state(state, false)
+}
+
+fn ensure_open(step: Option<&PreservedStateHistory>) -> Result<()> {
+    if step.is_some_and(|step| step.closed) {
+        return Err(Error::InvalidOperation(
+            "A table column was renamed outside the undo history since this step, so the step cannot be undone or redone.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn shifts_cells(op: &Op) -> bool {

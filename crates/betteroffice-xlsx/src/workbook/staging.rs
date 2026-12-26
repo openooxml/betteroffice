@@ -293,7 +293,14 @@ impl Workbook {
         if !alternate_preview && let Some(structure) = &new_structure {
             self.derive_replica_hidden_sizes(&mut model, structure, Some(hidden_sizes));
         }
+        let columns = self.model.tables.iter().map(|table| &table.columns);
+        let renamed = !collaborative
+            && !recorded
+            && columns.ne(model.tables.iter().map(|table| &table.columns));
         self.install_model_with_ops(model, &ops, cell_inputs && !collaborative)?;
+        if renamed {
+            self.close_shifting_steps();
+        }
         self.adopt_rebased_proposals(rebased);
         if let Some(structure) = new_structure {
             self.mode = WorkbookMode::Collaborative {
@@ -313,6 +320,7 @@ impl Workbook {
                 proposals_before,
                 proposals_after: None,
                 active_sheet: None,
+                closed: false,
             });
             self.preserved_redo.clear();
         }

@@ -2876,6 +2876,7 @@ describe('async XLSX structure commands', () => {
       await mounted.ready();
       return {
         view: within(view.container),
+        api: api!,
         commands: api!.commands,
         setReadOnly: (readOnly: boolean) => view.rerender(element(readOnly)),
         async execute<K extends XlsxCommandId>(id: K, args: XlsxCommandArgs[K]) {
@@ -3173,6 +3174,42 @@ describe('async XLSX structure commands', () => {
     expect(editor.view.queryByTestId('xlsx-sheet-rename')).toBeNull();
     await editor.active('Review');
     expect((await editor.snapshot()).names).toEqual(initial.names);
+  }, twoMountTimeout);
+
+  it.each(['undo', 'redo'] as const)('declines the %s of a row edit from before an unrecorded header rename on both routes', async (id) => {
+    const book = openWorkbook(await hostProposalWorkbook(sheets));
+    let file: Uint8Array;
+    try {
+      const catalog = book.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const target = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1' as const, a1: 'C1:C3' } };
+      expect(book.applyEdits({ expectVersion: book.version(), steps: [
+        { op: 'setCellInputs', target, inputs: [['Amt'], ['1'], ['2']] },
+        { op: 'addTable', target, name: 'Amounts' },
+      ] })).toMatchObject({ ok: true });
+      file = book.save();
+    } finally { book.dispose(); }
+    const inThread = await mountStructure(file);
+    const worker = await mountStructure(file, true);
+    for (const editor of [worker, inThread]) {
+      expect(await editor.execute('insertRows', { position: 'above' })).toMatchObject({ ok: true });
+      if (id === 'redo') expect(await editor.execute('undo', null)).toMatchObject({ ok: true });
+      const header = id === 'undo' ? 'C2' : 'C1';
+      const catalog = await editor.api.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const target = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1' as const, a1: header } };
+      await act(async () => {
+        expect(await editor.api.applyEdits({ expectVersion: catalog.version, history: 'none',
+          steps: [{ op: 'setCellInputs', target, inputs: [['Quiet']] }] })).toMatchObject({ ok: true, applied: true });
+      });
+      const renamed = await editor.snapshot();
+      expect(renamed.cells).toContain(`Review!${header}=Quiet`);
+      expect(await editor.execute(id, null)).toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+      await waitFor(() => expect(editor.view.getByTestId('xlsx-input-refusal').textContent)
+        .toBe("This edit can't be applied here. The workbook is unchanged."), MOUNTED);
+      expect(editor.view.queryByText("Couldn't open this workbook")).toBeNull();
+      expect(await editor.snapshot()).toEqual(renamed);
+    }
   }, twoMountTimeout);
 
   it('shows the specific engine refusal after inline rename on both routes', async () => {
