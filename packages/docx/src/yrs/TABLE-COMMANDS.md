@@ -37,7 +37,7 @@ are refused until then.
 | addRepeatingItem | none | engine.repeatControlAt Actions:976 (Rust repeat_control_at) | n/a | Rust repeat_control_at refuses with table-unavailable before writing when the item holds an incomplete table | explicit: the resolved control's story |
 | removeRepeatingItem | none | engine.repeatControlAt(remove) Actions:976 | n/a | removes the item and any table in it; works on unavailable tables | explicit: the resolved control's story |
 | openPart | none | none | n/a | none | explicit-root: a header, footer or note part |
-| ensurePart | none | setPartDocument Actions:1006 (part metadata only) | n/a | none | explicit-root: a header, footer or note part |
+| ensurePart | none | setPartDocument Actions:1006 (part metadata and section marks) | n/a | none | explicit-root: a header, footer or note part |
 | removePart | none | setPartDocument Actions:1014 | n/a | none | explicit-root: a header, footer or note part |
 | setHyperlink | none | applyPropertyCommand residentPropertyCommands.ts:150-158 | n/a | none | explicit: the payload range |
 | setObjectProperties | none | setImageGeometryAt residentPropertyCommands.ts:174 (image only) | n/a | none | explicit: the resolved image's story (propertyCommandTarget) |

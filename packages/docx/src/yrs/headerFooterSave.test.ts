@@ -72,3 +72,34 @@ test('a text that repeats the name of a reference does not slow the search', () 
   const before = build({ 'word/document.xml': document(paragraph(text), paragraph('One', section(reference('rIdLost')))) });
   expect(missingHeadersFooters(before, new Set()).has('rIdLost')).toBe(true);
 }, 5_000);
+
+test('a removed header goes with its reference, relationship and part, and a part another one uses stays', () => {
+  const rels = 'word/_rels/document.xml.rels';
+  const before = build({
+    'word/document.xml': document(paragraph('One', section(reference('rId1'), reference('rId2', 'first'))), section(reference('rId3'))),
+    [rels]: relationships(relationship('rId1', 'header', 'header1.xml'), relationship('rId2', 'header', '/word/header2.xml'), relationship('rId3', 'header', 'header2.xml')),
+    'word/header1.xml': header('Gone'),
+    'word/_rels/header1.xml.rels': relationships(),
+    'word/header2.xml': header('Kept'),
+  });
+  const { 'word/header1.xml': _part, 'word/_rels/header1.xml.rels': _rels, ...source } = read(before);
+  expect(read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1', 'rId2'])))).toEqual({ ...source,
+    'word/document.xml': document(paragraph('One', section()), section(reference('rId3'))),
+    [rels]: relationships(relationship('rId3', 'header', 'header2.xml')),
+    '[Content_Types].xml': source['[Content_Types].xml']!.replace(/<Override PartName="\/word\/header1.xml"[^>]*>/, ''),
+  });
+  expect(withoutMissingHeadersFooters(before, new Set(), new Set(['rIdOther']))).toBe(before);
+});
+
+test('a removed header takes its reference with a quoted end of tag along', () => {
+  const quoted = '<w:headerReference xmlns:e="urn:e" e:label="a/>b" r:id="rId1" w:type="default"/>';
+  const before = build({
+    'word/document.xml': document(paragraph('One', section(quoted, reference('rId2', 'first'))), section()),
+    'word/_rels/document.xml.rels': relationships(relationship('rId1', 'header', 'header1.xml'), relationship('rId2', 'header', 'header2.xml')),
+    'word/header1.xml': header('Gone'),
+    'word/header2.xml': header('Kept'),
+  });
+  const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));
+  expect(after['word/document.xml']).toBe(document(paragraph('One', section(reference('rId2', 'first'))), section()));
+  expect(after['word/header1.xml']).toBeUndefined();
+});

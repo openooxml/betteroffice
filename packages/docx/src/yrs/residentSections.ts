@@ -81,6 +81,33 @@ function sessionReferences(engine: ResidentEngineSession, mark: SectionPropertie
   return changed;
 }
 
+type SectionParts = Pick<SectionProperties, 'headerReferences' | 'footerReferences' | 'titlePg'>;
+
+/** The header and footer references each section of `after` has beyond those in `before`, and a first page newly set apart, by section id. */
+export function addedSectionParts(before: Document, after: Document): Map<string, SectionParts> {
+  const known = new Map(before.package.document.sections?.map(({ id, properties }) => [id, properties]));
+  const result = new Map<string, SectionParts>();
+  for (const { id, properties } of after.package.document.sections ?? []) {
+    const own = known.get(id);
+    if (id === undefined || !own) continue;
+    const added = (key: 'headerReferences' | 'footerReferences') => properties[key]?.filter(({ rId }) => !own[key]?.some(ref => ref.rId === rId)) ?? [];
+    const headerReferences = added('headerReferences');
+    const footerReferences = added('footerReferences');
+    const titlePg = properties.titlePg === true && own.titlePg !== true;
+    if (titlePg || headerReferences.length || footerReferences.length) result.set(id, { headerReferences, footerReferences, ...(titlePg ? { titlePg } : {}) });
+  }
+  return result;
+}
+
+export function withSectionParts(mark: SectionProperties, added: SectionParts | undefined): SectionProperties {
+  const result = { ...mark, ...(added?.titlePg ? { titlePg: true } : {}) };
+  for (const key of ['headerReferences', 'footerReferences'] as const) {
+    const references = added?.[key];
+    if (references?.length) result[key] = [...(mark[key] ?? []).filter(({ type }) => !references.some(ref => ref.type === type)), ...references];
+  }
+  return result;
+}
+
 /** Without `opened`, changed marks read as they are stored, leaving out parts added or removed since opening. */
 export function readSectionSnapshot(engine: ResidentEngineSession, base: Document, opened: Document | undefined, margins: Record<string, DocxSectionMargins>, seeded: ReadonlyMap<string, string>, nativeSections = false, only?: ResidentSectionParagraphs): ResidentSectionSnapshot {
   const sections: ResidentSectionSnapshot['sections'] = [];

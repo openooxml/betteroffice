@@ -3,8 +3,9 @@ import { partText, rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts'
 import { unzipContainer } from '../docx/wasm';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
 
-const element = (name: string) => new RegExp(`<(?:[\\w.-]+:)?(?:${name})(?=[\\s/>])[^>]*?(?:/>|>\\s*</(?:[\\w.-]+:)?(?:${name})\\s*>)`, 'g');
+const element = (name: string) => new RegExp(`<(?:[\\w.-]+:)?(?:${name})(?=[\\s/>])(?:[^>"']|"[^"]*"|'[^']*')*?(?:/>|>\\s*</(?:[\\w.-]+:)?(?:${name})\\s*>)`, 'g');
 const RELATIONSHIP = element('Relationship');
+const OVERRIDE = element('Override');
 const REFERENCE = element('headerReference|footerReference');
 /** Finds every tag with attributes that `REFERENCE` finds, without stopping at every tag of a long document. */
 const REFERENCE_NAME = /(?:header|footer)Reference(\s[^<>]*)/g;
@@ -40,7 +41,7 @@ function mainDocument(saved: ArrayBuffer) {
   const document = (main && targetOf('_rels/.rels', main)) ?? 'word/document.xml';
   const relationships = relationshipsOf(document);
   const present = () => new Set((text(relationships).match(RELATIONSHIP) ?? []).filter(tag => targetOf(relationships, tag)).map(tag => attribute(tag, 'Id')));
-  return { parts, document, xml: text(document), present };
+  return { parts, document, xml: text(document), present, names, relationships, text, targetOf };
 }
 
 /** At least the headers and footers outside `opened` that the main document of `saved` names without having their relationship or part. */
@@ -51,10 +52,29 @@ export function missingHeadersFooters(saved: ArrayBuffer, opened: ReadonlySet<st
   return added;
 }
 
-/** The package `saved` without the references to headers and footers in `ids` whose relationship or part it does not have. */
-export function withoutMissingHeadersFooters(saved: ArrayBuffer, ids: ReadonlySet<string>): ArrayBuffer {
-  const { parts, document, xml, present } = mainDocument(saved), held = present();
-  const after = xml.replace(REFERENCE, tag => ids.has(attribute(tag, 'id')) && !held.has(attribute(tag, 'id')) ? '' : tag);
-  if (after === xml) return saved;
-  return rezipPartsToArrayBuffer(parts().set(document, toBytes(after)));
+/**
+ * The package `saved` without the references to headers and footers in `ids` whose relationship or part it does not have,
+ * and without the headers and footers in `removed`.
+ */
+export function withoutMissingHeadersFooters(saved: ArrayBuffer, ids: ReadonlySet<string>, removed: ReadonlySet<string> = new Set()): ArrayBuffer {
+  const { parts, document, xml, present, names, relationships, text, targetOf } = mainDocument(saved), held = present();
+  const after = xml.replace(REFERENCE, tag => {
+    const id = attribute(tag, 'id');
+    return removed.has(id) || (ids.has(id) && !held.has(id)) ? '' : tag;
+  });
+  const tags = removed.size ? text(relationships).match(RELATIONSHIP) ?? [] : [];
+  const gone = tags.filter(tag => removed.has(attribute(tag, 'Id')) && /\/(?:header|footer)$/.test(attribute(tag, 'Type')));
+  if (after === xml && !gone.length) return saved;
+  const next = parts();
+  if (after !== xml) next.set(document, toBytes(after));
+  if (gone.length) {
+    const kept = new Set(tags.filter(tag => !gone.includes(tag)).map(tag => targetOf(relationships, tag)));
+    const unused = new Set(gone.map(tag => targetOf(relationships, tag)).filter(name => name !== undefined && !kept.has(name)));
+    const types = names.get('[content_types].xml')!;
+    const paths = new Set([...unused].map(name => `/${name}`.toLowerCase()));
+    next.set(types, toBytes(text(types).replace(OVERRIDE, tag => paths.has(attribute(tag, 'PartName').toLowerCase()) ? '' : tag)));
+    next.set(relationships, toBytes(text(relationships).replace(RELATIONSHIP, tag => gone.includes(tag) ? '' : tag)));
+    for (const name of unused) for (const part of [name!, names.get(relationshipsOf(name!).toLowerCase())]) if (part) next.delete(part);
+  }
+  return rezipPartsToArrayBuffer(next);
 }

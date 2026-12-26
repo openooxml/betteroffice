@@ -23,7 +23,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
+import { validPartTarget, resolvePart, ensurePartDocument, firstPageDocument, partRefusal, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
@@ -832,6 +832,8 @@ export function preflightDocxCommand(
   if (command.kind === 'openPart' || command.kind === 'ensurePart' || command.kind === 'removePart') {
     if (readOnly && command.kind !== 'openPart') return refuse('read-only');
     if (command.payload.expectVersion !== engine.proposalEngine.version()) return refuse('stale-version');
+    const reason = partRefusal(engine, command.payload);
+    if (reason) return refuse(reason);
     if (!resolvePart(engine, command.payload) && (command.kind !== 'ensurePart' || !ensurePartDocument(engine, command.payload))) return refuse('unknown-part');
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
@@ -1390,8 +1392,10 @@ function applyPreparedDocxCommand(
       state.storedMarks = null;
     };
     if (command.kind !== 'openPart') { engine.beginUndoCapture(); engine.addUndoBoundary(); }
-    if (command.kind === 'ensurePart' && !target) {
-      changed = engine.setPartDocument(ensurePartDocument(engine, command.payload)!);
+    const added = command.kind !== 'ensurePart' ? null
+      : target ? firstPageDocument(engine, command.payload) : ensurePartDocument(engine, command.payload);
+    if (added) {
+      changed = engine.setPartDocument(added);
       target = resolvePart(engine, command.payload);
     }
     if (command.kind === 'removePart') {
