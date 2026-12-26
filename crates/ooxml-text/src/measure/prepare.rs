@@ -1870,6 +1870,43 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_letter_previews_in_the_face_it_measures_with_beside_letters_a_stand_in_lacks() {
+        let mut store = FontStore::new();
+        let bold = include_bytes!("../../../../packages/fonts/assets/Selawik-Bold.ttf").as_slice();
+        let korean = include_bytes!("../../tests/fonts/NotoSansKR-Subset.otf").as_slice();
+        let [bold, korean, lent] =
+            [bold, korean, FIXTURE].map(|bytes| store.register(bytes.to_vec()).unwrap());
+        let mut input = input_with(serde_json::json!([{
+            "kind": "text", "text": "\u{201c}", "bold": true, "fontFamily": "First",
+            "fontSlots": { "eastAsia": "Second", "hint": "eastAsia" }
+        }]));
+        input.authoritative_shaping = true;
+        input.font_chains = [
+            ("first|1|0", vec![bold.to_u32(), korean.to_u32()]),
+            ("second|0|0", vec![lent.to_u32()]),
+            ("second|1|0", vec![lent.to_u32()]),
+            ("second|1|0|stand-in", vec![]),
+        ]
+        .map(|(key, ids)| (key.to_string(), ids))
+        .into();
+        let request = input.as_request();
+        let prepared = prepare_runs(&store, &request).unwrap();
+        let [PreparedRun::Text(text)] = prepared.as_slice() else {
+            panic!("one text run");
+        };
+        assert_eq!(text.shaped.segment_at(0).unwrap().font, lent);
+        let typed = run_character_faces(
+            &store,
+            request.font_chains,
+            request.defaults,
+            &input.block.runs[0],
+            "\u{201c}\u{ac00}",
+        );
+        let faces: Vec<_> = typed.unwrap().iter().map(|face| face.unwrap().0).collect();
+        assert_eq!(faces, [lent, korean]);
+    }
+
+    #[test]
     fn unsupported_paragraphs_do_not_shape_the_remaining_text() {
         for combined in [false, true] {
             let mut store = FontStore::new();
