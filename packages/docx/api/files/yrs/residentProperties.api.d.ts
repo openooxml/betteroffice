@@ -51,6 +51,10 @@ export type ResidentPropertySnapshot = {
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
     };
+    /** Width of the selected column as laid out, in twips. Missing without a layout of the current document. */
+    shownColumnWidth?: number;
+    /** The minimum height in twips that keeps the selected row as high as it is laid out. It leaves out cell margins and borders. */
+    keptRowHeight?: number;
 };
 export declare function packageMetadata(document: Document): ResidentPackageMetadata;
 export declare function withPackageMetadata(document: Document, metadata: ResidentPackageMetadata): Document;

@@ -8,8 +8,14 @@ export type TableCommandIntent = Extract<DocxCommandIntent, {
 }>;
 export declare const MIN_COLUMN_TWIPS = 300;
 export interface DocxTableCommandTarget {
-    /** Width of every column once the command is applied. */
+    /** Width of every laid-out column once the command is applied. */
     columnWidths?: number[];
+    /** What fixes the table at the sum of `columnWidths`; missing when it has these properties. */
+    fixedWidth?: {
+        tableLayout: 'fixed';
+        widthType: 'dxa';
+        width: number;
+    };
     rowFormats?: DocxRowFormat[];
     focused: YrsCellLoc;
     range: YrsTableRange;
@@ -17,6 +23,12 @@ export interface DocxTableCommandTarget {
     near: YrsLoc | null;
 }
 export declare function isTableCommandKind(kind: string): kind is TableCommandKind;
+/** @internal The table the selection is in, and the cells selected there. */
+export declare function resolveTableTarget(engine: DocxWorkerCommandEngine, selection: DocxCommandSelection): {
+    focused: YrsCellLoc;
+    range: YrsTableRange;
+    table: YrsTableLoc;
+} | null;
 export declare function nearTable(engine: DocxWorkerCommandEngine, table: YrsTableLoc): YrsLoc | null;
 /** Live tables holding a story, innermost first; empty outside tables. */
 export declare function liveTableAncestors(engine: DocxWorkerCommandEngine, story: string): YrsTableLoc[];

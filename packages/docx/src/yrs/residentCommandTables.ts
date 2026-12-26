@@ -21,8 +21,10 @@ export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommand
 export const MIN_COLUMN_TWIPS = 300;
 
 export interface DocxTableCommandTarget {
-  /** Width of every column once the command is applied. */
+  /** Width of every laid-out column once the command is applied. */
   columnWidths?: number[];
+  /** What fixes the table at the sum of `columnWidths`; missing when it has these properties. */
+  fixedWidth?: { tableLayout: 'fixed'; widthType: 'dxa'; width: number };
   rowFormats?: DocxRowFormat[];
   focused: YrsCellLoc;
   range: YrsTableRange;
@@ -39,7 +41,8 @@ export function isTableCommandKind(kind: string): kind is TableCommandKind {
   return Object.hasOwn(TABLE_COMMANDS, kind);
 }
 
-function resolveTableTarget(
+/** @internal The table the selection is in, and the cells selected there. */
+export function resolveTableTarget(
   engine: DocxWorkerCommandEngine,
   selection: DocxCommandSelection
 ): { focused: YrsCellLoc; range: YrsTableRange; table: YrsTableLoc } | null {
@@ -139,22 +142,21 @@ function sharedSpan(range: YrsTableRange, axis: 'row' | 'column', count: number)
 }
 
 /**
- * The width of every column after `width` is given to the columns `range` covers. Fixing the layout
- * stops autofit, so the other columns keep the widths they are `shown` at. Columns no laid-out row
- * reaches have only a stored width.
+ * The width of every laid-out column after `width` is given to the columns `range` covers. Fixing
+ * the layout stops autofit, so the other columns keep the widths they are `shown` at. Grid columns
+ * no laid-out row reaches are not in `shown` and take no part in the table width.
  */
 function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width }: DocxColumnWidthPatch, shown: readonly number[]):
-  { columnWidths: number[] } | { reason: string } {
-  const grid: readonly unknown[] = [...shown, ...(data.grid ?? []).slice(shown.length)];
-  const { columns } = tableAnchors(data);
-  if (grid.length !== columns || !grid.every((n): n is number => typeof n === 'number' && n > 0)) {
+  Pick<DocxTableCommandTarget, 'columnWidths' | 'fixedWidth'> | { reason: string } {
+  if (Math.max(range.anchor.column, range.head.column) >= shown.length || shown.length > tableAnchors(data).columns ||
+    !shown.every((column) => column > 0)) {
     return { reason: 'invalid-cell-target' };
   }
-  const columnWidths = [...grid];
+  const columnWidths = [...shown];
   if (width === 'equal') {
-    const [first, last] = sharedSpan(range, 'column', columns);
+    const [first, last] = sharedSpan(range, 'column', shown.length);
     const count = last - first + 1;
-    const total = grid.slice(first, last + 1).reduce((sum, column) => sum + column, 0);
+    const total = shown.slice(first, last + 1).reduce((sum, column) => sum + column, 0);
     for (let index = 0; index < count; index += 1) {
       columnWidths[first + index] = Math.round(total * (index + 1) / count) - Math.round(total * index / count);
     }
@@ -162,7 +164,10 @@ function changedColumnWidths(data: TablePayload, range: YrsTableRange, { width }
   } else {
     columnWidths.fill(width, Math.min(range.anchor.column, range.head.column), Math.max(range.anchor.column, range.head.column) + 1);
   }
-  return { columnWidths };
+  const tableWidth = Math.round(columnWidths.reduce((sum, column) => sum + column, 0));
+  const { tableLayout, widthType, width: stored } = data.tblPr ?? {};
+  return { columnWidths, ...(tableLayout === 'fixed' && widthType === 'dxa' && stored === tableWidth
+    ? {} : { fixedWidth: { tableLayout: 'fixed', widthType: 'dxa', width: tableWidth } }) };
 }
 
 export function preflightTableCommand(
@@ -201,7 +206,7 @@ export function preflightTableCommand(
   if (command.kind === 'setTableProperties' && command.payload.op !== 'patch') {
     const data = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
     if (!data || isUnavailableTablePayload(data)) return { reason: 'invalid-cell-target' };
-    const { range } = resolved;
+    const range = wholeCellRange(tableAnchors(data).anchors, resolved.range);
     if (command.payload.op === 'equalRows') {
       const [first, last] = sharedSpan(range, 'row', data.rows.length);
       const heights = engine.equalRowHeights(resolved.table, first, last);
@@ -236,13 +241,9 @@ function coveringAnchor(anchors: readonly TableCellAnchor[], at: YrsCellLoc): Ta
     anchor.column <= at.column && at.column < anchor.column + anchor.colspan) ?? null;
 }
 
-function expandedRangeAnchorCount(
-  engine: DocxWorkerCommandEngine,
-  at: YrsCellLoc,
-  range: YrsTableRange
-): number {
-  const anchors = liveAnchors(engine, at);
-  if (!anchors) return 0;
+/** `range` widened to hold whole every cell it touches, as the engine widens it. One slot stays one slot. */
+function wholeCellRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): YrsTableRange {
+  if (range.anchor.row === range.head.row && range.anchor.column === range.head.column) return range;
   let top = Math.min(range.anchor.row, range.head.row);
   let bottom = Math.max(range.anchor.row, range.head.row) + 1;
   let left = Math.min(range.anchor.column, range.head.column);
@@ -263,9 +264,20 @@ function expandedRangeAnchorCount(
     }
     if (beforeTop === top && beforeBottom === bottom && beforeLeft === left && beforeRight === right) break;
   }
+  return { anchor: { ...range.anchor, row: top, column: left }, head: { ...range.head, row: bottom - 1, column: right - 1 } };
+}
+
+function expandedRangeAnchorCount(
+  engine: DocxWorkerCommandEngine,
+  at: YrsCellLoc,
+  range: YrsTableRange
+): number {
+  const anchors = liveAnchors(engine, at);
+  if (!anchors) return 0;
+  const { anchor: first, head: last } = wholeCellRange(anchors, range);
   return anchors.filter((anchor) =>
-    anchor.row >= top && anchor.row + anchor.rowspan <= bottom &&
-    anchor.column >= left && anchor.column + anchor.colspan <= right).length;
+    first.row <= anchor.row && anchor.row <= last.row &&
+    first.column <= anchor.column && anchor.column <= last.column).length;
 }
 
 function liveAnchor(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {
@@ -387,10 +399,8 @@ export function applyTableCommand(
       break;
     case 'setTableProperties': {
       const { table } = tableFormat(command.payload);
-      const { columnWidths, rowFormats } = target;
-      const fixed = columnWidths && { tableLayout: 'fixed' as const, widthType: 'dxa',
-        width: Math.round(columnWidths.reduce((sum, width) => sum + width, 0)) };
-      if (fixed || table) engine.setTableProperties(target.table, { ...fixed, ...table });
+      const { columnWidths, fixedWidth, rowFormats } = target;
+      if (fixedWidth || table) engine.setTableProperties(target.table, { ...fixedWidth, ...table });
       if (columnWidths) engine.setColumnWidths(target.table, columnWidths);
       if (rowFormats) engine.setRowFormats(target.table, rowFormats);
       break;
