@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 mod user_shapes;
 
-pub use user_shapes::parse_chart_user_shapes;
+pub use user_shapes::{parse_anchored_shapes, parse_chart_user_shapes, parse_shape_label};
 
 use super::model::{
     ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
@@ -90,6 +90,11 @@ pub trait ChartXml: Sized {
     /// `#RRGGBB` for a theme slot such as `accent1`. `None` where the host has
     /// no theme, which falls the series palette back to Office's defaults.
     fn theme_color_hex(&self, _slot: &str) -> Option<String> {
+        None
+    }
+    /// The equation an `a14:m` element holds, laid out at `size_pt`. `None`
+    /// where the host lays out no equations.
+    fn formula(&self, _size_pt: f64) -> Option<super::ShapeFormula> {
         None
     }
 }

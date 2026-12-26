@@ -1,16 +1,45 @@
-//! Pictures a sheet's drawings anchor: placed and clipped like charts, and
-//! stacked among the charts of their drawing in anchor order.
+//! What a sheet's drawings anchor besides charts, and the pictures in its
+//! cells: placed like charts, and stacked among the charts of their drawing in
+//! anchor order.
 
-use xlsx_model::{PictureCrop, SheetChart, SheetPicture};
+use hashbrown::HashSet;
+use ooxml_drawingml::GeometryPathCommand;
+use ooxml_drawingml::chart::{
+    ChartFill, ChartLine, ChartUserShape, ChartUserShapeAnchor, PlotRect, plot_shapes_into,
+};
+use xlsx_model::{
+    CellRef, ChartAnchor, PictureContent, PictureCrop, SheetChart, SheetControl, SheetPicture,
+};
 
 use crate::Viewport;
-use crate::chart::{plot_rect_to_rect, resolve_chart_anchor, viewport_geometry};
+use crate::box_plot::plot_box_plot;
+use crate::chart::{
+    MAX_CHART_OPS_PER_FRAME, intersect_f64, plot_clipped, plot_rect_to_rect, resolve_chart_anchor,
+    resolve_object_anchor, viewport_geometry, viewport_pane,
+};
 use crate::display_list::{DrawCmd, ImageCrop, Rect};
 use crate::geometry::GridGeometry;
 
+/// The side of the box a check box draws.
+const CONTROL_BOX: f64 = 13.0;
+const EMU_PER_PX: f64 = 9_525.0;
+
+/// The cells that show a picture in place of their value.
+pub(crate) fn picture_cells(pictures: &[SheetPicture]) -> HashSet<CellRef> {
+    pictures
+        .iter()
+        .filter_map(|picture| match (&picture.content, picture.anchor) {
+            (PictureContent::CellImage { .. }, ChartAnchor::TwoCell { from, .. }) => {
+                Some(CellRef::new(from.row, from.col))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The pictures one frame shows, each painted once, in anchor order.
 pub(crate) struct PictureLayer<'a> {
-    pending: Vec<Option<(&'a SheetPicture, DrawCmd)>>,
+    pending: Vec<Option<(&'a SheetPicture, Vec<DrawCmd>)>>,
 }
 
 impl<'a> PictureLayer<'a> {
@@ -21,24 +50,43 @@ impl<'a> PictureLayer<'a> {
         frozen_rows: u32,
         frozen_cols: u32,
     ) -> Self {
+        let mut ops = MAX_CHART_OPS_PER_FRAME;
         let pending = pictures
             .iter()
             .filter_map(|picture| {
-                picture_command(picture, geometry, viewport, frozen_rows, frozen_cols)
-                    .map(|command| Some((picture, command)))
+                picture_commands(
+                    picture,
+                    geometry,
+                    viewport,
+                    frozen_rows,
+                    frozen_cols,
+                    &mut ops,
+                )
+                .map(|commands| Some((picture, commands)))
             })
             .collect();
         Self { pending }
+    }
+
+    /// Paints the pictures that are cell values, which every drawing covers.
+    pub(crate) fn paint_cells(&mut self, commands: &mut Vec<DrawCmd>) {
+        for slot in &mut self.pending {
+            if let Some((_, own)) = slot
+                .take_if(|(picture, _)| matches!(picture.content, PictureContent::CellImage { .. }))
+            {
+                commands.extend(own);
+            }
+        }
     }
 
     /// Paints the pictures `chart`'s drawing stacks beneath it.
     pub(crate) fn paint_below(&mut self, chart: &SheetChart, commands: &mut Vec<DrawCmd>) {
         for slot in &mut self.pending {
             if slot.as_ref().is_some_and(|(picture, _)| {
-                picture.drawing == chart.drawing && picture.anchor_index < chart.anchor_index
-            }) && let Some((_, command)) = slot.take()
+                picture.drawing == chart.drawing && picture.anchor_index <= chart.anchor_index
+            }) && let Some((_, own)) = slot.take()
             {
-                commands.push(command);
+                commands.extend(own);
             }
         }
     }
@@ -49,32 +97,149 @@ impl<'a> PictureLayer<'a> {
             self.pending
                 .into_iter()
                 .flatten()
-                .map(|(_, command)| command),
+                .flat_map(|(_, commands)| commands),
         );
     }
 }
 
 /// `None` when the anchor does not resolve, the picture is outside the
 /// viewport, or its crop leaves nothing.
-fn picture_command(
+fn picture_commands(
     picture: &SheetPicture,
     geometry: &GridGeometry,
     viewport: &Viewport,
     frozen_rows: u32,
     frozen_cols: u32,
-) -> Option<DrawCmd> {
+    ops: &mut usize,
+) -> Option<Vec<DrawCmd>> {
+    if let PictureContent::Shapes(shapes) = &picture.content {
+        let resolved =
+            resolve_object_anchor(picture.anchor, geometry, frozen_rows, frozen_cols).ok()?;
+        let (frame, pane) = viewport_pane(resolved, geometry, viewport, frozen_rows, frozen_cols);
+        // A turned shape, an arrow head or overflowing text reaches out of the box.
+        let reach = frame.w.max(frame.h) / 2.0 + CONTROL_BOX;
+        let reached = PlotRect {
+            x: frame.x - reach,
+            y: frame.y - reach,
+            w: frame.w + 2.0 * reach,
+            h: frame.h + 2.0 * reach,
+        };
+        intersect_f64(reached, pane)?;
+        return Some(plot_clipped(plot_rect_to_rect(pane)?, ops, |sink| {
+            plot_shapes_into(shapes, frame, sink);
+        }));
+    }
     let resolved = resolve_chart_anchor(picture.anchor, geometry, frozen_rows, frozen_cols).ok()?;
     let (frame, clip) = viewport_geometry(resolved, geometry, viewport, frozen_rows, frozen_cols)?;
-    let (crop, rect) = placement(picture.crop, plot_rect_to_rect(frame)?)?;
-    Some(DrawCmd::Image {
-        x: rect.x,
-        y: rect.y,
-        w: rect.w,
-        h: rect.h,
-        asset_id: picture.media.as_str().into(),
-        crop,
-        clip: Some(clip),
+    let image = |media: &str, crop: ImageCrop, rect: Rect| {
+        vec![DrawCmd::Image {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+            asset_id: media.into(),
+            crop,
+            clip: Some(clip),
+        }]
+    };
+    Some(match &picture.content {
+        PictureContent::Shapes(_) => return None,
+        PictureContent::Image { media, crop } => {
+            let (crop, rect) = placement(*crop, plot_rect_to_rect(frame)?)?;
+            image(media, crop, rect)
+        }
+        PictureContent::CellImage { media, size } => image(
+            media,
+            ImageCrop::default(),
+            plot_rect_to_rect(fit(*size, frame))?,
+        ),
+        PictureContent::Control(control) => {
+            let shapes = control_shapes(control, frame);
+            plot_clipped(clip, ops, |sink| plot_shapes_into(&shapes, frame, sink))
+        }
+        PictureContent::BoxPlot(plot) => {
+            plot_clipped(clip, ops, |sink| plot_box_plot(plot, frame, sink))
+        }
     })
+}
+
+/// The largest rect of `size`'s proportions centred in a cell, inside its borders.
+fn fit((width, height): (u32, u32), cell: PlotRect) -> PlotRect {
+    let (width, height) = (f64::from(width), f64::from(height));
+    let (room_w, room_h) = ((cell.w - 2.0).max(1.0), (cell.h - 2.0).max(1.0));
+    let scale = (room_w / width).min(room_h / height);
+    let (w, h) = (width * scale, height * scale);
+    PlotRect {
+        x: cell.x + (cell.w - w) / 2.0,
+        y: cell.y + (cell.h - h) / 2.0,
+        w,
+        h,
+    }
+}
+
+fn control_shapes(control: &SheetControl, frame: PlotRect) -> Vec<ChartUserShape> {
+    // `inset` pixels inside the control's box.
+    let mark = |geometry: &str, inset: f64, fill: &str, line: Option<&str>| {
+        let side = CONTROL_BOX - 2.0 * inset;
+        ChartUserShape {
+            geometry: Some(geometry.to_owned()),
+            fill: Some(ChartFill::Solid {
+                color: fill.to_owned(),
+            }),
+            line: line.map(|color| ChartLine {
+                none: false,
+                color: Some(color.to_owned()),
+                width_emu: Some(EMU_PER_PX),
+            }),
+            ..ChartUserShape::at(ChartUserShapeAnchor::Absolute {
+                x: (2.0 + inset) / frame.w,
+                y: ((frame.h - CONTROL_BOX) / 2.0 + inset) / frame.h,
+                cx_emu: side * EMU_PER_PX,
+                cy_emu: side * EMU_PER_PX,
+            })
+        }
+    };
+    let radio = control.option.is_some();
+    let outline = if radio { "ellipse" } else { "rect" };
+    let mut shapes = vec![mark(outline, 0.0, "#FFFFFF", Some("#404040"))];
+    match control.checked {
+        Some(true) if radio => shapes.push(mark("ellipse", 3.5, "#000000", None)),
+        Some(true) => {
+            let tick = mark("rect", 2.5, "#000000", None);
+            shapes.push(ChartUserShape {
+                path: [(0.0, 0.5), (0.4, 0.9), (1.0, 0.1)]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (x, y))| match index {
+                        0 => GeometryPathCommand::Move { x, y },
+                        _ => GeometryPathCommand::Line { x, y },
+                    })
+                    .collect(),
+                fill: None,
+                line: Some(ChartLine {
+                    none: false,
+                    color: Some("#000000".to_owned()),
+                    width_emu: Some(2.0 * EMU_PER_PX),
+                }),
+                ..tick
+            });
+        }
+        Some(false) => {}
+        None => shapes.push(mark("rect", 2.5, "#808080", None)),
+    }
+    let label_x = (2.0 + CONTROL_BOX) / frame.w;
+    if control.label.is_some() && label_x < 1.0 {
+        shapes.push(ChartUserShape {
+            text: control.label.clone(),
+            ..ChartUserShape::at(ChartUserShapeAnchor::Relative {
+                x: label_x,
+                y: 0.0,
+                to_x: 1.0,
+                to_y: 1.0,
+            })
+        });
+    }
+    shapes
 }
 
 /// The source fractions to discard and the rect the rest fills: a negative
@@ -131,13 +296,183 @@ mod tests {
     }
 
     fn picture(media: &str, anchor_index: usize, anchor: ChartAnchor) -> SheetPicture {
+        object(
+            PictureContent::Image {
+                media: media.into(),
+                crop: PictureCrop::default(),
+            },
+            anchor_index,
+            anchor,
+        )
+    }
+
+    fn object(content: PictureContent, anchor_index: usize, anchor: ChartAnchor) -> SheetPicture {
         SheetPicture {
-            media: media.into(),
+            content,
             drawing: DRAWING.into(),
             anchor_index,
             anchor,
-            crop: PictureCrop::default(),
         }
+    }
+
+    #[test]
+    fn a_flat_line_is_drawn_across_its_anchor() {
+        let line = ChartUserShape {
+            geometry: Some("line".into()),
+            line: Some(ChartLine {
+                none: false,
+                color: Some("#FF0000".into()),
+                width_emu: Some(EMU_PER_PX),
+            }),
+            arrows: [false, true],
+            ..ChartUserShape::at(ChartUserShapeAnchor::Relative {
+                x: 0.0,
+                y: 0.0,
+                to_x: 1.0,
+                to_y: 1.0,
+            })
+        };
+        let anchor = ChartAnchor::TwoCell {
+            from: cell(0, 0, 1, 0),
+            to: cell(2, 0, 1, 0),
+            edit_as: AnchorEditAs::TwoCell,
+        };
+        let commands = frame(
+            sized_sheet(),
+            &[object(PictureContent::Shapes(vec![line]), 0, anchor)],
+            view(0.0, 0.0),
+        );
+        let paths: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                DrawCmd::Path { commands, .. } => Some(commands.as_slice()),
+                _ => None,
+            })
+            .collect();
+        let right = f64::from(col_chars_to_px(10.0) + col_chars_to_px(20.0));
+        let [line, head] = paths.as_slice() else {
+            panic!("{paths:?}");
+        };
+        assert_eq!(
+            *line,
+            [
+                GeometryPathCommand::Move { x: 0.0, y: 40.0 },
+                GeometryPathCommand::Line { x: right, y: 40.0 },
+            ]
+        );
+        assert_eq!(head[0], GeometryPathCommand::Move { x: right, y: 40.0 });
+    }
+
+    #[test]
+    fn a_picture_in_a_cell_keeps_its_proportions_and_hides_the_value() {
+        let mut sheet = sized_sheet();
+        let error = xlsx_model::CellValue::Error {
+            value: xlsx_model::ErrorValue::Value,
+        };
+        for col in [0, 1] {
+            sheet.set_cell(
+                CellRef::new(1, col),
+                xlsx_model::Cell {
+                    value: error.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        let anchor = ChartAnchor::TwoCell {
+            from: cell(1, 0, 1, 0),
+            to: cell(2, 0, 2, 0),
+            edit_as: AnchorEditAs::TwoCell,
+        };
+        let content = PictureContent::CellImage {
+            media: "xl/media/image1.png".into(),
+            size: (29, 58),
+        };
+        let commands = frame(sheet, &[object(content, 0, anchor)], view(0.0, 0.0));
+        let images = image_rects(&commands);
+        assert_eq!((images[0].1.w, images[0].1.h), (29.0, 58.0));
+        assert_eq!(images[0].1.y, 41.0);
+        let errors = commands
+            .iter()
+            .filter(|command| matches!(command, DrawCmd::Text { text, .. } if &**text == "#VALUE!"))
+            .count();
+        assert_eq!(errors, 1);
+    }
+
+    #[test]
+    fn a_control_shows_its_state() {
+        let paths = |radio: bool, checked: Option<bool>| {
+            let control = SheetControl {
+                option: radio.then_some(1),
+                checked,
+                link: None,
+                label: None,
+            };
+            frame(
+                sized_sheet(),
+                &[object(PictureContent::Control(control), 0, one_cell(0, 0))],
+                view(0.0, 0.0),
+            )
+            .iter()
+            .filter(|command| matches!(command, DrawCmd::Path { .. }))
+            .count()
+        };
+        assert_eq!(paths(false, Some(false)), 1);
+        for radio in [false, true] {
+            assert_eq!(paths(radio, Some(true)), 2);
+        }
+        assert_eq!(paths(false, None), 2);
+    }
+
+    #[test]
+    fn text_is_painted_turned_with_its_shape() {
+        let note = |rotation_deg: f64| ChartUserShape {
+            rotation_deg,
+            text: Some(ooxml_drawingml::chart::ChartShapeText {
+                paragraphs: vec![ooxml_drawingml::chart::ChartShapeParagraph {
+                    runs: vec![ooxml_drawingml::chart::ChartShapeRun {
+                        text: "Note".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..ChartUserShape::at(ChartUserShapeAnchor::Relative {
+                x: 0.0,
+                y: 0.0,
+                to_x: 1.0,
+                to_y: 1.0,
+            })
+        };
+        let turn = |degrees: f64| {
+            let shapes = PictureContent::Shapes(vec![note(degrees)]);
+            frame(
+                sized_sheet(),
+                &[object(shapes, 0, one_cell(1, 1))],
+                view(0.0, 0.0),
+            )
+            .into_iter()
+            .find_map(|command| match command {
+                DrawCmd::Text {
+                    text,
+                    x,
+                    y,
+                    rotation_deg,
+                    rotation_box,
+                    ..
+                } if &*text == "Note" => Some((x, y, rotation_deg, rotation_box)),
+                _ => None,
+            })
+            .unwrap()
+        };
+        assert_eq!((turn(0.0).2, turn(0.0).3), (None, None));
+        // The painter turns the other way.
+        let (x, y, degrees, Some(bounds)) = turn(90.0) else {
+            panic!("no rotation box");
+        };
+        assert_eq!(degrees, Some(-90.0));
+        assert!((bounds.x + bounds.w / 2.0 - x).abs() < 0.01);
+        assert!((bounds.y + bounds.h / 2.0 - y).abs() < 0.01);
     }
 
     fn one_cell(col: u32, row: u32) -> ChartAnchor {
@@ -305,6 +640,8 @@ mod tests {
             sheet,
             &[
                 picture("xl/media/above.png", 2, one_cell(0, 0)),
+                // Two direct anchors, the chart the second one, then an anchor of a form control.
+                picture("xl/media/wrapped-below.png", 1, one_cell(0, 0)),
                 picture("xl/media/below.png", 0, one_cell(0, 0)),
             ],
             view(0.0, 0.0),
@@ -319,7 +656,69 @@ mod tests {
             .position(|command| matches!(command, DrawCmd::FillRect { clip: Some(_), .. }))
             .unwrap();
         assert!(position("xl/media/below.png").unwrap() < chart);
+        assert!(position("xl/media/wrapped-below.png").unwrap() < chart);
         assert!(chart < position("xl/media/above.png").unwrap());
+    }
+
+    #[test]
+    fn a_picture_in_a_cell_is_under_every_drawing() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.charts.push(SheetChart {
+            raw_xml: None,
+            part: "xl/charts/chart1.xml".into(),
+            drawing: DRAWING.into(),
+            anchor_index: 1,
+            anchor: one_cell(0, 0),
+            refs: Vec::new(),
+        });
+        let in_cell = SheetPicture {
+            drawing: String::new(),
+            ..object(
+                PictureContent::CellImage {
+                    media: "xl/media/cell.png".into(),
+                    size: (10, 10),
+                },
+                0,
+                ChartAnchor::TwoCell {
+                    from: cell(0, 0, 0, 0),
+                    to: cell(1, 0, 1, 0),
+                    edit_as: AnchorEditAs::TwoCell,
+                },
+            )
+        };
+        let below = picture("xl/media/below.png", 0, one_cell(0, 0));
+        let commands = frame(sheet, &[below, in_cell], view(0.0, 0.0));
+        let images: Vec<_> = image_rects(&commands)
+            .into_iter()
+            .map(|(media, _)| media)
+            .collect();
+        assert_eq!(images, ["xl/media/cell.png", "xl/media/below.png"]);
+    }
+
+    #[test]
+    fn a_box_plot_with_more_points_than_a_frame_draws_keeps_its_boxes() {
+        let mut values = vec![1.0; 40_000];
+        values.extend((0..9_500).map(|value| 100.0 + f64::from(value)));
+        let plot = xlsx_model::BoxPlot {
+            title: None,
+            series: vec![xlsx_model::BoxPlotSeries {
+                values,
+                color: "#112233".into(),
+                outliers: true,
+                ..Default::default()
+            }],
+        };
+        let content = PictureContent::BoxPlot(plot);
+        let commands = frame(
+            sized_sheet(),
+            &[object(content, 0, one_cell(0, 0))],
+            view(0.0, 0.0),
+        );
+        let paths = commands
+            .iter()
+            .filter(|command| matches!(command, DrawCmd::Path { .. }))
+            .count();
+        assert!(paths > 1_000, "{paths}");
     }
 
     const FRAME: Rect = Rect {

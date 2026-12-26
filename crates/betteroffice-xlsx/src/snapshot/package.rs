@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use ooxml_opc::SourceContainer;
+use xlsx_model::styles::Theme;
 use xlsx_model::{SheetPicture, Stylesheet, Workbook as WorkbookModel, Xf};
 use xlsx_parse::{
     AlternateContentSources, PackageFacts, PackageFactsEncoder, PackageFactsView, PreservedPackage,
@@ -173,18 +174,18 @@ impl PackageSlot {
         })
     }
 
-    /// The pictures source sheet `sheet` draws. A deferred package inflates only the sheet's
-    /// relationship part, its drawings and theirs.
-    pub(crate) fn source_sheet_pictures(&self, sheet: usize) -> Vec<SheetPicture> {
+    /// The pictures and other drawn objects of source sheet `sheet`, those in its cells first. A
+    /// deferred package inflates only the parts they are read from.
+    pub(crate) fn source_sheet_pictures(&self, sheet: usize, theme: &Theme) -> Vec<SheetPicture> {
         let (source, facts) = match self {
-            Self::Present(package) => return package.source_sheet_pictures(sheet),
+            Self::Present(package) => return package.source_sheet_pictures(sheet, theme),
             Self::Deferred {
                 source,
                 facts,
                 rebuilt,
                 ..
             } => match rebuilt.get() {
-                Some(Ok(package)) => return package.source_sheet_pictures(sheet),
+                Some(Ok(package)) => return package.source_sheet_pictures(sheet, theme),
                 _ => (source, facts),
             },
         };
@@ -197,25 +198,54 @@ impl PackageSlot {
             })
             .unwrap_or_default()
         };
-        let mut parts = inflate(&[xlsx_parse::relationship_part_of(path)]);
-        let Some(drawings) = parts
-            .first()
-            .and_then(|(_, rels)| xlsx_parse::sheet_drawing_targets(rels, path))
-            .filter(|drawings| !drawings.is_empty())
-        else {
-            return Vec::new();
+        let sheet_rels = xlsx_parse::relationship_part_of(path);
+        let mut wanted = xlsx_parse::CELL_PICTURE_PARTS.map(str::to_owned).to_vec();
+        wanted.push(sheet_rels.clone());
+        let mut parts = inflate(&wanted);
+
+        let mut media = xlsx_parse::cell_picture_media(&parts);
+        let mut pictures = if media.is_empty() {
+            Vec::new()
+        } else {
+            media.push(path.to_owned());
+            parts.extend(inflate(&media));
+            xlsx_parse::sheet_cell_pictures(&parts, path)
         };
-        let drawing_rels = drawings
+
+        let Some(rels) = parts
             .iter()
-            .map(|drawing| xlsx_parse::relationship_part_of(drawing));
-        parts.extend(inflate(
-            &drawings
-                .iter()
-                .cloned()
-                .chain(drawing_rels)
-                .collect::<Vec<_>>(),
-        ));
-        xlsx_parse::sheet_pictures(&parts, path)
+            .find(|(name, _)| same_part(name, &sheet_rels))
+            .map(|(_, rels)| rels)
+        else {
+            return pictures;
+        };
+        let Some(drawings) =
+            xlsx_parse::sheet_drawing_targets(rels, path).filter(|drawings| !drawings.is_empty())
+        else {
+            return pictures;
+        };
+        let mut wanted = xlsx_parse::picture_source_parts(rels, path);
+        for drawing in &drawings {
+            wanted.push(drawing.clone());
+            wanted.push(xlsx_parse::relationship_part_of(drawing));
+        }
+        parts.extend(inflate(&wanted));
+        let charts: Vec<String> = drawings
+            .iter()
+            .flat_map(|drawing| {
+                let rels = xlsx_parse::relationship_part_of(drawing);
+                parts
+                    .iter()
+                    .find(|(name, _)| same_part(name, &rels))
+                    .map(|(_, rels)| xlsx_parse::picture_source_parts(rels, drawing))
+                    .unwrap_or_default()
+            })
+            .collect();
+        if !charts.is_empty() {
+            parts.extend(inflate(&charts));
+        }
+        pictures.extend(xlsx_parse::sheet_pictures(&parts, path, theme));
+        pictures
     }
 
     /// The bytes of source part `path`.

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use hashbrown::{HashMap, HashSet};
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_drawingml::chart::{
-    ChartSpace, MAX_PLOT_DATA_SCAN, PlotChart, PlotOp, PlotRect, PlotSeries, PlotSink,
+    ChartSpace, MAX_PLOT_DATA_SCAN, PlotChart, PlotFont, PlotOp, PlotRect, PlotSeries, PlotSink,
     PlotTextAlign, chart_aria_label, plot_chart_into,
 };
 use xlsx_model::chart::{AnchorCell, ChartAnchor, SheetChart};
@@ -13,10 +13,12 @@ use xlsx_model::workbook::Sheet;
 use xlsx_model::{MAX_COLS, MAX_ROWS};
 
 use crate::Viewport;
-use crate::display_list::{Align, ChartRegion, DrawCmd, PathStroke, Rect};
+use crate::display_list::{Align, ChartRegion, DrawCmd, PathStroke, Rect, TextValign};
 use crate::geometry::{EMU_PER_PT, GridGeometry, PX_PER_PT, emu_to_px};
 
 pub const MAX_CHART_OPS_PER_FRAME: usize = 65_536;
+/// Draw ops one shape group, form control or box plot may take.
+const MAX_OBJECT_OPS: usize = 8_192;
 
 const PLACEHOLDER_FILL: &str = "#f2f2f2";
 const PLACEHOLDER_BORDER: &str = "#bfbfbf";
@@ -151,13 +153,31 @@ pub fn resolve_chart_anchor(
     frozen_rows: u32,
     frozen_cols: u32,
 ) -> Result<ResolvedChartAnchor, AnchorError> {
+    let resolved = resolve_object_anchor(anchor, geometry, frozen_rows, frozen_cols)?;
+    if resolved.rect.w > 0.0 && resolved.rect.h > 0.0 {
+        return Ok(resolved);
+    }
+    Err(match anchor {
+        ChartAnchor::TwoCell { .. } => AnchorError::InvertedCorners,
+        _ => AnchorError::NonPositiveExtent,
+    })
+}
+
+/// [`resolve_chart_anchor`] for an object that may have no width or height, as
+/// a horizontal or vertical line does.
+pub(crate) fn resolve_object_anchor(
+    anchor: ChartAnchor,
+    geometry: &GridGeometry,
+    frozen_rows: u32,
+    frozen_cols: u32,
+) -> Result<ResolvedChartAnchor, AnchorError> {
     let sheet_width = f64::from(geometry.col_x(MAX_COLS));
     let sheet_height = f64::from(geometry.row_y(MAX_ROWS));
     let (rect, pinned_x, pinned_y) = match anchor {
         ChartAnchor::TwoCell { from, to, .. } => {
             let (x1, y1) = cell_position(from, geometry)?;
             let (x2, y2) = cell_position(to, geometry)?;
-            if x2 <= x1 || y2 <= y1 {
+            if x2 < x1 || y2 < y1 {
                 return Err(AnchorError::InvertedCorners);
             }
             (
@@ -172,7 +192,7 @@ pub fn resolve_chart_anchor(
             )
         }
         ChartAnchor::OneCell { from, extent } => {
-            if extent.cx <= 0 || extent.cy <= 0 {
+            if extent.cx < 0 || extent.cy < 0 {
                 return Err(AnchorError::NonPositiveExtent);
             }
             let (x, y) = cell_position(from, geometry)?;
@@ -191,7 +211,7 @@ pub fn resolve_chart_anchor(
             if pos.x < 0 || pos.y < 0 {
                 return Err(AnchorError::NegativeOffset);
             }
-            if extent.cx <= 0 || extent.cy <= 0 {
+            if extent.cx < 0 || extent.cy < 0 {
                 return Err(AnchorError::NonPositiveExtent);
             }
             (
@@ -214,13 +234,7 @@ pub fn resolve_chart_anchor(
     if !right.is_finite() || !bottom.is_finite() {
         return Err(AnchorError::NonFinite);
     }
-    if rect.x < 0.0
-        || rect.y < 0.0
-        || rect.w <= 0.0
-        || rect.h <= 0.0
-        || right > sheet_width
-        || bottom > sheet_height
-    {
+    if rect.x < 0.0 || rect.y < 0.0 || right > sheet_width || bottom > sheet_height {
         return Err(AnchorError::OutsideGrid);
     }
     Ok(ResolvedChartAnchor {
@@ -670,6 +684,7 @@ where
         clip,
         remaining: &mut *remaining,
         failure: None,
+        turns_text: false,
     };
     plot_chart_into(&plot, rect, &mut sink);
     let failure = sink.failure;
@@ -1004,6 +1019,19 @@ pub(crate) fn viewport_geometry(
     frozen_rows: u32,
     frozen_cols: u32,
 ) -> Option<(PlotRect, Rect)> {
+    let (rect, pane) = viewport_pane(anchor, geometry, viewport, frozen_rows, frozen_cols);
+    let clip = intersect_f64(rect, pane)?;
+    Some((rect, plot_rect_to_rect(clip)?))
+}
+
+/// Where `anchor` lands in the viewport, and the pane it scrolls in.
+pub(crate) fn viewport_pane(
+    anchor: ResolvedChartAnchor,
+    geometry: &GridGeometry,
+    viewport: &Viewport,
+    frozen_rows: u32,
+    frozen_cols: u32,
+) -> (PlotRect, PlotRect) {
     let frozen_x = f64::from(geometry.col_x(frozen_cols.min(MAX_COLS)));
     let frozen_y = f64::from(geometry.row_y(frozen_rows.min(MAX_ROWS)));
     let x = if anchor.pinned_x {
@@ -1034,19 +1062,44 @@ pub(crate) fn viewport_geometry(
     } else {
         f64::from(viewport.height)
     };
-    let clip = intersect_f64(
-        rect,
-        PlotRect {
-            x: clip_x1,
-            y: clip_y1,
-            w: clip_x2 - clip_x1,
-            h: clip_y2 - clip_y1,
-        },
-    )?;
-    Some((rect, plot_rect_to_rect(clip)?))
+    let pane = PlotRect {
+        x: clip_x1,
+        y: clip_y1,
+        w: clip_x2 - clip_x1,
+        h: clip_y2 - clip_y1,
+    };
+    (rect, pane)
 }
 
-fn intersect_f64(left: PlotRect, right: PlotRect) -> Option<PlotRect> {
+/// Plots into `clip`, taking what it draws from `frame_ops`. A plot too large for its budget is
+/// cut short, and one with a position that cannot be drawn is dropped.
+pub(crate) fn plot_clipped(
+    clip: Rect,
+    frame_ops: &mut usize,
+    plot: impl FnOnce(&mut ChartSink<'_>),
+) -> Vec<DrawCmd> {
+    let mut commands = Vec::new();
+    let budget = MAX_OBJECT_OPS.min(*frame_ops);
+    let mut remaining = budget;
+    let mut sink = ChartSink {
+        commands: &mut commands,
+        clip,
+        remaining: &mut remaining,
+        failure: None,
+        turns_text: true,
+    };
+    plot(&mut sink);
+    if matches!(
+        sink.failure,
+        Some(SinkFailure::Geometry | SinkFailure::Allocation)
+    ) {
+        commands.clear();
+    }
+    *frame_ops -= budget - remaining;
+    commands
+}
+
+pub(crate) fn intersect_f64(left: PlotRect, right: PlotRect) -> Option<PlotRect> {
     let x1 = left.x.max(right.x);
     let y1 = left.y.max(right.y);
     let x2 = (left.x + left.w).min(right.x + right.w);
@@ -1075,14 +1128,20 @@ enum SinkFailure {
     Allocation,
 }
 
-struct ChartSink<'a> {
+pub(crate) struct ChartSink<'a> {
     commands: &'a mut Vec<DrawCmd>,
     clip: Rect,
     remaining: &'a mut usize,
     failure: Option<SinkFailure>,
+    /// Charts keep their axis titles flat.
+    turns_text: bool,
 }
 
 impl PlotSink for ChartSink<'_> {
+    fn turns_text(&self) -> bool {
+        self.turns_text
+    }
+
     fn accepts_more(&mut self) -> bool {
         if self.failure.is_some() {
             return false;
@@ -1154,8 +1213,19 @@ fn translate_op(op: PlotOp, chart_clip: Rect, end_aligned: bool) -> Result<Optio
             font,
             color,
             align,
-            rotation_deg: _,
+            rotation_deg,
         } => {
+            if rotation_deg != 0.0 {
+                return turned_text(
+                    text,
+                    (x + width / 2.0, baseline_y - TEXT_MIDDLE_EM * font.size_px),
+                    width,
+                    font,
+                    color,
+                    rotation_deg,
+                    chart_clip,
+                );
+            }
             let x = finite_f32(x)?;
             let y = finite_f32(baseline_y)?;
             let width = positive_f32(width)?;
@@ -1179,7 +1249,7 @@ fn translate_op(op: PlotOp, chart_clip: Rect, end_aligned: bool) -> Result<Optio
                 clip,
                 align,
                 bold: font.weight >= 600,
-                italic: false,
+                italic: font.italic,
                 underline: false,
                 underline_style: None,
                 strike: false,
@@ -1237,6 +1307,67 @@ fn translate_op(op: PlotOp, chart_clip: Rect, end_aligned: bool) -> Result<Optio
             }))
         }
     }
+}
+
+/// The middle of a line of text above its baseline, in ems.
+const TEXT_MIDDLE_EM: f64 = 0.34;
+
+/// `text` turned clockwise about its middle, which the painter centres in the rotation box.
+fn turned_text(
+    text: String,
+    (x, y): (f64, f64),
+    width: f64,
+    font: PlotFont,
+    color: String,
+    rotation_deg: f64,
+    clip: Rect,
+) -> Result<Option<DrawCmd>, ()> {
+    positive_f32(width)?;
+    positive_f32(font.size_px)?;
+    let reach = width / 2.0 + font.size_px;
+    let bounds = PlotRect {
+        x: x - reach,
+        y: y - reach,
+        w: 2.0 * reach,
+        h: 2.0 * reach,
+    };
+    let pane = PlotRect {
+        x: f64::from(clip.x),
+        y: f64::from(clip.y),
+        w: f64::from(clip.w),
+        h: f64::from(clip.h),
+    };
+    let rotation_box = plot_rect_to_rect(bounds).ok_or(())?;
+    let Some(clip) = intersect_f64(bounds, pane) else {
+        return Ok(None);
+    };
+    Ok(Some(DrawCmd::Text {
+        x: finite_f32(x)?,
+        y: finite_f32(y)?,
+        text: text.into(),
+        font_size: positive_f32(font.size_px * 72.0 / 96.0)?,
+        color: color.into(),
+        clip: plot_rect_to_rect(clip).ok_or(())?,
+        align: Align::Center,
+        bold: font.weight >= 600,
+        italic: font.italic,
+        underline: false,
+        underline_style: None,
+        strike: false,
+        highlight: None,
+        dashed_underline: false,
+        font_family: Some(font.family.into()),
+        number_format: None,
+        ghost: false,
+        chart: true,
+        // Cells count their turn the other way.
+        rotation_deg: Some(finite_f32(-rotation_deg % 360.0)?),
+        rotation_box: Some(rotation_box),
+        rotation_valign: Some(TextValign::Center),
+        stacked: false,
+        wrap: None,
+        runs: Vec::new(),
+    }))
 }
 
 fn text_clip(
@@ -1451,6 +1582,7 @@ mod tests {
             },
             remaining: &mut remaining,
             failure: None,
+            turns_text: false,
         };
         let op = || PlotOp::Rect {
             x: 0.0,

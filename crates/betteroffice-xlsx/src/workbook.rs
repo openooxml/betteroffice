@@ -55,11 +55,12 @@ use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
     recalc_after_with_recomputed, recalc_after_with_seed,
 };
-use xlsx_model::numfmt::FormatConventions;
+use xlsx_model::numfmt::{FormatConventions, format_value};
 use xlsx_model::{
     Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
-    DefinedName, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat, Sheet,
-    SheetChart, SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
+    DefinedName, ErrorValue, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat,
+    PictureContent, Sheet, SheetChart, SheetId, SheetPicture, Stylesheet, VAlign,
+    Workbook as WorkbookModel,
 };
 #[cfg(test)]
 use xlsx_ops::cell_state_for_input_no_eval;
@@ -8645,28 +8646,109 @@ impl Workbook {
             return Vec::new();
         };
         let authored = self.source_pictures(package, origin);
-        match self.preserved.axes.get(index).and_then(Option::as_ref) {
-            Some(axes) => authored
-                .iter()
-                .filter_map(|picture| {
-                    Some(SheetPicture {
-                        anchor: xlsx_parse::followed_anchor(&picture.anchor, axes)?,
-                        ..picture.clone()
-                    })
-                })
-                .collect(),
-            None => authored.to_vec(),
+        let axes = self.preserved.axes.get(index).and_then(Option::as_ref);
+        authored
+            .iter()
+            .filter_map(|picture| {
+                let mut picture = picture.clone();
+                if let Some(axes) = axes {
+                    if let (PictureContent::CellImage { .. }, ChartAnchor::TwoCell { from, .. }) =
+                        (&picture.content, &picture.anchor)
+                    {
+                        // The picture of a deleted cell goes with it.
+                        axes.rows.current(from.row)?;
+                        axes.cols.current(from.col)?;
+                    }
+                    picture.anchor = xlsx_parse::followed_anchor(&picture.anchor, axes)?;
+                }
+                self.current_picture(sheet, picture)
+            })
+            .collect()
+    }
+
+    /// `picture` with what it takes from cells; `None` for the picture of a cell whose value is
+    /// no longer that picture.
+    fn current_picture(&self, sheet: SheetId, mut picture: SheetPicture) -> Option<SheetPicture> {
+        let model = self.model.sheets.get(sheet.0 as usize)?;
+        let values = |formula: &Option<String>| {
+            let formula = formula.as_deref()?;
+            xlsx_parse::reference_values(formula, &self.model, sheet, &self.preserved.axes)
+        };
+        match &mut picture.content {
+            PictureContent::Image { .. } | PictureContent::Shapes(_) => {}
+            PictureContent::CellImage { .. } => {
+                let ChartAnchor::TwoCell { from, to, .. } = &mut picture.anchor else {
+                    return None;
+                };
+                let at = CellRef::new(from.row, from.col);
+                model.cell(at).filter(|cell| {
+                    cell.formula.is_none()
+                        && matches!(
+                            cell.value,
+                            CellValue::Error {
+                                value: ErrorValue::Value
+                            }
+                        )
+                })?;
+                let end = model
+                    .merges
+                    .iter()
+                    .find(|merge| merge.start == at)
+                    .map_or(at, |merge| merge.end);
+                (to.row, to.col) = (end.row + 1, end.col + 1);
+                if to.row >= MAX_ROWS || to.col >= MAX_COLS {
+                    return None;
+                }
+            }
+            PictureContent::Control(control) => {
+                if let Some(value) =
+                    values(&control.link).and_then(|found| found.into_iter().next())
+                {
+                    control.checked = match (value, control.option) {
+                        (CellValue::Number { value }, Some(option)) => {
+                            Some(value == f64::from(option))
+                        }
+                        (_, Some(_)) => Some(false),
+                        (CellValue::Bool { value }, None) => Some(value),
+                        (CellValue::Number { value }, None) => Some(value != 0.0),
+                        (CellValue::Error { .. }, None) => None,
+                        (CellValue::Empty | CellValue::Text { .. }, None) => Some(false),
+                    };
+                }
+            }
+            PictureContent::BoxPlot(plot) => {
+                let label =
+                    |value: &CellValue| format_value(value, "General", self.model.date_system).text;
+                for series in &mut plot.series {
+                    if let Some(found) = values(&series.formula) {
+                        series.values = found
+                            .iter()
+                            .map(|value| match value {
+                                CellValue::Number { value } => *value,
+                                _ => f64::NAN,
+                            })
+                            .collect();
+                    }
+                    if let Some(found) = values(&series.category_formula) {
+                        series.categories = found.iter().map(label).collect();
+                    }
+                    if let Some(name) = values(&series.name_formula)
+                        && let Some(name) = name.first()
+                    {
+                        series.name = Some(label(name));
+                    }
+                }
+            }
         }
+        Some(picture)
     }
 
     fn source_pictures(&self, package: &PackageSlot, origin: usize) -> Arc<Vec<SheetPicture>> {
         let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            cache
-                .pictures
-                .entry(origin)
-                .or_insert_with(|| Arc::new(package.source_sheet_pictures(origin))),
-        )
+        Arc::clone(cache.pictures.entry(origin).or_insert_with(|| {
+            let theme = &self.model.styles.theme;
+            Arc::new(package.source_sheet_pictures(origin, theme))
+        }))
     }
 
     /// The encoded bytes of the image an `image` draw command names by `asset_id`.
@@ -8674,9 +8756,11 @@ impl Workbook {
         let missing = || Error::InvalidOperation(format!("no picture draws {asset_id}"));
         let package = self.source_package.as_ref().ok_or_else(missing)?;
         let drawn = (0..package.facts().source_sheet_count()).any(|origin| {
-            self.source_pictures(package, origin)
-                .iter()
-                .any(|picture| same_part(&picture.media, asset_id))
+            self.source_pictures(package, origin).iter().any(|picture| {
+                picture
+                    .media()
+                    .is_some_and(|media| same_part(media, asset_id))
+            })
         });
         drawn
             .then(|| package.part_bytes(asset_id))

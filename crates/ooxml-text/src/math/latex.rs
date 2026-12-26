@@ -434,7 +434,7 @@ fn sequence(parts: impl Iterator<Item = Part>) -> Part {
 
 /// A letter or digit of Unicode's mathematical alphabets in its plain form, and its style there.
 /// One that LaTeX has no such style for stays as it is.
-fn plain_letter(c: char) -> (char, Option<&'static str>) {
+pub(super) fn plain_letter(c: char) -> (char, Option<&'static str>) {
     const BOLD: Option<&str> = Some(r"\mathbf");
     const SCRIPT: Option<&str> = Some(r"\mathcal");
     const FRAKTUR: Option<&str> = Some(r"\mathfrak");

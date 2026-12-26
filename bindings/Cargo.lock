@@ -618,6 +618,7 @@ dependencies = [
 name = "betteroffice-xlsx-model"
 version = "0.7.1"
 dependencies = [
+ "betteroffice-drawingml",
  "libm",
  "serde",
 ]
@@ -651,6 +652,7 @@ name = "betteroffice-xlsx-parse"
 version = "0.7.1"
 dependencies = [
  "betteroffice-drawingml",
+ "betteroffice-ooxml-text",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "memchr",

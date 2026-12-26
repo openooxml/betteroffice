@@ -1,6 +1,7 @@
 //! grid geometry and the target-agnostic display list: turns a workbook
 //! viewport into draw commands. never imports canvas, dom, or any raster backend.
 
+mod box_plot;
 pub mod chart;
 pub mod display_list;
 mod fmath;
@@ -1276,8 +1277,9 @@ where
         );
     }
 
+    let picture_cells = picture::picture_cells(pictures);
     for (&(at, cell), xf) in anchors.iter().zip(&anchor_xfs) {
-        if changed_ghost_cells.contains(&(at.row, at.col)) {
+        if changed_ghost_cells.contains(&(at.row, at.col)) || picture_cells.contains(&at) {
             continue;
         }
         let hyperlink = link_index.at(at);
@@ -1618,6 +1620,7 @@ where
     let mut charts = Vec::new();
     let mut pictures =
         picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
+    pictures.paint_cells(&mut commands);
     chart::render_charts(
         sheet_ref,
         geom,
