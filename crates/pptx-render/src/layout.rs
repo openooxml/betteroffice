@@ -3712,6 +3712,27 @@ impl<'a> LayoutBuilder<'a> {
             rows.push(bottom);
         }
         let start = self.primitives.len();
+        // `a:tblBg` lies under every cell; cell fills, banding and borders paint
+        // over it.
+        if let Some(reference) = table_style.style.and_then(|style| style.table_bg.as_ref()) {
+            let fill = style_fill(self.format_scheme, reference, self.theme);
+            if let Some(fill) = paint(&fill, self.theme) {
+                let left = columns.first().copied().unwrap_or(rect.x);
+                let right = columns.last().copied().unwrap_or(rect.x + rect.w);
+                let top = rows.first().copied().unwrap_or(rect.y);
+                let foot = rows.last().copied().unwrap_or(rect.y + rect.h);
+                self.primitives.push(cell_fill(
+                    object_id,
+                    PxRect {
+                        x: left,
+                        y: top,
+                        w: right - left,
+                        h: foot - top,
+                    },
+                    Some(fill),
+                ));
+            }
+        }
         for plan in &plans {
             let cell = plan.rect(&columns, &rows);
             let paint = plan

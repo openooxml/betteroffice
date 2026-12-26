@@ -88,13 +88,7 @@ pub(crate) fn common_slide_data_with_vml(
         .map(Box::new);
     let background_reference = background_element
         .and_then(|value| value.child("bgRef"))
-        .map(|reference| StyleReference {
-            index: reference
-                .attribute("idx")
-                .and_then(|value| value.parse().ok())
-                .unwrap_or_default(),
-            color: parse_color_container(reference),
-        });
+        .map(parse_style_reference);
     let mut shapes = if let Some(tree) = common.and_then(|value| value.child("spTree")) {
         parse_shape_children(tree, relationships, part, budget, elements, previews, true)?
     } else {
@@ -1638,6 +1632,18 @@ fn parse_background(element: &XmlElement) -> Option<ShapeFill> {
     })
 }
 
+/// Parses an `a:fillRef`, `a:lnRef`, `a:effectRef` or `p:bgRef`: the theme
+/// list index plus the colour that replaces the list entry's placeholder.
+pub(crate) fn parse_style_reference(element: &XmlElement) -> StyleReference {
+    StyleReference {
+        index: element
+            .attribute("idx")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_default(),
+        color: parse_color_container(element),
+    }
+}
+
 /// Parses theme references and explicit fill barriers.
 fn parse_shape_style(
     element: Option<&XmlElement>,
@@ -1647,13 +1653,7 @@ fn parse_shape_style(
     let reference = |name| {
         element
             .and_then(|element| element.child(name))
-            .map(|reference| StyleReference {
-                index: reference
-                    .attribute("idx")
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or_default(),
-                color: parse_color_container(reference),
-            })
+            .map(parse_style_reference)
     };
     let unsupported = |element: Option<&XmlElement>, allowed: &[&str]| {
         element.is_some_and(|element| {

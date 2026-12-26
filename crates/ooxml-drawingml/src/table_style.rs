@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ColorValue, ShapeFill, ShapeOutline};
+use crate::{ColorValue, ShapeFill, ShapeOutline, StyleReference};
 
 /// An `a:tblStyleLst` part.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -50,6 +50,11 @@ pub struct TableStyle {
     pub style_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style_name: Option<String>,
+    /// `a:tblBg`: a theme fill reference painted behind the whole table, not a
+    /// per-cell fill. Kept separate from `whole_table`'s cell style because a
+    /// deck can set one without the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_bg: Option<StyleReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole_table: Option<TableStylePart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

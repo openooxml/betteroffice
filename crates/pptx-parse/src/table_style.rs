@@ -5,7 +5,9 @@ use ooxml_drawingml::{
     TableTextStyle,
 };
 
-use crate::drawing::{parse_color_container, parse_fill_element, parse_outline_element};
+use crate::drawing::{
+    parse_color_container, parse_fill_element, parse_outline_element, parse_style_reference,
+};
 use crate::xml::XmlElement;
 
 pub(crate) fn parse_table_styles(root: &XmlElement) -> TableStyleList {
@@ -22,6 +24,10 @@ fn parse_table_style(element: &XmlElement) -> TableStyle {
     TableStyle {
         style_id: element.attribute("styleId").unwrap_or_default().to_owned(),
         style_name: element.attribute("styleName").map(str::to_owned),
+        table_bg: element
+            .child("tblBg")
+            .and_then(|background| background.child("fillRef"))
+            .map(parse_style_reference),
         whole_table: element.child("wholeTbl").map(parse_part),
         band1_row: element.child("band1H").map(parse_part),
         band2_row: element.child("band2H").map(parse_part),
