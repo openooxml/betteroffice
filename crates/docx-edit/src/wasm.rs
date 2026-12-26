@@ -1768,8 +1768,8 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
-    /// Sets the width, in twips, of every grid column of the table `table_json`
-    /// ([`TableLocator`]) names; `widths_json` is a JSON array with one width for each.
+    /// Sets the widths, in twips, of the first grid columns of the table `table_json`
+    /// ([`TableLocator`]) names; `widths_json` is a JSON array of them.
     /// Always a plain local edit.
     pub fn set_column_widths(
         &self,

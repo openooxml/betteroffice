@@ -187,7 +187,7 @@ export type ResidentEngineSession = Pick<
   equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight][] | null | undefined;
   /** The width in twips each column of a table is laid out at. `undefined` and `null` as for `equalRowHeights`. */
   shownColumnWidths(table: YrsTableLoc): number[] | null | undefined;
-  /** Sets the width of every grid column of a table in one change. */
+  /** Sets the widths of the first grid columns of a table in one change. */
   setColumnWidths(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
   /** Formats rows of a table in one change; an omitted property keeps its value. */
   setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;

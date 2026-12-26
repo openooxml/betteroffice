@@ -1244,8 +1244,8 @@ export class EditSession {
      */
     set_column_width(at_json: string, width_twips: number): string;
     /**
-     * Sets the width, in twips, of every grid column of the table `table_json`
-     * ([`TableLocator`]) names; `widths_json` is a JSON array with one width for each.
+     * Sets the widths, in twips, of the first grid columns of the table `table_json`
+     * ([`TableLocator`]) names; `widths_json` is a JSON array of them.
      * Always a plain local edit.
      */
     set_column_widths(table_json: string, widths_json: string): string;

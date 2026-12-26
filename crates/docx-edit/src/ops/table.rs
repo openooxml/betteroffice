@@ -160,7 +160,7 @@ pub(crate) struct TableRowChange {
     pub start: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct CellData {
     tc_pr: HashMap<String, Any>,
     story: String,
@@ -184,7 +184,7 @@ pub enum RowHeight {
     Exact(f64),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct RowData {
     tr_pr: HashMap<String, Any>,
     cells: Vec<CellData>,
@@ -1104,6 +1104,39 @@ fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
     ends
 }
 
+/// The grid columns a row whose cells end at `end` skips on each side, with the width it states.
+fn omissions(end: usize) -> [(&'static str, &'static str, usize); 2] {
+    [
+        ("gridBefore", "widthBefore", 0),
+        ("gridAfter", "widthAfter", end),
+    ]
+}
+
+/// Sets the widths a row states for the columns it skips to what `grid` gives those columns.
+fn refresh_omission_widths(row: &mut RowData, end: usize, grid: &[Any]) -> OpResult<()> {
+    for (key, width, start) in omissions(end) {
+        let count = omitted_columns(row, key)?;
+        if count == 0 {
+            continue;
+        }
+        let columns = grid.iter().skip(start).take(count);
+        let sum = columns.filter_map(|w| any_number(Some(w))).sum();
+        let holder = if row.tr_pr.contains_key(width) {
+            &mut row.tr_pr
+        } else if let Some(Any::Map(original)) = row.tr_pr.get_mut("_originalFormatting") {
+            Arc::make_mut(original)
+        } else {
+            continue;
+        };
+        if let Some(Any::Map(stated)) = holder.get_mut(width) {
+            let stated = Arc::make_mut(stated);
+            stated.insert("type".to_owned(), Any::from("dxa"));
+            stated.insert("value".to_owned(), Any::Number(sum));
+        }
+    }
+    Ok(())
+}
+
 fn resize_omissions(
     row: &mut RowData,
     end: usize,
@@ -1111,11 +1144,7 @@ fn resize_omissions(
     replacement: usize,
     grid: &[Any],
 ) -> OpResult<()> {
-    let skips = [
-        ("gridBefore", "widthBefore", 0),
-        ("gridAfter", "widthAfter", end),
-    ];
-    for (key, width, start) in skips {
+    for (key, width, start) in omissions(end) {
         let count = omitted_columns(row, key)?;
         let left = range.start.max(start);
         let overlap = range.end.min(start + count).saturating_sub(left);
@@ -1859,7 +1888,7 @@ fn ensure_grid(data: &mut TableData, columns: usize) {
     data.grid = vec![Any::Number(width); columns];
 }
 
-/// Gives each cell the dxa width of the grid columns it spans.
+/// Gives each cell the dxa width of the grid columns it spans, and each row that of those it skips.
 fn refresh_cell_widths(data: &mut TableData, mut cell_anchors: Vec<CellAnchor>) -> OpResult<()> {
     for anchor in &mut cell_anchors {
         let width: f64 = data.grid[anchor.column..anchor.column + anchor.colspan]
@@ -1874,6 +1903,10 @@ fn refresh_cell_widths(data: &mut TableData, mut cell_anchors: Vec<CellAnchor>) 
             .cell
             .tc_pr
             .insert("widthType".to_owned(), Any::from("dxa"));
+    }
+    let ends = row_cell_ends(data.rows.len(), &cell_anchors);
+    for (row, end) in data.rows.iter_mut().zip(ends) {
+        refresh_omission_widths(row, end, &data.grid)?;
     }
     data.rows = reconstruct_rows(std::mem::take(&mut data.rows), cell_anchors)?;
     Ok(())
@@ -3430,17 +3463,18 @@ impl EditingDoc {
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
-    /// Sets the width in twips of every grid column as [`Self::set_column_width`] sets one,
-    /// and writes the table once.
+    /// Sets the widths in twips of the first grid columns as [`Self::set_column_width`] sets one,
+    /// and writes the table once. Changes nothing when it already has them.
     pub fn set_column_widths(
         &self,
         ctx: &EditCtx,
         locator: &TableLocator,
         widths_twips: &[f64],
     ) -> OpResult<TableReceipt> {
-        if !widths_twips
-            .iter()
-            .all(|width| width.is_finite() && *width > 0.0)
+        if widths_twips.is_empty()
+            || !widths_twips
+                .iter()
+                .all(|width| width.is_finite() && *width > 0.0)
         {
             return Err(OpError::InvalidFormatValue(
                 "column width must be a positive finite twip value".to_owned(),
@@ -3450,15 +3484,21 @@ impl EditingDoc {
         let (_, table, _) = table_at(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let (cell_anchors, columns) = anchors(&data)?;
-        if widths_twips.len() != columns {
+        if widths_twips.len() > columns {
             return Err(invalid(format!(
-                "{} widths for {columns} columns",
+                "{} widths do not fit {columns} columns",
                 widths_twips.len()
             )));
         }
-        data.grid = widths_twips.iter().copied().map(Any::Number).collect();
+        let before = (data.grid.clone(), data.rows.clone());
+        data.grid.resize(columns, Any::Number(0.0));
+        for (column, width) in data.grid.iter_mut().zip(widths_twips) {
+            *column = Any::Number(*width);
+        }
         refresh_cell_widths(&mut data, cell_anchors)?;
-        write_table(&mut txn, &table, &data);
+        if (&data.grid, &data.rows) != (&before.0, &before.1) {
+            write_table(&mut txn, &table, &data);
+        }
         receipt(
             locator.clone(),
             Some(&data),
@@ -4669,14 +4709,44 @@ mod tests {
         all.set_column_widths(&direct(), &table, &widths).unwrap();
         assert_eq!(updates.get(), 1);
         assert_eq!(table_value(&all), table_value(&each));
-        for bad in [&widths[1..], &[]] {
-            assert!(all.set_column_widths(&direct(), &table, bad).is_err());
+        all.set_column_widths(&direct(), &table, &widths).unwrap();
+        assert_eq!(updates.get(), 1, "the same widths again");
+        for bad in [vec![900.0; columns + 1], Vec::new()] {
+            assert!(all.set_column_widths(&direct(), &table, &bad).is_err());
         }
         for bad in [0.0, f64::NAN] {
             let widths = vec![bad; columns];
             assert!(all.set_column_widths(&direct(), &table, &widths).is_err());
         }
         assert_eq!(updates.get(), 1);
+        all.set_column_widths(&direct(), &table, &[700.0]).unwrap();
+        let grid = table_value(&all).1;
+        assert_eq!(grid[0].as_f64(), Some(700.0));
+        assert_eq!(grid[1].as_f64(), Some(widths[1]));
+    }
+
+    #[test]
+    fn setting_column_widths_gives_skipped_columns_their_new_widths() {
+        for (before, after, cells) in [(1, 0, 3), (0, 1, 3), (1, 1, 2), (0, 2, 2), (0, 0, 4)] {
+            let doc = offset_table(before, after, cells);
+            let table = TableLocator::new("body", 0);
+            doc.set_column_widths(&direct(), &table, &[100.0, 200.0, 300.0, 400.0])
+                .unwrap();
+            let trailing = [0, 400, 700][after];
+            assert_eq!(
+                row_properties_xml(&doc, 1),
+                offset_xml(before, after, 100, trailing)
+            );
+            for column in [0, 3] {
+                doc.set_column_width(&direct(), &cell(0, column), 500.0)
+                    .unwrap();
+            }
+            let trailing = [0, 500, 800][after];
+            assert_eq!(
+                row_properties_xml(&doc, 1),
+                offset_xml(before, after, 500, trailing)
+            );
+        }
     }
 
     #[test]
