@@ -1,6 +1,7 @@
 //! formula lexer: turns source (without the leading `=`) into position-tagged
 //! tokens, resolving reference/range/sheet disambiguation.
 
+use std::borrow::Cow;
 use std::fmt;
 
 pub(crate) use xlsx_model::sheet_qualifier::can_start_span as is_unquoted_sheet;
@@ -8,7 +9,7 @@ use xlsx_model::sheet_qualifier::{is_path_qualifier, parse_sheet_token};
 use xlsx_model::{CellRange, CellRef, ErrorValue};
 
 use crate::reference::{MAX_TABLE_SPEC_ITEMS, column, row};
-use crate::{ColumnRange, RowRange, TableBand, TableSpec};
+use crate::{ColumnRange, FormulaLocale, RowRange, TableBand, TableSpec};
 
 pub const MAX_TOKENS: usize = 10_000;
 pub const MAX_FORMULA_BYTES: usize = 32_768;
@@ -185,6 +186,8 @@ pub fn lex_with_range_names(
         is_sheet_span: None,
         evaluation_error: None,
         release_grammar: false,
+        locale: None,
+        braces: 0,
     }
     .run()
 }
@@ -204,6 +207,8 @@ pub(crate) fn lex_for_evaluation(
         is_sheet_span,
         evaluation_error: Some(&mut error),
         release_grammar: false,
+        locale: None,
+        braces: 0,
     }
     .run()?;
     error.map_or(Ok(tokens), Err)
@@ -218,6 +223,8 @@ pub(crate) fn lex_released_definition(input: &str) -> Result<Vec<Token>, ParseEr
         is_sheet_span: None,
         evaluation_error: None,
         release_grammar: true,
+        locale: None,
+        braces: 0,
     }
     .run()
 }
@@ -225,6 +232,23 @@ pub(crate) fn lex_released_definition(input: &str) -> Result<Vec<Token>, ParseEr
 fn is_formula_parameter(name: &str) -> bool {
     name.split_once('.')
         .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case("_xlpm"))
+}
+
+/// Tokenize formula text written in `locale`. English booleans and error
+/// values are read too.
+pub fn lex_localized(input: &str, locale: &FormulaLocale) -> Result<Vec<Token>, ParseError> {
+    Lexer {
+        input,
+        pos: 0,
+        table_refs: None,
+        is_range_name: &is_formula_parameter,
+        is_sheet_span: None,
+        evaluation_error: None,
+        release_grammar: false,
+        locale: Some(locale),
+        braces: 0,
+    }
+    .run()
 }
 
 /// Tokenize formula text for rewrites.
@@ -441,6 +465,8 @@ pub fn rewrite_table_columns<'a>(
         is_sheet_span: None,
         evaluation_error: None,
         release_grammar: false,
+        locale: None,
+        braces: 0,
     };
     let tokens = lexer.run()?;
     let table_refs = lexer.table_refs.take().unwrap();
@@ -570,6 +596,9 @@ struct Lexer<'a> {
     is_sheet_span: Option<&'a SheetSpan<'a>>,
     evaluation_error: Option<&'a mut Option<ParseError>>,
     release_grammar: bool,
+    locale: Option<&'a FormulaLocale>,
+    /// how many array constants enclose the current position.
+    braces: usize,
 }
 
 struct TableRefRewrite {
@@ -592,7 +621,7 @@ impl Lexer<'_> {
             self.skip_ws();
             let start = self.pos;
             let Some(c) = self.peek() else { break };
-            let kind = match c {
+            let kind = match self.english_char(c) {
                 '0'..='9' => self.lex_number_or_row_range()?,
                 '.' => self.lex_number()?,
                 '"' => self.lex_string()?,
@@ -604,8 +633,14 @@ impl Lexer<'_> {
                 ')' => self.punct(TokKind::RParen),
                 ',' => self.punct(TokKind::Comma),
                 ':' => self.punct(TokKind::Colon),
-                '{' => self.punct(TokKind::LBrace),
-                '}' => self.punct(TokKind::RBrace),
+                '{' => {
+                    self.braces += 1;
+                    self.punct(TokKind::LBrace)
+                }
+                '}' => {
+                    self.braces = self.braces.saturating_sub(1);
+                    self.punct(TokKind::RBrace)
+                }
                 ';' => self.punct(TokKind::Semicolon),
                 '+' => self.punct(TokKind::Plus),
                 '-' => self.punct(TokKind::Minus),
@@ -673,6 +708,75 @@ impl Lexer<'_> {
         Ok(out)
     }
 
+    /// the English spelling of a separator at the current position, or NUL for
+    /// an English one that means nothing in the locale.
+    fn english_char(&self, c: char) -> char {
+        let Some(locale) = self.locale.map(FormulaLocale::separators) else {
+            return c;
+        };
+        let (comma, semicolon) = if self.braces > 0 {
+            (locale.array_column, Some(locale.array_row))
+        } else {
+            (locale.argument, None)
+        };
+        if c == comma {
+            ','
+        } else if Some(c) == semicolon {
+            ';'
+        } else if c == locale.decimal
+            && self.input[self.pos + c.len_utf8()..].starts_with(|next: char| next.is_ascii_digit())
+        {
+            '.'
+        } else if matches!(c, '.' | ',' | ';') {
+            '\0'
+        } else {
+            c
+        }
+    }
+
+    fn decimal(&self) -> char {
+        self.locale
+            .map_or('.', |locale| locale.separators().decimal)
+    }
+
+    fn in_word(&self, c: char) -> bool {
+        is_word_char(c)
+            && !(self.braces > 0
+                && self
+                    .locale
+                    .is_some_and(|locale| locale.separators().array_column == c))
+    }
+
+    fn boolean(&self, word: &str) -> Option<bool> {
+        if word.eq_ignore_ascii_case("TRUE") {
+            Some(true)
+        } else if word.eq_ignore_ascii_case("FALSE") {
+            Some(false)
+        } else {
+            self.locale.and_then(|locale| locale.boolean(word))
+        }
+    }
+
+    /// the error literal at the current position and its length.
+    fn error_literal(&self) -> Option<(usize, ErrorValue)> {
+        let rest = &self.input[self.pos..];
+        ERROR_LITERALS.iter().find_map(|&(literal, value)| {
+            let localized = self.locale.and_then(|locale| {
+                let (_, localized) = locale.errors().iter().find(|(key, _)| *key == literal)?;
+                Some(*localized)
+            });
+            [Some(literal), localized]
+                .into_iter()
+                .flatten()
+                .find(|text| rest.starts_with(text))
+                .map(|text| (text.len(), value))
+        })
+    }
+
+    fn at_ref_error(&self) -> bool {
+        self.peek() == Some('#') && matches!(self.error_literal(), Some((_, ErrorValue::Ref)))
+    }
+
     fn punct(&mut self, kind: TokKind) -> TokKind {
         self.bump();
         kind
@@ -723,7 +827,7 @@ impl Lexer<'_> {
     /// read a maximal name/reference run.
     fn read_word(&mut self) -> String {
         let start = self.pos;
-        while self.peek().is_some_and(is_word_char) {
+        while self.peek().is_some_and(|c| self.in_word(c)) {
             self.bump();
         }
         self.input[start..self.pos].to_string()
@@ -734,7 +838,7 @@ impl Lexer<'_> {
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
             self.bump();
         }
-        if self.peek() == Some('.') {
+        if self.peek() == Some(self.decimal()) {
             self.bump();
             while self.peek().is_some_and(|c| c.is_ascii_digit()) {
                 self.bump();
@@ -754,7 +858,11 @@ impl Lexer<'_> {
             }
         }
         let text = &self.input[start..self.pos];
-        let value = literal_value(text)
+        let english = match self.decimal() {
+            '.' => Cow::Borrowed(text),
+            decimal => Cow::Owned(text.replace(decimal, ".")),
+        };
+        let value = literal_value(&english)
             .ok_or_else(|| ParseError::new(start, format!("malformed number {text:?}")))?;
         let value = literal_in_range(value)
             .ok_or_else(|| ParseError::new(start, "number is outside the range excel accepts"))?;
@@ -809,15 +917,11 @@ impl Lexer<'_> {
     }
 
     fn lex_error_literal(&mut self) -> Result<TokKind, ParseError> {
-        let start = self.pos;
-        let rest = &self.input[start..];
-        for (lit, val) in ERROR_LITERALS {
-            if rest.starts_with(lit) {
-                self.pos += lit.len();
-                return Ok(TokKind::ErrLit(*val));
-            }
-        }
-        Err(ParseError::new(start, "unknown error literal"))
+        let (length, value) = self
+            .error_literal()
+            .ok_or_else(|| ParseError::new(self.pos, "unknown error literal"))?;
+        self.pos += length;
+        Ok(TokKind::ErrLit(value))
     }
 
     fn lex_released_workbook_function(&mut self, start: usize) -> Result<TokKind, ParseError> {
@@ -881,7 +985,7 @@ impl Lexer<'_> {
         let prefix_end = bracket + end + 2;
         self.pos = prefix_end;
         let reference = if self.peek() == Some('!') && self.consume_bang() {
-            if self.input[self.pos..].starts_with("#REF!") {
+            if self.at_ref_error() {
                 let error = self.lex_error_literal()?;
                 return Ok(Some(TokKind::ExternalRef(Box::new(error))));
             }
@@ -1023,7 +1127,7 @@ impl Lexer<'_> {
     }
 
     fn read_3d_target(&mut self, first: &str, last: &str) -> Option<TokKind> {
-        let target = if self.input[self.pos..].starts_with("#REF!") {
+        let target = if self.at_ref_error() {
             self.lex_error_literal().ok()?
         } else {
             let word = self.read_word();
@@ -1071,11 +1175,8 @@ impl Lexer<'_> {
         if self.peek() == Some('(') {
             return Ok(TokKind::Ident(word));
         }
-        if word.eq_ignore_ascii_case("TRUE") {
-            return Ok(TokKind::Bool(true));
-        }
-        if word.eq_ignore_ascii_case("FALSE") {
-            return Ok(TokKind::Bool(false));
+        if let Some(value) = self.boolean(&word) {
+            return Ok(TokKind::Bool(value));
         }
         Ok(self
             .try_address(&None, &word)
@@ -1210,7 +1311,7 @@ impl Lexer<'_> {
     }
 
     fn lex_reference(&mut self, sheet: String, start: usize) -> Result<TokKind, ParseError> {
-        if self.input[self.pos..].starts_with("#REF!") {
+        if self.at_ref_error() {
             return self.lex_error_literal();
         }
         let word = self.read_word();
@@ -1591,6 +1692,8 @@ mod tests {
                 is_sheet_span: None,
                 evaluation_error: Some(&mut evaluation_error),
                 release_grammar: false,
+                locale: None,
+                braces: 0,
             }
             .run()
             .unwrap();

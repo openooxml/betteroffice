@@ -58,6 +58,10 @@ The BCP-47 tag selects number separators and date conventions independently of t
 Typed amounts with a unit after the number and numbers grouped with an ordinary space stay text.
 Formula syntax, chart labels, search, find and replace (also the replacement text), proposal previews, clipboard data, API reads and PNG export stay unchanged. They are read and shown with en-US separators and date formats, and a `beforeCellCommit` plugin receives the text as the user typed it.
 
+Pass `formulaLocale="nl"` to type and show formulas in Dutch in the cell editor and formula bar: `=ALS(A1>0,5;"ja";"nee")`.
+The workbook, API reads and collaboration keep `=IF(A1>0.5,"ja","nee")`. English function names are still accepted, and so are English separators where they are unambiguous.
+Structured reference keywords such as `[#Headers]` stay English. A language without translations shows English formulas. `localizeFormula(formula, locale)` and `delocalizeFormula(formula, locale)` from `@betteroffice/xlsx` translate a formula either way after `initWasm`.
+
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
 
 After pending input commits, `readConditionalFormats({ sheetId })` returns a sheet's rules and the workbook

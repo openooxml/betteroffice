@@ -104,6 +104,8 @@ export {
   StaleProposalError,
   DisplayTooLargeError,
   getDisplayListCellLimit,
+  localizeFormula,
+  delocalizeFormula,
   exportXlsxMarkdown,
   exportXlsxStructured,
   renderXlsxMarkdown,

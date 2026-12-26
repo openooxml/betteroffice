@@ -3597,6 +3597,11 @@ export function allocationFailure(): number;
  */
 export function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Array | null, maxOutput?: number | null): DecodedFontFace;
 
+/**
+ * A formula in the language of `locale` in English.
+ */
+export function delocalizeFormula(formula: string, locale: string): string;
+
 export function displayListCellLimit(): number;
 
 export function exportXlsxMarkdownJson(bytes: Uint8Array, options: string, markdown_options: string): string;
@@ -3611,6 +3616,11 @@ export function exportXlsxStructuredJson(bytes: Uint8Array, options: string): st
  * unreachable executed`. Log the panic first so it stays diagnosable.
  */
 export function install_panic_hook(): void;
+
+/**
+ * An English formula in the language of `locale`.
+ */
+export function localizeFormula(formula: string, locale: string): string;
 
 export function renderXlsxMarkdownJson(content: string, options: string): string;
 
@@ -3629,10 +3639,12 @@ export interface InitOutput {
     readonly __wbindgen_start: () => void;
     readonly allocationFailure: () => number;
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly delocalizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
     readonly displayListCellLimit: () => number;
     readonly exportXlsxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly exportXlsxStructuredJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly install_panic_hook: () => void;
+    readonly localizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
     readonly memory: WebAssembly.Memory;
     readonly renderXlsxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -3768,6 +3780,8 @@ export interface FormatConventions {
     decimal: string;
     group: string;
     dates?: DateConventions;
+    /** BCP-47 tag of the language formulas are typed and shown in. English when absent. */
+    formulaLocale?: string;
 }
 /** Excel format codes and calendar names, starting with January and Sunday. */
 export interface DateConventions {
@@ -4417,6 +4431,13 @@ export declare function engineAllocationFailure(): {
 } | null;
 /** Maximum counted cells per frame, including boundary and frozen tracks; call after `initWasm`. */
 export declare function getDisplayListCellLimit(): number;
+/**
+ * An English formula as the language of a BCP-47 tag writes it: `=SUM(A1,1.5)` in `nl` is
+ * `=SOM(A1;1,5)`. Unchanged for a language without a table, or text that is no formula. Call after `initWasm`.
+ */
+export declare function localizeFormula(formula: string, locale: string): string;
+/** The English form of a formula in the language of a BCP-47 tag, the reverse of `localizeFormula`. */
+export declare function delocalizeFormula(formula: string, locale: string): string;
 /**
  * Whether this environment exposes the WebAssembly runtime required by the core.
  */

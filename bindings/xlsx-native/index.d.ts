@@ -127,6 +127,8 @@ export interface DecodedFontFace {
 /** Decodes one font pack face using this engine's linked decoder. */
 export declare function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Array | null, maxOutput?: number | null): DecodedFontFace
 
+export declare function delocalizeFormula(formula: string, locale: string): string
+
 export declare function displayListCellLimit(): number
 
 /** @internal Test hook: the calling thread's live engine bytes. */
@@ -144,6 +146,8 @@ export declare function font_preflight(bytes: Uint8Array): string
 export declare function fontPackDiagnosticsJson(): string
 
 export declare function install_panic_hook(): void
+
+export declare function localizeFormula(formula: string, locale: string): string
 
 /** A face one PNG export paints with. */
 export interface PngFontFace {

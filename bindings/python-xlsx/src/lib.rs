@@ -1727,6 +1727,18 @@ fn export_xlsx_structured_json(py: Python<'_>, data: &[u8], options: &str) -> Py
         .map_err(map_error)
 }
 
+/// An English formula in the language of a BCP-47 tag; unchanged without a table for it.
+#[pyfunction]
+fn localize_formula(formula: &str, locale: &str) -> String {
+    betteroffice_xlsx::localize_formula(formula, locale)
+}
+
+/// The English form of a formula in the language of a BCP-47 tag.
+#[pyfunction]
+fn delocalize_formula(formula: &str, locale: &str) -> String {
+    betteroffice_xlsx::delocalize_formula(formula, locale)
+}
+
 #[pyfunction]
 fn export_xlsx_markdown_json(
     py: Python<'_>,
@@ -1784,6 +1796,8 @@ fn _betteroffice_xlsx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_COLLABORATION_BYTES", MAX_COLLABORATION_BYTES)?;
     module.add_function(wrap_pyfunction!(export_xlsx_structured_json, module)?)?;
     module.add_function(wrap_pyfunction!(export_xlsx_markdown_json, module)?)?;
+    module.add_function(wrap_pyfunction!(localize_formula, module)?)?;
+    module.add_function(wrap_pyfunction!(delocalize_formula, module)?)?;
     module.add_function(wrap_pyfunction!(render_xlsx_markdown_json, module)?)?;
     Ok(())
 }

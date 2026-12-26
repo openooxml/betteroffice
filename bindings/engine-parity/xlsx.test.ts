@@ -883,6 +883,8 @@ const rows: Row<Xlsx>[] = [
     call: ({ engine }) => engine.renderXlsxMarkdownJson(wasmEngine.exportXlsxStructuredJson(fixture, '{}'), '{}'),
   },
   { method: 'displayListCellLimit', call: ({ engine }) => engine.displayListCellLimit() },
+  { method: 'localizeFormula', call: ({ engine }) => engine.localizeFormula('=SUM(A1,1.5)', 'nl') },
+  { method: 'delocalizeFormula', call: ({ engine }) => engine.delocalizeFormula('=SOM(A1;1,5)', 'nl') },
   { method: 'font_preflight', call: ({ engine }) => engine.font_preflight(fixture) },
   { method: 'decodeFontFace', call: ({ engine }) => engine.decodeFontFace(fontFixture('Synthetic-Regular.sfnt.zst'), 'zstd') },
   { method: 'decodeFontFace', name: 'decodeFontFace (uncompressed bytes)', call: ({ engine }) => engine.decodeFontFace(fontFixture('Synthetic-Regular.ttf'), 'zstd') },

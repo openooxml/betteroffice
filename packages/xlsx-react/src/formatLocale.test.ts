@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { formatConventions } from './formatLocale';
+import { formatConventions, inputConventions, writtenConventions } from './formatLocale';
 import { sameViewport } from './worker/PeerlessWorkerPaintSource';
 
 test('uses regional calendar fields even with US number separators', () => {
@@ -38,6 +38,18 @@ test('keeps region patterns typeable and names spelled out', () => {
   expect(dates('pl-PL')?.monthsGenitive?.[11]).toBe('grudnia');
   for (const locale of ['de-DE', 'fr-FR', 'ja-JP', 'zh-CN']) expect(dates(locale)?.monthsGenitive).toBeUndefined();
   expect(dates('ar-EG')?.shortDate).not.toMatch(/[\u061c\u200e\u200f"]/);
+});
+
+test('adds the formula language only when it is not English', () => {
+  expect(inputConventions()).toBeUndefined();
+  expect(inputConventions(undefined, 'en-GB')).toBeUndefined();
+  expect(inputConventions('nl-NL')).toEqual(formatConventions('nl-NL'));
+  expect(inputConventions(undefined, 'nl')).toEqual({ decimal: '.', group: ',', formulaLocale: 'nl' });
+  expect(inputConventions('de-DE', 'nl-NL-u-nu-latn')).toEqual({ ...formatConventions('de-DE')!, formulaLocale: 'nl-NL' });
+  expect(() => inputConventions(undefined, 'nl_NL')).toThrow(RangeError);
+  const conventions = inputConventions(undefined, 'nl')!;
+  expect(writtenConventions(conventions, true)).toBe(conventions);
+  expect(writtenConventions(conventions, false).formulaLocale).toBeUndefined();
 });
 
 test('distinguishes calendar changes with identical number separators', () => {

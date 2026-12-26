@@ -296,7 +296,7 @@ function mountClock() {
 
 async function mountGated(
   editor: Editor, gates: Record<string, Gate>,
-  { protectedSheet = false, sparse = false, starting = 0, nameStall = false } = {}
+  { protectedSheet = false, sparse = false, starting = 0, nameStall = false, formulaLocale = undefined as string | undefined } = {}
 ): Promise<Book> {
   const clock = nameStall ? mountClock() : null;
   const errors: XlsxPluginError[] = [];
@@ -315,7 +315,7 @@ async function mountGated(
     let api: XlsxEditorApi | undefined;
     const onReady = (ready: XlsxEditorApi) => { api = ready; };
     const element = (next: XlsxPlugin[]) => <XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={file}
-      plugins={next} onPluginError={onPluginError} onReady={onReady} />;
+      {...{ formulaLocale }} plugins={next} onPluginError={onPluginError} onReady={onReady} />;
     const view = render(element(plugins));
     if (clock) {
       clock.lap('setup');
@@ -373,7 +373,7 @@ async function mountGated(
     (await session.call.cellInputs(0, `${String.fromCharCode(65 + col)}${row + 1}`)).cells[0][0].input;
   const ready = mock((_api: XlsxAsyncEditorApi) => {});
   const element = (next: XlsxPlugin[]) => <XlsxWorkerEditor backend="peerless" file={file} plugins={next}
-    onPluginError={onPluginError} onReady={ready} />;
+    formulaLocale={formulaLocale} onPluginError={onPluginError} onReady={ready} />;
   const view = render(element(plugins));
   if (clock) {
     clock.lap('setup');
@@ -492,6 +492,22 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       await book.type('42');
       await waitFor(async () => expect(await book.input(0)).toBe('42'));
       if (editor === 'in-thread') await waitFor(() => expect(book.refusal()).toBeNull());
+    });
+
+    it('a plugin sees a formula as typed and writes its own in English', async () => {
+      const seen: string[] = [];
+      const book = await mountGated(editor, { rule: { beforeCellCommit: (commit) => {
+        seen.push(commit.input);
+        return commit.input === '=1,5' ? { action: 'replace', input: '=SUM(1,5)' } : { action: 'accept' };
+      } } }, { formulaLocale: 'nl' });
+      await book.select(0);
+      await book.type('=1,5');
+      await waitFor(async () => expect(await book.input(0)).toBe('=SUM(1,5)'));
+      await book.select(0);
+      await book.type('=SOM(1,5;2)');
+      await waitFor(async () => expect(await book.input(0)).toBe('=SUM(1.5,2)'));
+      expect(seen).toEqual(['=1,5', '=SOM(1,5;2)']);
+      expect(book.errors).toEqual([]);
     });
 
     it('a definition replaced with the same id and revision gates with its own hooks', async () => {

@@ -12,10 +12,12 @@ export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) =>
 export const __wbindgen_start: () => void;
 export const allocationFailure: () => number;
 export const decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+export const delocalizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
 export const displayListCellLimit: () => number;
 export const exportXlsxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const exportXlsxStructuredJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const install_panic_hook: () => void;
+export const localizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
 export const memory: WebAssembly.Memory;
 export const renderXlsxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const xlsxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];

@@ -47,6 +47,15 @@ function dateConventions(locale: string): FormatConventions['dates'] {
   return dates.shortDate && dates.longDate ? dates : undefined;
 }
 
+/** The conventions of `formatLocale` with the formula language of `formulaLocale`, or undefined when both are the default. */
+export function inputConventions(formatLocale?: string, formulaLocale?: string): FormatConventions | undefined {
+  const conventions = formatConventions(formatLocale);
+  if (formulaLocale === undefined) return conventions;
+  const { baseName, language } = new Intl.Locale(formulaLocale);
+  if (language === 'en') return conventions;
+  return { ...conventions ?? { decimal: '.', group: ',' }, formulaLocale: baseName };
+}
+
 export function formatConventions(locale?: string): FormatConventions | undefined {
   if (locale === undefined) return undefined;
   if (!Intl.NumberFormat.supportedLocalesOf(locale).length) throw new RangeError('Unsupported formatLocale');
@@ -61,4 +70,9 @@ export function formatConventions(locale?: string): FormatConventions | undefine
   const dates = dateConventions(locale);
   if (dates) return { decimal, group, dates };
   return decimal === '.' && group === ',' ? undefined : { decimal, group };
+}
+
+/** Conventions to write an input with: a plugin that rewrote what was typed writes its formulas in English. */
+export function writtenConventions(conventions: FormatConventions, asTyped: boolean): FormatConventions {
+  return asTyped ? conventions : { ...conventions, formulaLocale: undefined };
 }

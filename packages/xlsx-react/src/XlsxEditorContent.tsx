@@ -1,4 +1,4 @@
-import { formatConventions, type FormatConventions } from './formatLocale';
+import { inputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
@@ -454,6 +454,7 @@ function editableCell(handle: WorkbookHandle, sheet: number, row: number, col: n
 
 export function XlsxEditorContent({
   formatLocale,
+  formulaLocale,
   file,
   fileName,
   onSave,
@@ -490,7 +491,7 @@ export function XlsxEditorContent({
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
 }) {
   const { t, lang } = useTranslation();
-  const conventions = useMemo(() => formatConventions(formatLocale), [formatLocale]);
+  const conventions = useMemo(() => inputConventions(formatLocale, formulaLocale), [formatLocale, formulaLocale]);
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
@@ -1636,7 +1637,9 @@ export function XlsxEditorContent({
         if (!Array.isArray(gated)) return gated;
         const [{ input }] = gated;
         if (current() !== input) {
-          const options = draft.formatConventions && { formatConventions: draft.formatConventions };
+          const options = draft.formatConventions && {
+            formatConventions: writtenConventions(draft.formatConventions, input === draft.value),
+          };
           applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input, options));
         }
         return true;

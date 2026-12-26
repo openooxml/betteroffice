@@ -1237,6 +1237,18 @@ pub fn display_list_cell_limit(env: Env) -> f64 {
     xlsx_engine::display_list_cell_limit()
 }
 
+#[napi(catch_unwind, js_name = "localizeFormula")]
+pub fn localize_formula(env: Env, formula: String, locale: String) -> String {
+    let _call = EngineCall::new(env);
+    xlsx_engine::localize_formula(&formula, &locale)
+}
+
+#[napi(catch_unwind, js_name = "delocalizeFormula")]
+pub fn delocalize_formula(env: Env, formula: String, locale: String) -> String {
+    let _call = EngineCall::new(env);
+    xlsx_engine::delocalize_formula(&formula, &locale)
+}
+
 #[napi(catch_unwind, js_name = "exportXlsxStructuredJson")]
 pub fn export_xlsx_structured_json(env: Env, bytes: Uint8Array, options: String) -> Result<String> {
     let bytes = bytes.to_vec();

@@ -819,6 +819,18 @@ pub fn display_list_cell_limit() -> f64 {
     xlsx_engine::display_list_cell_limit()
 }
 
+/// An English formula in the language of `locale`.
+#[wasm_bindgen(js_name = localizeFormula)]
+pub fn localize_formula(formula: &str, locale: &str) -> String {
+    xlsx_engine::localize_formula(formula, locale)
+}
+
+/// A formula in the language of `locale` in English.
+#[wasm_bindgen(js_name = delocalizeFormula)]
+pub fn delocalize_formula(formula: &str, locale: &str) -> String {
+    xlsx_engine::delocalize_formula(formula, locale)
+}
+
 /// Export `.xlsx` bytes as read: stored formula results, no clock.
 #[wasm_bindgen(js_name = exportXlsxStructuredJson)]
 pub fn export_xlsx_structured_json(bytes: &[u8], options: &str) -> Result<String, JsValue> {
