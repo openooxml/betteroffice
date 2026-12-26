@@ -1471,19 +1471,6 @@ fn regenerated_cache_inputs(
         .iter()
         .map(|(value, code)| cache_point(value, numeric, fidelity, code, workbook.date_system))
         .collect::<Vec<_>>();
-    // A cache omits the points a consumer cannot read, and the shared parser
-    // collects what remains positionally rather than by `@idx`. A hole before
-    // the last surviving point would therefore slide every later value into an
-    // earlier slot, under another point's category. A trailing hole shifts
-    // nothing, so only an interior one declines.
-    if preserve_authored
-        && let Some(last) = points.iter().rposition(Option::is_some)
-        && points[..last].iter().any(Option::is_none)
-    {
-        return Err(ParseError::UnsupportedEdit(
-            "a chart cache with a gap between points keeps its authored values".into(),
-        ));
-    }
     let prefix = &cache.prefix;
     let mut out = String::new();
     let series_format = format_override

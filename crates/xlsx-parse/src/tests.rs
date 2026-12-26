@@ -9213,12 +9213,9 @@ fn three_point_chart() -> Vec<u8> {
     br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:cat><c:strRef><c:f>Data!$A$2:$A$4</c:f><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Data!$B$2:$B$4</c:f><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>7</c:v></c:pt><c:pt idx="2"><c:v>9</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.to_vec()
 }
 
-/// A hole between two live points must never be projected. The shared cache
-/// parser collects points positionally and ignores `@idx`, so a sparse cache
-/// slides every later point left: the value after the hole would be drawn in
-/// the wrong slot, under the wrong category label.
+/// The value after a hole keeps its slot, under its own category label.
 #[test]
-fn an_interior_hole_is_never_projected() {
+fn an_interior_hole_projects_as_a_gap() {
     for (middle, reason) in [
         (CellValue::Empty, "a cleared cell"),
         (
@@ -9235,10 +9232,12 @@ fn an_interior_hole_is_never_projected() {
         ),
     ] {
         let series = imported_series(&three_point_chart(), &holed_source(middle));
+        assert_eq!(series.values.len(), 3, "{reason}");
+        assert!(series.values[1].is_nan(), "{reason}");
         assert_eq!(
-            series.values,
-            vec![12.0, 7.0, 9.0],
-            "{reason} must keep the authored cache rather than slide points left"
+            [series.values[0], series.values[2]],
+            [12.0, 9.0],
+            "{reason}"
         );
         assert_eq!(
             series.categories,
@@ -9248,12 +9247,8 @@ fn an_interior_hole_is_never_projected() {
     }
 }
 
-/// A hole in the categories shifts labels under values the same way, so it
-/// declines too — and it declines the whole series, not just its own cache,
-/// because live labels over authored numbers is a pairing no version of the
-/// file ever had.
 #[test]
-fn an_interior_category_hole_declines_the_whole_series() {
+fn an_interior_category_hole_leaves_its_label_blank() {
     let mut workbook = holed_source(CellValue::Number { value: 7.0 });
     workbook.sheets[0].set_cell(CellRef::parse_a1("A3").unwrap(), Cell::default());
     workbook.sheets[0].set_cell(
@@ -9264,11 +9259,10 @@ fn an_interior_category_hole_declines_the_whole_series() {
         },
     );
     let series = imported_series(&three_point_chart(), &workbook);
-    assert_eq!(series.categories, vec!["Q1", "Q2", "Q3"]);
-    assert_eq!(series.values, vec![12.0, 7.0, 9.0]);
+    assert_eq!(series.categories, vec!["Q1", "", "Q3"]);
+    assert_eq!(series.values, vec![4242.0, 7.0, 9.0]);
 }
 
-/// A hole after the last live point shifts nothing, so it still projects.
 #[test]
 fn a_trailing_hole_still_projects() {
     let mut workbook = holed_source(CellValue::Number { value: 7.0 });
