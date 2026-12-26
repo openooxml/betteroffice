@@ -72,7 +72,7 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
     }
     let between =
         |at: &Vec<(bool, usize)>| table.is_some_and(|table| at.last() == Some(&(false, table)));
-    let mut shared = BTreeSet::new();
+    let mut spans = Vec::new();
     for ends in &ranges {
         if ends.iter().any(between) {
             return Some((0..rows.len()).collect());
@@ -83,8 +83,15 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
         });
         if start != end {
             let (start, end) = (start.unwrap_or(0), end.unwrap_or(rows.len() - 1));
-            shared.extend(start.min(end)..=start.max(end));
+            spans.push((start.min(end), start.max(end)));
         }
+    }
+    spans.sort_unstable();
+    let mut shared = BTreeSet::new();
+    let mut next = 0;
+    for (start, end) in spans {
+        shared.extend(start.max(next)..=end);
+        next = next.max(end + 1);
     }
     Some(shared)
 }
@@ -131,6 +138,30 @@ mod tests {
         assert_eq!(found(start, end, ""), BTreeSet::from([0, 1]));
         assert_eq!(found("", start, end), BTreeSet::from([1, 2]));
         assert_eq!(found(start, "", end), BTreeSet::new());
+    }
+
+    #[test]
+    fn many_overlapping_ranges_cover_each_row_once() {
+        // Each range lies within the one before it; the last two rows share one more.
+        let nested = 10_000;
+        let mut cells = vec![String::new(); nested + 3];
+        let pairs = (0..nested / 2).map(|row| (row, nested - 1 - row));
+        for (id, (from, to)) in pairs.chain([(nested + 1, nested + 2)]).enumerate() {
+            cells[from] += &format!("<w:bookmarkStart w:id=\"{id}\"/>");
+            cells[to] += &format!("<w:bookmarkEnd w:id=\"{id}\"/>");
+        }
+        let rows: Vec<_> = (0..cells.len() as u32)
+            .map(|row| BTreeSet::from([row]))
+            .collect();
+        let cells: String = (cells.iter())
+            .map(|cell| format!("<w:tr><w:tc><w:p>{cell}</w:p></w:tc></w:tr>"))
+            .collect();
+        let found = rows_sharing_ranges(&format!("<w:tbl>{cells}</w:tbl>"), &rows).unwrap();
+        assert!(
+            found
+                .into_iter()
+                .eq((0..nested).chain([nested + 1, nested + 2]))
+        );
     }
 
     #[test]
