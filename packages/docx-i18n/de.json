@@ -341,6 +341,7 @@
       "widthLabel": "Breite",
       "alignmentLabel": "Ausrichtung",
       "cellMargins": "Zellenbegrenzungen",
+      "cellMarginRange": "Geben Sie Zellenbegrenzungen von 0 bis {max} Twips ein.",
       "widthTypes": {
         "auto": "Automatisch",
         "fixed": "Fest (Twips)",

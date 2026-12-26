@@ -341,6 +341,7 @@
       "widthLabel": "Ширина",
       "alignmentLabel": "Вирівнювання",
       "cellMargins": "Поля клітинки",
+      "cellMarginRange": "Введіть поля клітинки від 0 до {max} твіпів.",
       "widthTypes": {
         "auto": "Авто",
         "fixed": "Фіксована (твіпи)",

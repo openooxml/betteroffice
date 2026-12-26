@@ -341,6 +341,7 @@
       "widthLabel": "Genişlik",
       "alignmentLabel": "Hizalama",
       "cellMargins": "Hücre kenar boşlukları",
+      "cellMarginRange": "Hücre kenar boşluklarını 0 ile {max} twip arasında girin.",
       "widthTypes": {
         "auto": "Otomatik",
         "fixed": "Sabit (twip)",

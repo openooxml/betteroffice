@@ -341,6 +341,7 @@
       "widthLabel": "宽度",
       "alignmentLabel": "对齐方式",
       "cellMargins": "单元格边距",
+      "cellMarginRange": "请输入 0 到 {max} twips 之间的单元格边距。",
       "widthTypes": {
         "auto": "自动",
         "fixed": "固定(twips)",

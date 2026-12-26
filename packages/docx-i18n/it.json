@@ -341,6 +341,7 @@
       "widthLabel": "Larghezza",
       "alignmentLabel": "Allineamento",
       "cellMargins": "Margini cella",
+      "cellMarginRange": "Inserisci margini cella da 0 a {max} twips.",
       "widthTypes": {
         "auto": "Automatica",
         "fixed": "Fissa (twips)",

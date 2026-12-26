@@ -341,6 +341,7 @@
       "widthLabel": "Ширина",
       "alignmentLabel": "Выравнивание",
       "cellMargins": "Поля ячейки",
+      "cellMarginRange": "Введите поля ячейки от 0 до {max} твипов.",
       "widthTypes": {
         "auto": "Авто",
         "fixed": "Фиксированная (твипы)",

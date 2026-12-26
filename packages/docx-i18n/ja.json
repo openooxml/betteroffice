@@ -341,6 +341,7 @@
       "widthLabel": "幅",
       "alignmentLabel": "配置",
       "cellMargins": "セルの余白",
+      "cellMarginRange": "セルの余白は 0～{max} twips の範囲で入力してください。",
       "widthTypes": {
         "auto": "自動",
         "fixed": "固定（twips）",

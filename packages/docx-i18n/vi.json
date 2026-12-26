@@ -341,6 +341,7 @@
       "widthLabel": "Chiều rộng",
       "alignmentLabel": "Căn chỉnh",
       "cellMargins": "Lề ô",
+      "cellMarginRange": "Nhập lề ô từ 0 đến {max} twips.",
       "widthTypes": {
         "auto": "Tự động",
         "fixed": "Cố định (twips)",

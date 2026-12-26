@@ -341,6 +341,7 @@
       "widthLabel": "Bredde",
       "alignmentLabel": "Justering",
       "cellMargins": "Cellemargener",
+      "cellMarginRange": "Angiv cellemargener fra 0 til {max} twips.",
       "widthTypes": {
         "auto": "Automatisk",
         "fixed": "Fast (twips)",

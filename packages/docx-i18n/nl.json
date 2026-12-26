@@ -341,6 +341,7 @@
       "widthLabel": "Breedte",
       "alignmentLabel": "Uitlijning",
       "cellMargins": "Celmarges",
+      "cellMarginRange": "Voer celmarges in van 0 tot en met {max} twips.",
       "widthTypes": {
         "auto": "Automatisch",
         "fixed": "Vast (twips)",

@@ -341,6 +341,7 @@
       "widthLabel": "चौड़ाई",
       "alignmentLabel": "संरेखण",
       "cellMargins": "सेल के हाशिये",
+      "cellMarginRange": "0 से {max} twips तक के सेल हाशिये दर्ज करें।",
       "widthTypes": {
         "auto": "स्वतः",
         "fixed": "निश्चित (twips)",

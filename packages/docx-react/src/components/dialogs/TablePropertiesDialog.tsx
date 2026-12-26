@@ -112,6 +112,12 @@ const btnStyle: CSSProperties = {
   cursor: 'pointer',
 };
 
+const errorStyle: CSSProperties = {
+  fontSize: 12,
+  color: 'var(--doc-error)',
+  lineHeight: 1.5,
+};
+
 const MARGIN_SIDES = ['top', 'bottom', 'left', 'right'] as const;
 const MAX_CELL_MARGIN_TWIPS = 31680;
 
@@ -135,6 +141,14 @@ export function TablePropertiesDialog({
   const shownMargins = currentProps?.cellMargins as TableProperties['cellMargins'];
   const [margins, setMargins] = useState<Partial<Record<(typeof MARGIN_SIDES)[number], string>>>({});
 
+  const invalidMargin = (side: (typeof MARGIN_SIDES)[number]) => {
+    const text = margins[side]?.trim();
+    // An emptied field is valid only where no margin was shown.
+    if (!text) return text === '' && shownMargins?.[side] !== undefined;
+    return !(Number(text) >= 0 && Number(text) <= MAX_CELL_MARGIN_TWIPS);
+  };
+  const marginError = MARGIN_SIDES.some(invalidMargin);
+
   useEffect(() => {
     if (isOpen) {
       setWidth(Number(currentProps?.width) || 0);
@@ -145,6 +159,7 @@ export function TablePropertiesDialog({
   }, [isOpen, currentProps]);
 
   const handleApply = useCallback(() => {
+    if (marginError) return;
     const props: TableProperties = {};
     if (widthType === 'auto') {
       props.width = null;
@@ -156,8 +171,7 @@ export function TablePropertiesDialog({
     props.justification = justification as 'left' | 'center' | 'right';
     const cellMargins = Object.fromEntries(MARGIN_SIDES.flatMap((side) => {
       const text = margins[side]?.trim();
-      const value = Math.round(Number(text));
-      return !text || !(value >= 0) ? [] : [[side, Math.min(value, MAX_CELL_MARGIN_TWIPS)]];
+      return text ? [[side, Math.round(Number(text))]] : [];
     }));
     const tableChanged =
       widthType !== String(currentProps?.widthType || 'auto') ||
@@ -166,7 +180,7 @@ export function TablePropertiesDialog({
     if (Object.keys(cellMargins).length === 0) onApply(props);
     else onApply(tableChanged ? { ...props, cellMargins } : { cellMargins });
     onClose();
-  }, [width, widthType, justification, margins, currentProps, onApply, onClose]);
+  }, [width, widthType, justification, margins, marginError, currentProps, onApply, onClose]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -251,6 +265,8 @@ export function TablePropertiesDialog({
                     style={inputStyle}
                     min={0}
                     max={MAX_CELL_MARGIN_TWIPS}
+                    aria-invalid={invalidMargin(side)}
+                    aria-describedby={invalidMargin(side) ? `${id}-margin-error` : undefined}
                     value={margins[side] ?? shownMargins[side] ?? ''}
                     onChange={(e) => {
                       const { value } = e.target;
@@ -262,6 +278,11 @@ export function TablePropertiesDialog({
                   </span>
                 </div>
               ))}
+              {marginError && (
+                <div id={`${id}-margin-error`} role="alert" style={errorStyle}>
+                  {t('dialogs.tableProperties.cellMarginRange', { max: MAX_CELL_MARGIN_TWIPS })}
+                </div>
+              )}
             </fieldset>
           )}
         </div>
@@ -277,7 +298,10 @@ export function TablePropertiesDialog({
               backgroundColor: 'var(--doc-primary)',
               color: 'var(--doc-on-primary)',
               borderColor: 'var(--doc-primary)',
+              opacity: marginError ? 0.6 : 1,
+              cursor: marginError ? 'not-allowed' : 'pointer',
             }}
+            disabled={marginError}
             onClick={handleApply}
           >
             {t('common.apply')}

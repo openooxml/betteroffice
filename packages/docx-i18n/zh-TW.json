@@ -341,6 +341,7 @@
       "widthLabel": "寬度",
       "alignmentLabel": "對齊方式",
       "cellMargins": "儲存格邊界",
+      "cellMarginRange": "請輸入 0 到 {max} twips 之間的儲存格邊界。",
       "widthTypes": {
         "auto": "自動",
         "fixed": "固定 (twips)",

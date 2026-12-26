@@ -341,6 +341,7 @@
       "widthLabel": "רוחב",
       "alignmentLabel": "יישור",
       "cellMargins": "שולי תא",
+      "cellMarginRange": "יש להזין שולי תא בין 0 ל־{max} twips.",
       "widthTypes": {
         "auto": "אוטומטי",
         "fixed": "קבוע (twips)",
