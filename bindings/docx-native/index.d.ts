@@ -235,6 +235,7 @@ export declare class EditSession {
   ensure_list_definition(story: string, paraId: string, kind: string): string
   ensure_list_definition_after(story: string, paraId: string, kind: string, lead?: string | undefined | null): string
   paragraph_style_numbers(story: string, paraId: string): boolean | undefined
+  list_level_defined(story: string, paraId: string, level: number): boolean | undefined
   created_list_definitions_json(): string
   list_definition_keys_in_use_json(): string
   set_document_property(key: string, json: string): boolean

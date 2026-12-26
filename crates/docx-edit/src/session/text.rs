@@ -467,6 +467,28 @@ impl EditSessionCore {
         Ok(Some(styles.paragraph_style_numbers(current.as_deref())))
     }
 
+    /// Whether the list the paragraph is on defines `level`: a list the editor created defines
+    /// every level, a source list the levels its numbering holds. `None` for a paragraph on no
+    /// list, or on a source list in a session without a source package.
+    pub fn list_level_defined(
+        &self,
+        story: &str,
+        para_id: &str,
+        level: u32,
+    ) -> EngineResult<Option<bool>> {
+        let doc = self.engine.doc();
+        let span = find_para_span(doc, story, para_id)?;
+        let properties = doc
+            .selection_context(&StoryRange::new(story, span.pilcrow, span.pilcrow))
+            .map_err(EngineError::message)?
+            .paragraph_properties;
+        Ok(crate::list_definitions::list_defines_level(
+            &properties,
+            doc.source_metadata().as_deref(),
+            level,
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn apply_paragraph_style(
         &self,

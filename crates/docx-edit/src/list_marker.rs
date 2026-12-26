@@ -163,6 +163,8 @@ struct List {
     key: String,
     /// Per level: its start and the `w:lvlRestart` value.
     levels: [(i64, Option<f64>); LEVELS],
+    /// Per level: whether the definitions hold it.
+    defined: [bool; LEVELS],
 }
 
 impl List {
@@ -176,10 +178,12 @@ impl List {
             instance.abstract_num_id.to_string()
         };
         let mut levels = [(1, None); LEVELS];
+        let mut defined = [false; LEVELS];
         for (level, entry) in levels.iter_mut().enumerate() {
             let Some(definition) = numbering.get_level(num_id, level as f64) else {
                 continue;
             };
+            defined[level] = true;
             let start = overrides
                 .iter()
                 .find(|value| value.ilvl == level as f64)
@@ -194,7 +198,11 @@ impl List {
                 .map_or(0, |start| start.clamp(0.0, MAX_START as f64) as i64);
             *entry = (start, definition.lvl_restart);
         }
-        Some(Self { key, levels })
+        Some(Self {
+            key,
+            levels,
+            defined,
+        })
     }
 
     fn initial(&self) -> Vec<i64> {
@@ -497,8 +505,9 @@ pub(crate) fn compute_list_marker(
 /// and a paragraph with no marker at all gets the dotted counter path (`"1.2."`). With retained
 /// definitions, lists are counted as [`List`] describes; without them numbering a level resets
 /// every deeper level. A list the editor created is marked and counted as its own definition
-/// describes the paragraph's level. A level outside `0..=8` has no marker, and a number the
-/// level's format cannot write is reported instead of written.
+/// describes the paragraph's level. A level outside `0..=8`, or one its retained definition does
+/// not hold, has no marker, and a number the level's format cannot write is reported instead of
+/// written.
 pub(crate) fn list_marker(
     values: &BTreeMap<String, Any>,
     state: &mut ListState,
@@ -532,6 +541,9 @@ pub(crate) fn list_marker(
         .numbering
         .as_deref()
         .and_then(|numbering| List::resolve(numbering, num_id));
+    if list.as_ref().is_some_and(|list| !list.defined[level]) {
+        return None;
+    }
     let counter_key = match &list {
         Some(list) => list.key.clone(),
         None => value_number(values.get("listAbstractNumId"))
@@ -695,6 +707,29 @@ mod tests {
             markers,
             ["1.", "1.", "2.", "1.", "1."].map(|marker| Some(marker.to_owned())),
             "level 2 keeps counting past level 1 and restarts after level 0"
+        );
+    }
+
+    #[test]
+    fn a_level_its_definition_lacks_has_no_marker() {
+        let numbering = definitions(
+            &[
+                r#"<w:multiLevelType w:val="singleLevel"/>"#,
+                decimal_level(1).as_str(),
+            ]
+            .concat(),
+            r#"<w:num w:numId="5"><w:abstractNumId w:val="4"/></w:num>"#,
+        );
+        let mut state = ListState::new(Some(numbering));
+        let mut indented = paragraph(5.0, 1.0, "");
+        indented.remove("listMarker");
+        assert_eq!(
+            [
+                compute_list_marker(&paragraph(5.0, 0.0, "%1."), &mut state),
+                compute_list_marker(&indented, &mut state),
+                compute_list_marker(&paragraph(5.0, 0.0, "%1."), &mut state),
+            ],
+            [Some("1.".to_owned()), None, Some("2.".to_owned())]
         );
     }
 

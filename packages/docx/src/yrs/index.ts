@@ -1704,6 +1704,12 @@ export interface YrsSession extends CollaborationReplica {
    * @internal
    */
   paragraphStyleNumbers?(story: string, paraId: string): boolean | undefined;
+  /**
+   * Whether the list `paraId` is on defines `level`. Undefined for a paragraph on no list, or on a
+   * source list in a session without a source package.
+   * @internal
+   */
+  listLevelDefined?(story: string, paraId: string, level: number): boolean | undefined;
   /** The list definitions the editor created, by key. @internal */
   createdListDefinitions(): Array<{ key: string; kind: 'bullet' | 'numbered'; levelTexts: string[]; levelFormats: string[] }>;
   /** The keys of the created list definitions some paragraph is on. @internal */

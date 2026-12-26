@@ -3678,6 +3678,21 @@ impl EditSession {
             .map(optional_result)
     }
 
+    #[napi(catch_unwind, js_name = "list_level_defined")]
+    pub fn list_level_defined(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        level: u32,
+    ) -> Result<Either<bool, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .list_level_defined(&story, &para_id, level)
+            .map_err(|error| map_error(env, error))
+            .map(optional_result)
+    }
+
     #[napi(catch_unwind, js_name = "created_list_definitions_json")]
     pub fn created_list_definitions_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);

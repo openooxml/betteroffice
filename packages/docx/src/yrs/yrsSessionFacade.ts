@@ -1792,6 +1792,7 @@ export function wrapSession(
       return { ...attrs, other };
     },
     paragraphStyleNumbers: (story, paraId) => session.paragraph_style_numbers?.(story, paraId),
+    listLevelDefined: (story, paraId, level) => session.list_level_defined?.(story, paraId, level),
     createdListDefinitions: () => JSON.parse(session.created_list_definitions_json()),
     listDefinitionKeysInUse: () => JSON.parse(session.list_definition_keys_in_use_json()),
     formatTextTarget: (target, delta) => {

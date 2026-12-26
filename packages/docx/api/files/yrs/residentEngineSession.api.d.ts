@@ -119,6 +119,8 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     ensureListDefinition?: YrsSession['ensureListDefinition'];
     /** Whether the style a paragraph has now numbers it; without it the flag stored at load decides. */
     paragraphStyleNumbers?: YrsSession['paragraphStyleNumbers'];
+    /** Whether a paragraph's list defines a level; without it indenting a list paragraph does not check. */
+    listLevelDefined?: YrsSession['listLevelDefined'];
     mediaDataUrl(token: string): string | null;
     /** The pictures whose display copy is SVG, which a worker cannot decode. */
     svgMedia?(): DocxSvgMedia[];
