@@ -6,7 +6,8 @@ use std::io::Cursor;
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_raster::{GlyphCache, encode_png};
 use ooxml_text::{FontId, FontStore};
-use rustybuzz::ttf_parser;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, MetadataProvider};
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Paint, Path,
     PathBuilder, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, StrokeDash, Transform,
@@ -698,15 +699,12 @@ fn underline_metrics(face: &Face<'_>) -> (f32, f32) {
     face.store
         .font_bytes(face.id)
         .ok()
-        .and_then(|bytes| ttf_parser::Face::parse(bytes, 0).ok())
-        .and_then(|parsed| {
-            let em = f32::from(parsed.units_per_em());
-            parsed.underline_metrics().map(|metrics| {
-                (
-                    f32::from(metrics.position) / em,
-                    f32::from(metrics.thickness) / em,
-                )
-            })
+        .and_then(|bytes| {
+            let font = FontRef::new(bytes).ok()?;
+            let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+            let em = f32::from(metrics.units_per_em);
+            let decoration = metrics.underline?;
+            Some((decoration.offset / em, decoration.thickness / em))
         })
         .unwrap_or((-0.1, 0.05))
 }

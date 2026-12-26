@@ -5,6 +5,8 @@ use std::cell::RefCell;
 
 use ooxml_raster::{CachedGlyph, GlyphCache};
 use ooxml_text::{FontId, FontStore, ShapedGlyph};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, MetadataProvider};
 use tiny_skia::{Color, FillRule, IntRect, Paint, Pixmap, Rect, Transform};
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -18,7 +20,7 @@ const ITALIC_SHEAR: f32 = 0.21;
 
 const FONT_BYTES: &[u8] = include_bytes!("../assets/Carlito-Regular.ttf");
 
-/// A face's metrics as rustybuzz reads them, taken once when the face is
+/// A face's metrics as skrifa reads them, taken once when the face is
 /// registered: units per em, ascender, descender, and the underline and
 /// strikeout position and thickness when the font has them.
 #[derive(Clone, Copy, Debug)]
@@ -32,17 +34,18 @@ pub(crate) struct FaceInfo {
 
 impl FaceInfo {
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
-        let face = rustybuzz::Face::from_slice(bytes, 0)?;
+        let font = FontRef::new(bytes).ok()?;
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         Some(Self {
-            upem: face.units_per_em(),
-            ascender: face.ascender(),
-            descender: face.descender(),
-            underline: face
-                .underline_metrics()
-                .map(|metrics| (metrics.position, metrics.thickness)),
-            strikeout: face
-                .strikeout_metrics()
-                .map(|metrics| (metrics.position, metrics.thickness)),
+            upem: i32::from(metrics.units_per_em),
+            ascender: metrics.ascent as i16,
+            descender: metrics.descent as i16,
+            underline: metrics
+                .underline
+                .map(|decoration| (decoration.offset as i16, decoration.thickness as i16)),
+            strikeout: metrics
+                .strikeout
+                .map(|decoration| (decoration.offset as i16, decoration.thickness as i16)),
         })
     }
 }
@@ -979,47 +982,52 @@ mod tests {
     ];
     const SIZES: [f32; 8] = [-11.0, -0.0, 0.0, 1.0, 8.5, 11.0, 22.0, 72.0];
 
-    fn rustybuzz_width(face: &rustybuzz::Face<'_>, text: &str, size: f32) -> f32 {
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
-        buffer.push_str(text);
-        let glyphs = rustybuzz::shape(face, &[], buffer);
-        let total: i32 = glyphs.glyph_positions().iter().map(|p| p.x_advance).sum();
-        total as f32 * (size * PX_PER_PT / face.units_per_em() as f32)
-    }
+    /// The bundled font's shaped advance sums, in font units, for `TEXTS`.
+    const ADVANCES: [i32; 9] = [0, 10704, 1389, 11816, 2667, 12919, 6691, 2076, 14002];
 
-    /// The shared stack measures exactly what rustybuzz did, bit for bit,
-    /// including a run long enough to overflow an f32 sum of font units.
+    /// The shared stack shapes the bundled font to these advance sums.
     #[test]
-    fn measure_text_matches_rustybuzz() {
-        let face = rustybuzz::Face::from_slice(FONT_BYTES, 0).unwrap();
-        let long = "a".repeat(32_767);
-        for text in TEXTS.iter().copied().chain(std::iter::once(long.as_str())) {
-            for size in SIZES {
-                assert_eq!(
-                    measure_text(text, size).to_bits(),
-                    rustybuzz_width(&face, text, size).to_bits(),
-                    "{text:?} at {size}pt"
-                );
-            }
-        }
+    fn shaped_advances_are_pinned() {
+        with_embedded(|face| {
+            let totals: Vec<i32> = TEXTS
+                .iter()
+                .map(|text| total_advance(&shape(face, text)))
+                .collect();
+            assert_eq!(totals, ADVANCES);
+        });
     }
 
-    /// The metrics taken at registration are the font's own.
+    /// The shared stack scales the shaped advances by this formula, bit for
+    /// bit, including a run long enough to overflow an f32 sum of font units.
+    #[test]
+    fn measure_text_matches_the_shaped_advances() {
+        let long = "a".repeat(32_767);
+        with_embedded(|face| {
+            for text in TEXTS.iter().copied().chain(std::iter::once(long.as_str())) {
+                let total = total_advance(&shape(face, text));
+                for size in SIZES {
+                    let expected = total as f32 * (size * PX_PER_PT / face.units_per_em() as f32);
+                    assert_eq!(
+                        measure_text(text, size).to_bits(),
+                        expected.to_bits(),
+                        "{text:?} at {size}pt"
+                    );
+                }
+            }
+        });
+    }
+
+    /// The metrics taken at registration are the bundled Carlito's own:
+    /// 2048 upem, hhea 1950/-550, post underline -103/194, OS/2 strikeout
+    /// 512/134.
     #[test]
     fn face_info_matches_the_font() {
-        let face = rustybuzz::Face::from_slice(FONT_BYTES, 0).unwrap();
         with_embedded(|font| {
-            assert_eq!(font.units_per_em(), face.units_per_em());
-            assert_eq!(font.ascender(), face.ascender());
-            assert_eq!(font.descender(), face.descender());
-            assert_eq!(
-                font.underline_metrics(),
-                face.underline_metrics().map(|m| (m.position, m.thickness))
-            );
-            assert_eq!(
-                font.strikeout_metrics(),
-                face.strikeout_metrics().map(|m| (m.position, m.thickness))
-            );
+            assert_eq!(font.units_per_em(), 2048);
+            assert_eq!(font.ascender(), 1950);
+            assert_eq!(font.descender(), -550);
+            assert_eq!(font.underline_metrics(), Some((-103, 194)));
+            assert_eq!(font.strikeout_metrics(), Some((512, 134)));
         });
     }
 
@@ -1036,16 +1044,15 @@ mod tests {
         });
     }
 
-    /// Through a registered face, the bundled-font path measures what
-    /// rustybuzz did on the same bytes.
+    /// Through a registered face, the bundled-font path measures the same
+    /// advances the embedded face does on the same bytes.
     #[cfg(feature = "fonts")]
     #[test]
-    fn measure_with_registered_faces_matches_rustybuzz() {
+    fn measure_with_registered_faces_matches_the_embedded_font() {
         let mut fonts = crate::RasterFonts::default();
         fonts
             .register_font("Carlito", false, false, FONT_BYTES.to_vec(), false, false)
             .unwrap();
-        let face = rustybuzz::Face::from_slice(FONT_BYTES, 0).unwrap();
         let (faces, stack) = fonts.chain_with_stack("Carlito", false, false);
         for text in [
             "Hello, world!",
@@ -1053,12 +1060,10 @@ mod tests {
             "e\u{301} A\u{30a}",
             "1,234.50 $ (12%)",
         ] {
-            let mut buffer = rustybuzz::UnicodeBuffer::new();
-            buffer.push_str(text);
-            let glyphs = rustybuzz::shape(&face, &[], buffer);
-            let total: i32 = glyphs.glyph_positions().iter().map(|p| p.x_advance).sum();
+            let mut total = 0;
+            with_embedded(|face| total = total_advance(&shape(face, text)));
             for size in SIZES {
-                let expected = total as f32 * size * PX_PER_PT / face.units_per_em() as f32;
+                let expected = total as f32 * size * PX_PER_PT / 2048.0;
                 assert_eq!(
                     measure_text_with_fonts(faces, stack, text, size).to_bits(),
                     expected.to_bits(),

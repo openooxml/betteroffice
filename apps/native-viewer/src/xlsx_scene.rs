@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, bail};
-use rustybuzz::{Face, GlyphBuffer, UnicodeBuffer};
+use harfrust::{Buffer, Font, ShapeOptions, ShaperFont};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::{FontRef, MetadataProvider};
 use vello::kurbo::{Affine, BezPath, Line, Rect, Stroke};
 use vello::peniko::{
     Blob, Color, Extend, Fill, FontData, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
@@ -23,8 +25,31 @@ const ITALIC_SHEAR: f64 = 0.21;
 const PX_PER_PT: f32 = 96.0 / 72.0;
 const FONT_BYTES: &[u8] = include_bytes!("../../../crates/xlsx-raster/assets/Carlito-Regular.ttf");
 
-static FACE: LazyLock<Face<'static>> =
-    LazyLock::new(|| Face::from_slice(FONT_BYTES, 0).expect("embedded Carlito is a valid font"));
+static FACE: LazyLock<Font> =
+    LazyLock::new(|| Font::new(FONT_BYTES, 0).expect("embedded Carlito is a valid font"));
+
+/// The embedded Carlito's style metrics, in font units.
+struct FaceMetrics {
+    ascender: f32,
+    descender: f32,
+    underline: Option<(f32, f32)>,
+    strikeout: Option<(f32, f32)>,
+}
+
+static FACE_METRICS: LazyLock<FaceMetrics> = LazyLock::new(|| {
+    let font = FontRef::new(FONT_BYTES).expect("embedded Carlito is a valid font");
+    let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+    FaceMetrics {
+        ascender: metrics.ascent,
+        descender: metrics.descent,
+        underline: metrics
+            .underline
+            .map(|decoration| (decoration.offset, decoration.thickness)),
+        strikeout: metrics
+            .strikeout
+            .map(|decoration| (decoration.offset, decoration.thickness)),
+    }
+});
 
 pub fn translate_sheet(display_list: &DisplayList) -> Result<PageScene> {
     let width = frame_dimension(display_list.width, "width")?;
@@ -615,8 +640,8 @@ impl PreparedText {
         let Some(color) = self.highlight else {
             return;
         };
-        let ascent = FACE.ascender() as f32 * self.scale;
-        let descent = -FACE.descender() as f32 * self.scale;
+        let ascent = FACE_METRICS.ascender * self.scale;
+        let descent = -FACE_METRICS.descender * self.scale;
         let rect = Rect::new(
             f64::from(self.pen - 2.0),
             f64::from(self.baseline - ascent - 1.0),
@@ -646,13 +671,9 @@ impl PreparedText {
         }
         let em = FACE.units_per_em() as f32;
         if self.underline {
-            let metrics = FACE.underline_metrics();
-            let position = metrics
-                .map(|metrics| metrics.position as f32)
-                .unwrap_or(-0.1 * em);
-            let thickness = metrics
-                .map(|metrics| metrics.thickness as f32)
-                .unwrap_or(0.05 * em);
+            let metrics = FACE_METRICS.underline;
+            let position = metrics.map(|(offset, _)| offset).unwrap_or(-0.1 * em);
+            let thickness = metrics.map(|(_, thickness)| thickness).unwrap_or(0.05 * em);
             self.paint_bar(scene, position, thickness);
             if self.double_underline {
                 let line = (thickness * self.scale).max(0.5);
@@ -661,23 +682,15 @@ impl PreparedText {
             }
         }
         if self.strike {
-            let metrics = FACE.strikeout_metrics();
-            let position = metrics
-                .map(|metrics| metrics.position as f32)
-                .unwrap_or(0.26 * em);
-            let thickness = metrics
-                .map(|metrics| metrics.thickness as f32)
-                .unwrap_or(0.05 * em);
+            let metrics = FACE_METRICS.strikeout;
+            let position = metrics.map(|(offset, _)| offset).unwrap_or(0.26 * em);
+            let thickness = metrics.map(|(_, thickness)| thickness).unwrap_or(0.05 * em);
             self.paint_bar(scene, position, thickness);
         }
         if self.dashed_underline {
-            let metrics = FACE.underline_metrics();
-            let position = metrics
-                .map(|metrics| metrics.position as f32)
-                .unwrap_or(-0.1 * em);
-            let thickness = metrics
-                .map(|metrics| metrics.thickness as f32)
-                .unwrap_or(0.05 * em);
+            let metrics = FACE_METRICS.underline;
+            let position = metrics.map(|(offset, _)| offset).unwrap_or(-0.1 * em);
+            let thickness = metrics.map(|(_, thickness)| thickness).unwrap_or(0.05 * em);
             let height = (thickness * self.scale).max(0.5);
             let y = self.baseline - position * self.scale - height / 2.0;
             let dash = 3.0_f32.max(height * 2.0);
@@ -720,10 +733,14 @@ fn measure_text(text: &str, font_size_pt: f32) -> f32 {
     advance as f32 * font_size_pt * PX_PER_PT / FACE.units_per_em() as f32
 }
 
-fn shape(text: &str) -> GlyphBuffer {
-    let mut buffer = UnicodeBuffer::new();
+fn shape(text: &str) -> Buffer {
+    let shaper = ShaperFont::new(&FACE);
+    let mut buffer = Buffer::new();
     buffer.push_str(text);
-    rustybuzz::shape(&FACE, &[], buffer)
+    buffer.guess_segment_properties();
+    harfrust::shape(&shaper, &mut buffer, ShapeOptions::new())
+        .expect("the embedded Carlito font shapes");
+    buffer
 }
 
 fn build_path(commands: &[GeometryPathCommand]) -> Result<BezPath, String> {

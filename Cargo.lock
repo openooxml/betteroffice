@@ -665,8 +665,8 @@ dependencies = [
  "betteroffice-vsdx-render",
  "image",
  "png",
- "rustybuzz",
  "serde_json",
+ "skrifa 0.45.0",
  "tiny-skia",
 ]
 
@@ -680,12 +680,13 @@ dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-resolve",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.45.0",
  "thiserror",
  "unicode-bidi",
  "unicode-properties",
+ "unicode-script",
 ]
 
 [[package]]
@@ -812,9 +813,9 @@ dependencies = [
  "betteroffice-xlsx-render",
  "image",
  "libm",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.45.0",
  "tiny-skia",
  "unicode-segmentation",
 ]
