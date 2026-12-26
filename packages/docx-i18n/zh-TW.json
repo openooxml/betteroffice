@@ -654,6 +654,8 @@
       "bottom": "下框線",
       "left": "左框線",
       "right": "右框線",
+      "diagonalDown": "左斜框線",
+      "diagonalUp": "右斜框線",
       "styleAriaLabel": "框線樣式",
       "tooltip": "框線"
     },

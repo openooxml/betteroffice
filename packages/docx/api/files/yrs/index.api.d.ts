@@ -829,11 +829,11 @@ export interface YrsCellBorder {
 /**
  * Per-side border patch for {@link YrsSession.setCellBorders}. An omitted side
  * is left alone, `style: 'none'` authors an explicit no-border, and `null`
- * drops the authored side.
+ * drops the authored side. `tl2br` and `tr2bl` are the diagonals of each cell.
  *
  * @public
  */
-export type YrsCellBorders = Partial<Record<'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV', YrsCellBorder | null>>;
+export type YrsCellBorders = Partial<Record<'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV' | 'tl2br' | 'tr2bl', YrsCellBorder | null>>;
 export interface YrsTablePropertiesPatch {
     width?: number | null;
     widthType?: string | null;

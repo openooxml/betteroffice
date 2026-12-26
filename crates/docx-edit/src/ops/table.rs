@@ -3234,8 +3234,9 @@ impl EditingDoc {
     /// Merges the supplied border sides into every selected cell's
     /// `tcPr.borders`. `insideH`/`insideV` resolve per cell to the physical
     /// edges interior to the selection, the same mapping seeding uses to push
-    /// `tblBorders` down. An omitted side is left untouched, `style: "none"`
-    /// authors an explicit no-border, and JSON `null` drops the authored side.
+    /// `tblBorders` down. `tl2br`/`tr2bl` are the diagonals of each selected
+    /// cell. An omitted side is left untouched, `style: "none"` authors an
+    /// explicit no-border, and JSON `null` drops the authored side.
     pub fn set_cell_borders(
         &self,
         ctx: &EditCtx,
@@ -3260,6 +3261,7 @@ impl EditingDoc {
                     anchor.column + anchor.colspan == rect.right,
                 )
                 .into_iter()
+                .chain([("tl2br", "tl2br"), ("tr2bl", "tr2bl")])
                 .filter_map(|(edge, source)| {
                     let value = borders.get(source)?;
                     let keep = !matches!(value, Any::Null | Any::Undefined);
@@ -4798,6 +4800,55 @@ mod tests {
             }
         }
         assert_eq!(rule_counts(&doc), (6, 6));
+    }
+
+    /// The painted rules that are neither horizontal nor vertical.
+    fn slanted(doc: &EditingDoc) -> Vec<(f64, f64, f64, f64, String)> {
+        rules(doc)
+            .into_iter()
+            .filter(|rule| rule.0 != rule.2 && rule.1 != rule.3)
+            .collect()
+    }
+
+    #[test]
+    fn diagonal_borders_stay_in_the_cell_and_paint_corner_to_corner() {
+        let doc = grid_table();
+        let first = TableRange::cell(cell(0, 0));
+        for (side, falls_right) in [("tl2br", true), ("tr2bl", false)] {
+            doc.set_cell_borders(&direct(), &first, &sides(&[side], &line("FF0000")))
+                .unwrap();
+            let (_, _, rows) = table_value(&doc);
+            assert_eq!(
+                rows[0]["cells"][0]["tcPr"]["borders"][side]["style"],
+                "single"
+            );
+            for (row, column) in [(0, 1), (1, 0), (1, 1)] {
+                assert!(rows[row]["cells"][column]["tcPr"]["borders"][side].is_null());
+            }
+            let painted = slanted(&doc);
+            assert_eq!(painted.len(), 1, "{painted:?}");
+            assert!(painted[0].1 < painted[0].3);
+            assert_eq!(painted[0].0 < painted[0].2, falls_right);
+            assert_eq!(rule_counts(&doc), (6, 6));
+            doc.set_cell_borders(&direct(), &first, &sides(&[side], &Any::Null))
+                .unwrap();
+            assert!(slanted(&doc).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_diagonal_survives_other_border_and_shading_changes() {
+        let doc = grid_table();
+        let first = TableRange::cell(cell(0, 0));
+        doc.set_cell_borders(&direct(), &first, &sides(&["tl2br"], &line("FF0000")))
+            .unwrap();
+        let before = slanted(&doc);
+        assert_eq!(before.len(), 1);
+        doc.set_cell_borders(&direct(), &whole_table(), &sides(ALL, &line("0000FF")))
+            .unwrap();
+        doc.set_cell_shading(&direct(), &first, Some("AABBCC"))
+            .unwrap();
+        assert_eq!(slanted(&doc), before);
     }
 
     #[test]

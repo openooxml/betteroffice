@@ -228,7 +228,7 @@ export function createPeerlessShellController(initial: Options) {
       tableActions: new Set(['selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
-        'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
+        'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
       selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? null,
         fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? null } : null,
@@ -548,13 +548,21 @@ export function createPeerlessShellController(initial: Options) {
           case 'borderAll': case 'borderOutside': case 'borderInside': case 'borderNone':
           case 'borderTop': case 'borderBottom': case 'borderLeft': case 'borderRight': {
             const pen = borderPen;
+            const none = { style: 'none', size: 0, color: { rgb: '000000' } };
             const all = (border: typeof pen): YrsCellBorders => ({ top: border, bottom: border, left: border, right: border, insideH: border, insideV: border });
             const borders: YrsCellBorders = key === 'borderAll' ? all(pen)
               : key === 'borderOutside' ? { top: pen, bottom: pen, left: pen, right: pen }
               : key === 'borderInside' ? { insideH: pen, insideV: pen }
-              : key === 'borderNone' ? all({ style: 'none', size: 0, color: { rgb: '000000' } })
+              : key === 'borderNone' ? { ...all(none), tl2br: none, tr2bl: none }
               : { [key.slice('border'.length).toLowerCase()]: pen } as YrsCellBorders;
             return submit({ kind: 'setTableBorders', payload: { borders } });
+          }
+          case 'borderDiagonalDown': case 'borderDiagonalUp': {
+            const down = key === 'borderDiagonalDown';
+            const drawn = snapshot.view?.editState?.tableContext?.cellDiagonals?.[down ? 'down' : 'up'];
+            // An explicit none: without it, a line of the table style would show in Word.
+            const border = drawn ? { style: 'none', size: 0, color: { rgb: '000000' } } : borderPen;
+            return submit({ kind: 'setTableBorders', payload: { borders: { [down ? 'tl2br' : 'tr2bl']: border } as YrsCellBorders } });
           }
           case 'borderColor': {
             borderPen = { ...borderPen, color: { rgb: (args as { color: string }).color.replace(/^#/, '') } };

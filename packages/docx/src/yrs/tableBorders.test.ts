@@ -198,6 +198,24 @@ describe('the table border toolbar', () => {
     }
   });
 
+  it('round-trips a diagonal of one cell through a save and reopen', async () => {
+    const { session, parsed } = await griddedTable(52005);
+    let saved: Document;
+    try {
+      session.setCellBorders(range(0, 0), { tl2br: RED });
+      session.setCellBorders(range(0, 0, 1, 1), ALL_BORDERS);
+      saved = yrsToDocument(session, parsed);
+    } finally {
+      session.destroy();
+    }
+
+    const reopened = await parseDocx(await repackDocx(saved), { preloadFonts: false });
+    const [first, second] = tableOf(reopened).rows[0].cells;
+    expect(first.formatting?.borders?.tl2br).toMatchObject(RED);
+    expect(first.formatting?.borders?.tr2bl).toBeUndefined();
+    expect(second.formatting?.borders?.tl2br).toBeUndefined();
+  });
+
   it('round-trips all borders through a save and reopen', async () => {
     const { session, parsed } = await griddedTable(52004);
     let saved: Document;

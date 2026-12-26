@@ -2589,6 +2589,10 @@ struct CellBordersIn {
     bottom: Option<BorderEdgeIn>,
     #[serde(default)]
     left: Option<BorderEdgeIn>,
+    #[serde(default)]
+    tl2br: Option<BorderEdgeIn>,
+    #[serde(default)]
+    tr2bl: Option<BorderEdgeIn>,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -13319,6 +13323,13 @@ fn emit_table_fragment_inner(
             if y1 == y2 && (y1 < clip_top_y || y1 > clip_bottom_y) {
                 return;
             }
+            // a clipped diagonal keeps its slope
+            let (x1, x2) = if x1 == x2 || y1 == y2 {
+                (x1, x2)
+            } else {
+                let x_at = |y: f64| x1 + (x2 - x1) * (y - y1) / (y2 - y1);
+                (x_at(y1c), x_at(y2c))
+            };
             let (y1, y2) = if y1 == y2 { (y1, y2) } else { (y1c, y2c) };
             let Some(e) = visible else {
                 if let Some(gridlines) = gridlines {
@@ -13511,6 +13522,17 @@ fn emit_table_fragment_inner(
                 cy + p.cell_h,
                 borders.and_then(|b| b.left.as_ref()),
             );
+        }
+        let (right, bottom) = (cx + p.g.width, cy + p.cell_h);
+        let diagonals = [
+            (cx, right, borders.and_then(|b| b.tl2br.as_ref())),
+            (right, cx, borders.and_then(|b| b.tr2bl.as_ref())),
+        ];
+        for (x1, x2, e) in diagonals {
+            // an unset diagonal gets no gridline
+            if e.is_some_and(border_visible) {
+                push_edge(x1, cy, x2, bottom, e);
+            }
         }
 
         let content_stamp_from = prims.len();

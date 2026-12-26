@@ -654,6 +654,8 @@
       "bottom": "Unterer Rahmen",
       "left": "Linker Rahmen",
       "right": "Rechter Rahmen",
+      "diagonalDown": "Diagonale Rahmenlinie nach unten",
+      "diagonalUp": "Diagonale Rahmenlinie nach oben",
       "styleAriaLabel": "Rahmenart",
       "tooltip": "Rahmen"
     },
