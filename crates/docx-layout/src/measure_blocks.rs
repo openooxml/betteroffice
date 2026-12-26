@@ -4443,16 +4443,33 @@ fn estimate_unknown_cells(
 
 /// The narrowest a nested text table gets with every word whole, or zero when that is unknown.
 fn nested_words_width(table: &TableBlock, content_width: f64, config: &MeasurementConfig) -> f64 {
-    let mut columns = vec![0.0_f64; count_table_columns(table)];
-    for row in table_content_widths(table, content_width, config).unwrap_or_default() {
-        for (column, widths) in columns.iter_mut().zip(row) {
-            let Some(widths) = widths else {
-                return 0.0;
-            };
-            *column = column.max(widths.0);
+    let Some(widths) = table_content_widths(table, content_width, config) else {
+        return 0.0;
+    };
+    let mut grid = resolve_cell_grid(table);
+    grid.sort_unstable_by_key(|cell| cell.column_index);
+    // Each cell constrains the distance between two grid lines, including across merged columns.
+    let mut lines = vec![0.0_f64];
+    let mut settled = 0;
+    for cell in grid {
+        let Some((minimum, ..)) = widths[cell.row_index][cell.cell_index] else {
+            return 0.0;
+        };
+        let start = cell.column_index;
+        let end = start + cell.col_span;
+        if end > 16_384 {
+            return 0.0;
         }
+        if end >= lines.len() {
+            lines.resize(end + 1, 0.0);
+        }
+        while settled < start {
+            lines[settled + 1] = lines[settled + 1].max(lines[settled]);
+            settled += 1;
+        }
+        lines[end] = lines[end].max(lines[start] + minimum);
     }
-    columns.iter().sum()
+    lines.into_iter().fold(0.0, f64::max)
 }
 
 /// Whether painting and intrinsic sizing agree for the paragraph's indents.
@@ -8281,6 +8298,35 @@ mod tests {
             assert!(fitted);
             assert!(widths[0] >= longest - 0.01, "{widths:?} for {longest}");
         });
+    }
+
+    #[test]
+    fn nested_words_share_the_columns_of_spanning_cells() {
+        let cell = |width: f64, span: usize| json!({"id":0, "colSpan":span, "minContentWidth":width, "blocks":[]});
+        let merged = json!({"id":0, "cells":[cell(180.0, 2)]});
+        let separate = json!({"id":1, "cells":[cell(10.0, 1), cell(100.0, 1)]});
+        for (rows, expected) in [
+            (json!([merged, separate]), 180.0),
+            (json!([separate, merged]), 180.0),
+            (
+                json!([separate, {"id":2,"gridBefore":1,"cells":[cell(110.0, 1)]}]),
+                120.0,
+            ),
+            (
+                json!([{"id":0,"cells":[cell(180.0, 2), cell(10.0, 1)]},
+                    {"id":1,"cells":[cell(10.0, 1), cell(180.0, 2)]}]),
+                190.0,
+            ),
+        ] {
+            let table: TableBlock = serde_json::from_value(json!({
+                "id":0,"tableLayout":"autofit","widthType":"dxa","width":3000,"rows":rows
+            }))
+            .unwrap();
+            assert_eq!(
+                nested_words_width(&table, 400.0, &MeasurementConfig::default()),
+                expected
+            );
+        }
     }
 
     #[test]
