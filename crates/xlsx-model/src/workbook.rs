@@ -309,6 +309,9 @@ pub struct Sheet {
     pub row_heights: BTreeMap<RowId, f64>,
     pub hidden_col_widths: BTreeMap<ColId, f64>,
     pub hidden_row_heights: BTreeMap<RowId, f64>,
+    /// heights the save gives rows without one that auto-fit taller than the
+    /// default, written as `ht` without `customHeight`; empty outside a save.
+    pub fitted_row_heights: BTreeMap<RowId, f64>,
     /// parsed from `sheetFormatPr` and the first `sheetView`; read by the
     /// renderer, never by the writer.
     pub format: SheetFormat,

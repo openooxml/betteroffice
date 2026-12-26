@@ -4379,12 +4379,15 @@ where
             *h
         })
     });
+    let fitted = sheet.fitted_row_heights.get(&row).map(|h| fmt_num(*h));
     if let Some(h) = &ht {
         start.push_attribute(("ht", h.as_str()));
         start.push_attribute(("customHeight", "1"));
         if hidden {
             start.push_attribute(("hidden", "1"));
         }
+    } else if let Some(h) = &fitted {
+        start.push_attribute(("ht", h.as_str()));
     }
     w.write_event(Event::Start(start))?;
     while let Some((addr, cell)) = cells.next_if(|(addr, _)| addr.row == row) {
