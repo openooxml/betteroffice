@@ -112,7 +112,25 @@ export interface XlsxEditorCollaborationOptions {
   onReplica?: (replica: CollaborationReplica | null) => void;
   /** Presence-capable provider connected to the editor-owned replica. */
   provider?: CollaborationAwareness | null;
+  /**
+   * Applies row, column and sheet edits, which a collaborative workbook refuses, then reopens the
+   * editor on the result. A rejection's message is shown. Without it these commands are disabled.
+   */
+  onStructuralEdit?: (ops: readonly XlsxStructuralOp[]) => Promise<void>;
+  /** The editor keeps its position here, and starts from it when one is set. */
+  position?: { current: XlsxPosition | null };
 }
+
+/** A sheet, found by name or else by index, and the selection on it. */
+export interface XlsxPosition { sheet: string; index: number; selection: Selection }
+
+/** A row, column or sheet edit with zero-based positions. */
+export type XlsxStructuralOp =
+  | { type: 'insertRows' | 'deleteRows' | 'insertCols' | 'deleteCols'; sheet: number; at: number; count: number }
+  | { type: 'addSheet'; index: number; name: string }
+  | { type: 'removeSheet'; index: number }
+  | { type: 'renameSheet'; sheet: number; name: string }
+  | { type: 'moveSheet'; from: number; to: number };
 
 export interface XlsxDocumentChange { version: string }
 

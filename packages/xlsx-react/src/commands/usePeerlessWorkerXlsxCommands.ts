@@ -14,6 +14,7 @@ import {
   DEFAULT_FONT_FAMILIES,
   DEFAULT_FONT_SIZES,
   isCellCommand,
+  STRUCTURE_COMMANDS,
   type XlsxCommandEnvironment,
   type XlsxSelectionEnvironment,
 } from './evaluate';
@@ -32,6 +33,7 @@ import type {
   XlsxCommandResult,
 } from './types';
 
+import type { XlsxEditorCollaborationOptions, XlsxStructuralOp } from '../XlsxEditor.types';
 import type { WorkerXlsxEditorBridge } from './useWorkerXlsxCommands';
 import type { selectionHidden } from '../selectionData';
 
@@ -65,7 +67,11 @@ export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBri
   refuse?: XlsxCommandBinding['refuse'];
   /** The grid's own clipboard, clear and sheet tab actions, for menu commands. */
   menu?: PeerlessWorkerMenuBridge;
+  /** The host's handler for structural edits a collaborative workbook refuses. */
+  structuralEdit?(): XlsxEditorCollaborationOptions['onStructuralEdit'];
 }
+
+type HostStructuralOp = XlsxStructuralOp & { target?: XlsxRangeTarget };
 
 export interface PeerlessWorkerMenuBridge {
   clipboard(kind: 'copy' | 'cut' | 'paste' | 'pastePlainText'): Promise<unknown>;
@@ -213,7 +219,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
     return {
       status: current.status(), readOnly: current.readOnly() || current.coordinator.readOnly || state.readOnly === true,
       allowHostProposals: current.allowHostProposals?.(),
-      collaborative: current.collaborative(),
+      collaborative: current.collaborative(), hostStructure: current.structuralEdit?.() !== undefined,
       selection: view.chartSelected ? 'chart' : range ? {
         sheet, ...range, merged: state.mergedRanges ?? [],
         formatting: state.formattingAvailable === false ? null : state.formatting ?? null,
@@ -343,6 +349,17 @@ export function createPeerlessWorkerXlsxCommandBinding(
       const activeId = workbook ? session.editState.sheets?.find((sheet) => sheet.index === workbook.active)?.id : undefined;
       const sheetTarget: XlsxRangeTarget | undefined = activeId ? { sheetId: activeId,
         range: { kind: 'rowCol', start: { row: 0, col: 0 }, end: { row: 0, col: 0 } } } : undefined;
+      const host = async (ops: HostStructuralOp[]): Promise<XlsxCommandResult> => {
+        try {
+          // Text typed just before is still on its way to the worker.
+          await current.coordinator.whenApplied();
+          await current.structuralEdit!()!(ops.map(({ target: _target, ...op }) => op as XlsxStructuralOp));
+          return done();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return { ok: false, failure: { code: 'edit-unsupported', message } };
+        }
+      };
       let settle: (() => void) | null = null;
       let input: PeerlessWorkerCommandInput;
       switch (id) {
@@ -353,10 +370,16 @@ export function createPeerlessWorkerXlsxCommandBinding(
           const count = rows ? cells.bottom - cells.top + 1 : cells.right - cells.left + 1;
           const at = rows ? (after ? cells.bottom + 1 : cells.top) : (after ? cells.right + 1 : cells.left);
           const type = id === 'insertRows' ? 'insertRows' : id === 'deleteRows' ? 'deleteRows' : id === 'insertColumns' ? 'insertCols' : 'deleteCols';
-          const op = { type, sheet: cells.sheet, at, count, target };
+          const op: HostStructuralOp = { type, sheet: cells.sheet, at, count, target };
           const visibility = id === 'deleteRows' ? current.hidden?.(cells.sheet) : undefined;
           if (visibility?.hasHiddenRows(cells) && session.call) {
             const call = session.call;
+            if (env.hostStructure) {
+              const runs = await visibility.workerRows(call, cells.sheet, cells);
+              if (runs?.length === 0) return done(false);
+              return host(runs ? runs.reverse().map(({ start, end }) =>
+                ({ ...op, at: start, count: end - start + 1 })) : [op]);
+            }
             const ticket = current.coordinator.clipboard(() => visibility.workerRows(call, cells.sheet, cells), (runs) => {
               if (runs?.length === 0) return null;
               const ops = runs ? runs.reverse().map(({ start, end }) =>
@@ -438,6 +461,9 @@ export function createPeerlessWorkerXlsxCommandBinding(
         } }; break;
         case 'proposalReject': input = { kind: 'rejectProposal', payload: { args: [argsRecord.proposalId] } }; break;
         default: return fail('unsupported-command');
+      }
+      if (env.hostStructure && STRUCTURE_COMMANDS.has(id)) {
+        return host((input.payload as { args: [HostStructuralOp[]] }).args[0]);
       }
       const ticket = current.coordinator.command(input, { frame: admitted?.frame,
         selectionRevision: admitted?.selectionRevision });

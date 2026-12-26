@@ -1,7 +1,7 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 
 import { generateKeyPair } from "./proof";
-import { createHandler, startServer, type UpgradeServer } from "./server";
+import { createHandler, EVENT_HEARTBEAT_MS, startServer, type UpgradeServer } from "./server";
 import { initEngines } from "./replica/engines";
 import { openFreshClient, openTestClient, sourceBytes } from "../test/replica/clients";
 import { addToken, makeHarness, SRC, type Harness } from "../test/session/harness";
@@ -103,7 +103,7 @@ interface Setup {
 }
 
 function setup(options: Parameters<typeof makeHarness>[0] & { saveSyncTimeoutMs?: number } = {}): Setup {
-  const h = makeHarness({ fileName: options.fileName, format: options.format, quirks: options.quirks });
+  const h = makeHarness({ fileName: options.fileName, format: options.format, quirks: options.quirks, failFirstRead: options.failFirstRead });
   if (options.fileName) h.host.setFile("file1", sourceBytes(options.format ?? "xlsx"), { name: options.fileName });
   addToken(h, TOKEN, "user-a", { name: "Alice A" });
   addToken(h, TOKEN_B, "user-b", { name: "Bob B", canWrite: true });
@@ -235,6 +235,38 @@ describe("wopi edit and view routes", () => {
     expectNoToken(s);
   });
 
+  test("a file that does not open gives browsers a page and other clients the error", async () => {
+    const s = setup();
+    s.h.host.setFile("file1", new Uint8Array([1, 2, 3]), { name: "<b>.xlsx" });
+    const refused = await postPage(s, "edit");
+    expect(refused.status).toBe(422);
+    expect(await refused.json()).toEqual({ error: { kind: "unreadable" } });
+    const response = await fetch(`${s.base}/wopi/edit?WOPISrc=${encodeURIComponent(SRC)}&ui=fr`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "text/html,*/*;q=0.8" },
+      body: form(TOKEN),
+    });
+    expect(response.status).toBe(422);
+    expect(response.headers.get("content-security-policy")).toContain("frame-ancestors https://cloud.example.com");
+    const html = await tracked(s, response);
+    expect(html).toContain("<title>&lt;b&gt;.xlsx</title>");
+    expect(pageConfig(html) as unknown).toMatchObject({ openError: "unreadable", fileName: "<b>.xlsx", locale: "fr", postMessageOrigin: "https://cloud.example.com" });
+    expectNoToken(s);
+  });
+
+  test("a failure after the host described the file keeps its name and close address", async () => {
+    const s = setup({ failFirstRead: true });
+    const response = await fetch(`${s.base}/wopi/edit?WOPISrc=${encodeURIComponent(SRC)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "text/html" },
+      body: form(TOKEN),
+    });
+    expect(response.status).toBe(502);
+    expect(pageConfig(await tracked(s, response)) as unknown).toMatchObject({
+      openError: "server", fileName: "book.xlsx", postMessageOrigin: "https://cloud.example.com",
+    });
+  });
+
   test("view POST joins read only", async () => {
     const s = setup();
     const response = await postPage(s, "view");
@@ -336,6 +368,18 @@ describe("wopi edit and view routes", () => {
     await tracked(s, response);
     expectNoToken(s);
   });
+});
+
+test("event streams outlive the idle timeout between two heartbeats", () => {
+  const h = makeHarness();
+  const serve = spyOn(Bun, "serve");
+  try {
+    servers.push(startServer({ config: h.config, currentKey: generateKeyPair(), registry: h.registry }, 0));
+    const { idleTimeout } = serve.mock.calls[0]![0] as { idleTimeout?: number };
+    expect(idleTimeout).toBeGreaterThan(2 * EVENT_HEARTBEAT_MS / 1000);
+  } finally {
+    serve.mockRestore();
+  }
 });
 
 describe("session API", () => {
@@ -684,6 +728,12 @@ describe("session API", () => {
     });
     expect(big.status).toBe(413);
     await tracked(s, big);
+
+    for (const [body, status] of [["", 400], ["null", 400], ['{"attempt":1}', 200]] as const) {
+      const ready = await fetch(`${s.base}/api/session/structure-ready`, { method: "POST", headers: auth(config), body });
+      expect(ready.status).toBe(status);
+      await tracked(s, ready);
+    }
 
     const close = await fetch(`${s.base}/api/session/close`, { method: "POST", headers: auth(config) });
     expect(close.status).toBe(200);

@@ -7,6 +7,8 @@ export interface WopiPageConfig {
   format: "docx" | "xlsx" | "pptx";
   canWrite: boolean;
   viewOnlyReason: string | null;
+  /** The session holds edits that the changed file cannot take. */
+  unsavedEdits: boolean;
   postMessageOrigin: string;
   closeUrl: string;
   closePostMessage?: boolean;
@@ -50,6 +52,7 @@ export function parseWopiConfig(raw: unknown): WopiPageConfig {
     format: format as WopiPageConfig["format"],
     canWrite: record.canWrite === true,
     viewOnlyReason: asNullableString(record.viewOnlyReason),
+    unsavedEdits: record.unsavedEdits === true,
     postMessageOrigin: normalizeHttpOrigin(asString(record.postMessageOrigin)),
     closeUrl: asHttpUrl(record.closeUrl),
     closePostMessage: record.closePostMessage === undefined ? undefined : record.closePostMessage === true,
@@ -66,14 +69,30 @@ export function readWopiConfig(doc: { querySelector(selector: string): { textCon
   return parseWopiConfig(JSON.parse(element.textContent));
 }
 
+/** What the server says instead of the configuration when the file does not open. */
+export type OpenFailure = Pick<WopiPageConfig, "fileName" | "locale" | "postMessageOrigin" | "closeUrl" | "closePostMessage"> & { reason: string };
+
+/** Reads a #wopi-config element that reports a file the server did not open. */
+export function readOpenFailure(doc: Parameters<typeof readWopiConfig>[0]): OpenFailure | null {
+  let record: Record<string, unknown> | null = null;
+  try {
+    record = JSON.parse(doc.querySelector("#wopi-config")?.textContent ?? "null");
+  } catch {}
+  const reason = asString(record?.openError);
+  if (!record || reason === "") return null;
+  return {
+    reason,
+    fileName: asString(record.fileName),
+    locale: asNullableString(record.locale),
+    postMessageOrigin: normalizeHttpOrigin(asString(record.postMessageOrigin)),
+    closeUrl: asHttpUrl(record.closeUrl),
+    closePostMessage: record.closePostMessage === undefined ? undefined : record.closePostMessage === true,
+  };
+}
+
 /** The name shown for the user, with a Guest fallback. */
 export function displayUserName(userFriendlyName: string): string {
   return userFriendlyName.trim() || "Guest";
-}
-
-/** Whether the close button should be shown. */
-export function showCloseButton(config: WopiPageConfig): boolean {
-  return config.closePostMessage || config.postMessageOrigin !== "" || config.closeUrl !== "";
 }
 
 /** A random collaboration client id for one browser. */

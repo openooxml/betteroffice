@@ -263,7 +263,11 @@ describe('xlsx menu command gating', () => {
     for (const id of ['insertRows', 'deleteRows', 'insertColumns', 'deleteColumns', 'insertSheet', 'deleteSheet',
       'renameSheet', 'moveSheet'] as const) {
       expect([id, code(evaluate(id, undefined, { collaborative: true }))]).toEqual([id, 'collaboration-unsupported']);
+      expect([id, code(evaluate(id, undefined, { collaborative: true, hostStructure: true }))])
+        .not.toEqual([id, 'collaboration-unsupported']);
     }
+    expect(code(evaluate('insertRows', { position: 'above' }, { collaborative: true, hostStructure: true, readOnly: true })))
+      .toBe('read-only');
     expect(code(evaluate('insertRows', { position: 'sideways' } as never))).toBe('invalid-arguments');
   });
 

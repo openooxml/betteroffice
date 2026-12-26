@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { displayUserName, parseWopiConfig, showCloseButton } from "./config";
+import { displayUserName, parseWopiConfig, readOpenFailure } from "./config";
 
 const BASE = {
   sessionHandle: "handle-123",
@@ -15,6 +15,15 @@ const BASE = {
   userFriendlyName: "Alice A",
   tokenExpiresAt: null,
 };
+
+test("reads why a file did not open", () => {
+  const read = (config: unknown) => readOpenFailure({ querySelector: () => ({ textContent: JSON.stringify(config) }) });
+  expect(read({ openError: "tooLarge", fileName: "a.xlsx", closeUrl: "javascript:alert(1)", postMessageOrigin: "https://host.example", locale: "fr" })).toEqual({
+    reason: "tooLarge", fileName: "a.xlsx", closeUrl: "", closePostMessage: undefined, postMessageOrigin: "https://host.example", locale: "fr",
+  });
+  expect(read(BASE)).toBeNull();
+  expect(readOpenFailure({ querySelector: () => null })).toBeNull();
+});
 
 describe("parseWopiConfig", () => {
   test("parses a full server config", () => {
@@ -69,17 +78,5 @@ describe("parseWopiConfig", () => {
   test("never keeps an access token field from a hostile config", () => {
     const config = parseWopiConfig({ ...BASE, accessToken: "SECRETTOKEN-config-1", access_token: "SECRETTOKEN-config-2" });
     expect(JSON.stringify(config)).not.toContain("SECRETTOKEN");
-  });
-});
-
-describe("showCloseButton", () => {
-  test("shows when the host listens or a close url exists", () => {
-    expect(showCloseButton(parseWopiConfig(BASE))).toBe(true);
-    expect(showCloseButton(parseWopiConfig({ ...BASE, postMessageOrigin: "", closePostMessage: true }))).toBe(true);
-    expect(showCloseButton(parseWopiConfig({ ...BASE, postMessageOrigin: "", closeUrl: "https://cloud.example.com/close" }))).toBe(true);
-  });
-
-  test("hides when the host does not listen", () => {
-    expect(showCloseButton(parseWopiConfig({ ...BASE, postMessageOrigin: "", closeUrl: "" }))).toBe(false);
   });
 });

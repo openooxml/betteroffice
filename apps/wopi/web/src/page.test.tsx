@@ -20,6 +20,7 @@ if (ownsDom) GlobalRegistrator.register();
 const mounts: EditorProps[] = [];
 const lifecycle: string[] = [];
 let flush: EditorApi["flushPendingInput"] = async () => {};
+let whenReady: EditorApi["whenReady"] = async () => {};
 let hasPendingUpdates = () => false;
 let serialize: EditorApi["serialize"] = async () => Uint8Array.of(1);
 let publish = (_update: Uint8Array) => false;
@@ -46,8 +47,8 @@ mock.module("../../../../shared/editor-host/Editor", () => ({
       });
       transport.connect();
       const api: EditorApi = {
-        hasPendingUpdates: () => hasPendingUpdates(), flushPendingInput: (options) => flush(options), whenReady: async () => {},
-        encodeStateVector: async () => Uint8Array.of(0), serialize: () => serialize(),
+        hasPendingUpdates: () => hasPendingUpdates(), flushPendingInput: (options) => flush(options), whenReady: () => whenReady(),
+        encodeStateVector: async () => Uint8Array.of(7), encodeStateAsUpdate: async () => Uint8Array.of(8), serialize: () => serialize(),
         focus() {}, print() {},
       };
       props.onReady(api);
@@ -122,6 +123,7 @@ afterEach(() => {
   mounts.length = 0;
   lifecycle.length = 0;
   flush = async () => {};
+  whenReady = async () => {};
   hasPendingUpdates = () => false;
   serialize = async () => Uint8Array.of(1);
   prepareFile.mockClear();
@@ -137,12 +139,15 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
   credentialCanWrite?: boolean;
   readOnlyRelay?: boolean;
   tokenExpiresAt?: number | null;
+  unsavedEdits?: boolean;
+  unsavedAfterRejoin?: boolean;
   snapshot?: { canWrite: boolean; viewOnlyReason: string | null };
 } = {}) {
   let canWrite = options.canWrite ?? true;
   let snapshot = options.snapshot;
   readOnlyRelay = options.readOnlyRelay ?? false;
   const calls: string[] = [];
+  const closeBodies: unknown[] = [];
   const messages: Array<{ MessageId: string; SendTime: number; Values: Record<string, unknown> }> = [];
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   let sourceGate = Promise.resolve();
@@ -152,6 +157,7 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
   const copies: Uint8Array[] = [];
   let generation = 1;
   let hostText = "";
+  let structureRequest = async (_body: unknown): Promise<Response> => Response.json({ applied: true });
   let closeRequest = async (_signal?: AbortSignal | null): Promise<Response> => Response.json({ closed: true });
   let recoveryRequest = async (_signal?: AbortSignal | null): Promise<Response> =>
     failRecovery ? new Response(null, { status: 502 }) : Response.json({ copyName: "file (conflict recovered).docx" });
@@ -165,7 +171,7 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
       await sourceGate;
       return failSource ? new Response(null, { status: 503 }) : new Response(Uint8Array.of(2), { headers: { "X-WOPI-Baseline-Generation": String(generation) } });
     }
-    if (path.endsWith("/join")) return Response.json({ format, initialUpdate: "Aw==", baselineGeneration: generation, canWrite });
+    if (path.endsWith("/join")) return Response.json({ format, initialUpdate: "Aw==", baselineGeneration: generation, canWrite, unsavedEdits: options.unsavedAfterRejoin });
     if (path.endsWith("/events")) {
       return new Response(new ReadableStream<Uint8Array>({
         start(controller) {
@@ -179,13 +185,19 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
       copies.push(new Uint8Array(await new Response(init?.body).arrayBuffer()));
       return recoveryRequest(init?.signal);
     }
+    if (path.endsWith("/structure")) return structureRequest(JSON.parse(String(init?.body)));
+    if (path.endsWith("/structure-ready")) return Response.json({ ready: true });
     if (path.endsWith("/save")) { hostText = serverDoc.getText("body").toString(); return Response.json({ itemVersion: "2" }); }
-    if (path.endsWith("/close")) return closeRequest(init?.signal);
+    if (path.endsWith("/close")) {
+      closeBodies.push(init?.body ? JSON.parse(String(init.body)) : null);
+      return closeRequest(init?.signal);
+    }
     throw new Error(`Unexpected request: ${path}`);
   });
   const config = parseWopiConfig({
     sessionHandle: "same-handle", format, fileName: `file.${format}`, canWrite: options.credentialCanWrite ?? true,
     postMessageOrigin: "https://host.example", userFriendlyName: "Peer", closePostMessage: true, tokenExpiresAt: options.tokenExpiresAt,
+    unsavedEdits: options.unsavedEdits,
   });
   const bridge = new PostMessageBridge({
     parent: { postMessage(message) { messages.push(JSON.parse(message)); } },
@@ -195,7 +207,7 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
   });
   const loaded: Loaded = {
     config, api, bridge, file: { bytes: Uint8Array.of(0), format },
-    join: { format, initialUpdate: Uint8Array.of(1), baselineGeneration: 1, canWrite }, clientId: 7, actions: { views: [] },
+    join: { format, initialUpdate: Uint8Array.of(1), baselineGeneration: 1, canWrite, unsavedEdits: false }, clientId: 7, actions: { views: [] },
   };
   let view!: ReturnType<typeof render>;
   bridge.frameReady();
@@ -203,11 +215,15 @@ async function mount(replaceBeforeAttach = false, format: PreparedFile["format"]
   if (replaceBeforeAttach) { generation = 2; attachGeneration = generation; }
   await act(async () => sockets[0]!.open());
   return {
-    calls, messages, loaded, view, copies,
+    calls, closeBodies, messages, loaded, view, copies,
     endSession() { active = false; },
     failRecovery() { failRecovery = true; },
     get hostText() { return hostText; },
     setCloseRequest(request: typeof closeRequest) { closeRequest = request; },
+    setStructureRequest(request: typeof structureRequest) { structureRequest = request; },
+    send(event: string, data: unknown) {
+      streams.at(-1)!.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    },
     setRecoveryRequest(request: typeof recoveryRequest) { recoveryRequest = request; },
     blockSource() { let release!: () => void; sourceGate = new Promise((resolve) => { release = resolve; }); return release; },
     failSource() { failSource = true; },
@@ -571,7 +587,7 @@ test("permission loss retains unfinished composition and Close after the flush d
   const cancel = globalThis.clearTimeout;
   const deadlines = new Map<ReturnType<typeof setTimeout>, () => void>();
   const timers = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
-    if (delay < 100 || delay > 3000) return schedule(callback, delay);
+    if (delay < 100 || delay > 10_000) return schedule(callback, delay);
     const timer = schedule(() => {}, delay);
     deadlines.set(timer, callback);
     return timer;
@@ -745,7 +761,7 @@ test.each(compositionSaves)("%s %s fails with compositionActive at the deadline 
   const cancel = globalThis.clearTimeout;
   const deadlines = new Map<ReturnType<typeof setTimeout>, () => void>();
   const timers = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
-    if (delay < 100 || delay > 3000) return schedule(callback, delay);
+    if (delay < 100 || delay > 10_000) return schedule(callback, delay);
     const timer = schedule(() => {}, delay);
     deadlines.set(timer, callback);
     return timer;
@@ -1389,7 +1405,7 @@ test.each([false, true])("baseline recovery retains unfinished composition after
   const cancel = globalThis.clearTimeout;
   const deadlines = new Map<ReturnType<typeof setTimeout>, () => void>();
   const timers = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
-    if (delay < 100 || delay > 3000) return schedule(callback, delay);
+    if (delay < 100 || delay > 10_000) return schedule(callback, delay);
     const timer = schedule(() => {}, delay);
     deadlines.set(timer, callback);
     return timer;
@@ -1447,7 +1463,7 @@ test.each(["flush", "serialization", "upload"])("a stalled recovery %s times out
   const cancel = globalThis.clearTimeout;
   const deadlines = new Map<ReturnType<typeof setTimeout>, () => void>();
   const timers = spyOn(globalThis, "setTimeout").mockImplementation(((callback: () => void, delay: number) => {
-    if ((delay < 100 || delay > 3000) && delay !== 10_000) return schedule(callback, delay);
+    if (delay < 100 || delay > 60_000) return schedule(callback, delay);
     const timer = schedule(() => {}, delay);
     deadlines.set(timer, callback);
     return timer;
@@ -1609,6 +1625,305 @@ test("an invalid handle response after the final save completes Close", async ()
   expect(h.messages.filter((message) => message.MessageId === "UI_Close")).toHaveLength(1);
 });
 
+const flushEvents = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+test("a structural edit waits for local edits to reach the server and reopens on the new sheet", async () => {
+  const h = await mount(false, "xlsx");
+  const bodies: unknown[] = [];
+  h.setStructureRequest(async (body) => {
+    bodies.push(body);
+    h.send("rejoinRequired", { reason: "structure" });
+    return Response.json({ applied: true });
+  });
+  hasPendingUpdates = () => true;
+  const ops = [{ type: "addSheet", index: 1, name: "New" }] as const;
+  let edit!: Promise<void>;
+  await act(async () => { edit = mounts[0]!.onStructuralEdit!(ops); await flushEvents(); });
+  expect(bodies).toEqual([]);
+  expect(h.view.container.querySelector("main")!.inert).toBe(true);
+  hasPendingUpdates = () => false;
+  await act(async () => { await edit; await flushEvents(); });
+  expect(bodies).toEqual([{ baselineGeneration: 1, ops: [...ops] }]);
+  expect(mounts).toHaveLength(2);
+  expect(mounts[1]!.workbookPosition!.current).toMatchObject({ sheet: "New", index: 1 });
+  expect(h.copies).toHaveLength(0);
+});
+
+test("a refused structural edit gives the editor back with the reason", async () => {
+  const h = await mount(false, "xlsx");
+  const position = { sheet: "Data", index: 0, selection: { anchor: { row: 1, col: 1 }, focus: { row: 1, col: 1 } } };
+  mounts[0]!.workbookPosition!.current = position;
+  for (const [failure, message] of [
+    [{ kind: "othersBusy" }, /another person is typing/i],
+    [{ kind: "editRefused", message: "Table Amounts would break." }, /Table Amounts would break/],
+  ] as const) {
+    h.setStructureRequest(async () => Response.json({ error: failure }, { status: 409 }));
+    let refused: unknown;
+    await act(async () => {
+      refused = await mounts[0]!.onStructuralEdit!([{ type: "addSheet", index: 1, name: "New" }]).catch((error) => error);
+    });
+    expect(String(refused)).toMatch(message);
+    expect(h.view.container.querySelector("main")!.inert).toBe(false);
+    expect(mounts[0]!.workbookPosition!.current).toBe(position);
+  }
+  expect(mounts).toHaveLength(1);
+});
+
+test("another person's structural edit is announced ready only after local input is sent", async () => {
+  const h = await mount(false, "xlsx");
+  let flushed!: () => void;
+  flush = () => new Promise((resolve) => { flushed = resolve; });
+  await act(async () => { h.send("structurePending", { own: false, attempt: 1 }); await flushEvents(); });
+  expect(h.calls.filter((path) => path.endsWith("/structure-ready"))).toHaveLength(0);
+  await act(async () => { flushed(); await flushEvents(); });
+  expect(h.calls.filter((path) => path.endsWith("/structure-ready"))).toHaveLength(1);
+  expect(h.view.container.querySelector("main")!.inert).toBe(true);
+  await act(async () => { h.send("structureEnded", {}); await flushEvents(); });
+  expect(h.view.container.querySelector("main")!.inert).toBe(false);
+});
+
+test("Close leaves a document that is still loading without saving it", async () => {
+  whenReady = () => new Promise(() => {});
+  flush = () => new Promise(() => {});
+  const h = await mount(false, "xlsx");
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.calls.some((path) => path.endsWith("/save"))).toBe(false);
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+  expect(h.view.getByRole("status").textContent).toBe("Document closed.");
+});
+
+test("Close leaves an editor that stopped, unless the server misses edits", async () => {
+  for (const received of [true, false]) {
+    const h = await mount(false, "xlsx");
+    flush = async () => { throw new Error("stopped"); };
+    acknowledge = received;
+    await act(async () => {
+      mounts.at(-1)!.onChange();
+      mounts.at(-1)!.onLocalUpdate!();
+      publish(Uint8Array.of(0, 0));
+      mounts.at(-1)!.onError(Object.assign(new Error("stopped"), { code: "worker-session-failed" }));
+      await flushEvents();
+    });
+    await act(async () => { await h.loaded.actions.close!().catch(() => {}); });
+    expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(received ? 1 : 0);
+    expect(h.view.queryByText("Document closed.") !== null).toBe(received);
+    h.view.unmount();
+  }
+});
+
+test("Close first warns when an editor stopped after input it may not have turned into an edit", async () => {
+  const h = await mount(false, "xlsx");
+  const main = h.view.container.querySelector("main")!;
+  const stop = () => act(async () => { mounts[0]!.onError(Object.assign(new Error("stopped"), { code: "worker-session-failed" })); await flushEvents(); });
+  main.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  await stop();
+  await act(async () => { await expect(h.loaded.actions.close!()).rejects.toThrow("inputMayBeLost"); });
+  expect(h.view.getByRole("alert").textContent).toMatch(/typed last may not be saved/);
+  expect(h.calls.some((path) => path.endsWith("/close"))).toBe(false);
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+});
+
+test("Close does not warn about input that a save has sent", async () => {
+  const h = await mount(false, "xlsx");
+  h.view.container.querySelector("main")!.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  await act(async () => { await h.loaded.actions.save!(); });
+  await act(async () => { mounts[0]!.onError(Object.assign(new Error("stopped"), { code: "worker-session-failed" })); await flushEvents(); });
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+});
+
+test("an edit made after the server had everything is kept as a copy", async () => {
+  const h = await mount(false, "xlsx");
+  await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops: [{ type: "insertRows", sheet: 0, at: 0, count: 1 }] }); await flushEvents(); });
+  expect(h.calls.filter((path) => path.endsWith("/structure-ready"))).toHaveLength(1);
+  await act(async () => { mounts[0]!.onLocalUpdate!(); publish(Uint8Array.of(0, 0)); await flushEvents(); });
+  await act(async () => { h.send("rejoinRequired", { reason: "structure" }); await flushEvents(); });
+  expect(h.copies).toHaveLength(1);
+  expect(mounts).toHaveLength(2);
+});
+
+test("a reconnection ends the wait for someone else's structural edit", async () => {
+  const h = await mount(false, "xlsx");
+  const main = h.view.container.querySelector("main")!;
+  const cell = { row: 4, col: 0 };
+  mounts[0]!.workbookPosition!.current = { sheet: "Data", index: 0, selection: { anchor: cell, focus: cell } };
+  await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops: [{ type: "insertRows", sheet: 0, at: 0, count: 1 }] }); await flushEvents(); });
+  expect(main.inert).toBe(true);
+  await act(async () => { h.snapshotEvent(true, null); await flushEvents(); });
+  expect(main.inert).toBe(false);
+  // The next one's announcement was missed as well: the kept position is not moved by the wrong edit.
+  await act(async () => { h.send("rejoinRequired", { reason: "structure" }); await flushEvents(); });
+  expect(mounts[1]!.workbookPosition!.current!.selection.focus).toEqual(cell);
+});
+
+test("a structural edit refused because the workbook was reopened says so on the new page", async () => {
+  const h = await mount(false, "xlsx");
+  h.setStructureRequest(async () => {
+    h.send("rejoinRequired", { reason: "sourceChanged" });
+    await flushEvents();
+    return Response.json({ error: { kind: "stale" } }, { status: 409 });
+  });
+  act(() => mounts[0]!.onChange());
+  await act(async () => {
+    await mounts[0]!.onStructuralEdit!([{ type: "addSheet", index: 1, name: "New" }]).catch(() => {});
+    await flushEvents();
+  });
+  expect(mounts).toHaveLength(2);
+  expect(h.messages.filter((message) => message.MessageId === "Doc_ModifiedStatus").map((message) => message.Values.Modified)).toEqual([true, false]);
+  expect(h.copies).toHaveLength(0);
+  expect(h.view.getByRole("alert").textContent).toMatch(/has just changed/);
+});
+
+test("Close works once the edits a failed recovery kept are downloaded", async () => {
+  const h = await mount(false, "xlsx");
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    h.failRecovery();
+    act(() => mounts[0]!.onLocalUpdate!());
+    await act(async () => { h.send("rejoinRequired", { reason: "sourceChanged" }); await flushEvents(); });
+    await expect(h.loaded.actions.close!()).rejects.toThrow(/recovery/i);
+    await act(async () => h.view.getByRole("button", { name: "Download recovered document" }).click());
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(h.view.getByRole("status").textContent).toBe("Document closed.");
+  } finally {
+    click.mockRestore();
+  }
+});
+
+test("a retried recovery reopens the document once the edits are downloaded", async () => {
+  const h = await mount(false, "xlsx");
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    h.failRecovery();
+    act(() => mounts[0]!.onLocalUpdate!());
+    await act(async () => { h.send("rejoinRequired", { reason: "sourceChanged" }); await flushEvents(); });
+    await act(async () => h.view.getByRole("button", { name: "Download recovered document" }).click());
+    await act(async () => { h.view.getByRole("button", { name: "Retry" }).click(); await flushEvents(); });
+    expect(h.copies).toHaveLength(1);
+    expect(mounts).toHaveLength(2);
+  } finally {
+    click.mockRestore();
+  }
+});
+
+test("a rejoin offers the edits the file cannot take", async () => {
+  serialize = async () => Uint8Array.of(5);
+  const h = await mount(false, "xlsx", { unsavedAfterRejoin: true });
+  await act(async () => { h.send("rejoinRequired", { reason: "sourceChanged" }); await flushEvents(); });
+  await act(flushEvents);
+  expect(mounts).toHaveLength(2);
+  expect(h.view.getByRole("alert").textContent).toMatch(/another application/);
+});
+
+test("a file that did not open shows why, with a Close button", async () => {
+  const { FailurePage } = await import("./failure");
+  const messages: string[] = [];
+  const bridge = new PostMessageBridge({
+    parent: { postMessage(message) { messages.push(JSON.parse(message).MessageId); } },
+    addEventListener() {}, removeEventListener() {},
+  }, "https://host.example", { onSave: async () => {}, onClose() {}, onBlurFocus() {}, onGrabFocus() {}, onGetViews: () => [] });
+  const view = render(<FailurePage bridge={bridge} message="Too large." config={{ fileName: "book.xlsx", locale: "fr", postMessageOrigin: "", closeUrl: "" }} />);
+  expect(view.getByRole("alert").textContent).toBe("Too large.");
+  expect(view.container.textContent).toContain("book.xlsx");
+  view.getByRole("button", { name: "Fermer" }).click();
+  expect(messages).toEqual(["UI_Close"]);
+});
+
+test("a page that failed after joining leaves the session before it closes", async () => {
+  const h = await mount(false, "xlsx");
+  h.failSource();
+  await act(async () => { h.send("rejoinRequired", { reason: "sourceChanged" }); await flushEvents(); });
+  await act(flushEvents);
+  expect(h.view.getByRole("alert").textContent).toContain("503");
+  let left!: () => void;
+  h.setCloseRequest(() => new Promise((resolve) => { left = () => resolve(Response.json({ closed: true })); }));
+  const uiClose = () => h.messages.filter((message) => message.MessageId === "UI_Close").length;
+  await act(async () => { h.view.getByRole("button", { name: "Close" }).click(); await flushEvents(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+  expect(uiClose()).toBe(0);
+  await act(async () => { left(); await flushEvents(); });
+  expect(uiClose()).toBe(1);
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.calls.filter((path) => path.endsWith("/close"))).toHaveLength(1);
+  expect(uiClose()).toBe(2);
+});
+
+test("a file taken by another application offers the edits as a download once, and then closes", async () => {
+  const h = await mount(false, "xlsx");
+  const serialized = mock(async () => Uint8Array.of(5));
+  serialize = serialized;
+  const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    act(() => mounts[0]!.onLocalUpdate!());
+    await act(async () => { h.saveFailedEvent(); await flushEvents(); });
+    expect(h.view.queryByRole("button", { name: "Download recovered document" })).toBeNull();
+    await act(async () => { h.send("viewOnly", { reason: "externalChange" }); h.saveFailedEvent(); await flushEvents(); });
+    await act(async () => { h.saveFailedEvent(); await flushEvents(); });
+    expect(serialized).toHaveBeenCalledTimes(1);
+    expect(h.view.getByRole("alert").textContent).toMatch(/another application/);
+    await act(async () => h.view.getByRole("button", { name: "Download recovered document" }).click());
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(h.calls.some((path) => path.endsWith("/close"))).toBe(false);
+    await act(async () => { await h.loaded.actions.close!(); });
+    expect(serialized).toHaveBeenCalledTimes(1);
+    expect(h.closeBodies).toEqual([{ downloaded: { stateVector: "Bw==", deletions: "CA==" } }]);
+  } finally {
+    click.mockRestore();
+  }
+});
+
+test("a session left with edits its file cannot take offers them on opening", async () => {
+  serialize = async () => Uint8Array.of(5);
+  const h = await mount(false, "xlsx", { canWrite: false, unsavedEdits: true, snapshot: { canWrite: false, viewOnlyReason: "externalChange" } });
+  await act(flushEvents);
+  expect(h.view.getByRole("alert").textContent).toMatch(/another application/);
+  await act(async () => { await h.loaded.actions.close!(); });
+  expect(h.closeBodies).toEqual([null]);
+});
+
+test("another person's structural edit waits for a typing pause, then moves the kept position", async () => {
+  const h = await mount(false, "xlsx");
+  const main = h.view.container.querySelector("main")!;
+  const cell = { row: 11, col: 0 };
+  mounts[0]!.workbookPosition!.current = { sheet: "Data", index: 0, selection: { anchor: cell, focus: cell } };
+  const ready = () => h.calls.filter((path) => path.endsWith("/structure-ready")).length;
+  let now = 10_000;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const timers: Array<() => void> = [];
+  const timeout = globalThis.setTimeout;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) =>
+    ms !== undefined && ms > 1000 && ms <= 1500 ? timers.push(run) : timeout(run, ms)) as typeof setTimeout);
+  try {
+    const ops = [{ type: "insertRows", sheet: 0, at: 2, count: 1 }];
+    const press = () => main.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    press();
+    await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops }); await flushEvents(); });
+    now += 1400;
+    press();
+    now += 100;
+    await act(async () => { timers.shift()!(); await flushEvents(); });
+    expect(ready()).toBe(0);
+    expect(main.inert).toBe(false);
+
+    await act(async () => { h.send("structureEnded", {}); await flushEvents(); });
+    now += 1400;
+    await act(async () => { timers.shift()!(); await flushEvents(); });
+    expect(ready()).toBe(0);
+    expect(main.inert).toBe(false);
+
+    await act(async () => { h.send("structurePending", { own: false, attempt: 1, ops }); await flushEvents(); });
+    expect(ready()).toBe(1);
+    expect(main.inert).toBe(true);
+    await act(async () => { h.send("rejoinRequired", { reason: "structure" }); await flushEvents(); });
+    expect(mounts).toHaveLength(2);
+    expect(mounts[1]!.workbookPosition!.current!.selection.focus).toEqual({ row: 12, col: 0 });
+  } finally {
+    clock.mockRestore();
+    timer.mockRestore();
+  }
+});
+
 test("host messages during deferred boot receive normal replies through the window listener", async () => {
   const previousRoot = document.getElementById("root");
   const element = document.createElement("script");
@@ -1618,7 +1933,7 @@ test("host messages during deferred boot receive normal replies through the wind
   document.body.appendChild(element);
   let release!: (value: { bytes: Uint8Array; baselineGeneration: number }) => void;
   const source = spyOn(SessionApi.prototype, "source").mockImplementation(() => new Promise((resolve) => { release = resolve; }));
-  const join = spyOn(SessionApi.prototype, "join").mockResolvedValue({ format: "docx", initialUpdate: Uint8Array.of(0), baselineGeneration: 1, canWrite: true });
+  const join = spyOn(SessionApi.prototype, "join").mockResolvedValue({ format: "docx", initialUpdate: Uint8Array.of(0), baselineGeneration: 1, canWrite: true, unsavedEdits: false });
   const root = { render: mock(() => {}), unmount() {} };
   const createRoot = spyOn(ReactDOMClient, "createRoot").mockReturnValue(root);
   const send = (MessageId: string, Values = {}) => window.dispatchEvent(new MessageEvent("message", {

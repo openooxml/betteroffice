@@ -19,6 +19,8 @@ import {
   type PresentationHandle,
 } from "../../../../packages/pptx/src/wasm/loader";
 
+import type { StructureOp } from "../session/structure";
+
 export type { PresentationHandle, WorkbookHandle, YrsSession };
 
 const ROOT = resolve(import.meta.dir, "../../../..");
@@ -76,6 +78,17 @@ export async function saveDocxReplica(session: YrsSession): Promise<Uint8Array> 
 /** An xlsx replica opened collaboratively on the source bytes. */
 export function openXlsxReplica(bytes: Uint8Array, clientId: number): WorkbookHandle {
   return openWorkbook(bytes.slice(), { collaborative: true, clientId });
+}
+
+/** The workbook bytes after structural edits, which a collaborative workbook refuses. */
+export function applyXlsxStructure(bytes: Uint8Array, ops: StructureOp[]): Uint8Array {
+  const workbook = openWorkbook(bytes.slice());
+  try {
+    workbook.applyOps(ops);
+    return workbook.save();
+  } finally {
+    workbook.dispose();
+  }
 }
 
 /** A pptx replica opened collaboratively on the source bytes. */

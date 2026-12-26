@@ -1845,7 +1845,9 @@ describe("session safety regressions", () => {
       const failed: unknown[] = [];
       session.on("saved", (event) => saved.push(event));
       session.on("saveFailed", (event) => failed.push(event));
-      h.hostClient.checkFileInfo = async () => {
+      const { checkFileInfo } = h.hostClient;
+      h.hostClient.checkFileInfo = async (input) => {
+        if (h.putCount() === 0) return checkFileInfo(input);
         throw new WopiHostError(kind, "post-save check failed", { status: kind === "unauthorized" ? 401 : 500 });
       };
       try {
