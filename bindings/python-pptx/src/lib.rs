@@ -15,7 +15,7 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
 use python_common::{generated_client_id, host_font, map_io_error};
 
 use betteroffice_pptx::{
-    Background, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide,
+    Background, Bullet, CaretAnchor, CommentFlavor, CommentReceipt, CommentSnapshot, ConnectorSide,
     DeckSnapshot, EditCtx, EditError, EditOrigin, EditRequest, Error as CoreError,
     ExportError as CoreExportError, FindRequest, FontPolicy, LineDraft, LineEnd,
     MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MAX_REQUEST_BYTES, ParagraphSnapshot,
@@ -2658,6 +2658,25 @@ impl PyPresentation {
             &paragraphs,
         ))?;
         Ok(PyStory::from_core(&story))
+    }
+
+    fn set_paragraph_bullet(
+        &self,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: &str,
+    ) -> PyResult<PyTextEdit> {
+        let bullet: Option<Bullet> = serde_json::from_str(bullet)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let receipt = self.committed(self.presentation.set_paragraph_bullet(
+            &self.edit_ctx(),
+            story_id,
+            start,
+            end,
+            bullet.as_ref(),
+        ))?;
+        Ok(PyTextEdit::from_core(receipt))
     }
 
     fn set_paragraph_alignment(

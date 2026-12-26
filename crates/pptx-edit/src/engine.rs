@@ -237,6 +237,16 @@ struct FormatTextArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetParagraphBulletArgs {
+    story_id: String,
+    start: u32,
+    end: u32,
+    #[serde(default)]
+    bullet: Option<pptx_parse::Bullet>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetParagraphAlignmentArgs {
     story_id: String,
     start: u32,
@@ -939,6 +949,21 @@ impl Document {
                     args.start,
                     args.end,
                     &args.patch,
+                )
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetParagraphBulletArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_paragraph_bullet(
+                    &local_context(),
+                    &args.story_id,
+                    args.start,
+                    args.end,
+                    args.bullet.as_ref(),
                 )
                 .map_err(message_error)?,
         )

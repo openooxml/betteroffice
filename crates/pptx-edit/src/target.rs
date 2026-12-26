@@ -234,6 +234,7 @@ pub(crate) struct ParagraphView {
     pub start: u32,
     pub end: u32,
     pub alignment: Option<String>,
+    pub bullet_json: Option<String>,
     pub line_breaks: Vec<u32>,
     pub fields: Vec<TextField>,
     pub editable: bool,
@@ -279,6 +280,7 @@ impl<'a> StoryView<'a> {
                 start,
                 end,
                 alignment: paragraph.alignment.clone(),
+                bullet_json: paragraph.bullet_json.clone(),
                 line_breaks,
                 fields,
                 editable,
@@ -1159,7 +1161,11 @@ impl DeckSession {
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str::<pptx_parse::Bullet>(json).ok());
-                        let properties = cascade.properties(index, source.level, authored.as_ref());
+                        let mut properties =
+                            cascade.properties(index, source.level, authored.as_ref());
+                        properties.bullet_font =
+                            crate::paragraph::marker_font(primary, &view.story.id, source)
+                                .or(properties.bullet_font);
                         paragraph.list = effective_list(
                             &mut counters,
                             &properties,

@@ -68,6 +68,7 @@ import type {
   HitTestResult,
   LineDraft,
   ParagraphAlignment,
+  ParagraphBullet,
   PictureDraft,
   PresetShapeDraft,
   Profiled,
@@ -242,6 +243,13 @@ export interface PresentationHandle extends CollaborationReplica {
     end: number,
     alignment: ParagraphAlignment | null
   ): TextReceipt;
+  /** Numbers or bullets every paragraph the range touches; `null` restores the inherited bullet. */
+  setParagraphBullet(
+    storyId: string,
+    start: number,
+    end: number,
+    bullet: ParagraphBullet | null
+  ): TextReceipt;
   insertTableRow(slideId: string, shapeId: string, index: number, position: 'before' | 'after', cells?: readonly string[]): TableReceipt;
   deleteTableRow(slideId: string, shapeId: string, index: number): TableReceipt;
   insertTableColumn(slideId: string, shapeId: string, index: number, position: 'before' | 'after', cells?: readonly string[], width?: 'split' | 'copy'): TableReceipt;
@@ -355,7 +363,7 @@ export class PresentationPeerError extends Error {
 }
 
 const replayMethods = [
-  'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
+  'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
   'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
@@ -1093,6 +1101,12 @@ function openPresentationInternal(
       return jsonWasmCall(
         () =>
           doc.setParagraphAlignmentJson(JSON.stringify({ storyId, start, end, alignment })),
+        true
+      );
+    },
+    setParagraphBullet(storyId, start, end, bullet): TextReceipt {
+      return jsonWasmCall(
+        () => doc.setParagraphBulletJson(JSON.stringify({ storyId, start, end, bullet })),
         true
       );
     },

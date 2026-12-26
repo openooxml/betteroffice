@@ -95,6 +95,16 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
                 ..Default::default()
             },
         },
+        ProposalEdit::SetParagraphBullet {
+            story_id: story_id.clone(),
+            start: 0,
+            end: 5,
+            bullet: Some(pptx_parse::Bullet::AutoNumber {
+                scheme: "arabicPeriod".into(),
+                start_at: 1,
+                restart: false,
+            }),
+        },
         ProposalEdit::SetParagraphAlignment {
             story_id,
             start: 0,

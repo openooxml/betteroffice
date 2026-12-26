@@ -1000,6 +1000,10 @@ pub enum BulletSize {
     Points(f64),
 }
 
+fn first_number() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -1012,11 +1016,21 @@ pub enum Bullet {
     },
     AutoNumber {
         scheme: String,
+        #[serde(default = "first_number")]
         start_at: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         restart: bool,
     },
     None,
+}
+
+/// The font `bullet` brings to a paragraph that is `numbered` or not; `None` keeps the font.
+pub fn changed_marker_font(numbered: bool, bullet: &Bullet) -> Option<&'static str> {
+    match bullet {
+        Bullet::AutoNumber { .. } if !numbered => Some("+mj-lt"),
+        Bullet::Character { .. } if numbered => Some("Arial"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -144,6 +144,8 @@ export type {
   LineEndType,
   Paint,
   ParagraphAlignment,
+  ParagraphBullet,
+  ParagraphNumberScheme,
   ParagraphSnapshot,
   PatternFill,
   PictureDraft,

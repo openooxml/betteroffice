@@ -138,6 +138,7 @@ dataclass attributes use Python snake_case.
 explicit null indices.
 
 Edit objects support `replaceText`, `formatText`, `setParagraphAlignment`,
+`setParagraphBullet`,
 `setStoryParagraphs`, `setShapeRect`, `setShapeFill`, `setShapeStroke`,
 `setShapeAdjust`, `setShapeRotation`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
 `addTextBox`, `addShape`, `addPicture`, `removeShape`, `insertSlide`,

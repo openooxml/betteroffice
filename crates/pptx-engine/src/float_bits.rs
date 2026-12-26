@@ -257,6 +257,8 @@ impl FloatBitsWalk for pptx_edit::ParagraphSnapshot {
             alignment,
             level,
             bullet_json,
+            margin_left,
+            indent,
             runs,
         } = self;
         id.float_bits(out);
@@ -265,6 +267,8 @@ impl FloatBitsWalk for pptx_edit::ParagraphSnapshot {
         alignment.float_bits(out);
         level.float_bits(out);
         bullet_json.float_bits(out);
+        margin_left.float_bits(out);
+        indent.float_bits(out);
         runs.float_bits(out);
     }
 }

@@ -90,6 +90,12 @@ pub struct ParagraphSnapshot {
     pub alignment: Option<String>,
     pub level: u32,
     pub bullet_json: Option<String>,
+    /// The left margin in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_left: Option<i64>,
+    /// The first-line indent in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent: Option<i64>,
     pub runs: Vec<TextRunSnapshot>,
 }
 

@@ -93,6 +93,12 @@ class PptxParagraphAlignmentStep(_Step):
     alignment: Union[str, None]
 
 
+class PptxParagraphBulletStep(_Step):
+    op: Literal["setParagraphBullet"]
+    target: PptxTextTarget
+    bullet: Union[Dict[str, Any], None]
+
+
 class PptxSlideNotesStep(_Step):
     op: Literal["setSlideNotes"]
     target: PptxSlideTarget
@@ -141,6 +147,7 @@ PptxEditStep = Union[
     PptxDeleteTextStep,
     PptxFormatTextStep,
     PptxParagraphAlignmentStep,
+    PptxParagraphBulletStep,
     PptxSlideNotesStep,
     PptxSlideBackgroundStep,
     PptxShapeAdjustStep,

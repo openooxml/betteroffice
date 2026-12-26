@@ -244,6 +244,12 @@ def test_story_paragraphs_alignment_and_delete_break(sample_bytes):
     assert deck.story(story.id).paragraphs[0].alignment == "r"
     deck.set_paragraph_alignment(story.id, 0, 5, None)
     assert deck.story(story.id).paragraphs[0].alignment is None
+    numbered = {"type": "autoNumber", "scheme": "arabicPeriod"}
+    edit = deck.set_paragraph_bullet(story.id, 0, 5, numbered)
+    assert isinstance(edit, bo.TextEdit) and edit.story_id == story.id
+    deck.set_paragraph_bullet(story.id, 0, 5, None)
+    with pytest.raises(ValueError, match="unrecognized numbering scheme"):
+        deck.set_paragraph_bullet(story.id, 0, 5, {**numbered, "scheme": "stars"})
     edit = deck.delete_paragraph_break(story.id, 5)
     assert isinstance(edit, bo.TextEdit) and edit.text == "\n"
     assert deck.story(story.id).text == "FirstSecond"

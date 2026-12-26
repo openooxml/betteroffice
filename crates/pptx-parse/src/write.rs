@@ -15,6 +15,7 @@ use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, c
 use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
     Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
+    changed_marker_font,
 };
 use crate::timing::{drawing_ids, remove_animations};
 use crate::xml::{
@@ -211,6 +212,10 @@ pub struct ParagraphWrite {
     pub alignment: Option<String>,
     pub level: u32,
     pub bullet: Option<Bullet>,
+    /// Replaces the paragraph's `marL`, in EMU.
+    pub margin_left: Option<i64>,
+    /// Replaces the paragraph's `indent`, in EMU.
+    pub indent: Option<i64>,
     pub runs: Vec<RunWrite>,
 }
 
@@ -4281,7 +4286,11 @@ fn apply_paragraph_properties(
     write: &ParagraphWrite,
     prefixes: &Prefixes,
 ) {
-    let needs_properties = write.alignment.is_some() || write.level > 0 || write.bullet.is_some();
+    let needs_properties = write.alignment.is_some()
+        || write.level > 0
+        || write.bullet.is_some()
+        || write.margin_left.is_some()
+        || write.indent.is_some();
     if paragraph.child_mut("pPr").is_none() {
         if !needs_properties {
             return;
@@ -4302,6 +4311,24 @@ fn apply_paragraph_properties(
         properties.set_attribute("lvl", write.level.to_string());
     } else {
         properties.attributes.remove("lvl");
+    }
+    for (name, value) in [("marL", write.margin_left), ("indent", write.indent)] {
+        if let Some(value) = value {
+            properties.set_attribute(name, value.to_string());
+        }
+    }
+    let numbered = properties.child("buAutoNum").is_some();
+    let font = write
+        .bullet
+        .as_ref()
+        .and_then(|bullet| changed_marker_font(numbered, bullet));
+    if font.is_some() {
+        properties.children.retain(|child| {
+            !matches!(
+                child,
+                XmlNode::Element(element) if matches!(element.local_name(), "buFont" | "buFontTx")
+            )
+        });
     }
     properties.children.retain(|child| {
         !matches!(
@@ -4329,7 +4356,9 @@ fn apply_paragraph_properties(
         Some(Bullet::None) => Some(XmlElement::new(prefixes.drawing("buNone"))),
         None => None,
     };
-    if let Some(bullet) = bullet {
+    let font = font
+        .map(|font| XmlElement::new(prefixes.drawing("buFont")).with_attribute("typeface", font));
+    for bullet in font.into_iter().chain(bullet) {
         let position = properties
             .children
             .iter()
@@ -4933,6 +4962,8 @@ mod tests {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: "Ellipse label".to_owned(),
                     properties: RunProperties::default(),
@@ -5498,6 +5529,8 @@ mod tests {
             alignment: None,
             level: 0,
             bullet: None,
+            margin_left: None,
+            indent: None,
             runs: runs
                 .iter()
                 .map(|(text, properties)| RunWrite {
@@ -6084,6 +6117,8 @@ mod tests {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: "Centered".to_owned(),
                     properties: RunProperties::default(),

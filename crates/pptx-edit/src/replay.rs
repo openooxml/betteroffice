@@ -63,6 +63,7 @@ enum Op {
     FormatText(String, u32, u32, TextStylePatch),
     InsertParagraphBreak(String, u32),
     SetParagraphAlignment(String, u32, u32, Option<String>),
+    SetParagraphBullet(String, u32, u32, Option<pptx_parse::Bullet>),
     SetStoryParagraphs(String, Vec<crate::TextParagraphDraft>),
     InsertTableRow(String, String, u32, crate::TableInsertPosition, Vec<String>),
     DeleteTableRow(String, String, u32),
@@ -420,6 +421,10 @@ impl WireOp {
                 let (id, start, end, align) = tuple(a, 4, 4)?;
                 Op::SetParagraphAlignment(id, start, end, align)
             }
+            "setParagraphBullet" => {
+                let (id, start, end, bullet) = tuple(a, 4, 4)?;
+                Op::SetParagraphBullet(id, start, end, bullet)
+            }
             "setStoryParagraphs" => {
                 let (id, paragraphs) = tuple(a, 2, 2)?;
                 Op::SetStoryParagraphs(id, paragraphs)
@@ -664,6 +669,9 @@ impl Op {
             }
             Self::SetParagraphAlignment(id, start, end, align) => {
                 value(session.set_paragraph_alignment(&ctx, id, *start, *end, align.as_deref())?)
+            }
+            Self::SetParagraphBullet(id, start, end, bullet) => {
+                value(session.set_paragraph_bullet(&ctx, id, *start, *end, bullet.as_ref())?)
             }
             Self::SetStoryParagraphs(id, paragraphs) => {
                 value(session.set_story_paragraphs(&ctx, id, paragraphs)?)

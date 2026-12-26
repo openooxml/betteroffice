@@ -142,6 +142,7 @@ test('all_supported_ops_match_across_handles', async () => {
   apply({ method: 'deleteText', args: [story, 0, 1] });
   apply({ method: 'insertParagraphBreak', args: [story, 2] });
   apply({ method: 'setParagraphAlignment', args: [story, 0, 2, 'ctr'] });
+  apply({ method: 'setParagraphBullet', args: [story, 0, 2, { type: 'autoNumber', scheme: 'arabicPeriod', startAt: 3 }] });
   apply({ method: 'addShape', args: [slide, { name: 'Replay shape', geometry: 'roundRect', rect, fill: '#123456' }] });
   apply({ method: 'addLine', args: [slide, { name: 'Replay line', from: { x: 100000, y: 100000 }, to: { x: 900000, y: 500000 }, stroke: { color: '#334155', widthPt: 1.5, dash: 'dash', tailEnd: { type: 'triangle' } } }] });
   const shape = peer.snapshot().slides[0].shapes.find((shape) => shape.name === 'Replay shape')!.id;
@@ -199,7 +200,7 @@ test('all_supported_ops_match_across_handles', async () => {
   expect(peer.snapshot()).toEqual(finalSnapshot);
   expect(peer.save()).toEqual(finalBytes);
   expect([...seen].sort()).toEqual([
-    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
+    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
     'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
     'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
@@ -420,7 +421,7 @@ test('ordinary_mutations_are_refused_on_retained_handles_at_every_stage', async 
   const { worker, identity } = await baseline(fonts());
   const peer = keep(openPresentationPeerDeck(source, identity, fonts()));
   const methods = [
-    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
+    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
     'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'addTextBox', 'addShape', 'addLine', 'addPicture',
     'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',

@@ -99,6 +99,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['replaceText', ['storyId', 'start', 'end', 'text', 'style']],
       ['formatText', ['storyId', 'start', 'end', 'patch']],
       ['setParagraphAlignment', ['storyId', 'start', 'end', 'alignment']],
+      ['setParagraphBullet', ['storyId', 'start', 'end', 'bullet']],
       ['setStoryParagraphs', ['storyId', 'paragraphs']],
       ['setShapeRect', ['slideId', 'shapeId', 'rect']],
       ['setShapeFill', ['slideId', 'shapeId', 'color']],
@@ -177,6 +178,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
           edit.patch = patch;
           steps.push({ op: 'formatText', target, patch });
         } else if (edit.type === 'setParagraphAlignment') steps.push({ op: 'setParagraphAlignment', target, alignment: edit.alignment as 'l' | 'ctr' | 'r' | 'just' | null });
+        else if (edit.type === 'setParagraphBullet') steps.push({ op: 'setParagraphBullet', target, bullet: edit.bullet });
         else return null;
       } else {
         if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'setSlideNotes'].includes(edit.type)) return null;

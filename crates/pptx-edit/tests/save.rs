@@ -5,6 +5,7 @@ use pptx_edit::{
     PresetShapeDraft, ShapeDraft, ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, TextStyle,
     TextStylePatch,
 };
+use pptx_parse::Bullet;
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
@@ -1163,4 +1164,185 @@ fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
             .and_then(|ph| ph.placeholder_type.as_deref()),
         Some("title")
     );
+}
+
+fn text_box(session: &DeckSession, text: &str) -> (String, String) {
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+    let receipt = session
+        .add_text_box(
+            &context(),
+            &slide_id,
+            &ShapeDraft {
+                name: "List".to_owned(),
+                rect: ShapeRect {
+                    x: 914_400,
+                    y: 914_400,
+                    width: 4_572_000,
+                    height: 1_828_800,
+                },
+                text: text.replace('\n', ""),
+                style: TextStyle::default(),
+                text_anchor: None,
+                autofit: None,
+                text_insets: None,
+            },
+        )
+        .unwrap();
+    let story_id = session.snapshot().unwrap().slides[0]
+        .shapes
+        .iter()
+        .find(|shape| shape.id == receipt.shape_id)
+        .unwrap()
+        .text_stories[0]
+        .id
+        .clone();
+    for (index, _) in text.match_indices('\n') {
+        session
+            .insert_paragraph_break(&context(), &story_id, index as u32)
+            .unwrap();
+    }
+    (slide_id, story_id)
+}
+
+fn numbers(start_at: u32) -> Bullet {
+    Bullet::AutoNumber {
+        scheme: "arabicPeriod".to_owned(),
+        start_at,
+        restart: false,
+    }
+}
+
+fn slide_xml(session: &DeckSession) -> String {
+    String::from_utf8(parts(&session.save().unwrap())["ppt/slides/slide1.xml"].clone()).unwrap()
+}
+
+#[test]
+fn a_numbered_list_gets_room_for_its_markers_and_survives_reopen() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One\nTwo\nThree");
+    session
+        .set_paragraph_bullet(&context(), &story_id, 0, 5, Some(&numbers(1)))
+        .unwrap();
+
+    let story = session.story(&story_id).unwrap();
+    assert!(story.paragraphs[0].bullet_json.is_some());
+    assert!(story.paragraphs[1].bullet_json.is_some());
+    assert_eq!(story.paragraphs[2].bullet_json, None);
+    let room = story.paragraphs[0].margin_left.unwrap();
+    assert!(room > 0);
+    assert_eq!(story.paragraphs[0].indent, Some(-room));
+
+    let xml = slide_xml(&session);
+    let properties = format!(
+        "indent=\"-{room}\" marL=\"{room}\"><a:buFont typeface=\"+mj-lt\"/><a:buAutoNum type=\"arabicPeriod\"/></a:pPr>"
+    );
+    assert_eq!(xml.matches(&properties).count(), 2, "{xml}");
+    let reopened = reopen(&session);
+    let snapshot = reopened.snapshot().unwrap();
+    let story = snapshot.slides[0]
+        .shapes
+        .iter()
+        .flat_map(shape_stories)
+        .find(|story| story_text(&snapshot, &story.id).starts_with("One"))
+        .unwrap();
+    assert!(
+        story.paragraphs[1]
+            .bullet_json
+            .as_deref()
+            .unwrap()
+            .contains("arabicPeriod")
+    );
+}
+
+#[test]
+fn enter_continues_a_list_and_undo_takes_it_away() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One");
+    let before = session.story(&story_id).unwrap();
+    session.add_undo_barrier();
+    session
+        .set_paragraph_bullet(&context(), &story_id, 0, 0, Some(&numbers(3)))
+        .unwrap();
+    session.add_undo_barrier();
+    session
+        .insert_paragraph_break(&context(), &story_id, 3)
+        .unwrap();
+    let story = session.story(&story_id).unwrap();
+    assert_eq!(
+        story.paragraphs[0].bullet_json,
+        story.paragraphs[1].bullet_json
+    );
+    assert_eq!(
+        story.paragraphs[0].margin_left,
+        story.paragraphs[1].margin_left
+    );
+    let xml = slide_xml(&session);
+    assert_eq!(
+        xml.matches("<a:buAutoNum startAt=\"3\" type=\"arabicPeriod\"/>")
+            .count(),
+        2,
+        "{}",
+        &xml[xml.find("name=\"List\"").unwrap()..]
+    );
+
+    assert!(session.undo());
+    assert!(session.undo());
+    assert_eq!(session.story(&story_id).unwrap(), before);
+}
+
+#[test]
+fn removing_a_list_restores_the_paragraph() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One\nTwo");
+    let before = slide_xml(&session);
+    for bullet in [None, Some(&Bullet::None)] {
+        session
+            .set_paragraph_bullet(&context(), &story_id, 0, 7, Some(&numbers(1)))
+            .unwrap();
+        session
+            .set_paragraph_bullet(&context(), &story_id, 0, 7, bullet)
+            .unwrap();
+        let paragraph = &session.story(&story_id).unwrap().paragraphs[0];
+        assert_eq!((paragraph.margin_left, paragraph.indent), (None, None));
+        let xml = slide_xml(&session);
+        assert!(!xml.contains("buAutoNum"));
+        assert_eq!(bullet.is_none(), xml == before);
+    }
+}
+
+#[test]
+fn an_invalid_bullet_is_rejected() {
+    let session = open_fixture();
+    let (_, _, story_id) = first_story(&session.snapshot().unwrap());
+    for bullet in [
+        numbers(0),
+        numbers(32_768),
+        Bullet::AutoNumber {
+            scheme: "stars".to_owned(),
+            start_at: 1,
+            restart: false,
+        },
+        Bullet::Character {
+            value: " ".to_owned(),
+        },
+    ] {
+        assert!(matches!(
+            session.set_paragraph_bullet(&context(), &story_id, 0, 0, Some(&bullet)),
+            Err(EditError::InvalidText(_))
+        ));
+    }
+}
+
+#[test]
+fn an_empty_last_paragraph_gets_room_for_its_marker() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One\n");
+    session
+        .set_paragraph_bullet(&context(), &story_id, 4, 4, Some(&numbers(1)))
+        .unwrap();
+    let story = session.story(&story_id).unwrap();
+    assert_eq!(story.paragraphs[0].margin_left, None);
+    let room = story.paragraphs[1].margin_left.unwrap();
+    assert!(room > 0);
+    assert_eq!(story.paragraphs[1].indent, Some(-room));
 }
