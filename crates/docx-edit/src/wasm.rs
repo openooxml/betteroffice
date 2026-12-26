@@ -1790,8 +1790,8 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
-    /// The rows of the table `table_json` ([`TableLocator`]) names that hold one end of a range
-    /// whose other end is elsewhere, so sorting must not move them.
+    /// The rows of the table `table_json` ([`TableLocator`]) names that a range with an end
+    /// in one of them covers beyond that row, so sorting must not move them.
     pub fn table_rows_sharing_ranges(&self, table_json: &str) -> Result<Vec<u32>, JsValue> {
         self.core
             .table_rows_sharing_ranges(table_json)

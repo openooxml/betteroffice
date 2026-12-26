@@ -182,7 +182,7 @@ export type ResidentEngineSession = Pick<
 > & {
   /** Whether a table formats its first row as a header, by its own look or else that of its style. */
   tableHasHeaderRow(table: YrsTableLoc): boolean;
-  /** The rows of a table that hold one end of a bookmark, comment, field or permission whose other end is elsewhere. */
+  /** The rows of a table that a bookmark, comment, field or permission with an end in one of them covers beyond that row. */
   tableRowsSharingRanges(table: YrsTableLoc): number[];
   /** Puts the rows of a table in `order`, their current indexes in the new order. */
   reorderTableRows(table: YrsTableLoc, order: readonly number[]): YrsTableReceipt;

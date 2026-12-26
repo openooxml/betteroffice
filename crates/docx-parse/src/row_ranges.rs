@@ -1,8 +1,8 @@
-//! Ranges that start in one table row and end in another, which moving either row would break.
+//! Ranges that start in one table row and end in another, which reordering their rows would break.
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
+use crate::paragraph_identity::{attribute, tags, unescaped};
 
 const RANGES: [&str; 5] = [
     "bookmark",
@@ -12,17 +12,15 @@ const RANGES: [&str; 5] = [
     "moveToRange",
 ];
 
-/// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold, with one end
-/// of a range whose other end is elsewhere; all of them when an end sits between two rows. A
-/// marker without a counterpart in `xml` is no range. `None` when `xml` cannot be scanned.
+/// The rows, each given by the ordinals in `xml` of the paragraphs its cells hold, that a range
+/// with an end in one of them covers beyond that row, from its first to its last; all of them
+/// when an end sits between two rows. A range around the whole table covers none, and a marker
+/// without a counterpart in `xml` is no range. `None` when `xml` cannot be scanned.
 pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet<usize>> {
-    let row_of: HashMap<usize, usize> = paragraph_occurrences(xml)?
-        .iter()
-        .filter_map(|paragraph| {
-            let row = (rows.iter()).position(|row| row.contains(&paragraph.ordinal))?;
-            Some((paragraph.tag.start, row))
-        })
+    let row_of: HashMap<u32, usize> = (rows.iter().enumerate())
+        .flat_map(|(row, paragraphs)| paragraphs.iter().map(move |ordinal| (*ordinal, row)))
         .collect();
+    let mut ordinals = 0..;
     // The open `w:tbl` and `w:tr` elements, each as whether it is a row and where it starts.
     let mut open: Vec<(bool, usize)> = Vec::new();
     let mut table = None;
@@ -30,11 +28,13 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
     let mut starts: HashMap<(&str, String), Vec<Vec<(bool, usize)>>> = HashMap::new();
     let mut ranges = Vec::new();
     for tag in tags(xml)? {
-        if let Some(&row) = row_of.get(&tag.range.start)
+        if tag.name == "w:p"
+            && !tag.end
+            && let Some(row) = ordinals.next().and_then(|ordinal| row_of.get(&ordinal))
             && let [.., (false, tbl), (true, tr)] = open[..]
         {
             table.get_or_insert(tbl);
-            source_rows.insert(tr, row);
+            source_rows.insert(tr, *row);
         }
         let name = tag.name.strip_prefix("w:").unwrap_or_default();
         if matches!(name, "tbl" | "tr") {
@@ -82,7 +82,8 @@ pub fn rows_sharing_ranges(xml: &str, rows: &[BTreeSet<u32>]) -> Option<BTreeSet
                 .find_map(|(_, element)| source_rows.get(element).copied())
         });
         if start != end {
-            shared.extend(start.into_iter().chain(end));
+            let (start, end) = (start.unwrap_or(0), end.unwrap_or(rows.len() - 1));
+            shared.extend(start.min(end)..=start.max(end));
         }
     }
     Some(shared)
@@ -109,10 +110,27 @@ mod tests {
             let end = format!("<w:{kind}End w:id=\"1\"/>");
             let whole = format!("{start}{end}");
             assert_eq!(shared([&whole, "", ""], ""), [0; 0], "{kind}");
-            assert_eq!(shared([&start, "", &end], ""), [0, 2], "{kind}");
+            assert_eq!(shared([&start, "", &end], ""), [0, 1, 2], "{kind}");
+            assert_eq!(shared(["", &start, &end], ""), [1, 2], "{kind}");
             assert_eq!(shared(["", &end, ""], &start), [0, 1, 2], "{kind}");
             assert_eq!(shared(["", &start, ""], ""), [0; 0], "{kind}");
         }
+    }
+
+    #[test]
+    fn a_range_over_an_edge_of_the_table_covers_the_rows_on_its_side() {
+        let start = "<w:bookmarkStart w:id=\"1\"/>";
+        let end = "<w:bookmarkEnd w:id=\"1\"/>";
+        let rows = [[1], [2], [3]].map(BTreeSet::from);
+        let found = |before: &str, inside: &str, after: &str| {
+            let xml = format!(
+                "<w:p>{before}</w:p><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr><w:tr><w:tc><w:p>{inside}</w:p></w:tc></w:tr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p>{after}</w:p>"
+            );
+            rows_sharing_ranges(&xml, &rows).unwrap()
+        };
+        assert_eq!(found(start, end, ""), BTreeSet::from([0, 1]));
+        assert_eq!(found("", start, end), BTreeSet::from([1, 2]));
+        assert_eq!(found(start, "", end), BTreeSet::new());
     }
 
     #[test]

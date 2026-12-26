@@ -2117,8 +2117,8 @@ impl EditingDoc {
         ))
     }
 
-    /// The rows of `locator`'s table that hold one end of a bookmark, comment, field or
-    /// permission whose other end is elsewhere, and all rows when an end sits between two rows.
+    /// The rows of `locator`'s table that a bookmark, comment, field or permission with an end in
+    /// one of them covers beyond that row, and all rows when an end sits between two rows.
     /// Read from the source package, so ranges made since it was opened do not count.
     pub fn table_rows_sharing_ranges(&self, locator: &TableLocator) -> OpResult<Vec<u32>> {
         let txn = self.yrs_doc().transact();

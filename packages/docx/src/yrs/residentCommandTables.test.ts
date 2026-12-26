@@ -726,16 +726,29 @@ test.each(RANGES)('a_%s_over_two_rows_keeps_them_from_being_sorted', async (_, s
   expect(firstColumn(arm).slice(1)).toEqual(['b', 'a']);
   expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [2, 1, 0])).toThrow('share a range');
 
-  // Neither end moves with the first row as a header and the last one already in place.
-  const inside = await inCell('b', table([ranged(start, 'x', ''), cell('b'), cell('a'), ranged('', 'c', end)], 1) + paragraph('After'));
-  expect(sortBy(inside, { keys }).status).toBe('applied');
-  expect(firstColumn(inside).slice(1)).toEqual(['a', 'b', 'c']);
+  // Rows 1 and 3 stay, but row 2 would leave the range between them.
+  const crossed = await inCell('d', table([cell('c'), ranged(start, 'b', ''), cell('a'), ranged('', 'd', end), cell('e')], 1) + paragraph('After'));
+  expect(sortBy(crossed, { keys, header: false })).toMatchObject({ status: 'refused', reason: 'range-across-rows' });
+  expect(() => crossed.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [2, 1, 0, 3, 4])).toThrow('share a range');
+
+  // The rows outside the range can be sorted.
+  const beside = await inCell('b', table([ranged(start, 'x', ''), ranged('', 'y', end), cell('b'), cell('a')], 1) + paragraph('After'));
+  selectCells(beside, [2, 0], [3, 0]);
+  expect(sortBy(beside, { keys, header: false, rows: 'selected' }).status).toBe('applied');
+  expect(firstColumn(beside).slice(2)).toEqual(['a', 'b']);
 }, TIMEOUT);
 
 test.each(RANGES)('a_%s_within_a_row_does_not_keep_it_from_being_sorted', async (_, start, end) => {
   const arm = await inCell('b', table([ranged(start, 'c', end), cell('b'), cell('a')], 1) + paragraph('After'));
   expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
   expect(payload(arm)!.rows.map((row) => arm.engine.paragraphs(row.cells[0]!.story)[0]!.text.replace('\ufffc', ''))).toEqual(['a', 'b', expect.any(String)]);
+}, TIMEOUT);
+
+test.each(RANGES)('a_%s_around_the_table_does_not_keep_it_from_being_sorted', async (_, start, end) => {
+  const outside = (marker: string) => `<w:p>${marker}</w:p>`;
+  const arm = await inCell('b', outside(start) + table([cell('c'), cell('b'), cell('a')], 1) + outside(end));
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  expect(firstColumn(arm)).toEqual(['a', 'b', 'c']);
 }, TIMEOUT);
 
 test('a_bookmark_between_rows_keeps_the_table_from_being_sorted', async () => {

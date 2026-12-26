@@ -1501,8 +1501,8 @@ export class EditSession {
      */
     table_payload(story: string, table_index: number): string | undefined;
     /**
-     * The rows of the table `table_json` ([`TableLocator`]) names that hold one end of a range
-     * whose other end is elsewhere, so sorting must not move them.
+     * The rows of the table `table_json` ([`TableLocator`]) names that a range with an end
+     * in one of them covers beyond that row, so sorting must not move them.
      */
     table_rows_sharing_ranges(table_json: string): Uint32Array;
     take_base_latin_miss(): boolean;
