@@ -17,6 +17,7 @@ pub use vector::{
     text_fragments, z_order,
 };
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use thiserror::Error;
@@ -30,9 +31,31 @@ const MAX_RECURSION_DEPTH: usize = 64;
 struct LayoutCache {
     fonts: HashMap<String, [Option<Option<LayoutFace>>; 4]>,
     advances: HashMap<(Option<ooxml_text::FontId>, u32, char), f32>,
+    /// Evaluated transform cells per `(shape id, cell slot)`. The scene
+    /// transforms, bounds and layout passes each read the same cells, and
+    /// every read would otherwise re-parse the formula and run a fresh
+    /// evaluation engine.
+    cells: RefCell<HashMap<(u32, usize), Option<f64>>>,
     /// the page's ShapeSheet, resolved once per page instead of once per
     /// dimension and route-style lookup.
     page_sheet: Option<ResolvedShape>,
+}
+
+/// Slot for the shape cells layout reads repeatedly; other names bypass the
+/// cache.
+fn cached_cell_index(name: &str) -> Option<usize> {
+    Some(match name {
+        "Width" => 0,
+        "Height" => 1,
+        "PinX" => 2,
+        "PinY" => 3,
+        "LocPinX" => 4,
+        "LocPinY" => 5,
+        "Angle" => 6,
+        "FlipX" => 7,
+        "FlipY" => 8,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -622,9 +645,6 @@ impl Renderer {
             }
         };
         let connectivity = resolver.resolve_page_connectivity_with(page_part, shapes)?;
-        let transforms = vsdx_resolve::scene_transforms(page, shapes, |id, shape, name| {
-            evaluated(package, references.as_ref(), shape, id, name)
-        });
         let Some(page_sheet) = resolve_page_sheet(&resolver, package, page_part) else {
             return Err(RenderError::PageDimensions(
                 "PageHeight is unavailable".into(),
@@ -661,6 +681,9 @@ impl Renderer {
             page_sheet: Some(page_sheet),
             ..LayoutCache::default()
         };
+        let transforms = vsdx_resolve::scene_transforms(page, shapes, |id, shape, name| {
+            evaluated(package, references.as_ref(), shape, id, name, &cache)
+        });
         let layers = self.effective_page_layers(package, page_part);
         let page_shadow = shadow::page_shadow(&resolver, package, page_part);
         let context = shadow::ShadowContext {
@@ -714,8 +737,9 @@ impl Renderer {
             resolve_master_shape_tree(&resolver, sheet, shape, &mut shapes)?;
         }
         let connectivity = vsdx_resolve::PageConnectivity::default();
+        let mut cache = LayoutCache::default();
         let transforms = vsdx_resolve::scene_transforms(sheet, &shapes, |id, shape, name| {
-            evaluated(package, None, shape, id, name)
+            evaluated(package, None, shape, id, name, &cache)
         });
         let sheet_dims = package.master_sheets.get(&master_id);
         let master_width =
@@ -749,7 +773,6 @@ impl Renderer {
             jump_overrides: Vec::new(),
             connectors: Vec::new(),
         };
-        let mut cache = LayoutCache::default();
         let layers: &[vsdx_resolve::PageLayer] = &[];
         let master_shadow = shadow::PageShadow::default();
         let context = shadow::ShadowContext {
@@ -866,7 +889,7 @@ impl Renderer {
             return self.placeholder_at(
                 id,
                 z_order,
-                bounds(package, references, resolved, shape.id)
+                bounds(package, references, resolved, shape.id, cache)
                     .filter(|bounds| bounds_finite(*bounds))
                     .unwrap_or_default(),
                 state,
@@ -912,9 +935,10 @@ impl Renderer {
                 context,
                 state,
                 transforms,
+                cache,
             );
         }
-        let Some(bounds) = bounds(package, references, resolved, shape.id) else {
+        let Some(bounds) = bounds(package, references, resolved, shape.id, cache) else {
             return self.placeholder(page_part, shape, state, "unresolvable transform");
         };
         let Some(transform) = transforms.get(&shape.id) else {
@@ -938,10 +962,10 @@ impl Renderer {
         });
         let flips = (
             flips.0
-                ^ evaluated(package, references, resolved, shape.id, "FlipX")
+                ^ evaluated(package, references, resolved, shape.id, "FlipX", cache)
                     .is_some_and(|value| value != 0.0),
             flips.1
-                ^ evaluated(package, references, resolved, shape.id, "FlipY")
+                ^ evaluated(package, references, resolved, shape.id, "FlipY", cache)
                     .is_some_and(|value| value != 0.0),
         );
         let child_shapes = shape.shapes().collect::<Vec<_>>();
@@ -1148,6 +1172,7 @@ impl Renderer {
         context: &shadow::ShadowContext<'_>,
         state: &mut State,
         transforms: &BTreeMap<u32, SceneTransform>,
+        cache: &LayoutCache,
     ) -> Result<(), RenderError> {
         let visible = sections.iter().filter(|section| !section.controls.no_show);
         if !sections.is_empty() && visible.clone().next().is_none() {
@@ -1215,7 +1240,7 @@ impl Renderer {
         );
         let style = connector_route_style(package, page_sheet, resolved);
         let path = connector_geometry(
-            package, references, resolved, shape.id, transforms, begin, end,
+            package, references, resolved, shape.id, transforms, begin, end, cache,
         )
         .unwrap_or_else(|| connector_route(begin, end, style));
         let shade = shadow::resolve(package, references, resolved, shape.id, context);
@@ -1244,7 +1269,9 @@ impl Renderer {
             id,
             begin: connector_glue(connector, vsdx_resolve::ConnectorEndpoint::Begin),
             end: connector_glue(connector, vsdx_resolve::ConnectorEndpoint::End),
-            routable: connector_routable(package, references, resolved, shape.id, transforms),
+            routable: connector_routable(
+                package, references, resolved, shape.id, transforms, cache,
+            ),
         });
         Ok(())
     }
@@ -1672,15 +1699,17 @@ fn connector_routable(
     resolved: &ResolvedShape,
     shape_id: u32,
     transforms: &BTreeMap<u32, SceneTransform>,
+    cache: &LayoutCache,
 ) -> bool {
     transforms.contains_key(&shape_id)
-        && bounds(package, references, resolved, shape_id).is_some_and(|size| {
+        && bounds(package, references, resolved, shape_id, cache).is_some_and(|size| {
             [size.width, size.height].into_iter().all(f64::is_finite)
                 && size.width != 0.0
                 && size.height != 0.0
         })
 }
 /// Filed connector waypoints in scene space, or nothing when the file route is unusable.
+#[allow(clippy::too_many_arguments)]
 fn connector_geometry(
     package: &VsdxPackage,
     references: Option<&PageShapeReferences>,
@@ -1689,9 +1718,10 @@ fn connector_geometry(
     transforms: &BTreeMap<u32, SceneTransform>,
     begin: ScenePoint,
     end: ScenePoint,
+    cache: &LayoutCache,
 ) -> Option<Vec<ooxml_drawingml::GeometryPathCommand>> {
     let transform = transforms.get(&shape_id)?;
-    let size = bounds(package, references, resolved, shape_id)?;
+    let size = bounds(package, references, resolved, shape_id, cache)?;
     if ![size.width, size.height].into_iter().all(f64::is_finite) {
         return None;
     }
@@ -1933,8 +1963,9 @@ fn bounds(
     references: Option<&PageShapeReferences>,
     shape: &ResolvedShape,
     shape_id: u32,
+    cache: &LayoutCache,
 ) -> Option<Bounds> {
-    let value = |name| evaluated(package, references, shape, shape_id, name);
+    let value = |name| evaluated(package, references, shape, shape_id, name, cache);
     let width = value("Width")?;
     let height = value("Height")?;
     let pin_x = value("PinX")?;
@@ -1952,6 +1983,27 @@ fn bounds(
     })
 }
 fn evaluated(
+    package: &VsdxPackage,
+    references: Option<&PageShapeReferences>,
+    shape: &ResolvedShape,
+    shape_id: u32,
+    name: &str,
+    cache: &LayoutCache,
+) -> Option<f64> {
+    let slot = cached_cell_index(name);
+    if let Some(slot) = slot
+        && let Some(cached) = cache.cells.borrow().get(&(shape_id, slot))
+    {
+        return *cached;
+    }
+    let value = evaluate_shape_cell(package, references, shape, shape_id, name);
+    if let Some(slot) = slot {
+        cache.cells.borrow_mut().insert((shape_id, slot), value);
+    }
+    value
+}
+
+fn evaluate_shape_cell(
     package: &VsdxPackage,
     references: Option<&PageShapeReferences>,
     shape: &ResolvedShape,
