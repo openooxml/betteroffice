@@ -2854,7 +2854,7 @@ fn placed_runs(
     start: u32,
     story: &TextRef,
     txn: &impl ReadTxn,
-    listed: bool,
+    seed: Option<(&crate::seed::SourceMetadata, &str)>,
 ) -> Vec<(u32, u32, Vec<Option<Any>>)> {
     let mut recorded = String::new();
     let mut runs = Vec::new();
@@ -2899,9 +2899,10 @@ fn placed_runs(
     let length = crate::ops::utf16_len(&live);
     // Seeded characters precede the pilcrow in the original Yrs clock. Their ids distinguish
     // repeated text, including identical letters inserted on both sides of a run.
-    let mark = (!listed)
-        .then(|| story.sticky_index(txn, start + length, Assoc::After))
-        .flatten()
+    // A split creates a new pilcrow. Only the original mark can locate the seeded runs.
+    let mark = seed
+        .filter(|(source, id)| source.is_seeded_paragraph(txn, story, id, start + length))
+        .and_then(|_| story.sticky_index(txn, start + length, Assoc::After))
         .and_then(|index| index.id().copied())
         .and_then(|id| Some((id.client, id.clock.checked_sub(offset)?)));
     let mut matches = Vec::new();
@@ -2926,7 +2927,8 @@ fn placed_runs(
             }
             at += len;
         }
-    } else {
+    }
+    if matches.is_empty() {
         use ooxml_diff::{DiffKind, DiffLimits, LimitFallback, diff_tokens};
         let old: Vec<_> = recorded.chars().collect();
         let new: Vec<_> = live.chars().collect();
@@ -3057,7 +3059,8 @@ pub(super) fn keep_rejected_run_formatting(
             })
     };
     let start = chunks.first().map_or(0, |chunk| chunk.start);
-    let placed = placed_runs(runs.as_ref(), chunks, start, story, txn, listed);
+    let seed = (!listed).then_some((source, story_id));
+    let placed = placed_runs(runs.as_ref(), chunks, start, story, txn, seed);
     let mut list = Vec::new();
     for chunk in chunks {
         let earlier = rejected(chunk);
@@ -3135,7 +3138,8 @@ fn restore_run_styles(
     (boundaries, listed): (Option<&Any>, bool),
     start: u32,
 ) {
-    let placed = placed_runs(boundaries, chunks, start, story, txn, listed);
+    let seed = (!listed).then_some((rebase.source, rebase.story_id));
+    let placed = placed_runs(boundaries, chunks, start, story, txn, seed);
     for chunk in chunks {
         if !carries_run_formatting(chunk, &*txn) {
             continue;

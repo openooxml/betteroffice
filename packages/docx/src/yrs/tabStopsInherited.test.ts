@@ -388,6 +388,16 @@ it.each([
   await expectSame(session, ENTRY, direct(left + a) + run('', b) + direct(c + right));
 });
 
+it('restores inherited formatting before a paragraph split', async () => {
+  const prefix = run('<w:b/>', 'a') + run('', 'b') + run('<w:b/>', 'c');
+  const { session } = await open(fixture(LEAD + tracked(ENTRY), prefix + run('', 'd')));
+  session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 3 });
+  session.rejectChange(PARAGRAPH);
+  const expected = blocks((await open(fixture(ENTRY, prefix))).session)[0];
+  expect(blocks(session)[0]).toEqual(expected);
+  expect(blocks(await reopen(session))[0]).toEqual(expected);
+});
+
 it('rejecting a change from the file and a later suggestion brings back the first style', async () => {
   const runs = run('<w:b/>') + run('');
   const { session } = await open(fixture(LEAD + tracked(ENTRY), runs));
