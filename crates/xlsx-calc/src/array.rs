@@ -14,7 +14,7 @@ use crate::eval::{
     evaluate, normalize_provider_value, num, text, to_bool, to_text,
 };
 use crate::functions::Func;
-use crate::functions::lookups::{comparable, exact_hit};
+use crate::functions::lookups::{comparable, exact_hit, lookup_pattern, pattern_hit};
 use crate::parser::Expr;
 
 #[cfg(test)]
@@ -65,6 +65,11 @@ impl Array {
             return Err(ErrorValue::Num);
         }
         Ok(Self { rows, cols, values })
+    }
+
+    /// whether it is one row or one column.
+    pub(crate) fn is_line(&self) -> bool {
+        self.rows == 1 || self.cols == 1
     }
 
     pub fn rows(&self) -> usize {
@@ -2276,17 +2281,20 @@ fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
 fn match_position(data: &Array, target: &CellValue, kind: f64) -> (Option<usize>, usize) {
     let mut best = None;
     let mut visits = 0;
+    let pattern = lookup_pattern(target).filter(|_| kind == 0.0 && data.is_line());
     for (position, value) in data.values.iter().enumerate() {
         visits += 1;
         step();
         if kind != 0.0 && !comparable(value, target) {
             continue;
         }
-        let ordering = cmp_values(value, target);
         let hit = match kind {
-            0.0 => ordering == std::cmp::Ordering::Equal,
-            k if k > 0.0 => ordering != std::cmp::Ordering::Greater,
-            _ => ordering != std::cmp::Ordering::Less,
+            0.0 => match pattern {
+                Some(pattern) => pattern_hit(value, pattern),
+                None => exact_hit(value, target, false),
+            },
+            k if k > 0.0 => cmp_values(value, target) != std::cmp::Ordering::Greater,
+            _ => cmp_values(value, target) != std::cmp::Ordering::Less,
         };
         if !hit {
             // an ordered search reads the data as sorted and ends where it
@@ -2339,8 +2347,8 @@ pub(crate) fn lookup_position<'v>(
     let reverse = search < 0.0;
     // a wildcard describes text: a number or boolean is looked up exactly
     let pattern = match key {
-        CellValue::Text { value } if mode == 2.0 => Some(value.to_lowercase()),
-        CellValue::Empty if mode == 2.0 => Some(String::new()),
+        CellValue::Text { value } if mode == 2.0 => Some(value.as_str()),
+        CellValue::Empty if mode == 2.0 => Some(""),
         CellValue::Error { .. } if mode == 2.0 => return Ok((None, count)),
         _ => None,
     };
@@ -2369,7 +2377,7 @@ pub(crate) fn lookup_position<'v>(
                 step();
                 let hit = match value(position(visited))?.as_ref() {
                     CellValue::Text { value } => {
-                        crate::functions::criteria::wildcard_match(pattern, &value.to_lowercase())
+                        crate::functions::criteria::wildcard_match(pattern, value)
                     }
                     value => pattern.is_empty() && blank(value),
                 };

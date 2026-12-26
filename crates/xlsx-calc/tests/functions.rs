@@ -335,7 +335,7 @@ fn math_functions() {
         ("AGGREGATE(14, 6, A1:A5, 2)", n(40.0)),
         ("AGGREGATE(12, 6, A1:A5)", n(30.0)),
         ("AGGREGATE(7, 6, A1:A5)", n(15.811388300841896)),
-        ("XMATCH(30, A1:A5, 2)", e(ErrorValue::Value)),
+        ("XMATCH(30, A1:A5, 2)", n(3.0)),
         ("XMATCH(30, A1:A5, 0, 3)", e(ErrorValue::Value)),
         ("INDIRECT(\"A1\", 1/0)", e(ErrorValue::Div0)),
         ("SERIESSUM(2, 0, 1, B1:B5)", e(ErrorValue::Value)),
