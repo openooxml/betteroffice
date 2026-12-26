@@ -15,6 +15,7 @@ use crate::TableSpec;
 use crate::array::{Binding, evaluate_array};
 use crate::deps::{mentions_workbook_index, names_other_workbook, reads_other_workbook};
 use crate::fmath;
+use crate::functions::Func;
 use crate::functions::criteria_index::CriteriaCache;
 use crate::graph::{DepGraph, formula_source};
 use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
@@ -923,6 +924,16 @@ pub(crate) fn evaluate_cell_formula(
     ctx: &EvalContext<'_>,
     source: Option<&str>,
 ) -> CellValue {
+    if let Expr::FuncCall {
+        func: Some(func),
+        args,
+        ..
+    } = expr
+        && ctx.array_depth.get() == 0
+        && let Some(value) = call_over_constants(func, args, ctx)
+    {
+        return value;
+    }
     let Expr::Binary {
         op: op @ (BinaryOp::Add | BinaryOp::Sub),
         lhs,
@@ -948,6 +959,59 @@ pub(crate) fn evaluate_cell_formula(
             result
         })
     })
+}
+
+/// MMULT, SERIESSUM and INDEX read a written array constant whole when the call
+/// is all the cell holds. `None` leaves every other shape to [`evaluate`].
+fn call_over_constants(func: &Func, args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
+    fn single(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::Ref { .. } => true,
+            Expr::Unary { expr, .. } | Expr::Percent(expr) => single(expr),
+            Expr::Binary { lhs, rhs, .. } => single(lhs) && single(rhs),
+            _ => false,
+        }
+    }
+    fn written(expr: &Expr) -> bool {
+        match expr {
+            Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) => true,
+            Expr::Unary { expr, .. } => matches!(**expr, Expr::Number(_)),
+            _ => false,
+        }
+    }
+    fn constant(expr: &Expr) -> bool {
+        matches!(expr, Expr::ArrayLiteral { values, .. } if values.iter().all(written))
+    }
+    fn read(expr: &Expr) -> bool {
+        constant(expr) || matches!(expr, Expr::Range { .. }) || single(expr)
+    }
+    match (func, args) {
+        (Func::Mmult, [left, right])
+            if (constant(left) || constant(right)) && read(left) && read(right) =>
+        {
+            Some(crate::functions::math::mmult_over_constants(args, ctx))
+        }
+        (Func::SeriesSum, [x, n, m, coefficients])
+            if constant(coefficients) && [x, n, m].into_iter().all(single) =>
+        {
+            Some(crate::functions::math::seriessum_over_constants(args, ctx))
+        }
+        (Func::Index, [source, places @ ..]) if constant(source) && places.iter().all(single) => {
+            let unsupported = ctx.unsupported_checkpoint();
+            let mut picked = vec![source.clone()];
+            for place in places {
+                match evaluate(place, ctx) {
+                    CellValue::Number { value } if value >= 1.0 => picked.push(Expr::Number(value)),
+                    _ => {
+                        ctx.handle_unsupported_since(unsupported);
+                        return None;
+                    }
+                }
+            }
+            Some(evaluate_array(&Expr::func_call("INDEX", picked), ctx).into_scalar())
+        }
+        _ => None,
+    }
 }
 
 /// evaluate an expression against a cell provider.

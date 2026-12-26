@@ -1401,14 +1401,25 @@ mod streamed {
 /// `rows(array2)` and any non-numeric operand cell is `#VALUE!`. a cell holds
 /// one value, so this is the top-left element excel caches in the anchor.
 pub(crate) fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    mmult_read(args, |arg| matrix(arg, ctx))
+}
+
+/// MMULT whose written array constants are read whole.
+pub(crate) fn mmult_over_constants(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    mmult_read(args, |arg| {
+        constant_matrix(arg, ctx).unwrap_or_else(|| matrix(arg, ctx))
+    })
+}
+
+fn mmult_read(args: &[Expr], read: impl Fn(&Expr) -> Result<Matrix, ErrorValue>) -> CellValue {
     if args.len() != 2 {
         return err(ErrorValue::Value);
     }
-    let left = match matrix(&args[0], ctx) {
+    let left = match read(&args[0]) {
         Ok(m) => m,
         Err(e) => return err(e),
     };
-    let right = match matrix(&args[1], ctx) {
+    let right = match read(&args[1]) {
         Ok(m) => m,
         Err(e) => return err(e),
     };
@@ -1427,6 +1438,27 @@ struct Matrix {
     rows: usize,
     cols: usize,
     values: Vec<f64>,
+}
+
+/// the numbers of a written array constant, `None` for any other argument; an
+/// element that is not a number is `#VALUE!`.
+fn constant_matrix(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Result<Matrix, ErrorValue>> {
+    let Expr::ArrayLiteral { cols, values } = arg else {
+        return None;
+    };
+    let mut numbers = Vec::with_capacity(values.len());
+    for value in values {
+        match evaluate(value, ctx) {
+            CellValue::Number { value } => numbers.push(value),
+            CellValue::Error { value } => return Some(Err(value)),
+            _ => return Some(Err(ErrorValue::Value)),
+        }
+    }
+    Some(Ok(Matrix {
+        rows: values.len() / cols,
+        cols: *cols,
+        values: numbers,
+    }))
 }
 
 /// read an argument as a numeric rectangle; a non-reference is 1x1 and any
@@ -1613,6 +1645,24 @@ pub(crate) fn quotient(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 
 /// SERIESSUM(x, n, m, coefficients): sum of `a_i * x^(n + (i-1) * m)`.
 pub(crate) fn seriessum(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    seriessum_read(args, ctx, |arg| {
+        strict_numbers(std::slice::from_ref(arg), ctx)
+    })
+}
+
+/// SERIESSUM whose written coefficients are read whole.
+pub(crate) fn seriessum_over_constants(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    seriessum_read(args, ctx, |arg| match constant_matrix(arg, ctx) {
+        Some(matrix) => matrix.map(|matrix| matrix.values),
+        None => strict_numbers(std::slice::from_ref(arg), ctx),
+    })
+}
+
+fn seriessum_read(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    read: impl FnOnce(&Expr) -> Result<Vec<f64>, ErrorValue>,
+) -> CellValue {
     if args.len() != 4 {
         return err(ErrorValue::Value);
     }
@@ -1626,7 +1676,7 @@ pub(crate) fn seriessum(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     };
     // a non-numeric coefficient is #VALUE!, not a term to skip: dropping one
     // would shift every later power
-    let coefficients = match strict_numbers(&args[3..], ctx) {
+    let coefficients = match read(&args[3]) {
         Ok(c) => c,
         Err(e) => return err(e),
     };
