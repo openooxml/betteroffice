@@ -4257,74 +4257,95 @@ fn cell_content_widths(
     Some((minimum + padding, maximum + padding))
 }
 
+/// The narrowest and the widest width of a nested table that keeps its own widths. Neither depends
+/// on the column it is in now, so fitting that column twice gives the same width.
+fn nested_table_widths(
+    table: &TableBlock,
+    content_width: f64,
+    config: &MeasurementConfig,
+) -> Result<(f64, f64), String> {
+    if table.width_type.as_deref() == Some("pct")
+        && let Some(columns) = content_fitted_column_widths(table, content_width, config)?
+    {
+        let width = columns.iter().sum();
+        return Ok((width, width));
+    }
+    let mut table = table.clone();
+    let widest = measure_table(&mut table, content_width, config)?.total_width;
+    let narrowest = measure_table(&mut table, 1.0, config)?.total_width;
+    Ok((narrowest.min(widest), widest))
+}
+
 /// The narrowest and the widest useful width of a cell whose content intrinsic sizing can't tell.
+/// `height` is what the rows of the cell state, which a rotated cell's lines run along.
 fn measured_cell_widths(
     cell: &crate::types::TableCell,
-    extent: &TableCellExtent,
+    height: Option<f64>,
     content_width: f64,
     config: &MeasurementConfig,
 ) -> Result<(f64, f64), String> {
     let padding = cell_horizontal_padding(cell);
-    let budget = (content_width - padding).max(1.0);
     if is_rotated(cell) {
-        let lines: f64 = extent.blocks.iter().map(extent_height).sum();
+        let margins = cell
+            .padding
+            .as_ref()
+            .map_or(0.0, |padding| padding.top + padding.bottom);
+        let length = (height.unwrap_or(content_width) - margins).max(1.0);
+        let mut lines = 0.0;
+        for block in &mut cell.blocks.clone() {
+            let context = ParagraphMeasureContext::TABLE_CELL;
+            lines += extent_height(&measure_block_with_context(block, length, config, context)?);
+        }
         return Ok((lines + padding, lines + padding));
     }
+    let budget = (content_width - padding).max(1.0);
     let mut minimum = 0.0_f64;
     let mut maximum = 0.0_f64;
-    for (block, extent) in cell.blocks.iter().zip(&extent.blocks) {
-        let width = match (block, extent) {
-            (LayoutBlock::Paragraph(paragraph), _) => {
+    for block in &cell.blocks {
+        let (narrowest, widest) = match block {
+            LayoutBlock::Paragraph(paragraph) => {
                 let text = paragraph_content_width(paragraph, budget, config)?;
                 let word = crate::typed_measure::min_content_width(paragraph, budget, config);
-                minimum = minimum.max(word.unwrap_or(text));
-                maximum = maximum.max(text);
-                paragraph
+                let floating = paragraph
                     .runs
                     .iter()
                     .filter_map(|run| match run {
                         Run::Image(image) if floating_image_run(image) => Some(image.width),
                         _ => None,
                     })
-                    .fold(0.0, f64::max)
+                    .fold(0.0, f64::max);
+                (word.unwrap_or(text).max(floating), text.max(floating))
             }
-            (LayoutBlock::Table(table), BlockExtent::Table(extent)) => {
-                let width = if table.width_type.as_deref() == Some("pct") {
-                    content_fitted_column_widths(table, extent, budget, config)?
-                        .iter()
-                        .sum()
-                } else {
-                    extent.total_width
-                };
-                width + table.indent.unwrap_or(0.0).max(0.0)
+            LayoutBlock::Table(table) => {
+                let (narrowest, widest) = nested_table_widths(table, budget, config)?;
+                let indent = table.indent.unwrap_or(0.0).max(0.0);
+                (narrowest + indent, widest + indent)
             }
-            (LayoutBlock::Image(image), _) => image.width,
-            (LayoutBlock::Shape(shape), _) if !anchored_shape(shape) => shape.width,
-            (LayoutBlock::Chart(chart), _) => chart.width,
-            (LayoutBlock::TextBox(text_box), _) => text_box.width,
-            _ => 0.0,
+            LayoutBlock::Image(image) => (image.width, image.width),
+            LayoutBlock::Shape(shape) if !anchored_shape(shape) => (shape.width, shape.width),
+            LayoutBlock::Chart(chart) => (chart.width, chart.width),
+            LayoutBlock::TextBox(text_box) => (text_box.width, text_box.width),
+            _ => continue,
         };
-        minimum = minimum.max(width);
-        maximum = maximum.max(width);
+        minimum = minimum.max(narrowest);
+        maximum = maximum.max(widest);
     }
     Ok((minimum + padding, maximum + padding))
 }
 
-/// The widths that fit the columns of a measured table to their content within `content_width`,
-/// whatever widths the table, its cells and its grid state.
+/// The widths that fit the columns of a table to their content within `content_width`, whatever
+/// widths the table, its cells and its grid state. `None` when its indent leaves them no room.
 pub fn content_fitted_column_widths(
     table: &TableBlock,
-    extent: &TableExtent,
     content_width: f64,
     config: &MeasurementConfig,
-) -> Result<Vec<f64>, String> {
+) -> Result<Option<Vec<f64>>, String> {
     let mut fitted = table.clone();
     fitted.width = None;
     fitted.width_type = None;
     fitted.preferred_width = None;
-    for (row, row_extent) in fitted.rows.iter_mut().zip(&extent.rows) {
-        for (index, (cell, cell_extent)) in row.cells.iter_mut().zip(&row_extent.cells).enumerate()
-        {
+    for (row_index, row) in fitted.rows.iter_mut().enumerate() {
+        for (index, cell) in row.cells.iter_mut().enumerate() {
             let inset = if index == 0 || table.bidi == Some(true) {
                 left_border_inset(cell)
             } else {
@@ -4332,7 +4353,15 @@ pub fn content_fitted_column_widths(
             };
             let (minimum, maximum) = match cell_content_widths(cell, content_width, config) {
                 Some(widths) => widths,
-                None => measured_cell_widths(cell, cell_extent, content_width, config)?,
+                None => {
+                    let height = row.height.map(|_| {
+                        let rows = table.rows.iter().skip(row_index);
+                        rows.take(cell.row_span.unwrap_or(1.0).max(1.0) as usize)
+                            .filter_map(|row| row.height)
+                            .sum()
+                    });
+                    measured_cell_widths(cell, height, content_width, config)?
+                }
             };
             cell.min_content_width = Some(minimum + inset);
             cell.max_content_width = Some(maximum + inset);
@@ -4342,7 +4371,7 @@ pub fn content_fitted_column_widths(
             cell.preferred_width = None;
         }
     }
-    Ok(content_only_column_widths(&fitted, content_width))
+    Ok(content_only_column_widths(fitted, content_width))
 }
 
 /// Whether painting and intrinsic sizing agree for the paragraph's indents.

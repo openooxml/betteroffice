@@ -5743,6 +5743,42 @@ describe('autoFitTable', () => {
     } finally { client.destroy(); }
   }, TIMEOUT);
 
+  const hanging = '<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>';
+  const nested = table([text('Alpha beta gamma delta'), text('Beta')], '<w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
+    .replace('w:w="2880" w:type="dxa"', 'w:w="0" w:type="auto"').replaceAll('w:w="1440" w:type="dxa"', 'w:w="0" w:type="auto"');
+  test.each([['a hanging indent', hanging], ['a nested table', `${nested}<w:p/>`]])('a second click changes nothing beside %s', async (_name, content) => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([content, text('Word')])) });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'Word').selection }));
+      const fitted = await client.edit(intent(2, 0, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const once = grid((await savedXml(client)).xml);
+      const again = await client.edit(intent(3, fitted.version, 'autoFitTable', {}));
+      expect(again.outcomes[0]?.status).toBe('noop');
+      expect(again.version).toBe(fitted.version);
+      expect(grid((await savedXml(client)).xml)).toEqual(once);
+      expect((await client.edit(intent(4, fitted.version, 'undo', {}))).editState?.canUndo).toBe(false);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('saves the fitted widths of skipped columns and leaves a table without room alone', async () => {
+    const skipping = `<w:tr><w:trPr><w:gridBefore w:val="1"/><w:wBefore w:w="1440" w:type="dxa"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr>${text('Low')}</w:tc></w:tr></w:tbl>`;
+    const { client, engine } = await openWorker({ bodyXml: body(`${table([text('A'), text('Word')]).replace('</w:tbl>', skipping)}<w:p/>${
+      table([text('Far'), text('Off')], '<w:tblInd w:w="20000" w:type="dxa"/>')}`) });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const fitted = await client.edit(intent(2, 0, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const { xml } = await savedXml(client);
+      expect(xml).toContain(`<w:wBefore w:w="${grid(xml)[0]}" w:type="dxa"/>`);
+      await client.edit(intent(3, fitted.version, 'select', { selection: cellPoint(engine, 'Far').selection }));
+      const kept = await client.edit(intent(4, fitted.version, 'autoFitTable', {}));
+      expect(kept.outcomes[0]?.status).toBe('noop');
+      expect(kept.version).toBe(fitted.version);
+      expect(grid((await savedXml(client)).xml).slice(2)).toEqual([1440, 1440]);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
   test('fits only the innermost table holding the caret', async () => {
     const { client, engine } = await openWorker({ bodyXml: body(table([`${table([text('A'), text('B')])}<w:p/>`, text('Out')])) });
     try {

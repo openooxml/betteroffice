@@ -1086,6 +1086,39 @@ fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
     ends
 }
 
+/// The grid columns a row whose cells end at `end` skips on each side, with the width it states.
+fn omissions(end: usize) -> [(&'static str, &'static str, usize); 2] {
+    [
+        ("gridBefore", "widthBefore", 0),
+        ("gridAfter", "widthAfter", end),
+    ]
+}
+
+/// Sets the widths a row states for the columns it skips to what `grid` gives those columns.
+fn refresh_omission_widths(row: &mut RowData, end: usize, grid: &[Any]) -> OpResult<()> {
+    for (key, width, start) in omissions(end) {
+        let count = omitted_columns(row, key)?;
+        if count == 0 {
+            continue;
+        }
+        let columns = grid.iter().skip(start).take(count);
+        let sum = columns.filter_map(|w| any_number(Some(w))).sum();
+        let holder = if row.tr_pr.contains_key(width) {
+            &mut row.tr_pr
+        } else if let Some(Any::Map(original)) = row.tr_pr.get_mut("_originalFormatting") {
+            Arc::make_mut(original)
+        } else {
+            continue;
+        };
+        if let Some(Any::Map(stated)) = holder.get_mut(width) {
+            let stated = Arc::make_mut(stated);
+            stated.insert("type".to_owned(), Any::from("dxa"));
+            stated.insert("value".to_owned(), Any::Number(sum));
+        }
+    }
+    Ok(())
+}
+
 fn resize_omissions(
     row: &mut RowData,
     end: usize,
@@ -1093,11 +1126,7 @@ fn resize_omissions(
     replacement: usize,
     grid: &[Any],
 ) -> OpResult<()> {
-    let skips = [
-        ("gridBefore", "widthBefore", 0),
-        ("gridAfter", "widthAfter", end),
-    ];
-    for (key, width, start) in skips {
+    for (key, width, start) in omissions(end) {
         let count = omitted_columns(row, key)?;
         let left = range.start.max(start);
         let overlap = range.end.min(start + count).saturating_sub(left);
@@ -3461,7 +3490,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
-        let (_, columns) = anchors(&data)?;
+        let (cell_anchors, columns) = anchors(&data)?;
         if widths.len() > columns {
             return Err(invalid(format!(
                 "{} widths do not fit {columns} columns",
@@ -3482,6 +3511,10 @@ impl EditingDoc {
         for cell in data.rows.iter_mut().flat_map(|row| &mut row.cells) {
             cell.tc_pr.insert("width".to_owned(), Any::Number(0.0));
             cell.tc_pr.insert("widthType".to_owned(), Any::from("auto"));
+        }
+        let ends = row_cell_ends(data.rows.len(), &cell_anchors);
+        for (row, end) in data.rows.iter_mut().zip(ends) {
+            refresh_omission_widths(row, end, &data.grid)?;
         }
         write_table(&mut txn, &table, &data);
         receipt(
@@ -3935,6 +3968,44 @@ mod tests {
             row_properties_xml(&doc, 1),
             r#"<w:trPr><w:gridBefore w:val="1"/></w:trPr>"#
         );
+    }
+
+    #[test]
+    fn fitting_columns_gives_skipped_columns_their_new_widths() {
+        let locator = TableLocator::new("body", 0);
+        for (before, after, cells) in [(1, 0, 3), (0, 1, 3), (1, 1, 2), (0, 2, 2), (0, 0, 4)] {
+            let doc = offset_table(before, after, cells);
+            let fitted = [100.0, 200.0, 300.0, 400.0];
+            doc.fit_table_columns(&direct(), &locator, &fitted).unwrap();
+            let trailing = [0, 400, 700][after];
+            assert_eq!(
+                row_properties_xml(&doc, 1),
+                offset_xml(before, after, 100, trailing)
+            );
+        }
+        for (stated, saved) in [
+            (
+                r#"<w:wBefore w:w="3333" w:type="pct"/>"#,
+                r#"<w:wBefore w:w="100" w:type="dxa"/>"#,
+            ),
+            ("", ""),
+        ] {
+            let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+            let body = format!(
+                "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{tc}{tc}</w:tr><w:tr>{}{tc}</w:tr></w:tbl>",
+                r#"<w:gridCol w:w="1000"/>"#.repeat(2),
+                format_args!(r#"<w:trPr><w:gridBefore w:val="1"/>{stated}</w:trPr>"#),
+            );
+            let doc = EditingDoc::new(77);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc.fit_table_columns(&direct(), &locator, &[100.0, 200.0])
+                .unwrap();
+            assert_eq!(
+                row_properties_xml(&doc, 1),
+                format!(r#"<w:trPr><w:gridBefore w:val="1"/>{saved}</w:trPr>"#)
+            );
+        }
     }
 
     #[test]

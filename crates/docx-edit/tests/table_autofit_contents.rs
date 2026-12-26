@@ -272,3 +272,209 @@ fn grid_columns_no_cell_uses_do_not_keep_a_table_from_fitting() {
         "{after:?}"
     );
 }
+
+const MARGINS: &str = r#"<w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>"#;
+const NO_MARGINS: &str =
+    r#"<w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>"#;
+const WIDTH: &str = r#"<w:tblW w:w="6000" w:type="dxa"/>"#;
+
+fn holding(content: &str) -> String {
+    format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{content}<w:p/></w:tc>"#)
+}
+
+fn indented(indent: &str, text: &str) -> String {
+    holding(&format!(
+        "<w:p><w:pPr><w:ind {indent}/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+    ))
+}
+
+fn row_with(properties: &str, cells: &[String]) -> String {
+    format!(
+        "<w:tr><w:trPr>{properties}</w:trPr>{}</w:tr>",
+        cells.concat()
+    )
+}
+
+#[test]
+fn fitting_twice_is_the_same_as_fitting_once() {
+    let mut changed = Vec::new();
+    let long = "word ".repeat(80);
+    let word = "Unbreakable".repeat(20);
+    let short = || cell("", "Two words");
+    let down = r#"<w:textDirection w:val="btLr"/>"#;
+    let merged = r#"<w:vMerge w:val="restart"/>"#;
+    let height = |rule: &str| format!(r#"<w:trHeight w:val="1000" w:hRule="{rule}"/>"#);
+    let skip = r#"<w:gridBefore w:val="1"/><w:wBefore w:w="3000" w:type="dxa"/>"#;
+    for (borders, margins) in [
+        ("", MARGINS),
+        ("", NO_MARGINS),
+        (BORDERS, ""),
+        (BORDERS, MARGINS),
+        (BORDERS, NO_MARGINS),
+    ] {
+        let style = format!("{borders}{margins}");
+        let nested = |width: &str, text: &str| {
+            let auto = |text: &str| {
+                cell("", text).replace("w:w=\"3000\" w:type=\"dxa\"", "w:w=\"0\" w:type=\"auto\"")
+            };
+            let rows = [row(&[auto(text), auto("Alpha beta")])];
+            holding(&table(&format!("{width}{style}"), &rows).replace("\"3000\"", "\"1300\""))
+        };
+        let auto = r#"<w:tblW w:w="0" w:type="auto"/>"#;
+        let half = r#"<w:tblW w:w="2500" w:type="pct"/>"#;
+        let rows = [
+            ("plain", vec![row(&[cell("", "I"), short()])]),
+            ("long text", vec![row(&[cell("", &long), short()])]),
+            ("long words", vec![row(&[cell("", &word), cell("", &word)])]),
+            ("empty", vec![row(&[cell("", ""), short()])]),
+            (
+                "empty beside a long word",
+                vec![row(&[cell("", &word), cell("", "")])],
+            ),
+            (
+                "hanging indent",
+                vec![row(&[
+                    indented(r#"w:left="720" w:hanging="360""#, "Alpha beta"),
+                    short(),
+                ])],
+            ),
+            (
+                "deep hanging indent",
+                vec![row(&[
+                    indented(r#"w:left="360" w:hanging="360""#, "Alpha beta"),
+                    short(),
+                ])],
+            ),
+            (
+                "negative indent",
+                vec![row(&[
+                    indented(r#"w:left="-300" w:firstLine="200""#, "Alpha beta"),
+                    short(),
+                ])],
+            ),
+            (
+                "no wrap",
+                vec![row(&[cell("<w:noWrap/>", "Alpha beta"), short()])],
+            ),
+            (
+                "long no wrap",
+                vec![row(&[cell("<w:noWrap/>", &long), short()])],
+            ),
+            (
+                "rotated",
+                vec![row(&[cell(down, "Rotated heading text"), short()])],
+            ),
+            (
+                "rotated, least height",
+                vec![row_with(
+                    &height("atLeast"),
+                    &[cell(down, "Rotated heading text"), short()],
+                )],
+            ),
+            (
+                "rotated, exact height",
+                vec![row_with(
+                    &height("exact"),
+                    &[cell(down, "Rotated heading text"), short()],
+                )],
+            ),
+            (
+                "rotated over two rows",
+                vec![
+                    row_with(
+                        &height("atLeast"),
+                        &[
+                            cell(&format!("{merged}{down}"), "Rotated heading text over rows"),
+                            cell("", &long),
+                        ],
+                    ),
+                    row(&[cell("<w:vMerge/>", ""), cell("", &long)]),
+                ],
+            ),
+            ("nested", vec![row(&[nested(auto, "A"), short()])]),
+            (
+                "nested, wrapped",
+                vec![row(&[nested(auto, "Alpha beta gamma delta"), short()])],
+            ),
+            ("nested, long", vec![row(&[nested(auto, &long), short()])]),
+            (
+                "nested, half",
+                vec![row(&[nested(half, "Alpha beta gamma delta"), short()])],
+            ),
+            (
+                "nested, stated",
+                vec![row(&[nested(WIDTH, "Alpha beta gamma delta"), short()])],
+            ),
+            (
+                "spanned",
+                vec![
+                    row(&[cell(r#"<w:gridSpan w:val="2"/>"#, "Over both columns")]),
+                    row(&[short(), short()]),
+                ],
+            ),
+            (
+                "skipped in one row",
+                vec![row(&[cell("", "I"), short()]), row_with(skip, &[short()])],
+            ),
+            (
+                "skipped in every row",
+                vec![row_with(skip, &[short()]), row_with(skip, &[short()])],
+            ),
+            (
+                "skipped beside a long word",
+                vec![row_with(skip, &[cell("", &word)])],
+            ),
+        ];
+        for (name, rows) in rows {
+            let open = Open::new(&table(&format!("{WIDTH}{style}"), &rows));
+            let widths = open.engine.fitted_column_widths(&first()).unwrap().unwrap();
+            assert!(!widths.is_empty(), "{name}, {style}");
+            let ctx = EditCtx::local("", "");
+            open.engine
+                .doc()
+                .fit_table_columns(&ctx, &first(), &widths)
+                .unwrap();
+            open.lay_out();
+            let again = open.engine.fitted_column_widths(&first()).unwrap();
+            if again != Some(Vec::new()) {
+                changed.push(format!("{name}, {style}: {widths:?} then {again:?}"));
+            }
+        }
+    }
+    assert!(changed.is_empty(), "{changed:#?}");
+}
+
+#[test]
+fn a_column_grows_until_its_nested_table_fits_on_one_line() {
+    let inner = table(
+        &format!(r#"<w:tblW w:w="0" w:type="auto"/>{BORDERS}{MARGINS}"#),
+        &[row(&[cell("", "Alpha beta gamma delta"), cell("", "B")])],
+    )
+    .replace(r#"w:w="3000" w:type="dxa""#, r#"w:w="0" w:type="auto""#)
+    .replace("\"3000\"", "\"1300\"");
+    let rows = [row(&[holding(&inner), cell("", "Out")])];
+    let open = Open::new(&table(&format!("{WIDTH}{BORDERS}{MARGINS}"), &rows));
+    let nested = |open: &Open| open.measured()["rows"][0]["cells"][0]["blocks"][0].clone();
+    assert_eq!(lines(&nested(&open), 0, 0), 2);
+    open.fit(&first());
+    assert_eq!(lines(&nested(&open), 0, 0), 1);
+    assert!(columns(&open.measured()).iter().sum::<f64>() < TEXT_WIDTH);
+}
+
+#[test]
+fn an_indent_that_leaves_no_room_keeps_the_table_as_it_is() {
+    for (indent, fits) in [(7000, true), (8900, false), (9999, false)] {
+        let indent = format!(r#"{WIDTH}<w:tblInd w:w="{indent}" w:type="dxa"/>{BORDERS}"#);
+        let open = Open::new(&table(&indent, &[row(&[cell("", "I"), cell("", "Word")])]));
+        let widths = open.engine.fitted_column_widths(&first()).unwrap().unwrap();
+        assert_eq!(!widths.is_empty(), fits, "{indent}: {widths:?}");
+    }
+}
+
+#[test]
+fn columns_every_row_skips_keep_their_width() {
+    let skip = r#"<w:gridBefore w:val="1"/><w:wBefore w:w="3000" w:type="dxa"/>"#;
+    let open = Open::new(&table(WIDTH, &[row_with(skip, &[cell("", "Word")])]));
+    let widths = open.engine.fitted_column_widths(&first()).unwrap().unwrap();
+    assert!(widths[0] == 3000.0 && widths[1] < 1000.0, "{widths:?}");
+}

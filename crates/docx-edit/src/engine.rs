@@ -9415,8 +9415,8 @@ impl EngineSession {
     }
 
     /// The grid widths in twips that fit the columns of a body table to their content, empty when
-    /// the table already autofits and is shown at them. `None` until the layout of the document as
-    /// it is now is retained.
+    /// the table already autofits at them or its indent leaves it no room. `None` until the layout
+    /// of the document as it is now is retained.
     pub fn fitted_column_widths(
         &self,
         table: &crate::TableLocator,
@@ -9450,10 +9450,12 @@ impl EngineSession {
         };
         let widths = docx_layout::measure_blocks::content_fitted_column_widths(
             block,
-            extent,
             width,
             &regions.measurement,
         )?;
+        let Some(widths) = widths else {
+            return Ok(Some(Vec::new()));
+        };
         let autofits = block.table_layout.as_deref() != Some("fixed")
             && matches!(block.width_type.as_deref(), None | Some("auto"))
             && block
@@ -9466,16 +9468,23 @@ impl EngineSession {
                 .iter()
                 .zip(&extent.column_widths)
                 .all(|(fitted, shown)| (fitted - shown).abs() < 0.5);
-        if autofits && shown {
-            return Ok(Some(Vec::new()));
-        }
         // Rounded up, so the text that sets a column's width still fits on its line.
-        Ok(Some(
+        let widths: Vec<f64> = widths
+            .into_iter()
+            .map(|px| (px * 15.0 - 1e-6).ceil().max(1.0))
+            .collect();
+        // Layout can show other widths than the grid it is given, a hanging indent for one.
+        let grid = block.column_widths.as_deref().unwrap_or_default();
+        let stored = widths.len() <= grid.len()
+            && widths
+                .iter()
+                .zip(grid)
+                .all(|(fitted, stored)| (fitted - stored * 15.0).abs() < 1.5);
+        Ok(Some(if autofits && (shown || stored) {
+            Vec::new()
+        } else {
             widths
-                .into_iter()
-                .map(|px| (px * 15.0 - 1e-6).ceil().max(1.0))
-                .collect(),
-        ))
+        }))
     }
 
     pub fn retained_layout_json(&self) -> Result<String, String> {
