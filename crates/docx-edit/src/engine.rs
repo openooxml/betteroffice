@@ -707,6 +707,29 @@ fn column_measurement_width(
     }
 }
 
+fn column_horizontal_frame(
+    page_width: f64,
+    margins: &docx_layout::types::PageMargins,
+    columns: Option<&ColumnLayout>,
+    column_index: usize,
+) -> Option<docx_layout::types::HorizontalFrame> {
+    let columns = columns.filter(|columns| columns.count > 1.0)?;
+    let content_width = (page_width - margins.left - margins.right).max(1.0);
+    let (column_x, column_width) = docx_layout::page_flow::column_rectangle_at(
+        page_width,
+        margins.left,
+        margins.right,
+        columns,
+        column_index,
+    );
+    Some(docx_layout::types::HorizontalFrame {
+        margin_left: margins.left,
+        content_width,
+        column_x,
+        column_width,
+    })
+}
+
 #[cfg(test)]
 fn region_measurement_frames<'a>(
     blocks: impl IntoIterator<Item = &'a LayoutBlock>,
@@ -898,9 +921,14 @@ fn region_frames_with_side_margin_changes<'a>(
                 && columns.is_none_or(|columns| columns.count == 1.0)
                 && placement_columns.is_none_or(|columns| columns.count == 1.0)
                 && width == placement_page_width - placement_margins.left - placement_margins.right;
+            let floating_table_frame = if wraps_at_right_margin(block) {
+                column_horizontal_frame(size.w, margins, columns, column_index)
+            } else {
+                None
+            };
             let table_frame = TableMeasurementFrame {
-                horizontal_frame: None,
-                page_width: None,
+                horizontal_frame: floating_table_frame,
+                page_width: floating_table_frame.map(|_| size.w),
                 section_width_known,
                 allow_side_switch: section_width_known && !negative_flow,
             };
@@ -1996,6 +2024,12 @@ fn placed_column_measurement_frames(
 /// Wrap phases each pinned picture frame adds to the phase budget.
 const PIN_RECOVERY_PHASES: usize = 2;
 
+fn wraps_at_right_margin(block: &LayoutBlock) -> bool {
+    matches!(block, LayoutBlock::Table(table)
+        if table.floating.as_ref().is_some_and(|f| f.horz_anchor.as_deref().unwrap_or("margin") == "margin")
+        && docx_layout::cell_layout::is_right_aligned_float(table))
+}
+
 /// Whether wrapping stabilization can remeasure these blocks.
 fn flow_wrapping_remeasures<'a>(
     blocks: impl Iterator<Item = &'a LayoutBlock> + Clone,
@@ -2005,6 +2039,7 @@ fn flow_wrapping_remeasures<'a>(
     blocks
         .clone()
         .any(|block| matches!(block, LayoutBlock::Shape(shape) if wraps_by_page_side(shape)))
+        || blocks.clone().any(wraps_at_right_margin)
         || unequal_column_blocks(blocks.clone(), options, regions).contains(&true)
         || continuous_pictures(blocks, options)
 }
@@ -2277,8 +2312,9 @@ where
     let blocks = input.measured.iter().map(|measured| &measured.block);
     let unequal = unequal_column_blocks(blocks.clone(), &input.options, regions);
     let has_unequal = unequal.iter().any(|unequal| *unequal);
+    let has_tables = blocks.clone().any(wraps_at_right_margin);
     let has_continuous_pictures = continuous_pictures(blocks, &input.options);
-    if shapes.is_empty() && !has_unequal && !has_continuous_pictures {
+    if shapes.is_empty() && !has_tables && !has_unequal && !has_continuous_pictures {
         pictures.clear();
         return Ok(false);
     }
@@ -2294,6 +2330,17 @@ where
             input,
             regions,
         );
+    let table_indices: HashMap<_, _> = input
+        .measured
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| table_wrap_frames[*index].horizontal_frame.is_some())
+        .filter_map(|(index, m)| {
+            m.block
+                .block_id()
+                .map(|id| (block_key(id).into_owned(), index))
+        })
+        .collect();
     // Only pictures in a continuous section that moved a side margin or changed
     // the page width take the frame they land in; elsewhere they lay out as placed.
     let has_continuous_floats = has_continuous_pictures
@@ -2304,7 +2351,7 @@ where
     if !has_continuous_floats {
         pictures.clear();
     }
-    if shapes.is_empty() && !has_unequal && !has_continuous_floats {
+    if shapes.is_empty() && table_indices.is_empty() && !has_unequal && !has_continuous_floats {
         return Ok(false);
     }
     if has_continuous_floats {
@@ -2351,7 +2398,7 @@ where
     };
     let mut pinned = BTreeSet::<usize>::new();
     let mut touched = false;
-    let max_phases = if has_unequal || has_continuous_floats {
+    let max_phases = if !table_indices.is_empty() || has_unequal || has_continuous_floats {
         32 + input.measured.len()
     } else {
         shapes.len() + 2
@@ -2363,7 +2410,10 @@ where
         if phase == max_phases + recovery {
             break;
         }
-        let (layout, recorded) = if has_unequal {
+        let mut placed_tables = Vec::new();
+        let (layout, recorded) = if !table_indices.is_empty() {
+            docx_layout::place::layout_document_with_float_frames(input, &mut placed_tables)?
+        } else if has_unequal {
             docx_layout::place::layout_document_with_column_widths(input)?
         } else {
             (place(input, phase)?, Vec::new())
@@ -2394,6 +2444,11 @@ where
         } else {
             table_wrap_frames.clone()
         };
+        for (id, frame) in placed_tables {
+            if let Some(&index) = table_indices.get(block_key(&id).as_ref()) {
+                next_wrap_frames[index].horizontal_frame = Some(frame);
+            }
+        }
         for &index in &pinned {
             next_wrap_frames[index] = table_wrap_frames[index];
         }
@@ -16153,6 +16208,68 @@ mod tests {
             line.left_offset.unwrap_or(0.0),
             line.right_offset.unwrap_or(0.0),
         )
+    }
+
+    #[test]
+    fn right_margin_table_wrap_follows_automatic_column_advance() {
+        let regions: DocumentRegions = serde_json::from_value(json!({"sections": [
+            table_wrap_section(600.0, json!({"count":2,"gap":40}))
+        ]}))
+        .unwrap();
+        let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([
+            {"kind":"table","id":"fill","columnWidths":[100],"layoutMode":"fixed",
+             "rows":[{"id":"fill-row","height":550,"heightRule":"exact","cells":[]}]},
+            {"kind":"table","id":"float","columnWidths":[100],"layoutMode":"fixed",
+             "justification":"right","floating":{"horzAnchor":"margin","tblpX":10,"leftFromText":12},
+             "rows":[{"id":"float-row","height":100,"heightRule":"exact","cells":[]}]},
+            {"kind":"paragraph","id":"text","runs":[{"kind":"text","text":"Long left-aligned prose following the floating table. ".repeat(5)}]}
+        ])).unwrap();
+        let mut input = LayoutInput {
+            measured: Vec::new(),
+            options: Default::default(),
+        };
+        apply_section_geometry_to_blocks(&mut blocks, &mut input.options, &regions);
+        let (widths, frames) = region_table_measurement_frames(blocks.iter(), &input, &regions);
+        assert_eq!(frames[1].horizontal_frame.unwrap().column_x, 100.0);
+        let font = docx_layout::register_measure_font(include_bytes!(
+            "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
+        ))
+        .unwrap();
+        let config = docx_layout::measure_blocks::MeasurementConfig {
+            font_chains: BTreeMap::from([("liberation sans|0|0".to_owned(), vec![font])]),
+            defaults: json!({"fontFamily":"Liberation Sans","fontSize":12}),
+            ..Default::default()
+        };
+        let measures = docx_layout::measure_blocks::measure_blocks_with_table_frames(
+            &mut blocks,
+            &widths,
+            &frames,
+            &config,
+            Some(&initial_float_page_geometry(&input, &regions)),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        input.measured = blocks
+            .into_iter()
+            .zip(measures)
+            .map(|(block, measure)| MeasuredBlock { block, measure })
+            .collect();
+        let margin = |input: &LayoutInput| {
+            let BlockExtent::Paragraph(p) = &input.measured[2].measure else {
+                panic!()
+            };
+            p.lines[0].right_offset.unwrap_or(0.0)
+        };
+        assert_eq!(margin(&input), 0.0);
+        stabilize_flow_wrapping(
+            &mut input,
+            &regions,
+            &config,
+            &mut PictureFrames::new(),
+            |input, _| docx_layout::place::layout_document(input),
+        )
+        .unwrap();
+        assert_eq!(margin(&input), 112.0);
     }
 
     #[test]

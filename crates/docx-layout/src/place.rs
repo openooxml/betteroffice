@@ -631,7 +631,7 @@ pub fn layout_document(input: &mut Input) -> Result<Layout, LayoutError> {
 
 /// Full placement while retaining clean page-start checkpoints in Rust.
 pub fn layout_document_checkpointed(input: &mut Input) -> Result<CheckpointedLayout, LayoutError> {
-    layout_document_recording_columns(input, None)
+    layout_document_recording_columns(input, None, None)
 }
 
 /// Placement with each flow fragment's containing column width.
@@ -639,13 +639,23 @@ pub fn layout_document_with_column_widths(
     input: &mut Input,
 ) -> Result<(Layout, Vec<(BlockId, f64)>), LayoutError> {
     let mut widths = Vec::new();
-    let run = layout_document_recording_columns(input, Some(&mut widths))?;
+    let run = layout_document_recording_columns(input, Some(&mut widths), None)?;
+    Ok((run.layout, widths))
+}
+
+pub fn layout_document_with_float_frames(
+    input: &mut Input,
+    frames: &mut Vec<(BlockId, crate::types::HorizontalFrame)>,
+) -> Result<(Layout, Vec<(BlockId, f64)>), LayoutError> {
+    let mut widths = Vec::new();
+    let run = layout_document_recording_columns(input, Some(&mut widths), Some(frames))?;
     Ok((run.layout, widths))
 }
 
 fn layout_document_recording_columns(
     input: &mut Input,
     column_widths: Option<&mut Vec<(BlockId, f64)>>,
+    float_frames: Option<&mut Vec<(BlockId, crate::types::HorizontalFrame)>>,
 ) -> Result<CheckpointedLayout, LayoutError> {
     input.clamp_column_counts();
     let measured = &mut input.measured;
@@ -695,6 +705,7 @@ fn layout_document_recording_columns(
     let initial_config = plan.section_configs.first().cloned().unwrap_or(body_config);
 
     let mut paginator = origin_paginator(&initial_config, &plan, options)?;
+    paginator.float_frames = float_frames.as_ref().map(|_| Vec::new());
     paginator.fragment_column_widths = column_widths.as_ref().map(|_| Vec::new());
 
     let placement = place::<u64>(
@@ -715,6 +726,9 @@ fn layout_document_recording_columns(
 
     finalize_body_lines(&mut paginator.pages, measured);
     let page_count = paginator.pages.len();
+    if let Some(frames) = float_frames {
+        *frames = paginator.float_frames.take().unwrap_or_default();
+    }
     if let Some(widths) = column_widths {
         *widths = paginator.fragment_column_widths.take().unwrap_or_default();
     }
