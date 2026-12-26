@@ -538,8 +538,13 @@ export interface DocxCommandPayloads {
         extend: boolean;
         createLastRow: boolean;
     };
+    /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
     selectTableCells: DocxSelectionIntent & {
         target: 'table' | 'row' | 'column';
+        cells?: {
+            anchor: string;
+            head: string;
+        };
     };
     /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
     select: {

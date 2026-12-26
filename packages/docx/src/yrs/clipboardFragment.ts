@@ -862,7 +862,7 @@ export function readClipboardSlice(
       left: Math.min(anchor.column, head.column),
       right: Math.max(anchor.column, head.column),
     };
-    const text = payload ? tablePlainText(reader, payload, range).join('\n') : '';
+    const text = payload ? tablePlainText(reader, payload, target.cells).join('\n') : '';
     const cellsLeftOut = new Set<string>();
     const fragment = payload
       ? { paragraphs: [{ tables: [fragmentFromPayload(reader, payload, range, kind => { cellsLeftOut.add(kind); })], text: '' }] }

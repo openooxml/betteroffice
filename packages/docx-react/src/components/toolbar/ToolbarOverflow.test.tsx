@@ -723,6 +723,8 @@ describe('overflow coverage', () => {
       'Insert column right',
       'Merge cells',
       'Split cell',
+      'Select row',
+      'Select column',
       'Select entire table',
       'Delete row',
       'Delete column',
@@ -770,6 +772,8 @@ describe('overflow coverage', () => {
     const matrix = generateThemeTintShadeMatrix(null);
     const accent = matrix[1][4];
     const runs: [string[], unknown][] = [
+      [['Table', 'Select row'], 'selectRow'],
+      [['Table', 'Select column'], 'selectColumn'],
       [['Table', 'Borders', 'Top border'], 'borderTop'],
       [['Table', 'Border width', '1.5 pt'], { type: 'borderWidth', size: 12 }],
       [['Table', 'Cell Fill Color', 'Red'], { type: 'cellFillColor', color: 'FF0000' }],
@@ -789,6 +793,17 @@ describe('overflow coverage', () => {
       choose(path);
       await act(async () => {});
       expect(harness.calls.at(-1)?.args).toEqual(args);
+    }
+  });
+
+  test('the table menu selects the row, the column or the whole table', async () => {
+    const harness = mountDefault();
+    resize(10_000);
+    for (const [name, action] of [['Select row', 'selectRow'], ['Select column', 'selectColumn'], ['Select entire table', 'selectTable']]) {
+      fireEvent.click(screen().getByTestId('toolbar-table-more'));
+      fireEvent.click(screen().getByRole('menuitem', { name }));
+      await act(async () => {});
+      expect(harness.calls.at(-1)?.args).toEqual(action);
     }
   });
 

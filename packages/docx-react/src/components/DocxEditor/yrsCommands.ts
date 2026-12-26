@@ -258,15 +258,7 @@ export function yrsSelectionPlainText(session: YrsSession): string {
   const table = currentYrsTableTarget(session);
   if (table && !sameCell(table.range.anchor, table.range.head)) {
     const payload = tablePayload(session, table.range.anchor);
-    const { anchor, head } = table.range;
-    return payload
-      ? tablePlainText(session, payload, {
-          top: Math.min(anchor.row, head.row),
-          bottom: Math.max(anchor.row, head.row),
-          left: Math.min(anchor.column, head.column),
-          right: Math.max(anchor.column, head.column),
-        }).join('\n')
-      : '';
+    return payload ? tablePlainText(session, payload, table.range).join('\n') : '';
   }
   const range = currentYrsSelectionRange(session);
   if (!range) return '';

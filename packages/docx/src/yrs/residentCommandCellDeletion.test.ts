@@ -165,7 +165,8 @@ test('multi_cell_delete_keeps_horizontal_and_vertical_spans', async () => {
   caretInText(arm, 'EE', 1);
   selectRect(arm, [0, 0], [1, 1]);
   expect(execute(arm, command(arm, 'deleteBackward', {})).status).toBe('applied');
-  expect(cellTexts(arm)).toEqual(['', 'CC', '', '', 'FF', 'GG', 'HH']);
+  // VM reaches into the third row, so the selection takes in GG beside it.
+  expect(cellTexts(arm)).toEqual(['', 'CC', '', '', 'FF', '', 'HH']);
   const after = anchors(arm);
   expect(after.find(({ row, column }) => row === 0 && column === 0)).toMatchObject({ colspan: 2 });
   expect(after.find(({ row, column }) => row === 1 && column === 0)).toMatchObject({ rowspan: 2 });

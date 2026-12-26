@@ -407,7 +407,8 @@ export interface DocxCommandPayloads {
   setProposalStates: DocxProposalStateRequest & DocxHostProposalGrant;
   withdrawProposals: DocxProposalWithdrawRequest & DocxHostProposalGrant;
   navigateCell: DocxSelectionIntent & { direction: 'forward' | 'backward'; extend: boolean; createLastRow: boolean };
-  selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column' };
+  /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
+  selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column'; cells?: { anchor: string; head: string } };
   /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
   select: { selection: DocxCommandSelection; object?: undefined } | { selection?: undefined; object: { handle: string; expectVersion: string } };
   navigate: DocxNavigationIntent;

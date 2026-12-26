@@ -1014,6 +1014,29 @@ describe('readClipboardSlice leftOut', () => {
     expect(read([embedSegment('table', table), pilcrowSegment('p0')], 0, 2, { cell }).leftOut).toEqual(['columnBreak']);
   });
 
+  test('copies the text of the cells a merged cell brings into the range, each once', () => {
+    const texts = [['A1', 'B1', 'C1'], ['A2B2', 'C2'], ['A3', 'B3', 'C3']];
+    const slice = (tcPr: Record<string, unknown>, rows: string[][], from: [number, number], to: [number, number]) => {
+      const stories = Object.fromEntries(rows.flat().map((text) => [text, [textSegment(text), pilcrowSegment(`p${text}`)]]));
+      const payload = {
+        tblPr: {}, grid: [1000, 1000, 1000],
+        rows: rows.map((row) => ({ trPr: {}, cells: row.map((story) => ({ story, tcPr: story.length > 2 ? tcPr : {} })) })),
+      };
+      const [anchor, head] = [from, to].map(([row, column]) => ({ story: 'body', tableIndex: 0, row, column }));
+      return readClipboardSlice(fakeReader(stories, { 'body:0': payload }), { cells: { anchor: anchor!, head: head! } });
+    };
+    const column = slice({ colspan: 2 }, texts, [0, 1], [2, 1]);
+    expect(column.text).toBe('A1\tB1\nA2B2\t\nA3\tB3');
+    expect(column.fragment?.paragraphs[0]?.tables?.[0]?.rows.map((row) => row.cells.length)).toEqual([2, 1, 2]);
+    expect(slice({ colspan: 2 }, texts, [2, 0], [0, 0]).text).toBe('A1\tB1\nA2B2\t\nA3\tB3');
+
+    const row = slice({ rowspan: 2 }, [['A1', 'B1B2', 'C1'], ['A2', 'C2'], ['A3', 'B3', 'C3']], [1, 0], [1, 2]);
+    expect(row.text).toBe('A1\tB1B2\tC1\nA2\t\tC2');
+
+    const alone = slice({ colspan: 2 }, [['A1B1', 'C1'], ['A2B2', 'C2']], [0, 0], [1, 0]);
+    expect(alone.text).toBe('A1B1\nA2B2');
+  });
+
   test('names a column break a selected cell range records', () => {
     const stories = stories2x2();
     stories.c11 = [textSegment('d'), pilcrowSegment('p11', { _originalRunBoundaries: [{ text: 'd', breaks: [{ offset: 0, type: 'column' }] }] })];

@@ -2,6 +2,7 @@ import type { YrsCellLoc, YrsLoc, YrsStickyPosition, YrsStorySegment, YrsTableRa
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';
+import { cellsInRange } from './storyPlainText';
 import { createYrsPositionProjection } from './yrsPositionProjection';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import { deriveDisplayListSelectedCellRects, type DisplayListSelectedCellSpec, type DisplayListTableRegion } from '../layout/render/displayListTables';
@@ -264,7 +265,9 @@ export function readResidentCellSelectionRects(
   const table = createYrsPositionProjection(engine.geometryReader, root)?.allTables()
     .find((entry) => entry.story === range.anchor.story && entry.tableIndex === range.anchor.tableIndex);
   if (root !== 'body' && table?.cells.some((cell) => cell.gridColumn !== cell.column)) return [];
-  const covering = (at: YrsCellLoc) => table?.cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
+  // The range counts the columns a late row skips; the display list does not.
+  const cells = (table?.cells ?? []).map((cell) => ({ ...cell, column: cell.gridColumn, drawn: cell.column }));
+  const covering = (at: YrsCellLoc) => cells.find((cell) => cell.row <= at.row && at.row < cell.row + cell.rowspan &&
     cell.column <= at.column && at.column < cell.column + cell.colspan);
   const anchorCell = covering(range.anchor);
   const headCell = covering(range.head);
@@ -290,15 +293,9 @@ export function readResidentCellSelectionRects(
     entry.cells.some((cell) => cell.story === anchorCell.story) &&
     entry.cells.some((cell) => cell.story === headCell.story));
   if (!display) return [];
-  const top = Math.min(range.anchor.row, range.head.row);
-  const bottom = Math.max(range.anchor.row, range.head.row);
-  const left = Math.min(range.anchor.column, range.head.column);
-  const right = Math.max(range.anchor.column, range.head.column);
-  const specs: DisplayListSelectedCellSpec[] = (table?.cells ?? [])
-    .filter((cell) => cell.row <= bottom && cell.row + cell.rowspan - 1 >= top &&
-      cell.column <= right && cell.column + cell.colspan - 1 >= left)
+  const specs: DisplayListSelectedCellSpec[] = cellsInRange(cells, range)
     .map((cell) => ({
-      tableKey: String(display.from), row: cell.row, col: cell.column, rowSpan: cell.rowspan, colSpan: cell.colspan,
+      tableKey: String(display.from), row: cell.row, col: cell.drawn, rowSpan: cell.rowspan, colSpan: cell.colspan,
     }));
   const tableKeyOf = (position: number | undefined) => position === undefined ? null
     : projected.tables.find((entry) => entry.from <= position && position < entry.to)?.from.toString() ?? null;

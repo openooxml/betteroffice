@@ -139,6 +139,16 @@ test('copies vertical and horizontal merges with empty merged-over fields', () =
   expect(yrsSelectionPlainText(session)).toBe('a\tb\t\n\tc\t');
 });
 
+test('copies the cells a merged cell brings into the range', () => {
+  const session = syntheticTable([
+    [{ text: 'a' }, { text: 'b' }, { text: 'c' }],
+    [{ text: 'd', tcPr: { colspan: 2 } }, { text: 'e' }],
+    [{ text: 'f' }, { text: 'g' }, { text: 'h' }],
+  ]);
+  selectSyntheticRange(session, 0, 2, 1, 1);
+  expect(yrsSelectionPlainText(session)).toBe('a\tb\nd\t\nf\tg');
+});
+
 test('carries multiple merge intervals in column order until they expire', () => {
   const session = syntheticTable([
     [

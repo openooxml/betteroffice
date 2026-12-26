@@ -1824,17 +1824,30 @@ test('rotated pictures remain selected without unsupported resize handles', asyn
   }
 });
 
-async function dragEditor(props: Partial<PeerlessPagedEditorProps> = {}) {
+async function dragEditor(props: Partial<PeerlessPagedEditorProps> = {}, content?: { displayPage: DisplayPage; objects: unknown[]; nextPage?: boolean }) {
   const editor = await mount(false, false, false, candidate => ({
     identity, coversThroughSeq: candidate.coversThroughSeq, frameEpoch: candidate.revision,
     layoutRevision: candidate.payload.layoutRevision,
-    pages: [{ page, bounds: { x: 30, y: 1200, width: 200, height: 40 }, transform: [1, 0, 0, 1, 30, 1200] }],
+    pages: [{ page, bounds: { x: 30, y: 1200, width: 200, height: 40 }, transform: [1, 0, 0, 1, 30, 1200],
+      ...(content ? { displayPage: content.displayPage } : {}) },
+      ...(content?.nextPage ? [{ page: { pageId: 'next', pageIndex: 1 }, bounds: { x: 30, y: 1250, width: 200, height: 40 },
+        transform: [1, 0, 0, 1, 30, 1250] as const }] : [])],
     caret: null, selectionRects: [],
+    ...(content ? { documentVersion: 'v1', objects: { version: 'v1', frameEpoch: candidate.revision,
+      layoutRevision: candidate.payload.layoutRevision, selection: [], unbuiltPages: [], objects: content.objects } as never } : {}),
   }), undefined, { zoom: 2, ...props });
   const { host } = pointerHost(editor.container);
   Object.defineProperty(host, 'getBoundingClientRect', { configurable: true, value: () => ({ left: 0, top: 0, width: 460, height: 2480 }) });
   const point = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1, clientX: 100, clientY: 2420 };
   return { ...editor, host, point };
+}
+
+/** An editor whose page starts with 20px above a table of two rows, optionally with a page after it. */
+async function tableEditor(props: Partial<PeerlessPagedEditorProps> = {}, nextPage = false) {
+  const cell = (row: number) => ({ kind: 'cell', handle: `r${row}`, story: `body:t0:r${row}c0`,
+    rects: [{ ...page, x: 40, y: 20 + row * 10, width: 120, height: 10 }],
+    cell: { table: 'body#0', row, column: 0, rowspan: 1, colspan: 1, columns: 1, exact: true } });
+  return dragEditor(props, { displayPage: { pageIndex: 0, width: 200, height: 40, primitives: [] }, objects: [cell(0), cell(1)], nextPage });
 }
 
 test('a drag move held behind a slow reply is submitted before a later key, never after it', async () => {
@@ -1866,6 +1879,96 @@ for (const end of ['unmount', 'source change'] as const) {
     await waitFor(() => expect(dragging.mock.calls).toEqual([[true], [false]]));
   });
 }
+
+for (const end of ['unmount', 'source change'] as const) {
+  test(`a table row drag ends on ${end}`, async () => {
+    const dragging = mock((_active: boolean) => {});
+    const editor = await tableEditor({ onDragSelectionChange: dragging });
+    fireEvent.pointerDown(editor.host, { ...editor.point, clientX: 120, clientY: 2450 });
+    fireEvent.pointerMove(editor.host, { ...editor.point, clientX: 120, clientY: 2470 });
+    expect(dragging.mock.calls).toEqual([[true]]);
+    await waitFor(() => expect(editor.commands[0]).toMatchObject({ kind: 'selectTableCells', payload: { target: 'row' } }));
+    if (end === 'unmount') editor.unmount();
+    else editor.rerender(<PeerlessPagedEditor zoom={2} onDragSelectionChange={dragging}
+      sessionOptions={{ ...editor.sessionOptions, source: Uint8Array.of(2) }} />);
+    await waitFor(() => expect(dragging.mock.calls).toEqual([[true], [false]]));
+  });
+}
+
+test('a drag beside a table selects its rows before a later key and ends on release', async () => {
+  const editor = await tableEditor();
+  const beside = { ...editor.point, clientX: 120 };
+  fireEvent.pointerMove(editor.host, { ...beside, clientY: 2450, buttons: 0 });
+  expect(editor.host.dataset.tableSelect).toBe('row');
+  fireEvent.pointerDown(editor.host, { ...beside, clientY: 2450 });
+  for (const clientY of [2470, 2450, 2470]) fireEvent.pointerMove(editor.host, { ...beside, clientY });
+  fireEvent.keyDown(editor.textarea, { key: 'ArrowRight', code: 'ArrowRight' });
+  for (let index = 0; index < 4; index += 1) await editor.acknowledge(index, 'noop');
+  expect(editor.commands.map(({ kind, payload }) => [kind, (payload as { cells?: { head: string } }).cells?.head]))
+    .toEqual([['selectTableCells', 'r0'], ['selectTableCells', 'r1'], ['selectTableCells', 'r1'], ['navigate', undefined]]);
+  expect(editor.commands[2]!.payload).toMatchObject({ target: 'row', cells: { anchor: 'r0', head: 'r1' } });
+  fireEvent.pointerUp(editor.host, { ...beside, clientY: 2470, buttons: 0 });
+  fireEvent.pointerDown(editor.host, { ...editor.point, clientX: 200, clientY: 2470 });
+  await waitFor(() => expect(editor.commands.at(-1)).toMatchObject({ kind: 'selectPoint' }));
+});
+
+test('a drag that began in a table stays inside it', async () => {
+  const editor = await tableEditor();
+  fireEvent.pointerDown(editor.host, { ...editor.point, clientX: 200, clientY: 2455 });
+  fireEvent.pointerMove(editor.host, { ...editor.point, clientX: 440, clientY: 2560 });
+  await editor.acknowledge(0, 'noop');
+  await waitFor(() => expect(editor.commands.at(-1)).toMatchObject({ kind: 'extendSelection', payload: { x: 159, y: 39 } }));
+});
+
+test('a drag that jumps to a page without its table reaches the end of the table', async () => {
+  const cells = await tableEditor({}, true);
+  fireEvent.pointerDown(cells.host, { ...cells.point, clientX: 200, clientY: 2445 });
+  fireEvent.pointerMove(cells.host, { ...cells.point, clientX: 200, clientY: 2560 });
+  await cells.acknowledge(0, 'noop');
+  await waitFor(() => expect(cells.commands.at(-1)).toMatchObject({ kind: 'extendSelection', payload: { page: { pageIndex: 0 }, x: 70, y: 39 } }));
+  cells.unmount();
+  const rows = await tableEditor({}, true);
+  fireEvent.pointerDown(rows.host, { ...rows.point, clientX: 120, clientY: 2450 });
+  fireEvent.pointerMove(rows.host, { ...rows.point, clientX: 120, clientY: 2560 });
+  await rows.acknowledge(0, 'noop');
+  await waitFor(() => expect(rows.commands.at(-1)).toMatchObject({ kind: 'selectTableCells', payload: { target: 'row', cells: { anchor: 'r0', head: 'r1' } } }));
+});
+
+test('a press on the text line above a table places the caret, one in the gap selects the column', async () => {
+  const loaded = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue({} as display.RustDisplayListQueryEngine);
+  const queries = spyOn(display, 'createDisplayListQueries').mockImplementation(() => ({
+    hitTestRegions: () => ({ region: 'body', pos: 3 }), caretRect: () => ({ pageIndex: 0, x: 0, y: 0, width: 0, height: 19 }), dispose() {},
+  }) as unknown as display.DisplayListQueries);
+  restorers.push(() => loaded.mockRestore(), () => queries.mockRestore());
+  const editor = await tableEditor();
+  fireEvent.pointerDown(editor.host, { ...editor.point, clientX: 160, clientY: 2436 });
+  fireEvent.pointerUp(editor.host, { ...editor.point, clientX: 160, clientY: 2436, buttons: 0 });
+  fireEvent.pointerDown(editor.host, { ...editor.point, clientX: 160, clientY: 2439 });
+  await waitFor(() => expect(editor.commands).not.toHaveLength(0));
+  await editor.acknowledge(0, 'noop');
+  await waitFor(() => expect(editor.commands.map(({ kind }) => kind)).toEqual(['selectPoint', 'selectTableCells']));
+});
+
+test('a press on header text that touches a table opens the header instead of selecting a column', async () => {
+  let region = 'header';
+  const loaded = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue({} as display.RustDisplayListQueryEngine);
+  const queries = spyOn(display, 'createDisplayListQueries').mockImplementation(() => ({
+    hitTestRegions: () => ({ region, pos: 3 }), caretRect: () => null, dispose() {},
+  }) as unknown as display.DisplayListQueries);
+  restorers.push(() => loaded.mockRestore(), () => queries.mockRestore());
+  const onPartPoint = mock(() => false);
+  const editor = await tableEditor({ onPartPoint });
+  const above = { ...editor.point, clientX: 160, clientY: 2436 };
+  fireEvent.pointerMove(editor.host, { ...above, buttons: 0 });
+  expect(editor.host.dataset.tableSelect).toBeUndefined();
+  fireEvent.pointerDown(editor.host, above);
+  fireEvent.pointerUp(editor.host, { ...above, buttons: 0 });
+  expect(onPartPoint).toHaveBeenCalledTimes(1);
+  await editor.acknowledge(0, 'noop');
+  region = 'body';
+  fireEvent.pointerDown(editor.host, above);
+  await waitFor(() => expect(editor.commands.map(({ kind }) => kind)).toEqual(['selectPoint', 'selectTableCells']));
+});
 
 const settleSends = () => act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 10)); });
 
