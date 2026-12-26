@@ -1460,7 +1460,7 @@ record!(ooxml_drawingml::chart::ChartPlotGroup {
     size_represents => "sizeRepresents",
     data_labels => "dataLabels",
 } skip {
-    overlap, gap_width, vary_colors, first_slice_angle, hole_size, show_data_labels,
+    overlap, gap_width, vary_colors, first_slice_angle, hole_size, pie_tilt, show_data_labels,
     bubble_scale, wireframe, hi_low_lines, up_down_bars, marker,
 });
 

@@ -798,6 +798,53 @@ fn merge_refused_for_non_contiguous_source() {
 
 #[cfg(feature = "base-latin")]
 #[test]
+fn touching_pieces_with_one_position_merge_and_a_repeated_header_does_not() {
+    let at = |start: i64, end: i64, mut run: serde_json::Value| {
+        run["docStart"] = json!(start);
+        run["docEnd"] = json!(end);
+        run
+    };
+    let texts = |primitives| {
+        let page = painted(primitives);
+        runs(&page.ops)
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |text: &str, x: f64| at(2, 3, glyph_word(text, 2, x));
+    assert_eq!(
+        texts(vec![
+            glyph_word("ab", 0, 1.0),
+            mark("1", 7.0),
+            mark("0", 10.0),
+            mark("4", 13.0),
+            glyph_word("cd", 3, 16.0),
+        ]),
+        ["ab104cd"]
+    );
+    assert_eq!(
+        texts(vec![
+            rtl_word("d", 3, 1.0),
+            at(2, 3, rtl_word("c", 2, 4.0)),
+            at(2, 3, rtl_word("b", 2, 7.0)),
+            rtl_word("a", 1, 10.0),
+        ]),
+        ["abcd"]
+    );
+    assert_eq!(
+        texts(vec![mark("1", 7.0), shape(10, 10), mark("0", 10.0)]),
+        ["1", "0"]
+    );
+    assert_eq!(
+        texts(vec![
+            glyph_word("Name", 3, 80.0),
+            glyph_word("Name", 3, 300.0)
+        ]),
+        ["Name", "Name"]
+    );
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
 fn merge_refused_with_another_op_between() {
     assert_eq!(
         runs(
