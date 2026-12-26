@@ -100,6 +100,8 @@ export function useTableDialogs({
         switch (action.type) {
           case 'cellFillColor':
             return apply({ type: 'tableCellShading', color: action.color });
+          case 'columnWidth':
+            return apply({ type: 'tableExactColumnWidth', widthTwips: action.width });
           case 'borderColor':
             borderSpecRef.current = {
               ...borderSpecRef.current,

@@ -458,6 +458,67 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
+test('set_table_column_width_covers_every_column_of_a_merged_cell', async () => {
+  const merged = paragraph('Before') + table([
+    cell('A') + cell('B') + cell('C') + cell('D'),
+    cell('E') + cell('F', '<w:gridSpan w:val="2"/>') + cell('G'),
+  ], 4) + paragraph('After');
+  for (const [anchor, head, grid] of [
+    [[0, 0], [1, 1], [900, 900, 900, 2000]],
+    [[1, 1], [0, 0], [900, 900, 900, 2000]],
+    [[0, 2], [1, 3], [2000, 900, 900, 900]],
+    [[1, 1], [1, 1], [2000, 900, 900, 2000]],
+    [[0, 1], [0, 1], [2000, 900, 2000, 2000]],
+  ] as [[number, number], [number, number], number[]][]) {
+    const arm = await inCell(anchor[0] === 0 ? 'ABCD'[anchor[1]]! : 'F', merged);
+    selectCells(arm, anchor, head);
+    expect(execute(arm, tableCommand(arm, 'setTableColumnWidth', { widthTwips: 900 })).status).toBe('applied');
+    expect(payload(arm)!.grid).toEqual(grid);
+    expect(payload(arm)!.tblPr).toMatchObject({ width: grid.reduce((sum, width) => sum + width, 0) });
+  }
+}, TIMEOUT);
+
+test('set_table_column_width_stays_exact_when_columns_come_and_go', async () => {
+  const arm = await inCell();
+  const width = () => payload(arm)!.tblPr?.width;
+  execute(arm, tableCommand(arm, 'setTableColumnWidth', { widthTwips: 2835 }));
+  expect(execute(arm, tableCommand(arm, 'insertTableColumn', { side: 'right' })).status).toBe('applied');
+  expect(payload(arm)!.grid).toEqual([2835, 2835, 2000]);
+  expect(width()).toBe(7670);
+  expect(undo(arm).status).toBe('applied');
+  expect(width()).toBe(4835);
+  await inCellOn(arm, 'B');
+  expect(execute(arm, tableCommand(arm, 'deleteTableColumn', {})).status).toBe('applied');
+  expect(payload(arm)!.grid).toEqual([2835]);
+  expect(width()).toBe(2835);
+  expect(undo(arm).status).toBe('applied');
+  expect(width()).toBe(4835);
+  expect(redo(arm).status).toBe('applied');
+  expect(width()).toBe(2835);
+}, TIMEOUT);
+
+test('set_table_column_width_fixes_the_selected_columns', async () => {
+  const arm = await inCell();
+  const before = payload(arm)!;
+  const applied = execute(arm, tableCommand(arm, 'setTableColumnWidth', { widthTwips: 2835 }));
+  expect(applied.status).toBe('applied');
+  expect(applied.editState?.tableContext?.columnWidthTwips).toBe(2835);
+  const after = payload(arm)!;
+  const total = (after.grid as number[]).reduce((sum, width) => sum + width, 0);
+  expect(after.grid?.[0]).toBe(2835);
+  expect(after.grid?.slice(1)).toEqual(before.grid!.slice(1));
+  expect(after.tblPr).toMatchObject({ tableLayout: 'fixed', width: Math.round(total), widthType: 'dxa' });
+  expect(after.rows[0]!.cells[0]!.tcPr).toMatchObject({ width: 2835, widthType: 'dxa' });
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)).toEqual(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(payload(arm)).toEqual(after);
+  for (const widthTwips of [0, -5, 1.5, 31_681, '2000']) {
+    expect(execute(arm, tableCommand(arm, 'setTableColumnWidth', { widthTwips })))
+      .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+}, TIMEOUT);
+
 test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_mutation', async () => {
   const arm = await openCommandEngine([], { bodyXml: body });
   const kinds: [string, Record<string, unknown>][] = [
@@ -470,6 +531,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['splitTableCell', { rows: 1, columns: 2 }],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
+    ['setTableColumnWidth', { widthTwips: 2000 }],
   ];
   for (const [kind, extra] of kinds) {
     const version = arm.engine.proposalEngine.version();

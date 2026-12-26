@@ -59,4 +59,5 @@ export interface TableContextInfo {
   columnSpan?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  columnWidthTwips?: number;
 }

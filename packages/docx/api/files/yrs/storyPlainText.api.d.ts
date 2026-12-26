@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/storyPlainText.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsTableRange } from './index';
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
 /** @internal */
@@ -47,6 +47,13 @@ export declare function tableRowGrid(trPr?: Record<string, unknown>): {
 export declare function tableAnchors(payload: TablePayload): {
     anchors: TableCellAnchor[];
     columns: number;
+};
+/** @internal The slots of `range`, grown until no cell of `anchors` crosses its edge. */
+export declare function expandedTableRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
 };
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */
 export declare function storyOffsetForLoc(reader: Pick<YrsSession, 'locateParagraph'>, loc: YrsLoc): number;

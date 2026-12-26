@@ -1700,7 +1700,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
-    kind === 'setTableBorders' || kind === 'setTableProperties';
+    kind === 'setTableBorders' || kind === 'setTableProperties' || kind === 'setTableColumnWidth';
 }
 
 function isLegacyMutation(request: DocxEngineWorkerRequest): boolean {

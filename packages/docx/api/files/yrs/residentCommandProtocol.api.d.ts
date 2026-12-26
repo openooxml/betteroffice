@@ -54,6 +54,8 @@ export interface DocxCommandTableContext {
     justification?: string;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** The width of the column at `columnIndex`, in twips. */
+    columnWidthTwips?: number;
 }
 export type DocxEffectiveFormatting = Pick<YrsSelectionContext, 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript' | 'fontFamily' | 'color' | 'highlight' | 'styleId' | 'alignment'> & {
     fontSizePt: number | null;
@@ -435,6 +437,10 @@ export interface DocxCommandPayloads {
     };
     setTableBorders: DocxSelectionIntent & {
         borders: YrsCellBorders;
+    };
+    /** Makes every selected column exactly `widthTwips` wide and fixes the table's layout. */
+    setTableColumnWidth: DocxSelectionIntent & {
+        widthTwips: number;
     };
     setTableProperties: DocxSelectionIntent & {
         op: 'patch';

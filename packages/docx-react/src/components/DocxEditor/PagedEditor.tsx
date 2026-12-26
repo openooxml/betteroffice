@@ -16,7 +16,7 @@
 
 import { type ParagraphScroll } from './internals/paragraphScroll';
 import { docxInputText } from '../../../../../shared/docxText';
-import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
+import { setExactColumnWidth, withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
@@ -1518,6 +1518,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               session.splitCell(target.focused, command.rows, command.columns);
             } else if (command.type === 'tableCellShading') {
               session.setCellShading(target.range, command.color);
+            } else if (command.type === 'tableExactColumnWidth') {
+              setExactColumnWidth(session, target.range, command.widthTwips);
             } else {
               const range = yrsTableSelectionRange(session, target.focused, command.target);
               if (!range) return false;

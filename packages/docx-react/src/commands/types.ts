@@ -59,6 +59,8 @@ export type DocxTableAction =
   | { type: 'toggleNoWrap' }
   | { type: 'rowHeight'; height: number | null; rule?: 'auto' | 'atLeast' | 'exact' }
   | { type: 'toggleHeaderRow' }
+  /** Makes the selected columns exactly `width` twips wide. */
+  | { type: 'columnWidth'; width: number }
   | { type: 'distributeColumns' }
   | { type: 'autoFitContents' }
   | {

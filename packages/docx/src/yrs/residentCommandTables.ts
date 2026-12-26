@@ -1,5 +1,5 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { expandedTableRange, tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import type {
   DocxCommandIntent,
   DocxCommandSelection,
@@ -7,12 +7,14 @@ import type {
   DocxWorkerCommandState,
 } from './residentCommandProtocol';
 import { readCellSelection, resolveLiveCell, rootOf } from './residentCommandTableSelection';
+import { setExactColumnWidth } from './tableColumnWidth';
 import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUnavailable';
 
 export type TableCommandKind =
   | 'insertTableRow' | 'insertTableColumn'
   | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
-  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties';
+  | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
+  | 'setTableColumnWidth';
 
 export type TableCommandIntent = Extract<DocxCommandIntent, { kind: TableCommandKind }>;
 
@@ -26,6 +28,7 @@ export interface DocxTableCommandTarget {
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  setTableColumnWidth: true,
 } satisfies Record<TableCommandKind, true>;
 
 export function isTableCommandKind(kind: string): kind is TableCommandKind {
@@ -169,26 +172,7 @@ function expandedRangeAnchorCount(
 ): number {
   const anchors = liveAnchors(engine, at);
   if (!anchors) return 0;
-  let top = Math.min(range.anchor.row, range.head.row);
-  let bottom = Math.max(range.anchor.row, range.head.row) + 1;
-  let left = Math.min(range.anchor.column, range.head.column);
-  let right = Math.max(range.anchor.column, range.head.column) + 1;
-  for (;;) {
-    const beforeTop = top;
-    const beforeBottom = bottom;
-    const beforeLeft = left;
-    const beforeRight = right;
-    for (const anchor of anchors) {
-      const intersects = anchor.row < bottom && anchor.row + anchor.rowspan > top &&
-        anchor.column < right && anchor.column + anchor.colspan > left;
-      if (!intersects) continue;
-      top = Math.min(top, anchor.row);
-      bottom = Math.max(bottom, anchor.row + anchor.rowspan);
-      left = Math.min(left, anchor.column);
-      right = Math.max(right, anchor.column + anchor.colspan);
-    }
-    if (beforeTop === top && beforeBottom === bottom && beforeLeft === left && beforeRight === right) break;
-  }
+  const { top, bottom, left, right } = expandedTableRange(anchors, range);
   return anchors.filter((anchor) =>
     anchor.row >= top && anchor.row + anchor.rowspan <= bottom &&
     anchor.column >= left && anchor.column + anchor.colspan <= right).length;
@@ -313,6 +297,9 @@ export function applyTableCommand(
       break;
     case 'setTableProperties':
       engine.setTableProperties(target.table, command.payload.patch);
+      break;
+    case 'setTableColumnWidth':
+      setExactColumnWidth(engine, target.range, command.payload.widthTwips);
       break;
   }
   if (engine.proposalEngine.version() !== version) state.storedMarks = null;

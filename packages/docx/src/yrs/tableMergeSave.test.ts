@@ -9,6 +9,7 @@ import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { createYrsSession, saveYrsDocx, type YrsSession, type YrsTableRange } from './index';
 import { documentToYrs } from './documentToYrs';
 import { captureSessionSave, writeSessionSave } from './saveYrsDocx';
+import { setExactColumnWidth } from './tableColumnWidth';
 import { yrsToDocument } from './yrsToDocument';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
@@ -773,6 +774,29 @@ describe('saving table row header and cant-split flags', () => {
       ]);
     } finally {
       session.destroy();
+    }
+  });
+
+  it('saves and reopens an exact column width', async () => {
+    const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    const session = await opened(docx(flagTable([row('', 'Wide')]) + paragraph('Tail')));
+    let bytes: Uint8Array;
+    try {
+      setExactColumnWidth(session, { anchor: at, head: at }, 2835);
+      bytes = (await saveYrsDocx(session, { updateModifiedDate: false })).bytes;
+    } finally {
+      session.destroy();
+    }
+    const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+    expect(xml).toContain('<w:tblLayout w:type="fixed"/>');
+    expect(xml).toContain('<w:gridCol w:w="2835"/>');
+    expect(xml).toMatch(/<w:tblW (?=[^>]*w:w="2835")(?=[^>]*w:type="dxa")/);
+    expect(xml).toMatch(/<w:tcW (?=[^>]*w:w="2835")(?=[^>]*w:type="dxa")/);
+    const reopened = await opened(bytes);
+    try {
+      expect(reopened.tablePayload('body', 0)).toMatchObject({ grid: [2835], tblPr: { tableLayout: 'fixed' } });
+    } finally {
+      reopened.destroy();
     }
   });
 });

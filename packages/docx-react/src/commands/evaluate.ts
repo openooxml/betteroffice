@@ -2,6 +2,7 @@ import type { TranslationKey } from '@betteroffice/docx-i18n';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { ParagraphAlignment } from '@betteroffice/docx/types/document';
 import type { YrsSelectionContext, YrsTriState } from '@betteroffice/docx/yrs';
+import { MAX_COLUMN_TWIPS } from '@betteroffice/docx/yrs';
 import type { TableContextInfo } from '../components/DocxEditor/types';
 import { EDITING_MODES, type EditorMode } from '../components/DocxEditor/internals/editing-modes';
 import type {
@@ -203,6 +204,7 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'tableProperties',
   'openTableProperties',
   'applyTableStyle',
+  'columnWidth',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
@@ -397,6 +399,8 @@ function validTableAction(value: unknown): boolean {
         finite(value.size) &&
         hex(value.color)
       );
+    case 'columnWidth':
+      return Number.isInteger(value.width) && Number(value.width) > 0 && Number(value.width) <= MAX_COLUMN_TWIPS;
     case 'tableProperties':
       return isRecord(value.props);
     case 'applyTableStyle':
