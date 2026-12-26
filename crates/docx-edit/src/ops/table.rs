@@ -31,6 +31,8 @@ use crate::{
 };
 
 const TR_INS: &str = "trIns";
+/// The table width, in twips, where the text width is unknown: a Letter page with 1" margins.
+const DEFAULT_TABLE_WIDTH: f64 = 9360.0;
 const TR_DEL: &str = "trDel";
 
 /// Story-local locator for one structural table embed.
@@ -1802,9 +1804,39 @@ fn ensure_grid(data: &mut TableData, columns: usize) {
                 .collect();
             (!widths.is_empty()).then(|| widths.iter().sum())
         })
-        .unwrap_or(9360.0);
+        .unwrap_or(DEFAULT_TABLE_WIDTH);
     let width = (table_width / columns.max(1) as f64).floor().max(1.0);
     data.grid = vec![Any::Number(width); columns];
+}
+
+/// Scales every grid column by `scale`, and each cell with a twip width to the
+/// columns it spans.
+fn fit_columns(data: &mut TableData, scale: f64) -> OpResult<()> {
+    for width in &mut data.grid {
+        if let Some(value) = any_number(Some(width)) {
+            *width = Any::Number((value * scale).floor().max(1.0));
+        }
+    }
+    let (mut cell_anchors, _) = anchors(data)?;
+    for anchor in &mut cell_anchors {
+        if anchor.cell.tc_pr.get("widthType") == Some(&Any::from("dxa"))
+            && anchor.cell.tc_pr.contains_key("width")
+        {
+            let width: f64 = data
+                .grid
+                .get(anchor.column..anchor.column + anchor.colspan)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|value| any_number(Some(value)))
+                .sum();
+            anchor
+                .cell
+                .tc_pr
+                .insert("width".to_owned(), Any::Number(width));
+        }
+    }
+    data.rows = reconstruct_rows(std::mem::take(&mut data.rows), cell_anchors)?;
+    Ok(())
 }
 
 fn receipt(
@@ -2205,6 +2237,10 @@ impl EditingDoc {
         if rows == 0 || columns == 0 {
             return Err(invalid("table dimensions must be positive"));
         }
+        let table_width = (at.story == "body")
+            .then(|| self.body_text_width(at.index))
+            .flatten()
+            .unwrap_or(DEFAULT_TABLE_WIDTH);
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
@@ -2273,10 +2309,10 @@ impl EditingDoc {
             }
             table_rows.push(RowData { tr_pr, cells });
         }
-        let width = (9360.0 / columns as f64).floor().max(1.0);
+        let width = (table_width / columns as f64).floor().max(1.0);
         let data = TableData {
             tbl_pr: HashMap::from([
-                ("width".to_owned(), Any::Number(9360.0)),
+                ("width".to_owned(), Any::Number(table_width)),
                 ("widthType".to_owned(), Any::from("dxa")),
             ]),
             grid: vec![Any::Number(width); columns as usize],
@@ -2456,7 +2492,7 @@ impl EditingDoc {
         }
         let mut tbl_pr = build.properties(self, txn, &valid.tbl_pr);
         if tbl_pr.is_empty() {
-            tbl_pr.insert("width".to_owned(), Any::Number(9360.0));
+            tbl_pr.insert("width".to_owned(), Any::Number(DEFAULT_TABLE_WIDTH));
             tbl_pr.insert("widthType".to_owned(), Any::from("dxa"));
         }
         let mut data = TableData {
@@ -2658,7 +2694,9 @@ impl EditingDoc {
     }
 
     /// Inserts a column left (`after = false`) or right (`after = true`) of
-    /// the target cell. A colspan crossing the boundary grows by one.
+    /// the target cell. A colspan crossing the boundary grows by one. The new
+    /// column takes its neighbour's width; columns narrow in proportion when the
+    /// table would outgrow the body text width (elsewhere, its old width).
     pub fn insert_column(
         &self,
         ctx: &EditCtx,
@@ -2666,6 +2704,12 @@ impl EditingDoc {
         after: bool,
     ) -> OpResult<TableReceipt> {
         let locator = at.table();
+        let text_width = if locator.story == "body" {
+            let index = table_at(&self.yrs_doc().transact(), &locator)?.2;
+            self.body_text_width(index)
+        } else {
+            None
+        };
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, &locator)?;
@@ -2738,7 +2782,26 @@ impl EditingDoc {
         } else {
             data.grid[0].clone()
         };
+        let old_width: f64 = data
+            .grid
+            .iter()
+            .filter_map(|width| any_number(Some(width)))
+            .sum();
         data.grid.insert(boundary, inserted_width);
+        let limit = text_width.unwrap_or(old_width);
+        let new_width = old_width + any_number(data.grid.get(boundary)).unwrap_or(0.0);
+        if new_width > limit {
+            fit_columns(&mut data, limit / new_width)?;
+        }
+        if data.tbl_pr.get("widthType") == Some(&Any::from("dxa")) {
+            let grid_width: f64 = data
+                .grid
+                .iter()
+                .filter_map(|width| any_number(Some(width)))
+                .sum();
+            data.tbl_pr
+                .insert("width".to_owned(), Any::Number(grid_width));
+        }
         anchors(&data)?;
         for story_id in &created {
             new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
@@ -3965,6 +4028,78 @@ mod tests {
         doc.insert_table(ctx, Position::new("body", 0), rows, columns)
             .unwrap();
         doc
+    }
+
+    /// A body in a Letter section with 1.25" side margins: 8640 twips of text width.
+    fn narrow_margins_doc() -> EditingDoc {
+        let doc = EditingDoc::new(75);
+        doc.create_story("body", "", "Normal", "left").unwrap();
+        doc.set_section_margins(
+            &direct(),
+            "final",
+            r#"{"marginLeft":1800,"marginRight":1800}"#,
+        )
+        .unwrap();
+        doc
+    }
+
+    fn widths(value: &Value) -> Vec<f64> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|width| width.as_f64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn insert_table_takes_the_text_width_of_its_section() {
+        let doc = narrow_margins_doc();
+        doc.insert_table(&direct(), Position::new("body", 0), 3, 3)
+            .unwrap();
+        let (tbl_pr, grid, _) = table_value(&doc);
+        assert_eq!(tbl_pr["width"], 8640.0);
+        assert_eq!(widths(&grid), [2880.0; 3]);
+    }
+
+    #[test]
+    fn insert_column_keeps_a_full_width_table_within_the_text_width() {
+        let doc = narrow_margins_doc();
+        doc.insert_table(&direct(), Position::new("body", 0), 3, 3)
+            .unwrap();
+        doc.insert_column(&direct(), &cell(1, 2), true).unwrap();
+        let (tbl_pr, grid, _) = table_value(&doc);
+        assert_eq!(widths(&grid), [2160.0; 4]);
+        assert_eq!(tbl_pr["width"], 8640.0);
+    }
+
+    #[test]
+    fn insert_column_brings_a_table_wider_than_the_text_within_it() {
+        let doc = narrow_margins_doc();
+        doc.insert_table(&direct(), Position::new("body", 0), 1, 3)
+            .unwrap();
+        doc.set_table_width(&direct(), &TableLocator::new("body", 0), 9360.0)
+            .unwrap();
+        for column in 0..3 {
+            doc.set_column_width(&direct(), &cell(0, column), 3120.0)
+                .unwrap();
+        }
+        doc.insert_column(&direct(), &cell(0, 2), true).unwrap();
+        let (tbl_pr, grid, rows) = table_value(&doc);
+        assert_eq!(widths(&grid), [2160.0; 4]);
+        assert_eq!(tbl_pr["width"], 8640.0);
+        for cell in rows[0]["cells"].as_array().unwrap() {
+            assert_eq!(cell["tcPr"]["width"], 2160.0);
+        }
+    }
+
+    #[test]
+    fn insert_column_widens_a_narrow_table_up_to_the_text_width() {
+        let doc = seed_table();
+        doc.insert_column(&direct(), &cell(0, 1), true).unwrap();
+        let (tbl_pr, grid, _) = table_value(&doc);
+        assert_eq!(widths(&grid), [2000.0; 3]);
+        assert_eq!(tbl_pr["width"], 6000.0);
     }
 
     #[test]
