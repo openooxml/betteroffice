@@ -727,19 +727,26 @@ impl UnseededTableStyle<'_> {
     ) -> bool {
         let (style, _) = table_style_borders(field(Some(&self.table), "formatting"), self.styles);
         let parts = array(field(style, "tblStylePr"));
+        // Cell anchors include the leading skip. The region helper takes row-relative columns.
+        let skip = array(field(Some(&self.table), "rows"))
+            .get(row_index)
+            .map_or(0, row_grid_before);
         table_style_regions(
             &self.table,
             style,
             row_index,
-            start_column,
-            end_column,
+            start_column.saturating_sub(skip),
+            end_column.saturating_sub(skip),
             self.columns,
             rowspan,
         )
         .into_iter()
         .filter(|(region, _)| {
-            matches!(*region, "band1Horz" | "band2Horz" | "firstRow" | "lastRow")
-                || (properties != "trPr" && *region != "wholeTable")
+            properties != "trPr"
+                || matches!(
+                    *region,
+                    "wholeTable" | "band1Horz" | "band2Horz" | "firstRow" | "lastRow"
+                )
         })
         .filter_map(|(region, _)| {
             let part = parts
@@ -11959,6 +11966,32 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn no_wrap_uses_absolute_grid_columns_after_a_row_skip() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [{
+                "type": "table", "styleId": "Test",
+                "tblStylePr": [
+                    { "type": "lastCol", "tcPr": { "noWrap": true } }
+                ]
+            }]
+        })));
+        let table = json!({
+            "formatting": {"styleId":"Test","look":{"firstRow":true,"lastColumn":true}},
+            "rows": [{"formatting":{"gridBefore":1},"cells":[{},{}]}]
+        });
+        let style = super::UnseededTableStyle {
+            styles: &styles,
+            columns: super::table_column_count(&table),
+            edge_columns: super::row_total_columns(&table),
+            table,
+            theme: None,
+        };
+        assert!(!style.turns_on("tcPr", "noWrap", 0, 1, 2, 1));
+        assert!(style.turns_on("tcPr", "noWrap", 0, 2, 3, 1));
+        assert!(style.turns_on("tcPr", "noWrap", 0, 1, 3, 1));
     }
 
     #[test]
