@@ -6121,21 +6121,39 @@ fn cell_grid_span(cell: &Value) -> usize {
     number(field(field(Some(cell), "formatting"), "gridSpan")).unwrap_or(1.0) as usize
 }
 
-/// Whether a source cell holds nothing but empty paragraphs, and no tracked change of its own.
+/// Whether a source cell holds nothing but empty paragraphs, and no tracked change.
 fn is_blank_cell(cell: &Value) -> bool {
     field(Some(cell), "structuralChange").is_none()
         && array(field(Some(cell), "propertyChanges")).is_empty()
         && array(field(Some(cell), "content")).iter().all(|block| {
             string(field(Some(block), "type")) == Some("paragraph")
                 && array(field(Some(block), "content")).is_empty()
+                && array(field(Some(block), "propertyChanges")).is_empty()
+                && field(Some(block), "pPrIns").is_none()
+                && field(Some(block), "pPrDel").is_none()
         })
+}
+
+/// Whether two source cells have the same borders and shading.
+fn same_look(a: &Value, b: &Value) -> bool {
+    ["borders", "shading"].iter().all(|key| {
+        let look = |cell| field(field(Some(cell), "formatting"), key);
+        look(a) == look(b)
+    })
+}
+
+/// The tracked insertion and deletion of a source row.
+fn row_changes(row: &Value) -> [Option<&Value>; 2] {
+    ["structuralChange", "structuralDeletion"].map(|key| field(Some(row), key))
 }
 
 fn calculate_row_spans(table: &Value) -> BTreeMap<(usize, usize), (usize, bool)> {
     let mut result = BTreeMap::new();
     let mut active = BTreeMap::<usize, (usize, usize)>::new();
     let columns = table_column_count(table);
-    for (row_index, row) in array(field(Some(table), "rows")).iter().enumerate() {
+    let rows = array(field(Some(table), "rows"));
+    let mut joined = false;
+    for (row_index, row) in rows.iter().enumerate() {
         let mut column = row_grid_before(row);
         let cells: Vec<_> = array(field(Some(row), "cells"))
             .iter()
@@ -6154,12 +6172,26 @@ fn calculate_row_spans(table: &Value) -> BTreeMap<(usize, usize), (usize, bool)>
             .iter()
             .all(|(column, _, merge)| *merge == Some("continue") && active.contains_key(column));
         // Joining leaves the row no cell, so the merges must fill it and hide nothing in it.
-        let joins = row_grid_before(row) == 0
+        // They start and end together and share one row change, so no row goes without the rest.
+        let owner = active.get(&0).map(|(start, _)| *start);
+        let joins = continues
+            && row_grid_before(row) == 0
             && column == columns
             && cells.iter().all(|(column, span, _)| {
-                active.get(column).is_some_and(|(_, owner)| owner == span)
+                active
+                    .get(column)
+                    .is_some_and(|(start, width)| Some(*start) == owner && width == span)
             })
-            && array(field(Some(row), "cells")).iter().all(is_blank_cell);
+            && owner.is_some_and(|start| {
+                let owners = array(field(Some(&rows[start]), "cells"));
+                row_changes(&rows[start]) == row_changes(row)
+                    && (array(field(Some(row), "cells")).iter().zip(owners))
+                        .all(|(cell, owner)| is_blank_cell(cell) && same_look(cell, owner))
+            });
+        if joined && !joins {
+            active.clear();
+        }
+        joined = joins;
         if continues && !joins {
             for (column, ..) in cells {
                 active.remove(&column);
@@ -10572,6 +10604,76 @@ mod tests {
     }
 
     #[test]
+    fn a_full_width_continuation_keeps_its_cell_for_tracked_paragraphs_and_rows() {
+        let change = |id: u32, name: &str| format!("<w:{name} w:id=\"{id}\" w:author=\"Ann\"/>");
+        let mark = |name| format!("<w:pPr><w:rPr>{}</w:rPr></w:pPr>", change(7, name));
+        let row = |id, name| format!("<w:trPr>{}</w:trPr>", change(id, name));
+        let format = concat!(
+            "<w:pPr><w:jc w:val=\"center\"/>",
+            "<w:pPrChange w:id=\"7\" w:author=\"Ann\"><w:pPr/></w:pPrChange></w:pPr>"
+        );
+        for (owner, covered, paragraph, cells) in [
+            (String::new(), String::new(), mark("ins"), 1),
+            (String::new(), String::new(), mark("del"), 1),
+            (String::new(), String::new(), format.to_owned(), 1),
+            (row(1, "del"), String::new(), String::new(), 1),
+            (String::new(), row(1, "ins"), String::new(), 1),
+            (row(1, "ins"), row(2, "ins"), String::new(), 1),
+            (row(1, "ins"), row(1, "ins"), String::new(), 0),
+        ] {
+            let bytes = fixture::Package::new(&format!(
+                concat!(
+                    "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>",
+                    "<w:tr>{}<w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr><w:p/></w:tc></w:tr>",
+                    "<w:tr>{}<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p>{}</w:p></w:tc></w:tr></w:tbl>"
+                ),
+                owner, covered, paragraph
+            ))
+            .bytes();
+            let doc = EditingDoc::new(74107);
+            seed_from_docx(&doc, &bytes).unwrap();
+            let crate::CanonicalItem::Table { rows, .. } =
+                crate::project_story(&doc, "body").unwrap().remove(0)
+            else {
+                panic!("expected a table");
+            };
+            assert_eq!(
+                rows[1]["cells"].as_array().unwrap().len(),
+                cells,
+                "{owner} {covered} {paragraph}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_width_continuation_joins_only_a_cell_with_the_same_look() {
+        let border = |color| json!({"borders": {"bottom": {"style": "single", "size": 8, "color": {"rgb": color}}}});
+        let fill = json!({"shading": {"fill": {"rgb": "00FF00"}}});
+        for (owner, covered, kept) in [
+            (json!({}), json!({}), 0),
+            (border("FF0000"), border("FF0000"), 0),
+            (border("FF0000"), border("0000FF"), 1),
+            (json!({}), border("FF0000"), 1),
+            (border("FF0000"), json!({}), 1),
+            (fill.clone(), fill.clone(), 0),
+            (json!({}), fill, 1),
+            (json!({}), json!({"verticalAlign": "center"}), 0),
+        ] {
+            let row = |merge, look: &Value| {
+                let mut formatting = look.clone();
+                formatting["vMerge"] = json!(merge);
+                json!({"cells": [{"formatting": formatting, "content": []}]})
+            };
+            let table = json!({"rows": [row("restart", &owner), row("continue", &covered)]});
+            assert_eq!(
+                super::source_cells(&table)[1].len(),
+                kept,
+                "{owner} {covered}"
+            );
+        }
+    }
+
+    #[test]
     fn seeding_skips_the_merge_continuations_the_serializer_exempts() {
         type Rows<'a> = &'a [&'a [(u32, Option<&'a str>)]];
         let skipped = |rows: Rows<'_>| {
@@ -10596,7 +10698,7 @@ mod tests {
                 })
                 .collect::<Vec<Vec<bool>>>()
         };
-        let cases: [(Rows<'_>, &[&[bool]]); 7] = [
+        let cases: [(Rows<'_>, &[&[bool]]); 9] = [
             (
                 &[
                     &[(1, Some("restart")), (1, None)],
@@ -10639,6 +10741,28 @@ mod tests {
             (
                 &[&[(1, Some("restart")), (1, None)], &[(2, Some("continue"))]],
                 &[&[false, false], &[false]],
+            ),
+            (
+                &[
+                    &[(1, Some("restart")), (1, Some("restart"))],
+                    &[(1, Some("continue")), (1, Some("continue"))],
+                    &[(1, Some("continue")), (1, None)],
+                    &[(1, Some("continue")), (1, None)],
+                ],
+                &[
+                    &[false, false],
+                    &[true, true],
+                    &[false, false],
+                    &[false, false],
+                ],
+            ),
+            (
+                &[
+                    &[(1, Some("restart")), (1, None)],
+                    &[(1, Some("continue")), (1, Some("restart"))],
+                    &[(1, Some("continue")), (1, Some("continue"))],
+                ],
+                &[&[false, false], &[true, false], &[false, false]],
             ),
         ];
         for (rows, expected) in cases {

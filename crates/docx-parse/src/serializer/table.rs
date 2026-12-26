@@ -53,18 +53,31 @@ pub fn serialize_table(
     Ok(writer.finish())
 }
 
-/// Whether a cell holds nothing but empty paragraphs, and no tracked change of its own.
+/// Whether a cell holds nothing but empty paragraphs, and no tracked change.
 fn is_blank_cell(cell: &TableCell) -> bool {
     cell.structural_change.is_none()
         && cell.property_changes.as_ref().is_none_or(Vec::is_empty)
         && cell.content.iter().all(|block| {
-            matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.is_empty())
+            matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.is_empty()
+                && paragraph.property_changes.as_ref().is_none_or(Vec::is_empty)
+                && paragraph.p_pr_ins.is_none()
+                && paragraph.p_pr_del.is_none())
         })
+}
+
+/// Whether two cells have the same borders and shading.
+fn same_look(a: &TableCell, b: &TableCell) -> bool {
+    let look = |cell: &'_ TableCell| {
+        (cell.formatting.as_ref()).map_or((None, None), |formatting| {
+            (formatting.borders.clone(), formatting.shading.clone())
+        })
+    };
+    look(a) == look(b)
 }
 
 /// Per row, whether each cell continues a vertical merge restarted above its start column.
 fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
-    let mut active = BTreeMap::new();
+    let mut active = BTreeMap::<usize, (usize, usize)>::new();
     let columns = table
         .rows
         .iter()
@@ -72,10 +85,12 @@ fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
         .chain(table.column_widths.iter().map(Vec::len))
         .max()
         .unwrap_or(0);
+    let mut joined = false;
     table
         .rows
         .iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(row_index, row)| {
             let before = row
                 .formatting
                 .as_ref()
@@ -101,12 +116,25 @@ fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
                 .iter()
                 .all(|(start, _, merge)| *merge == Some("continue") && active.contains_key(start));
             // Joining leaves the row no cell, so the merges must fill it and hide nothing in it.
-            let joins = before == 0
+            // They start and end together and share one row change, so no row goes without the rest.
+            let owner = active.get(&0).map(|(row, _)| *row);
+            let joins = continues
+                && before == 0
                 && column == columns
-                && cells
-                    .iter()
-                    .all(|(start, span, _)| active.get(start) == Some(span))
-                && row.cells.iter().all(is_blank_cell);
+                && owner.is_some_and(|owner| {
+                    let first = &table.rows[owner];
+                    cells
+                        .iter()
+                        .all(|(start, span, _)| active.get(start) == Some(&(owner, *span)))
+                        && first.structural_change == row.structural_change
+                        && first.structural_deletion == row.structural_deletion
+                        && (row.cells.iter().zip(&first.cells))
+                            .all(|(cell, owner)| is_blank_cell(cell) && same_look(cell, owner))
+                });
+            if joined && !joins {
+                active.clear();
+            }
+            joined = joins;
             if continues && !joins {
                 for (start, ..) in &cells {
                     active.remove(start);
@@ -117,7 +145,7 @@ fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
                 .into_iter()
                 .map(|(start, span, merge)| match merge {
                     Some("restart") => {
-                        active.insert(start, span);
+                        active.insert(start, (row_index, span));
                         false
                     }
                     Some("continue") => active.contains_key(&start),
@@ -1233,8 +1261,23 @@ mod tests {
 
     #[test]
     fn a_blank_full_row_of_covered_merge_continuations_with_a_tracked_change_stays_apart() {
-        let table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        let mut table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
         let info = serde_json::json!({"id": 1, "author": "Ann"});
+        for change in [
+            serde_json::json!({"pPrIns": info}),
+            serde_json::json!({"pPrDel": info}),
+            serde_json::json!({"propertyChanges": [{"type": "paragraphPropertyChange", "info": info}]}),
+        ] {
+            let mut paragraph = serde_json::json!({"type": "paragraph", "content": []});
+            paragraph
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            table.rows[1].cells[0].content =
+                serde_json::from_value(serde_json::json!([paragraph])).unwrap();
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        }
+        table.rows[1].cells[0].content = Vec::new();
         let mut inserted = table.clone();
         inserted.rows[1].cells[0].structural_change = Some(
             serde_json::from_value(
@@ -1252,6 +1295,64 @@ mod tests {
         for table in [inserted, changed] {
             assert_eq!(super::covered_continuations(&table), [[false], [false]]);
         }
+    }
+
+    #[test]
+    fn a_full_row_of_covered_merge_continuations_shares_the_row_change_of_its_owner() {
+        let mut table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        let change = |id| {
+            serde_json::from_value(serde_json::json!({
+                "type": "tableRowInsertion", "info": {"id": id, "author": "Ann"}
+            }))
+            .unwrap()
+        };
+        table.rows[0].structural_change = Some(change(1));
+        assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        table.rows[1].structural_change = Some(change(2));
+        assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        table.rows[1].structural_change = Some(change(1));
+        assert_eq!(super::covered_continuations(&table), [[false], [true]]);
+    }
+
+    #[test]
+    fn a_full_row_of_covered_merge_continuations_shares_the_look_of_its_owner() {
+        let border = serde_json::json!({"borders": {"bottom": {"style": "single", "size": 8}}});
+        let fill = serde_json::json!({"shading": {"pattern": "clear"}});
+        let table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        for look in [border, fill] {
+            let mut table = table.clone();
+            let styled = |cell: &mut TableCell| {
+                let mut formatting = serde_json::to_value(&cell.formatting).unwrap();
+                (formatting.as_object_mut().unwrap()).extend(look.as_object().unwrap().clone());
+                cell.formatting = serde_json::from_value(formatting).unwrap();
+            };
+            styled(&mut table.rows[1].cells[0]);
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+            styled(&mut table.rows[0].cells[0]);
+            assert_eq!(super::covered_continuations(&table), [[false], [true]]);
+        }
+    }
+
+    #[test]
+    fn merges_that_do_not_start_and_end_together_leave_a_full_row_apart() {
+        let (restart, on) = (Some("restart"), Some("continue"));
+        assert_eq!(
+            exempt_cells(&[
+                &[(1, restart), (1, restart)],
+                &[(1, on), (1, on)],
+                &[(1, on), (1, None)],
+                &[(1, on), (1, None)],
+            ]),
+            [[false, false], [true, true], [false, false], [false, false]]
+        );
+        assert_eq!(
+            exempt_cells(&[
+                &[(1, restart), (1, None)],
+                &[(1, on), (1, restart)],
+                &[(1, on), (1, on)],
+            ]),
+            [[false, false], [true, false], [false, false]]
+        );
     }
 
     #[test]
