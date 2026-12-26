@@ -426,7 +426,7 @@ impl WorkbookSnapshotEncoder {
         let mut transport = prefix;
         transport.extend_from_slice(&chunk[self.offset..end]);
         if kind != ChunkKind::End {
-            self.digest.update(&chunk[self.offset..end]);
+            crate::sha256::update(&mut self.digest, &chunk[self.offset..end]);
         }
         self.ordinals[index(kind)] += 1;
         if end == chunk.len() {
@@ -1173,7 +1173,7 @@ impl WorkbookSnapshotBuilder {
             fragment.received += block.len();
         }
         if kind != ChunkKind::End {
-            self.digest.update(bytes);
+            crate::sha256::update(&mut self.digest, bytes);
         }
         self.snapshot_id = Some(snapshot_id);
         self.ordinals[index(kind)] = ordinal

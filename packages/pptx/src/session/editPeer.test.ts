@@ -2,10 +2,11 @@ import { finalizationRegistrations, restoreFinalizationRegistry } from './editPe
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import JSZip from 'jszip';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
 import { SessionFailure } from '../../../../shared/office-session/types';
-import { initWasm, openPresentation, presentationMetadata, type PresentationHandle } from '../wasm/loader';
+import { initWasm, openPresentation, presentationMetadata, PresentationPeerError, type PresentationHandle } from '../wasm/loader';
 import { engineKind, PptxDocument, PptxRenderer } from '../wasm/engine';
 import { createPresentationEditorSession } from './editorSession';
 import { createPresentationSessionHost } from './host';
@@ -158,6 +159,7 @@ async function mixed(context: Awaited<ReturnType<typeof setup>>, parity: boolean
     { method: 'setShapeFill', args: [slide, shape, '#654321'] },
     { method: 'setShapeStroke', args: [slide, shape, { color: '#abcdef', widthPt: 2 }] },
     { method: 'setShapeAdjust', args: [slide, shape, { adj: 25000 }] },
+    { method: 'setShapeRotation', args: [slide, shape, 30] },
     { method: 'bringShapeToFront', args: [slide, textbox.id] },
     { method: 'sendShapeToBack', args: [slide, textbox.id] },
     { method: 'bringShapeForward', args: [slide, textbox.id] },
@@ -241,6 +243,55 @@ test('successful_noops_consume_sequence_refusals_do_not', async () => {
     expect(context.owner.state.acknowledgedSequence).toBe(2);
     expect(context.owner.state.stage).toBe('ready');
   } finally { await context.owner.dispose(); }
+});
+
+async function paragraphDeck() {
+  const zip = new JSZip();
+  const p = 'http://schemas.openxmlformats.org/presentationml/2006/main';
+  const a = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const rels = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>');
+  zip.file('_rels/.rels', `<Relationships xmlns="${rels}"><Relationship Id="rId1" Type="${r}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`);
+  zip.file('ppt/presentation.xml', `<p:presentation xmlns:p="${p}" xmlns:r="${r}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`);
+  zip.file('ppt/_rels/presentation.xml.rels', `<Relationships xmlns="${rels}"><Relationship Id="rId1" Type="${r}/slide" Target="slides/slide1.xml"/></Relationships>`);
+  zip.file('ppt/slides/slide1.xml', `<p:sld xmlns:p="${p}" xmlns:a="${a}"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2000000" cy="1000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Top</a:t></a:r></a:p><a:p><a:r><a:t>Bottom</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`);
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+test('a refused paragraph deletion leaves the next sequence available on both replicas', async () => {
+  const context = await setup(await paragraphDeck());
+  const { access, owner } = context;
+  try {
+    const story = access.snapshot().slides[0].shapes[0].textStories[0].id;
+    const { sequence, version } = owner.state;
+    expect(() => access.deleteText(story, 3, 4)).toThrow('text range 3..4 crosses a paragraph boundary');
+    expect(owner.state).toMatchObject({ stage: 'ready', sequence, acknowledgedSequence: sequence, version });
+    expect(access.version()).toBe(version!);
+    access.insertText(story, 4, 'Next ');
+    await equal(context);
+    expect(owner.state.acknowledgedSequence).toBe(sequence + 1);
+    expect(access.story(story).paragraphs[1].runs.map((run) => run.text).join('')).toBe('Next Bottom');
+  } finally { await owner.dispose(); }
+});
+
+for (const failure of ['partial edit', 'trap']) test(`a replay ${failure} fails the peer immediately`, async () => {
+  const context = await setup(await paragraphDeck());
+  const { access, owner, peerDoc } = context;
+  const replay = peerDoc.replayJson.bind(peerDoc);
+  const failing = spyOn(peerDoc, 'replayJson').mockImplementationOnce((envelope) => {
+    if (failure === 'trap') throw new WebAssembly.RuntimeError('unreachable');
+    replay(envelope);
+    throw new PresentationPeerError('engine', 'after replay');
+  });
+  try {
+    const slideId = access.snapshot().slides[0].id;
+    const version = peerDoc.documentVersion();
+    expect(() => access.setSlideNotes(slideId, 'Notes')).toThrow('Presentation worker editor failed');
+    expect(owner.state.stage).toBe('failed');
+    expect(peerDoc.documentVersion() === version).toBe(failure === 'trap');
+    await expect(owner.flush()).rejects.toBe(owner.failure);
+  } finally { failing.mockRestore(); await owner.dispose(); }
 });
 
 test('text_box_marker_survives_worker_replay_and_is_omitted_for_preset_shapes', async () => {

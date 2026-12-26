@@ -1039,6 +1039,8 @@ pub struct TableFormatting {
 #[serde(rename_all = "camelCase")]
 pub struct TableRowFormatting {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_margins: Option<CellMargins>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<TableMeasurement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height_rule: Option<String>,
@@ -1360,6 +1362,16 @@ pub fn merge_row_formatting(
         (None, Some(source)) => Some(source.clone()),
         (Some(target), Some(source)) => {
             let mut value = target.clone();
+            if let Some(source) = &source.cell_margins {
+                let mut merged = target.cell_margins.clone().unwrap_or_default();
+                overlay(&mut merged.top, &source.top);
+                overlay(&mut merged.bottom, &source.bottom);
+                overlay(&mut merged.left, &source.left);
+                overlay(&mut merged.right, &source.right);
+                overlay(&mut merged.start, &source.start);
+                overlay(&mut merged.end, &source.end);
+                value.cell_margins = Some(merged);
+            }
             overlay(&mut value.height, &source.height);
             overlay(&mut value.height_rule, &source.height_rule);
             overlay(&mut value.header, &source.header);
@@ -2090,6 +2102,40 @@ mod tests {
             "9".repeat(10_000)
         ));
         assert_eq!(parse_run_properties(Some(&run), None), None);
+    }
+
+    #[test]
+    fn row_merge_keeps_cell_margins_from_either_side_and_the_source_side_wins() {
+        let measurement = |value: f64| TableMeasurement {
+            value,
+            kind: "dxa".to_owned(),
+        };
+        let target = TableRowFormatting {
+            cell_margins: Some(CellMargins {
+                top: Some(measurement(20.0)),
+                left: Some(measurement(10.0)),
+                ..CellMargins::default()
+            }),
+            ..TableRowFormatting::default()
+        };
+        let source = TableRowFormatting {
+            cell_margins: Some(CellMargins {
+                bottom: Some(measurement(30.0)),
+                left: Some(measurement(180.0)),
+                ..CellMargins::default()
+            }),
+            ..TableRowFormatting::default()
+        };
+        let merged = merge_row_formatting(Some(&target), Some(&source)).unwrap();
+        let margins = merged.cell_margins.unwrap();
+        assert_eq!(margins.top, Some(measurement(20.0)));
+        assert_eq!(margins.bottom, Some(measurement(30.0)));
+        assert_eq!(margins.left, Some(measurement(180.0)));
+        assert_eq!(
+            merge_row_formatting(Some(&target), None),
+            Some(target.clone())
+        );
+        assert_eq!(merge_row_formatting(None, Some(&source)), Some(source));
     }
 
     #[test]

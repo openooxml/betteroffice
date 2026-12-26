@@ -103,6 +103,13 @@ fn authored_rule_writes_cfrule_and_appended_dxf() {
     assert!(styles.contains("FFFF0000"), "{styles}");
     assert!(styles.contains("FF00FF00"), "{styles}");
     assert!(
+        styles.contains(concat!(
+            r#"<dxf><font><b/><color rgb="FFFF0000"/></font>"#,
+            r#"<fill><patternFill><bgColor rgb="FF00FF00"/></patternFill></fill></dxf>"#,
+        )),
+        "{styles}"
+    );
+    assert!(
         styles.find("<dxfs").unwrap() < styles.find("<tableStyles").unwrap(),
         "{styles}"
     );
@@ -122,6 +129,7 @@ fn authored_rule_writes_cfrule_and_appended_dxf() {
     let rule = &reopened.sheets[0].conditional_formats[0].rules[0];
     assert_eq!(rule.rule_type, "cellIs");
     assert_eq!(rule.dxf_id, Some(1));
+    assert_eq!(rule.format.bold, Some(true));
     assert_eq!(rule.format.font_color.as_deref(), Some("#ff0000"));
     assert_eq!(rule.format.fill.as_deref(), Some("#00ff00"));
     let _ = SheetId(0);
@@ -316,5 +324,30 @@ fn authored_italic_differential_formats_round_trip() {
             reopened.sheets[0].conditional_formats[0].rules[0].format,
             workbook.styles.dxfs[0]
         );
+    }
+}
+
+#[test]
+fn a_color_scale_reads_two_or_three_stops_with_a_color_each() {
+    let kinds = |stops: &str, colors: usize| {
+        let colors = r#"<x:color rgb="FF000000"/>"#.repeat(colors);
+        let rule = format!(
+            r#"<x:cfRule type="colorScale"><x:colorScale>{stops}{colors}</x:colorScale></x:cfRule>"#
+        );
+        xlsx_parse::cf_color_scale(&rule).map(|stops| {
+            let stops = stops.into_iter();
+            stops.map(|stop| (stop.kind, stop.value)).collect()
+        })
+    };
+    let min = r#"<x:cfvo type="min"/>"#;
+    let ten = r#"<x:cfvo type="num" val="10"/>"#;
+    let read = vec![
+        ("min".to_owned(), None),
+        ("num".to_owned(), Some("10".to_owned())),
+    ];
+    assert_eq!(kinds(&(min.to_owned() + ten), 2), Some(read));
+    assert_eq!(kinds(&min.repeat(3), 3).map(|stops| stops.len()), Some(3));
+    for (stops, colors) in [(1, 1), (4, 4), (2, 3), (3, 2), (2, 0)] {
+        assert_eq!(kinds(&min.repeat(stops), colors), None, "{stops} {colors}");
     }
 }

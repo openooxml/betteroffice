@@ -516,6 +516,7 @@ export type ChartA11yAttrs = ChartRegion;
  * hit-test and a11y builders treat its absence as "no addressable cells".
  */
 export interface DisplayList {
+    numberDecimal?: string;
     width: number;
     height: number;
     commands: DrawCmd[];
@@ -601,7 +602,7 @@ export interface XlsxCellGuard {
     value?: XlsxCellValue;
     /** Formula source without the leading `=`; `null` asserts there is no formula. */
     formula?: string | null;
-    /** The exact text the engine formats the cell as. */
+    /** The formatted text or the structured export's display text. */
     displayText?: string;
 }
 /** Matrices are row-major and exactly the target's shape. */
@@ -677,6 +678,20 @@ export type XlsxEditOperation = {
     op: 'setAutoFilter';
     target: XlsxRangeTarget;
     enabled: boolean;
+} | {
+    /**
+     * Makes a table of `target`, header and totals rows included. Header cells name the
+     * columns and become unique text. `style` is a built-in style, `null` for none;
+     * default `TableStyleMedium2`.
+     */
+    op: 'addTable';
+    target: XlsxRangeTarget;
+    name: string;
+    /** Default true. */
+    headerRow?: boolean;
+    /** Default false. */
+    totalsRow?: boolean;
+    style?: string | null;
 } | {
     op: 'addConditionalFormat';
     target: XlsxRangeTarget;
@@ -916,7 +931,7 @@ export type XlsxReadResult = {
     ranges: XlsxRangeRead[];
     calculation: XlsxReadCalculation;
 } | XlsxEditRefusal;
-/** A literal substring search over display text, case-insensitive unless `matchCase`. */
+/** A literal substring search over formatted text, case-insensitive unless `matchCase`. */
 export interface XlsxFindRequest {
     text: string;
     /** Defaults to every sheet. */
@@ -924,7 +939,7 @@ export interface XlsxFindRequest {
     /** Restricts the search to one rectangle. Takes precedence over `sheetIds`. */
     range?: XlsxRangeTarget;
     /**
-     * Omit or pass `values` to search the display text of every stored cell; `formulas`
+     * Omit or pass `values` to search the formatted text of every stored cell; `formulas`
      * searches the entered text the formula bar shows, which is what `replaceText` edits.
      */
     lookIn?: 'values' | 'formulas';
@@ -937,7 +952,7 @@ export interface XlsxFindRequest {
 }
 export interface XlsxFindMatch {
     cell: XlsxCellAddress;
-    /** The cell's whole display text. */
+    /** The cell's whole formatted text. */
     text: string;
 }
 export type XlsxFindResult = {
@@ -977,7 +992,10 @@ export interface XlsxExportOptions {
     includeHiddenNames?: boolean;
     /** Stored cells, 1 to 1,000,000; defaults to 100,000. */
     maxCells?: number;
-    /** Compact UTF-8 JSON bytes of the content, at most 16 MiB; defaults to 8 MiB. */
+    /**
+     * UTF-8 bytes of compact JSON including diagnostics, or of the returned Markdown.
+     * Markdown uses the smaller supplied limit. Default 8 MiB, maximum 16 MiB.
+     */
     maxBytes?: number;
 }
 /** Empty grid positions count toward `maxCells`. */
@@ -988,8 +1006,13 @@ export interface XlsxMarkdownOptions {
     maxColumns?: number;
     /** Grid positions across all sheets; defaults to 10,000. */
     maxCells?: number;
-    /** UTF-8 bytes of Markdown; defaults to 8 MiB. */
+    /**
+     * UTF-8 bytes of Markdown shared across sheets. The smaller supplied `maxBytes` applies,
+     * defaulting to 8 MiB if neither is set.
+     */
     maxBytes?: number;
+    /** Defaults to `true`. Set to `false` to omit marker comments and leave `anchors` empty. */
+    blockMarkers?: boolean;
 }
 /** A sheet by the id edit batches take and, descriptively, its current position and name. */
 export interface XlsxSheetIdentity {
@@ -1051,7 +1074,10 @@ export interface XlsxExportCell {
     value: XlsxExportValue;
     /** Without the leading `=`. */
     formula: string | null;
-    /** The engine's formatting of the value, without column-width clipping or overflow. */
+    /**
+     * The engine's formatting of the value, without column-width clipping or overflow.
+     * Text in a symbol font appears as the characters a reader sees.
+     */
     displayText: string;
     numberFormat: string;
     /** `null` for cells without a formula. */
@@ -1158,7 +1184,7 @@ export interface XlsxMarkdownContent extends ExportCompletion {
     markdown: string;
     /** One per `<!-- xlsx-export:N -->` marker, in order. */
     anchors: MarkdownAnchor<XlsxAnchor>[];
-    /** The structured export's diagnostics, then what Markdown lost. */
+    /** Diagnostics from the content used to make the Markdown, then what Markdown lost. */
     diagnostics: XlsxExportDiagnostic[];
 }
 export type XlsxExportFailureCode = 'invalid-options' | 'invalid-scope' | 'limit-exceeded';
@@ -1474,7 +1500,7 @@ type CommandArgs<K extends WorkbookReplayMethod> = K extends 'propose' ? [string
 }>['args'];
 type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, {
     method: K;
-}> extends infer O ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & {
+}> extends infer O ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & (K extends 'editCell' ? Pick<O, 'formatConventions'> : {}) & {
     args: CommandArgs<K>;
 } & WorkbookIntent & {
     target?: XlsxRangeTarget;
@@ -1695,7 +1721,7 @@ import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMark
 import type { WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandSelection, WorkbookCommandWireFrame, WorkbookEditState, WorkbookWireAck, WorkbookSharedCommand, WorkbookSharedWireAck, WorkbookCommandFrameRequest } from './commandProtocol';
 import type { Checkpoint, FrameEnvelope } from '../../../../shared/office-session/commands/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
-import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
+import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange, FormatConventions, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
 /** @internal */
 export interface WorkbookCollaborationPipeReply {
     collabPipe?: PipeOutputBatch<AwarenessPeer>[];
@@ -1763,6 +1789,7 @@ export interface WorkbookSessionOpenOptions extends OpenWorkbookOptions {
 }
 /** @experimental */
 export interface WorkbookInitialPaintRequest {
+    formatConventions?: FormatConventions;
     sheet?: number;
     width: number;
     height: number;
@@ -1875,7 +1902,8 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     frame(viewport: Viewport, options?: WorkbookFrameOptions): WorkbookWireFrame;
     sheetView(sheet: number): WorkbookSheetView;
     cellGeometry(sheet: number, row: number, col: number): WorkbookCellGeometry;
-    cellInputs(sheet: number, range: string): WorkbookCellInputs;
+    /** With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+    cellInputs(sheet: number, range: string, formatConventions?: FormatConventions): WorkbookCellInputs;
     /** @internal Formulas, without their `=`, moved between cells as a paste moves them. */
     translateFormulas(items: readonly {
         formula: string;
@@ -1962,7 +1990,7 @@ export declare class WorkbookPeerHydrationError extends Error {
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 export declare const WORKBOOK_REPLAY_MUTATORS: {
@@ -1996,6 +2024,7 @@ export type WorkbookReplayOp = {
     };
 }[WorkbookReplayMethod] & {
     calculation?: WorkbookCalculationContext;
+    formatConventions?: FormatConventions;
 };
 export interface WorkbookReplayEnvelope {
     sequence: number;
@@ -2055,6 +2084,7 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
 }>;
 export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
 export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;
+export declare function validFormatConventions(value: unknown): value is FormatConventions;
 export declare function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope;
 export declare function workbookReplayRefused(result: unknown): boolean;
 export declare function applyWorkbookReplayOp(handle: WorkbookHandle, op: WorkbookReplayOp): WorkbookReplayReply['result'];
@@ -3734,11 +3764,30 @@ import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collabo
 import type { ChartRegion, DisplayList, Rect } from '../display-list/types';
 import type { XlsxCellAddress, XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxStructuredContent } from '../exports';
+export interface FormatConventions {
+    decimal: string;
+    group: string;
+    dates?: DateConventions;
+}
+/** Excel format codes and calendar names, starting with January and Sunday. */
+export interface DateConventions {
+    language: string;
+    shortDate: string;
+    longDate: string;
+    time: string;
+    months?: string[];
+    /** Month names beside a day, such as `grudnia`, where they differ from `months`. */
+    monthsGenitive?: string[];
+    monthsShort?: string[];
+    weekdays?: string[];
+    weekdaysShort?: string[];
+}
 /**
  * A scrolled window into a sheet. `x`/`y` are content-pixel offsets into the
  * non-frozen body. Mirrors the Rust `Viewport`.
  */
 export interface Viewport {
+    formatConventions?: FormatConventions;
     x: number;
     y: number;
     width: number;
@@ -4200,7 +4249,9 @@ export interface WorkbookHandle extends CollaborationReplica {
      * recalc its transitive dependents. one undo step; moved dependents come back
      * in `EditResult.changed`.
      */
-    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult;
+    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & {
+        formatConventions?: FormatConventions;
+    }): EditResult;
     /** `editCell` with the facade's stage timings attached. */
     editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult;
     /** apply a batch of inputs (paste path) as one undo step; dependents recalc. */
@@ -4256,8 +4307,8 @@ export interface WorkbookHandle extends CollaborationReplica {
     /** Absolute sheet rectangle in unzoomed pixels. */
     cellRect(sheet: number, row: number, col: number): Rect;
     selectionData(sheet: number, row: number, col: number, direction?: Direction | 'usedRange' | 'rowEnd' | 'merge'): SelectionData;
-    /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). */
-    rangeCells(sheet: number, range: string): CellEdit[][];
+    /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+    rangeCells(sheet: number, range: string, formatConventions?: FormatConventions): CellEdit[][];
     patchRangeStyle(sheet: number, range: string, patch: RangeStylePatch, options?: XlsxWriteOptions): EditResult;
     setNumberFormat(sheet: number, range: string, format: NumberFormatMutation, options?: XlsxWriteOptions): EditResult;
     selectionFormatting(sheet: number, range: string): SelectionFormatting;
@@ -4325,7 +4376,7 @@ export interface WorkbookHandle extends CollaborationReplica {
     listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
     /** Cells with the version they were read at; empty `ranges` reads the sheet catalog. */
     readCells(request: XlsxReadRequest): XlsxReadResult;
-    /** Literal search over display text, one match per cell; ignores case unless `matchCase`. */
+    /** Literal search over formatted text, one match per cell; ignores case unless `matchCase`. */
     findText(request: XlsxFindRequest): XlsxFindResult;
     /** Resolves, stages and rehearses a batch like `applyEdits`, changing nothing. */
     validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -4340,7 +4391,7 @@ export interface WorkbookHandle extends CollaborationReplica {
      * flushed or published. Options it cannot honor refuse; malformed ones throw.
      */
     exportStructured(options?: XlsxExportOptions): XlsxExportResult<XlsxStructuredContent>;
-    /** {@link WorkbookHandle.exportStructured} rendered as Markdown from the same read. */
+    /** {@link WorkbookHandle.exportStructured} as Markdown; `maxBytes` then counts the Markdown. */
     exportMarkdown(options?: XlsxExportOptions, markdownOptions?: XlsxMarkdownOptions): XlsxExportResult<XlsxMarkdownContent>;
     dispose(): void;
 }
@@ -4425,7 +4476,7 @@ export declare function translateFormulasOn(handle: WorkbookHandle, items: reado
  * always give the same content. Unreadable bytes and unusable options reject.
  */
 export declare function exportXlsxStructured(bytes: Uint8Array, options?: XlsxExportOptions): Promise<XlsxStructuredContent>;
-/** {@link exportXlsxStructured} rendered as Markdown. */
+/** {@link exportXlsxStructured} as Markdown; `maxBytes` then counts the Markdown. */
 export declare function exportXlsxMarkdown(bytes: Uint8Array, options?: XlsxExportOptions, markdownOptions?: XlsxMarkdownOptions): Promise<XlsxMarkdownContent>;
 /** Renders structured content as Markdown; content that does not validate rejects. */
 export declare function renderXlsxMarkdown(content: XlsxStructuredContent, options?: XlsxMarkdownOptions): Promise<XlsxMarkdownContent>;

@@ -4,6 +4,8 @@ import type { ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
 import type { DisplayListQueries } from '@betteroffice/docx/layout/render';
 import { presentedWorkerVersion } from '../internals/layoutProvenance';
 import { ViewerOutlineReads } from '../internals/viewerOutlineReads';
+import { hasEditorWorkerProposalRounds, registeredWorkerProposalAuthority } from '../internals/workerProposalAuthority';
+import { linkedPageNumber } from '../yrsCommands';
 import type { PagedEditorRef } from '../PagedEditor';
 
 /** The body's headings as the engine classifies them, with their display positions. */
@@ -15,16 +17,35 @@ export function collectYrsHeadings(editor: PagedEditorRef | null): HeadingInfo[]
   const levels = new Map(
     session.headings('body').map((entry) => [entry.paraId, entry.heading.outlineLevel])
   );
-  for (const paragraph of session.paragraphs('body')) {
-    const level = levels.get(paragraph.paraId);
-    if (level == null || !paragraph.text.trim()) continue;
+  if (levels.size === 0) return headings;
+  const proposalRevisions = new Set(session.getProposals().proposals.flatMap((proposal) => proposal.revisionIds));
+  if (hasEditorWorkerProposalRounds(session)) {
+    for (const proposal of registeredWorkerProposalAuthority(session)?.snapshot()?.proposals ?? []) {
+      for (const id of proposal.revisionIds) proposalRevisions.add(id);
+    }
+  }
+  const parts: string[] = [];
+  for (const segment of session.storySegments('body')) {
+    if (segment.kind !== 'pilcrow') {
+      const deletion = segment.attributes?.del as { revisionId?: unknown; id?: unknown } | undefined;
+      if (deletion != null) {
+        const id = deletion.revisionId ?? deletion.id;
+        if (typeof id !== 'string' || !proposalRevisions.has(id)) continue;
+      }
+      parts.push(segment.kind === 'text' ? segment.text : linkedPageNumber(segment));
+      continue;
+    }
+    const level = levels.get(segment.paraId);
+    const text = level == null ? '' : parts.join('').trim();
+    parts.length = 0;
+    if (level == null || !text) continue;
     const contentPosition = editor.yrsLocToDisplayPosition({
       story: 'body',
-      paraId: paragraph.paraId,
+      paraId: segment.paraId,
       offset: 0,
     });
     if (contentPosition == null) continue;
-    headings.push({ text: paragraph.text.trim(), level, pmPos: Math.max(0, contentPosition - 1) });
+    headings.push({ text, level, pmPos: Math.max(0, contentPosition - 1) });
   }
   return headings;
 }

@@ -129,6 +129,7 @@ let effectFixture: Uint8Array;
 let embeddedFontFixture: Uint8Array;
 let pageTotalFixture: Uint8Array;
 let rawMarkFixture: Uint8Array;
+let contentsFixture: Uint8Array;
 
 const SECOND_RUN = '<w:r><w:t xml:space="preserve">Second body paragraph, alpha again.</w:t></w:r>';
 
@@ -183,6 +184,16 @@ function effectParts(): Record<string, string> {
 const KEPT_MARKS_FINAL = '<w:r><w:t xml:space="preserve">Final </w:t></w:r><w:customXmlInsRangeStart w:id="7" w:author="Grace"/><w:r><w:t>paragraph</w:t></w:r>' +
   '<w:customXmlInsRangeEnd w:id="7"/><w:r><w:t>.</w:t></w:r><w:subDoc r:id="rIdImage"/>';
 
+/** A contents of one line with the wrong number, and its heading on the second page. */
+function contentsParts(): Record<string, string> {
+  const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const field = (code: string, result: string) => `${mark('begin')}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>${mark('separate')}${result}${mark('end')}`;
+  const line = `<w:hyperlink w:anchor="One"><w:r><w:t>One</w:t></w:r><w:r><w:tab/></w:r>${field('PAGEREF One \\h', '<w:r><w:t>9</w:t></w:r>')}</w:hyperlink>`;
+  return {
+    'word/document.xml': `<w:document ${ROOT}><w:body><w:p>${field('TOC \\h', line)}</w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p><w:bookmarkStart w:id="1" w:name="One"/><w:r><w:t>One</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p><w:sectPr/></w:body></w:document>`,
+  };
+}
+
 function rawMarkParts(): Record<string, string> {
   return { 'word/document.xml': patched('word/document.xml', FINAL_RUN, KEPT_MARKS_FINAL) };
 }
@@ -223,6 +234,7 @@ beforeAll(async () => {
   embeddedFontFixture = await buildFixture(embeddedFontParts());
   pageTotalFixture = await buildFixture(pageTotalParts());
   rawMarkFixture = await buildFixture(rawMarkParts());
+  contentsFixture = await buildFixture(contentsParts());
 });
 
 // version() is "{nonce:016x}-{epoch}"; mint_nonce in crates/docx-edit/src/batch.rs mixes host entropy and the clock.
@@ -1213,6 +1225,34 @@ const rows: Row<Docx>[] = [
     mutates: true,
     setup: ({ session: s }: Docx) => addedComment(s),
     call: ({ session: s }, commentId) => [s.has_live_comment_anchor(commentId), settled(() => s.has_live_comment_anchor('missing'))],
+  }),
+  defineRow({
+    method: 'EditSession.refreshPageNumbers',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(contentsFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const early = f.refreshPageNumbers();
+      laidOut(f);
+      const results = [f.refreshPageNumbers(), f.refreshPageNumbers()];
+      if (results[0] !== '{"changed":1,"ok":true}') throw new Error(`the page number was not updated: ${results[0]}`);
+      return { early, results, segments: f.story_segments('body') };
+    },
+  }),
+  defineRow({
+    method: 'EditSession.isInContents',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(contentsFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const found = (JSON.parse(f.paragraphs('body')) as { paraId: string }[]).map(p => f.isInContents('body', p.paraId));
+      if (found.join() !== 'true,false,false') throw new Error(`the contents were found in ${found.join()}`);
+      return found;
+    },
   }),
   defineRow({
     method: 'EditSession.resolve_raw_marks',

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_docx::{
-    ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error, SessionSaveError,
-    StoryRange, Unsupported, get_paragraph_text,
+    BlockContent, ChangeTarget, Document, EditCtx, EditFailureCode, EditRequest, Error,
+    ParseLimits, SessionSaveError, StoryRange, Unsupported, get_paragraph_text,
 };
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
@@ -181,6 +181,21 @@ fn texts(document: &Document) -> Vec<String> {
 }
 
 #[test]
+fn a_batch_keeps_an_untouched_paragraph_with_a_missing_comment() {
+    let untouched = UNTOUCHED.replace(
+        "<w:r><w:t>Delta untouched</w:t></w:r>",
+        r#"<w:commentRangeStart w:id="07"/><w:r><w:t>Delta untouched</w:t></w:r><w:commentRangeEnd w:id="07"/><w:r><w:commentReference w:id="07"/></w:r>"#,
+    );
+    let source = package_with(&body().replace(UNTOUCHED, &untouched));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000005", " typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("typed"), "{xml}");
+    assert!(xml.contains(&untouched), "{xml}");
+}
+
+#[test]
 fn a_batch_built_against_an_older_version_is_refused() {
     let mut document = Document::open(&package()).unwrap();
     let stale = request(&document, json!([insert_text("1A000005", " second")]));
@@ -234,6 +249,47 @@ fn validating_changes_nothing() {
 
     assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
     assert_ne!(document.version(), version);
+}
+
+#[test]
+fn edit_batches_refuse_live_bookmarks_before_adoption() {
+    let start = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="9"/>"#;
+    let run = r#"<w:r w:rsidR="00001234"><w:t>Beta</w:t></w:r>"#;
+    for content in [format!("{start}{run}{end}"), format!("{start}{end}{run}")] {
+        let source = package_with(&format!(r#"<w:p w14:paraId="1A000070">{content}</w:p>"#));
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let mut prepend = insert_text("1A000070", "X");
+        prepend["at"] = json!("start");
+        let delete = json!({
+            "op": "deleteText",
+            "target": {"kind": "paragraph", "story": "body", "paraId": "1A000070"}
+        });
+        for step in [prepend, delete] {
+            let batch = request(&document, json!([step]));
+            for result in [
+                document.validate_edits(&batch).map(|_| ()),
+                document.apply_edits(&batch).map(|_| ()),
+            ] {
+                assert!(
+                    matches!(
+                        &result,
+                        Err(Error::SessionSave(SessionSaveError::Unsupported(
+                            Unsupported::Paragraph {
+                                family: docx_edit::projection::ProjectionFamily::Markers,
+                                kind,
+                                paragraph: 0,
+                            }
+                        ))) if kind == "bookmarks"
+                    ),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(document.version(), version);
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
 }
 
 #[test]
@@ -570,11 +626,28 @@ fn a_model_change_after_session_edits_saves_what_the_model_holds() {
     assert_eq!(revision_ids(&xml), revision_ids(&session_xml));
 }
 
-#[test]
-fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
+const MARK: &str = r#"<w:pPr><w:rPr><w:i/><w:rPrChange w:id="6" w:author="Source" w:date="2025-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr></w:pPr>"#;
+
+fn marked_paragraph() -> String {
+    format!(r#"<w:p w14:paraId="1A000070">{MARK}<w:r><w:t>Zeta</w:t></w:r></w:p>"#)
+}
+
+fn text_box(mark: &str) -> String {
     let text_box = r#"<w:p w14:paraId="1A000060"><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="Text Box 31"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p w14:paraId="1A000050"><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
-    let source = {
-        let mut parts = parts(&package_with(&format!("{}{text_box}", body())));
+    text_box.replace("<w:r><w:t>Boxed", &format!("{mark}<w:r><w:t>Boxed"))
+}
+
+fn other_text_box(mark: &str) -> String {
+    text_box(mark)
+        .replace(r#"id="31""#, r#"id="32""#)
+        .replace("1A000050", "1A000051")
+        .replace("1A000060", "1A000061")
+}
+
+fn text_box_package(mark: &str, outside: &str) -> Vec<u8> {
+    let text_box = text_box(mark);
+    {
+        let mut parts = parts(&package_with(&format!("{}{outside}{text_box}", body())));
         let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
         let xml = xml.replacen(
             "<w:document ",
@@ -583,7 +656,145 @@ fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
         );
         parts.insert("word/document.xml".to_owned(), xml.into_bytes());
         ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
-    };
+    }
+}
+
+#[test]
+fn text_box_replacement_refuses_tracked_mark_formatting_before_mutation() {
+    let outside = marked_paragraph();
+    let other = other_text_box(MARK);
+    let control = format!(
+        r#"<w:sdt><w:sdtPr><w:id w:val="41"/></w:sdtPr><w:sdtContent>{outside}</w:sdtContent></w:sdt>"#
+    );
+    for source in [
+        text_box_package(MARK, ""),
+        text_box_package("", &outside),
+        text_box_package("", &other),
+        text_box_package("", &control),
+        text_box_package(
+            "",
+            &format!("<w:tbl><w:tr><w:tc>{outside}</w:tc></w:tr></w:tbl>"),
+        ),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        let version = document.version();
+        let result = document.replace_paragraph_text("1A000050", "Edited");
+        assert!(document_xml(&document.save().unwrap()).contains("w:rPrChange"));
+        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+        assert_eq!(document.version(), version);
+        assert_eq!(document.save().unwrap(), source);
+
+        document.replace_paragraph_text_at(1, "Other").unwrap();
+        let before = document.save().unwrap();
+        let version = document.version();
+        let result = document.replace_paragraph_text("1A000050", "Boxed");
+        assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+        assert_eq!(document.version(), version);
+        let after = document.save().unwrap();
+        assert_eq!(after, before);
+        assert_eq!(document_xml(&after).matches("<w:rPrChange").count(), 1);
+    }
+}
+
+#[test]
+fn text_box_replacement_keeps_tracked_marks_in_replayed_drawings() {
+    let other = other_text_box(MARK);
+    let bookmarked = other.replace(
+        "<w:r><w:t>Boxed</w:t></w:r>",
+        r#"<w:bookmarkStart w:id="7" w:name="mark"/><w:r><w:t>Boxed</w:t></w:r><w:bookmarkEnd w:id="7"/>"#,
+    );
+    let grouped = other
+        .replace("wordprocessingShape", "wordprocessingGroup")
+        .replace(
+            "<wps:wsp>",
+            r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:cNvGrpSpPr/><wpg:grpSpPr/><wps:wsp><wps:cNvPr id="33" name="Child"/>"#,
+        )
+        .replace("</wps:wsp>", "</wps:wsp></wpg:wgp>");
+    let pict = format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Inner" style="width:72pt;height:36pt"><v:textbox><w:txbxContent>{}</w:txbxContent></v:textbox></v:shape></w:pict>"#,
+        marked_paragraph()
+    );
+    let nested = other_text_box("").replace("<w:t>Boxed</w:t>", &pict);
+    for (name, outside) in [
+        ("bookmark", bookmarked),
+        ("group", grouped),
+        ("VML", nested),
+    ] {
+        let mut document = Document::open(&text_box_package("", &outside)).unwrap();
+        document
+            .replace_paragraph_text("1A000050", "Edited")
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let xml = document_xml(&document.save().unwrap());
+        assert!(xml.contains("<w:t>Edited</w:t>"), "{name}");
+        assert!(xml.contains("<w:rPrChange"), "{name}");
+    }
+}
+
+#[test]
+fn text_box_replacement_with_mark_repeated_in_fallback_keeps_the_choice_mark() {
+    let other = other_text_box(MARK);
+    let grouped = other
+        .replace("wordprocessingShape", "wordprocessingGroup")
+        .replace(
+            "<wps:wsp>",
+            r#"<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:cNvGrpSpPr/><wpg:grpSpPr/><wps:wsp><wps:cNvPr id="33" name="Child"/>"#,
+        )
+        .replace("</wps:wsp>", "</wps:wsp></wpg:wgp>");
+    let fallback = format!(
+        r#"<w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape id="Inner" style="width:72pt;height:36pt"><v:textbox><w:txbxContent><w:p w14:paraId="1A000051">{MARK}<w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict>"#
+    );
+    let alternate = grouped
+        .replace(
+            "<w:drawing>",
+            r#"<mc:AlternateContent xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><mc:Choice Requires="wpg"><w:drawing>"#,
+        )
+        .replace(
+            "</w:drawing>",
+            &format!("</w:drawing></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"),
+        );
+    let source = text_box_package("", &alternate);
+
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
+    assert!(
+        xml.split("<mc:Fallback>")
+            .next()
+            .unwrap()
+            .contains("<w:rPrChange"),
+        "{xml}"
+    );
+    assert!(xml.matches("<w:rPrChange").count() >= 1, "{xml}");
+
+    let mut document = Document::open(&source).unwrap();
+    let result = document.replace_paragraph_text("1A000051", "Changed");
+    assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+    assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn known_limit_a_second_text_box_edit_after_an_accepted_one_drops_the_tracked_mark() {
+    let source = text_box_package("", &marked_paragraph());
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Boxed")
+        .unwrap();
+    assert_eq!(document.save().unwrap(), source);
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("<w:t>Edited</w:t>"), "{xml}");
+    assert_eq!(xml.matches("<w:rPrChange").count(), 0, "{xml}");
+}
+
+#[test]
+fn a_suggesting_edit_of_a_text_box_paragraph_is_refused() {
+    let source = text_box_package("", "");
     let mut document = Document::open(&source).unwrap();
     let context = EditCtx::local(REVIEWER, DATE).suggesting();
     assert!(matches!(
@@ -823,6 +1034,149 @@ fn text_typed_into_an_empty_paragraph_saves_without_the_formatting_it_inherits()
         }
     }
     assert_eq!(failures, Vec::<String>::new());
+}
+
+#[test]
+fn text_typed_into_an_empty_paragraph_can_turn_off_inherited_complex_script_formatting() {
+    fn rpr(flags: &str) -> String {
+        if flags.is_empty() {
+            String::new()
+        } else {
+            format!("<w:rPr>{flags}</w:rPr>")
+        }
+    }
+
+    let bold = "<w:b/><w:bCs/>";
+    let italic = "<w:i/><w:iCs/>";
+    let b_off = r#"<w:b w:val="0"/>"#;
+    let i_off = r#"<w:i w:val="0"/>"#;
+    let b_off_cs_on = r#"<w:b w:val="0"/><w:bCs/>"#;
+    let i_off_cs_on = r#"<w:i w:val="0"/><w:iCs/>"#;
+    let both_b_off = r#"<w:b w:val="0"/><w:bCs w:val="0"/>"#;
+    let both_i_off = r#"<w:i w:val="0"/><w:iCs w:val="0"/>"#;
+    let light = r#"<w:rStyle w:val="Light"/>"#;
+    let light_off = r#"<w:rStyle w:val="Light"/><w:b w:val="0"/>"#;
+    let light_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Light">"#,
+        r#"<w:rPr><w:b w:val="0"/></w:rPr></w:style>"#,
+    );
+    let tint = r#"<w:rStyle w:val="Tint"/>"#;
+    let tint_off = r#"<w:rStyle w:val="Tint"/><w:b w:val="0"/>"#;
+    let tint_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Tint">"#,
+        r#"<w:rPr><w:color w:val="336699"/></w:rPr></w:style>"#,
+    );
+    let strong = r#"<w:rStyle w:val="Strong"/>"#;
+    let strong_off = r#"<w:rStyle w:val="Strong"/><w:b w:val="0"/><w:bCs w:val="0"/>"#;
+    let strong_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Strong">"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    let emphasis = r#"<w:rStyle w:val="Emphasis"/>"#;
+    let emphasis_off = r#"<w:rStyle w:val="Emphasis"/><w:i w:val="0"/><w:iCs w:val="0"/>"#;
+    let emphasis_style = concat!(
+        r#"<w:style w:type="character" w:styleId="Emphasis">"#,
+        "<w:rPr><w:i/><w:iCs/></w:rPr></w:style>",
+    );
+    let default_style = concat!(
+        r#"<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont">"#,
+        "<w:rPr><w:b/></w:rPr></w:style>",
+    );
+    for (style, mark, character, clear, expected) in [
+        ("<w:b/>", "", "", None, ""),
+        ("<w:b/>", "", "", Some("bold"), b_off),
+        (bold, "", "", None, ""),
+        (bold, "", "", Some("bold"), both_b_off),
+        (italic, "", "", None, ""),
+        (italic, "", "", Some("italic"), both_i_off),
+        ("", bold, "", None, bold),
+        ("", bold, "", Some("bold"), "<w:bCs/>"),
+        (bold, b_off, "", None, b_off),
+        (italic, i_off, "", None, i_off),
+        (bold, b_off_cs_on, "", None, b_off_cs_on),
+        (italic, i_off_cs_on, "", None, i_off_cs_on),
+        (bold, light, light_style, None, light_off),
+        (bold, light, light_style, Some("bold"), light_off),
+        (bold, "<w:bCs/>", "", None, "<w:bCs/>"),
+        (bold, "<w:bCs/>", "", Some("bold"), both_b_off),
+        (bold, "<w:b/>", "", None, "<w:b/>"),
+        (bold, "<w:b/>", "", Some("bold"), both_b_off),
+        (bold, bold, "", None, bold),
+        (bold, bold, "", Some("bold"), both_b_off),
+        ("<w:b/>", "<w:bCs/>", "", Some("bold"), both_b_off),
+        (bold, tint, tint_style, None, tint),
+        (bold, tint, tint_style, Some("bold"), tint_off),
+        ("", strong, strong_style, None, strong),
+        ("", strong, strong_style, Some("bold"), strong_off),
+        ("", emphasis, emphasis_style, None, emphasis),
+        ("", emphasis, emphasis_style, Some("italic"), emphasis_off),
+        (bold, "", default_style, None, b_off),
+    ] {
+        let (p_style, styles) = if style.is_empty() && character.is_empty() {
+            ("", None)
+        } else {
+            let styles = format!(
+                "<w:style w:type=\"paragraph\" w:styleId=\"Answer\"><w:name w:val=\"Answer\"/>\
+                 <w:rPr>{style}</w:rPr></w:style>{character}"
+            );
+            (r#"<w:pStyle w:val="Answer"/>"#, Some(styles))
+        };
+        let body = format!(
+            r#"<w:p w14:paraId="1A000070"><w:pPr>{p_style}{}</w:pPr></w:p>"#,
+            rpr(mark)
+        );
+        let source = package_with_styles(&body, styles.as_deref());
+        let mut document = Document::open(&source).unwrap();
+        let mut step = insert_text("1A000070", "שלום");
+        if let Some(key) = clear {
+            let text = step.as_object_mut().unwrap().remove("text").unwrap();
+            step["runs"] = json!([{ "text": text, "marks": { (key): false } }]);
+        }
+        let batch = request(&document, json!([step]));
+        document.apply_edits(&batch).unwrap().unwrap();
+        let xml = document_xml(&document.save().unwrap());
+        assert!(
+            xml.contains(&format!("<w:r>{}<w:t>שלום</w:t></w:r>", rpr(expected))),
+            "{style}, {mark}, {character}, clear={clear:?}: {xml}"
+        );
+    }
+}
+
+#[test]
+fn turning_off_bold_keeps_out_of_order_and_duplicate_paragraph_mark_properties() {
+    let styles = concat!(
+        r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/>"#,
+        "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>",
+    );
+    for (mark, run) in [
+        ("<w:noProof/><w:b/>", r#"<w:noProof/><w:b w:val="0"/>"#),
+        (
+            "<w:b/><w:noProof/><w:noProof/>",
+            r#"<w:b w:val="0"/><w:noProof/><w:noProof/>"#,
+        ),
+    ] {
+        let properties =
+            format!(r#"<w:pPr><w:pStyle w:val="Answer"/><w:rPr>{mark}</w:rPr></w:pPr>"#);
+        let body = format!(r#"<w:p w14:paraId="1A000070">{properties}</w:p>"#);
+        let source = package_with_styles(&body, Some(styles));
+        let mut document = Document::open(&source).unwrap();
+        let batch = request(
+            &document,
+            json!([{
+                "op": "insertText",
+                "target": { "kind": "paragraph", "story": "body", "paraId": "1A000070" },
+                "at": "end",
+                "runs": [{ "text": "שלום", "marks": { "bold": false } }],
+            }]),
+        );
+        document.apply_edits(&batch).unwrap().unwrap();
+        let typed = format!("<w:r><w:rPr>{run}</w:rPr><w:t>שלום</w:t></w:r>");
+        assert_eq!(
+            document_xml(&document.save().unwrap()),
+            document_xml(&source).replace("</w:p>", &format!("{typed}</w:p>")),
+            "{mark}"
+        );
+    }
 }
 
 #[test]
@@ -1162,4 +1516,767 @@ fn a_no_op_after_an_edit_keeps_the_version() {
     assert!(document.apply_edits(&revert).unwrap().unwrap().applied);
     assert_ne!(document.version(), version);
     assert!(texts(&document).contains(&"Epsilon plain".to_owned()));
+}
+
+#[test]
+fn replacing_an_empty_cell_with_inherited_formatting_only_patches_its_paragraph() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    for mark in ["", r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#] {
+        let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", mark);
+        let source = package_with_styles(
+            &[UNTOUCHED, &cell].concat(),
+            Some(&format!("{defaults}{style}")),
+        );
+        for by_id in [false, true] {
+            let mut document = Document::open(&source).unwrap();
+            if by_id {
+                document
+                    .replace_paragraph_text("1A000040", "Answer")
+                    .unwrap();
+            } else {
+                document
+                    .replace_paragraph_text_at(document.paragraphs().len() - 1, "Answer")
+                    .unwrap();
+            }
+            let saved = document.save_report().unwrap();
+            assert!(!saved.whole_model_write);
+            assert!(saved.structure_dropped.is_none());
+            let expected = cell.replace("</w:p>", "<w:r><w:t>Answer</w:t></w:r></w:p>");
+            assert_eq!(
+                document_xml(&saved.bytes),
+                document_xml(&source).replace(&cell, &expected)
+            );
+            let mut reopened = Document::open(&saved.bytes).unwrap();
+            reopened
+                .replace_paragraph_text("1A000040", "Again")
+                .unwrap();
+            let next = reopened.save_report().unwrap();
+            assert!(!next.whole_model_write);
+            assert_eq!(
+                document_xml(&next.bytes),
+                document_xml(&saved.bytes).replace(">Answer<", ">Again<")
+            );
+        }
+    }
+}
+
+#[test]
+fn filling_a_styled_cell_after_editing_body_text_keeps_both_edits_local() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    let cell = CELL.replace(
+        "<w:r><w:t>Cell text</w:t></w:r>",
+        r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#,
+    );
+    let source = package_with_styles(&[HEADER, UNTOUCHED, &cell].concat(), Some(style));
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000009", "Revised")
+        .unwrap();
+    document
+        .replace_paragraph_text("1A000040", "Filled")
+        .unwrap();
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    assert!(saved.structure_dropped.is_none());
+    let expected = cell.replace("</w:p>", "<w:r><w:t>Filled</w:t></w:r></w:p>");
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source)
+            .replace(">Header text<", ">Revised<")
+            .replace(&cell, &expected)
+    );
+}
+
+#[test]
+fn a_cell_with_a_formatted_paragraph_mark_still_fills_after_a_plain_one() {
+    let empty = |id: &str, content: &str| {
+        CELL.replace("1A000040", id)
+            .replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+    };
+    let source = package_with(
+        &[
+            UNTOUCHED,
+            &empty("1A000040", ""),
+            &empty("1A000041", "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"),
+        ]
+        .concat(),
+    );
+    let mut document = Document::open(&source).unwrap();
+    for (id, text) in [("1A000040", "Plain"), ("1A000041", "Marked")] {
+        document.replace_paragraph_text(id, text).unwrap();
+    }
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(texts(&reopened), ["Delta untouched", "Plain", "Marked"]);
+}
+
+#[test]
+fn empty_paragraph_typing_matches_the_saved_run() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    for content in [
+        r#"<w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr>"#,
+        "<w:pPr><w:rPr><w:bCs/></w:rPr></w:pPr>",
+        "<w:pPr><w:rPr><w:cs/></w:rPr></w:pPr>",
+        r#"<w:pPr><w:rPr><w:bCs w:val="0"/></w:rPr></w:pPr>"#,
+        r#"<w:pPr><w:pStyle w:val="Strong"/><w:rPr><w:bCs w:val="0"/></w:rPr></w:pPr>"#,
+        "<w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r>",
+        "<w:r><w:rPr><w:i/></w:rPr><w:t/></w:r>",
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t></w:t></w:r></w:hyperlink>"#,
+    ] {
+        for cell in [true, false] {
+            if cell && content.contains("pStyle") {
+                continue;
+            }
+            let body = if cell {
+                CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+            } else {
+                format!(r#"<w:p w14:paraId="1A000040">{content}</w:p>"#)
+            };
+            let source = package_with_styles(
+                &[UNTOUCHED, &body].concat(),
+                content.contains("pStyle").then_some(style),
+            );
+            let mut document = Document::open(&source).unwrap();
+            let mut step = insert_text("1A000040", "Answer");
+            if cell {
+                step["target"]["story"] = json!("body:t0:r0c0");
+            }
+            let batch = request(&document, json!([step]));
+            if cell && content.starts_with("<w:hyperlink") {
+                assert!(matches!(
+                    document.apply_edits(&batch),
+                    Err(Error::SessionSave(SessionSaveError::Unsupported(
+                        Unsupported::NestedParagraph
+                    )))
+                ));
+                assert_eq!(document.save().unwrap(), source);
+                continue;
+            }
+            document.apply_edits(&batch).unwrap().unwrap();
+            let saved = document.save_report().unwrap();
+            assert!(!saved.whole_model_write);
+            let xml = document_xml(&saved.bytes);
+            assert!(xml.contains(UNTOUCHED));
+            if cell && content.starts_with("<w:r>") {
+                assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+            }
+            let reopened = Document::open(&saved.bytes).unwrap();
+            let before = document.paragraph("1A000040").unwrap();
+            let after = reopened.paragraph("1A000040").unwrap();
+            assert_eq!(get_paragraph_text(after), "Answer");
+            assert_eq!(before.content, after.content, "cell={cell} {content}");
+        }
+    }
+}
+
+#[test]
+fn typing_into_an_empty_paragraph_keeps_its_disambiguated_id() {
+    let second = r#"<w:p w14:paraId="1A000004" w14:textId="2B000005"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#;
+    let source = package_with(&[UNTOUCHED, second].concat());
+    let mut document = Document::open(&source).unwrap();
+    let id = document.paragraphs()[1].para_id.clone().unwrap();
+    assert_ne!(id, "1A000004");
+    let batch = request(&document, json!([insert_text(&id, "Answer")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    let edited = document.paragraph(&id).unwrap();
+    assert_eq!(get_paragraph_text(edited), "Answer");
+    assert_eq!(edited, document.paragraphs()[1]);
+    assert_eq!(edited, reopened.paragraph(&id).unwrap());
+    assert_eq!(texts(&reopened), ["Delta untouched", "Answer"]);
+}
+
+#[test]
+fn typing_into_an_empty_paragraph_can_exceed_the_open_depth_limit() {
+    let source = package_with(r#"<w:p w14:paraId="1A000040"/>"#);
+    let limits = ParseLimits {
+        max_xml_depth: 4,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Answer")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Answer"]);
+    let saved = document.save().unwrap();
+    assert!(Document::open_with_limits(&saved, &limits).is_err());
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Answer"]);
+}
+
+#[test]
+fn empty_paragraph_mark_applies_to_each_inserted_run() {
+    let source = package_with_styles(
+        r#"<w:p w14:paraId="1A000040"><w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr></w:p>"#,
+        None,
+    );
+    let mut document = Document::open(&source).unwrap();
+    let mut step = insert_text("1A000040", "");
+    step.as_object_mut().unwrap().remove("text");
+    step["runs"] = json!([
+        {"text":"A","marks":{"bold":true}},
+        {"text":"B","marks":{"italic":true}}
+    ]);
+    let batch = request(&document, json!([step]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    let reopened = Document::open(&saved.bytes).unwrap();
+    let before = document.paragraph("1A000040").unwrap();
+    let after = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(get_paragraph_text(after), "AB");
+    assert_eq!(before.content, after.content);
+}
+
+const EMPTY_BOLD: &str = "<w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r>";
+
+fn empty_source(content: &str, cell: bool) -> Vec<u8> {
+    let body = if cell {
+        CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+    } else {
+        format!(r#"<w:p w14:paraId="1A000040">{content}</w:p>"#)
+    };
+    package_with(&[UNTOUCHED, &body].concat())
+}
+
+fn empty_insert(text: &str, bold: Option<bool>, cell: bool) -> Value {
+    let mut step = insert_text("1A000040", text);
+    if cell {
+        step["target"]["story"] = json!("body:t0:r0c0");
+    }
+    if let Some(bold) = bold {
+        step.as_object_mut().unwrap().remove("text");
+        step["runs"] = json!([{ "text": text, "marks": { "bold": bold } }]);
+    }
+    step
+}
+
+fn check_empty_insert(document: &Document, text: &str) -> String {
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    let reopened = Document::open(&saved.bytes).unwrap();
+    let before = document.paragraph("1A000040").unwrap();
+    let after = reopened.paragraph("1A000040").unwrap();
+    assert_eq!(get_paragraph_text(after), text);
+    assert_eq!(before.content, after.content);
+    assert_eq!(document.sections()[0].content, document.body().content);
+    document_xml(&saved.bytes)
+}
+
+#[test]
+fn explicit_bold_off_overrides_an_empty_bold_cell_run() {
+    let mut document = Document::open(&empty_source(EMPTY_BOLD, true)).unwrap();
+    let step = empty_insert("Answer", Some(false), true);
+    let batch = request(&document, json!([step]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    let xml = check_empty_insert(&document, "Answer");
+    assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+}
+
+#[test]
+fn empty_hyperlink_matches_the_whole_paragraph_fallback() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:rPr><w:highlight w:val="none"/></w:rPr><w:t/></w:r></w:hyperlink>"#;
+    let mut document = Document::open(&empty_source(link, false)).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "\u{f000}")]));
+    document.apply_edits(&batch).unwrap().unwrap();
+    check_empty_insert(&document, "\u{f000}");
+}
+
+#[test]
+fn empty_cell_insertion_matches_the_replica_across_batches() {
+    use docx_edit::{CanonicalItem, EditingDoc, project_story};
+
+    let mut document = Document::open(&empty_source(EMPTY_BOLD, true)).unwrap();
+    let first = request(&document, json!([empty_insert("Answer", None, true)]));
+    document.apply_edits(&first).unwrap().unwrap();
+    let first_xml = check_empty_insert(&document, "Answer");
+    let second = request(
+        &document,
+        json!([{
+            "op": "insertParagraphs",
+            "target": { "story": "body", "paraId": "1A000004" },
+            "at": "start",
+            "paragraphs": [{ "text": "Before the table" }],
+        }]),
+    );
+    document.apply_edits(&second).unwrap().unwrap();
+    let second_xml = check_empty_insert(&document, "Answer");
+    assert!(second_xml.contains("Before the table"));
+    let (_, cell) = first_xml.split_once("<w:tc>").unwrap();
+    let (cell, _) = cell.split_once("</w:tc>").unwrap();
+    assert!(second_xml.contains(&format!("<w:tc>{cell}</w:tc>")));
+
+    let replica = EditingDoc::new(2);
+    replica
+        .apply_update_v1(&document.encode_state_as_update_v1().unwrap())
+        .unwrap();
+    let story = project_story(&replica, "body:t0:r0c0").unwrap();
+    let bold: Vec<_> = story
+        .iter()
+        .filter_map(|item| match item {
+            CanonicalItem::CharItem { marks, .. } => {
+                Some(marks.get("bold").and_then(Value::as_bool) == Some(true))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bold, vec![false; "Answer".len()]);
+}
+
+#[test]
+fn textless_bold_run_with_a_language_mark_matches_the_saved_run() {
+    let content = concat!(
+        r#"<w:pPr><w:rPr><w:lang w:val="fr-FR"/></w:rPr></w:pPr>"#,
+        "<w:r><w:rPr><w:b/></w:rPr></w:r>",
+    );
+    for cell in [false, true] {
+        let mut document = Document::open(&empty_source(content, cell)).unwrap();
+        let batch = request(&document, json!([empty_insert("Answer", None, cell)]));
+        document.apply_edits(&batch).unwrap().unwrap();
+        let xml = check_empty_insert(&document, "Answer");
+        assert!(xml.contains(r#"<w:lang w:val="fr-FR"/>"#), "{xml}");
+        assert!(xml.contains("<w:r><w:t>Answer</w:t></w:r>"), "{xml}");
+    }
+}
+
+#[test]
+fn empty_paragraph_insertion_matrix() {
+    use docx_edit::projection::ProjectionFamily;
+
+    let mut shapes = vec![
+        ("bare", ""),
+        ("run", "<w:r><w:t/></w:r>"),
+        ("bold run", EMPTY_BOLD),
+        (
+            "small caps run",
+            "<w:r><w:rPr><w:smallCaps/></w:rPr><w:t/></w:r>",
+        ),
+        ("two runs", "<w:r><w:t/></w:r><w:r><w:t/></w:r>"),
+        (
+            "hyperlink",
+            r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#,
+        ),
+        (
+            "bookmark",
+            r#"<w:bookmarkStart w:id="1" w:name="x"/><w:bookmarkEnd w:id="1"/>"#,
+        ),
+    ];
+    let marks = [
+        ("lang", r#"<w:lang w:val="fr-FR"/>"#),
+        ("cs", "<w:cs/>"),
+        ("bCs", "<w:bCs/>"),
+        ("b", "<w:b/>"),
+        ("i", "<w:i/>"),
+        ("sz", r#"<w:sz w:val="24"/>"#),
+        ("color", r#"<w:color w:val="AA1133"/>"#),
+        ("rStyle-free", ""),
+    ]
+    .map(|(name, mark)| (name, format!("<w:pPr><w:rPr>{mark}</w:rPr></w:pPr>")));
+    shapes.extend(marks.iter().map(|(name, xml)| (*name, xml.as_str())));
+    let mut unequal = Vec::new();
+    let mut errors = Vec::new();
+    let mut outcomes = Vec::new();
+    for (name, content) in shapes {
+        for cell in [false, true] {
+            let source = empty_source(content, cell);
+            for (kind, text, bold) in [
+                ("plain", "Answer", None),
+                ("tab", "A\tB", None),
+                ("bold", "Answer", Some(true)),
+                ("complex", "\u{05e9}\u{05dc}\u{05d5}\u{05dd}", None),
+                ("empty", "", None),
+            ] {
+                let case = (name, cell, kind);
+                let expected_refusal = match case {
+                    (_, _, "empty") => None,
+                    (_, false, "tab") => Some(Unsupported::Paragraph {
+                        family: ProjectionFamily::Fields,
+                        kind: "unsourcedTab".to_owned(),
+                        paragraph: 1,
+                    }),
+                    ("bookmark", false, _) => Some(Unsupported::Paragraph {
+                        family: ProjectionFamily::Markers,
+                        kind: "bookmarks".to_owned(),
+                        paragraph: 1,
+                    }),
+                    (_, true, "bold")
+                    | ("two runs" | "hyperlink" | "bookmark", true, _)
+                    | ("b" | "i" | "sz" | "color", true, _) => Some(Unsupported::NestedParagraph),
+                    _ => None,
+                };
+                let mut document = match Document::open(&source) {
+                    Ok(document) => document,
+                    Err(error) => {
+                        errors.push(format!("{case:?}: open failed: {error:?}"));
+                        continue;
+                    }
+                };
+                let Some(original) = document.paragraph("1A000040").cloned() else {
+                    errors.push(format!("{case:?}: missing source paragraph"));
+                    continue;
+                };
+                let batch = request(&document, json!([empty_insert(text, bold, cell)]));
+                match document.apply_edits(&batch) {
+                    Ok(Ok(applied)) => {
+                        outcomes.push(format!("{case:?}: applied"));
+                        if let Some(reason) = expected_refusal {
+                            errors.push(format!("{case:?}: expected refusal {reason:?}"));
+                        }
+                        if applied.applied == text.is_empty() {
+                            errors.push(format!("{case:?}: unexpected applied flag"));
+                        }
+                    }
+                    Err(Error::SessionSave(SessionSaveError::Unsupported(reason))) => {
+                        outcomes.push(format!("{case:?}: refused {reason:?}"));
+                        if expected_refusal.as_ref() != Some(&reason) {
+                            errors.push(format!(
+                                "{case:?}: expected {expected_refusal:?}, refused {reason:?}"
+                            ));
+                        }
+                        if document.paragraph("1A000040") != Some(&original) {
+                            errors.push(format!("{case:?}: refusal changed the paragraph"));
+                        }
+                        match document.save() {
+                            Ok(bytes) if bytes == source => {}
+                            Ok(_) => errors.push(format!("{case:?}: refusal changed the bytes")),
+                            Err(error) => errors.push(format!("{case:?}: save failed: {error:?}")),
+                        }
+                        continue;
+                    }
+                    other => {
+                        errors.push(format!("{case:?}: {other:?}"));
+                        continue;
+                    }
+                }
+                let reopened = match document
+                    .save_report()
+                    .and_then(|report| Document::open(&report.bytes))
+                {
+                    Ok(reopened) => reopened,
+                    Err(error) => {
+                        errors.push(format!("{case:?}: save or reopen failed: {error:?}"));
+                        continue;
+                    }
+                };
+                let (Some(before), Some(after)) = (
+                    document.paragraph("1A000040"),
+                    reopened.paragraph("1A000040"),
+                ) else {
+                    errors.push(format!("{case:?}: missing paragraph after edit or reopen"));
+                    continue;
+                };
+                let actual = get_paragraph_text(after);
+                if actual != text {
+                    errors.push(format!("{case:?}: expected {text:?}, reopened {actual:?}"));
+                }
+                if before.content != after.content {
+                    unequal.push(case);
+                }
+            }
+        }
+    }
+    let expected_unequal: &[(&str, bool, &str)] = &[];
+    assert_eq!(
+        (unequal.as_slice(), errors),
+        (expected_unequal, Vec::<String>::new()),
+        "Expected the pinned model/reopen differences and no errors. Outcomes:\n{}",
+        outcomes.join("\n")
+    );
+}
+
+#[test]
+fn replaces_paragraph_text_after_typing_into_an_empty_hyperlink() {
+    let link = r#"<w:hyperlink w:anchor="x" w:tooltip="A&amp;B"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Typed"]);
+
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    let saved = document.save().unwrap();
+    let xml = document_xml(&saved);
+    assert!(xml.contains("Replacement"), "{xml}");
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Replacement"]);
+    assert_eq!(texts(&document), ["Replacement"]);
+    assert!(xml.contains(link), "{xml}");
+
+    document
+        .replace_paragraph_text("1A000040", "Third edit")
+        .unwrap();
+    let xml = check_empty_insert(&document, "Third edit");
+    assert!(xml.contains(link), "{xml}");
+}
+
+#[test]
+fn clearing_text_beside_an_empty_hyperlink_allows_typing_again() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Typed"]);
+
+    document.replace_paragraph_text("1A000040", "").unwrap();
+    assert_eq!(texts(&document), [""]);
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml, document_xml(&source));
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1);
+
+    let batch = request(&document, json!([insert_text("1A000040", "Again")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_eq!(texts(&document), ["Again"]);
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    let xml = check_empty_insert(&document, "Replacement");
+    assert!(xml.contains(link), "{xml}");
+    assert_eq!(xml.matches("<w:hyperlink").count(), 1);
+}
+
+fn assert_link_replacement_refused(
+    document: &mut Document,
+    link: &str,
+    text: &str,
+    replacement: &str,
+    context: Option<&EditCtx>,
+) {
+    let version = document.version();
+    let state = document.encode_state_as_update_v1().unwrap();
+    let model = document.model().clone();
+    let saved = document.save().unwrap();
+    let result = match context {
+        Some(context) => document.replace_paragraph_text_with("1A000040", replacement, 1, context),
+        None => document.replace_paragraph_text("1A000040", replacement),
+    };
+    assert!(matches!(
+        result,
+        Err(Error::UnsupportedParagraphEdit(id)) if id == "1A000040"
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(document.encode_state_as_update_v1().unwrap(), state);
+    assert_eq!(document.model(), &model);
+    assert_eq!(texts(document), [text]);
+    let after = document.save().unwrap();
+    assert_eq!(after, saved);
+    let xml = document_xml(&after);
+    assert!(xml.contains(link), "{xml}");
+    assert_eq!(texts(&Document::open(&after).unwrap()), [text]);
+}
+
+#[test]
+fn replacement_refuses_to_drop_the_empty_hyperlink_after_typing() {
+    let link = r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#;
+    let source = package_with(&format!(r#"<w:p w14:paraId="1A000040">{link}</w:p>"#));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(&document, json!([insert_text("1A000040", "Typed")]));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+
+    let context = EditCtx::local(REVIEWER, DATE).suggesting();
+    assert_link_replacement_refused(&mut document, link, "Typed", "Suggested", Some(&context));
+    assert_link_replacement_refused(&mut document, link, "Typed", "\u{f000}", None);
+    document
+        .replace_paragraph_text("1A000040", "Replacement")
+        .unwrap();
+    check_empty_insert(&document, "Replacement");
+}
+
+#[test]
+fn restyling_an_empty_hyperlink_does_not_enable_replacement() {
+    let link = concat!(
+        r#"<w:hyperlink w:anchor="x"><w:commentRangeStart w:id="7"/>"#,
+        r#"<w:r><w:t/></w:r><w:commentRangeEnd w:id="7"/></w:hyperlink>"#,
+    );
+    let body = format!(r#"<w:p w14:paraId="1A000040">{link}<w:r><w:t/></w:r></w:p>"#);
+    let style = r#"<w:style w:type="paragraph" w:styleId="H1"><w:name w:val="H1"/></w:style>"#;
+    let source = package_with_styles(&body, Some(style));
+    let mut document = Document::open(&source).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "setParagraphStyle",
+            "target": { "story": "body", "paraId": "1A000040" },
+            "styleId": "H1",
+        }]),
+    );
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    assert_link_replacement_refused(&mut document, link, "", "X", None);
+}
+
+#[test]
+fn session_replacement_refuses_mixed_paragraphs() {
+    for content in [
+        "<w:r><w:t>First</w:t></w:r>",
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t>Link</w:t></w:r></w:hyperlink>"#,
+        r#"<w:hyperlink w:anchor="x"><w:r><w:t/></w:r></w:hyperlink>"#,
+        r#"<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>"#,
+        concat!(
+            "<w:r><w:drawing><wp:inline xmlns:wp=",
+            r#""http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"/>"#,
+            "</w:drawing></w:r>",
+        ),
+    ] {
+        let body = format!("{content}<w:r><w:t>Text</w:t></w:r>");
+        let mut document = Document::open(&empty_source(&body, false)).unwrap();
+        let batch = request(&document, json!([insert_text("1A000004", "Typed")]));
+        assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+        let version = document.version();
+        assert!(matches!(
+            document.replace_paragraph_text("1A000040", "Replacement"),
+            Err(Error::UnsupportedParagraphEdit(id)) if id == "1A000040"
+        ));
+        assert_eq!(document.version(), version);
+    }
+}
+
+#[test]
+fn direct_replacement_refuses_tracked_mark_formatting_before_mutation() {
+    let marked = marked_paragraph();
+    let source = package_with(&[UNTOUCHED, &marked].concat());
+    let mut document = Document::open(&source).unwrap();
+    let version = document.version();
+    assert!(matches!(
+        document.replace_paragraph_text("1A000070", "Omega"),
+        Err(Error::UnsupportedParagraphEdit(_))
+    ));
+    assert!(matches!(
+        document.replace_paragraph_text_at(1, "Omega"),
+        Err(Error::UnsupportedParagraphEdit(_))
+    ));
+    assert_eq!(document.version(), version);
+    assert_eq!(
+        document_xml(&document.save().unwrap()),
+        document_xml(&source)
+    );
+    document.replace_paragraph_text_at(0, "Other").unwrap();
+    let saved = document.save().unwrap();
+    assert!(document_xml(&saved).contains(&marked));
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Other", "Zeta"]);
+    document.replace_paragraph_text("1A000070", "Zeta").unwrap();
+    assert_eq!(document.save().unwrap(), saved);
+}
+
+#[test]
+fn replacing_with_current_text_keeps_tracked_marks_and_source_bytes() {
+    let marked = marked_paragraph();
+    let body = package_with(&[UNTOUCHED, &marked].concat());
+    let cell = CELL.replace("<w:r>", &format!("{MARK}<w:r>"));
+    let cell = package_with(&[UNTOUCHED, &cell].concat());
+    for (source, id, index, text) in [
+        (body, "1A000070", Some(1), "Zeta"),
+        (cell, "1A000040", Some(1), "Cell text"),
+        (text_box_package("", &marked), "1A000050", None, "Boxed"),
+        (text_box_package(MARK, ""), "1A000050", None, "Boxed"),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        document.replace_paragraph_text(id, text).unwrap();
+        assert_eq!(document.save().unwrap(), source);
+        if let Some(index) = index {
+            let mut document = Document::open(&source).unwrap();
+            document.replace_paragraph_text_at(index, text).unwrap();
+            assert_eq!(document.save().unwrap(), source);
+        }
+    }
+}
+
+#[test]
+fn text_box_replacement_after_removing_the_marked_paragraph() {
+    let id = "1A000070";
+    let source = text_box_package("", &marked_paragraph());
+    for batch in [false, true] {
+        let mut document = Document::open(&source).unwrap();
+        if batch {
+            let delete = request(
+                &document,
+                json!([{
+                    "op": "deleteParagraphs", "story": "body",
+                    "firstParaId": id, "lastParaId": id,
+                }]),
+            );
+            document.apply_edits(&delete).unwrap().unwrap();
+        } else {
+            let body = &mut document.model_mut().body;
+            let keep = |block: &BlockContent| !matches!(block, BlockContent::Paragraph(p) if p.para_id.as_deref() == Some(id));
+            body.content.retain(keep);
+            for section in body.sections.iter_mut().flatten() {
+                section.content.retain(keep);
+            }
+        }
+        document
+            .replace_paragraph_text("1A000050", "Edited")
+            .unwrap();
+        let xml = document_xml(&document.save().unwrap());
+        assert!(xml.contains("<w:t>Edited</w:t>"));
+        assert!(!xml.contains("w:rPrChange"));
+        assert!(!xml.contains(id));
+    }
+}
+
+#[test]
+fn replacing_the_body_invalidates_source_mark_ordinals() {
+    let mut document = Document::open(&package_with(&marked_paragraph())).unwrap();
+    let donor = Document::open(&package_with(UNTOUCHED)).unwrap();
+    document.model_mut().body = donor.into_model().body;
+    document.replace_paragraph_text_at(0, "Edited").unwrap();
+    let saved = document.save().unwrap();
+    assert_eq!(texts(&Document::open(&saved).unwrap()), ["Edited"]);
+}
+
+#[test]
+fn text_box_replacement_keeps_tracked_marks_in_raw_blocks() {
+    let marked = marked_paragraph();
+    let wrapper = format!(r#"<x:wrapper xmlns:x="urn:probe">{marked}</x:wrapper>"#);
+    let mut document = Document::open(&text_box_package("", &wrapper)).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("w:rPrChange"));
+    assert!(xml.contains("<w:t>Edited</w:t>"));
+}
+
+fn raised_limits_text_box_package(outside: &str) -> Vec<u8> {
+    let mut parts = parts(&text_box_package("", outside));
+    let xml = String::from_utf8(parts.remove("word/document.xml").unwrap()).unwrap();
+    let padding: String = (0..1100)
+        .map(|index| format!(r#" w:budget{index}="x""#))
+        .collect();
+    let xml = xml.replacen("<w:body>", &format!("<w:body{padding}>"), 1);
+    parts.insert("word/document.xml".to_owned(), xml.into_bytes());
+    ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
+}
+
+#[test]
+fn text_box_replacement_with_raised_limits_keeps_tracked_mark() {
+    let marked = marked_paragraph();
+    let wrapper = format!(r#"<x:wrapper xmlns:x="urn:probe">{marked}</x:wrapper>"#);
+    let source = raised_limits_text_box_package(&wrapper);
+    let limits = ParseLimits {
+        max_attributes_per_element: 2048,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    document
+        .replace_paragraph_text("1A000050", "Edited")
+        .unwrap();
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches("<w:rPrChange").count(), 1);
+    assert!(xml.contains("<w:t>Edited</w:t>"));
+}
+
+#[test]
+fn text_box_replacement_with_raised_limits_refuses_losing_tracked_mark() {
+    let source = raised_limits_text_box_package(&marked_paragraph());
+    let limits = ParseLimits {
+        max_attributes_per_element: 2048,
+        ..ParseLimits::default()
+    };
+    let mut document = Document::open_with_limits(&source, &limits).unwrap();
+    let result = document.replace_paragraph_text("1A000050", "Edited");
+    assert!(matches!(result, Err(Error::UnsupportedParagraphEdit(_))));
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches("<w:rPrChange").count(), 1);
+    assert!(xml.contains("<w:t>Boxed</w:t>"));
+    assert!(!xml.contains("<w:t>Edited</w:t>"));
 }

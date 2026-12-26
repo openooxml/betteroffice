@@ -11,6 +11,7 @@ use xlsx_calc::{BinaryOp, ColumnRange, EvalContext, Expr, RowRange, evaluate};
 use xlsx_model::styles::DifferentialFormat;
 use xlsx_model::value::CellValue;
 use xlsx_model::{CellRange, CellRef, ErrorValue, MAX_COLS, MAX_ROWS, SheetId, Workbook};
+use xlsx_parse::SheetAxes;
 use xlsx_render::CellFormats;
 
 use crate::CellAddress;
@@ -30,6 +31,7 @@ const CLOCK_UNITS: u64 = 4_096;
 pub const CONDITIONAL_RESULT_CAP: usize = 262_144;
 /// Cells the whole-range builds of one model epoch read, twice the calc engine's
 /// cell visits per evaluation: bounds the time and memory rules spend per edit.
+/// Color scales have as much again of their own.
 const WHOLE_RANGE_BUDGET: u64 = 2 * MAX_EVALUATION_CELL_VISITS;
 /// Parsed shifted formulas kept across epochs; cleared when full.
 const PARSED_CAP: usize = 16_384;
@@ -143,7 +145,7 @@ pub struct ConditionalStats {
     /// Cells withheld because a range rule's areas overlap.
     pub withheld_overlapping: u64,
     /// Cells whose conditional fill is withheld because its format names two
-    /// different fill colors.
+    /// different fill colors, or because a color scale cannot be decided.
     pub withheld_fill: u64,
     /// Cells withheld because a rule formula reached a function or reference
     /// the calc engine cannot evaluate.
@@ -169,7 +171,8 @@ impl ConditionalStats {
 }
 
 /// Why a rule's result at a cell cannot be decided; a cell whose rules reach
-/// one paints no conditional format.
+/// one paints no conditional format, or no conditional fill when the rule is a
+/// color scale.
 #[derive(Clone, Copy)]
 enum Unknown {
     ErrorBound,
@@ -204,6 +207,8 @@ pub(crate) struct Cache {
     /// Cells the whole-range builds in `aggregates` read, against
     /// `WHOLE_RANGE_BUDGET`.
     whole_range: u64,
+    /// The same for color scales, which leave the other rules their budget.
+    scale_range: u64,
     budget: u64,
     stats: ConditionalStats,
 }
@@ -221,6 +226,7 @@ impl Default for Cache {
             moved: false,
             parsed: HashMap::new(),
             whole_range: 0,
+            scale_range: 0,
             budget: CONDITIONAL_FRAME_BUDGET,
             stats: ConditionalStats::default(),
         }
@@ -231,6 +237,8 @@ pub(crate) struct Rule {
     ranges: Vec<CellRange>,
     anchor: CellRef,
     test: Test,
+    /// Whether it is a color scale, which only fills cells holding numbers.
+    scale: bool,
     formulas: Vec<Formula>,
     format: Arc<DifferentialFormat>,
     fill_unknown: bool,
@@ -253,7 +261,27 @@ enum Test {
     Duplicates {
         unique: bool,
     },
+    ColorScale(Vec<(Stop, [u8; 3])>),
     Undecidable(Unknown),
+}
+
+impl Test {
+    fn reads_whole_range(&self) -> bool {
+        matches!(
+            self,
+            Test::Top { .. } | Test::Average { .. } | Test::Duplicates { .. } | Test::ColorScale(_)
+        )
+    }
+}
+
+/// Where a color of a color scale applies.
+#[derive(Clone, Copy)]
+enum Stop {
+    Min,
+    Max,
+    Number(f64),
+    Percent(f64),
+    Percentile(f64),
 }
 
 /// A cell's conditional format, or a whole-range build the frame has no
@@ -307,8 +335,13 @@ struct Aggregate {
 
 enum Stats {
     Threshold(Option<f64>),
-    Average { mean: f64, deviation: f64 },
+    Average {
+        mean: f64,
+        deviation: f64,
+    },
     Counts(HashMap<Key, u32>),
+    /// The value and color of each stop, if every stop has a value.
+    Scale(Option<Vec<(f64, [u8; 3])>>),
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -345,15 +378,17 @@ impl Cache {
     /// The effects on the cells of `sheet` in the `rows` by `cols` runs, and
     /// how many of them `budget` left undecided. A cell takes each property
     /// from the highest-priority matching rule that sets it, and no rule
-    /// below a matching `stopIfTrue` rule applies. `epoch` is the model epoch
-    /// and the date its cells were last calculated with; a change of either
-    /// starts a new epoch of the cache. `limited` are the cells whose last
-    /// recalculation the calc engine refused or cut short.
+    /// below a matching `stopIfTrue` rule applies; a color scale stops none.
+    /// `epoch` is the model epoch and the date its cells were last calculated
+    /// with; a change of either starts a new epoch of the cache. `limited` are
+    /// the cells whose last recalculation the calc engine refused or cut
+    /// short. A color scale is painted while `axes` hold no edit that moved it.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn effects(
         &mut self,
         epoch: (u64, Option<f64>),
         limited: &[CellAddress],
+        axes: &[Option<SheetAxes>],
         model: &Workbook,
         sheet: SheetId,
         rows: &[Range<u32>],
@@ -373,6 +408,7 @@ impl Cache {
             self.aggregates.clear();
             self.parsed.clear();
             self.whole_range = 0;
+            self.scale_range = 0;
             if std::mem::take(&mut self.moved) {
                 self.previous.clear();
                 self.results.clear();
@@ -396,7 +432,7 @@ impl Cache {
             .map(|clock| clock.now_ms() + CONDITIONAL_FRAME_MS);
         let mut scanned = 0u64;
         if !self.rules.contains_key(&sheet) {
-            let built: Arc<[Rule]> = rules(model, sheet, self.now_serial.is_some()).into();
+            let built: Arc<[Rule]> = rules(model, sheet, self.now_serial.is_some(), axes).into();
             scanned += built
                 .iter()
                 .map(|rule| rule.formulas.len() as u64)
@@ -477,7 +513,7 @@ impl Cache {
                         stopped = clock.now_ms() >= deadline;
                     }
                 }
-                let result = match (cached, first.undecidable()) {
+                let result = match (cached, first.undecidable().filter(|_| !first.scale)) {
                     (Some(result), _) => {
                         self.stats.hits += 1;
                         result
@@ -551,6 +587,7 @@ impl Cache {
         if self.results.len() >= CONDITIONAL_RESULT_CAP {
             self.aggregates.clear();
             self.whole_range = 0;
+            self.scale_range = 0;
             self.results.retain(|&(owner, row, col), _| {
                 owner == sheet && within(rows, row) && within(cols, col)
             });
@@ -587,6 +624,13 @@ impl Cache {
             if !rule.covers(at) {
                 continue;
             }
+            if rule.scale
+                && (fill_unknown
+                    || !matches!(value, CellValue::Number { .. })
+                    || merged.as_ref().is_some_and(|format| format.fill.is_some()))
+            {
+                continue;
+            }
             if let Some(limit) = limit
                 && rule.undecidable().is_none()
                 && !self.aggregates.contains_key(&(sheet, index))
@@ -595,27 +639,37 @@ impl Cache {
                 return Decision::Later;
             }
             *spent += 1;
-            match self.matches(model, sheet, index, rule, &value, at, context, spent) {
-                Ok(true) => {}
-                Ok(false) => continue,
+            let matched = match self.matches(model, sheet, index, rule, &value, at, context, spent)
+            {
+                Ok(Some(format)) => format,
+                Ok(None) => continue,
                 Err(reason) => {
                     self.stats.withhold(reason);
+                    if rule.scale {
+                        fill_unknown = true;
+                        continue;
+                    }
                     return Decision::Paint(None);
                 }
-            }
+            };
+            let matched = if fill_unknown && matched.fill.is_some() {
+                Arc::new(DifferentialFormat {
+                    fill: None,
+                    ..(*matched).clone()
+                })
+            } else {
+                matched
+            };
             merged = Some(match merged {
-                None => Arc::clone(&rule.format),
+                None => matched,
                 Some(format) => Arc::new(DifferentialFormat {
                     font_color: format
                         .font_color
                         .clone()
-                        .or_else(|| rule.format.font_color.clone()),
-                    bold: format.bold.or(rule.format.bold),
-                    italic: format.italic.or(rule.format.italic),
-                    fill: format
-                        .fill
-                        .clone()
-                        .or_else(|| rule.format.fill.clone().filter(|_| !fill_unknown)),
+                        .or_else(|| matched.font_color.clone()),
+                    bold: format.bold.or(matched.bold),
+                    italic: format.italic.or(matched.italic),
+                    fill: format.fill.clone().or_else(|| matched.fill.clone()),
                 }),
             });
             fill_unknown |=
@@ -630,6 +684,7 @@ impl Cache {
         Decision::Paint(merged)
     }
 
+    /// The format the rule gives the cell at `at`, if it applies to it.
     #[allow(clippy::too_many_arguments)]
     fn matches(
         &mut self,
@@ -641,7 +696,7 @@ impl Cache {
         at: CellRef,
         context: &mut EvalContext<'_>,
         spent: &mut u64,
-    ) -> Result<bool, Unknown> {
+    ) -> Result<Option<Arc<DifferentialFormat>>, Unknown> {
         if let Some(reason) = rule.undecidable() {
             return Err(reason);
         }
@@ -659,6 +714,7 @@ impl Cache {
         context.restart();
         context.cell = Some(at);
         let ctx: &EvalContext<'_> = context;
+        let mut scaled = None;
         let matched = match &rule.test {
             Test::CellIs(op) => {
                 if is_error(value) {
@@ -732,6 +788,14 @@ impl Cache {
                 }
                 _ => false,
             }),
+            Test::ColorScale(_) => {
+                if let (CellValue::Number { value }, Some(Stats::Scale(Some(stops)))) =
+                    (value, &aggregate.stats)
+                {
+                    scaled = scale_color(stops, *value);
+                }
+                Ok(scaled.is_some())
+            }
             Test::Undecidable(reason) => Err(*reason),
         };
         *spent += MAX_EVALUATION_CELL_VISITS.saturating_sub(ctx.remaining_cells());
@@ -741,7 +805,13 @@ impl Cache {
         if ctx.has_unhandled_unsupported_function() {
             return Err(Unknown::EngineGap);
         }
-        matched
+        Ok(matched?.then(|| match scaled {
+            Some(color) => Arc::new(DifferentialFormat {
+                fill: Some(color),
+                ..DifferentialFormat::default()
+            }),
+            None => Arc::clone(&rule.format),
+        }))
     }
 
     /// The value of a rule's formula at `at`: its parse at the anchor with the
@@ -828,18 +898,31 @@ impl Cache {
         }
         let mut aggregate = Aggregate::default();
         let mut built = false;
-        if matches!(
-            rule.test,
-            Test::Top { .. } | Test::Average { .. } | Test::Duplicates { .. }
-        ) {
+        if rule.test.reads_whole_range() {
             let bound = statistics_cells(model, sheet, rule);
-            if self.whole_range.saturating_add(bound) > WHOLE_RANGE_BUDGET {
+            let used = if rule.scale {
+                &mut self.scale_range
+            } else {
+                &mut self.whole_range
+            };
+            if used.saturating_add(bound) > WHOLE_RANGE_BUDGET {
                 aggregate.refused = true;
             } else {
-                let (stats, read) = stats(model, sheet, rule);
-                aggregate.stats = Some(stats);
+                let read = if let Test::ColorScale(stops) = &rule.test {
+                    let cells = range_values(model, sheet, rule);
+                    let mut numbers: Vec<f64> = cells.iter().copied().filter_map(number).collect();
+                    let values = stops
+                        .iter()
+                        .map(|&(stop, color)| Some((stop_value(stop, &mut numbers)?, color)));
+                    aggregate.stats = Some(Stats::Scale(values.collect()));
+                    cells.len() as u64
+                } else {
+                    let (stats, read) = stats(model, sheet, rule);
+                    aggregate.stats = Some(stats);
+                    read
+                };
                 aggregate.refused = rule.covers_any(sheet, &self.limited);
-                self.whole_range += read;
+                *used += read;
                 *spent += read;
                 built = true;
             }
@@ -941,9 +1024,9 @@ fn compare(ctx: &EvalContext<'_>, op: BinaryOp, lhs: &CellValue, rhs: &CellValue
     evaluate(&expr, ctx) == CellValue::Bool { value: true }
 }
 
-/// The sheet's rules that paint a differential format, highest priority first;
+/// The sheet's rules that paint a differential format or a color scale, highest priority first;
 /// `dated` when the cells were calculated with a date.
-fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
+fn rules(model: &Workbook, sheet: SheetId, dated: bool, axes: &[Option<SheetAxes>]) -> Vec<Rule> {
     let Some(owner) = model.sheet(sheet) else {
         return Vec::new();
     };
@@ -1000,7 +1083,8 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     )),
                     "duplicateValues" => Some((Test::Duplicates { unique: false }, Vec::new())),
                     "uniqueValues" => Some((Test::Duplicates { unique: true }, Vec::new())),
-                    "colorScale" | "dataBar" | "iconSet" => return None,
+                    "colorScale" => Some((color_scale(model, rule)?, Vec::new())),
+                    "dataBar" | "iconSet" => return None,
                     _ => None,
                 };
                 let paints =
@@ -1009,6 +1093,12 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     Some(supported) => supported,
                     None if paints => (Test::Undecidable(Unknown::Unsupported), Vec::new()),
                     None => return None,
+                };
+                let scale = rule.rule_type == "colorScale";
+                let ranges = if scale {
+                    scale_ranges(&group.sqref, axes.get(sheet.0 as usize)?.as_ref()?)?
+                } else {
+                    ranges.clone()
                 };
                 let anchor = ranges.first()?.start;
                 let formulas: Vec<Formula> = sources
@@ -1025,10 +1115,7 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                         .as_deref()
                         .is_some_and(|base| volatile(model, sheet, base, dated))
                 });
-                let whole_range = matches!(
-                    test,
-                    Test::Top { .. } | Test::Average { .. } | Test::Duplicates { .. }
-                );
+                let whole_range = test.reads_whole_range();
                 let test = if reads_volatile {
                     Test::Undecidable(Unknown::Volatile)
                 } else if whole_range && overlapping(&ranges) {
@@ -1052,12 +1139,13 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
                     rule.priority,
                     Rule {
                         anchor,
-                        ranges: ranges.clone(),
+                        ranges,
                         test,
+                        scale,
                         formulas,
                         format: Arc::new(format),
                         fill_unknown,
-                        stop,
+                        stop: stop && !scale,
                     },
                 ))
             })
@@ -1065,6 +1153,116 @@ fn rules(model: &Workbook, sheet: SheetId, dated: bool) -> Vec<Rule> {
         .collect();
     rules.sort_by_key(|(priority, _)| *priority);
     rules.into_iter().map(|(_, rule)| rule).collect()
+}
+
+/// The areas of a color scale; `None` when one cannot be read, or when an edit in `axes` moved a
+/// row or column up to its end. Whole rows and columns stay.
+fn scale_ranges(sqref: &str, axes: &SheetAxes) -> Option<Vec<CellRange>> {
+    let ranges = sqref
+        .split_whitespace()
+        .map(|range| CellRange::parse_a1(range).ok())
+        .collect::<Option<Vec<_>>>()?;
+    let stays = |now: Vec<Range<u32>>, end: u32| matches!(&now[..], [now] if *now == (0..end));
+    let stay = ranges.iter().all(|range| {
+        let (row, col) = (range.end.row + 1, range.end.col + 1);
+        let whole_cols = range.start.row == 0 && row == MAX_ROWS;
+        let whole_rows = range.start.col == 0 && col == MAX_COLS;
+        (whole_cols || stays(axes.rows.current_ranges(0..row), row))
+            && (whole_rows || stays(axes.cols.current_ranges(0..col), col))
+    });
+    stay.then_some(ranges)
+}
+
+/// Whether the edits that turn `before` into `after` may move a color scale of `model`.
+pub(crate) fn color_scales_move(
+    model: &Workbook,
+    before: &[Option<SheetAxes>],
+    after: &[Option<SheetAxes>],
+) -> bool {
+    let sheets = model.sheets.iter().zip(before.iter().zip(after));
+    let mut edited = sheets.filter(|(_, (before, after))| before != after);
+    edited.any(|(owner, (before, after))| {
+        owner.conditional_formats.iter().any(|group| {
+            let stays = |axes: &Option<SheetAxes>| {
+                axes.as_ref()
+                    .is_some_and(|axes| scale_ranges(&group.sqref, axes).is_some())
+            };
+            let mut scales = group
+                .rules
+                .iter()
+                .filter(|rule| rule.rule_type == "colorScale");
+            scales.any(|rule| color_scale(model, rule).is_some())
+                && !(stays(before) && stays(after))
+        })
+    })
+}
+
+/// The color scale of `rule`; `None` when a stop reads a formula, whose references would have to
+/// follow edits.
+fn color_scale(model: &Workbook, rule: &xlsx_model::ConditionalFormatRule) -> Option<Test> {
+    let stops = xlsx_parse::cf_color_scale(rule.raw_xml.as_deref()?)?
+        .into_iter()
+        .map(|stop| {
+            let number = stop
+                .value
+                .as_deref()
+                .and_then(|value| value.parse().ok())
+                .filter(|number: &f64| number.is_finite());
+            let position = match (stop.kind.as_str(), number) {
+                ("min", _) => Stop::Min,
+                ("max", _) => Stop::Max,
+                ("num" | "formula", Some(number)) => Stop::Number(number),
+                ("percent", Some(number)) => Stop::Percent(number),
+                ("percentile", Some(number)) => Stop::Percentile(number),
+                _ => return None,
+            };
+            Some((position, rgb(&model.styles.resolve_color(&stop.color)?)?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Test::ColorScale(stops))
+}
+
+fn rgb(hex: &str) -> Option<[u8; 3]> {
+    let value = u32::from_str_radix(hex.strip_prefix('#')?, 16).ok()?;
+    let [_, red, green, blue] = value.to_be_bytes();
+    Some([red, green, blue])
+}
+
+/// The value a stop stands for among `numbers`, which it may reorder.
+fn stop_value(stop: Stop, numbers: &mut [f64]) -> Option<f64> {
+    let min = numbers.iter().copied().reduce(f64::min)?;
+    let max = numbers.iter().copied().reduce(f64::max)?;
+    Some(match stop {
+        Stop::Min => min,
+        Stop::Max => max,
+        Stop::Number(value) => value,
+        Stop::Percent(percent) => min + (max - min) * percent / 100.0,
+        Stop::Percentile(percent) => {
+            let rank = (percent / 100.0).clamp(0.0, 1.0) * (numbers.len() - 1) as f64;
+            let (_, &mut below, above) =
+                numbers.select_nth_unstable_by(rank as usize, f64::total_cmp);
+            let next = above.iter().copied().reduce(f64::min).unwrap_or(below);
+            below + (next - below) * rank.fract()
+        }
+    })
+}
+
+/// The color of `value` between the two stops around it.
+fn scale_color(stops: &[(f64, [u8; 3])], value: f64) -> Option<String> {
+    let after = stops.iter().position(|&(at, _)| value <= at);
+    let [red, green, blue] = match after {
+        Some(0) => stops[0].1,
+        None => stops.last()?.1,
+        Some(index) => {
+            let ((low, from), (high, to)) = (stops[index - 1], stops[index]);
+            let share = ((value - low) / (high - low)).clamp(0.0, 1.0);
+            std::array::from_fn(|channel| {
+                let (from, to) = (f64::from(from[channel]), f64::from(to[channel]));
+                (from + (to - from) * share).round() as u8
+            })
+        }
+    };
+    Some(format!("#{red:02x}{green:02x}{blue:02x}"))
 }
 
 fn overlapping(ranges: &[CellRange]) -> bool {
@@ -1443,9 +1641,9 @@ fn node_mut<'e>(expr: &'e mut Expr, path: &[usize]) -> Option<&'e mut Expr> {
     node_mut(child, rest)
 }
 
-/// Statistics over the rule's whole range, and how many cells they read.
-fn stats(model: &Workbook, sheet: SheetId, rule: &Rule) -> (Stats, u64) {
-    let cells: Vec<&CellValue> = model
+/// The values of the cells the rule's ranges hold.
+fn range_values<'m>(model: &'m Workbook, sheet: SheetId, rule: &Rule) -> Vec<&'m CellValue> {
+    model
         .sheet(sheet)
         .into_iter()
         .flat_map(|owner| {
@@ -1454,14 +1652,21 @@ fn stats(model: &Workbook, sheet: SheetId, rule: &Rule) -> (Stats, u64) {
                 .flat_map(move |range| owner.cells_in_range(*range))
                 .map(|(_, cell)| &cell.value)
         })
-        .collect();
+        .collect()
+}
+
+fn number(value: &CellValue) -> Option<f64> {
+    match value {
+        CellValue::Number { value } => Some(*value),
+        _ => None,
+    }
+}
+
+/// Statistics over the rule's whole range, and how many cells they read.
+fn stats(model: &Workbook, sheet: SheetId, rule: &Rule) -> (Stats, u64) {
+    let cells = range_values(model, sheet, rule);
     let read = cells.len() as u64;
-    let numbers = || {
-        cells.iter().filter_map(|value| match value {
-            CellValue::Number { value } => Some(*value),
-            _ => None,
-        })
-    };
+    let numbers = || cells.iter().copied().filter_map(number);
     let stats = match rule.test {
         Test::Top {
             rank,
@@ -1529,13 +1734,10 @@ fn build_cost(model: &Workbook, sheet: SheetId, rule: &Rule) -> u64 {
     statistics_cells(model, sheet, rule) + calls
 }
 
-/// Cells the statistics of a top/bottom, average or duplicate rule read at
+/// Cells the statistics of a whole-range rule read at
 /// most, each area cut to the rows its sheet uses; none for other rules.
 fn statistics_cells(model: &Workbook, sheet: SheetId, rule: &Rule) -> u64 {
-    if !matches!(
-        rule.test,
-        Test::Top { .. } | Test::Average { .. } | Test::Duplicates { .. }
-    ) {
+    if !rule.test.reads_whole_range() {
         return 0;
     }
     rule.ranges
@@ -1677,6 +1879,7 @@ mod tests {
             anchor,
             ranges,
             test: Test::Expression,
+            scale: false,
             format: Arc::new(DifferentialFormat::default()),
             fill_unknown: false,
             stop: false,
@@ -1709,7 +1912,7 @@ mod tests {
                 &mut spent,
             );
             if source == "IFERROR(Garbled,1)" {
-                assert!(matches!(matched, Ok(true)));
+                assert!(matches!(matched, Ok(Some(_))));
             } else {
                 assert!(matches!(matched, Err(Unknown::Unparsable)));
             }
@@ -1852,6 +2055,7 @@ mod tests {
         let rows = rule.ranges[0].end.row + 1;
         cache.effects(
             (epoch, None),
+            &[],
             &[],
             model,
             SheetId(0),
@@ -2010,6 +2214,7 @@ mod tests {
         let mut painted = |now_serial: Option<f64>| {
             let (formats, pending) = cache.effects(
                 (1, now_serial),
+                &[],
                 &[],
                 &model,
                 SheetId(0),

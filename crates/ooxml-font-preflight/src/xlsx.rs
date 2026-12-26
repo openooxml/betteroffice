@@ -546,12 +546,18 @@ pub fn xlsx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
     let mut candidates = BTreeMap::new();
     let mut hidden_rows = [false; OPENING_VIEWPORT_ROWS as usize];
     if let Some(data) = sheet.child("s:sheetData") {
+        let mut next_row = Some(0_usize);
         for row in &data.children {
             if row.name != "s:row" {
                 continue;
             }
             let height = row.attr("ht").and_then(|value| value.parse::<f64>().ok());
-            let index = number(row, "r", &mut complete).unwrap_or(1).checked_sub(1);
+            let index = if row.attr("r").is_some() {
+                number(row, "r", &mut complete).unwrap_or(1).checked_sub(1)
+            } else {
+                next_row
+            };
+            next_row = index.and_then(|index| index.checked_add(1));
             if let Some(index) = index {
                 if let Some(hidden) = hidden_rows.get_mut(index) {
                     if flag(row.attr("hidden")) || height == Some(0.0) {
@@ -563,14 +569,22 @@ pub fn xlsx_font_preflight(bytes: &[u8]) -> Result<FontPreflight, PreflightError
             } else {
                 complete = false;
             }
+            let mut next_column = 0_u32;
             for cell in &row.children {
                 if cell.name != "s:c" {
                     continue;
                 }
-                let Some((r, c)) = cell.attr("r").and_then(address) else {
+                let at = match cell.attr("r") {
+                    Some(at) => address(at),
+                    None => index
+                        .and_then(|index| u32::try_from(index).ok())
+                        .map(|index| (index, next_column)),
+                };
+                let Some((r, c)) = at else {
                     complete = false;
                     continue;
                 };
+                next_column = c.saturating_add(1);
                 if r >= OPENING_VIEWPORT_ROWS || c >= OPENING_VIEWPORT_COLUMNS {
                     continue;
                 }

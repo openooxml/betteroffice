@@ -27,6 +27,8 @@
 
 //! Safe DOCX parsing and serialization.
 
+pub(crate) const MIN_TRACKED_CHANGE_ID: f64 = -2_147_483_648.0;
+
 #[doc(hidden)]
 pub mod json;
 #[doc(hidden)]
@@ -66,6 +68,7 @@ pub mod scalars;
 pub mod section;
 pub mod serializer;
 pub mod settings;
+mod sha256;
 pub mod shape;
 pub mod smart_art;
 pub mod styles;
@@ -88,7 +91,10 @@ pub use borders::{
     BorderSpec, Borders, parse_border_spec, parse_paragraph_borders, parse_table_borders,
 };
 pub use comments::{Comment, parse_comments, remove_orphan_comment_ranges};
-pub use content_control::{clear_showing_placeholder_xml, parse_sdt_properties_xml};
+pub use content_control::{
+    checkbox_checked_xml, clear_showing_placeholder_xml, parse_sdt_properties_xml,
+    set_checkbox_checked_xml,
+};
 pub use document::{
     DocumentBody, Section, extract_all_template_variables, extract_template_variables,
     get_paragraph_text, is_empty_paragraph, parse_document_body,
@@ -343,8 +349,8 @@ fn parse_s9_options(options_json: &str) -> Result<S9ParseOptions, String> {
 }
 
 fn parse_s9_wire_json(data: &[u8], options: S9ParseOptions) -> Result<String, ParseError> {
-    let (envelope, _, depth) =
-        s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default())?;
+    let (envelope, _, depth, _) =
+        s9::parse_docx_s9_wire_parts_with_depth(data, options, &ParseLimits::default(), |_| None)?;
     nesting::with_nesting_stack(depth, move || {
         serde_json::to_string(&envelope).map_err(|error| ParseError::Canonical(error.to_string()))
     })

@@ -15,7 +15,7 @@ use crate::inline::{
     StructuredFieldContent, StructuredFieldTree, absorb_beyond_field_nesting,
     check_container_beyond_field_nesting, field_depth_error, field_run_source, has_bookmark_id,
     keep_field_run, parse_bookmark_end, parse_bookmark_start, parse_field_type, parse_hyperlink,
-    parse_run, parse_sdt_properties, run_content_length, scope_copy_bytes,
+    parse_run, parse_sdt_properties, raw_text_inline, run_content_length, scope_copy_bytes,
 };
 use crate::media::MediaMap;
 use crate::numbering::{ListRendering, NumberingMap, compute_list_rendering};
@@ -304,6 +304,17 @@ pub fn parse_paragraph(
     )
 }
 
+/// The attribute a `w:p` carries its valid paragraph ID in, and the ID.
+pub(crate) fn authored_paragraph_id(element: &XmlElement) -> Option<(&str, &str)> {
+    element
+        .para_id_attribute
+        .as_deref()
+        .into_iter()
+        .chain(["paraId", "w:paraId"])
+        .find_map(|name| Some((name, element.attributes.get(name)?.as_str())))
+        .filter(|(_, value)| parse_paragraph_id(value).is_some())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_paragraph_with_story_context(
     element: &XmlElement,
@@ -321,13 +332,7 @@ pub(crate) fn parse_paragraph_with_story_context(
 ) -> Result<Paragraph, ParseError> {
     budget.check_nesting_depth(depth, part)?;
     budget.charge_paragraph(part)?;
-    let para_id = element
-        .para_id_attribute
-        .as_deref()
-        .into_iter()
-        .chain(["paraId", "w:paraId"])
-        .find_map(|name| Some((name, element.attributes.get(name)?.as_str())))
-        .filter(|(_, value)| parse_paragraph_id(value).is_some());
+    let para_id = authored_paragraph_id(element);
     let mut paragraph = Paragraph {
         node_type: "paragraph".to_owned(),
         extra_attributes: extra_paragraph_attributes(element, para_id.map(|(name, _)| name)),
@@ -339,12 +344,7 @@ pub(crate) fn parse_paragraph_with_story_context(
         source_ordinal: element
             .paragraph_ordinal
             .filter(|_| budget.records_source_ordinals()),
-        text_id: normalize_hex_id(
-            element
-                .attribute(Some("w14"), "textId")
-                .or_else(|| element.attribute(Some("w"), "textId")),
-            ids,
-        ),
+        text_id: paragraph_text_id(element, ids),
         formatting: None,
         property_changes: None,
         p_pr_ins: None,
@@ -428,7 +428,7 @@ pub(crate) fn parse_paragraph_with_story_context(
             depth,
             false,
             false,
-            context.watermark_claimed_separately,
+            context,
             &[],
         )
     })?;
@@ -545,7 +545,7 @@ pub(crate) fn parse_tracked_change_info(element: &XmlElement) -> TrackedChangeIn
     let parsed = element
         .attribute(Some("w"), "id")
         .and_then(parse_javascript_integer_prefix)
-        .filter(|id| id.fract() == 0.0 && *id >= 0.0)
+        .filter(|id| id.fract() == 0.0 && *id >= crate::MIN_TRACKED_CHANGE_ID)
         .unwrap_or(0.0);
     let author = element
         .attribute(Some("w"), "author")
@@ -581,7 +581,7 @@ fn parse_paragraph_contents(
     depth: usize,
     deletion: bool,
     in_control: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<Vec<ParagraphContent>, ParseError> {
     budget.check_inline_depth(depth, part)?;
@@ -621,7 +621,7 @@ fn parse_paragraph_contents(
         if element.name == "w:p"
             && fields.is_empty()
             && scopes.is_empty()
-            && let Some(raw) = crate::inline::raw_text_inline(child, budget)
+            && let Some(raw) = raw_text_inline(child, budget, context.in_header_footer)
         {
             if child.name == "w:r" {
                 runs.push(None);
@@ -649,7 +649,7 @@ fn parse_paragraph_contents(
                     budget,
                     drawing.as_deref_mut(),
                     in_control || !element.matches_name("w", "p"),
-                    watermark_claimed_separately,
+                    context.watermark_claimed_separately,
                 )?;
                 run.direction_scopes = scopes;
                 let before = output.len();
@@ -681,7 +681,7 @@ fn parse_paragraph_contents(
                     drawing.as_deref_mut(),
                     depth + 1,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?;
                 if let Some(active) = fields.last_mut() {
@@ -724,7 +724,7 @@ fn parse_paragraph_contents(
                     drawing.as_deref_mut(),
                     depth + 1,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?;
                 if let Some(active) = fields.last_mut() {
@@ -749,7 +749,7 @@ fn parse_paragraph_contents(
                         depth + 1,
                         tracked_context == TrackedContext::Deletion,
                         true,
-                        watermark_claimed_separately,
+                        context,
                         &scopes,
                     )?;
                     output.push(ParagraphContent::Inline(InlineNode::InlineSdt(Box::new(
@@ -779,7 +779,7 @@ fn parse_paragraph_contents(
                     depth + 1,
                     is_deletion,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?;
                 let content = if in_control {
@@ -953,7 +953,7 @@ fn parse_simple_field_composed(
     drawing: Option<&mut ComposedDrawingContext<'_>>,
     depth: usize,
     in_control: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<SimpleField, ParseError> {
     let instruction = element
@@ -973,7 +973,7 @@ fn parse_simple_field_composed(
             depth,
             false,
             in_control,
-            watermark_claimed_separately,
+            context,
             scopes,
         )?,
         false,
@@ -1024,7 +1024,7 @@ fn parse_hyperlink_composed(
     mut drawing: Option<&mut ComposedDrawingContext<'_>>,
     depth: usize,
     in_control: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<Hyperlink, ParseError> {
     budget.check_inline_depth(depth, part)?;
@@ -1056,7 +1056,7 @@ fn parse_hyperlink_composed(
                     budget,
                     drawing.as_deref_mut(),
                     true,
-                    watermark_claimed_separately,
+                    context.watermark_claimed_separately,
                 )?;
                 run.direction_scopes = scopes;
                 Some(InlineNode::Run(run))
@@ -1078,7 +1078,7 @@ fn parse_hyperlink_composed(
                     drawing.as_deref_mut(),
                     depth + 1,
                     in_control,
-                    watermark_claimed_separately,
+                    context,
                     &scopes,
                 )?,
             ))),
@@ -1093,7 +1093,7 @@ fn parse_hyperlink_composed(
                 drawing.as_deref_mut(),
                 depth + 1,
                 false,
-                watermark_claimed_separately,
+                context,
                 &scopes,
             )?
             .map(|sdt| InlineNode::InlineSdt(Box::new(sdt))),
@@ -1136,7 +1136,7 @@ fn parse_inline_sdt_composed(
     drawing: Option<&mut ComposedDrawingContext<'_>>,
     depth: usize,
     property_theme: bool,
-    watermark_claimed_separately: bool,
+    context: StoryContext,
     scopes: &[DirectionScope],
 ) -> Result<Option<InlineSdt>, ParseError> {
     let Some(container) = element.child("w", "sdtContent") else {
@@ -1155,7 +1155,7 @@ fn parse_inline_sdt_composed(
             depth,
             false,
             true,
-            watermark_claimed_separately,
+            context,
             scopes,
         )?,
         true,
@@ -2222,6 +2222,15 @@ pub fn paragraph_starts_with_rendered_page_break(element: &XmlElement) -> bool {
         Some(false) => saw,
         None => false,
     }
+}
+
+/// The text ID of a `w:p`, a new one for an invalid one.
+pub(crate) fn paragraph_text_id(element: &XmlElement, ids: &mut HexIdAllocator) -> Option<String> {
+    let authored = element.attribute(Some("w14"), "textId");
+    normalize_hex_id(
+        authored.or_else(|| element.attribute(Some("w"), "textId")),
+        ids,
+    )
 }
 
 fn normalize_hex_id(value: Option<&str>, ids: &mut HexIdAllocator) -> Option<String> {

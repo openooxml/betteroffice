@@ -980,8 +980,7 @@ fn walk<'a>(
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
+    crate::sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut output, byte| {
             use std::fmt::Write as _;
@@ -1282,7 +1281,7 @@ pub(crate) fn element_name(xml: &str) -> String {
 
 /// A raw block's current XML. Its controls are anchored in the package only where the package
 /// holds this same element.
-fn parse_fragment(xml: &str) -> Option<docx_parse::XmlDocument> {
+pub(super) fn parse_fragment(xml: &str) -> Option<docx_parse::XmlDocument> {
     let limits = docx_parse::ParseLimits::default();
     docx_parse::parse_xml(
         xml.as_bytes(),

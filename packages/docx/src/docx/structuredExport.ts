@@ -61,16 +61,26 @@ export async function exportDocxStructured(
   return unwrap(wasm.exportDocxStructuredJson(bytes, JSON.stringify(options)));
 }
 
-/** {@link exportDocxStructured} rendered as Markdown with source anchors. */
+/**
+ * {@link exportDocxStructured} rendered as Markdown with source anchors.
+ * Only direct Markdown export includes the text of text boxes and the state
+ * of empty checkbox and drop-down fields and empty checkbox controls.
+ */
 export async function exportDocxMarkdown(
   bytes: Uint8Array,
-  options: DocxExportOptions
+  options: DocxExportOptions,
+  markdownOptions: DocxMarkdownOptions = {}
 ): Promise<DocxMarkdownContent> {
   const wasm = await edit();
-  return unwrap(wasm.exportDocxMarkdownJson(bytes, JSON.stringify(options)));
+  return unwrap(
+    wasm.exportDocxMarkdownJson(bytes, JSON.stringify(options), JSON.stringify(markdownOptions))
+  );
 }
 
-/** Renders structured content (schema version 1) as Markdown. */
+/**
+ * Renders structured content (schema version 1) as Markdown.
+ * Rendering an already exported structure prints hidden text; `exportDocxMarkdown` leaves it out.
+ */
 export async function renderDocxMarkdown(
   content: DocxStructuredContent,
   options: DocxMarkdownOptions = {}
@@ -201,6 +211,7 @@ export async function exportDocxStructuredWithPages(
  * `<!-- docx-pages: N=label ... -->`: the physical page indexes and percent-encoded displayed
  * labels of every page showing the block. No page break is written into the text. Throws
  * {@link DocxExportError} when the page map was not captured with the content.
+ * Rendering an already exported structure prints hidden text; `exportDocxMarkdown` leaves it out.
  */
 export async function renderDocxMarkdownWithPages(
   content: DocxPagedStructuredContent<DocxLayoutMap | DocxSnapshotLayoutMap>,

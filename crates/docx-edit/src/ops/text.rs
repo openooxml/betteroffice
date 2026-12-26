@@ -1,10 +1,11 @@
 //! Text editing operations.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
 use crate::content_controls::lock_state;
 use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS};
@@ -25,6 +26,25 @@ use crate::{
 };
 
 const FORBIDDEN_TEXT_CHARS: [char; 5] = ['\n', '\r', '\u{000B}', '\u{2028}', '\u{2029}'];
+
+pub(crate) fn xml_character(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..)
+}
+
+pub(crate) fn xml_text(text: &str) -> Cow<'_, str> {
+    if text.chars().all(xml_character) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().filter(|&ch| xml_character(ch)).collect())
+    }
+}
+
+pub(crate) fn edit_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\u{b}') {
+        return Cow::Borrowed(text);
+    }
+    xml_text(text)
+}
 
 pub(crate) struct IndexedReplacement {
     pub(crate) start: u32,
@@ -635,7 +655,7 @@ fn plain_delete_span(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props);
+            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }
@@ -650,7 +670,7 @@ impl EditingDoc {
         text: &str,
         policy: FormatPolicy,
     ) -> OpResult<Receipt> {
-        self.insert_text_observed(ctx, at, text, policy, |_| {})
+        self.insert_text_observed(ctx, at, &edit_text(text), policy, |_| {})
     }
 
     pub(crate) fn insert_text_observed(
@@ -952,7 +972,12 @@ impl EditingDoc {
     /// unit (type-over keeps formatting); for a collapsed range it
     /// inherits like typing.
     pub fn replace_range(&self, ctx: &EditCtx, range: StoryRange, text: &str) -> OpResult<Receipt> {
-        self.replace_range_placed(ctx, range, text)
+        let text = self.replacement_text(&range, text);
+        if range.start == range.end && matches!(text, Cow::Owned(_)) && text.is_empty() {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_placed(ctx, range, &text)
             .map(|(receipt, _)| receipt)
     }
 
@@ -987,6 +1012,36 @@ impl EditingDoc {
         observe: impl FnOnce(&Attrs),
     ) -> OpResult<(Receipt, u32)> {
         self.replace_range_projected(ctx, range, text, Some((Some(marks), observe)))
+    }
+
+    fn replaces_forbidden_text(&self, range: &StoryRange) -> bool {
+        if range.start >= range.end {
+            return false;
+        }
+        let txn = self.yrs_doc().transact();
+        let Ok(story) = story_ref(&txn, &range.story) else {
+            return false;
+        };
+        snapshot_range(&story, &txn, range.start, range.end)
+            .iter()
+            .any(|chunk| {
+                let ChunkKind::Text(text) = &chunk.kind else {
+                    return false;
+                };
+                let mut at = chunk.start;
+                text.chars().any(|ch| {
+                    let selected = (range.start..range.end).contains(&at);
+                    at += ch.len_utf16() as u32;
+                    selected && !xml_character(ch)
+                })
+            })
+    }
+
+    pub(crate) fn replacement_text<'a>(&self, range: &StoryRange, text: &'a str) -> Cow<'a, str> {
+        match edit_text(text) {
+            Cow::Owned(_) if self.replaces_forbidden_text(range) => Cow::Borrowed(text),
+            filtered => filtered,
+        }
     }
 
     fn replace_range_projected(
@@ -1114,9 +1169,7 @@ impl EditingDoc {
         let formatting = chunks
             .iter()
             .find(|chunk| {
-                matches!(chunk.kind, ChunkKind::Text(_))
-                    && chunk.end() > range.start
-                    && chunk.start < range.end
+                chunk.is_run_text(txn) && chunk.end() > range.start && chunk.start < range.end
             })
             .map(|chunk| {
                 chunk
@@ -1273,7 +1326,23 @@ impl EditingDoc {
         range: StoryRange,
         runs: &[RichRun],
     ) -> OpResult<Receipt> {
-        self.replace_range_rich_placed(ctx, range, runs)
+        let mut filtered = Cow::Borrowed(runs);
+        for (index, run) in runs.iter().enumerate() {
+            if let Cow::Owned(text) = edit_text(&run.text) {
+                if matches!(filtered, Cow::Borrowed(_)) && self.replaces_forbidden_text(&range) {
+                    break;
+                }
+                filtered.to_mut()[index].text = text;
+            }
+        }
+        if range.start == range.end
+            && matches!(filtered, Cow::Owned(_))
+            && filtered.iter().all(|run| run.text.is_empty())
+        {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_rich_placed(ctx, range, &filtered)
             .map(|(receipt, _)| receipt)
     }
 

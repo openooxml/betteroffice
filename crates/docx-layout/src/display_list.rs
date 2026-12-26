@@ -996,6 +996,9 @@ pub struct GlyphRunPrimitive {
     /// Requested bold painted from a regular face without changing its advance.
     #[serde(default, skip_serializing_if = "is_false")]
     pub synthetic_bold: bool,
+    /// Requested italic painted by shearing an upright face without changing its advance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_italic: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_shadow: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -2810,6 +2813,8 @@ struct ChartPlotGroupIn {
     gap_width: Option<f64>,
     #[serde(default)]
     hole_size: Option<f64>,
+    #[serde(default)]
+    pie_tilt: Option<f64>,
     #[serde(default)]
     first_slice_angle: Option<f64>,
     #[serde(default)]
@@ -4642,6 +4647,7 @@ fn emit_text_watermark(
             small_caps: false,
             hidden: false,
             synthetic_bold: false,
+            synthetic_italic: false,
             text_shadow: None,
             text_outline: false,
             emphasis_mark: None,
@@ -7854,6 +7860,21 @@ struct LineGeom<'a> {
     para_ends_with_line_break: bool,
 }
 
+/// Document positions of units `start..end` of a text run `units` long. Text has one position per
+/// unit; every slice of a run with fewer, such as a page number in a link, keeps the run's own.
+fn slice_positions(
+    run: &TextRunIn,
+    units: usize,
+    start: usize,
+    end: usize,
+) -> (Option<i64>, Option<i64>) {
+    let at = |unit: usize| run.pm_start.map(|pos| pos + unit as i64);
+    match (at(units), run.pm_end) {
+        (Some(full), Some(own_end)) if own_end < full => (run.pm_start, run.pm_end),
+        _ => (at(start), at(end).or(run.pm_end)),
+    }
+}
+
 /// Materialize the authoritative Rust-measure seam into paint items. Every
 /// tuple uses the measure engine's UTF-16 cluster boundary and exact advance;
 /// no width is inferred from the number of Unicode scalars. `bidiSlices` wins
@@ -7928,15 +7949,14 @@ fn authoritative_line_items<'a>(
         let run = block.runs.get(run_index)?;
         match run {
             RunIn::Text(text) => {
-                let visible = texts
-                    .get(run_index, &text.text)
-                    .whole_scalars(start, end)
-                    .to_string();
+                let index = texts.get(run_index, &text.text);
+                let visible = index.whole_scalars(start, end).to_string();
+                let (pm_start, pm_end) = slice_positions(text, index.len(), start, end);
                 out.push(LinePaintItem::Text(LineTextItem {
                     text: visible,
                     fmt: &text.fmt,
-                    pm_start: text.pm_start.map(|pos| pos + start as i64),
-                    pm_end: text.pm_start.map(|pos| pos + end as i64).or(text.pm_end),
+                    pm_start,
+                    pm_end,
                     width: measured_width,
                     level,
                     source_start: start,
@@ -8126,13 +8146,15 @@ fn merge_measured_items<'a>(
         .run_index
         .and_then(|run_index| match block.runs.get(run_index)? {
             RunIn::Text(run) => {
-                let text = texts.get(run_index, &run.text).whole_scalars(start, end);
+                let index = texts.get(run_index, &run.text);
+                let text = index.whole_scalars(start, end);
                 let measured = measured_slice(&group, text, glyph_run)?;
+                let (pm_start, pm_end) = slice_positions(run, index.len(), start, end);
                 Some(LineTextItem {
                     text: text.to_string(),
                     fmt: group[0].fmt,
-                    pm_start: run.pm_start.map(|pos| pos + start as i64),
-                    pm_end: run.pm_start.map(|pos| pos + end as i64).or(run.pm_end),
+                    pm_start,
+                    pm_end,
                     width: group.iter().map(|item| item.width).sum(),
                     level: group[0].level,
                     source_start: start,
@@ -8310,7 +8332,6 @@ fn east_asian_justify_share(
     let plain_text = |run: &RunIn| {
         matches!(run, RunIn::Text(t) if t.fmt.hidden != Some(true)
             && t.fmt.complex_script != Some(true)
-            && t.fmt.font_size_cs.is_none_or(|size| Some(size) == t.fmt.font_size)
             && t.fmt.letter_spacing.unwrap_or(0.0) >= 0.0
             && share + t.fmt.letter_spacing.unwrap_or(0.0) <= gap_limit
             && t.fmt.emphasis_mark.is_none()
@@ -8559,11 +8580,11 @@ fn emit_line<'a>(
             } else {
                 for seg in &segments {
                     let text = match seg.run {
-                        RunIn::Text(_) => seg.text.clone(),
+                        RunIn::Text(_) => Cow::Borrowed(seg.text.as_str()),
                         // a field with a supplied per-page width is fixed-width, so
                         // it's out of the text pool and never absorbs justify slack
                         RunIn::Field(f) if ctx.field_width(seg.pm_start).is_none() => {
-                            field_text(f, ctx)
+                            Cow::Owned(field_text(f, ctx))
                         }
                         _ => continue,
                     };
@@ -9220,14 +9241,26 @@ fn emit_line<'a>(
 
     // A line with no positioned text still needs a doc position for hit
     // testing. A blank row from a line break carries the break's own inline
-    // position; an empty paragraph line carries the paragraph's CONTENT
-    // position, which is `pmStart + 1`. The fragment's own pmStart is the
-    // paragraph boundary, and a caret cannot sit there — emitting it would land
-    // every click and vertical move BEFORE the paragraph.
+    // position; the row after a break that ends the paragraph carries the end of
+    // the content, `pmEnd - 1`, if text or a break holds the start; an empty paragraph
+    // line carries the paragraph's CONTENT position, which is `pmStart + 1`. The
+    // fragment's own pmStart is the paragraph boundary, and a caret cannot sit
+    // there — emitting it would land every click and vertical move BEFORE the
+    // paragraph.
     if !emitted_positioned_text
         && !(leading_inline_box && segments.is_empty() && !block.runs.is_empty())
     {
-        let pos = line_break_pos.or(geom.frag_pm_start.map(|p| p + 1));
+        let opening = match block.runs.first() {
+            Some(RunIn::Text(run)) if run.fmt.hidden != Some(true) => run.pm_start,
+            Some(RunIn::LineBreak(run)) => run.pm_start,
+            _ => None,
+        };
+        let closing = geom.para_ends_with_line_break
+            && line.head_run == block.runs.len()
+            && opening.is_some_and(|start| block.pm_start == Some(start - 1));
+        let pos = line_break_pos
+            .or(block.pm_end.filter(|_| closing).map(|end| end - 1))
+            .or(geom.frag_pm_start.map(|p| p + 1));
         if let Some(p) = pos {
             let mut marker_attrs = block_ref.attrs();
             marker_attrs.doc_start = Some(p);
@@ -10057,6 +10090,7 @@ fn glyph_run_primitive(
         small_caps: fmt.small_caps == Some(true),
         hidden: fmt.hidden == Some(true),
         synthetic_bold: fmt.bold == Some(true) && !store.face_is_bold(font).unwrap_or(false),
+        synthetic_italic: fmt.italic == Some(true) && !store.face_is_italic(font).unwrap_or(false),
         text_shadow: text_shadow_of(fmt),
         text_outline: fmt.text_outline == Some(true),
         emphasis_mark: fmt.emphasis_mark.clone(),
@@ -11927,6 +11961,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
                 overlap: group.overlap,
                 gap_width: group.gap_width,
                 hole_size: group.hole_size,
+                pie_tilt: group.pie_tilt,
                 first_slice_angle: group.first_slice_angle,
                 vary_colors: group.vary_colors,
                 scatter_style: group.scatter_style.as_deref(),
@@ -15123,21 +15158,24 @@ fn stamp_separators_before(
     if groups.is_empty() {
         return;
     }
-    let mut texts: Vec<(i64, usize)> = prims
+    let mut texts: Vec<(i64, Option<u64>, usize)> = prims
         .iter()
         .enumerate()
-        .filter_map(|(index, primitive)| match primitive {
-            Primitive::Text(text) => text.attrs.doc_start.map(|start| (start, index)),
-            Primitive::GlyphRun(run) => run.attrs.doc_start.map(|start| (start, index)),
-            _ => None,
+        .filter_map(|(index, primitive)| {
+            let attrs = match primitive {
+                Primitive::Text(text) => &text.attrs,
+                Primitive::GlyphRun(run) => &run.attrs,
+                _ => return None,
+            };
+            Some((attrs.doc_start?, attrs.logical_order, index))
         })
         .collect();
     texts.sort_unstable();
     for (after, separator) in groups {
-        let at = texts.partition_point(|&(start, _)| start < after);
+        let at = texts.partition_point(|&(start, ..)| start < after);
         let (index, before) = match texts.get(at) {
-            Some(&(_, index)) => (index, true),
-            None if at > 0 => (texts[at - 1].1, false),
+            Some(&(.., index)) => (index, true),
+            None if at > 0 => (texts[at - 1].2, false),
             None => continue,
         };
         if let Some(attrs) = doc_attrs_mut(&mut prims[index]) {
@@ -19734,6 +19772,54 @@ mod tests {
         assert_eq!(image["flipH"], true);
         assert_eq!(image["w"], 44.641);
         assert_eq!(image["contentFrame"]["w"], 40);
+    }
+
+    #[test]
+    fn every_piece_of_a_run_with_one_position_keeps_it() {
+        for number in ["7", "10", "104", "1004", "xiv"] {
+            let units = number.len();
+            let clusters: Vec<Value> = (0..units)
+                .map(|at| {
+                    json!({ "runIndex": 1, "startChar": at, "endChar": at + 1,
+                        "advance": 30.0 / units as f64, "xOffset": 20.0 + at as f64 * 30.0 / units as f64 })
+                })
+                .collect();
+            let run = json!([{ "runIndex": 1, "startChar": 0, "endChar": units, "advance": 30 }]);
+            for (measured, slices) in [("clusterAdvances", json!(clusters)), ("runAdvances", run)] {
+                let mut line = json!({ "headRun": 1, "headChar": 0, "tailRun": 1,
+                    "tailChar": units, "width": 30, "ascent": 14, "descent": 4, "lineHeight": 20 });
+                line[measured] = slices;
+                let input = json!({
+                    "measured": [{
+                        "block": { "kind": "paragraph", "id": "p", "pmStart": 9, "pmEnd": 13, "runs": [
+                            { "kind": "text", "text": "a", "pmStart": 10, "pmEnd": 11 },
+                            { "kind": "text", "text": number, "pmStart": 11, "pmEnd": 12 },
+                        ] },
+                        "measure": { "kind": "paragraph", "totalHeight": 20, "lines": [line] }
+                    }],
+                    "options": {},
+                    "layout": { "pages": [{ "number": 1, "size": { "w": 300, "h": 400 },
+                        "margins": { "top": 20, "right": 20, "bottom": 20, "left": 20 },
+                        "fragments": [{ "kind": "paragraph", "blockId": "p", "x": 20, "y": 20, "width": 260,
+                            "height": 20, "fromLine": 0, "toLine": 1, "pmStart": 9, "pmEnd": 13 }] }] }
+                });
+                let output: DisplayList =
+                    serde_json::from_str(&build_display_list_json(&input.to_string()).unwrap())
+                        .unwrap();
+                let mut painted = String::new();
+                for primitive in &output.pages[0].primitives {
+                    if let Primitive::Text(text) = primitive {
+                        painted.push_str(&text.text);
+                        assert_eq!(
+                            (text.attrs.doc_start, text.attrs.doc_end),
+                            (Some(11), Some(12)),
+                            "{number} {measured}"
+                        );
+                    }
+                }
+                assert_eq!(painted, number, "{measured}");
+            }
+        }
     }
 
     #[test]

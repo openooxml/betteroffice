@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ooxml_drawingml::chart::{PlotFont, PlotRect, PlotTextAlign};
 use ooxml_drawingml::{
@@ -22,10 +22,11 @@ use ooxml_text::{
     han_script_for_language, paragraph_scripts_with_languages, presentation_break_opportunities,
     shape, single_line_box, uppercase_for_language,
 };
+use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, find_placeholder, normalize_placeholder_type,
-    slide_number_insertions, slide_number_run_texts, source_paragraph, table_style_text_body,
-    table_text_levels,
+    ListCounters, ParagraphCascade, SlideParents, field_spans, find_placeholder,
+    normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
+    table_style_text_body, table_text_levels,
 };
 use pptx_edit::{
     DeckSnapshot, ShapeKind, ShapeSnapshot, SlideScope, SlideSnapshot, StorySnapshot, TextStyle,
@@ -639,6 +640,17 @@ impl SlideRenderer {
         deck: &DeckSnapshot,
         slide_index: usize,
     ) -> Result<RenderedSlide, RenderError> {
+        self.layout_slide_with_links(package, deck, slide_index, &SlideLinks::default())
+    }
+
+    #[doc(hidden)]
+    pub fn layout_slide_with_links(
+        &self,
+        package: &PptxPackage,
+        deck: &DeckSnapshot,
+        slide_index: usize,
+        marks: &SlideLinks,
+    ) -> Result<RenderedSlide, RenderError> {
         let deck_slide = deck
             .slides
             .get(slide_index)
@@ -655,6 +667,7 @@ impl SlideRenderer {
             deck.height_emu,
             slide_index,
             None,
+            marks,
         )
     }
 
@@ -665,6 +678,16 @@ impl SlideRenderer {
         package: &PptxPackage,
         scope: &SlideScope,
     ) -> Result<RenderedSlide, RenderError> {
+        self.layout_scoped_slide_with_links(package, scope, &SlideLinks::default())
+    }
+
+    #[doc(hidden)]
+    pub fn layout_scoped_slide_with_links(
+        &self,
+        package: &PptxPackage,
+        scope: &SlideScope,
+        marks: &SlideLinks,
+    ) -> Result<RenderedSlide, RenderError> {
         self.layout_resolved(
             package,
             &scope.slide,
@@ -673,6 +696,7 @@ impl SlideRenderer {
             scope.height_emu,
             scope.index,
             None,
+            marks,
         )
     }
 
@@ -715,6 +739,7 @@ impl SlideRenderer {
                     .unwrap_or_default()
             };
             let mut walker = FontRequestWalker {
+                master_other_style_levels: None,
                 scope: TextScope {
                     package,
                     theme: &theme,
@@ -748,6 +773,7 @@ impl SlideRenderer {
         height_emu: i64,
         slide_index: usize,
         shape_filter: Option<&HashSet<String>>,
+        marks: &SlideLinks,
     ) -> Result<RenderedSlide, RenderError> {
         let SlideParents {
             slide: parsed_slide,
@@ -827,6 +853,7 @@ impl SlideRenderer {
         let width = slide_extent_px(width_emu);
         let height = slide_extent_px(height_emu);
         let mut builder = LayoutBuilder {
+            marks,
             renderer: self,
             slide_part_paths,
             package,
@@ -843,6 +870,8 @@ impl SlideRenderer {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
@@ -918,6 +947,9 @@ impl SlideRenderer {
             },
             font_substitutions: builder.substitutions.entries,
             hit_regions: builder.hit_regions,
+            hit_index: OnceLock::new(),
+            table_text: builder.table_text,
+            groups: builder.groups,
             autofit: builder.autofit,
         })
     }
@@ -957,6 +989,7 @@ impl SlideRenderer {
                         snapshot.height_emu,
                         index,
                         Some(&shape_ids),
+                        &session.slide_links(slide)?,
                     )
                     .map_err(|error| pptx_edit::EditError::Write(error.to_string()))?;
                 autofit.extend(rendered.autofit);
@@ -1235,7 +1268,16 @@ pub struct RenderedSlide {
     /// Families the slide asked for that no registered face matched.
     pub font_substitutions: Vec<FontSubstitution>,
     hit_regions: Vec<HitRegion>,
+    hit_index: OnceLock<HitIndex>,
+    table_text: HashMap<String, Vec<TextHit>>,
+    groups: HashMap<String, Vec<String>>,
     autofit: HashMap<String, TextAutofit>,
+}
+
+#[derive(Default)]
+struct HitIndex {
+    shapes: HashMap<String, Vec<usize>>,
+    stories: HashMap<String, Vec<usize>>,
 }
 
 impl RenderedSlide {
@@ -1281,6 +1323,185 @@ impl RenderedSlide {
         }
         None
     }
+}
+
+impl RenderedSlide {
+    fn hit_index(&self) -> &HitIndex {
+        self.hit_index.get_or_init(|| {
+            let mut index = HitIndex::default();
+            for (position, region) in self.hit_regions.iter().enumerate() {
+                index
+                    .shapes
+                    .entry(region.shape_id.clone())
+                    .or_default()
+                    .push(position);
+                if let Some(text) = &region.text {
+                    index
+                        .stories
+                        .entry(text.story_id.clone())
+                        .or_default()
+                        .push(position);
+                }
+            }
+            index
+        })
+    }
+
+    /// The height the story's text needs and the height its box leaves for it, in slide pixels,
+    /// and the font scale it is drawn at; `None` for a story without a box of its own.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn text_fit(&self, story_id: &str) -> Option<[f32; 3]> {
+        let positions = self.hit_index().stories.get(story_id)?;
+        let text = self.hit_regions[*positions.first()?].text.as_ref()?;
+        Some(text.fit)
+    }
+
+    /// The slide-pixel bounds `[x, y, width, height]` of the shape's painted frame, rotation
+    /// applied and text overflowing the frame included; `None` for an id the slide does not show.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn shape_bounds(&self, shape_id: &str) -> Option<[f32; 4]> {
+        let index = self.hit_index();
+        let mut pending = vec![shape_id];
+        let mut visited = HashSet::new();
+        let mut bounds = None;
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if let Some(positions) = index.shapes.get(id) {
+                for &position in positions {
+                    let region = &self.hit_regions[position];
+                    let frame = rotated_extent(region.rect, region.rect, region.transform);
+                    bounds = Some(bounds.map_or(frame, |known| union_extent(known, frame)));
+                    if let Some(text) = region.text.as_ref().filter(|text| text.overflow) {
+                        let frame = rotated_extent(region.hit_rect, text.rect, text.transform);
+                        bounds = Some(bounds.map_or(frame, |known| union_extent(known, frame)));
+                    }
+                }
+            } else if let Some(children) = self.groups.get(id) {
+                pending.extend(children.iter().rev().map(String::as_str));
+            }
+        }
+        bounds
+    }
+
+    /// The slide-pixel rectangles of the range or caret, one per laid-out line.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn story_bounds(&self, story_id: &str, start: u32, end: u32) -> Vec<[f32; 4]> {
+        if start > end {
+            return Vec::new();
+        }
+        self.hit_index()
+            .stories
+            .get(story_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|&position| self.hit_regions[position].text.as_ref())
+            .chain(self.table_text.get(story_id).into_iter().flatten())
+            .flat_map(|text| text.range_bounds(start, end))
+            .collect()
+    }
+}
+
+fn union_extent(known: [f32; 4], frame: [f32; 4]) -> [f32; 4] {
+    let left = known[0].min(frame[0]);
+    let top = known[1].min(frame[1]);
+    let right = (known[0] + known[2]).max(frame[0] + frame[2]);
+    let bottom = (known[1] + known[3]).max(frame[1] + frame[3]);
+    [left, top, right - left, bottom - top]
+}
+
+fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f32)> {
+    let stops = &line.caret_stops;
+    let stop_at_or_after =
+        |position| stops.get(stops.partition_point(|stop| stop.position < position));
+    let caret = |position| {
+        let x = stop_at_or_after(position).map_or(line.x, |stop| stop.x);
+        (x, x)
+    };
+    if start == end {
+        return (line.start..=line.end)
+            .contains(&start)
+            .then(|| caret(start));
+    }
+    if start >= line.end || end <= line.start {
+        return None;
+    }
+    let spans = line.runs.iter().filter_map(|run| {
+        let from = start.max(run.start);
+        let to = end.min(run.end);
+        if from >= to {
+            return None;
+        }
+        let leading = stop_at_or_after(run.start).map_or(run.x, |stop| stop.x);
+        let right = run.x + run.width;
+        // A shared caret belongs to the next run. Use this run's opposite edge for its end.
+        let trailing = if (leading - right).abs() < (leading - run.x).abs() {
+            run.x
+        } else {
+            right
+        };
+        let from_stop = stops.partition_point(|stop| stop.position <= from);
+        let from = stops
+            .get(from_stop.saturating_sub(1))
+            .map_or(leading, |stop| stop.x);
+        let to = stop_at_or_after(to)
+            .filter(|stop| stop.position < run.end)
+            .map_or(trailing, |stop| stop.x);
+        Some((from.min(to), from.max(to)))
+    });
+    Some(
+        spans
+            .reduce(|(left, right), (from, to)| (left.min(from), right.max(to)))
+            .unwrap_or_else(|| caret(start.max(line.start))),
+    )
+}
+
+/// The axis-aligned extent of `rect` turned by `transform` about its center.
+fn rotated_extent(rect: PxRect, pivot: PxRect, transform: Transform) -> [f32; 4] {
+    if transform.is_identity() {
+        return [rect.x, rect.y, rect.w, rect.h];
+    }
+    let (center_x, center_y) = (pivot.x + pivot.w / 2.0, pivot.y + pivot.h / 2.0);
+    let (sin, cos) = fmath::sin_cosf(transform.rotation_deg.to_radians());
+    let corners = [
+        (rect.x, rect.y),
+        (rect.x + rect.w, rect.y),
+        (rect.x, rect.y + rect.h),
+        (rect.x + rect.w, rect.y + rect.h),
+    ]
+    .map(|(x, y)| {
+        let (dx, dy) = (x - center_x, y - center_y);
+        let dx = if transform.flip_h { -dx } else { dx };
+        let dy = if transform.flip_v { -dy } else { dy };
+        (
+            center_x + dx * cos - dy * sin,
+            center_y + dx * sin + dy * cos,
+        )
+    });
+    let left = corners
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f32::INFINITY, f32::min);
+    let top = corners
+        .iter()
+        .map(|corner| corner.1)
+        .fold(f32::INFINITY, f32::min);
+    let right = corners
+        .iter()
+        .map(|corner| corner.0)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let bottom = corners
+        .iter()
+        .map(|corner| corner.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    [left, top, right - left, bottom - top]
 }
 
 fn slide_theme_part<'a>(
@@ -1384,6 +1605,7 @@ impl<'a> TextScope<'a> {
     {
         BodyCascade {
             fit_to_box,
+            anchor_override: None,
             autofit_override: None,
             insets_override: None,
             primary: nodes[0].and_then(node_text),
@@ -1734,6 +1956,8 @@ struct FontRequestWalker<'a, 'b> {
     scope: TextScope<'a>,
     requests: &'b mut FontRequests,
     shape_count: usize,
+    /// Parsed once per walk instead of re-parsing the master part per table.
+    master_other_style_levels: Option<[bool; 9]>,
     active_drawings: HashSet<&'a str>,
 }
 
@@ -1782,6 +2006,7 @@ impl FontRequestWalker<'_, '_> {
                 scope.theme,
                 true,
                 None,
+                &SlideLinks::default(),
             );
             self.requests.content(scope.theme, &content, cascade)?;
         }
@@ -1895,10 +2120,12 @@ impl FontRequestWalker<'_, '_> {
                 if row_count == 0 || column_count == 0 {
                     return Ok(());
                 }
-                let levels = scope
-                    .master
-                    .map(|master| scope.package.master_other_style_levels(master))
-                    .unwrap_or([false; 9]);
+                let levels = *self.master_other_style_levels.get_or_insert_with(|| {
+                    scope
+                        .master
+                        .map(|master| scope.package.master_other_style_levels(master))
+                        .unwrap_or([false; 9])
+                });
                 let text_levels =
                     table_text_levels(scope.master, &levels, &scope.package.presentation);
                 let table_style = TableStyleScope::new(scope.package, table);
@@ -1919,6 +2146,7 @@ impl FontRequestWalker<'_, '_> {
                                 scope.theme,
                                 true,
                                 None,
+                                &SlideLinks::default(),
                             ),
                             None => content_from_body(
                                 &format!("{shape_id}:table:{row_index}:{column}"),
@@ -1997,6 +2225,7 @@ fn drawing_space(drawing: &pptx_parse::DiagramDrawing, rect: PxRect, space: Spac
 }
 
 struct LayoutBuilder<'a> {
+    marks: &'a SlideLinks,
     renderer: &'a SlideRenderer,
     slide_part_paths: &'a [Option<String>],
     package: &'a PptxPackage,
@@ -2013,6 +2242,8 @@ struct LayoutBuilder<'a> {
     alt_scope: AltScope,
     title_shape: Option<String>,
     hit_regions: Vec<HitRegion>,
+    table_text: HashMap<String, Vec<TextHit>>,
+    groups: HashMap<String, Vec<String>>,
     autofit: HashMap<String, TextAutofit>,
     substitutions: SubstitutionLog,
     shape_count: usize,
@@ -2040,6 +2271,9 @@ struct LayoutBuilder<'a> {
 
 impl<'a> LayoutBuilder<'a> {
     fn link_scope<'b>(&'b self, part: Option<&'b str>) -> Option<TextLinkScope<'a, 'b>> {
+        if self.shape_filter.is_some() {
+            return None;
+        }
         part.map(|part| TextLinkScope {
             package: self.package,
             slides: self.slide_part_paths,
@@ -2216,6 +2450,16 @@ impl<'a> LayoutBuilder<'a> {
                 .or_else(|| layout_node.and_then(node_group_transform))
                 .or_else(|| master_node.and_then(node_group_transform));
             let child_space = space.for_rendered_group(rect, &resolved, group_transform);
+            if self.shape_filter.is_none() {
+                self.groups.insert(
+                    shape.id.clone(),
+                    shape
+                        .children
+                        .iter()
+                        .map(|child| child.id.clone())
+                        .collect(),
+                );
+            }
             for child in &shape.children {
                 self.render_snapshot_shape(child, child_space)?;
             }
@@ -2393,6 +2637,8 @@ impl<'a> LayoutBuilder<'a> {
             false,
         );
         if shape.source_id == 0 {
+            body_cascade.anchor_override =
+                shape.text_anchor.map(pptx_edit::TextVerticalAnchor::as_str);
             body_cascade.autofit_override = shape.autofit.map(|mode| match mode {
                 pptx_edit::TextAutofitMode::Normal => TextAutofit::Normal {
                     font_scale: None,
@@ -2413,6 +2659,7 @@ impl<'a> LayoutBuilder<'a> {
                         self.theme,
                         false,
                         self.link_scope(self.parsed_slide.map(|slide| slide.part_path.as_str())),
+                        self.marks,
                     );
                     content.refit_autofit =
                         matches!(body_cascade.autofit(), Some(TextAutofit::Normal { .. }))
@@ -2432,9 +2679,8 @@ impl<'a> LayoutBuilder<'a> {
                 rect,
                 transform,
                 space,
-                if shape.placeholder.is_some() && shape.kind == ShapeKind::Shape {
+                if shape.kind == ShapeKind::Shape {
                     preset_text_inset(geometry, adjust_values.get("adj").copied(), rect.w, rect.h)
-                        .unwrap_or_default()
                 } else {
                     geometry_text_inset(original, rect)
                 },
@@ -2533,6 +2779,12 @@ impl<'a> LayoutBuilder<'a> {
             let frame = &group.base.transform;
             let rect = space.map_transform(frame);
             let child_space = space.for_rendered_group(rect, frame, Some(frame));
+            self.groups.insert(
+                stable_id.to_owned(),
+                (0..group.children.len())
+                    .map(|index| format!("{stable_id}:{index}"))
+                    .collect(),
+            );
             for (index, child) in group.children.iter().enumerate() {
                 self.render_parsed_shape(
                     child,
@@ -2690,6 +2942,7 @@ impl<'a> LayoutBuilder<'a> {
                 content,
                 BodyCascade {
                     fit_to_box: fit_text,
+                    anchor_override: None,
                     autofit_override: None,
                     insets_override: None,
                     primary: Some(body),
@@ -3403,6 +3656,7 @@ impl<'a> LayoutBuilder<'a> {
                         self.theme,
                         false,
                         self.link_scope(source_part),
+                        self.marks,
                     ),
                     None => content_from_body(
                         &format!("{shape_id}:table:{row_index}:{column}"),
@@ -3497,19 +3751,35 @@ impl<'a> LayoutBuilder<'a> {
             }
         }
         let properties = &table.properties;
+        // The pivot for a rotation or flip is the centre of these bounds, so a
+        // turned table keeps the frame's height and clips instead of moving.
+        let frame = PxRect {
+            h: if transform.is_identity() {
+                (bottom - rect.y).max(rect.h)
+            } else {
+                rect.h
+            },
+            ..rect
+        };
         let mut cells = Vec::with_capacity(plans.len());
         for plan in &plans {
             let first = self.primitives.len() - start;
-            let _ = self.render_text_box(
+            if let Some(mut text) = self.render_text_box(
                 object_id,
                 shape_id,
                 plan.rect(&columns, &rows),
                 Transform::default(),
                 space,
-                (0.0, 0.0),
+                [0.0; 4],
                 plan.content.clone(),
                 cell_cascade(plan.text, &plan.inherited),
-            )?;
+            )? {
+                text.table = Some((frame, transform));
+                self.table_text
+                    .entry(text.story_id.clone())
+                    .or_default()
+                    .push(text);
+            }
             let header = if properties.first_row && plan.row == 0 {
                 Some(TableHeader::Column)
             } else if properties.first_col && plan.column == 0 {
@@ -3534,13 +3804,7 @@ impl<'a> LayoutBuilder<'a> {
             x: rect.x,
             y: rect.y,
             w: rect.w,
-            // The pivot for a rotation or flip is the centre of these bounds, so a
-            // turned table keeps the frame's height and clips instead of moving.
-            h: if transform.is_identity() {
-                (bottom - rect.y).max(rect.h)
-            } else {
-                rect.h
-            },
+            h: frame.h,
             label: format!("Table, {row_count} rows, {column_count} columns"),
             primitives,
             transform,
@@ -3629,8 +3893,8 @@ impl<'a> LayoutBuilder<'a> {
         rect: PxRect,
         transform: Transform,
         space: Space,
-        preset_inset: (f32, f32),
-        content: TextContent,
+        mut preset_inset: [f32; 4],
+        mut content: TextContent,
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
         self.substitutions.enter_shape(shape_id);
@@ -3651,14 +3915,40 @@ impl<'a> LayoutBuilder<'a> {
         let top = cascade.inset_top().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let bottom = cascade.inset_bottom().unwrap_or(DEFAULT_INSET_VERTICAL_EMU);
         let [left, top, right, bottom] = flow.layout_insets([left, top, right, bottom]);
-        let (preset_x, preset_y) = preset_inset;
+        if transform.flip_h != transform.flip_v {
+            preset_inset.swap(0, 2);
+        }
+        let [preset_left, preset_top, preset_right, preset_bottom] =
+            flow.layout_insets(preset_inset);
         let content_rect = PxRect {
-            x: text_rect.x + emu_to_px(left) + preset_x,
-            y: text_rect.y + emu_to_px(top) + preset_y,
-            w: (text_rect.w - emu_to_px(left + right) - preset_x * 2.0).max(1.0),
-            h: (text_rect.h - emu_to_px(top + bottom) - preset_y * 2.0).max(1.0),
+            x: text_rect.x + emu_to_px(left) + preset_left,
+            y: text_rect.y + emu_to_px(top) + preset_top,
+            w: (text_rect.w - emu_to_px(left + right) - (preset_left + preset_right)).max(1.0),
+            h: (text_rect.h - emu_to_px(top + bottom) - (preset_top + preset_bottom)).max(1.0),
         };
         let mut scale = if content.refit_autofit {
+            // Link boundaries can break kerning. Fit the original runs for the saved scale.
+            let mut plain;
+            let fit = if content
+                .paragraphs
+                .iter()
+                .flat_map(|paragraph| &paragraph.runs)
+                .any(|run| run.paints.iter().any(|(start, _)| *start != 0))
+            {
+                for run in content.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+                    run.paints.clear();
+                }
+                plain = resolve_content(
+                    self.renderer,
+                    self.theme,
+                    &content,
+                    cascade,
+                    &mut SubstitutionLog::default(),
+                )?;
+                &mut plain
+            } else {
+                &mut resolved
+            };
             let steps = [
                 (100_000, 0),
                 (100_000, 10_000),
@@ -3679,15 +3969,11 @@ impl<'a> LayoutBuilder<'a> {
             while low < high {
                 let mid = (low + high) / 2;
                 let (scale, reduction) = steps[mid];
-                for paragraph in &mut resolved.paragraphs {
+                for paragraph in &mut fit.paragraphs {
                     paragraph.line_space_reduction = reduction as f32 / 100_000.0;
                 }
-                let text = self.layout_text_columns(
-                    &resolved,
-                    content_rect,
-                    cascade,
-                    scale as f32 / 100_000.0,
-                )?;
+                let text =
+                    self.layout_text_columns(fit, content_rect, cascade, scale as f32 / 100_000.0)?;
                 if text.total_height <= content_rect.h
                     && text.lines.iter().all(|line| {
                         line.x >= content_rect.x
@@ -3836,10 +4122,12 @@ impl<'a> LayoutBuilder<'a> {
         });
         Ok(Some(TextHit {
             overflow,
+            fit: [laid_out.total_height, content_rect.h, scale],
             story_id,
             rect: text_rect,
             transform: text_transform,
             lines,
+            table: None,
         }))
     }
 
@@ -3972,6 +4260,7 @@ fn direct_cell_style(cell: &TableCell) -> TableCellStyle {
 fn cell_cascade<'a>(text: &'a TextBody, inherited: &'a TextBody) -> BodyCascade<'a> {
     BodyCascade {
         fit_to_box: false,
+        anchor_override: None,
         autofit_override: None,
         insets_override: None,
         primary: Some(text),
@@ -4078,7 +4367,7 @@ impl TextFlow {
         }
     }
 
-    fn layout_insets(self, [left, top, right, bottom]: [i64; 4]) -> [i64; 4] {
+    fn layout_insets<T>(self, [left, top, right, bottom]: [T; 4]) -> [T; 4] {
         match self {
             Self::Horizontal | Self::Stacked => [left, top, right, bottom],
             Self::Vert | Self::VertLeftToRight => [top, right, bottom, left],
@@ -4153,6 +4442,7 @@ fn text_transform(shape: Transform, flow: TextFlow) -> Transform {
 #[derive(Clone, Copy)]
 struct BodyCascade<'a> {
     fit_to_box: bool,
+    anchor_override: Option<&'a str>,
     autofit_override: Option<TextAutofit>,
     insets_override: Option<pptx_edit::TextInsets>,
     primary: Option<&'a TextBody>,
@@ -4215,8 +4505,8 @@ impl<'a> BodyCascade<'a> {
     }
 
     fn anchor(&self) -> Option<&str> {
-        self.primary
-            .and_then(|body| body.anchor.as_deref())
+        self.anchor_override
+            .or_else(|| self.primary.and_then(|body| body.anchor.as_deref()))
             .or_else(|| self.layout.and_then(|body| body.anchor.as_deref()))
             .or_else(|| self.master.and_then(|body| body.anchor.as_deref()))
     }
@@ -4471,18 +4761,29 @@ struct TextLinkScope<'a, 'b> {
 }
 
 impl<'a> TextLinkScope<'a, '_> {
+    #[cfg(test)]
     fn target(
         &self,
         properties: &RunProperties,
     ) -> Option<(TextLinkTargetRef<'a>, Option<ResolvedLink>)> {
+        self.resolve(
+            properties.hyperlink_relationship_id.as_deref(),
+            properties.hyperlink_action.as_deref(),
+        )
+    }
+
+    fn resolve(
+        &self,
+        id: Option<&str>,
+        action: Option<&str>,
+    ) -> Option<(TextLinkTargetRef<'a>, Option<ResolvedLink>)> {
         if self.budget.exhausted.get()
-            || (properties.hyperlink_relationship_id.is_none()
-                && properties.hyperlink_action.is_none())
+            || (id.is_none() && action.is_none())
             || !self.budget.charge_work(1)
         {
             return None;
         }
-        let action = properties.hyperlink_action.as_deref().unwrap_or("");
+        let action = action.unwrap_or("");
         if let Some(jump) = action.strip_prefix("ppaction://hlinkshowjump?jump=") {
             let jump = match jump {
                 "nextslide" => "next",
@@ -4496,7 +4797,7 @@ impl<'a> TextLinkScope<'a, '_> {
         if !action.is_empty() && action != "ppaction://hlinksldjump" {
             return None;
         }
-        let id = properties.hyperlink_relationship_id.as_deref()?;
+        let id = id?;
         if id.len() > MAX_LINK_RELATIONSHIP_ID_BYTES || id.trim().is_empty() {
             return None;
         }
@@ -4579,6 +4880,25 @@ fn source_links(
     slide_number: i64,
     scope: Option<TextLinkScope<'_, '_>>,
 ) -> Vec<TextLink> {
+    let runs = source.runs.iter().map(|run| {
+        let len = if run.field_type.as_deref() == Some("slidenum") {
+            utf16_len(&slide_number.to_string())
+        } else {
+            utf16_len(&run.text)
+        };
+        (
+            len,
+            run.properties.hyperlink_relationship_id.as_deref(),
+            run.properties.hyperlink_action.as_deref(),
+        )
+    });
+    link_ranges(runs, scope)
+}
+
+fn link_ranges<'a>(
+    runs: impl IntoIterator<Item = (u32, Option<&'a str>, Option<&'a str>)>,
+    scope: Option<TextLinkScope<'_, '_>>,
+) -> Vec<TextLink> {
     let Some(scope) = scope else {
         return Vec::new();
     };
@@ -4588,17 +4908,13 @@ fn source_links(
     }
     let mut offset = 0;
     let mut last_resolved = None;
-    for run in &source.runs {
+    for (len, id, action) in runs {
         if scope.budget.exhausted.get() {
             break;
         }
         let start = offset;
-        offset += if run.field_type.as_deref() == Some("slidenum") {
-            utf16_len(&slide_number.to_string())
-        } else {
-            utf16_len(&run.text)
-        };
-        let Some((target, resolved)) = scope.target(&run.properties) else {
+        offset += len;
+        let Some((target, resolved)) = scope.resolve(id, action) else {
             continue;
         };
         if start == offset {
@@ -4760,13 +5076,65 @@ fn resolved_languages(
     languages
 }
 
+/// How a link is painted over its run's own style, which the bullet keeps.
+#[derive(Clone, Copy, PartialEq)]
+struct LinkPaint {
+    theme_color: bool,
+    underline: bool,
+}
+
 #[derive(Clone)]
 struct ContentRun {
     text: String,
     style: TextStyle,
+    /// Byte offsets where a link override starts or ends.
+    paints: Vec<(usize, Option<LinkPaint>)>,
     /// Byte ranges of `text` with the `a:rPr/@lang` of the source text they come from;
     /// ranges overlap when an edited paragraph can no longer be mapped to its source runs.
     languages: Vec<(std::ops::Range<usize>, Option<String>)>,
+}
+
+impl ContentRun {
+    fn painted_text(
+        &self,
+        mut style: ResolvedStyle,
+        theme: &Theme,
+        rtl: bool,
+        mut draw: impl FnMut(&str, ResolvedStyle),
+    ) {
+        let mut start = 0;
+        // Splitting runs can reorder RTL text or move punctuation when the line is mirrored.
+        if !self.paints.is_empty()
+            && (matches!(self.paints.as_slice(), [(0, Some(_))])
+                || (!rtl && !self.text.chars().any(|ch| char_direction(ch) == Some(true))))
+        {
+            let link_color = format!("#{}", get_theme_color(Some(theme), "hlink"));
+            let own_color = style.color.clone();
+            let own_underline = style.underline;
+            for &(at, paint) in &self.paints {
+                let color = match paint {
+                    Some(paint) if paint.theme_color => link_color.as_str(),
+                    _ => &own_color,
+                };
+                let underline = paint.map_or(own_underline, |paint| paint.underline);
+                if style.underline == underline
+                    && style
+                        .color
+                        .trim_start_matches('#')
+                        .eq_ignore_ascii_case(color.trim_start_matches('#'))
+                {
+                    continue;
+                }
+                if at > start {
+                    draw(&self.text[start..at], style.clone());
+                    start = at;
+                }
+                color.clone_into(&mut style.color);
+                style.underline = underline;
+            }
+        }
+        draw(&self.text[start..], style);
+    }
 }
 
 /// For each story paragraph without a source paragraph (new or split off), the nearest
@@ -4799,6 +5167,7 @@ fn content_from_story(
     theme: &Theme,
     with_languages: bool,
     links: Option<TextLinkScope<'_, '_>>,
+    marks: &SlideLinks,
 ) -> TextContent {
     TextContent {
         story_id: story.id.clone(),
@@ -4892,6 +5261,7 @@ fn content_from_story(
                                     &source_run.properties,
                                     Some(theme),
                                 ),
+                                paints: Vec::new(),
                             });
                             insertion_index += 1;
                         }
@@ -4914,6 +5284,7 @@ fn content_from_story(
                             languages,
                             text: replaced.unwrap_or_else(|| run.text.clone()),
                             style: run.style.clone(),
+                            paints: Vec::new(),
                         });
                     }
                     while insertion_index < insertions.len() {
@@ -4927,11 +5298,25 @@ fn content_from_story(
                             },
                             text,
                             style: style_from_run_properties(&source_run.properties, Some(theme)),
+                            paints: Vec::new(),
                         });
                         insertion_index += 1;
                     }
-                    ContentParagraph {
-                        links: match sources.as_slice() {
+                    let ranges = if marks.known() {
+                        marks
+                            .paragraph(&story.id, index)
+                            .map_or_else(Vec::new, |paragraph| {
+                                marked_links(
+                                    &mut runs,
+                                    paragraph,
+                                    &live,
+                                    source_para,
+                                    slide_number,
+                                    links,
+                                )
+                            })
+                    } else {
+                        match sources.as_slice() {
                             [source]
                                 if paragraph.source_paragraphs.len() <= 1
                                     && same_text(&live, &source.runs) =>
@@ -4939,7 +5324,10 @@ fn content_from_story(
                                 source_links(source, slide_number, links)
                             }
                             _ => Vec::new(),
-                        },
+                        }
+                    };
+                    ContentParagraph {
+                        links: ranges,
                         mirror_languages,
                         alignment: paragraph.alignment.clone(),
                         level: paragraph.level,
@@ -4956,6 +5344,138 @@ fn content_from_story(
                 .collect()
         },
     }
+}
+
+fn marked_links(
+    runs: &mut [ContentRun],
+    paragraph: &ParagraphLinks,
+    live: &[&str],
+    source: Option<&pptx_parse::TextParagraph>,
+    number: i64,
+    scope: Option<TextLinkScope<'_, '_>>,
+) -> Vec<TextLink> {
+    if paragraph.spans().is_empty() && paragraph.fields().is_empty() {
+        return Vec::new();
+    }
+    let text = live.concat();
+    let spans = numbered_spans(paragraph, &text, source, number);
+    let rendered: String = runs.iter().map(|run| run.text.as_str()).collect();
+    let mut offset = 0;
+    let mut paints = Vec::new();
+    let mut ranges = Vec::new();
+    for (len, link) in spans {
+        let Some(piece) = rendered.get(offset..offset + len) else {
+            return Vec::new();
+        };
+        let paint = link.map(|link| {
+            let (theme_color, underline) = link.appearance();
+            LinkPaint {
+                theme_color,
+                underline,
+            }
+        });
+        let (id, action) = link.map_or((None, None), Link::target);
+        paints.push((len, paint));
+        ranges.push((utf16_len(piece), id, action));
+        offset += len;
+    }
+    apply_link_styles(runs, paints);
+    link_ranges(ranges, scope)
+}
+
+fn numbered_spans<'a>(
+    paragraph: &'a ParagraphLinks,
+    text: &str,
+    source: Option<&pptx_parse::TextParagraph>,
+    number: i64,
+) -> Vec<(usize, Option<&'a Link>)> {
+    let mut spans = paragraph
+        .spans()
+        .iter()
+        .map(|(len, mark)| (*len, mark.as_ref()));
+    let mut empty = paragraph.fields().iter();
+    let mut result = Vec::new();
+    let mut position = 0;
+    let mut end = 0;
+    let mut current = None;
+    let mut consume = |until: usize, emit: bool, result: &mut Vec<_>| {
+        let mut first = None;
+        let mut start = true;
+        while position < until {
+            if end == position {
+                let (len, link) = spans.next().unwrap_or((text.len() - position, None));
+                end += len;
+                current = link;
+            }
+            if start {
+                first = current;
+                start = false;
+            }
+            let next = until.min(end);
+            if emit {
+                result.push((next - position, current));
+            }
+            position = next;
+        }
+        first
+    };
+    let fields = source
+        .and_then(|p| field_spans(p, text))
+        .unwrap_or_default();
+    for (span, kind) in fields {
+        if kind.as_deref() != Some("slidenum") {
+            continue;
+        }
+        consume(span.start, true, &mut result);
+        let link = if span.is_empty() {
+            empty.next().and_then(Option::as_ref)
+        } else {
+            consume(span.end, false, &mut result)
+        };
+        result.push((number.to_string().len(), link));
+    }
+    consume(text.len(), true, &mut result);
+    result
+}
+
+fn apply_link_styles(
+    runs: &mut [ContentRun],
+    spans: impl IntoIterator<Item = (usize, Option<LinkPaint>)>,
+) {
+    let mut spans = spans.into_iter();
+    let (mut len, mut paint) = (0, None);
+    for run in runs {
+        let mut offset = 0;
+        while offset < run.text.len() {
+            while len == 0 {
+                let Some(next) = spans.next() else {
+                    return;
+                };
+                (len, paint) = next;
+            }
+            if run.paints.last().and_then(|&(_, previous)| previous) != paint {
+                run.paints.push((offset, paint));
+            }
+            let take = len.min(run.text.len() - offset);
+            len -= take;
+            offset += take;
+        }
+    }
+}
+
+fn link_paint(source: &RunProperties) -> Option<LinkPaint> {
+    if source
+        .hyperlink_relationship_id
+        .as_deref()
+        .is_none_or(str::is_empty)
+        && source.hyperlink_action.as_deref().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    Some(LinkPaint {
+        theme_color: !source.hyperlink_text_color?,
+        underline: !source.underline_no_fill,
+    })
 }
 
 /// Resolves inherited slide-number fields.
@@ -4990,10 +5510,13 @@ fn content_from_body(
                     .iter()
                     .map(|run| {
                         let text = field_text(run, slide_number);
+                        let style = style_from_properties(&run.properties, theme);
+                        let paint = link_paint(&run.properties);
                         ContentRun {
                             languages: vec![(0..text.len(), run.properties.language.clone())],
+                            paints: paint.map(|paint| (0, Some(paint))).into_iter().collect(),
                             text,
-                            style: style_from_properties(&run.properties, theme),
+                            style,
                         }
                     })
                     .collect(),
@@ -5157,6 +5680,7 @@ fn resolve_content(
             .and_then(|value| value.language.as_deref());
         let mut runs = Vec::with_capacity(paragraph.runs.len().max(1));
         let paragraph_start = story_offset;
+        let mut own_look = None;
         for run in &paragraph.runs {
             let style = substitutions.with_metrics_only(run.text.is_empty(), |substitutions| {
                 resolve_style(
@@ -5167,21 +5691,25 @@ fn resolve_content(
                     substitutions,
                 )
             })?;
-            let start = story_offset;
-            story_offset = story_offset.saturating_add(utf16_len(&run.text));
+            if runs.is_empty() && !run.paints.is_empty() {
+                own_look = Some((style.color.clone(), style.underline));
+            }
             let requested =
                 resolve_font_request(theme, &run.style, properties.default_run.as_ref()).family;
-            let drawn = ooxml_text::SymbolFont::named(&requested)
-                .and_then(|font| font.display_text(&run.text))
-                .map(|symbol| symbol.text);
             let mut cased = Vec::new();
-            push_cased_runs(
-                &mut cased,
-                drawn.as_deref().unwrap_or(&run.text),
-                start,
-                language,
-                style,
-            );
+            run.painted_text(style, theme, properties.rtl == Some(true), |text, style| {
+                let drawn = ooxml_text::SymbolFont::named(&requested)
+                    .and_then(|font| font.display_text(text))
+                    .map(|symbol| symbol.text);
+                push_cased_runs(
+                    &mut cased,
+                    drawn.as_deref().unwrap_or(text),
+                    story_offset,
+                    language,
+                    style,
+                );
+                story_offset = story_offset.saturating_add(utf16_len(text));
+            });
             if properties.rtl == Some(true) {
                 let mut directed = Vec::new();
                 for run in cased {
@@ -5223,11 +5751,16 @@ fn resolve_content(
             .as_deref()
             .zip(marker.as_deref())
             .map(|(written, marker)| {
+                let text = own_look.map(|(color, underline)| ResolvedStyle {
+                    color,
+                    underline,
+                    ..runs[0].style.clone()
+                });
                 let mut style = resolve_bullet_style(
                     renderer,
                     theme,
                     &properties,
-                    &runs[0].style,
+                    text.as_ref().unwrap_or(&runs[0].style),
                     written,
                     substitutions,
                 )?;
@@ -7612,10 +8145,12 @@ impl BentConnectorHit {
 
 struct TextHit {
     overflow: bool,
+    fit: [f32; 3],
     story_id: String,
     rect: PxRect,
     transform: Transform,
     lines: Vec<PositionedTextLine>,
+    table: Option<(PxRect, Transform)>,
 }
 
 impl TextHit {
@@ -7623,6 +8158,44 @@ impl TextHit {
     fn local_point(&self, x: f32, y: f32) -> (f32, f32) {
         local_point(self.rect, self.transform, x, y)
     }
+
+    fn range_bounds(&self, start: u32, end: u32) -> impl Iterator<Item = [f32; 4]> + '_ {
+        self.lines.iter().filter_map(move |line| {
+            let (left, right) = line_range(line, start, end)?;
+            let range = PxRect {
+                x: left,
+                y: line.y,
+                w: right - left,
+                h: line.height,
+            };
+            let Some((frame, transform)) = self.table else {
+                return Some(rotated_extent(range, self.rect, self.transform));
+            };
+            let range = if self.overflow {
+                range
+            } else {
+                clip_text_range(range, self.rect)?
+            };
+            let [x, y, w, h] = rotated_extent(range, self.rect, self.transform);
+            let clipped = clip_text_range(PxRect { x, y, w, h }, frame)?;
+            Some(rotated_extent(clipped, frame, transform))
+        })
+    }
+}
+
+fn clip_text_range(range: PxRect, clip: PxRect) -> Option<PxRect> {
+    let left = range.x.max(clip.x);
+    let top = range.y.max(clip.y);
+    let right = (range.x + range.w).min(clip.x + clip.w);
+    let bottom = (range.y + range.h).min(clip.y + clip.h);
+    let visible_x = left < right || (range.w == 0.0 && left == right);
+    let visible_y = top < bottom || (range.h == 0.0 && top == bottom);
+    (visible_x && visible_y).then_some(PxRect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    })
 }
 
 /// Maps a slide point back into the unrotated frame `rect` was laid out in.
@@ -7904,10 +8477,15 @@ fn body_text_effects(body: &TextBody) -> Option<&ShapeEffects> {
         .filter(|effects| effects.outer_shadow.is_some())
 }
 
-/// A run that carries an `a:hlinkClick` is drawn in the theme's `hlink` colour
-/// and underlined, over whatever the placeholder would otherwise give it.
 fn style_from_properties(properties: &RunProperties, theme: &Theme) -> TextStyle {
-    let linked = properties.hyperlink_relationship_id.is_some();
+    let linked = properties
+        .hyperlink_relationship_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty())
+        || properties
+            .hyperlink_action
+            .as_deref()
+            .is_some_and(|action| !action.is_empty());
     TextStyle {
         bold: properties.bold,
         italic: properties.italic,
@@ -8578,9 +9156,9 @@ fn image_dpi(bytes: &[u8]) -> Option<f32> {
 /// The rectangle a preset holds its text in. Most presets use the whole frame,
 /// but a rounded box and an ellipse inset theirs so the text clears the curve —
 /// the `a:rect` each preset declares, for the two the corpus writes text into.
-fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> (f32, f32) {
+fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> [f32; 4] {
     let Some(ShapeNode::Shape(shape)) = shape else {
-        return (0.0, 0.0);
+        return [0.0; 4];
     };
     preset_text_inset(
         &shape.geometry,
@@ -8588,27 +9166,26 @@ fn geometry_text_inset(shape: Option<&ShapeNode>, rect: PxRect) -> (f32, f32) {
         rect.w,
         rect.h,
     )
-    .unwrap_or((0.0, 0.0))
 }
 
-fn preset_text_inset(
-    geometry: &str,
-    adjust: Option<f64>,
-    width: f32,
-    height: f32,
-) -> Option<(f32, f32)> {
+fn preset_text_inset(geometry: &str, adjust: Option<f64>, width: f32, height: f32) -> [f32; 4] {
     const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
     match geometry {
         "roundRect" | "round1Rect" | "round2SameRect" | "round2DiagRect" => {
-            let adjust = adjust.unwrap_or(16_667.0).clamp(0.0, 50_000.0) as f32 / 100_000.0;
+            let adjust = adjust.unwrap_or(0.16667).clamp(0.0, 0.5) as f32;
             let inset = width.min(height) * adjust * (1.0 - DIAGONAL);
-            Some((inset, inset))
+            if geometry == "round1Rect" {
+                [0.0, 0.0, inset, 0.0]
+            } else {
+                [inset; 4]
+            }
         }
-        "ellipse" => Some((
-            width * (1.0 - DIAGONAL) / 2.0,
-            height * (1.0 - DIAGONAL) / 2.0,
-        )),
-        _ => None,
+        "ellipse" => {
+            let x = width * (1.0 - DIAGONAL) / 2.0;
+            let y = height * (1.0 - DIAGONAL) / 2.0;
+            [x, y, x, y]
+        }
+        _ => [0.0; 4],
     }
 }
 
@@ -8876,6 +9453,7 @@ mod tests {
         let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
         let mut requests = FontRequests::default();
         let mut walker = FontRequestWalker {
+            master_other_style_levels: None,
             scope: builder.text_scope(),
             requests: &mut requests,
             shape_count: 0,
@@ -8953,6 +9531,7 @@ mod tests {
         let mut builder = test_layout_builder(&renderer, &package, &theme, &format_scheme);
         builder.shape_count = MAX_RENDER_SHAPES - 1;
         let mut walker = FontRequestWalker {
+            master_other_style_levels: None,
             scope: builder.text_scope(),
             requests: &mut FontRequests::default(),
             shape_count: MAX_RENDER_SHAPES - 1,
@@ -10171,11 +10750,13 @@ mod tests {
             caret_stops: Vec::new(),
         };
         let text = TextHit {
+            fit: [0.0; 3],
             rect,
             transform: Transform::default(),
             overflow: true,
             story_id: "story".to_owned(),
             lines: vec![line(80.0, 40.0), line(120.0, 40.0)],
+            table: None,
         };
         let grown = rect_covering_text(rect, Some(&text));
         assert_eq!(grown.y, 80.0);
@@ -10183,11 +10764,13 @@ mod tests {
         assert_eq!(grown.x, rect.x);
         assert_eq!(grown.w, rect.w);
         let fitting = TextHit {
+            fit: [0.0; 3],
             rect,
             transform: Transform::default(),
             overflow: false,
             story_id: "story".to_owned(),
             lines: vec![line(104.0, 12.0)],
+            table: None,
         };
         let same = rect_covering_text(rect, Some(&fitting));
         assert_eq!((same.y, same.h), (rect.y, rect.h));
@@ -10561,11 +11144,15 @@ mod tests {
             w: 400.0,
             h: 200.0,
         };
-        assert_eq!(preset_text_inset("rect", None, frame.w, frame.h), None);
-        let (x, y) = preset_text_inset("roundRect", None, frame.w, frame.h).unwrap();
-        assert!((x - 9.76).abs() < 0.05, "{x}");
-        assert!((x - y).abs() < 1e-3);
-        let (x, y) = preset_text_inset("ellipse", None, frame.w, frame.h).unwrap();
+        let insets = |preset, adjust| preset_text_inset(preset, adjust, frame.w, frame.h);
+        assert_eq!(insets("rect", None), [0.0; 4]);
+        let default = insets("roundRect", None);
+        let curve = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(default, [frame.h * (16_667.0 / 100_000.0) * curve; 4]);
+        assert_eq!(insets("roundRect", Some(0.16667)), default);
+        assert_eq!(insets("roundRect", Some(0.5)), [frame.h * 0.5 * curve; 4]);
+        let [x, y, right, bottom] = insets("ellipse", None);
+        assert_eq!([x, y], [right, bottom]);
         assert!((x - 58.58).abs() < 0.05, "{x}");
         assert!((y - 29.29).abs() < 0.05, "{y}");
     }
@@ -12678,6 +13265,44 @@ mod tests {
     }
 
     #[test]
+    fn a_deeply_nested_group_includes_its_painted_descendant() {
+        let depth = 65;
+        let rect = PxRect {
+            x: 10.0,
+            y: 20.0,
+            w: 30.0,
+            h: 40.0,
+        };
+        let slide = RenderedSlide {
+            display_list: SurfaceDisplayList {
+                contract_version: CONTRACT_VERSION,
+                width: 400.0,
+                height: 400.0,
+                background: None,
+                primitives: Vec::new(),
+                alt_text: BTreeMap::new(),
+                title_shape: None,
+            },
+            font_substitutions: Vec::new(),
+            hit_regions: vec![HitRegion {
+                shape_id: depth.to_string(),
+                rect,
+                hit_rect: rect,
+                transform: Transform::default(),
+                bent_connector: None,
+                text: None,
+            }],
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: (0..depth)
+                .map(|id| (id.to_string(), vec![(id + 1).to_string()]))
+                .collect(),
+            autofit: HashMap::new(),
+        };
+        assert_eq!(slide.shape_bounds("0"), Some([10.0, 20.0, 30.0, 40.0]));
+    }
+
+    #[test]
     fn hit_testing_a_rotated_shape_follows_its_painted_frame() {
         let slide = |transform| RenderedSlide {
             display_list: SurfaceDisplayList {
@@ -12691,6 +13316,9 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "rotated".to_owned(),
                 rect: PxRect {
@@ -12792,6 +13420,9 @@ mod tests {
                         height: 952_500,
                     },
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
             .unwrap();
@@ -12860,6 +13491,9 @@ mod tests {
                         height: 952_500,
                     },
                     fill: None,
+                    text: None,
+                    style: None,
+                    text_anchor: None,
                 },
             )
             .unwrap();
@@ -12910,6 +13544,7 @@ mod tests {
                             width_pt: Some(1.5),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     },
                 )
                 .unwrap()
@@ -12952,6 +13587,9 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "mirrored".to_owned(),
                 rect: PxRect {
@@ -12973,7 +13611,9 @@ mod tests {
                 },
                 bent_connector: None,
                 text: Some(TextHit {
+                    fit: [0.0; 3],
                     overflow: false,
+                    table: None,
                     story_id: "story".to_owned(),
                     rect: PxRect {
                         x: 100.0,
@@ -13047,6 +13687,9 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             autofit: HashMap::new(),
+            hit_index: OnceLock::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             hit_regions: vec![HitRegion {
                 shape_id: "sideways".to_owned(),
                 hit_rect: rect,
@@ -13054,7 +13697,9 @@ mod tests {
                 transform: shape,
                 bent_connector: None,
                 text: Some(TextHit {
+                    fit: [0.0; 3],
                     overflow: false,
+                    table: None,
                     story_id: "story".to_owned(),
                     rect: TextFlow::Vert270.layout_rect(rect),
                     transform: text_transform(shape, TextFlow::Vert270),
@@ -14338,6 +14983,7 @@ mod tests {
             inherited: None,
             hidden: false,
             text_box: false,
+            text_anchor: None,
             aspect_ratio_locked: false,
             geometry: "rect".to_owned(),
             adjust_values: BTreeMap::new(),
@@ -14806,6 +15452,7 @@ mod tests {
                         bold: Some(true),
                         ..pptx_edit::TextStyle::default()
                     },
+                    text_anchor: None,
                     autofit: Some(pptx_edit::TextAutofitMode::Normal),
                     text_insets: Some(pptx_edit::TextInsets {
                         left: Some(0),
@@ -14835,6 +15482,7 @@ mod tests {
                         font_size_pt: Some(14.0),
                         ..pptx_edit::TextStyle::default()
                     },
+                    text_anchor: None,
                     autofit: Some(pptx_edit::TextAutofitMode::None),
                     text_insets: Some(pptx_edit::TextInsets {
                         left: Some(0),
@@ -14907,6 +15555,107 @@ mod tests {
     }
 
     #[test]
+    fn added_text_anchor_moves_lines_the_same_before_and_after_save() {
+        let session = DeckSession::open(FIXTURE, 748).unwrap();
+        let ctx = EditCtx::local("test");
+        let slide = session.insert_slide(&ctx, 1, None).unwrap();
+        let rect = pptx_edit::ShapeRect {
+            x: 100 * 9_525,
+            y: 100 * 9_525,
+            width: 300 * 9_525,
+            height: 200 * 9_525,
+        };
+        let style = pptx_edit::TextStyle {
+            font_family: Some("Liberation Sans".to_owned()),
+            font_size_pt: Some(16.0),
+            ..pptx_edit::TextStyle::default()
+        };
+        let anchors = [
+            None,
+            Some(pptx_edit::TextVerticalAnchor::Top),
+            Some(pptx_edit::TextVerticalAnchor::Center),
+            Some(pptx_edit::TextVerticalAnchor::Bottom),
+        ];
+        let geometries = ["textBox", "rect", "roundRect", "ellipse"];
+        for geometry in geometries {
+            for text_anchor in anchors {
+                let name = format!("{geometry} {text_anchor:?}");
+                if geometry == "textBox" {
+                    session
+                        .add_text_box(
+                            &ctx,
+                            &slide.slide_id,
+                            &pptx_edit::ShapeDraft {
+                                name,
+                                rect,
+                                text: "Label".to_owned(),
+                                style: style.clone(),
+                                text_anchor,
+                                autofit: None,
+                                text_insets: None,
+                            },
+                        )
+                        .unwrap();
+                } else {
+                    session
+                        .add_shape(
+                            &ctx,
+                            &slide.slide_id,
+                            &pptx_edit::PresetShapeDraft {
+                                name,
+                                geometry: geometry.to_owned(),
+                                rect,
+                                fill: None,
+                                text: Some("Label".to_owned()),
+                                style: Some(style.clone()),
+                                text_anchor,
+                            },
+                        )
+                        .unwrap();
+                }
+            }
+        }
+
+        let renderer = renderer();
+        let line_tops = |session: &DeckSession| {
+            let snapshot = session.snapshot().unwrap();
+            let list = renderer
+                .layout_slide(session.package(), &snapshot, 1)
+                .unwrap()
+                .display_list;
+            geometries.map(|geometry| {
+                anchors.map(|anchor| {
+                    let name = format!("{geometry} {anchor:?}");
+                    let shape = snapshot.slides[1]
+                        .shapes
+                        .iter()
+                        .find(|shape| shape.name == name)
+                        .unwrap();
+                    list.primitives
+                        .iter()
+                        .find_map(|primitive| match primitive {
+                            Primitive::TextBox {
+                                shape_id, lines, ..
+                            } if shape_id.as_deref() == Some(&shape.id) => Some(lines[0].y),
+                            _ => None,
+                        })
+                        .unwrap()
+                })
+            })
+        };
+        let live = line_tops(&session);
+        for (geometry, [unset, top, center, bottom]) in geometries.into_iter().zip(live) {
+            assert_eq!(unset, top, "{geometry}");
+            assert!(
+                top + 10.0 < center && ((center - top) - (bottom - center)).abs() < 0.01,
+                "{geometry}: {top} {center} {bottom}"
+            );
+        }
+        let reopened = DeckSession::open(&renderer.save(&session).unwrap(), 749).unwrap();
+        assert_eq!(line_tops(&reopened), live);
+    }
+
+    #[test]
     fn fitted_save_layout_emits_no_graphic_primitives() {
         let graphics = autofit_custom_graphics(2, 2);
         let (session, story) = edited_autofit_session_with_graphics(
@@ -14949,6 +15698,7 @@ mod tests {
                 snapshot.height_emu,
                 0,
                 Some(&shapes),
+                &SlideLinks::default(),
             )
             .unwrap();
         assert!(fitted.display_list.primitives.is_empty());
@@ -15925,6 +16675,7 @@ mod tests {
             inherited: None,
             hidden: false,
             text_box: false,
+            text_anchor: None,
             geometry: "rect".to_owned(),
             adjust_values: BTreeMap::new(),
             placeholder: Some(title.clone()),
@@ -17207,7 +17958,15 @@ mod tests {
 
     fn resolved_story_colors(body: &TextBody, story: &StorySnapshot) -> Vec<Vec<String>> {
         let theme = Theme::default();
-        let content = content_from_story(story, Some(body), 1, &theme, false, None);
+        let content = content_from_story(
+            story,
+            Some(body),
+            1,
+            &theme,
+            false,
+            None,
+            &SlideLinks::default(),
+        );
         resolve_content(
             &renderer(),
             &theme,
@@ -17380,6 +18139,9 @@ mod tests {
         );
     }
 
+    static NO_LINKS: std::sync::LazyLock<SlideLinks> =
+        std::sync::LazyLock::new(SlideLinks::default);
+
     fn test_layout_builder<'a>(
         renderer: &'a SlideRenderer,
         package: &'a PptxPackage,
@@ -17387,6 +18149,7 @@ mod tests {
         format_scheme: &'a ThemeFormatScheme,
     ) -> LayoutBuilder<'a> {
         LayoutBuilder {
+            marks: &NO_LINKS,
             renderer,
             slide_part_paths: &[],
             package,
@@ -17403,6 +18166,8 @@ mod tests {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
@@ -17474,7 +18239,7 @@ mod tests {
                 rect,
                 Transform::default(),
                 Space::root(),
-                (0.0, 0.0),
+                [0.0; 4],
                 content,
                 BodyCascade {
                     fit_to_box: !refit_autofit,
@@ -17542,6 +18307,7 @@ mod tests {
         };
         let cascade = BodyCascade {
             fit_to_box: true,
+            anchor_override: None,
             autofit_override: None,
             insets_override: None,
             primary: Some(&body),
@@ -17555,6 +18321,7 @@ mod tests {
             style_color: None,
         };
         let make_builder = || LayoutBuilder {
+            marks: &NO_LINKS,
             renderer: &renderer,
             slide_part_paths: &[],
             package: &package,
@@ -17571,6 +18338,8 @@ mod tests {
             alt_scope: AltScope::default(),
             title_shape: None,
             hit_regions: Vec::new(),
+            table_text: HashMap::new(),
+            groups: HashMap::new(),
             autofit: HashMap::new(),
             substitutions: SubstitutionLog::default(),
             shape_count: 0,
@@ -17620,7 +18389,7 @@ mod tests {
                 },
                 Transform::default(),
                 Space::root(),
-                (0.0, 0.0),
+                [0.0; 4],
                 content_from_body("fit-within", &body, &theme, 1, None),
                 cascade,
             )
@@ -17647,7 +18416,7 @@ mod tests {
                 },
                 Transform::default(),
                 Space::root(),
-                (0.0, 0.0),
+                [0.0; 4],
                 content_from_body("fit-over", &body, &theme, 1, None),
                 cascade,
             )
