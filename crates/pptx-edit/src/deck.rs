@@ -29,14 +29,15 @@ use crate::comments::{
 use crate::inherit::{
     SlideContext, inherited_transform, layout_geometry, layout_transform, record_inherited,
 };
+use crate::paragraph::slide_hidden;
 use crate::story::{baseline_story, seed_plain_story, seed_story, snapshot_story, validate_story};
 use crate::{
     ConnectorSide, DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, LineDraft, META,
     MIGRATE_ORIGIN, PendingMedia, PictureDraft, PresetShapeDraft, SHAPES, SLIDE_ORDER, SLIDES,
     STORIES, ShapeAdjustReceipt, ShapeDraft, ShapeFillReceipt, ShapeKind, ShapePoint, ShapeReceipt,
     ShapeRect, ShapeRotationReceipt, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideReceipt, SlideScope, SlideSnapshot,
-    TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
+    SlideSnapshot, TextAutofitMode, TextInsets, TextStyle, TextVerticalAnchor, TransformReceipt,
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
@@ -908,6 +909,37 @@ impl DeckSession {
             slide_id: slide_id.to_owned(),
             before,
             after: background,
+        })
+    }
+
+    /// Leaves a slide out of the slide show, or puts it back in.
+    pub fn set_slide_hidden(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        hidden: bool,
+    ) -> EditResult<SlideHiddenReceipt> {
+        let read = self.doc.transact();
+        let slide = slide_ref(&read, slide_id)?;
+        let source = map_string(&slide, &read, "sourcePartPath");
+        let declared = slide_hidden(&self.package, source.as_deref(), None);
+        let before = map_bool(&slide, &read, "hidden").or(declared);
+        drop(read);
+        if before != Some(hidden) {
+            self.automatic_undo_barrier();
+            let mut txn = self.transact_for(context);
+            if declared == Some(hidden) {
+                slide.remove(&mut txn, "hidden");
+            } else {
+                slide.insert(&mut txn, "hidden", hidden);
+            }
+            drop(txn);
+            self.automatic_undo_barrier();
+        }
+        Ok(SlideHiddenReceipt {
+            slide_id: slide_id.to_owned(),
+            before,
+            after: hidden,
         })
     }
 
@@ -2995,6 +3027,7 @@ pub(crate) fn slide_parts<T: ReadTxn>(
             header_footer: None,
             title: None,
             hidden: None,
+            hidden_edit: map_bool(&slide, txn, "hidden"),
             layout: None,
             id: slide_id.to_owned(),
             source_part_path,
@@ -3671,6 +3704,7 @@ fn baseline_slide(
         header_footer: None,
         title: None,
         hidden: None,
+        hidden_edit: None,
         layout: None,
         id: slide_id,
         source_part_path: Some(slide.part_path.clone()),

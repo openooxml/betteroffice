@@ -271,6 +271,7 @@ fn deck_write(
                         )?,
                         background: background_write(slide, &base),
                         layout_part_path: changed_layout(slide, &base),
+                        hidden: slide.hidden_edit,
                     }
                 }
             }
@@ -299,6 +300,7 @@ fn deck_write(
                     )?,
                     background: background_write(slide, &base),
                     layout_part_path: changed_layout(slide, &base),
+                    hidden: slide.hidden_edit,
                 }
             }
             None => SlideWrite::Add {
@@ -310,6 +312,7 @@ fn deck_write(
                     .map(|shape| shape_add(shape, autofit, &context, &run_data.fonts))
                     .collect::<EditResult<Vec<_>>>()?,
                 background: slide.background.clone().map(Box::new),
+                hidden: slide.hidden_edit == Some(true),
             },
         };
         slides.push(write);

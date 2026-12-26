@@ -188,6 +188,7 @@ export type {
   ChartDataSeries,
   SlideDisplayList,
   SlidePrimitive,
+  SlideHiddenReceipt,
   SlideReceipt,
   SlideSnapshot,
   SlideLayoutSnapshot,

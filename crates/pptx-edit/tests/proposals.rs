@@ -1967,6 +1967,7 @@ fn slide_property_edit(kind: &str, slide: &str, shape: &str) -> ProposalEdit {
             "type": kind, "slideId": slide, "layoutPartPath": PROPOSED_LAYOUT,
             "mapping": [[shape, 8]],
         }),
+        "setSlideHidden" => serde_json::json!({"type": kind, "slideId": slide, "hidden": true}),
         _ => serde_json::json!({
             "type": kind, "slideId": slide,
             "background": {"type": "gradient", "gradient": {"type": "linear", "angle": 90,
@@ -1978,7 +1979,7 @@ fn slide_property_edit(kind: &str, slide: &str, shape: &str) -> ProposalEdit {
 
 #[test]
 fn slide_property_variants_preview_accept_reject_and_undo() {
-    for kind in ["setSlideLayout", "setSlideBackground"] {
+    for kind in ["setSlideLayout", "setSlideBackground", "setSlideHidden"] {
         let session = DeckSession::open(SLIDE_PROPS_DECK, 550).unwrap();
         session.set_undo_capture_mode(pptx_edit::UndoCaptureMode::Manual);
         let before = session.snapshot().unwrap();
@@ -2018,6 +2019,8 @@ fn slide_property_variants_preview_accept_reject_and_undo() {
                     .index,
                 Some(4)
             );
+        } else if kind == "setSlideHidden" {
+            assert_eq!(by_id.scope.slide.hidden_edit, Some(true));
         } else {
             assert_eq!(
                 by_id.scope.slide.background.as_ref().unwrap().fill_type,
@@ -2035,6 +2038,30 @@ fn slide_property_variants_preview_accept_reject_and_undo() {
         assert_eq!(session.snapshot().unwrap(), before);
         assert!(!session.can_undo());
     }
+}
+
+#[test]
+fn a_visibility_proposal_goes_stale_on_visibility_alone() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 553).unwrap();
+    let human = EditCtx::local("human");
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let edit = slide_property_edit("setSlideHidden", &slide, "");
+    let proposal = session.propose(request(vec![edit.clone()])).unwrap();
+    session
+        .set_slide_notes(&human, &slide, "New notes")
+        .unwrap();
+    session.accept_proposal(&proposal.id, false).unwrap();
+    assert_eq!(
+        session.snapshot().unwrap().slides[0].hidden_edit,
+        Some(true)
+    );
+
+    let proposal = session.propose(request(vec![edit])).unwrap();
+    session.set_slide_hidden(&human, &slide, false).unwrap();
+    assert!(matches!(
+        session.accept_proposal(&proposal.id, false),
+        Err(ProposalError::Stale(targets)) if targets == [slide]
+    ));
 }
 
 #[test]

@@ -427,7 +427,11 @@ fn walk(
             continue;
         };
         let source_part_path = map_string(&slide, &txn, "sourcePartPath");
-        let hidden = slide_hidden(package, source_part_path.as_deref());
+        let hidden = slide_hidden(
+            package,
+            source_part_path.as_deref(),
+            map_bool(&slide, &txn, "hidden"),
+        );
         let stored_notes = match slide.get(&txn, "notes") {
             Some(Out::Any(Any::String(notes))) => Some(!notes.is_empty()),
             _ => None,

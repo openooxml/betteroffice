@@ -723,6 +723,14 @@ impl<'a> Deck<'a> {
         crate::paragraph::inherited_strikes(self.package, view.slide, view.shape, view.story)
     }
 
+    pub fn slide_hidden(&self, slide: &SlideSnapshot) -> Option<bool> {
+        crate::paragraph::slide_hidden(
+            self.package,
+            slide.source_part_path.as_deref(),
+            slide.hidden_edit,
+        )
+    }
+
     pub fn slide(
         &self,
         slide_id: &str,
@@ -1057,7 +1065,11 @@ impl DeckSession {
         for slide in &mut snapshot.slides {
             let slide_number = first_slide_num + positions.get(&slide.id).copied().unwrap_or(0);
             slide.header_footer = Some(slide_header_footer(&self.package, slide, slide_number));
-            slide.hidden = slide_hidden(&self.package, slide.source_part_path.as_deref());
+            slide.hidden = slide_hidden(
+                &self.package,
+                slide.source_part_path.as_deref(),
+                slide.hidden_edit,
+            );
             let parents = SlideParents::resolve(
                 &self.package,
                 slide.source_part_path.as_deref(),
