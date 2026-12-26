@@ -2305,12 +2305,10 @@ fn structured_references_survive_the_shared_state_projection() {
     }
 }
 
-/// A structural edit moves the table's rectangle, which no save rewrites yet,
-/// so the edit is refused rather than stranding the reference.
 #[test]
-fn a_row_insert_is_refused_while_a_formula_reads_a_table() {
+fn a_formula_still_reads_its_table_after_a_row_insert() {
     let mut workbook = Workbook::open(&table_package()).unwrap();
-    let error = workbook
+    workbook
         .apply_ops(
             vec![Op::InsertRows {
                 sheet: SheetId(0),
@@ -2319,12 +2317,16 @@ fn a_row_insert_is_refused_while_a_formula_reads_a_table() {
             }],
             CalculationOptions::default(),
         )
-        .unwrap_err();
-    assert!(matches!(error, Error::Operation(_)), "{error:?}");
-    assert_eq!(
-        workbook.model().sheets[0].cell(cell("A2")).unwrap().value,
-        CellValue::Number { value: 2.0 }
-    );
+        .unwrap();
+    let reopened =
+        Workbook::open_recalculated(&workbook.save().unwrap(), CalculationOptions::default())
+            .unwrap();
+    for workbook in [&workbook, &reopened] {
+        assert_eq!(
+            workbook.model().sheets[0].cell(cell("C6")).unwrap().value,
+            CellValue::Number { value: 5.0 }
+        );
+    }
 }
 
 #[test]
@@ -9137,7 +9139,11 @@ fn sheet_rename_rewrites_chart_references() {
 /// would, rather than leaving it on addresses that no longer exist.
 #[test]
 fn deleted_rows_collapse_chart_references_to_ref_errors() {
-    let mut workbook = Workbook::open(&charted_fixture()).unwrap();
+    let mut parts = ooxml_opc::unzip_parts(&charted_fixture()).unwrap();
+    // A table on the deleted rows would refuse the edit.
+    let table = test_part_text(&parts, "xl/tables/table1.xml").replace("A1:B2", "A8:B9");
+    set_test_part(&mut parts, "xl/tables/table1.xml", table.into_bytes());
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
     workbook
         .apply_ops(
             vec![Op::DeleteRows {

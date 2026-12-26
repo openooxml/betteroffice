@@ -561,7 +561,7 @@ fn undo_and_redo_restore_the_header_cell_and_column_name() {
 }
 
 #[test]
-fn undo_of_header_row_deletion_restores_the_cell_and_preserves_the_table_part() {
+fn header_row_deletion_is_refused_and_preserves_the_table_part() {
     let source = replace_part(
         &book(),
         "xl/sharedStrings.xml",
@@ -575,7 +575,7 @@ fn undo_of_header_row_deletion_restores_the_cell_and_preserves_the_table_part() 
         if build_authority {
             workbook.try_client_id().unwrap();
         }
-        let deleted = workbook
+        let error = workbook
             .apply_ops(
                 vec![Op::DeleteRows {
                     sheet: SHEET1,
@@ -584,10 +584,9 @@ fn undo_of_header_row_deletion_restores_the_cell_and_preserves_the_table_part() 
                 }],
                 CalculationOptions::default(),
             )
-            .unwrap();
-        assert!(deleted.applied);
+            .unwrap_err();
+        assert!(error.to_string().contains("header"), "{error}");
 
-        workbook.undo(CalculationOptions::default()).unwrap();
         let saved = workbook.save().unwrap();
         let after = ooxml_opc::unzip_parts(&saved).unwrap();
         assert_eq!(part(&after, path), part(&before, path));

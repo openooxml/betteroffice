@@ -6713,8 +6713,7 @@ fn changed_cells_between(before: &WorkbookModel, after: &WorkbookModel) -> Vec<C
     changed
 }
 
-/// A created table keeps its range as one the source defines does, so an edit that would move
-/// it is refused.
+/// Refuses an edit that would move a table created since the workbook was opened.
 fn refuse_created_table_shift(model: &WorkbookModel, op: &Op) -> Result<()> {
     let (sheet, at, rows) = match *op {
         Op::InsertRows { sheet, at, .. } | Op::DeleteRows { sheet, at, .. } => (sheet, at, true),

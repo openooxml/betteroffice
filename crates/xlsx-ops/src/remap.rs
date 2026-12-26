@@ -60,6 +60,13 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
     let Some(target) = structural_target(op) else {
         return Ok(Vec::new());
     };
+    let tables_follow = matches!(
+        op,
+        Op::InsertRows { .. }
+            | Op::DeleteRows { .. }
+            | Op::InsertCols { .. }
+            | Op::DeleteCols { .. }
+    );
     let names: HashMap<String, SheetId> = wb
         .sheets
         .iter()
@@ -101,7 +108,7 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
             }
         }
         for (cell, c) in sheet.iter_cells() {
-            let Some(src) = &c.formula else {
+            let Some(src) = c.formula.as_ref().filter(|src| !src.trim().is_empty()) else {
                 continue;
             };
             if has_unrewritable_binding(src, &index) {
@@ -123,7 +130,7 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
                 parsed_order.push_back(src.as_str());
                 expr
             };
-            if contains_table_reference(&expr) {
+            if !tables_follow && contains_table_reference(&expr) {
                 return Err(OpError::FormulaNotRewritable { sheet: owner, cell });
             }
             let mut changed = false;

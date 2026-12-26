@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use xlsx_calc::lexer::{may_reference_table_column, rewrite_table_columns};
-use xlsx_model::{CellRef, CellValue, Table, Workbook};
+use xlsx_model::{CellRange, CellRef, CellValue, Table, Workbook};
 
 use crate::ParseError;
+use crate::axis::{AxisMap, SheetAxes};
 use crate::package::{PreservedPackage, normalized_part_name};
 use crate::xml::{
     collect_text, formula_text, next_event, reader, utf8_bom_len, xml_err, xstring_attribute_value,
@@ -31,13 +32,14 @@ pub(super) fn changed_tables<'a>(
                         == Some(source.sheet.0 as usize)
                         && table.name == source.name
                         && table.columns == source.columns
+                        && table.range == source.range
                 }))
     {
         return Vec::new();
     }
     table_pairs(workbook, package, origins)
         .into_iter()
-        .filter(|(table, source, _)| table.columns != source.columns)
+        .filter(|(table, source, _)| table.columns != source.columns || table.range != source.range)
         .collect()
 }
 
@@ -302,15 +304,20 @@ pub(super) fn patch_table_parts(
     workbook: &Workbook,
     package: &PreservedPackage,
     changes: &[(&Table, &Table, &str)],
+    sheet_axes: &[Option<SheetAxes>],
     parts: &mut PartStore<'_>,
 ) -> Result<(), ParseError> {
+    let axes = |table: &Table| sheet_axes.get(table.sheet.0 as usize)?.as_ref();
     if changes.is_empty() {
         return Ok(());
     }
     let mut names = HashMap::new();
     for &(table, source, path) in changes {
-        let (destination, bytes) =
-            package.validate_table_change(workbook, table, source, path, &table.columns, None)?;
+        let (destination, bytes) = if table.columns == source.columns {
+            package.table_part_destination(path, &table.name)?
+        } else {
+            package.validate_table_change(workbook, table, source, path, &table.columns, None)?
+        };
         names.insert(
             normalized_part_name(path),
             (destination, bytes, source, table),
@@ -319,17 +326,138 @@ pub(super) fn patch_table_parts(
     let renames = caption_renames(package, changes, None);
     package.patch_table_formulas(&renames, |path, mut bytes| {
         if let Some((_, _, source, table)) = names.remove(&normalized_part_name(path)) {
-            bytes = patch_names(path, &bytes, &source.columns, &table.columns)?;
+            bytes = patch_table(path, &bytes, source, table, axes(table))?;
         }
         parts.set(path.to_owned(), bytes)
     })?;
     for (_, (path, bytes, source, table)) in names {
-        parts.set(
-            path.to_owned(),
-            patch_names(path, bytes, &source.columns, &table.columns)?,
-        )?;
+        let patched = patch_table(path, bytes, source, table, axes(table))?;
+        parts.set(path.to_owned(), patched)?;
     }
     Ok(())
+}
+
+fn patch_table(
+    path: &str,
+    bytes: &[u8],
+    source: &Table,
+    table: &Table,
+    axes: Option<&SheetAxes>,
+) -> Result<Vec<u8>, ParseError> {
+    let bytes = patch_names(path, bytes, &source.columns, &table.columns)?;
+    if source.range == table.range {
+        return Ok(bytes);
+    }
+    patch_ranges(path, &bytes, source.range, table.range, axes)
+}
+
+/// Where the rows and columns of a sort range are now, within its table; `None` when all of its
+/// rows or all of its columns were deleted.
+fn sorted_range(
+    source: CellRange,
+    axes: Option<&SheetAxes>,
+    table: CellRange,
+) -> Option<CellRange> {
+    let span = |axis: Option<&AxisMap>, first: u32, last: u32, low: u32, high: u32| {
+        let (first, last) = match axis {
+            Some(axis) => {
+                let ranges = axis.current_ranges(first..last + 1);
+                (
+                    ranges.iter().map(|range| range.start).min()?,
+                    ranges.iter().map(|range| range.end).max()? - 1,
+                )
+            }
+            None => (first, last),
+        };
+        let (first, last) = (first.max(low), last.min(high));
+        (first <= last).then_some((first, last))
+    };
+    let (top, bottom) = span(
+        axes.map(|axes| &axes.rows),
+        source.start.row,
+        source.end.row,
+        table.start.row,
+        table.end.row,
+    )?;
+    let (left, right) = span(
+        axes.map(|axes| &axes.cols),
+        source.start.col,
+        source.end.col,
+        table.start.col,
+        table.end.col,
+    )?;
+    Some(CellRange::new(
+        CellRef::new(top, left),
+        CellRef::new(bottom, right),
+    ))
+}
+
+/// Moves the table and filter ranges of the table part as the table moved, and its sort ranges
+/// as their own cells did. A sort whose cells are all gone is removed.
+fn patch_ranges(
+    path: &str,
+    source: &[u8],
+    old: CellRange,
+    new: CellRange,
+    axes: Option<&SheetAxes>,
+) -> Result<Vec<u8>, ParseError> {
+    let invalid = || ParseError::UnsupportedEdit(format!("cannot move a range in {path}"));
+    let shift = |value: u32, old: u32, new: u32, (first, last): (u32, u32)| {
+        let moved = i64::from(value) + i64::from(new) - i64::from(old);
+        moved.clamp(first.into(), last.into()) as u32
+    };
+    let rows = (new.start.row, new.end.row);
+    let cols = (new.start.col, new.end.col);
+    let bom = utf8_bom_len(source);
+    let mut reader = Reader::from_reader(source);
+    let mut output = Vec::with_capacity(source.len());
+    let mut cursor = 0;
+    loop {
+        let before = bom + reader.buffer_position() as usize;
+        let (element, empty) = match reader.read_event().map_err(xml_err)? {
+            Event::Start(element) => (element, false),
+            Event::Empty(element) => (element, true),
+            Event::Eof => break,
+            _ => continue,
+        };
+        let sort = match element.local_name().as_ref() {
+            b"table" | b"autoFilter" => false,
+            b"sortState" | b"sortCondition" => true,
+            _ => continue,
+        };
+        let Some(attribute) = element.try_get_attribute(b"ref").map_err(xml_err)? else {
+            continue;
+        };
+        let text = std::str::from_utf8(&attribute.value).map_err(|_| invalid())?;
+        let range = CellRange::parse_a1(text).map_err(|_| invalid())?;
+        let moved = if sort {
+            let Some(moved) = sorted_range(range, axes, new) else {
+                output.extend_from_slice(&source[cursor..before]);
+                if !empty {
+                    reader.read_to_end(element.name()).map_err(xml_err)?;
+                }
+                cursor = bom + reader.buffer_position() as usize;
+                continue;
+            };
+            moved
+        } else {
+            let start = CellRef::new(
+                shift(range.start.row, old.start.row, new.start.row, rows),
+                shift(range.start.col, old.start.col, new.start.col, cols),
+            );
+            let end = CellRef::new(
+                shift(range.end.row, old.end.row, new.end.row, rows).max(start.row),
+                shift(range.end.col, old.end.col, new.end.col, cols).max(start.col),
+            );
+            CellRange::new(start, end)
+        };
+        let start = attribute.value.as_ptr().addr() - source.as_ptr().addr();
+        output.extend_from_slice(&source[cursor..start]);
+        output.extend_from_slice(moved.to_a1().as_bytes());
+        cursor = start + attribute.value.len();
+    }
+    output.extend_from_slice(&source[cursor..]);
+    Ok(output)
 }
 
 fn reject_shared_part(
@@ -532,7 +660,8 @@ mod tests {
         parsed.workbook.tables[0].columns[0] = "New".into();
         let mut parts = PartStore::new(&package.parts);
         let changes = changed_tables(&parsed.workbook, package, &[Some(0)]);
-        let error = patch_table_parts(&parsed.workbook, package, &changes, &mut parts).unwrap_err();
+        let error =
+            patch_table_parts(&parsed.workbook, package, &changes, &[], &mut parts).unwrap_err();
         assert!(error.to_string().contains("is shared"));
         assert_eq!(parts.get(PATH), Some(TABLE.as_bytes()));
     }
@@ -550,8 +679,49 @@ mod tests {
         parsed.workbook.tables[0].columns[0] = "New".into();
         let mut parts = PartStore::new(&package.parts);
         let changes = changed_tables(&parsed.workbook, package, &[Some(0)]);
-        let error = patch_table_parts(&parsed.workbook, package, &changes, &mut parts).unwrap_err();
+        let error =
+            patch_table_parts(&parsed.workbook, package, &changes, &[], &mut parts).unwrap_err();
         assert!(error.to_string().contains("multiple destinations"));
+    }
+
+    #[test]
+    fn a_sort_range_shorter_than_its_table_follows_its_own_cells() {
+        let moved = |table: &str, edit: fn(&mut SheetAxes)| {
+            let mut axes = SheetAxes::default();
+            edit(&mut axes);
+            let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+            let part = b"\xEF\xBB\xBF<table ref=\"A1:B100\"><autoFilter ref=\"A1:B100\"/>\
+                <sortState ref=\"A2:B3\"><sortCondition ref=\"B2:B3\"/></sortState><tail/></table>";
+            let output =
+                patch_ranges("t", part, range("A1:B100"), range(table), Some(&axes)).unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        let sorted = |table: &str, sort: &str, condition: &str| {
+            format!(
+                "\u{feff}<table ref=\"{table}\"><autoFilter ref=\"{table}\"/>\
+                 <sortState ref=\"{sort}\">{condition}</sortState><tail/></table>"
+            )
+        };
+        assert_eq!(
+            moved("A1:B90", |axes| axes.rows.delete(50, 10)),
+            sorted("A1:B90", "A2:B3", "<sortCondition ref=\"B2:B3\"/>")
+        );
+        assert_eq!(
+            moved("A1:B102", |axes| axes.rows.insert(1, 2)),
+            sorted("A1:B102", "A4:B5", "<sortCondition ref=\"B4:B5\"/>")
+        );
+        assert_eq!(
+            moved("A1:B99", |axes| axes.rows.delete(2, 1)),
+            sorted("A1:B99", "A2:B2", "<sortCondition ref=\"B2\"/>")
+        );
+        assert_eq!(
+            moved("A1:A100", |axes| axes.cols.delete(1, 1)),
+            sorted("A1:A100", "A2:A3", "")
+        );
+        assert_eq!(
+            moved("A1:B98", |axes| axes.rows.delete(1, 2)),
+            "\u{feff}<table ref=\"A1:B98\"><autoFilter ref=\"A1:B98\"/><tail/></table>"
+        );
     }
 
     #[test]
@@ -575,6 +745,7 @@ mod tests {
             &parsed.workbook,
             package,
             &changes,
+            &[],
             &mut PartStore::new(&package.parts),
         )
         .unwrap_err();
