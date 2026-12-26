@@ -5,8 +5,8 @@
 //! formulas back.
 
 use betteroffice_xlsx::{
-    CalculationOptions, CellRef, CellValue, EditHistory, EditOperation, EditRequest, EditStep, Op,
-    RangeAddress, RangeTarget, Workbook,
+    CalculationOptions, CellRef, CellValue, EditFailureCode, EditHistory, EditOperation,
+    EditRequest, EditStep, Op, RangeAddress, RangeTarget, Workbook,
 };
 use xlsx_model::{CellProvider, ErrorValue, SheetId};
 
@@ -469,6 +469,23 @@ fn a_table_that_shares_its_name_stays_where_it_is() {
     }
 }
 
+/// Only a table that reaches the last row gives rows up; any other one would lose them unseen.
+#[test]
+fn a_table_near_the_last_row_keeps_all_its_rows() {
+    let book = book_with_table(&table(1, "Amounts", "A1:A1048570", "Amt"));
+    let insert = |count| Op::InsertRows {
+        sheet: SheetId(1),
+        at: 0,
+        count,
+    };
+    let mut workbook = Workbook::open(&book).unwrap();
+    let error = edit(&mut workbook, insert(7)).unwrap_err();
+    assert!(error.contains("would leave the sheet grid"), "{error}");
+    assert_eq!(range(&workbook), "A1:A1048570");
+    edit(&mut workbook, insert(6)).unwrap();
+    assert_eq!(range(&workbook), "A7:A1048576");
+}
+
 /// A table over whole columns still takes rows while the last rows of the sheet are empty.
 #[test]
 fn a_table_that_reaches_the_last_row_takes_rows() {
@@ -511,21 +528,146 @@ fn a_table_that_reaches_the_last_row_takes_rows() {
 /// Excel writes `<f ca="1"/>` for a cell filled by the array formula of another cell.
 #[test]
 fn an_empty_formula_does_not_block_a_row_insert() {
+    let book = book_with(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
+    );
+    let options = CalculationOptions::default();
+    for observed in [false, true] {
+        for (at_row, second) in [(0, "A5"), (3, "A4")] {
+            let mut workbook = Workbook::open(&book).unwrap();
+            let observer = observed.then(|| workbook.observe_update_v1(|_| {}).unwrap());
+            let sheet = other(&workbook);
+            let insert = Op::InsertRows {
+                sheet,
+                at: at_row,
+                count: 1,
+            };
+            let opened = workbook.model().clone();
+            edit(&mut workbook, insert.clone()).unwrap();
+            let first = if at_row == 0 { "A4" } else { "A3" };
+            let reopened = Workbook::open_recalculated(&workbook.save().unwrap(), options).unwrap();
+            for book in [&workbook, &reopened] {
+                assert_eq!(value(book, first), number(5.0));
+                assert_eq!(value(book, second), number(6.0));
+            }
+            workbook.encode_state_as_update_v1();
+            let edited = workbook.model().clone();
+            workbook.undo(options).unwrap();
+            assert_eq!(workbook.model(), &opened);
+            workbook.redo(options).unwrap();
+            assert_eq!(workbook.model(), &edited);
+            edit(&mut workbook, insert).unwrap();
+            workbook.encode_state_as_update_v1();
+            drop(observer);
+        }
+    }
+}
+
+/// The reader keeps no range of more than 262,144 cells, so such an array cannot move.
+#[test]
+fn an_array_too_large_to_keep_refuses_a_row_edit() {
     let mut workbook = Workbook::open(&book_with(
-        r#"<row r="3"><c r="A3"><f ca="1"/><v>5</v></c></row>"#,
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A300000">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
     ))
     .unwrap();
+    let above = Op::InsertRows {
+        sheet: other(&workbook),
+        at: 0,
+        count: 1,
+    };
+    let error = edit(&mut workbook, above).unwrap_err();
+    assert!(error.contains("cannot be safely rewritten"), "{error}");
+}
+
+/// The empty formula of an array stays behind when its first cell goes or its result gets shorter.
+#[test]
+fn an_empty_formula_left_by_an_array_blocks_neither_undo_nor_edits() {
+    let book = book_with(
+        r#"<row r="3"><c r="A3"><f t="array" ref="A3:A4">{5;6}</f><v>5</v></c></row><row r="4"><c r="A4"><f ca="1"/><v>6</v></c></row>"#,
+    );
+    let options = CalculationOptions::default();
+    let mut workbook = Workbook::open(&book).unwrap();
     let sheet = other(&workbook);
-    edit(
-        &mut workbook,
-        Op::InsertRows {
-            sheet,
-            at: 0,
-            count: 1,
-        },
-    )
-    .unwrap();
+    let count = 1;
+    let first = Op::DeleteRows {
+        sheet,
+        at: 2,
+        count,
+    };
+    edit(&mut workbook, first).unwrap();
+    workbook.undo(options).unwrap();
+    assert_eq!(value(&workbook, "A3"), number(5.0));
+    assert_eq!(value(&workbook, "A4"), number(6.0));
+    workbook.encode_state_as_update_v1();
+
+    let mut workbook = Workbook::open(&book).unwrap();
+    edit(&mut workbook, formula_cell(sheet, "A3", "{5}")).unwrap();
+    let shorter = workbook.model().clone();
+    let above = Op::InsertRows {
+        sheet,
+        at: 0,
+        count,
+    };
+    edit(&mut workbook, above).unwrap();
     assert_eq!(value(&workbook, "A4"), number(5.0));
+    workbook.undo(options).unwrap();
+    assert_eq!(workbook.model(), &shorter);
+    workbook.encode_state_as_update_v1();
+}
+
+/// A what-if data table reads as an empty formula. Its cells are attributes no edit rewrites.
+#[test]
+fn a_what_if_data_table_refuses_a_row_or_column_edit() {
+    let book = book_with(
+        r#"<row r="3"><c r="A3"><v>2</v></c><c r="C3"><v>7</v></c></row><row r="5"><c r="A5"><f t="dataTable" ref="A5:A6" dt2D="0" dtr="0" r1="C3"/><v>4</v></c></row><row r="6"><c r="A6"><v>5</v></c></row>"#,
+    );
+    let options = CalculationOptions::default();
+    let count = 1;
+    for observed in [false, true] {
+        let mut workbook = Workbook::open(&book).unwrap();
+        let observer = observed.then(|| workbook.observe_update_v1(|_| {}).unwrap());
+        let sheet = other(&workbook);
+        let clear = Op::SetCell {
+            sheet,
+            at: at("A5"),
+            cell: Default::default(),
+        };
+        let shifts = [
+            Op::InsertRows {
+                sheet,
+                at: 0,
+                count,
+            },
+            Op::DeleteRows {
+                sheet,
+                at: 3,
+                count,
+            },
+            Op::InsertCols {
+                sheet,
+                at: 1,
+                count,
+            },
+            Op::DeleteCols {
+                sheet,
+                at: 1,
+                count,
+            },
+        ];
+        let opened = workbook.model().clone();
+        for shift in shifts {
+            let error = edit(&mut workbook, shift.clone()).unwrap_err();
+            assert!(error.contains("cannot be safely rewritten"), "{error}");
+            assert_eq!(workbook.model(), &opened);
+
+            edit(&mut workbook, clear.clone()).unwrap();
+            edit(&mut workbook, shift).unwrap();
+            workbook.undo(options).unwrap();
+            workbook.undo(options).unwrap();
+            assert_eq!(workbook.model(), &opened);
+        }
+        drop(observer);
+    }
 }
 
 /// [`book`] with six amounts, 1 to 6, on `Data` and with `part` for its table.
@@ -635,6 +777,16 @@ fn a_table_that_keeps_a_formula_on_cells_stays_while_a_formula_reads_it() {
             assert_eq!(workbook.model(), &before);
         }
         assert_eq!(table_part(&workbook.save().unwrap()), source);
+        let step = serde_json::json!({
+            "expectVersion": workbook.version(),
+            "steps": [{ "op": "insertRows", "position": "above", "target": {
+                "sheetId": "sheet:1", "range": { "kind": "a1", "a1": "A1" } } }]
+        });
+        let refused = workbook
+            .apply_edits(&serde_json::from_value(step).unwrap())
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refused.failure.code, EditFailureCode::Unsupported);
 
         let later = other(&workbook);
         let write = |address, formula: Option<&str>| Op::SetCell {

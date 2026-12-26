@@ -3264,6 +3264,7 @@ impl Workbook {
             self.ensure_references_stay_valid(&names, op)?;
             refuse_created_table_shift(staged, op)?;
             self.ensure_table_formulas_stay(staged, op)?;
+            self.ensure_data_tables_stay(staged, op)?;
             drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
@@ -4989,10 +4990,39 @@ impl Workbook {
             {
                 let table = slot.materialize()?.table_with_cell_formula();
                 table.map_or(Ok(()), |table| {
-                    Err(Error::InvalidOperation(format!(
+                    Err(Error::Operation(OpError::InvalidTable(format!(
                         "Table {table} keeps a formula that names cells. Edit it in another application."
-                    )))
+                    ))))
                 })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses to shift cells in a workbook with a what-if data table, or an array too large to
+    /// keep, which a save cannot move. The model holds the cells of both as empty formulas, as it
+    /// does those under any array formula.
+    fn ensure_data_tables_stay(&self, model: &WorkbookModel, op: &Op) -> Result<()> {
+        let Some(slot) = self.source_package.as_ref().filter(|_| shifts_cells(op)) else {
+            return Ok(());
+        };
+        let holds = |package: &xlsx_parse::PreservedPackage| {
+            (0..)
+                .map_while(|sheet| package.source_cell_facts(sheet))
+                .any(|facts| facts.data_tables || facts.dropped_array_ranges)
+        };
+        if slot.materialized().is_some_and(|package| !holds(package)) {
+            return Ok(());
+        }
+        let blank = |formula: &str| formula.trim().is_empty();
+        let empty = model.sheets.iter().enumerate().find_map(|(index, sheet)| {
+            let mut cells = sheet.iter_cells();
+            let (at, _) = cells.find(|(_, cell)| cell.formula.as_deref().is_some_and(blank))?;
+            Some((SheetId(index as u32), at))
+        });
+        match empty {
+            Some((sheet, cell)) if holds(slot.materialize()?) => {
+                Err(OpError::FormulaNotRewritable { sheet, cell }.into())
             }
             _ => Ok(()),
         }

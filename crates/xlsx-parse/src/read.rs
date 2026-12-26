@@ -835,6 +835,8 @@ pub struct SourceCellFacts {
     pub blank_results: BTreeSet<(u32, u32)>,
     /// Whether an array formula's range was too large or malformed to keep.
     pub dropped_array_ranges: bool,
+    /// Whether a formula stands for a what-if data table, whose cells are its attributes.
+    pub data_tables: bool,
     /// Inline strings authored with formatted runs, with the text the model keeps.
     pub rich_inline: BTreeMap<(u32, u32), String>,
     /// A formula read from a wrapped cell whose address can recur in another branch.
@@ -1338,7 +1340,9 @@ fn record_array_formula(
     sheet: &mut Sheet,
     facts: &mut WorksheetCellFacts,
 ) -> Result<(), ParseError> {
-    if attr(element, b"t")?.as_deref() != Some("array") {
+    let kind = attr(element, b"t")?;
+    facts.source.data_tables |= kind.as_deref() == Some("dataTable");
+    if kind.as_deref() != Some("array") {
         return Ok(());
     }
     let range = attr(element, b"ref")?.and_then(|reference| CellRange::parse_a1(&reference).ok());

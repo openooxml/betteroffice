@@ -1843,12 +1843,13 @@ fn shifted_tables(wb: &Workbook, op: &Op) -> Result<Option<Vec<Table>>, OpError>
             // The empty rows of a table that reaches the last row of the grid leave it.
             let last = || {
                 let first_data = new_start? + table.header_rows;
-                let used = wb.sheet(sheet)?.used_range()?;
+                let used = wb.sheet(sheet)?.used_range();
                 (rows
+                    && end == limit - 1
                     && table.totals_rows == 0
                     && first_data < limit
-                    && used.end.row.checked_add(count)? < limit)
-                    .then_some(limit - 1)
+                    && used.is_none_or(|used| used.end.row.saturating_add(count) < limit))
+                .then_some(limit - 1)
             };
             match (new_start, insert_axis(end, at, count, limit).or_else(last)) {
                 (Some(start), Some(end)) => (start, end),

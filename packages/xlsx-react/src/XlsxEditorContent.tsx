@@ -85,8 +85,10 @@ import {
   type InputDraft,
 } from './commands/inputCoordinator';
 import { inPluginChrome, pluginEventStore } from './commands/pluginEvents';
+import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './commands/refusalCause';
 import type { XlsxCommandFailureCode } from './commands/types';
 import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './contextMenu/menus';
+import { isEngineTrap } from '../../../shared/office-session/trap';
 import { useContextMenu } from '../../../shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '../../../shared/react-toolbar/MenuList';
 import { useCommandShortcuts } from './commands/useCommandShortcuts';
@@ -2437,15 +2439,20 @@ export function XlsxEditorContent({
       if (!handle || readOnlyRef.current || editing) return;
       void coordinator.input(() => {
         if (handleRef.current !== handle || readOnlyRef.current) return;
+        let version: string | null = null;
         try {
+          version = handle.version();
           const result = handle.applyOps(ops);
           if (result.applied) applyResult(result);
         } catch (error) {
-          setError(error instanceof Error ? error.message : String(error));
+          const declined = isEngineTrap(error) ? null : engineStructuralRefusal(error, 'applyOps');
+          if (declined && handle.version() === version) {
+            setRefusal({ message: t(REFUSAL_CAUSE_KEYS[declined.cause]) });
+          } else setError(error instanceof Error ? error.message : String(error));
         }
       });
     },
-    [applyResult, editing, coordinator]
+    [applyResult, editing, coordinator, t]
   );
 
   /** A committed boundary drag: resize the whole selected run, or one track. */

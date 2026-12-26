@@ -108,9 +108,12 @@ pub(crate) fn remap_formulas(wb: &mut Workbook, op: &Op) -> Result<Vec<Op>, OpEr
             }
         }
         for (cell, c) in sheet.iter_cells() {
-            let Some(src) = c.formula.as_ref().filter(|src| !src.trim().is_empty()) else {
+            let Some(src) = &c.formula else {
                 continue;
             };
+            if src.trim().is_empty() {
+                continue;
+            }
             if has_unrewritable_binding(src, &index) {
                 return Err(OpError::FormulaNotRewritable { sheet: owner, cell });
             }

@@ -844,6 +844,49 @@ describe('XlsxEditor grid pointer handling', () => {
     });
   }
 
+  it('shows the failure when the engine is gone before a header menu edit', async () => {
+    const view = await mountWithHeaders();
+    const label = view.surface.closest('[data-testid="xlsx-grid"]')!
+      .querySelector('[data-testid="xlsx-row-headers"] [data-row="0"]')!;
+    fireEvent.contextMenu(label, { button: 2, clientX: 20, clientY: 5 });
+    const menu = await waitFor(() => view.view.getByTestId('xlsx-row-header-menu'));
+    const version = spyOn(view.workbook(), 'version').mockImplementation(() => {
+      throw new WebAssembly.RuntimeError('unreachable');
+    });
+    try {
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete rows' }));
+      await waitFor(() => expect(view.view.getByText("Couldn't open this workbook")).toBeTruthy(), MOUNTED);
+    } finally {
+      version.mockRestore();
+    }
+  });
+
+  it('declines a header menu edit that a table cannot follow', async () => {
+    const book = openWorkbook(plain.bytes.slice());
+    let bytes: Uint8Array;
+    try {
+      const catalog = book.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const target = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1' as const, a1: 'Z1:Z3' } };
+      expect(book.applyEdits({ expectVersion: book.version(), steps: [
+        { op: 'setCellInputs', target, inputs: [['Amt'], ['1'], ['2']] },
+        { op: 'addTable', target, name: 'Amounts' },
+      ] })).toMatchObject({ ok: true });
+      bytes = book.save();
+    } finally { book.dispose(); }
+    const view = await mountWithHeaders({ ...plain, bytes });
+    const before = view.workbook().save();
+    const label = view.surface.closest('[data-testid="xlsx-grid"]')!
+      .querySelector('[data-testid="xlsx-row-headers"] [data-row="0"]')!;
+    fireEvent.contextMenu(label, { button: 2, clientX: 20, clientY: 5 });
+    const menu = await waitFor(() => view.view.getByTestId('xlsx-row-header-menu'));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete rows' }));
+    await waitFor(() => expect(view.view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe("This edit can't be applied: a table uses cells it would move. The workbook is unchanged."), MOUNTED);
+    expect(view.view.queryByText("Couldn't open this workbook")).toBeNull();
+    expect(view.workbook().save()).toEqual(before);
+  });
+
   it('freezes the columns left of the header the menu opened on', async () => {
     const view = await mountWithHeaders();
     const band = view.surface.closest('[data-testid="xlsx-grid"]')!
