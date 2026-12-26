@@ -96,7 +96,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         continue-on-error: true
         with:
@@ -316,7 +316,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         continue-on-error: true
         with:
@@ -419,7 +419,7 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         if: steps.ws.outputs.present == 'true'
         continue-on-error: true
@@ -554,7 +554,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         if: steps.ws.outputs.present == 'true'
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         if: steps.ws.outputs.present == 'true'
         continue-on-error: true
@@ -617,7 +617,7 @@ jobs:
         with:
           components: clippy
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         if: steps.ws.outputs.present == 'true'
         continue-on-error: true
@@ -703,7 +703,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         if: steps.ws.outputs.present == 'true'
         continue-on-error: true
@@ -824,7 +824,7 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         if: steps.changes.outputs.run == 'true'
         continue-on-error: true
@@ -876,7 +876,7 @@ jobs:
 
       - uses: ./.github/actions/rust-toolchain
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         continue-on-error: true
         with:
@@ -940,7 +940,7 @@ jobs:
 
       - uses: ./.github/actions/rust-toolchain
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         continue-on-error: true
         with:
@@ -1031,7 +1031,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         continue-on-error: true
         with:
@@ -1497,7 +1497,7 @@ jobs:
 
       - uses: ./.github/actions/rust-toolchain
 
-      - uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      - uses: jdx/mr-boxington-action@b150db08a5c8bee93ac1dd6a04088a542b425718 # v1.10.1
         id: mbx
         continue-on-error: true
         with:
