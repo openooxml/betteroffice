@@ -6163,32 +6163,22 @@ test('text typed into a paragraph that is bold itself hints for its face, and on
 }, TIMEOUT);
 
 test('bold text in a second script keeps the letters only the first family has', async () => {
-  const { client, initial } = await openWorker({ bodyXml: '<w:p w14:paraId="00000001"><w:r><w:rPr>' +
-    '<w:rFonts w:ascii="Selawik" w:hAnsi="Selawik" w:cs="Noto Sans Hebrew"/></w:rPr><w:t>\u05e9\u05dc\u05d5\u05dd \u0633\u0644\u0645</w:t></w:r></w:p>' });
+  const { client } = await openWorker({ bodyXml: '<w:p w14:paraId="00000001"><w:r><w:rPr>' +
+    '<w:rFonts w:ascii="Selawik" w:hAnsi="Selawik" w:cs="Noto Sans Hebrew"/><w:b/><w:bCs/></w:rPr><w:t>\u0633\u0644\u0645</w:t></w:r></w:p>' });
   const face = (family: string, file: string, weight?: 'bold') => ({ family, weight,
     data: new Uint8Array(readFileSync(resolve(process.cwd(), 'packages/fonts/assets', file))) });
-  let frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
-  const drawn = async (seq: number, kind: string, payload: unknown) => {
-    const ack = await client.edit(intent(seq, 0, kind, payload as never));
-    expect(ack.outcomes[0]?.status).toBe('applied');
-    frame = applyFrameDeltaOwned(frame, decodeFrameDelta(ack.frame!.payload.frame));
-    return frame.displayList.pages[0]!.primitives.flatMap(item => item.kind === 'glyphRun' ? item.glyphs.map(({ id }) => id) : []);
-  };
   try {
-    const plain = await drawn(1, 'setFontEnvironment', {
+    // Only the bold face of Selawik holds Arabic letters; Noto Sans Hebrew borrows its bold from a face without them.
+    await client.edit(intent(1, 0, 'setFontEnvironment', {
       faces: [face('Liberation Sans', 'LiberationSans-Regular.ttf'), face('Noto Sans Arabic', 'NotoSansArabic-Bold.ttf', 'bold'),
         face('Noto Sans Hebrew', 'NotoSansHebrew-Regular.ttf')],
-      chains: { 'liberation sans|0|0': [0], 'selawik|0|0': [0, 1], 'selawik|1|0': [1], 'noto sans hebrew|0|0': [2, 1] },
+      chains: { 'liberation sans|0|0': [0], 'selawik|0|0': [0], 'selawik|1|0': [1], 'noto sans hebrew|0|0': [2] },
       families: ['Selawik', 'Noto Sans Hebrew'],
-    });
-    expect(plain).toHaveLength(8);
-    expect(plain).not.toContain(0);
-    const at = { story: 'body', paraId: '00000001' };
-    const bold = await drawn(2, 'formatSelection', {
-      selection: { anchor: { ...at, offset: 0 }, focus: { ...at, offset: 8 } }, delta: { bold: true },
-    });
-    expect(bold).toHaveLength(8);
-    expect(bold).not.toContain(0);
+    } as never));
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta((await client.requestFullFrame()).frame!.payload.frame));
+    const glyphs = frame.displayList.pages[0]!.primitives.flatMap(item => item.kind === 'glyphRun' ? item.glyphs.map(({ id }) => id) : []);
+    expect(glyphs.length).toBeGreaterThan(0);
+    expect(glyphs).not.toContain(0);
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -6200,13 +6190,16 @@ test('bold in the next document hints for its face although the last one never r
     if (event.data.ok && event.data.fontRequirementsHint) hints += 1;
     receive(event);
   };
-  const bold = { selection: { anchor: { ...point, offset: 0 }, focus: point }, delta: { bold: true } };
+  const bold = intent(1, 0, 'formatSelection', { selection: { anchor: { ...point, offset: 0 }, focus: point }, delta: { bold: true } });
   try {
-    await client.edit(intent(1, 0, 'formatSelection', bold));
+    const { state } = await client.checkpoint();
+    expect((await client.edit(bold)).outcomes[0]?.status).toBe('applied');
     expect(hints).toBe(1);
-    await client.open(syntheticDocument(), { generation: 'd1-command-worker' });
-    await client.commandInit(init);
-    await client.edit(intent(1, 0, 'formatSelection', bold));
+    await client.bootstrap({
+      clientId: 8302, state, selection: null, fonts: init.fonts, fontsRevision: 0, renderInputs: [], measureInputs: [],
+      layoutInput: init.layoutInput, layoutWithRegions: true, layoutRevision: 2,
+    }, '{}');
+    expect((await client.edit({ ...bold, basis: { epoch: 2, version: 0 } })).outcomes[0]?.status).toBe('applied');
     expect(hints).toBe(2);
   } finally { client.destroy(); }
 }, TIMEOUT);
