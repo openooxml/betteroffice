@@ -163,7 +163,9 @@ async function text(document: OfficeDocument, args: DocumentArgs): Promise<Prese
     : await document.exportMarkdown();
   if (!exported.ok) throw new CliError(exported.failure.code, exported.failure.message, 1, exported.failure);
   const { markdown } = exported.content;
-  const content = args.textFormat === 'txt' ? markdownToText(markdown) : markdown;
+  const content = args.textFormat === 'txt'
+    ? markdownToText(document.format === 'xlsx' ? markdown.replaceAll('<br>', ' ') : markdown)
+    : markdown;
   const json = { format: args.textFormat, text: content };
   if (document.format !== 'xlsx') return { json, human: content };
   const { truncated, diagnostics } = exported.content;
