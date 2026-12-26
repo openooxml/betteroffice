@@ -1971,6 +1971,14 @@ impl StoryParts<'_> {
         ) {
             Ok(written) if written.spliced => {
                 *context = staged;
+                if part
+                    .table_patches
+                    .iter()
+                    .any(|patch| !patch.after.is_null() && !super::table_splice::keeps_cells(patch))
+                {
+                    let touched = self.edited(path, part);
+                    self.report_dropped(package, path, &written.xml, &touched, context);
+                }
                 Ok(written.xml)
             }
             Err(error) if strict => Err(error),

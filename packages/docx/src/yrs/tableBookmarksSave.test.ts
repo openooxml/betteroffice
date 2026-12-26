@@ -242,6 +242,15 @@ const regressions: Array<{ name: string; body: string; edit: (session: YrsSessio
     kept: true,
     ids: [15],
   },
+  {
+    name: 'a bookmarked row deleted inside a vertical merge',
+    body: `<w:tbl>${grid(2)}<w:tr>${merged('00000101', 'A', 'restart')}${cell('00000102', 'B')}</w:tr>`
+      + `<w:tr>${merged('00000103', '', 'continue')}${start(19)}${cell('00000104', 'C')}${end(19)}</w:tr>`
+      + `<w:tr>${merged('00000105', '', 'continue')}${cell('00000106', 'E')}</w:tr></w:tbl>`,
+    edit: (session) => session.deleteRow({ anchor: { story: 'body', tableIndex: 0, row: 1, column: 1 }, head: { story: 'body', tableIndex: 0, row: 1, column: 1 } }),
+    kept: true,
+    ids: [19],
+  },
 ];
 
 for (const seeder of ['native', 'projected'] as const) {

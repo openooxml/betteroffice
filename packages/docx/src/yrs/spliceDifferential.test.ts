@@ -96,6 +96,43 @@ function paragraphs(xml: string): { spans: string[]; gaps: string[]; continued: 
   return { spans, gaps, continued };
 }
 
+/**
+ * `xml` without the innermost table around each paragraph of `deleted`, and the number each
+ * remaining paragraph has there.
+ */
+function withoutTables(xml: string, deleted: number[]): { xml: string; numbers: Map<number, number> } {
+  const { spans, gaps } = paragraphs(xml);
+  let at = 0;
+  const starts = spans.map((span, index) => {
+    const start = at + gaps[index]!.length;
+    at = start + span.length;
+    return start;
+  });
+  const open: number[] = [];
+  const tables: [number, number][] = [];
+  for (const tag of xml.matchAll(/<(\/?)w:tbl(?=[\s>])[^>]*>/g)) {
+    if (tag[1]) tables.push([open.pop()!, tag.index! + tag[0].length]);
+    else open.push(tag.index!);
+  }
+  const holds = ([from, to]: [number, number], start: number) => from < start && start < to;
+  // Tables close from the inside out.
+  const cut = tables.filter((table) =>
+    deleted.some((ordinal) => tables.find((other) => holds(other, starts[ordinal]!)) === table)
+  );
+  const numbers = new Map<number, number>();
+  starts.forEach((start, ordinal) => {
+    if (!cut.some((table) => holds(table, start))) numbers.set(ordinal, numbers.size);
+  });
+  let left = '';
+  let cursor = 0;
+  for (const [from, to] of cut.sort((a, b) => a[0] - b[0])) {
+    if (from < cursor) continue;
+    left += xml.slice(cursor, from);
+    cursor = to;
+  }
+  return { xml: left + xml.slice(cursor), numbers };
+}
+
 /** Each paragraph's field group: the index of the first paragraph a complex field joins it to. */
 function fieldGroups(spans: string[]): number[] {
   let depth = 0;
@@ -399,7 +436,10 @@ describe('a spliced session save', () => {
             }
             tally.spliced += 1;
             const xml = spliced[part]!;
-            const from = paragraphs(original[part] ?? '');
+            const plan = (capture.plan.splicedParts ?? []).find((entry) => entry.part === part);
+            const deleted = (plan?.tablePatches ?? []).filter(({ after }) => after == null);
+            const left = withoutTables(original[part] ?? '', deleted.map(({ ordinal }) => ordinal));
+            const from = paragraphs(left.xml);
             const kept = paragraphs(xml);
             const written = paragraphs(whole[part]!);
             if (strayAmpersands(xml) > 0) fail(`${part} holds an ampersand the loader repairs`);
@@ -419,9 +459,7 @@ describe('a spliced session save', () => {
             const keptGaps = [withoutRootPatch(kept.gaps[0]!, from.gaps[0] ?? ''), ...kept.gaps.slice(1)];
             const sourceOf = paragraphSources(kept.spans, from.spans);
             const patches = new Set(
-              (capture.plan.splicedParts ?? [])
-                .find((entry) => entry.part === part)
-                ?.paragraphPatches?.map(({ ordinal }) => ordinal)
+              plan?.paragraphPatches?.map(({ ordinal }) => left.numbers.get(ordinal)!)
             );
             const patchedSource = (index: number) => {
               if (kept.spans.length === from.spans.length) return patches.has(index) ? index : undefined;
