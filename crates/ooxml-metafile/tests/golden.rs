@@ -25,11 +25,10 @@ fn updating() -> bool {
     std::env::var_os("GOLDEN_UPDATE").is_some()
 }
 
-fn options() -> usvg::Options<'static> {
-    let mut options = usvg::Options {
-        font_family: "Liberation Sans".to_owned(),
-        ..usvg::Options::default()
-    };
+type Fonts = (usvg::Options, usvg::FontdbResolver);
+
+fn options() -> Fonts {
+    let mut fontdb = usvg::fontdb::Database::new();
     let fonts = here(&["..", "..", "packages", "fonts", "assets"]);
     for family in [
         "LiberationSans",
@@ -42,14 +41,22 @@ fn options() -> usvg::Options<'static> {
             let path = fonts.join(format!("{family}-{style}.ttf"));
             let data = std::fs::read(&path)
                 .unwrap_or_else(|error| panic!("load {}: {error}", path.display()));
-            options.fontdb_mut().load_font_data(data);
+            fontdb.load_font_data(data);
         }
     }
-    options
+    let options = usvg::Options {
+        font_family: "Liberation Sans".to_owned(),
+        ..usvg::Options::default()
+    };
+    (options, usvg::FontdbResolver::new(move || fontdb))
 }
 
-fn render(svg: &str, options: &usvg::Options<'_>) -> Pixmap {
-    let tree = usvg::Tree::from_str(svg, options).expect("the replay writes valid SVG");
+fn render(svg: &str, (options, resolver): &Fonts) -> Pixmap {
+    let resolvers = usvg::Resolvers {
+        font: resolver,
+        ..usvg::Resolvers::default()
+    };
+    let tree = usvg::Tree::from_str(svg, options, &resolvers).expect("the replay writes valid SVG");
     let size = tree.size();
     let mut pixmap = Pixmap::new(
         (size.width() * SCALE).ceil() as u32,
