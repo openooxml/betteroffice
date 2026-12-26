@@ -546,6 +546,17 @@ export class EditSession {
      */
     finish_compared_docx_json(bytes: Uint8Array): string;
     /**
+     * Gives the table `table_json` ([`TableLocator`]) names the grid `widths`, in twips, and
+     * automatic table and cell widths. Always a plain local edit.
+     */
+    fit_table_columns(table_json: string, widths: Float64Array): string;
+    /**
+     * The grid widths, in twips, that fit the columns of the body table `table_json`
+     * ([`TableLocator`]) names to their content. Empty when the table already is that way,
+     * `undefined` while the layout is not of the current document.
+     */
+    fitted_column_widths(table_json: string): Float64Array | undefined;
+    /**
      * Applies a set-valued, tri-state inline formatting delta over
      * `[start, end)` in one transaction. An omitted key keeps the current
      * value, `null` clears it, and any other value sets it. `delta_json`:
@@ -2039,6 +2050,8 @@ export interface InitOutput {
     readonly editsession_find_content_controls_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_find_text_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_finish_compared_docx_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_fit_table_columns: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly editsession_fitted_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_format_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_format_text_target_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_geometry_position_outline_json: (a: number, b: number, c: number) => [number, number, number, number];

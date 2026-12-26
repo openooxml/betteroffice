@@ -3490,6 +3490,36 @@ pub struct EngineSession {
     preview_refresh: Cell<bool>,
 }
 
+/// The measured table named `id` in `block`, at any depth, with the width it was measured in.
+fn measured_table<'a>(
+    block: &'a LayoutBlock,
+    extent: &'a BlockExtent,
+    width: f64,
+    id: &BlockId,
+) -> Option<(
+    &'a docx_layout::types::TableBlock,
+    &'a docx_layout::types::TableExtent,
+    f64,
+)> {
+    let (LayoutBlock::Table(table), BlockExtent::Table(extent)) = (block, extent) else {
+        return None;
+    };
+    if table.id == *id {
+        return Some((table, extent, width));
+    }
+    let cells = table.rows.iter().zip(&extent.rows);
+    cells
+        .flat_map(|(row, extent)| row.cells.iter().zip(&extent.cells))
+        .find_map(|(cell, extent)| {
+            let padding = cell.padding.as_ref();
+            let width = extent.width - padding.map_or(0.0, |sides| sides.left + sides.right);
+            let blocks = cell.blocks.iter().zip(&extent.blocks);
+            blocks
+                .into_iter()
+                .find_map(|(block, extent)| measured_table(block, extent, width, id))
+        })
+}
+
 struct RelayoutTriggerReset<'a>(&'a EngineSession);
 
 impl Drop for RelayoutTriggerReset<'_> {
@@ -9382,6 +9412,79 @@ impl EngineSession {
                 .collect(),
             layout_shell_json,
         })
+    }
+
+    /// The grid widths in twips that fit the columns of a body table to their content, empty when
+    /// the table already autofits at them or its indent leaves it no room. `None` until the layout
+    /// of the document as it is now is retained.
+    pub fn fitted_column_widths(
+        &self,
+        table: &crate::TableLocator,
+    ) -> Result<Option<Vec<f64>>, String> {
+        let pagination = self.pagination.borrow();
+        let regions = self.regions.borrow();
+        let (Some(input), Some(regions)) = (
+            pagination
+                .input
+                .as_ref()
+                .filter(|_| pagination.doc_epoch == self.doc_epoch()),
+            regions.as_ref().filter(|state| !state.provisional),
+        ) else {
+            return Ok(None);
+        };
+        let story = self
+            .doc
+            .table_identity_story(table)
+            .map_err(|error| error.to_string())?;
+        let Some(story) = story else {
+            return Ok(None);
+        };
+        let id = BlockId::Str(format!("{}:table:{story}", table.story));
+        let found = input
+            .measured
+            .iter()
+            .zip(&pagination.measured_widths)
+            .find_map(|(entry, width)| measured_table(&entry.block, &entry.measure, *width, &id));
+        let Some((block, extent, width)) = found else {
+            return Ok(None);
+        };
+        let widths = docx_layout::measure_blocks::content_fitted_column_widths(
+            block,
+            width,
+            &regions.measurement,
+        )?;
+        let Some(widths) = widths else {
+            return Ok(Some(Vec::new()));
+        };
+        let autofits = block.table_layout.as_deref() != Some("fixed")
+            && matches!(block.width_type.as_deref(), None | Some("auto"))
+            && block
+                .rows
+                .iter()
+                .flat_map(|row| &row.cells)
+                .all(|cell| cell.width_value.is_none());
+        let shown = widths.len() == extent.column_widths.len()
+            && widths
+                .iter()
+                .zip(&extent.column_widths)
+                .all(|(fitted, shown)| (fitted - shown).abs() < 0.5);
+        // Rounded up, so the text that sets a column's width still fits on its line.
+        let widths: Vec<f64> = widths
+            .into_iter()
+            .map(|px| (px * 15.0 - 1e-6).ceil().max(1.0))
+            .collect();
+        // Layout can show other widths than the grid it is given, a hanging indent for one.
+        let grid = block.column_widths.as_deref().unwrap_or_default();
+        let stored = widths.len() <= grid.len()
+            && widths
+                .iter()
+                .zip(grid)
+                .all(|(fitted, stored)| (fitted - stored * 15.0).abs() < 1.5);
+        Ok(Some(if autofits && (shown || stored) {
+            Vec::new()
+        } else {
+            widths
+        }))
     }
 
     pub fn retained_layout_json(&self) -> Result<String, String> {

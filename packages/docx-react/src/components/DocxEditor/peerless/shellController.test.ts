@@ -826,7 +826,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
   binding.commands = { submit } as never;
   controller.attach(binding);
   expect(controller.environment().supportedCommands?.has('tableAction')).toBe(true);
-  expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
+  expect(controller.environment().tableActions).toEqual(new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
@@ -858,7 +858,7 @@ function tableFixture(tableContext: Record<string, unknown> = {}) {
 
 test('table structure actions submit the worker table commands without a selection', async () => {
   const { controller, submit } = tableFixture();
-  expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
+  expect(controller.environment().tableActions).toEqual(new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
@@ -937,13 +937,13 @@ test('table border actions submit hybrid presets and pen state', async () => {
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
 });
 
-test('worker route refuses the eight hybrid-unsupported table actions', async () => {
+test('worker route refuses the seven hybrid-unsupported table actions', async () => {
   const { controller, submit } = tableFixture();
   const actions = [
     { type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
     { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' },
     { type: 'rowHeight', height: 400, rule: 'exact' }, { type: 'toggleHeaderRow' },
-    { type: 'distributeColumns' }, { type: 'autoFitContents' },
+    { type: 'distributeColumns' },
   ] as const;
   for (const action of actions) {
     expect(controller.commands.store.getState('tableAction', action as never))
@@ -951,6 +951,61 @@ test('worker route refuses the eight hybrid-unsupported table actions', async ()
     expect(await controller.commands.store.execute('tableAction', action as never)).toMatchObject({ ok: false });
   }
   expect(submit).not.toHaveBeenCalled();
+});
+
+test('fitting a table to its contents submits once and again after a pending layout', async () => {
+  const { controller, viewStore, submit } = tableFixture();
+  const at = { story: 'body:t0:r0c0', paraId: 'cell', offset: 0 };
+  const state = viewStore.getSnapshot();
+  viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection: { anchor: at, focus: at } });
+  const fit = () => controller.commands.store.execute('tableAction', { type: 'autoFitContents' });
+  const intent = [{ kind: 'autoFitTable', payload: {} }, { fence: true }];
+  expect(controller.commands.store.getState('tableAction', { type: 'autoFitContents' })).toMatchObject({ enabled: true });
+  expect(await fit()).toMatchObject({ ok: true, status: 'executed' });
+  expect(submit.mock.calls as unknown[]).toEqual([intent]);
+
+  viewStore.installFrameGeometry({ identity: viewStore.getSnapshot().identity, coversThroughSeq: 0, frameEpoch: 1, layoutRevision: 1,
+    pages: [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] }],
+    caret: null, selectionRects: [] });
+  submit.mockImplementationOnce(() => ({ status: 'submitted',
+    ticket: { ack: Promise.resolve({ status: 'refused', reason: 'layout-pending' }) } }) as never);
+  expect(await fit()).toMatchObject({ ok: true, status: 'executed' });
+  expect(submit.mock.calls as unknown[]).toEqual([intent, intent,
+    [{ kind: 'autoFitTable', payload: { cell: at.story } }, { fence: true }]]);
+
+  submit.mockImplementationOnce(() => ({ status: 'submitted',
+    ticket: { ack: Promise.resolve({ status: 'refused', reason: 'table-unavailable' }) } }) as never);
+  expect(await fit()).toMatchObject({ ok: false, failure: { message: 'table-unavailable' } });
+  expect(submit).toHaveBeenCalledTimes(4);
+});
+
+test('a fit waiting for the layout names the cell it was asked for', async () => {
+  const cell = 'body:t0:r0c0';
+  // The table is deleted meanwhile and the next one, which now has its number, takes the caret.
+  for (const [story, reason, expected] of [
+    [cell, undefined, { ok: true, status: 'executed' }],
+    ['body:t1:r0c0', 'target-changed', { ok: false, failure: { code: 'target-changed' } }],
+  ] as const) {
+    const { controller, viewStore, submit } = tableFixture();
+    const caret = (at: string) => {
+      const state = viewStore.getSnapshot();
+      const focus = { story: at, paraId: 'cell', offset: 0 };
+      viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection: { anchor: focus, focus } });
+    };
+    caret(cell);
+    const moved = () => {
+      caret(story);
+      viewStore.installFrameGeometry({ identity: viewStore.getSnapshot().identity, coversThroughSeq: 0, frameEpoch: 1, layoutRevision: 1,
+        pages: [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] }],
+        caret: null, selectionRects: [] });
+      return { status: 'refused', reason: 'layout-pending' };
+    };
+    submit.mockImplementationOnce(() => ({ status: 'submitted', ticket: { ack: Promise.resolve().then(moved) } }) as never);
+    if (reason) submit.mockImplementationOnce(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason }) } }) as never);
+    expect(await controller.commands.store.execute('tableAction', { type: 'autoFitContents' })).toMatchObject(expected);
+    expect((submit.mock.calls as unknown[][]).map(([intent]) => intent)).toEqual([
+      { kind: 'autoFitTable', payload: {} }, { kind: 'autoFitTable', payload: { cell } }]);
+  }
 });
 
 test('table structure gates follow last row and column, merge selection and suggesting mode', async () => {

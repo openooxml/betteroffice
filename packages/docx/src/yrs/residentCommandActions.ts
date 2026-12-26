@@ -335,6 +335,7 @@ const DOCX_COMMAND_POLICIES = {
   insertPageBreak: { keys: [] }, insertSectionBreak: { keys: ['type'] },
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
   deleteTableRow: { keys: [] }, deleteTableColumn: { keys: [] }, deleteTable: { keys: [] },
+  autoFitTable: { keys: ['cell'] },
   mergeTableCells: { keys: [] }, splitTableCell: { keys: ['rows', 'columns'] }, setTableCellShading: { keys: ['color'] },
   setTableBorders: { keys: ['borders'] }, setTableProperties: { keys: ['op', 'patch', 'expectVersion'] },
   resizeObject: { keys: ['handle', 'widthEmu', 'heightEmu', 'widthTwips', 'columnEdge', 'deltaTwips', 'paintedRowTwips', 'rowDeltaTwips', 'hOffsetEmu', 'vOffsetEmu', 'expectVersion'], exact: true },
@@ -519,6 +520,9 @@ function validCommandIntent(
       break;
     case 'insertTableColumn':
       if (!oneOf('left', 'right')(payload.side)) return refuse('invalid-payload');
+      break;
+    case 'autoFitTable':
+      if (payload.cell !== undefined && !string(payload.cell)) return refuse('invalid-payload');
       break;
     case 'splitTableCell':
       if (![payload.rows, payload.columns].every(entry => typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 1 && entry <= 1000) || Number(payload.rows) * Number(payload.columns) > 10_000) return refuse('invalid-table-size');
@@ -1789,6 +1793,7 @@ function applyPreparedDocxCommand(
       }
       break;
     }
+    case 'autoFitTable':
     case 'insertTableRow': case 'insertTableColumn': case 'deleteTableRow': case 'deleteTableColumn':
     case 'deleteTable': case 'mergeTableCells': case 'splitTableCell': case 'setTableCellShading': case 'setTableBorders': case 'setTableProperties': {
       if (!prepared.table) throw new Error('Prepared command lacks table target');

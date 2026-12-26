@@ -215,6 +215,24 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn fitted_column_widths(&self, table_json: &str) -> EngineResult<Option<Vec<f64>>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let _fonts = self.fonts.enter();
+        self.engine
+            .fitted_column_widths(&table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn fit_table_columns(&self, table_json: &str, widths: &[f64]) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .fit_table_columns(&EditCtx::local("", ""), &table, widths)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
     pub fn set_table_properties(&self, table_json: &str, patch_json: &str) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         let patch = parse_any_object(patch_json, "table properties patch")?;

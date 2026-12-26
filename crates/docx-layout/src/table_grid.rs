@@ -915,6 +915,53 @@ fn autofit_column_widths(
     )
 }
 
+/// The width of a fitted column whose cells hold nothing and have no margins.
+const EMPTY_COLUMN_WIDTH: f64 = 14.0;
+
+/// The widths autofit gives the columns of a table that states no widths and whose cells carry
+/// their content widths, never wider together than the text area. Only the columns every row skips
+/// keep their stored widths. `None` when those and the indent leave no room for the others.
+pub(crate) fn content_only_column_widths(
+    mut table: TableBlock,
+    content_width: f64,
+) -> Option<Vec<f64>> {
+    let count = count_table_columns(&table);
+    let mut used = vec![false; count];
+    for cell in resolve_cell_grid(&table) {
+        let columns = used.iter_mut().skip(cell.column_index);
+        columns.take(cell.col_span).for_each(|used| *used = true);
+    }
+    let budget = table_width_budget(&table, content_width);
+    let source = table.grid_widths.take().or(table.column_widths.take());
+    let stored = normalize_table_column_widths(&source.unwrap_or_default(), count, budget);
+    let skipped: f64 = (0..count).filter(|i| !used[*i]).map(|i| stored[i]).sum();
+    let budget = budget - skipped;
+    let needed = EMPTY_COLUMN_WIDTH * used.iter().filter(|used| **used).count() as f64;
+    if budget < needed && budget < content_width {
+        return None;
+    }
+    // A skipped column takes no share of the room; zero would stand for an unknown width.
+    let grid = used.iter().map(|used| match used {
+        true => EMPTY_COLUMN_WIDTH,
+        false => f64::MIN_POSITIVE,
+    });
+    table.column_widths = Some(grid.collect());
+    let width = content_width - skipped;
+    let mut widths =
+        autofit_column_widths(&table, width, count, None, None, true).unwrap_or_else(|| {
+            let (minimums, _, _) = autofit_content_widths(&table, budget, count, None, None, true);
+            let total: f64 = minimums.iter().sum();
+            minimums
+                .into_iter()
+                .map(|width| width * budget / total)
+                .collect()
+        });
+    for column in (0..count).filter(|column| !used[*column]) {
+        widths[column] = stored[column];
+    }
+    Some(widths)
+}
+
 fn table_indent(table_block: &TableBlock) -> f64 {
     if matches!(
         table_block.justification.as_deref(),

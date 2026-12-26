@@ -49,6 +49,7 @@ export class WorkerReadSupersededError extends Error {}
 const OPEN_WAIT_MS = 120_000;
 const MAX_WAITING_ROUNDS = 64;
 const COMMENT_CLEANUP_MS = 400;
+const TABLE_LAYOUT_WAIT_MS = 3_000;
 const PROPOSAL_FAILURES = {
   'stale-version': true, 'missing-target': true, 'ambiguous-target': true, 'content-mismatch': true, 'overlapping-steps': true,
   'locked-target': true, 'read-only': true, 'tracked-revision-conflict': true, unsupported: true, 'invalid-step': true,
@@ -225,7 +226,7 @@ export function createPeerlessShellController(initial: Options) {
       bodyStory: (view?.workerSelection?.focus.story ?? 'body') === 'body' || view?.workerSelection?.focus.story.startsWith('body:') === true, pendingInput: false,
       supportedCommands: new Set(['zoom', 'commentsSidebar', 'tableGridlines', 'open', 'save', 'print', 'reportIssue', 'undo', 'redo', 'find', 'replace', 'editingMode', 'pageSetup', 'paragraphSpacingDialog', 'watermark', 'imageProperties', 'imageWrap', 'imageTransform', 'insertTable', 'insertImage', 'tableAction',
         'insertPageBreak', 'insertSectionBreakNextPage', 'insertSectionBreakContinuous', 'insertLink', 'reviewAccept', 'reviewReject', 'reviewNext', 'reviewPrevious', 'cut', 'copy', 'paste', 'pasteAsPlainText', 'selectAll', ...FORMATTING_COMMANDS]),
-      tableActions: new Set(['selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
+      tableActions: new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
@@ -416,7 +417,8 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) return replaced;
     if (outcome.status === 'applied' || outcome.status === 'noop') return { result: { ok: true, status: outcome.status === 'applied' ? 'executed' : 'noop' }, seq: outcome.seq };
     const code = outcome.reason === 'read-only' ? 'read-only' : outcome.reason === 'revision-required' ? 'revision-required'
-      : outcome.reason === 'unknown-revision' ? 'revision-not-found' : 'command-failed';
+      : outcome.reason === 'unknown-revision' ? 'revision-not-found'
+      : outcome.reason === 'target-changed' ? 'target-changed' : 'command-failed';
     return { result: { ok: false, failure: { code, message: outcome.reason ?? 'Worker command failed.' } }, seq: outcome.seq };
   };
   const settleCommand = async (current: PeerlessEditSessionBinding, held: PeerlessAdmissionResult): Promise<DocxCommandResult> =>
@@ -578,6 +580,18 @@ export function createPeerlessShellController(initial: Options) {
             const preset = getBuiltinTableStyle((args as { styleId: string }).styleId);
             if (!preset?.tableBorders) return { ok: true, status: 'noop' };
             return submit({ kind: 'setTableBorders', payload: { borders: preset.tableBorders } });
+          }
+          case 'autoFitContents': {
+            const cell = snapshot.view?.workerSelection?.focus.story;
+            const result = await submit({ kind: 'autoFitTable', payload: {} });
+            if (result.ok || result.failure.message !== 'layout-pending' || !cell) return result;
+            try {
+              await whenLayoutComplete({ timeoutMs: TABLE_LAYOUT_WAIT_MS });
+            } catch {
+              return result;
+            }
+            // The worker refuses it when the caret has left the table of that cell.
+            return submit({ kind: 'autoFitTable', payload: { cell } });
           }
           case 'splitCell': {
             if (!options.openSplitCell) break;

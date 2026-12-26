@@ -189,6 +189,9 @@ describe('command gate', () => {
     const base = testEnvironment({ table });
     expect(codeOf('tableAction', base, 'selectTable')).toBeNull();
     expect(codeOf('tableAction', base, 'deleteRow')).toBeNull();
+    const fitting = testEnvironment({ table, tableActions: new Set(['autoFitContents']) });
+    expect(codeOf('tableAction', fitting, { type: 'autoFitContents' })).toBeNull();
+    expect(codeOf('tableAction', { ...fitting, mode: 'suggesting' }, { type: 'autoFitContents' })).toBe('suggesting-unsupported');
     const limited = testEnvironment({ table, tableActions: new Set(['selectTable', 'selectRow', 'selectColumn']) });
     expect(codeOf('tableAction', limited)).toBeNull();
     expect(codeOf('tableAction', limited, 'selectTable')).toBeNull();
