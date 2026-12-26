@@ -3815,6 +3815,10 @@ fn replacement_xml(
     Some(rooted.into_owned())
 }
 
+/// The reason of a story part whose inserted paragraphs stand right beside their anchors, for want
+/// of a surer place.
+pub(super) const UNPLACED: &str = "insertion: no place in the source";
+
 /// `source` with its changed paragraphs and those whose written XML no longer agrees with their
 /// source replaced by what was written for them. An unchanged paragraph whose written XML lacks
 /// only comment markers that `comments` neither deletes nor holds anywhere in the model keeps its
@@ -3971,6 +3975,9 @@ pub(crate) fn replace_story_part(
         .map(|(_, ((anchor, _), _))| *anchor)
         .collect();
     unplaced.dedup();
+    if !unplaced.is_empty() {
+        reasons.push(UNPLACED.to_owned());
+    }
     for (at, (anchor, xml)) in inserted.iter().enumerate() {
         if rows.inserted.contains(&at) {
             continue;

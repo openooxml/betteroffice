@@ -558,6 +558,7 @@ fn write_package(
     let unplanned = mode.reports_unplanned && !projected && request.selective.is_none();
     let paragraph_ids = request.paragraph_ids.take().unwrap_or_default();
     paragraph_ids.validate()?;
+    let mut boundaries_moved = false;
     if let Some(sections) = &paragraph_ids.section_edits {
         let original = package
             .original_bytes(&package.document_path)
@@ -565,6 +566,17 @@ fn write_package(
         if format!("{:x}", crate::sha256::digest(original)) != sections.sha256.to_ascii_lowercase()
         {
             return Err(save_error("section source digest mismatch").into());
+        }
+        if let Ok(original) = std::str::from_utf8(original) {
+            boundaries_moved = super::section_patch::boundaries_moved(original, &request.document);
+            if boundaries_moved && super::section_patch::is_strict(original) {
+                return Err(save_error(if sections.only_sections {
+                    "unsafe section XML patch"
+                } else {
+                    "unsafe section paragraph splice"
+                })
+                .into());
+            }
         }
     }
     if let Some(sections) = &paragraph_ids.section_edits {
@@ -640,6 +652,7 @@ fn write_package(
         touched: &touched,
         assignments: &assignments,
         strict: paragraph_ids.section_edits.is_some(),
+        boundaries_moved,
         boundaries_stay: paragraph_ids
             .section_edits
             .as_ref()
@@ -1660,6 +1673,8 @@ struct StoryParts<'r> {
     touched: &'r HashMap<String, &'r S13TouchedPart>,
     assignments: &'r HashMap<String, BTreeMap<u32, String>>,
     strict: bool,
+    /// A section came or went.
+    boundaries_moved: bool,
     /// No section edit of this save moves a paragraph's section boundary.
     boundaries_stay: bool,
     reports_dropped: bool,
@@ -2300,21 +2315,23 @@ impl StoryParts<'_> {
             (part, &patched)
         };
         let mut reasons = Vec::new();
+        let moved = strict && self.boundaries_moved;
+        let with_sections = |xml: String| {
+            if strict {
+                super::section_patch::restore_sections(source, &serialized, &xml, &written)
+            } else {
+                Some(xml)
+            }
+        };
         let spliced = if written.conflict {
             None
-        } else if strict {
-            super::splice::splice_section_story_part(
-                source,
-                &serialized,
-                &written,
-                part,
-                assignments,
-                patches,
-                &mut reasons,
-                self.comments,
-            )
         } else {
-            super::splice::splice_story_part(
+            let splice = if strict {
+                super::splice::splice_section_story_part
+            } else {
+                super::splice::splice_story_part
+            };
+            splice(
                 source,
                 &serialized,
                 &written,
@@ -2325,6 +2342,9 @@ impl StoryParts<'_> {
                 self.comments,
             )
             .or_else(|| {
+                if moved {
+                    return None;
+                }
                 reasons.clear();
                 super::splice::splice_source_direct(
                     source,
@@ -2335,6 +2355,7 @@ impl StoryParts<'_> {
                     patches,
                     &mut reasons,
                 )
+                .and_then(with_sections)
             })
         };
         let part = original;
@@ -2361,10 +2382,14 @@ impl StoryParts<'_> {
                 whole: false,
             });
         }
-        if strict && !formatting_alone {
+        let patched_table = !part.table_patches.is_empty() || !part.replaced.is_empty();
+        if strict
+            && !formatting_alone
+            && (moved || patched_table || super::code_spans::may_span(source))
+        {
             return Err(save_error("unsafe section paragraph splice"));
         }
-        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
+        if patched_table {
             return Ok(StoryWrite {
                 xml: serialized,
                 spliced: false,
@@ -2387,13 +2412,13 @@ impl StoryParts<'_> {
                 )
             })
             .flatten()
-            .and_then(|xml| {
-                if strict {
-                    super::section_patch::restore_sections(source, &serialized, &xml, &written)
-                } else {
-                    Some(xml)
-                }
-            });
+            .filter(|_| {
+                !strict
+                    || !reasons
+                        .iter()
+                        .any(|reason| reason == super::splice::UNPLACED)
+            })
+            .and_then(with_sections);
         if let Some(replaced) = replaced {
             for reason in &reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(reason) {

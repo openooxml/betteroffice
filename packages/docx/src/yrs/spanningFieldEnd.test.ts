@@ -402,11 +402,38 @@ test('text typed behind a table that ends the document stays behind it beside an
   expect(xml.split('TYPED')).toHaveLength(2);
 }, 30_000);
 
-test('bold over the first paragraph of a field code spanning paragraphs is reported when the source is kept', async () => {
+test('text typed behind a table in content controls that ends the document stays behind it beside a new margin', async () => {
+  const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:sdt><w:sdtContent><w:tr><w:tc>${paragraph(textRun('Cell'))}</w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>`;
+  const before = `<w:commentRangeStart w:id="7"/><w:p w14:paraId="20000000">${textRun('First')}</w:p><w:commentRangeEnd w:id="7"/>`;
+  const xml = await editAndSave(await packageBytes(before + table), (session) => {
+    session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.insertText({ story: 'body', paraId: '20000000', offset: 1 }, 'X');
+    const last = (session.paragraphSpans('body') as Array<{ paraId: string; length: number }>).at(-1)!;
+    session.insertText({ story: 'body', paraId: last.paraId, offset: last.length }, 'TYPED');
+  });
+  expect(xml).toContain('w:left="1800"');
+  expect(xml.slice(xml.indexOf('</w:tbl>'))).toContain('TYPED');
+  expect(xml.split('TYPED')).toHaveLength(2);
+}, 30_000);
+
+test('a field code spanning paragraphs keeps an aligned middle line when a margin changes', async () => {
+  const at = { paraId: '10000001', offset: 0 };
+  const xml = await editAndSave(await packageBytes(spanningCode + paragraph(textRun('Last'))), (session) => {
+    session.setSectionProperties('final', { margins: { left: 1800 } });
+    session.setParagraphAttrs({ story: 'body', start: at, end: at }, { alignment: 'center' });
+  });
+  expect(xml).toContain('w:left="1800"');
+  const paragraphs = xml.match(/<w:p [\s\S]*?<\/w:p>/g)!;
+  expect(paragraphs.filter((p) => p.includes('<w:jc w:val="center"/>'))).toEqual([expect.stringContaining('"yes" ')]);
+  expect(inspect(xml).fields[0]!.instructions.join('').trim().replace(/\s+/g, ' ')).toBe('IF 1 = 1 "yes" "no"');
+}, 30_000);
+
+test.each(['', ' beside a new margin'])('bold over the first paragraph of a field code spanning paragraphs%s is reported when the source is kept', async (margin) => {
   const session = await createYrsSession();
   try {
     const source = codeFirst.replace('<w:p ', '<w:p w:rsidR="00123456" ');
     session.seedFromDocx(await packageBytes(source));
+    if (margin) session.setSectionProperties('final', { margins: { left: 1800 } });
     session.formatRange({
       story: 'body', start: { paraId: '10000000', offset: 0 }, end: { paraId: '10000000', offset: 1 },
     }, { bold: true });
