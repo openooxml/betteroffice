@@ -16,6 +16,7 @@ import {
   type XlsxSelectionEnvironment,
 } from './evaluate';
 import { XLSX_COMMAND_DESCRIPTORS } from './descriptors';
+import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './refusalCause';
 import { inputRefusal, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
 import { isSheetProtectedError } from './workerInputErrors';
 
@@ -212,6 +213,12 @@ export function createWorkerXlsxCommandBinding(
         return work();
       } catch (error) {
         if (isSheetProtectedError(error)) return protectedSheet();
+        const declined = engineStructuralRefusal(error, 'applyOps');
+        if (declined) {
+          const message = current.translate(REFUSAL_CAUSE_KEYS[declined.cause]);
+          current.refuse?.({ message });
+          return { ok: false, failure: { code: 'edit-unsupported', message } };
+        }
         if (inputRefusal(error)) current.refuse?.({ message: (error as Error).message });
         else current.fail(error);
         return fail('command-failed');

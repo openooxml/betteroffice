@@ -336,11 +336,11 @@ export function useXlsxCommandBinding(
           current.apply(result);
           return done(result.applied);
         });
-      const structure = (ops: unknown[], apply = current.apply) => attempt(() => {
+      /** An engine refusal that left the workbook as it was declines the edit; it is no failure. */
+      const declinable = (work: () => XlsxCommandResult) => attempt(() => {
         const version = handle.version();
-        let result: EditResult;
         try {
-          result = handle.applyOps(ops);
+          return work();
         } catch (error) {
           if (!(error instanceof Error) || isEngineTrap(error) || handle.version() !== version) throw error;
           const refusal = engineStructuralRefusal(error, 'applyOps');
@@ -349,6 +349,9 @@ export function useXlsxCommandBinding(
           current.refuse('edit-unsupported', message);
           return { ok: false, failure: { code: 'edit-unsupported', message } };
         }
+      });
+      const structure = (ops: unknown[], apply = current.apply) => declinable(() => {
+        const result = handle.applyOps(ops);
         if (result.applied) apply(result);
         return done(result.applied);
       });
@@ -516,7 +519,7 @@ export function useXlsxCommandBinding(
           return editSheetOrder({ type: 'moveSheet', from: active, to: next }, next, false);
         }
         case 'undo':
-          return attempt(() => {
+          return declinable(() => {
             const step = sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
             const result = handle.undo();
             if (result.applied && step && workbook && sameSheetOrder(workbook.sheets, step.after) &&
@@ -529,7 +532,7 @@ export function useXlsxCommandBinding(
             return done(result.applied);
           });
         case 'redo':
-          return attempt(() => {
+          return declinable(() => {
             const result = handle.redo();
             const step = result.applied && sheetHistory.size ? sheetHistory.get(handle.historyState().undoDepth) : undefined;
             if (step && workbook && sameSheetOrder(workbook.sheets, step.before) &&

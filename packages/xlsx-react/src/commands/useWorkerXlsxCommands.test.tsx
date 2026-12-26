@@ -826,6 +826,19 @@ describe('worker XLSX commands', () => {
     expect(errors).toEqual([failure]);
   });
 
+  test.each(['undo', 'redo'] as const)('a refused %s declines the step and keeps the session', async (id) => {
+    const { store, edits, bridge, errors } = harness();
+    bridge.refuse = mock((_reason: { message: string }) => {});
+    edits[id].mockImplementation(() => {
+      throw new Error('Table Sales keeps a formula that names cells. Edit it in another application.');
+    });
+    const message = 'commands.reasons.editUnsupportedTable';
+    expect(await store.execute(id, null)).toEqual({ ok: false, failure: { code: 'edit-unsupported', message } });
+    expect(bridge.refuse).toHaveBeenCalledWith({ message });
+    expect(bridge.apply).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+  });
+
   test('retains unapplied commands when preview fails before facade mutation', async () => {
     const { store, state, coordinator, edits, errors, previewEntered } = harness();
     const paint = deferred<void>();

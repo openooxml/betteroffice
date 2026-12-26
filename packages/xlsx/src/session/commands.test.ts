@@ -3400,6 +3400,9 @@ describe('workbook commands', () => {
       ['applyOps', 'cannot move sheet 0 tracks: merged range B4:D5 crosses the moved tracks', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: table Sales covers the moved tracks', 'table'],
       ['applyOps', 'table "Sales" covers cells this edit would move, and tables cannot be moved yet', 'table'],
+      ['applyOps', 'Table Sales cannot lose its header or totals row. Edit it in another application.', 'table'],
+      ['undo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
+      ['redo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
       ['applyOps', 'cannot move sheet 1 tracks: the run or its destination is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: the source run is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: moving rows or columns is not supported yet', 'other'],
@@ -3461,9 +3464,14 @@ describe('workbook commands', () => {
         expectVersion, steps: [{ op: 'setCellInputs', target: selected, inputs: [['=1+1']] }],
       }] }))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false,
         result: { failure: { code: 'invalid-step', message } } });
+      expect(await session.submit(command(session, 4, 'applyOps', { args: [[
+        { type: 'deleteRows', sheet: 0, at: 0, count: 1 },
+      ]] }))).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false,
+        result: { failure: { code: 'unsupported', cause: 'table',
+          message: 'Table Sales cannot lose its header or totals row. Edit it in another application.' } } });
       expect(session.confirmedBasis.version).toBe(expectVersion);
       expect(session.failure).toBeUndefined();
-      expect(await session.submit(command(session, 4, 'editCell', { args: [0, 2, 0, '8'] })))
+      expect(await session.submit(command(session, 5, 'editCell', { args: [0, 2, 0, '8'] })))
         .toMatchObject({ status: 'applied', committed: true });
     } finally { await session.dispose(); }
   });
