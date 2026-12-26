@@ -492,7 +492,7 @@ fn autofit_content_widths(
     content_width: f64,
     col_count: usize,
     explicit_width_px: Option<f64>,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
     nowrap_base_minimums: bool,
 ) -> (Vec<f64>, Vec<f64>, f64) {
     let source = table_block
@@ -834,12 +834,193 @@ fn legacy_autofit_column_widths(
         .collect()
 }
 
+/// The minimum and maximum width of a cell with its padding, then the minimums it keeps when the
+/// nested tables in it that can shrink do so: with their words whole, and without regard to them.
+pub(crate) type CellWidths = (f64, f64, [f64; 2]);
+
+/// The stated width of a nested table that a cell makes room for.
+pub(crate) fn nested_table_width(table: &TableBlock) -> Option<f64> {
+    if table.width_type.as_deref() != Some("dxa")
+        || table.floating.is_some()
+        || table.indent.unwrap_or_default() != 0.0
+    {
+        return None;
+    }
+    resolve_table_width_px(table.width, Some("dxa"), 0.0).filter(|width| width.is_finite())
+}
+
+/// How much wider than its cell's content a nested table may be: up to compatibility mode 14 it
+/// hangs into the cell margins by its own, on the right no further than `margin_right`.
+pub(crate) fn nested_table_overhang(table: &TableBlock, margin_right: f64) -> f64 {
+    let shift = |margin| {
+        table_compat_leading_shift(
+            table.justification.as_deref(),
+            table.compatibility_mode,
+            margin,
+        )
+    };
+    shift(table.cell_margin_left) + shift(table.cell_margin_right).min(margin_right.max(0.0))
+}
+
+pub(crate) fn has_absolute_nested_table(table: &TableBlock) -> bool {
+    table.width_type.as_deref() == Some("dxa")
+        && table.rows.iter().flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.blocks)
+            .any(|block| matches!(block, LayoutBlock::Table(inner) if nested_table_width(inner).is_some()))
+}
+
+fn simple_cell(cell: &TableCell) -> bool {
+    cell.col_span.unwrap_or(1.0) == 1.0
+        && cell.row_span.unwrap_or(1.0) == 1.0
+        && cell.grid_start.is_none()
+        && cell.no_wrap != Some(true)
+        && cell.text_direction.is_none()
+}
+
+fn wrapping_text(block: &LayoutBlock) -> bool {
+    matches!(block, LayoutBlock::Paragraph(p) if p.runs.iter().all(|run|
+        matches!(run, Run::Text(_) | Run::LineBreak(_))))
+}
+
+pub(crate) fn shrinkable_text_grid(table: &TableBlock) -> bool {
+    table
+        .layout_mode
+        .as_deref()
+        .or(table.table_layout.as_deref())
+        == Some("autofit")
+        && nested_table_width(table).is_some()
+        && table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| simple_cell(cell) && cell.blocks.iter().all(wrapping_text))
+}
+
+/// Column widths that bring a nested table down to `limit`, or as near as its words allow: resolved
+/// again for that width when the content is known, otherwise scaled.
+pub(crate) fn narrow_nested_columns(
+    table: &TableBlock,
+    widths: &[f64],
+    limit: f64,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
+) -> Option<Vec<f64>> {
+    if !shrinkable_text_grid(table) || table.rows.iter().any(|row| row.cells.len() != widths.len())
+    {
+        return None;
+    }
+    let total: f64 = widths.iter().sum();
+    if !has_unknown_content_widths(table, content_widths) {
+        let (minimums, ..) = autofit_content_widths(
+            table,
+            limit,
+            widths.len(),
+            Some(limit),
+            content_widths,
+            false,
+        );
+        let limit = limit.max(minimums.iter().sum());
+        return (limit < total)
+            .then(|| {
+                autofit_column_widths(
+                    table,
+                    limit,
+                    widths.len(),
+                    Some(limit),
+                    content_widths,
+                    false,
+                )
+            })
+            .flatten();
+    }
+    let scale = limit / total;
+    let scaled: Vec<f64> = widths.iter().map(|width| width * scale).collect();
+    table
+        .rows
+        .iter()
+        .all(|row| {
+            row.cells
+                .iter()
+                .zip(&scaled)
+                .all(|(cell, width)| *width > crate::measure_blocks::cell_horizontal_padding(cell))
+        })
+        .then_some(scaled)
+}
+
+/// Column widths for a table whose cells hold tables with a width of their own: the width such a
+/// table asks for gives way before the text and pictures in the other cells do.
+fn fit_nested_columns(
+    table: &TableBlock,
+    minimums: &[f64],
+    target: f64,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
+    keep: usize,
+) -> Option<Vec<f64>> {
+    if !has_absolute_nested_table(table) {
+        return None;
+    }
+    let mut floors = vec![0.0_f64; minimums.len()];
+    for (row_index, row) in table.rows.iter().enumerate() {
+        if row.cells.len() != floors.len() {
+            return None;
+        }
+        for (index, (floor, cell)) in floors.iter_mut().zip(&row.cells).enumerate() {
+            if !simple_cell(cell) {
+                return None;
+            }
+            let padding = cell.padding.as_ref()?;
+            let padding = padding.left + padding.right;
+            let measured = content_widths
+                .and_then(|rows| rows.get(row_index))
+                .and_then(|cells| cells.get(index))
+                .copied()
+                .flatten();
+            let mut required = padding;
+            if let Some((_, _, minimums)) = measured {
+                required = required.max(minimums[keep]);
+            } else {
+                for block in &cell.blocks {
+                    match block {
+                        LayoutBlock::Table(inner) if shrinkable_text_grid(inner) => (),
+                        LayoutBlock::Image(image) if image.anchor.is_none() => {
+                            required = required.max(image.width + padding);
+                        }
+                        block if wrapping_text(block) => {
+                            required = required.max(cell.min_content_width.unwrap_or(0.0));
+                        }
+                        _ => required = required.max(cell.min_content_width?),
+                    }
+                }
+            }
+            *floor = floor.max(required);
+        }
+    }
+    let reserved: f64 = floors.iter().sum();
+    let flexible = minimums.iter().sum::<f64>() - reserved;
+    if target < reserved
+        || flexible <= 0.0
+        || minimums
+            .iter()
+            .zip(&floors)
+            .any(|(width, floor)| width < floor)
+    {
+        return None;
+    }
+    let share = (target - reserved) / flexible;
+    Some(
+        minimums
+            .iter()
+            .zip(floors)
+            .map(|(width, floor)| floor + (width - floor) * share)
+            .collect(),
+    )
+}
+
 fn autofit_column_widths(
     table_block: &TableBlock,
     content_width: f64,
     col_count: usize,
     explicit_width_px: Option<f64>,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
     nowrap_base_minimums: bool,
 ) -> Option<Vec<f64>> {
     let budget = table_width_budget(table_block, content_width);
@@ -872,6 +1053,11 @@ fn autofit_column_widths(
         })),
     );
     if target < min_total {
+        if let Some(widths) = (0..2).find_map(|keep| {
+            fit_nested_columns(table_block, &minimums, target, content_widths, keep)
+        }) {
+            return Some(widths);
+        }
         let scale = target / min_total;
         let widths: Vec<f64> = minimums.into_iter().map(|width| width * scale).collect();
         for grid_cell in resolve_cell_grid(table_block) {
@@ -1108,7 +1294,7 @@ pub(crate) fn widen_columns_to_minimums(widths: &mut [f64], minimums: &[f64]) ->
 
 /// Shortfall below which a column is not widened: the line filler's own
 /// rounding slack, not a word that fails to fit.
-const WIDEN_TOLERANCE_PX: f64 = 0.001;
+pub(crate) const WIDEN_TOLERANCE_PX: f64 = 0.001;
 
 /// Resolves per-column pixel widths from the table's grid metadata and width
 /// budget, per the module's three algorithms. Measures no cell content.
@@ -1269,14 +1455,14 @@ fn legacy_table_column_widths(
 pub(crate) fn resolve_table_column_widths_with_content(
     table_block: &TableBlock,
     content_width: f64,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
 ) -> Vec<f64> {
     resolve_content_fitted_column_widths(table_block, content_width, content_widths).0
 }
 
 pub(crate) fn has_unknown_content_widths(
     table_block: &TableBlock,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
 ) -> bool {
     table_block.rows.iter().enumerate().any(|(row_index, row)| {
         row.cells.iter().enumerate().any(|(cell_index, cell)| {
@@ -1296,7 +1482,7 @@ pub(crate) fn has_unknown_content_widths(
 pub(crate) fn resolve_content_fitted_column_widths(
     table_block: &TableBlock,
     content_width: f64,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
 ) -> (Vec<f64>, bool) {
     resolve_content_fitted_column_widths_with_percentage_basis(
         table_block,
@@ -1310,7 +1496,7 @@ pub(crate) fn resolve_content_fitted_column_widths_with_percentage_basis(
     table_block: &TableBlock,
     content_width: f64,
     percentage_basis: f64,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
 ) -> (Vec<f64>, bool) {
     let (mut widths, fitted) =
         resolve_base_column_widths(table_block, content_width, percentage_basis, content_widths);
@@ -1484,7 +1670,7 @@ fn resolve_base_column_widths(
     table_block: &TableBlock,
     content_width: f64,
     percentage_basis: f64,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
 ) -> (Vec<f64>, bool) {
     resolve_base_column_widths_with_nowrap_minimums(
         table_block,
@@ -1499,7 +1685,7 @@ fn resolve_base_column_widths_with_nowrap_minimums(
     table_block: &TableBlock,
     content_width: f64,
     percentage_basis: f64,
-    content_widths: Option<&[Vec<Option<(f64, f64)>>]>,
+    content_widths: Option<&[Vec<Option<CellWidths>>]>,
     nowrap_base_minimums: bool,
 ) -> (Vec<f64>, bool) {
     if has_unknown_content_widths(table_block, content_widths) {
@@ -1622,6 +1808,29 @@ mod tests {
             "columnWidths": column_widths,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn nested_table_overhang_is_its_own_margins_up_to_mode_14() {
+        let mut table = table_with_column_widths(vec![100.0]);
+        table.width_type = Some("dxa".into());
+        table.width = Some(1500.0);
+        table.cell_margin_left = Some(2.0);
+        table.cell_margin_right = Some(4.0);
+        assert_eq!(nested_table_width(&table), Some(100.0));
+        table.compatibility_mode = Some(14);
+        assert_eq!(nested_table_overhang(&table, 10.0), 6.0);
+        assert_eq!(nested_table_overhang(&table, 1.0), 3.0);
+        table.justification = Some("center".into());
+        assert_eq!(nested_table_overhang(&table, 10.0), 0.0);
+        table.justification = None;
+        table.compatibility_mode = Some(15);
+        assert_eq!(nested_table_overhang(&table, 10.0), 0.0);
+        table.indent = Some(10.0);
+        assert!(nested_table_width(&table).is_none());
+        table.indent = None;
+        table.width_type = Some("pct".into());
+        assert!(nested_table_width(&table).is_none());
     }
 
     #[test]
@@ -2043,7 +2252,7 @@ mod tests {
         let measured: Vec<_> = table
             .rows
             .iter()
-            .map(|row| vec![Some((10.0, 10.0)); row.cells.len()])
+            .map(|row| vec![Some((10.0, 10.0, [10.0; 2])); row.cells.len()])
             .collect();
         let unknown = resolve_table_column_widths(table, 624.0);
         let known = resolve_table_column_widths_with_content(table, 624.0, Some(&measured));
@@ -2168,7 +2377,10 @@ mod tests {
         table.rows[0].cells.remove(1);
         table.rows[0].cells[0].col_span = Some(2.0);
         table.rows[0].cells[0].width_value = Some(6000.0);
-        let measured = vec![vec![Some((10.0, 10.0))], vec![Some((10.0, 10.0)); 2]];
+        let measured = vec![
+            vec![Some((10.0, 10.0, [10.0; 2]))],
+            vec![Some((10.0, 10.0, [10.0; 2])); 2],
+        ];
         assert_eq!(recover_fixed_grid(&table), None);
         assert_eq!(
             resolve_table_column_widths_with_content(&table, 624.0, Some(&measured)),
@@ -2195,7 +2407,7 @@ mod tests {
         table.width = Some(9000.0);
         assert_eq!(recover_fixed_grid(&table), None);
         assert_eq!(resolve_table_column_widths(&table, 624.0), vec![300.0; 2]);
-        let measured = vec![vec![Some((10.0, 10.0)); 2]; 2];
+        let measured = vec![vec![Some((10.0, 10.0, [10.0; 2])); 2]; 2];
         assert_eq!(
             resolve_table_column_widths_with_content(&table, 600.0, Some(&measured)),
             vec![100.0, 300.0]
@@ -2294,7 +2506,7 @@ mod tests {
     #[test]
     fn sub_twip_widths_keep_even_columns() {
         let table = fixed_table_without_grid(9000.0, 1e-305, 1e-305);
-        let measured = vec![vec![Some((10.0, 10.0)); 2]];
+        let measured = vec![vec![Some((10.0, 10.0, [10.0; 2])); 2]];
         assert_eq!(recover_fixed_grid(&table), None);
         assert_eq!(resolve_table_column_widths(&table, 624.0), vec![300.0; 2]);
         assert_eq!(
@@ -2332,7 +2544,7 @@ mod tests {
                 value: Some(3000.0),
             });
         }
-        let measured = vec![vec![Some((10.0, 10.0)); 2]; 2];
+        let measured = vec![vec![Some((10.0, 10.0, [10.0; 2])); 2]; 2];
         assert_eq!(recover_fixed_grid(&table), None);
         assert_eq!(resolve_table_column_widths(&table, 600.0), vec![200.0; 2]);
         assert_eq!(
@@ -2366,7 +2578,7 @@ mod tests {
         let mut row = table.rows[0].clone();
         row.cells.remove(0);
         table.rows.resize(3, row);
-        let measured = vec![vec![Some((10.0, 10.0)); 2]; 3];
+        let measured = vec![vec![Some((10.0, 10.0, [10.0; 2])); 2]; 3];
         for (content, expected) in [
             (None, [300.0, 300.0]),
             (Some(measured.as_slice()), [200.0, 400.0]),
@@ -2415,7 +2627,10 @@ mod tests {
             ]
         }))
         .unwrap();
-        let measured = vec![vec![Some((10.0, 10.0))], vec![Some((10.0, 10.0)); 3]];
+        let measured = vec![
+            vec![Some((10.0, 10.0, [10.0; 2]))],
+            vec![Some((10.0, 10.0, [10.0; 2])); 3],
+        ];
         assert_eq!(
             resolve_content_fitted_column_widths(&table, 390.0, Some(&measured)),
             (vec![100.0, 130.0, 130.0], true)
@@ -2441,7 +2656,10 @@ mod tests {
             ]
         }))
         .unwrap();
-        let measured = vec![vec![Some((10.0, 10.0))], vec![Some((10.0, 10.0)); 2]];
+        let measured = vec![
+            vec![Some((10.0, 10.0, [10.0; 2]))],
+            vec![Some((10.0, 10.0, [10.0; 2])); 2],
+        ];
         assert_eq!(
             resolve_content_fitted_column_widths(&table, 624.0, Some(&measured)),
             (vec![150.0, 450.0], true)
@@ -2486,8 +2704,12 @@ mod tests {
                     vec![148.0, 72.0, 140.0]
                 );
                 let measured = vec![
-                    vec![Some((10.0, 10.0)), Some((10.0, 10.0))],
-                    vec![Some((10.0, 10.0)), Some((10.0, 10.0)), Some((10.0, 10.0))],
+                    vec![Some((10.0, 10.0, [10.0; 2])), Some((10.0, 10.0, [10.0; 2]))],
+                    vec![
+                        Some((10.0, 10.0, [10.0; 2])),
+                        Some((10.0, 10.0, [10.0; 2])),
+                        Some((10.0, 10.0, [10.0; 2])),
+                    ],
                 ];
                 assert_eq!(
                     resolve_table_column_widths_with_content(&table, 390.0, Some(&measured)),
@@ -2545,7 +2767,7 @@ mod tests {
                 ]}]
             }))
             .unwrap();
-            let content = vec![vec![Some((20.0, 30.0))]];
+            let content = vec![vec![Some((20.0, 30.0, [20.0; 2]))]];
             assert_eq!(
                 resolve_content_fitted_column_widths(&block, 600.0, Some(&content)),
                 (vec![100.0], true)
@@ -2661,7 +2883,7 @@ mod tests {
 
     #[test]
     fn autofit_unknown_widths_use_main_metadata_and_report_unfitted() {
-        let content = vec![vec![None], vec![Some((3.5547, 3.5547))]];
+        let content = vec![vec![None], vec![Some((3.5547, 3.5547, [3.5547; 2]))]];
         for (preferred, expected) in [
             (json!({"value": 2500, "type": "pct"}), 300.0),
             (json!({"value": 1500, "type": "dxa"}), 100.0),
@@ -2941,7 +3163,10 @@ mod tests {
             ]}]
         }))
         .unwrap();
-        let content = vec![vec![Some((15.1016, 15.1016)), Some((1510.16, 1510.16))]];
+        let content = vec![vec![
+            Some((15.1016, 15.1016, [15.1016; 2])),
+            Some((1510.16, 1510.16, [1510.16; 2])),
+        ]];
         assert_eq!(
             resolve_table_column_widths_with_content(&block, 600.0, Some(&content)),
             vec![300.0, 300.0]
@@ -2986,9 +3211,10 @@ mod tests {
             defaults: json!({"fontFamily": "Arial", "fontSize": 12}),
             ..MeasurementConfig::default()
         };
-        let content = vec![vec![crate::typed_measure::intrinsic_widths(
-            paragraph, 600.0, &config,
-        )]];
+        let content = vec![vec![
+            crate::typed_measure::intrinsic_widths(paragraph, 600.0, &config)
+                .map(|(minimum, maximum)| (minimum, maximum, [minimum; 2])),
+        ]];
         assert_eq!(content, vec![vec![None]]);
         assert_eq!(
             resolve_table_column_widths_with_content(child, 600.0, Some(&content)),
@@ -3119,7 +3345,10 @@ mod tests {
             ]}]
         }))
         .unwrap();
-        let content = vec![vec![Some((36.0, 36.0)), Some((36.0, 36.0))]];
+        let content = vec![vec![
+            Some((36.0, 36.0, [36.0; 2])),
+            Some((36.0, 36.0, [36.0; 2])),
+        ]];
         for legacy in [false, true] {
             if legacy {
                 for cell in &mut block.rows[0].cells {
@@ -3179,7 +3408,10 @@ mod tests {
             ]}]
         }))
         .unwrap();
-        let content = vec![vec![Some((36.4675, 36.4675)), Some((72.935, 72.935))]];
+        let content = vec![vec![
+            Some((36.4675, 36.4675, [36.4675; 2])),
+            Some((72.935, 72.935, [72.935; 2])),
+        ]];
         for legacy in [false, true] {
             if legacy {
                 for cell in &mut block.rows[0].cells {
@@ -3209,7 +3441,10 @@ mod tests {
             ]}]
         }))
         .unwrap();
-        let content = vec![vec![Some((36.4675, 36.4675)), Some((72.935, 72.935))]];
+        let content = vec![vec![
+            Some((36.4675, 36.4675, [36.4675; 2])),
+            Some((72.935, 72.935, [72.935; 2])),
+        ]];
         for legacy in [false, true] {
             if legacy {
                 for cell in &mut block.rows[0].cells {
@@ -3352,7 +3587,7 @@ mod tests {
 
     #[test]
     fn autofit_table_keeps_explicit_dxa_width_wider_than_text_area() {
-        let content = vec![vec![Some((20.0, 100.0)); 2]];
+        let content = vec![vec![Some((20.0, 100.0, [20.0; 2])); 2]];
         for indent in [0.0, 100.0] {
             let block = autofit_table_with_width(13500.0, "dxa", indent);
             assert_eq!(
@@ -3366,7 +3601,7 @@ mod tests {
     #[test]
     fn autofit_table_with_unknown_content_keeps_explicit_dxa_width_wider_than_text_area() {
         let block = autofit_table_with_width(13500.0, "dxa", 0.0);
-        let content = vec![vec![None, Some((20.0, 100.0))]];
+        let content = vec![vec![None, Some((20.0, 100.0, [20.0; 2]))]];
         assert_eq!(
             resolve_content_fitted_column_widths(&block, 600.0, Some(&content)),
             (vec![450.0, 450.0], false)
@@ -3376,7 +3611,7 @@ mod tests {
     #[test]
     fn autofit_table_shrinks_stated_cells_to_explicit_dxa_width_narrower_than_text_area() {
         let block = autofit_table_with_width(7500.0, "dxa", 0.0);
-        let content = vec![vec![Some((20.0, 100.0)); 2]];
+        let content = vec![vec![Some((20.0, 100.0, [20.0; 2])); 2]];
         assert_eq!(
             resolve_content_fitted_column_widths(&block, 600.0, Some(&content)),
             (vec![250.0, 250.0], true)
@@ -3385,7 +3620,7 @@ mod tests {
 
     #[test]
     fn autofit_table_clamps_pct_width_to_text_area_and_lets_auto_width_follow_stated_cells() {
-        let content = vec![vec![Some((20.0, 100.0)); 2]];
+        let content = vec![vec![Some((20.0, 100.0, [20.0; 2])); 2]];
         for (value, width_type, expected) in [
             (7500.0, "pct", vec![300.0, 300.0]),
             (0.0, "auto", vec![450.0, 450.0]),
