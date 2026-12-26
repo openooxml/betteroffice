@@ -456,3 +456,73 @@ fn an_empty_formula_does_not_block_a_row_insert() {
     .unwrap();
     assert_eq!(value(&workbook, "A4"), number(5.0));
 }
+
+/// [`book`] with six amounts, 1 to 6, on `Data` and with `part` for its table.
+fn book_with_table(part: &str) -> Vec<u8> {
+    let rows = (2..8)
+        .map(|row| {
+            format!(
+                r#"<row r="{row}"><c r="A{row}"><v>{}</v></c></row>"#,
+                row - 1
+            )
+        })
+        .collect::<String>();
+    let header = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Amt</t></is></c></row>"#;
+    let mut parts = ooxml_opc::unzip_parts(&book()).unwrap();
+    for (name, bytes) in &mut parts {
+        match name.as_str() {
+            "xl/worksheets/sheet2.xml" => {
+                *bytes = worksheet(&format!("{header}{rows}"), TABLE_PART).into_bytes();
+            }
+            "xl/tables/table1.xml" => *bytes = part.as_bytes().to_vec(),
+            _ => {}
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+fn table_part(bytes: &[u8]) -> String {
+    let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+    let (_, part) = parts
+        .into_iter()
+        .find(|(name, _)| name == "xl/tables/table1.xml")
+        .unwrap();
+    String::from_utf8(part).unwrap()
+}
+
+/// A sort covers fewer rows than its table once rows were added below it.
+#[test]
+fn a_sort_range_keeps_its_own_rows() {
+    let sheet = SheetId(1);
+    let delete = |at, count| Op::DeleteRows { sheet, at, count };
+    let insert = |at, count| Op::InsertRows { sheet, at, count };
+    let sorted = |range: &str, sort: &str| {
+        table(1, "Amounts", range, "Amt").replace(
+            "<tableColumns",
+            &format!(r#"<autoFilter ref="{range}"/>{sort}<tableColumns"#),
+        )
+    };
+    let sort = |range: &str| {
+        format!(r#"<sortState ref="{range}"><sortCondition ref="{range}"/></sortState>"#)
+    };
+    for (op, range, expected) in [
+        (delete(4, 1), "A1:A6", sort("A3:A4")),
+        (delete(6, 1), "A1:A6", sort("A3:A4")),
+        (delete(1, 1), "A1:A6", sort("A2:A3")),
+        (delete(2, 1), "A1:A6", sort("A3")),
+        (delete(2, 2), "A1:A5", String::new()),
+        (insert(5, 1), "A1:A8", sort("A3:A4")),
+        (insert(3, 1), "A1:A8", sort("A3:A5")),
+        (insert(1, 1), "A1:A8", sort("A4:A5")),
+        (insert(0, 2), "A3:A9", sort("A5:A6")),
+    ] {
+        let source = sorted("A1:A7", &sort("A3:A4"));
+        let mut workbook = Workbook::open(&book_with_table(&source)).unwrap();
+        edit(&mut workbook, op.clone()).unwrap();
+        let saved = table_part(&workbook.save().unwrap());
+        assert_eq!(saved, sorted(range, &expected), "{op:?}");
+        workbook.undo(CalculationOptions::default()).unwrap();
+        let undone = table_part(&workbook.save().unwrap());
+        assert_eq!(undone, source, "undo of {op:?}");
+    }
+}
