@@ -60,11 +60,36 @@ Install `@betteroffice/fonts-intl` for additional international script coverage.
 `@betteroffice/fonts` is a dependency of the DOCX, XLSX and PPTX packages;
 `@betteroffice/fonts-cjk` and `@betteroffice/fonts-intl` are optional: install them explicitly to load those packs locally.
 
-For missing packs, `fonts.configureFontCdn({ baseUrl: "https://assets.example/fonts/" })`
-enables a fallback at `<base>/<pack>/<version>/<file>`. Installed packs take priority;
-base Latin and the decoder stay in the package. CDN loading is off by default.
-`timeoutMs` defaults to `30000`; `baseUrl: false` disables the fallback.
-Configure it before opening worker sessions.
+### Font requests to other hosts
+
+The base Latin faces and the decoder come with `@betteroffice/fonts`, and installed packs are served
+with your app's own assets. Two features ask another host by default, both only on browser pages:
+
+| Format | Host | When |
+| --- | --- | --- |
+| Documents, presentations and spreadsheets | `cdn.jsdelivr.net` | The text needs a font pack that is not installed, usually `@betteroffice/fonts-cjk` or `@betteroffice/fonts-intl`. |
+| Spreadsheets, in the editor and the viewer | `fonts.bunny.net` | The sheet uses a common Office font or style that no bundled face covers, such as Garamond, and the visitor does not have it installed. |
+
+These requests are sent without cookies and without a referrer, and they contain no document text. The
+host sees what every browser request carries, such as the IP address and the user agent. The requested
+files also show which fonts and which ranges of characters the text uses, and text that is typed or
+shown later can cause further requests. Turn both off before the first editor mounts or any font
+preparation starts:
+
+```ts
+import { configureFontCdn } from "@betteroffice/fonts";
+
+configureFontCdn({ baseUrl: false, remote: "off" });
+```
+
+A `remoteFonts` prop, `fontSource="google"` and `@betteroffice/fonts/cdn` override this setting.
+
+To replace jsDelivr with your own host, pass `baseUrl: "https://assets.example/fonts/"`; missing packs
+then load from `<base>/<pack>/<version>/<file>`, where `<version>` is the one in the pack's
+`assets/manifest.json`, and `timeoutMs` defaults to `30000`. Set `remote` too: a call without it leaves
+the spreadsheet requests to Bunny Fonts on. Outside a browser, missing packs
+are not downloaded unless you set a `baseUrl`. See [Font network access](./fonts#font-network-access)
+for each editor's options.
 
 For headless PPTX (`openPresentation`), pass the faces in `fonts` and
 `fallbackFonts`; `loadBundledFontBytes` from `@betteroffice/fonts` returns a
