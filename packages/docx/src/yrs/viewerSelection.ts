@@ -192,12 +192,7 @@ export function resolveSelectionText(
   if (startCell && endCell && sameTable(startCell, endCell)) {
     const table = tableEmbed(index, startCell.story, startCell.tableIndex);
     if (!table) return null;
-    const text = tablePlainText(reader, table, {
-      top: Math.min(startCell.row, endCell.row),
-      bottom: Math.max(startCell.row, endCell.row),
-      left: Math.min(startCell.column, endCell.column),
-      right: Math.max(startCell.column, endCell.column),
-    }).join('\n');
+    const text = tablePlainText(reader, table, { anchor: startCell, head: endCell }).join('\n');
     return { text, range: null };
   }
   const startOffset = rootStoryOffset(index, rootStory, start, from, 'start');

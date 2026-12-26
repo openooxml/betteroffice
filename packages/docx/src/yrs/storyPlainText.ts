@@ -92,17 +92,31 @@ function cellPlainText(reader: PlainTextReader, story: string): string {
   return /[\t\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-/** Tab-separated rows, without grid padding for oversized blocks. @internal */
+/** Tab-separated rows of the table, or of the cells `range` takes in; no grid padding for oversized blocks. @internal */
 export function tablePlainText(
   reader: PlainTextReader,
   payload: TablePayload,
-  range?: { top: number; bottom: number; left: number; right: number }
+  range?: YrsTableRange
 ): string[] {
   const { anchors, columns } = tableAnchors(payload);
-  const top = range?.top ?? 0;
-  const bottom = range?.bottom ?? payload.rows.length - 1;
-  const left = range?.left ?? 0;
-  const right = range?.right ?? columns - 1;
+  let top = 0;
+  let bottom = payload.rows.length - 1;
+  let left = 0;
+  let right = columns - 1;
+  if (range) {
+    const { anchor, head } = range;
+    top = Math.min(anchor.row, head.row);
+    bottom = Math.max(anchor.row, head.row);
+    left = Math.min(anchor.column, head.column);
+    right = Math.max(anchor.column, head.column);
+    // Only to where a cell starts: a merged cell's text is written once, so its span needs no more tabs.
+    for (const cell of cellsInRange(anchors, range)) {
+      top = Math.min(top, cell.row);
+      bottom = Math.max(bottom, cell.row);
+      left = Math.min(left, cell.column);
+      right = Math.max(right, cell.column);
+    }
+  }
   const lines: string[] = [];
   if ((bottom - top + 1) * (right - left + 1) > PLAIN_TEXT_SLOT_LIMIT) {
     let index = 0;

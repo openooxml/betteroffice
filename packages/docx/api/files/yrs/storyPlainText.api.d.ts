@@ -30,13 +30,8 @@ export interface TableCellAnchor {
 }
 /** Plain text of one non-table embed; tables use {@link tablePlainText}. @internal */
 export declare function embedPlainText(reader: PlainTextReader, kind: string, payload: Record<string, unknown>): string;
-/** Tab-separated rows, without grid padding for oversized blocks. @internal */
-export declare function tablePlainText(reader: PlainTextReader, payload: TablePayload, range?: {
-    top: number;
-    bottom: number;
-    left: number;
-    right: number;
-}): string[];
+/** Tab-separated rows of the table, or of the cells `range` takes in; no grid padding for oversized blocks. @internal */
+export declare function tablePlainText(reader: PlainTextReader, payload: TablePayload, range?: YrsTableRange): string[];
 /** Plain text of story units `[from, to)`: paragraphs end in newlines, tables become tab-separated rows. @internal */
 export declare function storyPlainText(reader: PlainTextReader, story: string, from?: number, to?: number): string;
 export declare function tableRowGrid(trPr?: Record<string, unknown>): {
