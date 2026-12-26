@@ -524,6 +524,7 @@ export function PptxEditorContent({
   const [textBoxPreview, setTextBoxPreview] = useState<TextBoxPreview | null>(null);
   const [textStyle, setTextStyle, textStyleRef] = useSyncedState(initialStyle);
   const colorCaret = useRef<PptxTextSelection | null>(null);
+  const fontCaret = useRef<PptxTextSelection | null>(null);
   const [zoom, setZoom, zoomRef] = useSyncedState<PptxZoom>(initialPptxZoom(initialZoom));
   const [activeTool, setActiveTool, activeToolRef] = useSyncedState<PptxEditorTool>('select');
   const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
@@ -1459,6 +1460,7 @@ export function PptxEditorContent({
   useEffect(() => {
     const handle = handleRef.current;
     colorCaret.current = null;
+    fontCaret.current = null;
     if (!handle || !selection) return;
     try {
       const current = modelRef.current;
@@ -2320,11 +2322,13 @@ export function PptxEditorContent({
       if (input.key === 'Enter' || isCharacter(input)) {
         const text = input.key === 'Enter' ? '\n' : input.key;
         const style = insertionStyle(textStyleRef.current);
-        const chosen = colorCaret.current;
-        const colorChosen = chosen !== null && chosen === selectionRef.current &&
+        const chosenAt = (chosen: PptxTextSelection | null) =>
+          chosen !== null && chosen === selectionRef.current &&
           chosen.storyId === selection.storyId && chosen.focus === start && start === end;
-        if (!backend && (start !== end || (colorChosen && text !== '\n'))) {
-          presentationReplaceText(handle, selection.storyId, start, end, text, style, colorChosen);
+        const colorChosen = chosenAt(colorCaret.current);
+        const fontChosen = chosenAt(fontCaret.current);
+        if (!backend && (start !== end || ((colorChosen || fontChosen) && text !== '\n'))) {
+          presentationReplaceText(handle, selection.storyId, start, end, text, style, colorChosen, fontChosen);
         } else {
           if (start !== end) handle.deleteText(selection.storyId, start, end);
           if (text === '\n') handle.insertParagraphBreak(selection.storyId, start);
@@ -2363,6 +2367,7 @@ export function PptxEditorContent({
     if (selection) {
       if (selection.anchor === selection.focus) {
         if (patch.color !== undefined) colorCaret.current = selection;
+        if (patch.fontFamily !== undefined) fontCaret.current = selection;
         return true;
       }
       handle.formatText(

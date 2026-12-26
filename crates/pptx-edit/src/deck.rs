@@ -87,14 +87,28 @@ pub(crate) struct DeckMetadata {
 }
 
 pub(crate) fn seed_doc(doc: &Doc, package: &PptxPackage, fingerprint: &str) -> EditResult<()> {
-    seed_with_links(doc, package, fingerprint, true)
+    seed_with_marks(doc, package, fingerprint, SeedMarks::ALL)
 }
 
-pub(crate) fn seed_with_links(
+/// The run marks a seed writes; older seeds had none.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SeedMarks {
+    pub links: bool,
+    pub theme_colors: bool,
+}
+
+impl SeedMarks {
+    const ALL: Self = Self {
+        links: true,
+        theme_colors: true,
+    };
+}
+
+pub(crate) fn seed_with_marks(
     doc: &Doc,
     package: &PptxPackage,
     fingerprint: &str,
-    links: bool,
+    marks: SeedMarks,
 ) -> EditResult<()> {
     let package = package_for_seed(package);
     let package_json =
@@ -151,7 +165,7 @@ pub(crate) fn seed_with_links(
                 &shape_index.to_string(),
                 shape,
                 Some(&theme),
-                links,
+                marks,
             )?;
             shape_order.push_back(&mut txn, shape_id.as_str());
         }
@@ -265,7 +279,7 @@ fn seed_shape(
     path: &str,
     shape: &ShapeNode,
     theme: Option<&Theme>,
-    links: bool,
+    marks: SeedMarks,
 ) -> EditResult<String> {
     let shape_id = seeded_shape_id(slide_id, path);
     let shape_map = shapes.insert(txn, shape_id.as_str(), MapPrelim::default());
@@ -317,7 +331,7 @@ fn seed_shape(
             insert_json(&shape_map, txn, "outlineJson", shape.outline.as_ref())?;
             if let Some(body) = &shape.text {
                 let story_id = format!("story:{shape_id}:0");
-                seed_story(stories, txn, &story_id, body, theme, links)?;
+                seed_story(stories, txn, &story_id, body, theme, marks)?;
                 text_story_ids.push(story_id);
             }
         }
@@ -344,7 +358,7 @@ fn seed_shape(
                 for (row_index, row) in table.rows.iter().enumerate() {
                     for (cell_index, cell) in row.cells.iter().enumerate() {
                         let story_id = format!("story:{shape_id}:table:{row_index}:{cell_index}");
-                        seed_story(stories, txn, &story_id, &cell.text, theme, links)?;
+                        seed_story(stories, txn, &story_id, &cell.text, theme, marks)?;
                         text_story_ids.push(story_id);
                     }
                 }
@@ -362,7 +376,7 @@ fn seed_shape(
                     &seeded_child_path(path, child_index),
                     child,
                     theme,
-                    links,
+                    marks,
                 )?);
             }
         }
@@ -3320,6 +3334,11 @@ const PRESET_PATTERN_VALUES: [&str; 54] = [
     "trellis",
     "zigZag",
 ];
+
+/// Whether `color` is a theme colour the writer can serialize.
+pub(crate) fn valid_scheme_color(color: &ColorValue) -> bool {
+    color.rgb.is_none() && color.auto.is_none() && validate_background_color(color).is_ok()
+}
 
 fn validate_background_color(color: &ColorValue) -> EditResult<()> {
     if let Some(rgb) = &color.rgb {

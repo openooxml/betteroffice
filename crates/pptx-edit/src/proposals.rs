@@ -4,7 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use yrs::{ReadTxn, Transact};
 
-use crate::save::{EastAsianFonts, collect_run_data};
+use crate::save::{SessionRunData, collect_run_data};
 use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
@@ -413,9 +413,9 @@ impl DeckSession {
             refs,
             resolved,
         } = self.preview_edits(&request.edits, false)?;
-        let faces = changed_faces(
-            &collect_run_data(self, &before)?.0,
-            &collect_run_data(&session, &snapshot)?.0,
+        let faces = changed_looks(
+            &collect_run_data(self, &before)?,
+            &collect_run_data(&session, &snapshot)?,
         );
         let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         let mut store = self.proposals.borrow_mut();
@@ -483,9 +483,9 @@ impl DeckSession {
             resolved,
         } = self.preview_edits(&proposal.edits, true)?;
         proposal.stale_targets = self.proposal_stale_targets(&before, &proposal);
-        let faces = changed_faces(
-            &collect_run_data(self, &before)?.0,
-            &collect_run_data(&session, &snapshot)?.0,
+        let faces = changed_looks(
+            &collect_run_data(self, &before)?,
+            &collect_run_data(&session, &snapshot)?,
         );
         proposal.changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         proposal.refs = refs;
@@ -586,7 +586,7 @@ impl DeckSession {
         } = self.preview_edits(&proposal.edits, force)?;
         let old = collect_run_data(self, &before)?;
         let new = collect_run_data(&preview, &snapshot)?;
-        let faces = changed_faces(&old.0, &new.0);
+        let faces = changed_looks(&old, &new);
         let applied = before != snapshot || old != new;
         let changes = changes_for(&before, &snapshot, &resolved, &faces)?;
         if applied {
@@ -1380,11 +1380,15 @@ fn capture(
     }
 }
 
-/// Stories whose East Asian faces differ on the stage; snapshots leave those out.
-fn changed_faces(old: &EastAsianFonts, new: &EastAsianFonts) -> BTreeSet<String> {
-    let stories = old.keys().chain(new.keys());
-    stories
-        .filter(|story| old.get(*story) != new.get(*story))
+/// Stories whose East Asian faces or fixed colours differ on the stage; snapshots leave those out.
+fn changed_looks(old: &SessionRunData, new: &SessionRunData) -> BTreeSet<String> {
+    let faces = old.0.keys().chain(new.0.keys());
+    let colors = old.2.keys().chain(new.2.keys());
+    faces
+        .chain(colors)
+        .filter(|story| {
+            old.0.get(*story) != new.0.get(*story) || old.2.get(*story) != new.2.get(*story)
+        })
         .cloned()
         .collect()
 }

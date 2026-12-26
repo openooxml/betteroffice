@@ -272,7 +272,11 @@ impl RecoveryCache {
             #[cfg(feature = "test-counters")]
             crate::test_counters::bump(|work| work.replay_seeds += 1);
             let replay = crate::doc_with_client_id(BOOTSTRAP_CLIENT_ID);
-            crate::deck::seed_with_links(&replay, package, "", false)?;
+            let marks = crate::deck::SeedMarks {
+                links: false,
+                theme_colors: crate::theme_links::filled(&doc.transact()),
+            };
+            crate::deck::seed_with_marks(&replay, package, "", marks)?;
             let state = replay.transact().state_vector();
             self.replay = Some((replay, Snapshot::new(state, IdSet::new())));
         }
