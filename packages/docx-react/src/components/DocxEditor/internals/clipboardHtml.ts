@@ -956,7 +956,7 @@ function hasVisibleBodyText(root: Node): boolean {
   return false;
 }
 
-async function clipboardPicture(source: Blob | HTMLImageElement): Promise<DocxClipboardFragment | null> {
+async function clipboardPicture(source: Blob | HTMLImageElement, alt = 'alt' in source ? source.alt : ''): Promise<DocxClipboardFragment | null> {
   const html = 'getAttribute' in source ? source : null;
   const src = html ? html.getAttribute('src')?.trim() ?? '' : await fileData(source as Blob);
   if (!/^data:image\/(png|jpeg);base64,/i.test(src) || src.length > 64 * 1024 * 1024) return null;
@@ -985,9 +985,13 @@ async function clipboardPicture(source: Blob | HTMLImageElement): Promise<DocxCl
   const scale = Math.min(1, 612 / requestedWidth, 792 / requestedHeight);
   const width = Math.max(1, Math.round(requestedWidth * scale));
   const height = Math.max(1, Math.round(requestedHeight * scale));
-  const image = { src, width, height, ...(html?.alt ? { alt: html.alt } : {}) };
-  const fragment = { paragraphs: [{ text: '', inlines: [{ image }] }] };
-  return validClipboardFragment(fragment) ? fragment : null;
+  const image = { src, width, height };
+  const fragment = (alt: string) => ({ paragraphs: [{ text: '', inlines: [{ image: alt.trim() ? { ...image, alt } : image }] }] });
+  return [fragment(alt), fragment('')].find(validClipboardFragment) ?? null;
+}
+
+function embeddedPicture(image: HTMLImageElement): boolean {
+  return /^data:image\/(png|jpeg);base64,/i.test(image.getAttribute('src')?.trim() ?? '');
 }
 
 /** Reads an internal payload or imports supported clipboard HTML. */
@@ -1011,9 +1015,9 @@ export function parseClipboardHtml(html: string, options?: { formatted?: boolean
   if (!body) return null;
   if (options?.onPicture && body.querySelector('img') && !hasVisibleBodyText(body) && !body.querySelector('table')) {
     const images = body.querySelectorAll('img');
-    if (images.length === 1 && /^data:image\/(png|jpeg);base64,/i.test(images[0].getAttribute('src')?.trim() ?? '')) {
+    if (images.length === 1) {
       options.onPicture(images[0]);
-      return null;
+      if (embeddedPicture(images[0])) return null;
     }
   }
   if (options?.formatted === true) {
@@ -1136,7 +1140,7 @@ function parseClipboardBody(body: HTMLElement, formatted: boolean): DocxClipboar
 }
 
 const PICTURE_TYPE = /^image\/(png|jpeg)$/i;
-type ClipboardImage = { type: string; read(): Promise<Blob> };
+type ClipboardImage = { type: string; onlyItem: boolean; read(): Promise<Blob> };
 type ClipboardData = { files: ArrayLike<File | ClipboardImage>; getData(type: string): string };
 
 export function clipboardHasImageFile(data: ClipboardData | null): boolean {
@@ -1163,11 +1167,11 @@ export function clipboardPaste(html: string, files?: ArrayLike<File | ClipboardI
   let picture: HTMLImageElement | undefined;
   const fragment = html ? parseClipboardHtml(html, { formatted, onPicture: image => { picture = image; } }) : null;
   if (fragment) return fragment;
-  if (picture) return clipboardPicture(picture).catch(() => null);
+  if (picture && embeddedPicture(picture)) return clipboardPicture(picture).catch(() => null);
   if (files?.length !== 1) return null;
   const file = files[0];
-  if ('read' in file) return file.read().then(blob => supportedPicture(blob) ? clipboardPicture(blob) : null).catch(() => null);
-  return supportedPicture(file) ? clipboardPicture(file).catch(() => null) : null;
+  if ('read' in file) return file.read().then(blob => supportedPicture(blob) ? clipboardPicture(blob, file.onlyItem ? picture?.alt : '') : null).catch(() => null);
+  return supportedPicture(file) ? clipboardPicture(file, picture?.alt).catch(() => null) : null;
 }
 
 /** The rich content on the system clipboard, read through the async Clipboard API. */
@@ -1177,14 +1181,15 @@ export async function readClipboardFragment(options?: { formatted?: boolean }): 
     const strings = new Map<string, string>();
     let plain: ClipboardItem | undefined;
     let picture: ClipboardImage | undefined;
-    for (const item of await navigator.clipboard.read()) {
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
       for (const type of item.types) {
         if (type === 'text/html' && !strings.has(type)) {
           strings.set(type, await (await item.getType(type)).text());
         } else if (type === 'text/plain') {
           plain ??= item;
         } else if (PICTURE_TYPE.test(type)) {
-          picture ??= { type: type.toLowerCase(), read: () => item.getType(type) };
+          picture ??= { type: type.toLowerCase(), onlyItem: items.length === 1, read: () => item.getType(type) };
         }
       }
     }
