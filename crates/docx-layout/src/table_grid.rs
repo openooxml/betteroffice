@@ -896,8 +896,8 @@ pub(crate) fn shrinkable_text_grid(table: &TableBlock) -> bool {
             .all(|cell| simple_cell(cell) && cell.blocks.iter().all(wrapping_text))
 }
 
-/// Column widths that bring a nested table down to `limit`: resolved again for that width while
-/// every word fits, otherwise scaled.
+/// Column widths that bring a nested table down to `limit`, or as near as its words allow: resolved
+/// again for that width when the content is known, otherwise scaled.
 pub(crate) fn narrow_nested_columns(
     table: &TableBlock,
     widths: &[f64],
@@ -908,19 +908,31 @@ pub(crate) fn narrow_nested_columns(
     {
         return None;
     }
-    if !has_unknown_content_widths(table, content_widths)
-        && let Some(fitted) = autofit_column_widths(
+    let total: f64 = widths.iter().sum();
+    if !has_unknown_content_widths(table, content_widths) {
+        let (minimums, ..) = autofit_content_widths(
             table,
             limit,
             widths.len(),
             Some(limit),
             content_widths,
             false,
-        )
-    {
-        return Some(fitted);
+        );
+        let limit = limit.max(minimums.iter().sum());
+        return (limit < total)
+            .then(|| {
+                autofit_column_widths(
+                    table,
+                    limit,
+                    widths.len(),
+                    Some(limit),
+                    content_widths,
+                    false,
+                )
+            })
+            .flatten();
     }
-    let scale = limit / widths.iter().sum::<f64>();
+    let scale = limit / total;
     let scaled: Vec<f64> = widths.iter().map(|width| width * scale).collect();
     table
         .rows
