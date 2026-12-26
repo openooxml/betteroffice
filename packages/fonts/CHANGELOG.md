@@ -1,5 +1,12 @@
 # @betteroffice/fonts
 
+## 0.6.1
+
+### Patch Changes
+
+- 05000e6: Without Aptos Narrow installed, its text is drawn with a narrow font in Word documents, most pictures of sheets and the WOPI app; the sheet editor needs `remoteFonts: 'off'`. In those documents and pictures, signs the narrow font lacks still come from Liberation Sans.
+  - @betteroffice/fonts-latin@0.6.1
+
 ## 0.6.0
 
 ### Minor Changes
