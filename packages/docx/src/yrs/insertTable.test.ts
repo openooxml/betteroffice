@@ -149,10 +149,7 @@ describe('a table inserted into a document without a bordered table style', () =
       }
       const saved = yrsToDocument(session, parsed);
       expect(onlyTable(saved).formatting).toMatchObject({ styleId: 'Tabela-Siatka' });
-      expect(onlyTable(saved).formatting?.borders).toEqual({
-        top: expect.objectContaining({ style: 'single', size: 4 }),
-        insideH: expect.objectContaining({ style: 'single', size: 4 }),
-      });
+      expect(onlyTable(saved).formatting?.borders).toBeUndefined();
       reopened.seedFromDocx(new Uint8Array(await repackDocx(saved)));
       expect(cells(reopened)).toEqual(shown);
       session.undo();
@@ -160,6 +157,41 @@ describe('a table inserted into a document without a bordered table style', () =
     } finally {
       session.destroy();
       reopened.destroy();
+    }
+  });
+
+  it('draws a Table Grid with other outer than inner borders right after edits at its edges, on screen and saved', async () => {
+    const line = (side: string, color: string) => `<w:${side} w:val="single" w:sz="4" w:color="${color}"/>`;
+    const styles = STYLES.replace('</w:styles>', `<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:tblPr><w:tblBorders>${
+      ['top', 'left', 'bottom', 'right'].map((side) => line(side, 'C00000')).join('')
+    }${line('insideH', '0000C0')}${line('insideV', '0000C0')}</w:tblBorders></w:tblPr></w:style></w:styles>`);
+    const bytes = blankDocx(styles);
+    const parsed = await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false });
+    const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    type Edges = Record<'top' | 'right' | 'bottom' | 'left', { color: string }>;
+    for (const edit of ['deleteRow', 'insertRow', 'insertColumn'] as const) {
+      const session = await createYrsSession({ clientId: 51008 });
+      const reopened = await createYrsSession({ clientId: 51009 });
+      try {
+        session.seedFromDocx(bytes);
+        session.insertTable({ story: 'body', paraId: session.paragraphs('body')[0].paraId, offset: 0 }, 3, 3);
+        if (edit === 'deleteRow') session.deleteRow({ anchor: at, head: at });
+        else if (edit === 'insertRow') session.insertRow(at, 'above');
+        else session.insertColumn(at, 'left');
+        reopened.seedFromDocx(new Uint8Array(await repackDocx(yrsToDocument(session, parsed))));
+        for (const [where, shown] of [['on screen', session], ['saved', reopened]] as const) {
+          const blocks = shown.yrsBlocksForStory('body') as { kind: string; rows: { cells: { borders: Edges }[] }[] }[];
+          const { rows } = blocks.find(({ kind }) => kind === 'table')!;
+          const colors = rows.map(({ cells }) => cells.map(({ borders: { top, right, bottom, left } }) =>
+            [top, right, bottom, left].map(({ color }) => color)));
+          const edge = (outer: boolean) => (outer ? '#C00000' : '#0000C0');
+          expect(colors, `${edit} ${where}`).toEqual(rows.map(({ cells }, row) => cells.map((_, column) =>
+            [row === 0, column === cells.length - 1, row === rows.length - 1, column === 0].map(edge))));
+        }
+      } finally {
+        session.destroy();
+        reopened.destroy();
+      }
     }
   });
 

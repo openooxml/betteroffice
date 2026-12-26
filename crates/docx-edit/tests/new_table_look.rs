@@ -368,3 +368,55 @@ fn the_name_table_grid_counts_in_any_case_and_with_aliases() {
         assert_eq!(style == "Tabela-Siatka", found, "{name}");
     }
 }
+
+/// Outer borders in red and inner ones in blue, so a cell that comes to an edge changes its own.
+#[test]
+fn a_new_table_draws_its_style_by_position_after_edits_at_its_edges() {
+    let colored = |side: &str| {
+        let color = if side.starts_with("inside") {
+            "0000C0"
+        } else {
+            "C00000"
+        };
+        format!(r#"<w:{side} w:val="single" w:sz="4" w:color="{color}"/>"#)
+    };
+    let mut grid = TABLE_GRID.to_owned();
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        let plain = format!(r#"<w:{side} w:val="single" w:sz="4"/>"#);
+        grid = grid.replace(&plain, &colored(side));
+    }
+    let package = document(&format!("{NORMAL_TABLE}{grid}"), "<w:p/>");
+    let cell = |row, column| CellLoc::new("body", 0, row, column);
+    for edit in 0..6 {
+        let (engine, _) = new_table(&package);
+        let doc = engine.doc();
+        let (rows, columns) = match edit {
+            0 => doc
+                .delete_row(&ctx(), &TableRange::cell(cell(0, 0)))
+                .map(|_| (1, 3)),
+            1 => doc.insert_row(&ctx(), &cell(0, 0), false).map(|_| (3, 3)),
+            2 => doc.insert_row(&ctx(), &cell(1, 0), true).map(|_| (3, 3)),
+            3 => doc
+                .delete_column(&ctx(), &TableRange::cell(cell(0, 0)))
+                .map(|_| (2, 2)),
+            4 => doc
+                .insert_column(&ctx(), &cell(0, 0), false)
+                .map(|_| (2, 4)),
+            _ => doc.insert_column(&ctx(), &cell(0, 2), true).map(|_| (2, 4)),
+        }
+        .unwrap();
+        let expected: Vec<_> = (0..rows * columns)
+            .map(|at| {
+                let (row, column) = (at / columns, at % columns);
+                [
+                    row == 0,
+                    column + 1 == columns,
+                    row + 1 == rows,
+                    column == 0,
+                ]
+                .map(|outer| Some(if outer { "#C00000" } else { "#0000C0" }.to_owned()))
+            })
+            .collect();
+        assert_eq!(borders(&engine), expected, "edit {edit}");
+    }
+}

@@ -829,6 +829,22 @@ impl SourceMetadata {
         Some(id.clone())
     }
 
+    /// The edge the table style `id` draws around every cell, wherever the cell is, if it is the
+    /// same on all sides.
+    pub(crate) fn uniform_table_edge(&self, id: &str) -> Option<Value> {
+        let formatting = json!({ "styleId": id });
+        let (style, borders) = table_style_borders(Some(&formatting), &self.styles);
+        let by_position = array(field(style, "tblStylePr"))
+            .iter()
+            .any(|part| field(field(Some(part), "tcPr"), "borders").is_some());
+        let top = field(borders, "top").filter(|top| !by_position && !top.is_null())?;
+        let sides = ["bottom", "left", "right", "insideH", "insideV"];
+        sides
+            .iter()
+            .all(|side| field(borders, side) == Some(top))
+            .then(|| top.clone())
+    }
+
     /// Style resolution for the cells of `table`, a table the seed never projected, in the parsed
     /// model shape: `formatting`, `columnWidths` and `rows` with their `formatting` and `cells`.
     pub(crate) fn unseeded_table_style(
