@@ -619,3 +619,113 @@ test('fill scripts never load a face whole: a fallback that is not sliced, or wh
   expect(filled!.registered).toEqual(plain!.registered);
   expect(await filled!.source.progressiveFonts!()).toEqual([]);
 });
+
+const face = (family: string, ...bytes: number[]): EmbeddedFaceInput =>
+  ({ family, weight: 'normal', style: 'normal', data: Uint8Array.of(...bytes).buffer, subsetted: false });
+const missing = (family: string, alternates?: string[], exactAlternates?: boolean): ResidentFontRequirement => ({
+  key: `${family.toLowerCase()}|0|0`, family, bold: false, italic: false,
+  ...(alternates && { alternates }), ...(exactAlternates && { exactAlternates }),
+});
+
+/** The bytes a chain draws with first, through the measurement view the default fonts give a stand-in. */
+async function drawnWith(requirements: ResidentFontRequirement[], faces: EmbeddedFaceInput[] = [], origin: 'embedded' | 'app' = 'app') {
+  const registered: { bytes: Uint8Array; measuredAs?: string }[] = [];
+  const source = createRustMeasureSource({ engine: {
+    registerFont: (bytes) => registered.push({ bytes }) - 1,
+    registerSubstituteFont: (id, family) => registered.push({ bytes: registered[id]!.bytes, measuredAs: family }) - 1,
+    clearFonts() {},
+  } });
+  source.setEmbeddedFaces(origin === 'embedded' ? faces : [], origin === 'app' ? faces : []);
+  await source.prepareFontRequirements(requirements);
+  const chains = source.measurementConfigForRequirements(requirements)!.fontChains;
+  return { source, chains, head: (key: string) => registered[chains[key]![0]!]! };
+}
+
+async function silently(run: () => Promise<void>) {
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  try { await run(); } finally { warn.mockRestore(); }
+}
+
+test('a missing family with a condensed hint is measured as the default fonts measure the hinted one', () => silently(async () => {
+  const calibri = (await drawnWith([regular])).head(regular.key);
+  const plain = (await drawnWith([missing('Garden')])).head('garden|0|0');
+  expect(plain.bytes).not.toEqual(calibri.bytes);
+  const hinted = await drawnWith([missing('Garden', ['Willow', 'Calibri'])]);
+  expect(hinted.head('garden|0|0')).toEqual(calibri);
+  expect(Object.keys(hinted.chains).sort()).toEqual([IMPLICIT_FONT_COVERAGE, 'garden|0|0']);
+}));
+
+test('a hint works when the last-resort face of the missing family is also the own face of another', () => silently(async () => {
+  const { chains } = await drawnWith([missing('Arial'), regular, missing('Garden', ['Calibri'])]);
+  expect(chains['garden|0|0']).toEqual(chains[regular.key]!);
+  expect(chains['garden|0|0']![0]).not.toBe(chains['arial|0|0']![0]);
+}));
+
+test('a metric-compatible stand-in is kept against an alternate the app supplies', () => silently(async () => {
+  const kept = (await drawnWith([regular])).head(regular.key);
+  const arial = face('Arial', 31, 32, 33);
+  const { head } = await drawnWith([{ ...regular, alternates: ['Arial'] }, missing('Arial')], [arial]);
+  expect(head(regular.key)).toEqual(kept);
+  expect(head('arial|0|0').bytes).toEqual(new Uint8Array(arial.data));
+}));
+
+for (const origin of ['embedded', 'app'] as const) {
+  test(`an ${origin} face is kept against an alternate and serves as one`, () => silently(async () => {
+    const garden = face('Garden', 41, 42, 43);
+    const kept = await drawnWith([missing('Garden', ['Calibri'])], [garden], origin);
+    expect(kept.head('garden|0|0').bytes).toEqual(new Uint8Array(garden.data));
+    const orchard = face('Orchard', 51, 52, 53);
+    const used = await drawnWith([missing('Garden', ['Willow', 'Orchard', 'Calibri'])], [orchard], origin);
+    expect(used.head('garden|0|0').bytes).toEqual(new Uint8Array(orchard.data));
+  }));
+}
+
+test('an exact alternate takes a supplied face and never a stand-in for it', () => silently(async () => {
+  const plain = (await drawnWith([missing('Aptos Narrow')])).head('aptos narrow|0|0');
+  const narrow = missing('Aptos Narrow', ['Calibri'], true);
+  expect((await drawnWith([narrow])).head(narrow.key)).toEqual(plain);
+  const calibri = face('Calibri', 61, 62, 63);
+  expect((await drawnWith([narrow], [calibri])).head(narrow.key).bytes).toEqual(new Uint8Array(calibri.data));
+}));
+
+test('an alternate that is missing itself is not replaced by its own alternate', () => silently(async () => {
+  const zeta = face('Zeta', 71, 72, 73);
+  const { head } = await drawnWith([missing('Alpha', ['Mid']), missing('Mid', ['Zeta']), missing('Zulu', ['Mid'])], [zeta]);
+  const plain = (await drawnWith([missing('Alpha')])).head('alpha|0|0');
+  expect(head('mid|0|0').bytes).toEqual(new Uint8Array(zeta.data));
+  expect(head('alpha|0|0').bytes).toEqual(plain.bytes);
+  expect(head('zulu|0|0').bytes).toEqual(plain.bytes);
+}));
+
+test('the paragraph mark face is not taken from a family only used as an alternate', () => silently(async () => {
+  expect((await drawnWith([regular])).chains[PARAGRAPH_MARK_FACE]).toBeDefined();
+  expect((await drawnWith([missing('Garden', ['Calibri'])])).chains[PARAGRAPH_MARK_FACE]).toBeUndefined();
+}));
+
+test('coverage of a family drawn with an alternate is judged on the faces of the alternate', () => silently(async () => {
+  const garden = { ...missing('Garden', ['Calibri']), characters: ['a'] };
+  const { source } = await drawnWith([garden]);
+  const covers = source.coverageCheck([garden]);
+  expect(covers([{ ...garden, characters: ['a', 'é'] }])).toBe(true);
+  expect(covers([missing('Willow', ['Calibri'])])).toBe(false);
+}));
+
+test('an alternate that fails to load is tried again', () => silently(async () => {
+  let fail = true;
+  const load = async () => {
+    if (fail) throw new Error('offline');
+    return Uint8Array.of(81, 82, 83).buffer;
+  };
+  const lastResort = async () => Uint8Array.of(91, 92, 93).buffer;
+  const source = createRustMeasureSource({
+    engine: { registerFont: (bytes) => bytes[0]!, clearFonts() {} },
+    bundled: { resolve: (family) => family === 'Orchard' ? load : undefined, resolveLastResort: () => lastResort },
+  });
+  const garden = missing('Garden', ['Orchard']);
+  await source.prepareFontRequirements([garden]);
+  expect(source.measurementConfigForRequirements([garden])?.fontChains).toEqual({ [garden.key]: [91] });
+  fail = false;
+  await Promise.resolve();
+  await source.prepareFontRequirements([garden]);
+  expect(source.measurementConfigForRequirements([garden])?.fontChains).toEqual({ [garden.key]: [81, 91] });
+}));

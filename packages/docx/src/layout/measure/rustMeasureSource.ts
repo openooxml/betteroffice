@@ -40,6 +40,10 @@ export interface ResidentFontRequirement {
   scripts?: FontScript[];
   characters?: string[];
   characterBits?: string;
+  /** Families that draw this one, in order of preference, when it has no face of its own. */
+  alternates?: string[];
+  /** Whether only an embedded or app face of an alternate may be used, not a stand-in for it. */
+  exactAlternates?: boolean;
 }
 
 /** @internal */
@@ -56,6 +60,7 @@ function mergeRequirements(requirements: ResidentFontRequirement[]): ResidentFon
     const characters = fontRequirementCharacters(requirement);
     const known = merged.get(requirement.key);
     merged.set(requirement.key, known ? {
+      ...requirement,
       ...known,
       scripts: [...new Set([...(known.scripts ?? []), ...(requirement.scripts ?? [])])],
       characters: [...new Set([...(known.characters ?? []), ...characters])],
@@ -157,6 +162,36 @@ export function createRustMeasureSource(options: {
       : undefined },
   );
   let compat: CompatibilityFlags | undefined;
+  /** What `requirement` is measured as: its first usable alternate when it has no face of its own; `undefined` until the faces that decide it settle. */
+  const measuredAs = (requirement: ResidentFontRequirement): ResidentFontRequirement | undefined => {
+    const { alternates, exactAlternates, ...own } = requirement;
+    if (!alternates?.length) return requirement;
+    const { bold, italic } = own;
+    const settled = (family: string) => registry.getCachedFontIdChain(family, bold, italic, false) !== undefined;
+    if (!settled(own.family)) return undefined;
+    if (hosted?.has(own.family.trim().toLowerCase()) || registry.getCachedFamilyFace(own.family, bold, italic) !== undefined) return own;
+    for (const family of alternates) {
+      if (!settled(family)) return undefined;
+      if (exactAlternates ? registry.isFamilyFaceSupplied(family, bold, italic)
+        : registry.getCachedFamilyFace(family, bold, italic) !== undefined) {
+        return { ...own, family, key: `${family.toLowerCase()}|${bold ? 1 : 0}|${italic ? 1 : 0}` };
+      }
+    }
+    return own;
+  };
+  /** Loads the faces {@link measuredAs} decides by, stopping at the alternate it picks; whether any was new. */
+  const prepareAlternates = async (requirement: ResidentFontRequirement): Promise<boolean> => {
+    let changed = false;
+    for (const family of requirement.alternates?.length ? [requirement.family, ...requirement.alternates] : []) {
+      if (measuredAs(requirement) !== undefined) break;
+      if (registry.getCachedFontIdChain(family, requirement.bold, requirement.italic, false) !== undefined) continue;
+      try {
+        await registry.getFontIdChain(family, requirement.bold, requirement.italic);
+        changed = true;
+      } catch {}
+    }
+    return changed;
+  };
 
   return {
     async progressiveFonts() {
@@ -181,6 +216,11 @@ export function createRustMeasureSource(options: {
 
     async prepareFontRequirements(requirements): Promise<boolean> {
       requirements = mergeRequirements(requirements);
+      let found = false;
+      if (requirements.some(({ alternates }) => alternates?.length)) {
+        found = (await Promise.all(requirements.map(prepareAlternates))).some(Boolean);
+        requirements = mergeRequirements(requirements.map(requirement => measuredAs(requirement) ?? requirement));
+      }
       const settled = await Promise.all(
         requirements.flatMap((requirement) => [
           (async () => {
@@ -237,7 +277,7 @@ export function createRustMeasureSource(options: {
         const ids = await registry.getSlicedScriptFallbackIds(options.fill).catch(() => []);
         if (current === generation) for (const id of ids) fillIds.add(id);
       }
-      return settled.some(Boolean) || backstops.some(Boolean);
+      return found || settled.some(Boolean) || backstops.some(Boolean);
     },
 
     measurementConfigForRequirements(
@@ -245,7 +285,10 @@ export function createRustMeasureSource(options: {
       own = requirements,
     ): ResidentMeasurementConfig | undefined {
       const marked = own.some((requirement) => requirement.key === PARAGRAPH_MARK_KEY);
-      requirements = mergeRequirements(requirements);
+      const asked = mergeRequirements(requirements);
+      const measured = asked.map(requirement => measuredAs(requirement));
+      if (!measured.every(requirement => requirement !== undefined)) return undefined;
+      requirements = mergeRequirements(measured);
       const settled = requirements.map((requirement) => ({
         requirement,
         familyIds: registry.getCachedFontIdChain(
@@ -301,6 +344,16 @@ export function createRustMeasureSource(options: {
           head === registry.getCachedFamilyFace(requirement.family, requirement.bold, requirement.italic) &&
           !registry.isProgressive(head) && !scriptIds.includes(head) && !backstopIds.includes(head)) markFace = head;
       }
+      if (asked.some(({ alternates }) => alternates?.length)) {
+        const chains = { ...fontChains };
+        for (const key of Object.keys(fontChains)) delete fontChains[key];
+        asked.forEach(({ key, family, bold, italic, alternates }, index) => {
+          const chain = chains[measured[index]!.key];
+          if (chain) fontChains[key] = chain;
+          // A face that failed to load is tried again, as the chains read above are.
+          if (alternates?.length) for (const name of [family, ...alternates]) registry.getCachedFontIdChain(name, bold, italic);
+        });
+      }
       if (implicit) {
         const ids = [...new Set(Object.values(fontChains).flat())];
         if (ids.length > 0) fontChains[IMPLICIT_FONT_COVERAGE] = ids;
@@ -322,7 +375,12 @@ export function createRustMeasureSource(options: {
     coverageCheck(requirements) {
       const chains = new Map<string, FontCoverage[] | null>();
       const settled = new Map<string, Set<string>>();
+      const measured = new Map<string, ResidentFontRequirement>();
       for (const requirement of mergeRequirements(requirements)) {
+        const used = measuredAs(requirement);
+        if (used) measured.set(requirement.key, used);
+      }
+      for (const requirement of mergeRequirements([...measured.values()])) {
         settled.set(requirement.key, registry.settledBaseLatinCharacters(requirement.key));
         const familyIds = registry.getCachedFontIdChain(requirement.family, requirement.bold, requirement.italic, false);
         const scriptIds = implicit && hosted?.has(requirement.family.trim().toLowerCase()) ? [] :
@@ -340,7 +398,9 @@ export function createRustMeasureSource(options: {
         chains.set(requirement.key, [...coverage, ...backstopIds.map(id => registry.coverageOf(id))]
           .filter((covers): covers is FontCoverage => covers !== undefined));
       }
-      return next => mergeRequirements(next).every(requirement => {
+      return next => mergeRequirements(next).every(asked => {
+        const used = measured.get(asked.key);
+        const requirement = used ? { ...asked, key: used.key, family: used.family } : asked;
         const coverage = chains.get(requirement.key);
         if (coverage === undefined) return false;
         const aliases = symbolFamily(requirement.family);

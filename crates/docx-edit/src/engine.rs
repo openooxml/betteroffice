@@ -9285,7 +9285,14 @@ impl EngineSession {
         for watermark in regions.header_watermarks.values() {
             collector.collect_watermark(watermark);
         }
-        let requirements = collector.finish();
+        let mut requirements = collector.finish();
+        docx_layout::measure_blocks::name_font_alternates(
+            &mut requirements,
+            self.doc
+                .source_metadata()
+                .as_deref()
+                .map(crate::seed::SourceMetadata::font_alternates),
+        );
         let preview_superset_safe = stable_markers
             && requirements
                 .values()
@@ -31046,6 +31053,59 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(requirements[0].get("blocks").is_none());
         assert_eq!(engine.stats().layout_epoch, 0);
         assert_eq!(engine.stats().retained_measured_blocks, 0);
+    }
+
+    #[test]
+    fn region_font_preflight_names_alternates_without_asking_for_them() {
+        let run = |family: &str| {
+            format!(
+                r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr><w:t>Silver</w:t></w:r></w:p>"#
+            )
+        };
+        let font_table = format!(
+            r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Orchard, Willow"/></w:font></w:fonts>"#,
+            lowering_fixture::NS
+        );
+        let bytes = lowering_fixture::Package::new(&(run("Garden") + &run("Aptos Narrow")))
+            .part(
+                "fontTable.xml",
+                "rIdFonts",
+                "fontTable",
+                "fontTable",
+                &font_table,
+            )
+            .bytes();
+        let engine = EngineSession::new(1372);
+        crate::seed::seed_stories(engine.doc(), &bytes).unwrap();
+        let requirements: Vec<serde_json::Value> = serde_json::from_str(
+            &engine
+                .layout_font_requirements_json(r#"{"bodyStory":"body","renderEnv":{}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let named: Vec<_> = requirements
+            .iter()
+            .filter(|requirement| requirement["family"] != "Calibri")
+            .map(|requirement| {
+                json!([
+                    requirement["key"],
+                    requirement["alternates"],
+                    requirement["exactAlternates"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                json!(["aptos narrow|0|0", ["Calibri"], true]),
+                json!(["garden|0|0", ["Orchard", "Willow"], null]),
+            ]
+        );
+        assert!(
+            requirements
+                .iter()
+                .all(|requirement| requirement["family"] != "Orchard")
+        );
     }
 
     #[test]

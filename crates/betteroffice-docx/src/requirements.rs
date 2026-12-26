@@ -91,6 +91,13 @@ pub(crate) fn engine_requirements(
             runs: value["runs"]
                 .as_u64()
                 .map_or(0, |runs| runs.min(u64::from(u32::MAX)) as u32),
+            alternates: value["alternates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|family| family.as_str().map(str::to_owned))
+                .collect(),
+            exact_alternates: value["exactAlternates"].as_bool().unwrap_or(false),
         })
         .collect())
 }

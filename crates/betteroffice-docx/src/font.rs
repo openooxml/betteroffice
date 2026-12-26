@@ -48,7 +48,7 @@ pub(crate) struct Substituted {
 }
 
 #[cfg(any(feature = "raster", feature = "pdf"))]
-pub(crate) type BackstopFonts = HashMap<String, (ooxml_text::FontId, Substituted)>;
+pub(crate) type BackstopFonts = HashMap<String, (Vec<ooxml_text::FontId>, Substituted)>;
 
 impl FontRegistry {
     fn register(
@@ -226,6 +226,99 @@ impl FontRegistry {
             });
     }
 
+    /// The chain under `key` when it starts with the family's own face.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn own_chain(&self, key: &str) -> Option<&[ooxml_text::FontId]> {
+        let chain = self.chains.get(key)?;
+        let head = *chain.first()?;
+        #[cfg(feature = "fonts")]
+        if !self.own.contains(&(key.to_owned(), head)) {
+            return None;
+        }
+        #[cfg(not(feature = "fonts"))]
+        let _ = head;
+        Some(chain)
+    }
+
+    /// The alternate drawn for `need`, with its chain key, when the family has no own face.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn alternate_of<'a>(&self, need: &'a FontRequirement) -> Option<(&'a str, String)> {
+        if self
+            .own_chain(&chain_key(&need.family, need.bold, need.italic))
+            .is_some()
+        {
+            return None;
+        }
+        need.alternates.iter().find_map(|family| {
+            let key = chain_key(family, need.bold, need.italic);
+            let usable = self.own_chain(&key).is_some()
+                && (!need.exact_alternates || self.stand_in_for(&key).is_none());
+            usable.then_some((family.as_str(), key))
+        })
+    }
+
+    /// The face standing in for the family of `key`, unless a caller supplied the family.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    fn stand_in_for(&self, key: &str) -> Option<&Substituted> {
+        let supplied = self.embedded.get(key).copied().unwrap_or(0)
+            + self.application.get(key).copied().unwrap_or(0);
+        self.substituted.get(key).filter(|_| supplied == 0)
+    }
+
+    /// Registers, for every family without a face of its own, its alternates up to the one drawn.
+    #[cfg(all(feature = "fonts", any(feature = "raster", feature = "pdf")))]
+    pub(crate) fn resolve_alternates(
+        &mut self,
+        manager: &FontManager,
+        needs: &[FontRequirement],
+    ) -> Result<()> {
+        for need in needs {
+            let key = chain_key(&need.family, need.bold, need.italic);
+            if need.alternates.is_empty() || self.own_chain(&key).is_some() {
+                continue;
+            }
+            for family in &need.alternates {
+                let key = chain_key(family, need.bold, need.italic);
+                let alternate = FontRequirement {
+                    key: key.clone(),
+                    family: family.clone(),
+                    alternates: Vec::new(),
+                    ..need.clone()
+                };
+                self.resolve(manager, &[alternate])?;
+                // A later alternate may already have a face: only the one just loaded ends the search.
+                if self.alternate_of(need).is_some_and(|(_, used)| used == key) {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws every family without a face of its own with its first available alternate.
+    #[cfg(any(feature = "raster", feature = "pdf"))]
+    pub(crate) fn alternates(&self, needs: &[FontRequirement], aliases: &mut BackstopFonts) {
+        for need in needs {
+            let Some((family, alternate)) = self.alternate_of(need) else {
+                continue;
+            };
+            let used = self
+                .stand_in_for(&alternate)
+                .map_or(family, |stand_in| stand_in.used.as_str());
+            aliases.insert(
+                chain_key(&need.family, need.bold, need.italic),
+                (
+                    self.chains[&alternate].clone(),
+                    Substituted {
+                        requested: need.family.trim().to_owned(),
+                        used: used.to_owned(),
+                        reason: SubstitutionReason::Fallback,
+                    },
+                ),
+            );
+        }
+    }
+
     #[cfg(feature = "raster")]
     pub(crate) fn backstop(
         &self,
@@ -251,7 +344,7 @@ impl FontRegistry {
             }
             aliases.entry(key).or_insert_with(|| {
                 (
-                    ooxml_text::FontId::base_latin(need.bold, need.italic),
+                    vec![ooxml_text::FontId::base_latin(need.bold, need.italic)],
                     Substituted {
                         requested: family.trim().to_owned(),
                         used: ooxml_text::BASE_LATIN_FAMILY.to_owned(),
@@ -527,6 +620,8 @@ fn text_requirement(run: &docx_layout::display_list::TextRunPrimitive) -> Option
         scripts: text_scripts(run),
         characters: Default::default(),
         runs: 0,
+        alternates: Vec::new(),
+        exact_alternates: false,
     })
 }
 
@@ -570,6 +665,8 @@ mod tests {
             scripts: Vec::new(),
             characters: Default::default(),
             runs: 0,
+            alternates: Vec::new(),
+            exact_alternates: false,
         };
         let mut empty = FontRegistry::default();
         empty.resolve(&manager, &[requirement("")]).unwrap();
@@ -611,6 +708,8 @@ mod tests {
                     scripts: scripts.clone(),
                     characters: Default::default(),
                     runs: 0,
+                    alternates: Vec::new(),
+                    exact_alternates: false,
                 }],
             )
             .unwrap();

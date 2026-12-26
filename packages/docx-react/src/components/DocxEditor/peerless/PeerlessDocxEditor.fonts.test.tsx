@@ -4,7 +4,7 @@ import { createDocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { DocxFontEnvironment, ResidentEngineWorkerClient, YrsResidentFontRegistration } from '@betteroffice/docx/yrs';
 import { applyFrameDelta, decodeFrameDelta } from '@betteroffice/docx/layout/render';
 import type { DocxCommandAck, DocxCommandEnvelope, DocxCommandConnection } from '@betteroffice/docx/worker';
-import type { RustTextEngine } from '@betteroffice/docx/layout/measure/rustMeasureSource';
+import { createRustMeasureSource, type ResidentFontRequirement, type RustTextEngine } from '@betteroffice/docx/layout/measure/rustMeasureSource';
 import type { EmbeddedFontFace, FontDefinition } from '@betteroffice/docx/utils';
 import { buildCommandFrame } from '../../../../../docx/src/yrs/residentCommandFrame';
 import { registerCommandFonts } from '../../../../../docx/src/yrs/residentCommandFonts';
@@ -31,7 +31,8 @@ function fontSignatureSource(): string {
 }
 
 async function openFontConnection(hold = false, fontKeys: readonly string[] = ['face'], getRasterScale?: () => number,
-  configured: { fonts?: FontDefinition[]; embedded?: EmbeddedFontFace[]; fill?: FontEnvironmentOptions['fill']; hostSource?: boolean; provider?: object } = {}) {
+  configured: { fonts?: FontDefinition[]; embedded?: EmbeddedFontFace[]; fill?: FontEnvironmentOptions['fill']; hostSource?: boolean; provider?: object;
+    requirements?: ResidentFontRequirement[]; measureSource?: typeof createRustMeasureSource } = {}) {
   const source = editorSource;
   const start = source.indexOf('    signal.throwIfAborted();', source.indexOf('const openResident ='));
   const end = source.indexOf('\n  }, [', start);
@@ -63,7 +64,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
   };
   const client = {
     onFontEnvironment: () => () => {}, onMemory: () => () => {}, onFontRequirementsHint: () => () => {},
-    fontRuntime: {}, prewarm: async () => { order.push('prewarm'); }, openSource: async () => ({ document: { package: { document: { comments: [] }, settings: {} } } }), fontRequirements: async () => '[]',
+    fontRuntime: {}, prewarm: async () => { order.push('prewarm'); }, openSource: async () => ({ document: { package: { document: { comments: [] }, settings: {} } } }), fontRequirements: async () => JSON.stringify(configured.requirements ?? []),
     async commandInit(value: DocxCommandInitRequest) {
       await initialize(value);
       return { session: 'fonts', incarnation: 1, epoch: 1 };
@@ -92,7 +93,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
     getRustTextEngine, hasConfiguredFontSource: () => configured.hostSource === true, resolveDefaultFontProvider,
     observeFonts: (fonts: YrsResidentFontRegistration[]) => { collected = fonts; },
     reportRecoverableError,
-    createRustMeasureSource: (options: { engine: RustTextEngine; bundled?: unknown; runtime?: unknown }) => {
+    createRustMeasureSource: configured.measureSource ?? ((options: { engine: RustTextEngine; bundled?: unknown; runtime?: unknown }) => {
       const { engine } = options;
       measureOptions = options;
       collector = engine;
@@ -108,7 +109,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
         coverageCheck: () => () => true,
         clear() { cleared = true; },
       };
-    },
+    }),
     extractEmbeddedFontFaces: async () => configured.embedded ?? [],
     customWorkerFontFaces,
     decodeSvgMedia,
@@ -302,6 +303,31 @@ test('command_init_receives_collected_font_slots', async () => {
   expect(init.fontRegistrationSlots).toEqual({ fontChains: { face: [0, 1, 2] } });
   await connection.client.dispose();
   opened.controller.abort();
+});
+
+test('command init draws a missing family with the face its font table hints at', async () => {
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
+  const chainOf = async (family: string, alternates?: string[]) => {
+    const key = `${family.toLowerCase()}|0|0`;
+    const opened = await openFontConnection(false, undefined, undefined, { measureSource: createRustMeasureSource,
+      requirements: [{ key, family, bold: false, italic: false, ...(alternates && { alternates }) }] });
+    const connection = await opened.result;
+    const { fonts, fontRegistrationSlots } = opened.init!;
+    if (!fontRegistrationSlots || typeof fontRegistrationSlots !== 'object') throw new Error('Font registration slots missing');
+    const drawn = fontRegistrationSlots.fontChains[key]!.map((slot) => {
+      const font = fonts[slot]!;
+      return font instanceof Uint8Array ? { bytes: font } : { bytes: fonts[font.substituteOf], measuredAs: font.family };
+    });
+    await connection.client.dispose();
+    opened.controller.abort();
+    return drawn;
+  };
+  try {
+    const calibri = await chainOf('Calibri');
+    expect((await chainOf('Garden'))[0]!.bytes).not.toEqual(calibri[0]!.bytes);
+    expect((await chainOf('Garden', ['Calibri']))[0]).toEqual(calibri[0]!);
+    expect((await chainOf('Calibri', ['Arial']))[0]).toEqual(calibri[0]!);
+  } finally { warn.mockRestore(); }
 });
 
 test('command_init_receives_display_font_slots', async () => {

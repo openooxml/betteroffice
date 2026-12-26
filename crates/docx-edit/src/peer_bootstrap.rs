@@ -926,6 +926,32 @@ mod tests {
     }
 
     #[test]
+    fn peer_metadata_keeps_the_font_table_alternates() {
+        use crate::seed::fixture;
+        let fonts = format!(
+            r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Arial"/></w:font></w:fonts>"#,
+            fixture::NS
+        );
+        let source: PackageBytes = fixture::Package::new("<w:p/>")
+            .part(
+                "fontTable.xml",
+                "rIdFonts",
+                "fontTable",
+                "fontTable",
+                &fonts,
+            )
+            .bytes()
+            .into();
+        let digest = seed::package_digest(&source);
+        let doc = worker(&source, &digest, 7).unwrap();
+        let metadata = doc.encode_peer_metadata().unwrap();
+        let decoded = decode(&metadata, source, &digest).unwrap();
+        let original = doc.source_metadata().unwrap();
+        assert_eq!(original.font_alternates()["garden"], ["Arial"]);
+        assert_eq!(decoded.source.font_alternates(), original.font_alternates());
+    }
+
+    #[test]
     fn peer_metadata_preserves_present_table_grid_values() {
         let source = table_grid_source();
         let digest = seed::package_digest(&source);

@@ -277,6 +277,11 @@ impl Document {
         fonts.resolve(&self.font_manager, &requirements)?;
         let mut aliases = BackstopFonts::new();
         fonts.backstop(&requirements, policy, &mut aliases);
+        if policy == FontPolicy::Fallback {
+            #[cfg(feature = "fonts")]
+            fonts.resolve_alternates(&self.font_manager, &requirements)?;
+            fonts.alternates(&requirements, &mut aliases);
+        }
         let report = fonts.substitutions(&crate::font::run_counts(&requirements), &aliases);
         #[cfg(feature = "fonts")]
         let mut chains = fonts.layout_chains(&requirements);
@@ -289,7 +294,7 @@ impl Document {
         chains.extend(
             aliases
                 .iter()
-                .map(|(key, (id, _))| (key.clone(), vec![id.to_u32()])),
+                .map(|(key, (ids, _))| (key.clone(), ids.iter().map(|id| id.to_u32()).collect())),
         );
         request["measurement"]["fontChains"] = json!(chains);
         let request = request.to_string();
@@ -327,7 +332,226 @@ pub(crate) fn display_font_chains(
         Cow::Borrowed(chains)
     } else {
         let mut chains = chains.clone();
-        chains.extend(aliases.into_iter().map(|(key, (id, _))| (key, vec![id])));
+        chains.extend(aliases.into_iter().map(|(key, (ids, _))| (key, ids)));
         Cow::Owned(chains)
+    }
+}
+
+#[cfg(all(test, feature = "raster"))]
+mod font_table_tests {
+    use super::*;
+    use crate::{PngTarget, RenderOptions};
+
+    const BASE_LATIN: &[u8] =
+        include_bytes!("../../base-latin/fonts/BetterOfficeBaseLatin-Regular.ttf");
+    const CARLITO: &[u8] = include_bytes!("../../docx-raster/tests/assets/Carlito-Regular.ttf");
+    const LIBERATION: &[u8] =
+        include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    #[cfg(feature = "fonts-latin")]
+    const CONDENSED: &str = r#"<w:panose1 w:val="020F0506020204030204"/><w:family w:val="swiss"/>"#;
+
+    /// One line of text in `family`, whose font table entry holds `hints`.
+    fn open(family: &str, format: &str, hints: &str) -> Document {
+        const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let kind = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+        let parts = [
+            (
+                "[Content_Types].xml",
+                format!(
+                    r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{kind}.document.main+xml"/><Override PartName="/word/fontTable.xml" ContentType="{kind}.fontTable+xml"/></Types>"#
+                ),
+            ),
+            (
+                "_rels/.rels",
+                format!(
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>"#
+                ),
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                format!(
+                    r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="fonts" Type="{rel}/fontTable" Target="fontTable.xml"/></Relationships>"#
+                ),
+            ),
+            (
+                "word/document.xml",
+                format!(
+                    r#"<w:document {W}><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}"/>{format}</w:rPr><w:t>Silver lanterns in the courtyard</w:t></w:r></w:p></w:body></w:document>"#
+                ),
+            ),
+            (
+                "word/fontTable.xml",
+                format!(r#"<w:fonts {W}><w:font w:name="{family}">{hints}</w:font></w:fonts>"#),
+            ),
+        ]
+        .map(|(name, xml)| (name.to_owned(), xml.into_bytes()));
+        Document::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    }
+
+    fn alt_name(families: &str) -> String {
+        format!(r#"<w:altName w:val="{families}"/>"#)
+    }
+
+    /// The face and width the page draws its text with, and the stand-ins as
+    /// "requested -> used", the same for the model and the saved document.
+    fn drawn(doc: &Document) -> (u32, f64, Vec<String>) {
+        let read = |list: &DisplayList, report: &[FontSubstitution]| {
+            let glyphs: Vec<_> = list.pages[0]
+                .primitives
+                .iter()
+                .filter_map(|primitive| match primitive {
+                    docx_layout::display_list::Primitive::GlyphRun(run)
+                        if !run.glyphs.is_empty() =>
+                    {
+                        Some(run)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(glyphs.iter().all(|run| run.font_id == glyphs[0].font_id));
+            let width = glyphs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|glyph| glyph.advance)
+                .sum::<f64>();
+            let report = report
+                .iter()
+                // No run names the document's default family.
+                .filter(|entry| entry.requested != "Calibri" || entry.runs > 0)
+                .map(|entry| format!("{} -> {}", entry.requested, entry.used))
+                .collect();
+            (glyphs[0].font_id, width, report)
+        };
+        let (list, _, report) = doc
+            .model_display_list(FontPolicy::Fallback, &|_| true)
+            .unwrap();
+        let model = read(&list.unwrap().0, &report);
+        doc.with_saved_display_list(FontPolicy::Fallback, |list, _, report| {
+            assert_eq!(read(list, &report), model);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            png(doc),
+            doc.render_png_saved(PngTarget { page: 0 }, &RenderOptions::default())
+                .unwrap()
+                .bytes
+        );
+        model
+    }
+
+    fn families(doc: &Document) -> Vec<String> {
+        let needs = doc.fonts_used().unwrap();
+        needs.into_iter().map(|need| need.family).collect()
+    }
+
+    fn png(doc: &Document) -> Vec<u8> {
+        doc.render_png(PngTarget { page: 0 }, &RenderOptions::default())
+            .unwrap()
+            .bytes
+    }
+
+    #[test]
+    fn a_missing_family_is_drawn_with_the_first_alternate_that_is_available() {
+        for names in ["Orchard", "Willow, Orchard", "Orchard,Willow"] {
+            let mut doc = open("Garden", "", &alt_name(names));
+            let orchard = doc.register_font("Orchard", false, false, CARLITO).unwrap();
+            let (face, _, report) = drawn(&doc);
+            assert_eq!(face, orchard, "{names}");
+            assert_eq!(report, ["Garden -> Orchard"]);
+            assert_eq!(families(&doc), families(&open("Garden", "", "")));
+        }
+    }
+
+    #[test]
+    fn a_registered_family_keeps_its_face_whatever_the_face_calls_itself() {
+        for bytes in [BASE_LATIN, CARLITO] {
+            let mut doc = open("Garden", "", &alt_name("Liberation Sans"));
+            doc.register_font("Liberation Sans", false, false, LIBERATION)
+                .unwrap();
+            let garden = doc.register_font("Garden", false, false, bytes).unwrap();
+            let (face, _, report) = drawn(&doc);
+            assert_eq!(face, garden);
+            assert!(report.is_empty(), "{report:?}");
+        }
+    }
+
+    #[test]
+    fn a_family_registered_after_a_render_replaces_its_alternate() {
+        let mut doc = open("Garden", "", &alt_name("Orchard"));
+        let orchard = doc.register_font("Orchard", false, false, CARLITO).unwrap();
+        assert_eq!(drawn(&doc).0, orchard);
+        let garden = doc
+            .register_font("Garden", false, false, LIBERATION)
+            .unwrap();
+        assert_eq!(drawn(&doc).0, garden);
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn a_condensed_hint_uses_the_bundled_face_and_reports_only_the_missing_family() {
+        let calibri = drawn(&open("Calibri", "", "")).1;
+        let plain = drawn(&open("Garden", "", "")).1;
+        assert!((calibri - plain).abs() > 1.0);
+        let unusable_alt_name = alt_name("Willow") + CONDENSED;
+        for hints in [CONDENSED, unusable_alt_name.as_str()] {
+            let doc = open("Garden", "", hints);
+            let (_, width, report) = drawn(&doc);
+            assert_eq!(width, calibri);
+            assert_eq!(report, ["Garden -> Carlito"]);
+            assert_eq!(families(&doc), families(&open("Garden", "", "")));
+            assert_eq!(
+                doc.read_pages_and_missing_fonts(0, None).unwrap().1,
+                ["Garden"]
+            );
+        }
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn a_bundled_alternate_comes_before_a_registered_one_named_after_it() {
+        let hints = alt_name("Willow, Cambria, Orchard");
+        let mut doc = open("Garden", "", &hints);
+        let orchard = doc.register_font("Orchard", false, false, CARLITO).unwrap();
+        let (face, width, report) = drawn(&doc);
+        assert_ne!(face, orchard);
+        assert_eq!(width, drawn(&open("Cambria", "", "")).1);
+        assert_eq!(report, ["Garden -> Caladea"]);
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn a_metric_compatible_stand_in_is_kept_against_an_alternate() {
+        let mut doc = open("Calibri", "", &alt_name("Arial"));
+        doc.register_font("Arial", false, false, LIBERATION)
+            .unwrap();
+        assert_eq!(drawn(&doc).1, drawn(&open("Calibri", "", "")).1);
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn aptos_narrow_keeps_its_stand_in_unless_a_real_calibri_is_registered() {
+        let plain = png(&open("Aptos Narrow", "", ""));
+        assert_ne!(png(&open("Calibri", "", "")), plain);
+        for hints in [alt_name("Calibri"), CONDENSED.to_owned()] {
+            assert_eq!(png(&open("Aptos Narrow", "", &hints)), plain);
+        }
+        for format in ["", "<w:smallCaps/>", r#"<w:em w:val="dot"/>"#] {
+            let mut alternate = open("Aptos Narrow", format, "");
+            let mut direct = open("Aptos Narrow", format, "");
+            alternate
+                .register_font("Calibri", false, false, LIBERATION)
+                .unwrap();
+            direct
+                .register_font("Aptos Narrow", false, false, LIBERATION)
+                .unwrap();
+            assert_eq!(png(&alternate), png(&direct), "{format}");
+            assert_ne!(png(&alternate), png(&open("Aptos Narrow", format, "")));
+        }
+        let mut doc = open("Aptos Narrow", "", "");
+        doc.register_font("Calibri", false, false, LIBERATION)
+            .unwrap();
+        assert_eq!(drawn(&doc).2, ["Aptos Narrow -> Calibri"]);
     }
 }

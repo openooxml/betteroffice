@@ -252,6 +252,14 @@ pub struct FontRequirement {
     /// Text runs that draw with this family and style.
     #[serde(skip_serializing_if = "is_zero_runs")]
     pub runs: u32,
+    /// Families the host draws this one with, in order of preference, when it
+    /// has no face of the family's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<String>,
+    /// Whether only a face that really is the alternate may be used, not one
+    /// that stands in for it: the usual stand-in already has the right widths.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_alternates: bool,
 }
 
 fn is_zero_runs(runs: &u32) -> bool {
@@ -880,6 +888,8 @@ fn add_font_requirement(
             scripts: Vec::new(),
             characters: FontCharacters::default(),
             runs: 0,
+            alternates: Vec::new(),
+            exact_alternates: false,
         });
     for script in scripts {
         if !requirement.scripts.contains(script) {
@@ -1143,6 +1153,23 @@ fn collect_paragraph_font_requirements(
             collector.characters(painted, bold, italic, characters.clone());
         }
         collector.characters(family, bold, italic, characters);
+    }
+}
+
+/// Names the families that may draw each requirement whose own face is missing:
+/// those the document gives in `alternates`, by lowercase family.
+pub fn name_font_alternates(
+    requirements: &mut BTreeMap<String, FontRequirement>,
+    alternates: Option<&BTreeMap<String, Vec<String>>>,
+) {
+    for requirement in requirements.values_mut() {
+        let family = requirement.family.trim().to_lowercase();
+        if family == "aptos narrow" {
+            requirement.alternates = vec!["Calibri".to_owned()];
+            requirement.exact_alternates = true;
+        } else if let Some(names) = alternates.and_then(|known| known.get(&family)) {
+            requirement.alternates.clone_from(names);
+        }
     }
 }
 
