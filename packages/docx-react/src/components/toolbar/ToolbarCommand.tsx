@@ -17,6 +17,7 @@ import {
   type DocxPendingCommand,
 } from '../../commands/createDocxCommandStore';
 import { isPluginCommandId } from '../../commands/descriptors';
+import { sortAtCursor, sortRefusal } from '../../commands/tableSort';
 import { storeAriaShortcut, storeShortcutLabel } from '../../commands/shortcuts';
 import {
   useDocxChrome,
@@ -515,6 +516,13 @@ const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKe
   { action: { type: 'openTableProperties' }, labelKey: 'tableAdvanced.tableProperties' },
 ];
 
+/** Runs a table action; a sort that the table cannot take says why. */
+async function runTableAction(store: DocxCommandStore, t: TFunction, action: DocxTableAction) {
+  const result = await store.execute('tableAction', action);
+  if (!result.ok && typeof action === 'object' && action.type === 'sortTable') toast(sortRefusal(result.failure, t));
+  return result;
+}
+
 function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTools): OverflowMenuEntry {
   const state = store.getState('tableAction');
   const disabled = !state.enabled;
@@ -530,7 +538,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       ...(checked === undefined ? {} : { radio: true, checked }),
       disabled: !itemState.enabled,
       description: reasonOf(itemState as DocxCommandState),
-      onSelect: () => run(store, 'tableAction', action),
+      onSelect: () => void runTableAction(store, t, action),
     };
   };
   const submenu = (id: string, label: string, entries: OverflowMenuEntry[]): OverflowMenuEntry => ({
@@ -615,6 +623,10 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
           )
         )
       ),
+      { kind: 'separator', id: 'tableAction-separator-sort' },
+      item(sortAtCursor(value, 'ascending'), t('table.sort.ascending')),
+      item(sortAtCursor(value, 'descending'), t('table.sort.descending')),
+      item({ type: 'openTableSort' }, t('table.sort.more')),
       { kind: 'separator', id: 'tableAction-separator-options' },
       ...TABLE_OPTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
     ],
@@ -1178,9 +1190,7 @@ function CommandTableControls() {
   const value = state.value;
   const disabled = !state.enabled;
   const onAction = (action: DocxTableAction) =>
-    void store
-      .execute('tableAction', action)
-      .then((result) => restoreFocusAfterPointer(store, result));
+    void runTableAction(store, t, action).then((result) => restoreFocusAfterPointer(store, result));
   return (
     <span
       ref={wrapperRef}
@@ -1221,6 +1231,7 @@ function CommandTableControls() {
         disabled={disabled}
         tableContext={{
           isInTable: state.enabled,
+          sort: value,
           table: value?.justification ? { attrs: { justification: value.justification } } : undefined,
         }}
         actionState={(action) => {

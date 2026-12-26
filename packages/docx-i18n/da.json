@@ -355,6 +355,25 @@
         "right": "Højre"
       }
     },
+    "tableSort": {
+      "title": "Sortér tabel",
+      "sortBy": "Sortér efter",
+      "thenBy": "Derefter efter",
+      "none": "(ingen)",
+      "column": "Kolonne {number}",
+      "type": "Type",
+      "types": {
+        "automatic": "Automatisk",
+        "text": "Tekst",
+        "number": "Tal",
+        "date": "Dato"
+      },
+      "order": "Rækkefølge",
+      "ascending": "Stigende",
+      "descending": "Faldende",
+      "headerRow": "Den første række er en overskrift",
+      "selectedRows": "Kun de markerede rækker"
+    },
     "footnoteProperties": {
       "title": "Egenskaber for fodnoter og slutnoter",
       "footnotes": "Fodnoter",
@@ -637,6 +656,11 @@
     "selectTable": "Vælg hele tabellen",
     "mergeCells": "Flet celler",
     "splitCell": "Opdel celle",
+    "sort": {
+      "ascending": "Sortér stigende",
+      "descending": "Sortér faldende",
+      "more": "Sortér..."
+    },
     "editingTools": "Værktøjer til tabelredigering",
     "label": "Tabel:",
     "cellFillColor": "Fyldfarve for celle",
@@ -863,6 +887,14 @@
       "cannotSplitCell": "Denne celle kan ikke opdeles.",
       "lastRow": "En tabel skal have mindst én række.",
       "lastColumn": "En tabel skal have mindst én kolonne.",
+      "mergedCells": "Tabellen har flettede celler. Opdel dem først.",
+      "pendingRevisions": "Tabellen har sporede ændringer. Acceptér eller afvis dem først.",
+      "tooFewRows": "Sortering kræver mindst to rækker ud over overskriften.",
+      "rangeAcrossRows": "Et bogmærke, en kommentar, et felt eller en redigeringstilladelse strækker sig over flere rækker.",
+      "notANumber": "Nogle af værdierne kan ikke læses som tal.",
+      "ambiguousNumber": "Nogle tal, f.eks. 1,250, kan være tusinder eller decimaltal. Skriv tusinder uden skilletegn.",
+      "notADate": "Nogle af værdierne kan ikke læses som datoer.",
+      "mixedUnits": "Værdierne har forskellige enheder eller valutaer.",
       "revisionRequired": "Placér markøren i en sporet ændring.",
       "revisionNotFound": "Den sporede ændring findes ikke længere.",
       "noRevisions": "Dokumentet har ingen sporede ændringer.",

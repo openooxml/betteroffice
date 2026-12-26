@@ -355,6 +355,25 @@
         "right": "右"
       }
     },
+    "tableSort": {
+      "title": "表格排序",
+      "sortBy": "排序方式",
+      "thenBy": "次要排序方式",
+      "none": "(無)",
+      "column": "第 {number} 欄",
+      "type": "類型",
+      "types": {
+        "automatic": "自動",
+        "text": "文字",
+        "number": "數字",
+        "date": "日期"
+      },
+      "order": "順序",
+      "ascending": "遞增",
+      "descending": "遞減",
+      "headerRow": "第一列是標題",
+      "selectedRows": "僅選取的列"
+    },
     "footnoteProperties": {
       "title": "註腳與章節附註內容",
       "footnotes": "註腳",
@@ -637,6 +656,11 @@
     "selectTable": "選取整個表格",
     "mergeCells": "合併儲存格",
     "splitCell": "分割儲存格",
+    "sort": {
+      "ascending": "遞增排序",
+      "descending": "遞減排序",
+      "more": "排序…"
+    },
     "editingTools": "表格編輯工具",
     "label": "表格:",
     "cellFillColor": "儲存格填滿色彩",
@@ -863,6 +887,14 @@
       "cannotSplitCell": "此儲存格無法分割。",
       "lastRow": "表格至少需要一列。",
       "lastColumn": "表格至少需要一欄。",
+      "mergedCells": "表格中有合併的儲存格。請先將其分割。",
+      "pendingRevisions": "表格中有追蹤修訂。請先接受或拒絕這些修訂。",
+      "tooFewRows": "除標題外，至少需要兩列才能排序。",
+      "rangeAcrossRows": "書籤、註解、功能變數或編輯權限跨越多列。",
+      "notANumber": "部分值無法辨識為數字。",
+      "ambiguousNumber": "部分數字（例如 1,250）可能表示千分位，也可能是小數。請勿在千位數中使用分隔符號。",
+      "notADate": "部分值無法辨識為日期。",
+      "mixedUnits": "這些值的單位或貨幣不同。",
       "revisionRequired": "請將游標置於追蹤修訂中。",
       "revisionNotFound": "該追蹤修訂已不存在。",
       "noRevisions": "文件沒有追蹤修訂。",

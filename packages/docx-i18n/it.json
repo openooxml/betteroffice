@@ -355,6 +355,25 @@
         "right": "Destra"
       }
     },
+    "tableSort": {
+      "title": "Ordina tabella",
+      "sortBy": "Ordina per",
+      "thenBy": "Quindi per",
+      "none": "(nessuna)",
+      "column": "Colonna {number}",
+      "type": "Tipo",
+      "types": {
+        "automatic": "Automatico",
+        "text": "Testo",
+        "number": "Numero",
+        "date": "Data"
+      },
+      "order": "Ordine",
+      "ascending": "Crescente",
+      "descending": "Decrescente",
+      "headerRow": "La prima riga è un'intestazione",
+      "selectedRows": "Solo le righe selezionate"
+    },
     "footnoteProperties": {
       "title": "Proprietà note a piè di pagina e di chiusura",
       "footnotes": "Note a piè di pagina",
@@ -637,6 +656,11 @@
     "selectTable": "Seleziona l'intera tabella",
     "mergeCells": "Unisci celle",
     "splitCell": "Dividi celle",
+    "sort": {
+      "ascending": "Ordina in modo crescente",
+      "descending": "Ordina in modo decrescente",
+      "more": "Ordina..."
+    },
     "editingTools": "Strumenti di modifica tabella",
     "label": "Tabella:",
     "cellFillColor": "Colore riempimento cella",
@@ -863,6 +887,14 @@
       "cannotSplitCell": "Questa cella non può essere divisa.",
       "lastRow": "Una tabella deve contenere almeno una riga.",
       "lastColumn": "Una tabella deve contenere almeno una colonna.",
+      "mergedCells": "La tabella contiene celle unite. Dividile prima di continuare.",
+      "pendingRevisions": "La tabella contiene revisioni. Accettale o rifiutale prima di continuare.",
+      "tooFewRows": "Per ordinare servono almeno due righe oltre all'intestazione.",
+      "rangeAcrossRows": "Un segnalibro, un commento, un campo o un'autorizzazione di modifica si estende su più righe.",
+      "notANumber": "Alcuni valori non possono essere letti come numeri.",
+      "ambiguousNumber": "Alcuni numeri, come 1,250, potrebbero essere migliaia o decimali. Scrivi le migliaia senza separatore.",
+      "notADate": "Alcuni valori non possono essere letti come date.",
+      "mixedUnits": "I valori hanno unità o valute diverse.",
       "revisionRequired": "Posiziona il cursore in una revisione.",
       "revisionNotFound": "Questa revisione non esiste più.",
       "noRevisions": "Il documento non contiene revisioni.",

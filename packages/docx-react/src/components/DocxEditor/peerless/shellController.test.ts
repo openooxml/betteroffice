@@ -3,7 +3,7 @@ import { createPeerlessShellController, DocxEditorNotReadyError, LEGACY_SYNC_API
 import { createPeerlessViewStore, type PeerlessViewSnapshot } from './viewStore';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { PLAIN_CONTEXT } from '../../../commands/testing';
-import type { DocxCommandResult } from '../../../commands/types';
+import type { DocxCommandResult, DocxTableAction } from '../../../commands/types';
 import { admitIntent, createInputAdmission } from './inputAdmission';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
@@ -830,7 +830,7 @@ test('table selection dispatches selectTableCells as fenced selection input', as
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'tableProperties', 'openTableProperties', 'sortTable', 'openTableSort']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -862,7 +862,7 @@ test('table structure actions submit the worker table commands without a selecti
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties']));
+    'tableProperties', 'openTableProperties', 'sortTable', 'openTableSort']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -935,6 +935,32 @@ test('table border actions submit hybrid presets and pen state', async () => {
   expect(await controller.commands.store.execute('tableAction', 'borderTop')).toMatchObject({ ok: true });
   expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableBorders',
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
+});
+
+test('sorting submits the rows and columns with the language of the editor', async () => {
+  const { controller, submit, read } = tableFixture({ columnIndex: 2, headerRow: false, cells: { anchor: { row: 2 }, head: { row: 1 } } });
+  expect(controller.commands.store.getState('tableAction').value)
+    .toMatchObject({ columnIndex: 2, columnCount: 3, selectedRowCount: 2, headerRow: false });
+  const sort = { keys: [{ column: 2, direction: 'descending', type: 'number' }], header: true, rows: 'all' } as const;
+  for (const [i18n, language] of [[undefined, 'en'], [{ _lang: 'pl' }, 'pl']] as const) {
+    controller.update({ read: read as never, focus() {}, zoom: 1, i18n } as never);
+    expect(await controller.commands.store.execute('tableAction', { type: 'sortTable', ...sort, keys: [...sort.keys] })).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload: { op: 'sort', patch: { ...sort, language } } });
+  }
+  submit.mockClear();
+  for (const wrong of [{ keys: [] }, { keys: [{ column: -1, direction: 'ascending' }] }, { keys: [{ column: 0, direction: 'up' }] }, { rows: 'some' }]) {
+    expect(await controller.commands.store.execute('tableAction', { type: 'sortTable', ...sort, ...wrong } as never)).toMatchObject({ ok: false, failure: { code: 'invalid-arguments' } });
+  }
+  const openTableSort = mock(() => {});
+  controller.update({ read: read as never, focus() {}, zoom: 1, openTableSort } as never);
+  expect(await controller.commands.store.execute('tableAction', { type: 'openTableSort' })).toMatchObject({ ok: true, status: 'opened' });
+  expect(openTableSort).toHaveBeenCalledTimes(1);
+  controller.update({ read: read as never, focus() {}, zoom: 1, mode: 'suggesting' } as never);
+  const actions: DocxTableAction[] = [{ type: 'openTableSort' }, { type: 'sortTable', ...sort, keys: [...sort.keys] }];
+  for (const action of actions) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: false, disabledReason: { code: 'suggesting-unsupported' } });
+  }
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('worker route refuses the eight hybrid-unsupported table actions', async () => {

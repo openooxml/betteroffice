@@ -7,7 +7,7 @@
 //! rewrites them together in one transaction, and creates/removes cell stories
 //! in that same transaction.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1076,6 +1076,26 @@ fn omitted_columns(row: &RowData, key: &str) -> OpResult<usize> {
     Ok(count as usize)
 }
 
+const BACKGROUND: &str = "backgroundColor";
+const RESOLVED_FILL: &str = "_originalResolvedFill";
+
+/// The fill, if any, that a cell shows from the table style; `None` when it has its own shading.
+fn style_fill(cell: &CellData) -> Option<Option<Any>> {
+    let own = matches!(cell.tc_pr.get("_originalFormatting"),
+        Some(Any::Map(original)) if original.contains_key("shading"));
+    let fill = cell.tc_pr.get(BACKGROUND);
+    (!own && fill == cell.tc_pr.get(RESOLVED_FILL)).then(|| fill.cloned())
+}
+
+/// The table in the shape its style is resolved with.
+fn style_table<T: ReadTxn>(table: &MapRef, txn: &T, data: &TableData) -> Value {
+    let rows = match table.get(txn, "rows") {
+        Some(Out::Any(Any::Array(rows))) => rows,
+        _ => Arc::default(),
+    };
+    crate::bridge::unseeded_style_table(&data.tbl_pr, &data.grid, &rows)
+}
+
 fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
     let mut ends = vec![0; rows];
     for anchor in anchors {
@@ -1326,7 +1346,12 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
     set_spans(&mut cell, 1, 1);
     cell.tc_pr.remove("colwidth");
     cell.tc_pr.remove("cellMarker");
-    cell.tc_pr.remove("_originalFormatting");
+    // The rest tells the cell's own shading from the table style's, as in the source cell.
+    if let Some(Any::Map(original)) = cell.tc_pr.get_mut("_originalFormatting") {
+        let original = Arc::make_mut(original);
+        original.remove("gridSpan");
+        original.remove("vMerge");
+    }
     cell
 }
 
@@ -2083,6 +2108,52 @@ impl EditingDoc {
         let txn = self.yrs_doc().transact();
         let (_, table, _) = table_at(&txn, locator)?;
         Ok(crate::embed_payload(&table, &txn))
+    }
+
+    /// Whether the look of `locator`'s table, or of its style, formats the first row as a header.
+    pub fn table_has_header_row(&self, locator: &TableLocator) -> OpResult<bool> {
+        let tbl_pr = match self.table_payload(locator)?.remove("tblPr") {
+            Some(Any::Map(tbl_pr)) => tbl_pr,
+            _ => Arc::default(),
+        };
+        Ok(crate::seed::table_has_header_row(
+            &crate::bridge::unseeded_style_table(&tbl_pr, &[], &[]),
+            self.source_metadata().as_deref(),
+        ))
+    }
+
+    /// The rows of `locator`'s table that a bookmark, comment, field or permission with an end in
+    /// one of them covers beyond that row, and all rows when an end sits between two rows.
+    /// Read from the source package, so ranges made since it was opened do not count.
+    pub fn table_rows_sharing_ranges(&self, locator: &TableLocator) -> OpResult<Vec<u32>> {
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, locator)?;
+        let data = read_table(&table, &txn)?;
+        drop(txn);
+        Ok((self.rows_sharing_ranges(locator, &data).into_iter())
+            .map(|row| row as u32)
+            .collect())
+    }
+
+    fn rows_sharing_ranges(&self, locator: &TableLocator, data: &TableData) -> BTreeSet<usize> {
+        let xml = || {
+            let part = self.source_metadata()?.read().story_part(&locator.story)?;
+            let bytes = self.source_index()?.bytes();
+            let package = ooxml_opc::RetainedPackage::from_bytes(bytes).ok()?;
+            let at = package.parts().position(|(path, _)| path == part)?;
+            String::from_utf8(package.read(at).ok()?).ok()
+        };
+        let Some(xml) = xml() else {
+            return BTreeSet::new();
+        };
+        let rows: Vec<_> = (data.rows.iter())
+            .map(|row| {
+                (row.cells.iter())
+                    .flat_map(|cell| self.seeded_ordinals(&cell.story))
+                    .collect()
+            })
+            .collect();
+        docx_parse::row_ranges::rows_sharing_ranges(&xml, &rows).unwrap_or_default()
     }
 
     /// Story-global position of the table embed. Used by wasm awareness state
@@ -3405,6 +3476,100 @@ impl EditingDoc {
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
+    /// Puts the rows in `order`, which lists every current row index once and keeps leading
+    /// repeating header rows first. Errors when the table has merged cells or suggested rows, or
+    /// when a moved row is one of [`Self::table_rows_sharing_ranges`].
+    /// Shading that comes from the table style stays with the position, so banding is kept.
+    pub fn reorder_rows(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        order: &[u32],
+    ) -> OpResult<TableReceipt> {
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let columns = data.rows.first().map_or(0, |row| row.cells.len());
+        let headers = (data.rows.iter())
+            .take_while(|row| matches!(row.tr_pr.get("isHeader"), Some(Any::Bool(true))))
+            .count();
+        if order.len() != data.rows.len()
+            || !(order.iter().take(headers).enumerate()).all(|(at, row)| at == *row as usize)
+        {
+            return Err(invalid("the row order must keep every row and the headers"));
+        }
+        for row in &data.rows {
+            if row.tr_pr.contains_key(TR_INS) || row.tr_pr.contains_key(TR_DEL) {
+                return Err(invalid("cannot reorder suggested rows"));
+            }
+            if row.cells.len() != columns
+                || omitted_columns(row, "gridBefore")? != 0
+                || omitted_columns(row, "gridAfter")? != 0
+                || !(row.cells.iter()).all(|cell| matches!(span(cell), Ok((1, 1))))
+            {
+                return Err(invalid("cannot reorder rows with merged cells"));
+            }
+        }
+        let moves = |row: &usize| order[*row] as usize != *row;
+        if (0..order.len()).any(|row| moves(&row))
+            && self.rows_sharing_ranges(locator, &data).iter().any(moves)
+        {
+            return Err(invalid("cannot reorder rows that share a range"));
+        }
+        let own_fill = |row: &RowData| row.cells.iter().any(|cell| style_fill(cell).is_none());
+        let source = self
+            .source_metadata()
+            .filter(|_| data.rows.iter().any(own_fill));
+        // What the style would show under a cell with its own shading, which hides it.
+        let style = source.as_deref().map(|source| {
+            source.unseeded_table_style(
+                style_table(&table, &txn, &data),
+                (self.source_index())
+                    .and_then(|index| serde_json::to_value(index.render_theme()).ok()),
+            )
+        });
+        let style_fills: Vec<Vec<_>> = (data.rows.iter().enumerate())
+            .map(|(at, row)| {
+                (row.cells.iter().enumerate())
+                    .map(|(column, cell)| {
+                        style_fill(cell).or_else(|| {
+                            let style = style.as_ref()?;
+                            Some(style.cell(at, column, column + 1, 1).1.map(Any::from))
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut rows: Vec<_> = data.rows.into_iter().map(Some).collect();
+        data.rows = order
+            .iter()
+            .map(|row| {
+                (rows.get_mut(*row as usize).and_then(Option::take))
+                    .ok_or_else(|| invalid("the row order names an unknown or repeated row"))
+            })
+            .collect::<OpResult<_>>()?;
+        for (row, fills) in data.rows.iter_mut().zip(style_fills) {
+            for (cell, fill) in row.cells.iter_mut().zip(fills) {
+                if let (Some(fill), Some(_)) = (fill, style_fill(cell)) {
+                    for key in [BACKGROUND, RESOLVED_FILL] {
+                        match &fill {
+                            Some(fill) => cell.tc_pr.insert(key.to_owned(), fill.clone()),
+                            None => cell.tc_pr.remove(key),
+                        };
+                    }
+                }
+            }
+        }
+        write_table(&mut txn, &table, &data);
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
     /// Sets the table-wide preferred width in twips (`tblPr.widthType = dxa`).
     pub fn set_table_width(
         &self,
@@ -3570,6 +3735,126 @@ mod tests {
 
     fn cell(row: u32, column: u32) -> CellLoc {
         CellLoc::new("body", 0, row, column)
+    }
+
+    fn edit_rows(doc: &EditingDoc, edit: impl FnOnce(&mut Vec<RowData>)) {
+        let mut txn = doc.transact_for(&direct());
+        let (_, table, _) = table_at(&txn, &TableLocator::new("body", 0)).unwrap();
+        let mut data = read_table(&table, &txn).unwrap();
+        edit(&mut data.rows);
+        write_table(&mut txn, &table, &data);
+    }
+
+    #[test]
+    fn reorder_moves_whole_rows_and_keeps_the_header_first() {
+        let doc = seed_table();
+        let table = TableLocator::new("body", 0);
+        let before = table_value(&doc);
+        for order in [vec![0, 0], vec![0], vec![1, 2]] {
+            assert!(doc.reorder_rows(&direct(), &table, &order).is_err());
+            assert_eq!(table_value(&doc), before);
+        }
+        doc.reorder_rows(&direct(), &table, &[1, 0]).unwrap();
+        let after = table_value(&doc);
+        assert_eq!((&after.0, &after.1), (&before.0, &before.1));
+        assert_eq!(after.2[0], before.2[1]);
+        assert_eq!(after.2[1], before.2[0]);
+
+        edit_rows(&doc, |rows| {
+            rows[0].tr_pr.insert("isHeader".to_owned(), Any::Bool(true));
+        });
+        assert!(doc.reorder_rows(&direct(), &table, &[1, 0]).is_err());
+        doc.reorder_rows(&direct(), &table, &[0, 1]).unwrap();
+    }
+
+    #[test]
+    fn reorder_refuses_merged_cells_and_suggested_rows() {
+        let table = TableLocator::new("body", 0);
+        let doc = seed_table();
+        doc.merge_cells(&direct(), &TableRange::new(cell(0, 0), cell(0, 1)))
+            .unwrap();
+        assert!(doc.reorder_rows(&direct(), &table, &[1, 0]).is_err());
+
+        let doc = seed_table();
+        doc.insert_row(&suggesting(), &cell(1, 0), true).unwrap();
+        let before = table_value(&doc);
+        assert!(doc.reorder_rows(&direct(), &table, &[0, 2, 1]).is_err());
+        assert_eq!(table_value(&doc), before);
+    }
+
+    #[test]
+    fn reorder_keeps_style_shading_in_place_and_moves_own_shading() {
+        let doc = seed_table();
+        edit_rows(&doc, |rows| {
+            rows[0].cells[0].tc_pr.extend([
+                (BACKGROUND.to_owned(), Any::from("DDDDDD")),
+                (RESOLVED_FILL.to_owned(), Any::from("DDDDDD")),
+            ]);
+            rows[0].cells[1].tc_pr.extend([
+                (BACKGROUND.to_owned(), Any::from("FF0000")),
+                (RESOLVED_FILL.to_owned(), Any::from("DDDDDD")),
+            ]);
+        });
+        doc.reorder_rows(&direct(), &TableLocator::new("body", 0), &[1, 0])
+            .unwrap();
+        let (_, _, rows) = table_value(&doc);
+        for key in [BACKGROUND, RESOLVED_FILL] {
+            assert_eq!(rows[0]["cells"][0]["tcPr"][key], "DDDDDD");
+            assert_eq!(rows[1]["cells"][0]["tcPr"].get(key), None);
+        }
+        assert_eq!(rows[1]["cells"][1]["tcPr"][BACKGROUND], "FF0000");
+        assert_eq!(rows[0]["cells"][1]["tcPr"].get(BACKGROUND), None);
+    }
+
+    #[test]
+    fn cells_made_from_one_with_its_own_shading_keep_it_when_sorted() {
+        let table = TableLocator::new("body", 0);
+        let shaded = || {
+            let doc = seed_table();
+            edit_rows(&doc, |rows| {
+                rows[0].cells[0].tc_pr.extend([
+                    (BACKGROUND.to_owned(), Any::from("FF0000")),
+                    (RESOLVED_FILL.to_owned(), Any::from("FF0000")),
+                    (
+                        "_originalFormatting".to_owned(),
+                        Any::from_json(
+                            r#"{"shading":{"fill":{"rgb":"FF0000"}},"gridSpan":2,"vMerge":"restart"}"#,
+                        )
+                        .unwrap(),
+                    ),
+                ]);
+            });
+            doc
+        };
+        let check = |doc: &EditingDoc, order: &[u32], red: &[(usize, usize)]| {
+            doc.reorder_rows(&direct(), &table, order).unwrap();
+            let (_, _, rows) = table_value(doc);
+            for (row, cells) in rows.as_array().unwrap().iter().enumerate() {
+                for (column, cell) in cells["cells"].as_array().unwrap().iter().enumerate() {
+                    let own = red.contains(&(row, column));
+                    let fill = cell["tcPr"].get(BACKGROUND).and_then(Value::as_str);
+                    assert_eq!(fill, own.then_some("FF0000"), "{row} {column}");
+                }
+            }
+            rows
+        };
+        let doc = shaded();
+        doc.insert_row(&direct(), &cell(0, 0), true).unwrap();
+        let rows = check(&doc, &[2, 0, 1], &[(1, 0), (2, 0)]);
+        assert_eq!(
+            rows[2]["cells"][0]["tcPr"]["_originalFormatting"],
+            serde_json::json!({"shading": {"fill": {"rgb": "FF0000"}}})
+        );
+
+        let doc = shaded();
+        doc.insert_column(&direct(), &cell(0, 0), true).unwrap();
+        check(&doc, &[1, 0], &[(1, 0), (1, 1)]);
+
+        let doc = shaded();
+        doc.merge_cells(&direct(), &TableRange::new(cell(0, 0), cell(0, 1)))
+            .unwrap();
+        doc.split_cell(&direct(), &cell(0, 0)).unwrap();
+        check(&doc, &[1, 0], &[(1, 0), (1, 1)]);
     }
 
     #[test]

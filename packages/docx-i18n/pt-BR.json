@@ -355,6 +355,25 @@
         "right": "Direita"
       }
     },
+    "tableSort": {
+      "title": "Classificar tabela",
+      "sortBy": "Classificar por",
+      "thenBy": "E depois por",
+      "none": "(nenhuma)",
+      "column": "Coluna {number}",
+      "type": "Tipo",
+      "types": {
+        "automatic": "Automático",
+        "text": "Texto",
+        "number": "Número",
+        "date": "Data"
+      },
+      "order": "Ordem",
+      "ascending": "Crescente",
+      "descending": "Decrescente",
+      "headerRow": "A primeira linha é um cabeçalho",
+      "selectedRows": "Somente as linhas selecionadas"
+    },
     "footnoteProperties": {
       "title": "Propriedades de notas de rodapé e fim",
       "footnotes": "Notas de rodapé",
@@ -637,6 +656,11 @@
     "selectTable": "Selecionar tabela inteira",
     "mergeCells": "Mesclar células",
     "splitCell": "Dividir célula",
+    "sort": {
+      "ascending": "Classificar em ordem crescente",
+      "descending": "Classificar em ordem decrescente",
+      "more": "Classificar..."
+    },
     "editingTools": "Ferramentas de edição de tabela",
     "label": "Tabela:",
     "cellFillColor": "Cor de preenchimento da célula",
@@ -863,6 +887,14 @@
       "cannotSplitCell": "Não é possível dividir esta célula.",
       "lastRow": "Uma tabela precisa de pelo menos uma linha.",
       "lastColumn": "Uma tabela precisa de pelo menos uma coluna.",
+      "mergedCells": "A tabela tem células mescladas. Divida-as primeiro.",
+      "pendingRevisions": "A tabela tem alterações controladas. Aceite-as ou rejeite-as primeiro.",
+      "tooFewRows": "Para classificar, são necessárias pelo menos duas linhas além do cabeçalho.",
+      "rangeAcrossRows": "Um indicador, comentário, campo ou permissão de edição abrange várias linhas.",
+      "notANumber": "Alguns valores não podem ser lidos como números.",
+      "ambiguousNumber": "Alguns números, como 1,250, podem ser milhares ou decimais. Escreva os milhares sem separador.",
+      "notADate": "Alguns valores não podem ser lidos como datas.",
+      "mixedUnits": "Os valores têm unidades ou moedas diferentes.",
       "revisionRequired": "Posicione o cursor em uma alteração controlada.",
       "revisionNotFound": "Essa alteração controlada não existe mais.",
       "noRevisions": "O documento não tem alterações controladas.",

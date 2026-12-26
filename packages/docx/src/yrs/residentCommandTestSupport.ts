@@ -55,11 +55,13 @@ export interface OpenedCommandArm extends CommandArm {
   resident: ResidentEngineSession;
   /** The host metadata JSON opening the package returned, which a save of it takes. */
   hostJson?: string;
+  /** The package opened. */
+  bytes: Uint8Array;
 }
 
 export async function openCommandEngine(
   texts = ['Alpha beta', 'Second'],
-  options: { editState?: boolean; bodyXml?: string; stylesXml?: string; clientId?: number; checkpoint?: Uint8Array; preview?: number; bytes?: Uint8Array } = {}
+  options: { editState?: boolean; bodyXml?: string; stylesXml?: string; themeXml?: string; clientId?: number; checkpoint?: Uint8Array; preview?: number; bytes?: Uint8Array } = {}
 ): Promise<OpenedCommandArm> {
   const initial = stateAt(null);
   const unloaded = {} as DocxWorkerCommandEngine;
@@ -90,6 +92,7 @@ export async function openCommandEngine(
   parts.set('word/styles.xml', toBytes(
     options.stylesXml ?? '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:basedOn w:val="Normal"/></w:style></w:styles>'
   ));
+  if (options.themeXml) parts.set('word/theme/theme1.xml', toBytes(options.themeXml));
   const escaped = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   parts.set('word/document.xml', toBytes(
     '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' +
@@ -171,7 +174,7 @@ export async function openCommandEngine(
     measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' } },
     renderEnv: {},
   }));
-  return { engine, resident: engine, native: raw, hostJson, state: stateAt(selected), version: 0, seq: 0 };
+  return { engine, resident: engine, native: raw, hostJson, bytes, state: stateAt(selected), version: 0, seq: 0 };
 }
 
 export function command<K extends DocxCommandKind>(

@@ -355,6 +355,25 @@
         "right": "Do prawej"
       }
     },
+    "tableSort": {
+      "title": "Sortowanie tabeli",
+      "sortBy": "Sortuj według",
+      "thenBy": "Następnie według",
+      "none": "(brak)",
+      "column": "Kolumna {number}",
+      "type": "Typ",
+      "types": {
+        "automatic": "Automatycznie",
+        "text": "Tekst",
+        "number": "Liczba",
+        "date": "Data"
+      },
+      "order": "Kolejność",
+      "ascending": "Rosnąco",
+      "descending": "Malejąco",
+      "headerRow": "Pierwszy wiersz to nagłówek",
+      "selectedRows": "Tylko zaznaczone wiersze"
+    },
     "footnoteProperties": {
       "title": "Właściwości przypisów dolnych i końcowych",
       "footnotes": "Przypisy dolne",
@@ -637,6 +656,11 @@
     "selectTable": "Zaznacz całą tabelę",
     "mergeCells": "Scal komórki",
     "splitCell": "Podziel komórki",
+    "sort": {
+      "ascending": "Sortuj rosnąco",
+      "descending": "Sortuj malejąco",
+      "more": "Sortuj..."
+    },
     "editingTools": "Narzędzia edycji tabeli",
     "label": "Tabela:",
     "cellFillColor": "Kolor wypełnienia komórki",
@@ -863,6 +887,14 @@
       "cannotSplitCell": "Tej komórki nie można podzielić.",
       "lastRow": "Tabela musi mieć co najmniej jeden wiersz.",
       "lastColumn": "Tabela musi mieć co najmniej jedną kolumnę.",
+      "mergedCells": "Tabela ma scalone komórki. Najpierw je podziel.",
+      "pendingRevisions": "Tabela ma śledzone zmiany. Najpierw je zaakceptuj lub odrzuć.",
+      "tooFewRows": "Do sortowania potrzebne są co najmniej dwa wiersze poza nagłówkiem.",
+      "rangeAcrossRows": "Zakładka, komentarz, pole lub uprawnienie do edycji obejmuje kilka wierszy.",
+      "notANumber": "Niektórych wartości nie można odczytać jako liczb.",
+      "ambiguousNumber": "Niektóre liczby, na przykład 1,250, mogą oznaczać tysiące albo ułamki. Zapisz tysiące bez separatora.",
+      "notADate": "Niektórych wartości nie można odczytać jako dat.",
+      "mixedUnits": "Wartości mają różne jednostki lub waluty.",
       "revisionRequired": "Umieść kursor w śledzonej zmianie.",
       "revisionNotFound": "Ta śledzona zmiana już nie istnieje.",
       "noRevisions": "Dokument nie ma śledzonych zmian.",

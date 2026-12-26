@@ -175,6 +175,7 @@ files/yrs/stories.api.d.ts
 files/yrs/storyPlainText.api.d.ts
 files/yrs/structuredExport.api.d.ts
 files/yrs/tableBoundaryDelete.api.d.ts
+files/yrs/tableSort.api.d.ts
 files/yrs/viewerSelection.api.d.ts
 files/yrs/wasm/index.api.d.ts
 files/yrs/yrsPositionProjection.api.d.ts

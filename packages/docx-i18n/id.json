@@ -355,6 +355,25 @@
         "right": "Kanan"
       }
     },
+    "tableSort": {
+      "title": "Urutkan Tabel",
+      "sortBy": "Urutkan menurut",
+      "thenBy": "Kemudian menurut",
+      "none": "(tidak ada)",
+      "column": "Kolom {number}",
+      "type": "Tipe",
+      "types": {
+        "automatic": "Otomatis",
+        "text": "Teks",
+        "number": "Angka",
+        "date": "Tanggal"
+      },
+      "order": "Urutan",
+      "ascending": "Naik",
+      "descending": "Turun",
+      "headerRow": "Baris pertama adalah header",
+      "selectedRows": "Hanya baris yang dipilih"
+    },
     "footnoteProperties": {
       "title": "Properti Catatan Kaki & Catatan Akhir",
       "footnotes": "Catatan Kaki",
@@ -637,6 +656,11 @@
     "selectTable": "Pilih seluruh tabel",
     "mergeCells": "Gabungkan Sel",
     "splitCell": "Pisahkan Sel",
+    "sort": {
+      "ascending": "Urutkan Naik",
+      "descending": "Urutkan Turun",
+      "more": "Urutkan..."
+    },
     "editingTools": "Alat Pengeditan Tabel",
     "label": "Tabel:",
     "cellFillColor": "Warna Isian Sel",
@@ -863,6 +887,14 @@
       "cannotSplitCell": "Sel ini tidak dapat dipisahkan.",
       "lastRow": "Tabel memerlukan setidaknya satu baris.",
       "lastColumn": "Tabel memerlukan setidaknya satu kolom.",
+      "mergedCells": "Tabel memiliki sel gabungan. Pisahkan terlebih dahulu.",
+      "pendingRevisions": "Tabel memiliki perubahan terlacak. Terima atau tolak terlebih dahulu.",
+      "tooFewRows": "Pengurutan memerlukan setidaknya dua baris selain header.",
+      "rangeAcrossRows": "Sebuah bookmark, komentar, bidang, atau izin pengeditan mencakup beberapa baris.",
+      "notANumber": "Beberapa nilai tidak dapat dibaca sebagai angka.",
+      "ambiguousNumber": "Beberapa angka, seperti 1,250, bisa berarti ribuan atau desimal. Tulis ribuan tanpa pemisah.",
+      "notADate": "Beberapa nilai tidak dapat dibaca sebagai tanggal.",
+      "mixedUnits": "Nilai memiliki satuan atau mata uang yang berbeda.",
       "revisionRequired": "Tempatkan kursor di dalam perubahan terlacak.",
       "revisionNotFound": "Perubahan terlacak tersebut tidak lagi ada.",
       "noRevisions": "Dokumen tidak memiliki perubahan terlacak.",

@@ -233,6 +233,25 @@ function validBorders(value: unknown): boolean {
   });
 }
 
+const languageTag = (value: unknown) => {
+  try {
+    return typeof value === 'string' && Intl.getCanonicalLocales(value).length === 1;
+  } catch {
+    return false;
+  }
+};
+
+function validTableSort(value: unknown): boolean {
+  return object(value) && value.keys !== undefined && value.header !== undefined && value.rows !== undefined && fields(value, {
+    keys: (keys) => Array.isArray(keys) && keys.length > 0 && keys.length <= 3 && keys.every((key) =>
+      object(key) && key.column !== undefined && key.direction !== undefined && fields(key, {
+        column: (column) => Number.isSafeInteger(column) && Number(column) >= 0,
+        direction: oneOf('ascending', 'descending'), type: oneOf('text', 'number', 'date'),
+      })),
+    header: boolean, rows: oneOf('all', 'selected'), language: languageTag,
+  });
+}
+
 function validTablePatch(value: unknown): boolean {
   if (!object(value)) return false;
   return fields(value, {
@@ -530,7 +549,7 @@ function validCommandIntent(
       if (!validBorders(payload.borders)) return refuse('invalid-payload');
       break;
     case 'setTableProperties':
-      if (payload.op !== 'patch' || !validTablePatch(payload.patch) ||
+      if (!(payload.op === 'sort' ? validTableSort(payload.patch) : payload.op === 'patch' && validTablePatch(payload.patch)) ||
         (payload.expectVersion !== undefined && !string(payload.expectVersion))) return refuse('invalid-payload');
       break;
     case 'insertImage':
