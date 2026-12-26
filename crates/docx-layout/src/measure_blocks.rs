@@ -4448,7 +4448,13 @@ fn nested_words_width(table: &TableBlock, content_width: f64, config: &Measureme
     };
     let mut grid = resolve_cell_grid(table);
     grid.sort_unstable_by_key(|cell| cell.column_index);
+    let stored = table
+        .grid_widths
+        .as_deref()
+        .or(table.column_widths.as_deref())
+        .unwrap_or_default();
     // Each cell constrains the distance between two grid lines, including across merged columns.
+    let mut columns = 0;
     let mut lines = vec![0.0_f64];
     let mut settled = 0;
     for cell in grid {
@@ -4460,16 +4466,25 @@ fn nested_words_width(table: &TableBlock, content_width: f64, config: &Measureme
         if end > 16_384 {
             return 0.0;
         }
-        if end >= lines.len() {
+        columns = columns.max(end + table.rows[cell.row_index].grid_after.unwrap_or(0) as usize);
+        // Starts are sorted. A gap beyond all previous spans is skipped in every row.
+        let covered = lines.len() - 1;
+        if end > covered {
             lines.resize(end + 1, 0.0);
         }
         while settled < start {
-            lines[settled + 1] = lines[settled + 1].max(lines[settled]);
+            let gap = if settled >= covered {
+                stored.get(settled).copied().unwrap_or_default()
+            } else {
+                0.0
+            };
+            lines[settled + 1] = lines[settled + 1].max(lines[settled] + gap);
             settled += 1;
         }
         lines[end] = lines[end].max(lines[start] + minimum);
     }
-    lines.into_iter().fold(0.0, f64::max)
+    let trailing: f64 = stored.iter().take(columns).skip(lines.len() - 1).sum();
+    lines.into_iter().fold(0.0, f64::max) + trailing
 }
 
 /// Whether painting and intrinsic sizing agree for the paragraph's indents.
@@ -8566,6 +8581,55 @@ mod tests {
             assert_widths(&[columns.iter().sum()], &[500.0]);
             assert_single_lines(&inner);
             assert!(inner.total_width <= columns[0] - 14.4 + 0.01, "{columns:?}");
+        });
+    }
+
+    #[test]
+    fn the_words_of_a_nested_table_count_in_the_columns_their_cells_span() {
+        crate::with_private_measure_fonts(|| {
+            let config = autofit_repro_config();
+            let cell = |id: &str, span: u32, minimum: f64| {
+                json!({"id":id,"colSpan":span,"blocks":[],
+                    "minContentWidth":minimum,"maxContentWidth":minimum})
+            };
+            let nested = |rows: Value| {
+                json!({"kind":"table","id":"nested","tableLayout":"autofit","widthType":"dxa",
+                    "width":3000,"compatibilityMode":15,"columnWidths":[100,100],"rows":rows})
+            };
+            let words = |table: &Value| {
+                let table: TableBlock = serde_json::from_value(table.clone()).unwrap();
+                nested_words_width(&table, 600.0, &config)
+            };
+            let merged = nested(json!([
+                {"id":0,"cells":[cell("a", 2, 180.0)]},
+                {"id":1,"cells":[cell("b", 1, 10.0), cell("c", 1, 100.0)]}
+            ]));
+            assert_widths(&[words(&merged)], &[180.0]);
+            let indented = nested(json!([
+                {"id":0,"gridBefore":1,"cells":[cell("a", 1, 100.0)]},
+                {"id":1,"cells":[cell("b", 1, 60.0), cell("c", 1, 10.0)]}
+            ]));
+            assert_widths(&[words(&indented)], &[160.0]);
+            let skipped = nested(json!([{"id":0,"gridBefore":1,"cells":[cell("a", 1, 60.0)]}]));
+            assert_widths(&[words(&skipped)], &[160.0]);
+            let trailing = nested(json!([{"id":0,"gridAfter":1,"cells":[cell("a", 1, 60.0)]}]));
+            assert_widths(&[words(&trailing)], &[160.0]);
+
+            let mut percentage = merged.clone();
+            percentage["widthType"] = json!("pct");
+            percentage["width"] = json!(5000);
+            let percentage: TableBlock = serde_json::from_value(percentage).unwrap();
+            let minimum = unsized_table_minimum(&percentage, 600.0, &config).unwrap();
+            assert_widths(&[minimum], &[180.0]);
+
+            let outer = stated_table(
+                "autofit",
+                15,
+                6000.0,
+                &[(2250.0, merged), (3750.0, stated_text("neighbour"))],
+            );
+            let (columns, _) = measured_columns(&outer, 400.0);
+            assert_widths(&columns, &[214.4, 185.6]);
         });
     }
 
