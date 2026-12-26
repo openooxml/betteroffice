@@ -25,7 +25,7 @@ export function collectCommandFonts(signal?: AbortSignal) {
   return { fonts, engine, dispose };
 }
 
-/** Gives a style whose own face is not loaded yet the chain of the closest style its family has. Returns those styles. */
+/** Gives a style whose own face is not loaded yet the chain of the closest style its family has, and marks it. Returns the keys it added. */
 function addStandInStyles(chains: Record<string, number[]>): string[] {
   const families = new Set(Object.keys(chains).flatMap(key => /^(.+)\|[01]\|[01]$/s.exec(key)?.[1] ?? []));
   const loaded = { ...chains };
@@ -36,8 +36,10 @@ function addStandInStyles(chains: Record<string, number[]>): string[] {
     const standIn = (italic ? slanted : upright).map(([b, i]) => loaded[`${family}|${b}|${i}`]).find(Boolean);
     const key = `${family}|${bold}|${italic}`;
     if (loaded[key] || !standIn) continue;
+    const mark = `${key}|stand-in`;
     chains[key] = [...standIn];
-    added.push(key);
+    chains[mark] = [];
+    added.push(key, mark);
   }
   return added;
 }

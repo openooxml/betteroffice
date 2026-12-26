@@ -582,7 +582,8 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
       measurement?: { fontChains?: Record<string, unknown>; standInFonts?: string[] };
     }).measurement ?? {};
     const style = `|${bold === true ? 1 : 0}|${italic === true ? 1 : 0}`;
-    const own = Object.keys(fontChains).filter(key => /\|[01]\|[01]$/.test(key) && !standInFonts.includes(key));
+    const standIns = new Set(standInFonts);
+    const own = Object.keys(fontChains).filter(key => /\|[01]\|[01]$/.test(key) && !standIns.has(key));
     if (!fontFamily && !own.length) return style !== '|0|0';
     // Text without a family of its own takes one from its styles, which the caret does not name.
     const families = fontFamily ? [fontFamily.toLowerCase()] : own.map(key => key.slice(0, -style.length));
@@ -3743,6 +3744,7 @@ function destroySession(keepSurfaces = false): void {
   commandEnginePoisoned = false;
   supersedeBackgroundPageBuild();
   fontRequirements = null;
+  fontRequirementsHinted = false;
   forgetRequirementsCache();
   requestedRequirements = null;
   unsubscribe?.();

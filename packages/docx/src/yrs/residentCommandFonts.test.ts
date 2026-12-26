@@ -177,3 +177,16 @@ test('a_style_without_its_face_measures_with_its_family', async () => {
     closeCommandEngines();
   }
 });
+
+test('a_stand_in_style_is_marked_and_listed', () => {
+  let id = 40;
+  const { remap } = registerCommandFonts({ registerFont: () => id++ }, [Uint8Array.of(1), Uint8Array.of(2)]);
+  const marked = JSON.parse(remap(JSON.stringify({ fontChains: { 'calibri|0|0': [0], 'calibri|1|0': [1] } })));
+  expect(marked).toEqual({
+    fontChains: {
+      'calibri|0|0': [40], 'calibri|1|0': [41],
+      'calibri|0|1': [40], 'calibri|0|1|stand-in': [], 'calibri|1|1': [41], 'calibri|1|1|stand-in': [],
+    },
+    standInFonts: ['calibri|0|1', 'calibri|0|1|stand-in', 'calibri|1|1', 'calibri|1|1|stand-in'],
+  });
+});
