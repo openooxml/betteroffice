@@ -417,7 +417,8 @@ export function createPeerlessShellController(initial: Options) {
     if (current !== binding) return replaced;
     if (outcome.status === 'applied' || outcome.status === 'noop') return { result: { ok: true, status: outcome.status === 'applied' ? 'executed' : 'noop' }, seq: outcome.seq };
     const code = outcome.reason === 'read-only' ? 'read-only' : outcome.reason === 'revision-required' ? 'revision-required'
-      : outcome.reason === 'unknown-revision' ? 'revision-not-found' : 'command-failed';
+      : outcome.reason === 'unknown-revision' ? 'revision-not-found'
+      : outcome.reason === 'target-changed' ? 'target-changed' : 'command-failed';
     return { result: { ok: false, failure: { code, message: outcome.reason ?? 'Worker command failed.' } }, seq: outcome.seq };
   };
   const settleCommand = async (current: PeerlessEditSessionBinding, held: PeerlessAdmissionResult): Promise<DocxCommandResult> =>
@@ -581,19 +582,16 @@ export function createPeerlessShellController(initial: Options) {
             return submit({ kind: 'setTableBorders', payload: { borders: preset.tableBorders } });
           }
           case 'autoFitContents': {
-            const table = () => snapshot.view?.editState?.tableContext;
-            const clicked = table();
-            const fit = () => submit({ kind: 'autoFitTable', payload: {} });
-            const result = await fit();
-            if (result.ok || result.failure.message !== 'layout-pending') return result;
+            const cell = snapshot.view?.workerSelection?.focus.story;
+            const result = await submit({ kind: 'autoFitTable', payload: {} });
+            if (result.ok || result.failure.message !== 'layout-pending' || !cell) return result;
             try {
               await whenLayoutComplete({ timeoutMs: TABLE_LAYOUT_WAIT_MS });
             } catch {
               return result;
             }
-            const current = table();
-            return clicked && current && clicked.story === current.story && clicked.tableIndex === current.tableIndex ? fit()
-              : { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } };
+            // The worker refuses it when the caret has left the table of that cell.
+            return submit({ kind: 'autoFitTable', payload: { cell } });
           }
           case 'splitCell': {
             if (!options.openSplitCell) break;

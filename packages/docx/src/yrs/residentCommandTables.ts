@@ -150,6 +150,9 @@ export function preflightTableCommand(
     return { reason: 'stale-version' };
   }
   if (command.kind === 'autoFitTable') {
+    const { cell } = command.payload;
+    const named = cell === undefined ? resolved.table : resolveLiveCell(engine, cell);
+    if (named?.story !== resolved.table.story || named.tableIndex !== resolved.table.tableIndex) return { reason: 'target-changed' };
     const fittedColumns = engine.fittedColumnWidths(resolved.table);
     return fittedColumns ? { target: { ...resolved, near: null, fittedColumns } } : { reason: 'layout-pending' };
   }

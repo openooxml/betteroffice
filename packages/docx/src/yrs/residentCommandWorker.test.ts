@@ -5792,6 +5792,26 @@ describe('autoFitTable', () => {
     } finally { client.destroy(); }
   }, TIMEOUT);
 
+  test('fits only the table that still holds the named cell', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(['A', 'B', 'C'].map((name) => `${table([text(name), text('Word')])}<w:p/>`).join('')) });
+    try {
+      const [a, b, c] = ['A', 'B', 'C'].map((name) => cellPoint(engine, name));
+      await client.edit(intent(1, 0, 'select', { selection: a!.selection }));
+      const deleted = await client.edit(intent(2, 0, 'deleteTable', {}));
+      expect(deleted.outcomes[0]?.status).toBe('applied');
+      await client.edit(intent(3, deleted.version, 'select', { selection: b!.selection }));
+      const refusals = [a!, c!].map(async ({ story: cell }, index) => (await client.edit(intent(4 + index, deleted.version, 'autoFitTable', { cell }))).outcomes[0]);
+      for (const refused of await Promise.all(refusals)) expect(refused).toMatchObject({ status: 'refused', reason: 'target-changed' });
+      expect(grid((await savedXml(client)).xml)).toEqual([1440, 1440, 1440, 1440]);
+
+      const fitted = await client.edit(intent(6, deleted.version, 'autoFitTable', { cell: b!.story }));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const widths = grid((await savedXml(client)).xml);
+      expect(widths[0]!).toBeLessThan(1440);
+      expect(widths.slice(2)).toEqual([1440, 1440]);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
   test('is refused outside a table and in suggesting mode', async () => {
     const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('B')])) });
     try {
