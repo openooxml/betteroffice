@@ -488,6 +488,8 @@ const TABLE_ACTIONS: readonly ({ action: DocxTableAction; labelKey: TranslationK
   { action: 'mergeCells', labelKey: 'table.mergeCells' },
   { action: 'splitCell', labelKey: 'table.splitCell' },
   null,
+  { action: 'selectRow', labelKey: 'table.selectRow' },
+  { action: 'selectColumn', labelKey: 'table.selectColumn' },
   { action: 'selectTable', labelKey: 'table.selectTable' },
   null,
   { action: 'deleteRow', labelKey: 'table.deleteRow' },

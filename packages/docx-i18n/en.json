@@ -633,6 +633,8 @@
     "deleteRow": "Delete row",
     "deleteColumn": "Delete column",
     "deleteTable": "Delete table",
+    "selectRow": "Select row",
+    "selectColumn": "Select column",
     "selectTable": "Select entire table",
     "mergeCells": "Merge cells",
     "splitCell": "Split cell",

@@ -633,6 +633,8 @@
     "deleteRow": "Rij verwijderen",
     "deleteColumn": "Kolom verwijderen",
     "deleteTable": "Tabel verwijderen",
+    "selectRow": "Rij selecteren",
+    "selectColumn": "Kolom selecteren",
     "selectTable": "Hele tabel selecteren",
     "mergeCells": "Cellen samenvoegen",
     "splitCell": "Cellen splitsen",

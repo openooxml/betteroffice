@@ -633,6 +633,8 @@
     "deleteRow": "Удалить строку",
     "deleteColumn": "Удалить столбец",
     "deleteTable": "Удалить таблицу",
+    "selectRow": "Выделить строку",
+    "selectColumn": "Выделить столбец",
     "selectTable": "Выделить всю таблицу",
     "mergeCells": "Объединить ячейки",
     "splitCell": "Разделить ячейки",

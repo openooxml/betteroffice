@@ -1886,6 +1886,27 @@ test('a press on the text line above a table places the caret, one in the gap se
   await waitFor(() => expect(editor.commands.map(({ kind }) => kind)).toEqual(['selectPoint', 'selectTableCells']));
 });
 
+test('a press on header text that touches a table opens the header instead of selecting a column', async () => {
+  let region = 'header';
+  const loaded = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue({} as display.RustDisplayListQueryEngine);
+  const queries = spyOn(display, 'createDisplayListQueries').mockImplementation(() => ({
+    hitTestRegions: () => ({ region, pos: 3 }), caretRect: () => null, dispose() {},
+  }) as unknown as display.DisplayListQueries);
+  restorers.push(() => loaded.mockRestore(), () => queries.mockRestore());
+  const onPartPoint = mock(() => false);
+  const editor = await tableEditor({ onPartPoint });
+  const above = { ...editor.point, clientX: 160, clientY: 2436 };
+  fireEvent.pointerMove(editor.host, { ...above, buttons: 0 });
+  expect(editor.host.dataset.tableSelect).toBeUndefined();
+  fireEvent.pointerDown(editor.host, above);
+  fireEvent.pointerUp(editor.host, { ...above, buttons: 0 });
+  expect(onPartPoint).toHaveBeenCalledTimes(1);
+  await editor.acknowledge(0, 'noop');
+  region = 'body';
+  fireEvent.pointerDown(editor.host, above);
+  await waitFor(() => expect(editor.commands.map(({ kind }) => kind)).toEqual(['selectPoint', 'selectTableCells']));
+});
+
 const settleSends = () => act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 10)); });
 
 for (const clicks of [2, 3]) {

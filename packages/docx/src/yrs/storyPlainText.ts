@@ -1,4 +1,4 @@
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsTableRange } from './index';
 
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
@@ -201,6 +201,26 @@ export function tableAnchors(payload: TablePayload): { anchors: TableCellAnchor[
   });
 
   return { anchors, columns };
+}
+
+/** @internal The cells a table command changes for `range`: its rectangle grown until it cuts no merged cell, as the engine does. */
+export function cellsInRange<T extends Omit<TableCellAnchor, 'story'>>(cells: readonly T[], { anchor, head }: YrsTableRange): T[] {
+  let top = Math.min(anchor.row, head.row);
+  let bottom = Math.max(anchor.row, head.row) + 1;
+  let left = Math.min(anchor.column, head.column);
+  let right = Math.max(anchor.column, head.column) + 1;
+  for (;;) {
+    const inside = cells.filter((cell) => cell.row < bottom && cell.row + cell.rowspan > top &&
+      cell.column < right && cell.column + cell.colspan > left);
+    const before = [top, bottom, left, right];
+    for (const cell of inside) {
+      top = Math.min(top, cell.row);
+      bottom = Math.max(bottom, cell.row + cell.rowspan);
+      left = Math.min(left, cell.column);
+      right = Math.max(right, cell.column + cell.colspan);
+    }
+    if (top === before[0] && bottom === before[1] && left === before[2] && right === before[3]) return inside;
+  }
 }
 
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */

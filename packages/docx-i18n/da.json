@@ -633,6 +633,8 @@
     "deleteRow": "Slet række",
     "deleteColumn": "Slet kolonne",
     "deleteTable": "Slet tabel",
+    "selectRow": "Vælg række",
+    "selectColumn": "Vælg kolonne",
     "selectTable": "Vælg hele tabellen",
     "mergeCells": "Flet celler",
     "splitCell": "Opdel celle",

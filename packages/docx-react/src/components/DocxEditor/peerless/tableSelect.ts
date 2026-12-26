@@ -84,18 +84,19 @@ const contains = ({ left, top, right, bottom }: TableSelectFragment, x: number, 
 /**
  * @internal The row or column selected by a press at page-local `x`, `y`: beside a table for its rows, along its
  * top border for its columns. `pixel` is one screen px in layout px, `textLeft` the left edge of the page's text,
- * `lineAt` the caret of the text nearest to the point when that text's line is level with it.
+ * `lineAt` the caret of the text nearest to the point when that text's line is level with it. A line centred below the
+ * border is the table's own first one, whose caret may reach a little above the border.
  */
 export function tableSelectAt(fragments: readonly TableSelectFragment[], pageIndex: number, x: number, y: number,
-  pixel: number, textLeft: number | undefined, lineAt: () => { x: number; height: number } | null = () => null): TableSelectTarget | null {
+  pixel: number, textLeft: number | undefined, lineAt: () => { x: number; y: number; height: number } | null = () => null): TableSelectTarget | null {
   const onPage = fragments.filter((fragment) => fragment.pageIndex === pageIndex);
   for (const fragment of onPage) {
     const { table, left, right, top, bottom, host, depth } = fragment;
     // Only the table around a nested one, of a lower depth, may lie under its zones.
     if (onPage.some((other) => other !== fragment && other.depth >= depth && contains(other, x, y))) continue;
-    if (x >= left && x <= right && y >= Math.max(top - COLUMN_ZONE_ABOVE_PX * pixel, host?.y ?? 0) && y <= top + COLUMN_ZONE_BELOW_PX * pixel &&
-      (y >= top || !lineAt())) {
-      return { target: 'column', table, cell: cellAlong(fragment, 'x', x) };
+    if (x >= left && x <= right && y >= Math.max(top - COLUMN_ZONE_ABOVE_PX * pixel, host?.y ?? 0) && y <= top + COLUMN_ZONE_BELOW_PX * pixel) {
+      const line = y < top ? lineAt() : null;
+      if (!line || line.y + line.height / 2 >= top) return { target: 'column', table, cell: cellAlong(fragment, 'x', x) };
     }
     const edge = host ? host.x : textLeft !== undefined && left <= textLeft + TEXT_EDGE_PX ? 0 : left - ROW_ZONE_PX;
     if (x < left && x >= edge && y >= top && y <= bottom) {

@@ -633,6 +633,8 @@
     "deleteRow": "Hapus Baris",
     "deleteColumn": "Hapus Kolom",
     "deleteTable": "Hapus Tabel",
+    "selectRow": "Pilih baris",
+    "selectColumn": "Pilih kolom",
     "selectTable": "Pilih seluruh tabel",
     "mergeCells": "Gabungkan Sel",
     "splitCell": "Pisahkan Sel",

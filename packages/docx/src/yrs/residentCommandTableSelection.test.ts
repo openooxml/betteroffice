@@ -145,6 +145,12 @@ test('a_named_row_that_starts_late_selects_its_own_cells', async () => {
   expect(selectedTexts(arm)).toEqual(['A', 'B', 'C']);
   pick('row', 'D');
   expect(selectedTexts(arm)).toEqual(['D', 'E']);
+  const { frame } = layout(arm);
+  const { objects } = await readResidentFrameGeometry(arm.engine, frame, null, 1);
+  const boxes = objects.filter(({ kind, story }) => kind === 'cell' && ['D', 'E'].includes(arm.engine.paragraphs(story)[0]!.text))
+    .map(({ rects: [{ x, y, width, height }] }) => [x, y, width, height]);
+  expect(boxes).toHaveLength(2);
+  expect(readResidentCellSelectionRects(arm.engine, frame, arm.engine.cellSelection())!.map(({ x, y, width, height }) => [x, y, width, height])).toEqual(boxes);
 }, TIMEOUT);
 
 test('select_table_cells_covers_every_cell_when_a_corner_cell_is_merged', async () => {
@@ -154,6 +160,41 @@ test('select_table_cells_covers_every_cell_when_a_corner_cell_is_merged', async 
   const title = await inCell(paragraph('Before') + table([wide('Title'), cell('A') + cell('B'), cell('C') + cell('D')]) + paragraph('After'), 'B');
   execute(title, command(title, 'selectTableCells', { target: 'column' }));
   expect(selectedTexts(title)).toEqual(['B', 'D']);
+}, TIMEOUT);
+
+test('a_merged_cell_across_the_selected_lines_is_highlighted_as_the_commands_change_it', async () => {
+  const down = (text: string, merge: string) => cell(text, `<w:vMerge${merge}/>`);
+  const across = table([cell('A1') + cell('B1') + cell('C1'), wide('A2B2') + cell('C2'), cell('A3') + cell('B3') + cell('C3')]);
+  const tall = table([cell('A1') + down('V', ' w:val="restart"') + cell('C1'), cell('A2') + down('', '') + cell('C2'), cell('A3') + cell('B3') + cell('C3')]);
+  for (const { rows, from, target, covered, remove, left } of [
+    { rows: across, from: 'B1', target: 'column', covered: ['A1', 'B1', 'A2B2', 'A3', 'B3'], remove: 'deleteTableColumn', left: ['C1', 'C2', 'C3'] },
+    { rows: tall, from: 'A2', target: 'row', covered: ['A1', 'V', 'C1', 'A2', 'C2'], remove: 'deleteTableRow', left: ['A3', 'B3', 'C3'] },
+  ] as const) {
+    const bodyXml = paragraph('Before') + rows + paragraph('After');
+    const select = async () => {
+      const arm = await inCell(bodyXml, from);
+      expect(execute(arm, command(arm, 'selectTableCells', { target })).status).toBe('noop');
+      return arm;
+    };
+    const cells = (arm: CommandArm) => payload(arm)!.rows.flatMap((row) => row.cells);
+    const text = (arm: CommandArm, story: string) => arm.engine.paragraphs(story)[0]!.text;
+    const arm = await select();
+    const { frame } = layout(arm);
+    const { objects } = await readResidentFrameGeometry(arm.engine, frame, null, 1);
+    const boxes = objects.filter(({ kind, story }) => kind === 'cell' && (covered as readonly string[]).includes(text(arm, story)))
+      .map(({ rects: [{ x, y, width, height }] }) => [x, y, width, height]);
+    expect(boxes).toHaveLength(covered.length);
+    expect(readResidentCellSelectionRects(arm.engine, frame, arm.engine.cellSelection())!.map(({ x, y, width, height }) => [x, y, width, height])).toEqual(boxes);
+    expect(selectedTexts(arm)).toEqual([...covered]);
+    execute(arm, command(arm, 'setTableCellShading', { color: 'FF0000' }));
+    expect(cells(arm).filter(({ tcPr }) => tcPr?.backgroundColor).map(({ story }) => text(arm, story))).toEqual([...covered]);
+    const removed = await select();
+    execute(removed, command(removed, remove, {}));
+    expect(cells(removed).map(({ story }) => text(removed, story))).toEqual([...left]);
+    const emptied = await select();
+    execute(emptied, command(emptied, 'deleteBackward', { count: 1 }));
+    expect(cells(emptied).map(({ story }) => text(emptied, story)).filter(Boolean)).toEqual([...left]);
+  }
 }, TIMEOUT);
 
 test('paragraph_formatting_reaches_every_selected_cell_and_undoes_in_one_step', async () => {

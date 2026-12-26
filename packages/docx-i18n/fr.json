@@ -633,6 +633,8 @@
     "deleteRow": "Supprimer la ligne",
     "deleteColumn": "Supprimer la colonne",
     "deleteTable": "Supprimer le tableau",
+    "selectRow": "Sélectionner la ligne",
+    "selectColumn": "Sélectionner la colonne",
     "selectTable": "Sélectionner le tableau entier",
     "mergeCells": "Fusionner les cellules",
     "splitCell": "Fractionner les cellules",

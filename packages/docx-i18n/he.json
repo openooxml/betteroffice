@@ -633,6 +633,8 @@
     "deleteRow": "מחק שורה",
     "deleteColumn": "מחק עמודה",
     "deleteTable": "מחק טבלה",
+    "selectRow": "בחר שורה",
+    "selectColumn": "בחר עמודה",
     "selectTable": "בחר את הטבלה כולה",
     "mergeCells": "מזג תאים",
     "splitCell": "פצל תא",

@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/storyPlainText.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsLoc, YrsSession } from './index';
+import type { YrsLoc, YrsSession, YrsTableRange } from './index';
 /** @internal */
 export type PlainTextReader = Pick<YrsSession, 'storySegments'>;
 /** @internal */
@@ -48,6 +48,8 @@ export declare function tableAnchors(payload: TablePayload): {
     anchors: TableCellAnchor[];
     columns: number;
 };
+/** @internal The cells a table command changes for `range`: its rectangle grown until it cuts no merged cell, as the engine does. */
+export declare function cellsInRange<T extends Omit<TableCellAnchor, 'story'>>(cells: readonly T[], { anchor, head }: YrsTableRange): T[];
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */
 export declare function storyOffsetForLoc(reader: Pick<YrsSession, 'locateParagraph'>, loc: YrsLoc): number;
 export {};

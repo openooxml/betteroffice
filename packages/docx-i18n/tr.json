@@ -633,6 +633,8 @@
     "deleteRow": "Satırı sil",
     "deleteColumn": "Sütunu sil",
     "deleteTable": "Tabloyu sil",
+    "selectRow": "Satırı seç",
+    "selectColumn": "Sütunu seç",
     "selectTable": "Tablonun tamamını seç",
     "mergeCells": "Hücreleri birleştir",
     "splitCell": "Hücreleri Böl",

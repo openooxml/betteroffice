@@ -633,6 +633,8 @@
     "deleteRow": "Xóa hàng",
     "deleteColumn": "Xóa cột",
     "deleteTable": "Xóa bảng",
+    "selectRow": "Chọn hàng",
+    "selectColumn": "Chọn cột",
     "selectTable": "Chọn toàn bộ bảng",
     "mergeCells": "Trộn ô",
     "splitCell": "Tách ô",

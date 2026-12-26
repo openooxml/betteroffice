@@ -633,6 +633,8 @@
     "deleteRow": "Eliminar fila",
     "deleteColumn": "Eliminar columna",
     "deleteTable": "Eliminar tabla",
+    "selectRow": "Seleccionar fila",
+    "selectColumn": "Seleccionar columna",
     "selectTable": "Seleccionar toda la tabla",
     "mergeCells": "Combinar celdas",
     "splitCell": "Dividir celdas",

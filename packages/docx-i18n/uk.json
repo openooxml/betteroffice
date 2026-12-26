@@ -633,6 +633,8 @@
     "deleteRow": "Видалити рядок",
     "deleteColumn": "Видалити стовпець",
     "deleteTable": "Видалити таблицю",
+    "selectRow": "Виділити рядок",
+    "selectColumn": "Виділити стовпець",
     "selectTable": "Виділити всю таблицю",
     "mergeCells": "Об’єднати клітинки",
     "splitCell": "Розділити клітинки",

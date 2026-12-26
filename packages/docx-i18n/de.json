@@ -633,6 +633,8 @@
     "deleteRow": "Zeile löschen",
     "deleteColumn": "Spalte löschen",
     "deleteTable": "Tabelle löschen",
+    "selectRow": "Zeile auswählen",
+    "selectColumn": "Spalte auswählen",
     "selectTable": "Ganze Tabelle auswählen",
     "mergeCells": "Zellen zusammenführen",
     "splitCell": "Zelle teilen",

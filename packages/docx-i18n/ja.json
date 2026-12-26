@@ -633,6 +633,8 @@
     "deleteRow": "行の削除",
     "deleteColumn": "列の削除",
     "deleteTable": "表の削除",
+    "selectRow": "行を選択",
+    "selectColumn": "列を選択",
     "selectTable": "表全体を選択",
     "mergeCells": "セルを結合する",
     "splitCell": "セルの分割",

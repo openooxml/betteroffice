@@ -633,6 +633,8 @@
     "deleteRow": "删除行",
     "deleteColumn": "删除列",
     "deleteTable": "删除表格",
+    "selectRow": "选择行",
+    "selectColumn": "选择列",
     "selectTable": "选择整个表格",
     "mergeCells": "合并单元格",
     "splitCell": "拆分单元格",

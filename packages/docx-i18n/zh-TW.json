@@ -633,6 +633,8 @@
     "deleteRow": "刪除列",
     "deleteColumn": "刪除欄",
     "deleteTable": "刪除表格",
+    "selectRow": "選取列",
+    "selectColumn": "選取欄",
     "selectTable": "選取整個表格",
     "mergeCells": "合併儲存格",
     "splitCell": "分割儲存格",

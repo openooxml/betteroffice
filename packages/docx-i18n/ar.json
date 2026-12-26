@@ -633,6 +633,8 @@
     "deleteRow": "حذف صف",
     "deleteColumn": "حذف عمود",
     "deleteTable": "حذف جدول",
+    "selectRow": "تحديد صف",
+    "selectColumn": "تحديد عمود",
     "selectTable": "تحديد الجدول بأكمله",
     "mergeCells": "دمج الخلايا",
     "splitCell": "تقسيم الخلايا",

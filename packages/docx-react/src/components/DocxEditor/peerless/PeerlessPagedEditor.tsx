@@ -66,18 +66,25 @@ function pageLayout(pages: readonly PageGeometry[]) {
   return layout;
 }
 
-function provisionalTextHitAtPoint(page: PageGeometry, x: number, y: number, cache: ReturnType<typeof createPresentedPageQueries>): { caret: DocxEchoRect | null } | null {
+function textHitAtPoint(page: PageGeometry, x: number, y: number, cache: ReturnType<typeof createPresentedPageQueries>): { body: boolean; caret: DocxEchoRect | null } | null {
   const engine = loadedRustDisplayListQueryEngine();
   if (!engine || !page.displayPage || page.displayPage.unbuilt) return null;
   const queries = cache.get(page.displayPage);
   if (!queries) return null;
   try {
     const hit = queries.hitTestRegions(0, x, y);
-    if (hit?.region !== 'body' || hit.pos === null) return null;
+    if (!hit) return null;
+    if (hit.region !== 'body') return { body: false, caret: null };
+    if (hit.pos === null) return null;
     const rect = queries.caretRect(hit.pos);
-    return { caret: rect && rect.pageIndex === 0 && rect.height > 0
+    return { body: true, caret: rect && rect.pageIndex === 0 && rect.height > 0
       ? { x: page.bounds.x + rect.x, y: page.bounds.y + rect.y, width: 1, height: rect.height } : null };
   } finally {}
+}
+
+function provisionalTextHitAtPoint(...at: Parameters<typeof textHitAtPoint>): { caret: DocxEchoRect | null } | null {
+  const hit = textHitAtPoint(...at);
+  return hit?.body ? hit : null;
 }
 
 /**
@@ -717,11 +724,13 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     const point = clientPointToPage(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), zoom, pages);
     if (!point) return null;
     const { page, x, y } = point;
-    return tableSelectAt(tableSelects, page.page.pageIndex, x, y, 1 / zoom, page.displayPage?.contentBounds?.x, () => {
+    const from = tableSelectAt(tableSelects, page.page.pageIndex, x, y, 1 / zoom, page.displayPage?.contentBounds?.x, () => {
       const line = provisionalTextHitAtPoint(page, x, y, pageQueries)?.caret;
       const top = line ? line.y - page.bounds.y : 0;
-      return line && y >= top && y < top + line.height ? { x: line.x - page.bounds.x, height: line.height } : null;
+      return line && y >= top && y < top + line.height ? { x: line.x - page.bounds.x, y: top, height: line.height } : null;
     });
+    // Headers, footers and notes keep their clicks, also where they touch a table.
+    return from && textHitAtPoint(page, x, y, pageQueries)?.body !== false ? from : null;
   };
   const selectTableLines = ({ from, head }: NonNullable<typeof tableSelect.current>) =>
     binding.commands.submit({ kind: 'selectTableCells', payload: { target: from.target, cells: { anchor: from.cell, head } } }, { source: 'selection', fence: true });

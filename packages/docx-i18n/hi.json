@@ -633,6 +633,8 @@
     "deleteRow": "पंक्ति हटाएं",
     "deleteColumn": "स्तंभ हटाएं",
     "deleteTable": "तालिका हटाएं",
+    "selectRow": "पंक्ति चुनें",
+    "selectColumn": "स्तंभ चुनें",
     "selectTable": "पूरी तालिका चुनें",
     "mergeCells": "सेल मर्ज करें",
     "splitCell": "सेल विभाजित करें",

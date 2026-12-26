@@ -72,13 +72,19 @@ test('a zone of a nested table stops at the table before it in the same cell', (
 
 test('the text line above a table keeps its clicks', () => {
   const fragments = tableSelectFragments(geometry(grid), pages);
-  const at = (y: number) => tableSelectAt(fragments, 0, 120, y, 1, 96, () => y < 97 ? { x: 120, height: 20 } : null)?.target ?? null;
+  const at = (y: number) => tableSelectAt(fragments, 0, 120, y, 1, 96, () => y < 97 ? { x: 120, y: 77, height: 20 } : null)?.target ?? null;
   expect([at(95), at(98), at(100), at(102)]).toEqual([null, 'column', 'column', 'column']);
+});
+
+test("the table's own first line, whose caret reaches above the border, is no line above the table", () => {
+  const fragments = tableSelectFragments(geometry(grid), pages);
+  const at = (y: number) => tableSelectAt(fragments, 0, 120, y, 1, 96, () => y >= 97.6 ? { x: 120, y: 97.6, height: 16.7 } : null)?.target ?? null;
+  expect([93, 94, 95, 96, 97, 98, 99, 100, 103].map(at)).toEqual([null, ...Array(8).fill('column')]);
 });
 
 test('text beside a floating table keeps its clicks and the gap after it names a row', () => {
   const fragments = tableSelectFragments(geometry([{ name: 'a', x: 300, y: 100, width: 200, height: 60 }]), pages);
-  const at = (x: number, caret: number) => tableSelectAt(fragments, 0, x, 115, 1, 96, () => ({ x: caret, height: 18 }))?.target ?? null;
+  const at = (x: number, caret: number) => tableSelectAt(fragments, 0, x, 115, 1, 96, () => ({ x: caret, y: 104, height: 18 }))?.target ?? null;
   expect([at(280, 276), at(280, 284)]).toEqual([null, null]);
   expect([at(295, 282), at(295, 307)]).toEqual(['row', 'row']);
 });

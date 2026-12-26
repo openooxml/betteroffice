@@ -633,6 +633,8 @@
     "deleteRow": "Usuń wiersz",
     "deleteColumn": "Usuń kolumnę",
     "deleteTable": "Usuń tabelę",
+    "selectRow": "Zaznacz wiersz",
+    "selectColumn": "Zaznacz kolumnę",
     "selectTable": "Zaznacz całą tabelę",
     "mergeCells": "Scal komórki",
     "splitCell": "Podziel komórki",
