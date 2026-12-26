@@ -137,8 +137,8 @@
 //! [`mod@crate::shape`] applies default OpenType features (which include GPOS
 //! pair kerning via the `kern` feature) unconditionally; callers gate it
 //! per run by passing [`kern_features`]`(kern_enabled(..))` as the feature
-//! list. rustybuzz honors `kern=0` for GPOS-carried kerning (proven against
-//! the Liberation Sans fixture in `tests/ooxml_text.rs`), so no shaping-side
+//! list. harfrust honors `kern=0` for GPOS-carried kerning (proven against
+//! the Liberation Sans fixture in `tests/docx_text.rs`), so no shaping-side
 //! switch is needed.
 //!
 //! # 6. Compatibility flags from `settings.xml` — [`CompatFlags`]
@@ -519,9 +519,9 @@ pub fn kern_enabled(font_size_half_points: u32, kern_threshold_half_points: u32)
 /// Feature list to hand [`crate::shape::shape`] for a run whose kerning gate
 /// is `enabled` (from [`kern_enabled`]).
 ///
-/// Contract: `enabled == true` returns the empty list — rustybuzz's default
+/// Contract: `enabled == true` returns the empty list — the shaper's default
 /// features already apply GPOS pair kerning. `enabled == false` returns
-/// `kern=0`, which rustybuzz honors even when kerning rides the GPOS `kern`
+/// `kern=0`, which harfrust honors even when kerning rides the GPOS `kern`
 /// feature of a modern font (proven against the Liberation Sans fixture:
 /// `kern=0` shaping of "AV" equals the sum of the pair's hmtx advances).
 /// Callers with their own feature lists append these on top.

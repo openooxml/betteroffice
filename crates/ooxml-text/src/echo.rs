@@ -225,7 +225,7 @@ fn shaping_barriers(
 
     // pairs whose left glyph starts a ligature that continues with the right glyph
     let mut ligatures = Vec::new();
-    let Some(face) = store.shaping_face(font)? else {
+    let Some(face) = store.rustybuzz_face(font)? else {
         glyph_ids.fill(0);
         return Ok(ligatures);
     };

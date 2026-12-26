@@ -1,7 +1,7 @@
-//! OpenType shaping via rustybuzz.
+//! OpenType shaping via harfrust.
 //!
 //! One shaping call covers one run of uniform font/size/features. Script is
-//! inferred from the text (rustybuzz's segment-property guess); callers that
+//! inferred from the text (harfrust's segment-property guess); callers that
 //! already resolved bidi levels should pass the run direction explicitly via
 //! [`shape_with_direction`]. Bidi reordering happens above this layer using
 //! [`crate::bidi`] runs, so text handed in here is a single directional run.
@@ -12,7 +12,6 @@ use crate::font_store::{
     covered_character,
 };
 use std::collections::BTreeMap;
-use std::str::FromStr;
 
 /// One positioned glyph produced by shaping.
 ///
@@ -69,7 +68,7 @@ impl TryFrom<String> for ShapeFeature {
 /// Direction to use when shaping a single bidi-level run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShapeDirection {
-    /// Let rustybuzz infer from script, preserving the historical `shape` API.
+    /// Let the shaper infer from script, preserving the historical `shape` API.
     #[default]
     Auto,
     Ltr,
@@ -92,7 +91,7 @@ pub fn is_nonspacing_mark(character: char) -> bool {
 /// order with advances/offsets scaled to `size`.
 ///
 /// Kerning and default OpenType features (GSUB ligatures, GPOS kerning) are
-/// applied by rustybuzz; `features` overrides/extends them.
+/// applied by the shaper; `features` overrides/extends them.
 pub fn shape(
     store: &FontStore,
     font: FontId,
@@ -106,7 +105,7 @@ pub fn shape(
 /// Shape `text` with an explicit resolved direction.
 ///
 /// Use this for UBA level runs. It keeps neutral-only or script-mixed slices
-/// from depending on rustybuzz's script-based direction guess.
+/// from depending on the shaper's script-based direction guess.
 pub fn shape_with_direction(
     store: &FontStore,
     font: FontId,
@@ -240,27 +239,25 @@ pub fn shape_in_context(
         return Ok(glyphs);
     }
     let face = store
-        .shaping_face(font)?
-        .ok_or_else(|| FontError::Parse("rustybuzz rejected font bytes".to_string()))?;
+        .harfrust_face(font)?
+        .ok_or_else(|| FontError::Parse("harfrust rejected font bytes".to_string()))?;
 
     let no_break_hyphen = if text.contains('\u{2011}') {
         covered_character(store, font, '\u{2011}')?.unwrap_or('\u{2011}')
     } else {
         '\u{2011}'
     };
-    let mut buffer = rustybuzz::UnicodeBuffer::new();
+    let mut buffer = harfrust::Buffer::new();
     if no_break_hyphen == '\u{2011}' {
         buffer.push_str(text);
     } else {
         for (byte, ch) in text.char_indices() {
-            buffer.add(
-                if ch == '\u{2011}' {
-                    no_break_hyphen
-                } else {
-                    ch
-                },
-                byte as u32,
-            );
+            let codepoint = if ch == '\u{2011}' {
+                no_break_hyphen
+            } else {
+                ch
+            };
+            buffer.push(codepoint as u32, byte as u32);
         }
     }
     // Adding text resets the post-context, so this follows it.
@@ -268,33 +265,50 @@ pub fn shape_in_context(
     buffer.set_post_context(context.after);
     match direction {
         ShapeDirection::Auto => {}
-        ShapeDirection::Ltr => buffer.set_direction(rustybuzz::Direction::LeftToRight),
-        ShapeDirection::Rtl => buffer.set_direction(rustybuzz::Direction::RightToLeft),
+        ShapeDirection::Ltr => buffer.set_direction(harfrust::Direction::LeftToRight),
+        ShapeDirection::Rtl => buffer.set_direction(harfrust::Direction::RightToLeft),
     }
     if let Some(language) = language
         && language.len() <= 128
-        && let Ok(language) = rustybuzz::Language::from_str(language)
+        && let Some(language) = harfrust::Language::new(language)
     {
-        buffer.set_language(language);
+        buffer.set_language(Some(language));
     }
+    // Resolves the script (and, for `Auto`, the direction) the run shapes
+    // with. The plan is compiled for exactly these properties and cached on
+    // them.
+    buffer.guess_segment_properties();
 
-    let features: Vec<rustybuzz::Feature> = features
+    let features: Vec<harfrust::Feature> = features
         .iter()
-        .map(|f| {
-            rustybuzz::Feature::new(rustybuzz::ttf_parser::Tag::from_bytes(&f.tag), f.value, ..)
-        })
+        .map(|f| harfrust::Feature::new(harfrust::Tag::new(&f.tag), f.value, ..))
         .collect();
 
-    let glyphs = rustybuzz::shape(face, &features, buffer);
+    let plan = store.shape_plan(
+        font,
+        buffer.direction(),
+        buffer.script(),
+        buffer.language(),
+        &features,
+    )?;
+    let shaper = harfrust::ShaperFont::new(face);
+    harfrust::shape(
+        &shaper,
+        &mut buffer,
+        harfrust::ShapeOptions::new()
+            .plan(Some(&plan))
+            .features(&features),
+    )
+    .map_err(|error| FontError::Parse(error.to_string()))?;
 
     let upem = store.metrics(font)?.units_per_em as f32;
     let scale = size / upem;
     let horizontal = scale * store.advance_scale(font)?;
 
-    let mut glyphs: Vec<_> = glyphs
+    let mut glyphs: Vec<_> = buffer
         .glyph_infos()
         .iter()
-        .zip(glyphs.glyph_positions())
+        .zip(buffer.glyph_positions())
         .map(|(info, pos)| ShapedGlyph {
             glyph_id: info.glyph_id,
             cluster: info.cluster,
@@ -303,15 +317,6 @@ pub fn shape_in_context(
             y_offset: pos.y_offset as f32 * scale,
         })
         .collect();
-    // rustybuzz 0.20.1 reverses a backward buffer for the legacy `kern` table
-    // and then skips the un-reverse when kerning was turned off, so a `kern=0`
-    // RTL run can come back in logical order. Visual order is the contract.
-    if direction == ShapeDirection::Rtl
-        && let (Some(first), Some(last)) = (glyphs.first(), glyphs.last())
-        && first.cluster < last.cluster
-    {
-        glyphs.reverse();
-    }
     if let Some(widths) = store.family_widths(font)? {
         apply_family_widths(&mut glyphs, text, size, widths, no_break_hyphen);
     }
@@ -517,6 +522,62 @@ mod tests {
                     .all(|glyph| glyph.x_offset == 2.0 && glyph.y_offset == 3.0)
             );
         }
+    }
+
+    #[test]
+    fn runs_with_the_same_properties_share_one_plan() {
+        let mut store = FontStore::new();
+        let font = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        for text in ["first run", "second run"] {
+            shape_with_properties(
+                &store,
+                font,
+                text,
+                16.0,
+                &[],
+                ShapeDirection::Ltr,
+                Some("en-US"),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            store.shape_plan_len(),
+            1,
+            "different text with the same properties reuses the plan"
+        );
+        shape_with_properties(
+            &store,
+            font,
+            "third run",
+            16.0,
+            &[],
+            ShapeDirection::Rtl,
+            Some("en-US"),
+        )
+        .unwrap();
+        assert_eq!(
+            store.shape_plan_len(),
+            2,
+            "a different direction is a distinct plan"
+        );
+        shape_with_properties(
+            &store,
+            font,
+            "fourth run",
+            16.0,
+            &[ShapeFeature {
+                tag: *b"kern",
+                value: 0,
+            }],
+            ShapeDirection::Rtl,
+            Some("en-US"),
+        )
+        .unwrap();
+        assert_eq!(
+            store.shape_plan_len(),
+            3,
+            "different features are a distinct plan"
+        );
     }
 
     #[test]
