@@ -1718,7 +1718,8 @@ fn plan_paragraph(
     widened: &Cell<bool>,
     proof: Option<&Proof>,
 ) -> Result<ParagraphPatchV1, LegacyParagraphV1> {
-    let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof);
+    let planned = plan_paragraph_inner(seeded, live, context, rules, widened, proof)
+        .map_err(|legacy| beside_fields(seeded, live, legacy));
     if planned.is_err()
         && let (Ok(before), Ok(after)) = (snapshot(seeded), snapshot(live))
         && pure_control_fill(&before, &after).is_some()
@@ -1728,6 +1729,45 @@ fn plan_paragraph(
         return Err(context.legacy(PatchErrorCode::UnsupportedStructure, detail));
     }
     planned
+}
+
+/// Declines a paragraph as one with a field where the field is a reason too: a marker or a break
+/// alone writes the whole part from the model.
+fn beside_fields(
+    seeded: &[StorySegment],
+    live: &[StorySegment],
+    mut legacy: LegacyParagraphV1,
+) -> LegacyParagraphV1 {
+    let touches = legacy.detail.starts_with("marker: ");
+    let Some((_, reason)) = legacy.detail.split_once(':').filter(|(prefix, reason)| {
+        *prefix == "marker"
+            || (*prefix == "key"
+                && (reason.starts_with("pageBreak ") || reason.starts_with("columnBreak ")))
+    }) else {
+        return legacy;
+    };
+    let field = [seeded, live]
+        .into_iter()
+        .filter_map(|segments| snapshot(segments).ok())
+        .find_map(|snapshot| {
+            tokens(&snapshot.units)
+                .iter()
+                .find_map(|token| match &token.content {
+                    Content::Atom(kind, _) if kind == "pageBreak" || kind == "columnBreak" => {
+                        Some(false)
+                    }
+                    Content::Atom(_, payload) if field_atom(token) => {
+                        let simple =
+                            payload.get("fieldKind").and_then(Value::as_str) == Some("simple");
+                        (touches || simple).then_some(true)
+                    }
+                    _ => None,
+                })
+        });
+    if field == Some(true) {
+        legacy.detail = format!("field: {}", reason.trim_start());
+    }
+    legacy
 }
 
 fn plan_paragraph_inner(

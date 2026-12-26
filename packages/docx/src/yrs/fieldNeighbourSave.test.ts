@@ -200,3 +200,91 @@ test('a saved document takes the same edits again', async () => {
   const second = await save(first.bytes, [type(6, 'X'), type(3, ' ')]);
   expect(second.body).toBe(paragraph(text('ab   ', FIT) + field + typed('XX') + text('.')));
 });
+
+describe('an edit the patch declines beside a field keeps the other paragraphs', () => {
+  const data = FIELDS['a field with data'];
+  const other = (paraId: string, first: string) => `<w:p w14:paraId="${paraId}">${text(first)}${data}${text('.')}</w:p>`;
+  const bold = (from: number, to: number): Edit => (session, story) =>
+    void session.toggleMark(range(story, from, to), { type: 'bold' });
+  const cases: [string, (field: string) => string, Edit[]][] = [
+    ['bold over the field', (field) => text('ab ') + field + text(' cd'), [bold(0, 7)]],
+    ['bold over the field, then text before it', (field) => text('ab ') + field + text(' cd'), [bold(0, 7), type(3, 'X')]],
+    ['bold over the field, then text after it', (field) => text('ab ') + field + text(' cd'), [bold(0, 7), type(4, 'X')]],
+    ['text at a bookmark before the field', (field) => '<w:bookmarkStart w:id="1" w:name="m"/>' + text('ab ') + '<w:bookmarkEnd w:id="1"/>' + field, [type(3, 'X')]],
+    ['text at a bookmark after the field', (field) => '<w:bookmarkStart w:id="1" w:name="m"/>' + field + '<w:bookmarkEnd w:id="1"/>' + text('.'), [type(1, 'X')]],
+  ];
+  for (const [name, field] of Object.entries(FIELDS)) {
+    test.each(cases)(`${name}: %s`, async (_case, content, edits) => {
+      const last = other('0000001C', 'Last ');
+      const source = docx(paragraph(content(field)) + other('0000001B', 'Next ') + last);
+      expect((await save(source, edits)).body.endsWith(other('0000001B', 'Next ') + last)).toBe(true);
+      const next: Edit = (session, story) => void session.insertText({ story, paraId: '0000001B', offset: 2 }, 'Q');
+      expect((await save(source, [...edits, next])).body.endsWith(other('0000001B', 'NeQxt ') + last)).toBe(true);
+    });
+  }
+  test('a simple field before a page break: text in the paragraph', async () => {
+    const pageBreak = run('<w:br w:type="page"/>');
+    const rest = other('0000001B', 'Next ') + other('0000001C', 'Last ');
+    const source = paragraph(text('ab ') + FIELDS['a simple field'] + pageBreak + text(' cd'));
+    for (const [offset, value] of [[1, 'aXb (1)| cd'], [6, 'ab (1)| cXd']] as const) {
+      const { body } = await save(docx(source + rest), [type(offset, 'X')]);
+      expect(body.endsWith(rest)).toBe(true);
+      expect(body.slice(0, -rest.length).replace('<w:br w:type="page"/>', '|').replace(/<[^>]+>/g, '')).toBe(value);
+    }
+  });
+});
+
+describe.each(Object.entries(FIELDS))('text beside %s in a wrapper', (_name, field) => {
+  const shown = (session: YrsSession) => session.storySegments('body').flatMap((segment) => {
+    const { kind, text: value, attributes } = segment as { kind: string; text?: string; attributes?: Record<string, unknown> };
+    const scopes = (attributes?.directionScopes ?? []) as { kind: string; val: string }[];
+    return kind === 'text' ? [[value, scopes.map((scope) => `${scope.kind} ${scope.val}`).join(), JSON.stringify(attributes?.hyperlink ?? null)]] : [];
+  });
+  const wrappers: Record<string, [string, string]> = {
+    bdo: ['<w:bdo w:val="rtl">', '</w:bdo>'],
+    dir: ['<w:dir w:val="rtl">', '</w:dir>'],
+    'nested bdo': ['<w:dir w:val="ltr"><w:bdo w:val="rtl">', '</w:bdo></w:dir>'],
+    smartTag: ['<w:smartTag w:uri="u" w:element="e">', '</w:smartTag>'],
+    'smartTag in bdo': ['<w:bdo w:val="rtl"><w:smartTag w:uri="u" w:element="e">', '</w:smartTag></w:bdo>'],
+    hyperlink: ['<w:hyperlink w:anchor="a">', '</w:hyperlink>'],
+  };
+  const places: [string, (open: string, close: string) => string, number][] = [
+    ['after a field that ends it', (open, close) => text('ab ') + open + text('cd') + field + close + text(' ef'), 6],
+    ['after a field that ends it and the paragraph', (open, close) => text('ab ') + open + text('cd') + field + close, 6],
+    ['after a field that fills it', (open, close) => text('ab ') + open + field + close + text(' ef'), 4],
+    ['after a field inside it', (open, close) => text('ab ') + open + text('cd') + field + text('gh') + close + text(' ef'), 6],
+    ['before a field that opens it and the paragraph', (open, close) => open + field + text('cd') + close, 0],
+  ];
+  for (const [wrapper, [open, close]] of Object.entries(wrappers)) {
+    test.each(places)(`${wrapper}: %s`, async (_place, content, offset) => {
+      const { bytes, session } = await save(docx(paragraph(content(open, close))), [type(offset, 'XYZ')]);
+      const reopened = await createYrsSession();
+      sessions.push(reopened);
+      reopened.openDocx(bytes, true);
+      expect(shown(reopened)).toEqual(shown(session));
+    });
+  }
+  test('is written outside a direction it does not have', async () => {
+    const [open, close] = wrappers['nested bdo'];
+    expect(await saved(text('ab ') + open + text('cd') + field + close + text(' ef'), type(6, 'X')))
+      .toBe(paragraph(text('ab ') + open + text('cd') + field + close + typed('X') + text(' ef')));
+    expect(await saved(open + field + text('cd') + close, type(0, 'X')))
+      .toBe(paragraph(typed('X') + open + field + text('cd') + close));
+  });
+});
+
+test('a field whose instruction holds a field with a result keeps its data', async () => {
+  const instruction = (value: string) => run(`<w:instrText xml:space="preserve">${value}</w:instrText>`);
+  const field = run('<w:fldChar w:fldCharType="begin"><w:fldData xml:space="preserve">QUFB</w:fldData></w:fldChar>') +
+    instruction(' IF ') + complex('MERGEFIELD Kind') + instruction(' = "K" "One" "Two" ') +
+    run('<w:fldChar w:fldCharType="separate"/>') + text('One') + run('<w:fldChar w:fldCharType="end"/>');
+  const source = text('ab ', FIT) + field + text('.');
+  expect(await saved(source, type(1, 'b'))).toBe(paragraph(source.replace('ab ', 'abb ')));
+  expect(await saved(source, type(4, 'X'))).toBe(paragraph(text('ab ', FIT) + field + typed('X') + text('.')));
+});
+
+test('a field that starts a page keeps its data when text is typed after it', async () => {
+  const field = FIELDS['a field with data'].replace('<w:r>', '<w:r><w:lastRenderedPageBreak/>');
+  expect(await saved(text('ab ') + field + text('.'), type(4, 'X')))
+    .toBe(paragraph(text('ab ') + field + typed('X') + text('.')));
+});

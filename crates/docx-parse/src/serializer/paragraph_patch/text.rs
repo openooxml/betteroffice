@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::ops::Range;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -518,13 +519,17 @@ fn beside_field(
         .field_spans
         .get(&field)
         .ok_or_else(|| Failure::structure("field: field shares a run"))?;
-    let at = if edit.from == cell.to {
-        span.end
-    } else if edit.from == 0 && cell.from == 0 {
-        span.start
-    } else {
+    let after = edit.from == cell.to;
+    if !after && (edit.from != 0 || cell.from != 0) {
         return Err(donor_error("plan names a different donor"));
-    };
+    }
+    let span = outside_directions(
+        &lowered.xml,
+        lowered.runs[cell.run].node,
+        span.clone(),
+        after,
+    )?;
+    let at = if after { span.end } else { span.start };
     let style = unit_attrs(&cell.unit)
         .get("runStyle")
         .and_then(|style| style.get("styleId"))
@@ -547,6 +552,37 @@ fn beside_field(
         runs.push_str(&format!("<w:r>{properties}{text}</w:r>"));
     }
     Ok(Some((at, runs)))
+}
+
+/// `span` widened to the direction wrappers around it: a field does not take their direction, and
+/// text typed beside one does not either.
+fn outside_directions(
+    xml: &Xml,
+    node: usize,
+    span: Range<usize>,
+    after: bool,
+) -> Result<Range<usize>, Failure> {
+    let (mut inner, mut outside) = (span.clone(), span);
+    let mut at_edge = true;
+    let mut parent = xml.nodes[node].parent;
+    while let Some(at) = parent {
+        let wrapper = &xml.nodes[at];
+        at_edge &= !wrapper.word("hyperlink")
+            && if after {
+                wrapper.children.last().map(|&at| xml.nodes[at].span.end) == Some(inner.end)
+            } else {
+                wrapper.children.first().map(|&at| xml.nodes[at].span.start) == Some(inner.start)
+            };
+        inner = wrapper.span.clone();
+        if wrapper.word("bdo") || wrapper.word("dir") {
+            if !at_edge {
+                return Err(donor_error("insertion inside a direction"));
+            }
+            outside = inner.clone();
+        }
+        parent = wrapper.parent;
+    }
+    Ok(outside)
 }
 
 struct Fragment {
@@ -654,7 +690,7 @@ fn coalesce_edits(
     lowered: &Lowered,
     writes: &[(usize, String)],
     text_runs: &BTreeSet<usize>,
-) -> Vec<(std::ops::Range<usize>, String)> {
+) -> Vec<(Range<usize>, String)> {
     let mut edits = Vec::new();
     let mut start = 0;
     while start < writes.len() {

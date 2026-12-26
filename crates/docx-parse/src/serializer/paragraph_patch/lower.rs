@@ -507,14 +507,14 @@ fn lower_run(
             }
             continue;
         }
-        if result.fields.contains(&false) {
-            return Err(Failure::structure("field: unsupported field code content"));
-        }
         if result.seeded_field {
             if node.word("t") {
                 result.field_text_runs.insert(run);
             }
             continue;
+        }
+        if result.fields.contains(&false) {
+            return Err(Failure::structure("field: unsupported field code content"));
         }
         if drawing(node) {
             // The part digest binds retained atoms to bytes that the patch never rewrites.
@@ -651,11 +651,10 @@ fn lower_run(
 /// The runs from the one `begin` opens to the one `end` closes, if they are siblings.
 fn whole_runs(xml: &Xml, begin: usize, end: usize) -> Option<Range<usize>> {
     let (first, last) = (xml.nodes[begin].parent?, xml.nodes[end].parent?);
-    let opens = xml.nodes[first]
-        .children
-        .iter()
-        .find(|&&at| !xml.nodes[at].word("rPr"))
-        == Some(&begin);
+    let opens =
+        xml.nodes[first].children.iter().find(|&&at| {
+            !xml.nodes[at].word("rPr") && !xml.nodes[at].word("lastRenderedPageBreak")
+        }) == Some(&begin);
     let closes = xml.nodes[last].children.last() == Some(&end);
     (opens && closes && xml.nodes[first].parent == xml.nodes[last].parent)
         .then(|| xml.nodes[first].span.start..xml.nodes[last].span.end)
