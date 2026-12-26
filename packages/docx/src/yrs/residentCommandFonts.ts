@@ -25,6 +25,23 @@ export function collectCommandFonts(signal?: AbortSignal) {
   return { fonts, engine, dispose };
 }
 
+/** Gives a style whose own face is not loaded yet the chain of the closest style its family has. Returns those styles. */
+function addStandInStyles(chains: Record<string, number[]>): string[] {
+  const families = new Set(Object.keys(chains).flatMap(key => /^(.+)\|[01]\|[01]$/s.exec(key)?.[1] ?? []));
+  const loaded = { ...chains };
+  const added: string[] = [];
+  for (const family of families) for (const bold of [0, 1]) for (const italic of [0, 1]) {
+    const upright = [[1 - bold, 0], [bold, 1], [1 - bold, 1]];
+    const slanted = [[bold, 0], [1 - bold, 1], [1 - bold, 0]];
+    const standIn = (italic ? slanted : upright).map(([b, i]) => loaded[`${family}|${b}|${i}`]).find(Boolean);
+    const key = `${family}|${bold}|${italic}`;
+    if (loaded[key] || !standIn) continue;
+    chains[key] = [...standIn];
+    added.push(key);
+  }
+  return added;
+}
+
 export function registerCommandFonts(
   engine: Pick<RustTextEngine, 'registerFont' | 'registerSubstituteFont'>,
   fonts: readonly YrsResidentFontRegistration[],
@@ -66,7 +83,11 @@ export function registerCommandFonts(
             const mapped = chain.map(resolve).filter((id): id is number => id !== null);
             if (mapped.length) chains[family] = [...new Set(mapped)];
           }
-          (value as Record<string, unknown>)[key] = chains;
+          const target = value as Record<string, unknown>;
+          const standIns = addStandInStyles(chains);
+          if (standIns.length) target.standInFonts = standIns;
+          else delete target.standInFonts;
+          target[key] = chains;
         } else visit(child);
       }
     };
