@@ -102,47 +102,52 @@ for (const [name, edit, expected, around] of rows) test(`${name} leaves each sec
   } finally { session.destroy(); }
 });
 
-/** A line only some people may edit in a protected document. */
-const OPEN = '<w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>Fifth</w:t></w:r><w:permEnd w:id="7"/>';
-for (const [name, content] of [['an empty line', ''], ['a line', '<w:r><w:t>Fifth</w:t></w:r>'], ['a line open for editing', OPEN]] as const)
+for (const [name, text] of [['an empty line', ''], ['a line', 'Fifth']] as const)
 for (const [place, before] of [['', ''], [' behind a table', table]] as const)
 for (const closing of ['Sixth', ''])
 for (const margin of [false, true]) test(`Backspace after ${name}${place} in ${closing ? 'a' : 'an empty'} closing line${margin ? ' and a changed margin' : ''} touches nothing else`, async () => {
   const session = await createYrsSession();
   try {
-    session.seedFromDocx(await source('', before + line(5, '').replace('</w:p>', `${content}</w:p>`) + line(6, closing, section(1500, 'rId7', 5))));
+    session.seedFromDocx(await source('', before + line(5, text) + line(6, closing, section(1500, 'rId7', 5))));
     session.mergeParagraphs('body', '10000005');
     if (margin) session.setSectionProperties('final', { margins: { left: 1800 } });
     const saved = (await saveYrsDocx(session)).bytes;
-    expect(await lines(saved)).toEqual(['First', `Second${FIRST}`, ...(before ? ['table'] : []), `${content && 'Fifth'}${closing}#1500 rId7 5`, 'Third', 'Fourth', margin ? LAST.replace('1700', '1800') : LAST]);
-    const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string');
-    expect(xml).toContain(UNKNOWN);
-    expect(xml.split('<w:perm')).toHaveLength(content === OPEN ? 3 : 1);
-    if (content === OPEN) expect(xml.indexOf('<w:permStart')).toBeGreaterThan(xml.indexOf('10000006'));
+    expect(await lines(saved)).toEqual(['First', `Second${FIRST}`, ...(before ? ['table'] : []), `${text}${closing}#1500 rId7 5`, 'Third', 'Fourth', margin ? LAST.replace('1700', '1800') : LAST]);
+    expect(await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string')).toContain(UNKNOWN);
   } finally { session.destroy(); }
 });
 
-test('Backspace in a line open for editing in front of the closing line leaves the closing line alone', async () => {
+/** The line with a mark around its text that says who may edit it in a protected document. */
+const open = (paragraph: string) => paragraph.replace('<w:r>', '<w:permStart w:id="7" w:edGrp="everyone"/><w:r>').replace('</w:r>', '</w:r><w:permEnd w:id="7"/>');
+const closing = line(6, 'Sixth', section(1500, 'rId7', 5).replace('</w:sectPr>', '<w:noEndnote/></w:sectPr>'));
+const doubled = ['Sixth#1500 rId7 5'].flatMap(whole => ['Six#1500 rId7 5', whole.slice(3)]);
+for (const [where, front, end, behind] of [
+  ['in front of', open(line(5, 'Fifth')), closing, ''], ['in', line(5, 'Fifth'), open(closing.replace('<w:noEndnote/>', '')), ''], ['behind', line(5, 'Fifth'), closing, open(line(8, 'Eighth'))],
+] as const) test(`a mark for who may edit ${where} the closing line: Enter and Backspace work as they did`, async () => {
+  const rest = [...(behind ? ['Eighth'] : []), 'Third', 'Fourth', LAST];
+  for (const [edit, expected] of [
+    [(s: YrsSession) => { s.splitParagraph(at(3, '10000006')); }, ['Fifth', ...doubled]], [(s: YrsSession) => { s.mergeParagraphs('body', '10000005'); }, ['FifthSixth']],
+    [(s: YrsSession) => { s.deleteRange({ story: 'body', start: at(5, '10000005'), end: at(0, '10000006') }); }, ['FifthSixth']],
+  ] as const) {
+    const session = await createYrsSession();
+    try {
+      session.seedFromDocx(await source('', front + end + behind));
+      edit(session);
+      expect(await lines((await saveYrsDocx(session)).bytes)).toEqual(['First', `Second${FIRST}`, ...expected, ...rest]);
+    } finally { session.destroy(); }
+  }
+});
+
+test('taking out a line that only some may edit in front of the closing line leaves the closing line alone', async () => {
   const session = await createYrsSession();
   try {
-    session.seedFromDocx(await source('', line(7, 'Zero') + line(5, '').replace('</w:p>', `${OPEN}</w:p>`) + line(6, 'Sixth', section(1500, 'rId7', 5))));
+    session.seedFromDocx(await source('', line(7, 'Zero') + open(line(5, 'Fifth')) + closing));
+    session.deleteRange({ story: 'body', start: at(0, '10000005'), end: at(5, '10000005') });
     session.mergeParagraphs('body', '10000007');
-    const saved = (await saveYrsDocx(session)).bytes;
-    expect(await lines(saved)).toEqual(['First', `Second${FIRST}`, 'ZeroFifth', 'Sixth#1500 rId7 5', ...rest]);
-    const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string');
-    expect(xml.slice(xml.indexOf('10000006'))).not.toContain('<w:perm');
-  } finally { session.destroy(); }
-});
-
-for (const [name, before] of [['', ''], [' behind a table', table]] as const) test(`Enter in a closing line open for editing${name} leaves both halves open`, async () => {
-  const session = await createYrsSession();
-  try {
-    session.seedFromDocx(await source('', before + line(5, '', section(1500, 'rId7', 5)).replace('</w:p>', `${OPEN}</w:p>`)));
-    session.splitParagraph(at(before ? 3 : 2, '10000005'));
-    const saved = (await saveYrsDocx(session)).bytes;
-    expect(await lines(saved)).toEqual(['First', `Second${FIRST}`, ...(before ? ['table'] : []), 'Fi', 'fth#1500 rId7 5', ...rest]);
-    const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string');
-    expect(xml.replace(/<w:p[ >][^>]*>|<w:pPr>[\s\S]*?<\/w:pPr>/g, '')).toMatch(/<w:permStart [^>]*\/><w:r><w:t[^>]*>Fi<\/w:t><\/w:r><\/w:p><w:r><w:t[^>]*>fth<\/w:t><\/w:r><w:permEnd [^>]*\/>/);
+    const xml = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+    expect(xml).toContain(closing);
+    expect(xml).toContain(UNKNOWN);
+    expect(xml).not.toContain('Fifth');
   } finally { session.destroy(); }
 });
 

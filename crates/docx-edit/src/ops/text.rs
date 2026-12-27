@@ -502,6 +502,7 @@ fn suggest_delete(
 /// control locked against deletion stays, as in Word; the spans around it go, the last first.
 /// When only the survivor closes a section, it keeps its section and paraId.
 pub(crate) fn plain_delete(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     start: u32,
@@ -516,7 +517,7 @@ pub(crate) fn plain_delete(
         .map(|chunk| chunk.start)
         .collect();
     if kept.is_empty() {
-        return plain_delete_span(txn, story, start, end, chunks, replacement_has_content);
+        return plain_delete_span(doc, txn, story, start, end, chunks, replacement_has_content);
     }
     let mut spans = Vec::new();
     let mut from = start;
@@ -548,7 +549,7 @@ pub(crate) fn plain_delete(
         let chunks =
             snapshot_range_through_embeds(story, txn, from.saturating_sub(1), to.saturating_add(1));
         let replaced = replacement_span == Some((from, to));
-        let span = plain_delete_span(txn, story, from, to, &chunks, replaced);
+        let span = plain_delete_span(doc, txn, story, from, to, &chunks, replaced);
         outcome.removed += span.removed;
         outcome.changes.extend(span.changes);
     }
@@ -580,6 +581,7 @@ fn past_kept_blocks<T: ReadTxn>(
 }
 
 fn plain_delete_span(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
     start: u32,
@@ -604,6 +606,10 @@ fn plain_delete_span(
     let donor = pilcrows_in_range
         .first()
         .map(|(_, map)| capture_pilcrow(map, txn));
+    let keys: Vec<String> = pilcrows_in_range
+        .iter()
+        .filter_map(|(_, map)| crate::map_string(map, txn, crate::PARA_ID))
+        .collect();
 
     let protected_pilcrow = final_pilcrow
         .as_ref()
@@ -656,7 +662,13 @@ fn plain_delete_span(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[]);
+            let section_stays = super::has_section_mark(&survivor, txn) && {
+                let at = crate::next_pilcrow(story, txn, start).map_or(start, |(at, _)| at);
+                let [_, next] = super::keys_beside(story, txn, at);
+                let keys = keys.iter().chain(&survivor_id).chain(&next);
+                !doc.editors_marked(keys.map(String::as_str))
+            };
+            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[], section_stays);
         }
     }
     DeleteOutcome { removed, changes }
@@ -944,7 +956,7 @@ impl EditingDoc {
             }
             (range.end - outcome.removed, outcome)
         } else {
-            let outcome = plain_delete(txn, &story, range.start, range.end, &chunks, false);
+            let outcome = plain_delete(self, txn, &story, range.start, range.end, &chunks, false);
             (range.start, outcome)
         };
         if let Some(carry) = carry {
@@ -1253,8 +1265,16 @@ impl EditingDoc {
                 }
                 changes = outcome.changes;
             } else {
-                changes =
-                    plain_delete(txn, &story, range.start, range.end, &chunks, total > 0).changes;
+                changes = plain_delete(
+                    self,
+                    txn,
+                    &story,
+                    range.start,
+                    range.end,
+                    &chunks,
+                    total > 0,
+                )
+                .changes;
                 if total > 0 {
                     at = past_kept_blocks(&story, txn, &chunks, at, range.end);
                 }
@@ -1427,6 +1447,7 @@ impl EditingDoc {
                 changes = outcome.changes;
             } else {
                 changes = plain_delete(
+                    self,
                     txn,
                     &story,
                     range.start,

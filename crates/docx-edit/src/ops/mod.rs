@@ -683,16 +683,47 @@ fn alters_section(change: &Any) -> bool {
     previous != current
 }
 
+impl crate::EditingDoc {
+    /// Whether the file says, in or beside one of the paragraphs with these session keys, who may
+    /// edit. No story holds such a mark, so a section's end beside one is split and joined without
+    /// moving to another paragraph.
+    pub(crate) fn editors_marked<'k>(&self, keys: impl IntoIterator<Item = &'k str>) -> bool {
+        self.source_index()
+            .is_some_and(|source| keys.into_iter().any(|key| source.marks_editors(key)))
+    }
+}
+
+/// The session keys of the paragraphs before and after the one whose mark is at `index`.
+pub(crate) fn keys_beside(story: &TextRef, txn: &impl ReadTxn, index: u32) -> [Option<String>; 2] {
+    let mut offset = 0;
+    let mut beside = [None, None];
+    for diff in story.diff(txn, YChange::identity) {
+        if let Out::YMap(map) = &diff.insert
+            && offset != index
+            && is_pilcrow(map, txn)
+        {
+            beside[usize::from(offset > index)] = map_string(map, txn, PARA_ID);
+            if offset > index {
+                break;
+            }
+        }
+        offset += out_len(&diff.insert);
+    }
+    beside
+}
+
 /// Adopts the donor's formatting and identity, and the section if its mark closed one. Otherwise a
-/// survivor that closes a section keeps both the section and its own identity.
+/// survivor that closes a section keeps both the section and its own identity if `section_stays`.
 pub(crate) fn adopt_pilcrow(
     txn: &mut TransactionMut<'_>,
     survivor: &MapRef,
     donor_para_id: &str,
     donor_props: &[(String, Any)],
     preserve: &[&str],
+    section_stays: bool,
 ) {
-    let keeps = has_section_mark(survivor, txn)
+    let keeps = section_stays
+        && has_section_mark(survivor, txn)
         && !donor_props
             .iter()
             .any(|(key, value)| SECTION_KEYS.contains(&key.as_str()) && *value != Any::Null);
