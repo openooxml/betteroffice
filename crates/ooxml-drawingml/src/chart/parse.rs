@@ -891,19 +891,22 @@ fn source_linked<E: ChartXml>(format: &E) -> bool {
     matches!(format.attribute(None, "sourceLinked"), Some("1" | "true"))
 }
 
-/// The title's style: the first run of its `c:rich` over its `c:txPr`, because
-/// a literal run overrides the paragraph default it sits under.
+/// The title's style: the first run of its `c:rich` over the paragraph default
+/// it sits under, over the title's `c:txPr`.
 fn parse_title_text<E: ChartXml>(title: &E) -> Option<ChartTextProperties> {
-    let base = parse_text_properties(child(title, "txPr"))
-        .or_else(|| parse_text_properties(first_deep(title, "rich", 0)));
-    let run = first_deep(title, "rich", 0)
+    let rich = first_deep(title, "rich", 0);
+    let run = rich
         .and_then(|rich| first_deep(rich, "rPr", 0))
         .map(run_properties)
         .filter(|parsed| !parsed.is_empty());
-    match (run, base) {
-        (Some(run), Some(base)) => Some(run.over(&base)),
-        (run, base) => run.or(base),
-    }
+    let over = |own: Option<ChartTextProperties>, base| match (own, base) {
+        (Some(own), Some(base)) => Some(own.over(&base)),
+        (own, base) => own.or(base),
+    };
+    over(
+        over(run, parse_text_properties(rich)),
+        parse_text_properties(child(title, "txPr")),
+    )
 }
 
 /// Run properties off a `c:txPr` or a `c:rich`: the first `a:defRPr`, else the
@@ -2621,6 +2624,32 @@ mod tests {
         let defaults = Node::el("a:pPr", vec![Node::el("a:defRPr", Vec::new())]);
         assert_eq!(size(Vec::new()), Some(18.0));
         assert_eq!(size(vec![defaults]), None);
+    }
+
+    #[test]
+    fn a_title_keeps_the_size_of_its_own_paragraph_beside_title_properties() {
+        let default = |name: &str, value: &str| Node::el("a:defRPr", Vec::new()).attr(name, value);
+        let paragraph = |properties: Node| {
+            Node::el(
+                "a:p",
+                vec![
+                    Node::el("a:pPr", vec![properties]),
+                    Node::text("a:t", "Revenue"),
+                ],
+            )
+        };
+        let title = Node::el(
+            "c:title",
+            vec![
+                Node::el(
+                    "c:tx",
+                    vec![Node::el("c:rich", vec![paragraph(default("sz", "1500"))])],
+                ),
+                Node::el("c:txPr", vec![paragraph(default("b", "1"))]),
+            ],
+        );
+        let text = parse_title_text(&title).unwrap();
+        assert_eq!((text.size_pt, text.bold), (Some(15.0), Some(true)));
     }
 
     #[test]

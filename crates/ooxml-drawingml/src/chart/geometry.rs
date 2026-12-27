@@ -3531,7 +3531,7 @@ fn point_label(
         parts.push(label_part(name));
     }
     if spec.show_category_name {
-        parts.push(label_category(family.series, index));
+        parts.push(label_category(family, series, index));
     }
     let value = series.value(index);
     if spec.show_value {
@@ -3566,8 +3566,14 @@ fn label_part(text: &str) -> String {
     text.chars().take(MAX_LABEL_CHARS).collect()
 }
 
-fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
-    series
+/// Series share their categories, except in an x-y chart, where each has its own x values.
+fn label_category(family: PlotFamily<'_>, series: &SeriesView<'_>, index: usize) -> String {
+    let sources = if matches!(family.chart_type, "scatter" | "bubble") {
+        std::slice::from_ref(series)
+    } else {
+        family.series
+    };
+    sources
         .iter()
         .find_map(|series| series.series.categories.get(index))
         .map(|text| label_part(text))
@@ -3585,7 +3591,7 @@ fn label_field(
 ) -> String {
     match field {
         "SERIESNAME" => label_part(series.series.name.unwrap_or_default()),
-        "CATEGORYNAME" => label_category(family.series, index),
+        "CATEGORYNAME" => label_category(family, series, index),
         "VALUE" => format_value(
             series.value(index),
             number_format.or(series.series.value_format),
@@ -4489,17 +4495,29 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
         let scale = normalized((min.min(0.0), max), ValueRangeRule::Value);
         let span = scale.max - scale.min;
         let roomy = nice_unit(span / target_intervals(plot.w));
-        if axis.is_some_and(|axis| axis.major_unit.is_some())
-            || scale.unit >= roomy
-            || roomy >= span
-        {
-            return scale;
+        if axis.is_none_or(|axis| axis.major_unit.is_none()) {
+            if scale.unit >= roomy || roomy >= span {
+                return scale;
+            }
+            return ValueScale {
+                min: round_to_unit(scale.min, roomy, false),
+                max: round_to_unit(scale.max, roomy, true),
+                unit: roomy,
+                ..scale
+            };
         }
-        return ValueScale {
-            min: round_to_unit(scale.min, roomy, false),
-            max: round_to_unit(scale.max, roomy, true),
-            unit: roomy,
+        // Where only the headroom takes a fixed unit past the ticks an axis can hold, it goes.
+        let bare = ValueScale {
+            min: round_to_unit(min.min(0.0), scale.unit, false),
+            max: round_to_unit(max, scale.unit, true),
             ..scale
+        };
+        let holds =
+            |scale: ValueScale| (scale.max - scale.min) / scale.unit < MAX_PLOT_AXIS_TICKS as f64;
+        return if holds(bare) && !holds(scale) {
+            bare
+        } else {
+            scale
         };
     }
     if !(max - min).is_finite() || max <= min {
@@ -7446,6 +7464,52 @@ mod tests {
         };
         assert_eq!(title_size(None), 24.0);
         assert_eq!(title_size(Some(12.0)), 16.0);
+    }
+
+    #[test]
+    fn a_category_label_of_a_scatter_point_reads_its_own_series() {
+        let named = |first: &str, second: &str| Source {
+            categories: vec![first.to_owned(), second.to_owned()],
+            values: vec![1.0, 2.0],
+        };
+        let (texts_x, numbers_x) = (named("North", "South"), named("3.25", "4.75"));
+        let mut first = series("A", &texts_x);
+        first.x_values = &[1.0, 2.0];
+        let mut second = series("B", &numbers_x);
+        second.x_values = &[3.25, 4.75];
+        second.labels = Some(PlotDataLabels {
+            show_category_name: true,
+            ..PlotDataLabels::default()
+        });
+        let drawn = texts(&plot_chart(
+            &grouped("scatter", group("scatter", vec![first, second])),
+            rect(),
+        ));
+        for (text, shown) in [("3.25", true), ("4.75", true), ("North", false)] {
+            assert_eq!(drawn.iter().any(|drawn| drawn == text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn headroom_never_takes_a_fixed_x_unit_past_the_tick_limit() {
+        for (last, count) in [(20.0, 22), (61.0, 62)] {
+            let x = [0.0, last];
+            let data = source(&[1.0, 2.0]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let axis = |id| PlotAxis {
+                id: Some(id),
+                kind: PlotAxisKind::Value,
+                major_unit: Some(1.0),
+                ..PlotAxis::default()
+            };
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![axis("x"), axis("y")];
+            let ticks = axis_ticks(xy_scales(&chart).0, Some(1.0));
+            assert_eq!((ticks[1], ticks.len()), (1.0, count), "0 to {last}");
+        }
     }
 
     #[test]
