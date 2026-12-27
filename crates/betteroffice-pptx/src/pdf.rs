@@ -1,10 +1,11 @@
 //! Vector PDF export of a laid-out presentation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use ooxml_pdf::{Metadata, WriteOptions};
 use pptx_edit::structured::{ExportFailure, ExportFailureCode};
-use pptx_render::pdf::{PdfBuilder, warning};
+use pptx_render::TextLinkTarget;
+use pptx_render::pdf::{PdfBuilder, PdfSlide, warning};
 
 use crate::{Error, FontPolicy, Presentation, Result};
 
@@ -145,6 +146,14 @@ impl Presentation {
             }
             .into());
         }
+        // Destinations keep the deck's own slide indexes, so a link still points at the right
+        // slide when the export holds only part of the deck, or names a slide that is missing
+        // from the export instead of silently jumping to whichever page sits at that position.
+        let positions: HashMap<u32, usize> = selected
+            .iter()
+            .enumerate()
+            .map(|(page, &slide)| (slide as u32, page))
+            .collect();
         let policy = FontPolicy::default();
         let mut builder = PdfBuilder::new();
         for &index in &selected {
@@ -181,12 +190,42 @@ impl Presentation {
                     PdfWarningKind::FontSubstituted,
                 ));
             }
-            if let Some(renderer) = fallback {
-                builder.add_slide(&rendered.display_list, renderer.fonts(), &media)?;
+            let position = positions[&(index as u32)];
+            let destination = |target: &TextLinkTarget| -> Option<String> {
+                let target_slide = match target {
+                    TextLinkTarget::Slide { index } => *index,
+                    TextLinkTarget::Jump { jump } => {
+                        let neighbour = match jump.as_str() {
+                            "next" => selected.get(position + 1).copied(),
+                            "previous" => position
+                                .checked_sub(1)
+                                .and_then(|page| selected.get(page).copied()),
+                            "first" => selected.first().copied(),
+                            "last" => selected.last().copied(),
+                            _ => None,
+                        }?;
+                        neighbour as u32
+                    }
+                    TextLinkTarget::Url { .. } => return None,
+                };
+                positions
+                    .contains_key(&target_slide)
+                    .then(|| format!("slide-{target_slide}"))
+            };
+            let fallback_guard;
+            let fonts = if let Some(renderer) = &fallback {
+                renderer.fonts()
             } else {
-                let renderer = self.renderer();
-                builder.add_slide(&rendered.display_list, renderer.fonts(), &media)?;
-            }
+                fallback_guard = self.renderer();
+                fallback_guard.fonts()
+            };
+            builder.add_slide(PdfSlide {
+                list: &rendered.display_list,
+                fonts,
+                media: &media,
+                index: index as u32,
+                destination: &destination,
+            })?;
         }
         let (mut document, warnings) = builder.finish();
         document.metadata = options.metadata();

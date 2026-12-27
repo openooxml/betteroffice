@@ -103,10 +103,29 @@ impl PdfWarningKind {
     }
 }
 
+/// One laid-out slide to append to a [`PdfBuilder`].
+pub struct PdfSlide<'a> {
+    /// The slide's layout.
+    pub list: &'a SurfaceDisplayList,
+    /// The font store the slide was shaped with.
+    pub fonts: &'a FontStore,
+    /// The bytes of a media asset a picture on the slide references.
+    pub media: &'a dyn Fn(&str) -> Option<Vec<u8>>,
+    /// Zero-based index of the slide in the deck; names this page's destination `slide-<index>`.
+    pub index: u32,
+    /// Names the destination a slide or navigation link refers to, or `None` when the slides it
+    /// points at are not part of the document.
+    pub destination: &'a dyn Fn(&TextLinkTarget) -> Option<String>,
+}
+
+/// Fonts are cached per store and outline revision: a `FontId` means nothing outside the store
+/// that issued it.
+type FontKey = (u64, u64, u32);
+
 /// Turns slides into pages of one PDF document.
 pub struct PdfBuilder {
     document: Document,
-    fonts: HashMap<u32, Option<PdfFontId>>,
+    fonts: HashMap<FontKey, Option<PdfFontId>>,
     images: HashMap<String, Option<ImageId>>,
     warnings: Vec<PdfWarning>,
 }
@@ -152,14 +171,16 @@ impl PdfBuilder {
         (self.document, self.warnings)
     }
 
-    /// Appends one page for `list`, whose page index is the document's current page count.
-    pub fn add_slide(
-        &mut self,
-        list: &SurfaceDisplayList,
-        fonts: &FontStore,
-        media: &dyn Fn(&str) -> Option<Vec<u8>>,
-    ) -> Result<(), RenderError> {
-        let index = self.document.pages.len() as u32;
+    /// Appends `slide` as the document's next page.
+    pub fn add_slide(&mut self, slide: PdfSlide<'_>) -> Result<(), RenderError> {
+        let PdfSlide {
+            list,
+            fonts,
+            media,
+            index,
+            destination,
+        } = slide;
+        let page = self.document.pages.len() as u32;
         let width = if list.width.is_finite() && list.width > 0.0 {
             list.width * PT
         } else {
@@ -180,7 +201,8 @@ impl PdfBuilder {
                 builder: self,
                 fonts,
                 media,
-                page: index,
+                page,
+                destination,
                 ops: Vec::new(),
                 reading_index: 0,
             };
@@ -233,6 +255,7 @@ struct SlidePaint<'a> {
     fonts: &'a FontStore,
     media: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     page: u32,
+    destination: &'a dyn Fn(&TextLinkTarget) -> Option<String>,
     ops: Vec<Op>,
     reading_index: u32,
 }
@@ -258,7 +281,7 @@ impl SlidePaint<'_> {
     }
 
     fn pdf_font(&mut self, id: FontId) -> Option<PdfFontId> {
-        let key = id.to_u32();
+        let key = (self.fonts.id(), self.fonts.outline_revision(), id.to_u32());
         if let Some(&entry) = self.builder.fonts.get(&key) {
             return entry;
         }
@@ -735,43 +758,67 @@ impl SlidePaint<'_> {
         {
             return;
         }
+        // A link range counts UTF-16 units from its paragraph's start, while a positioned run
+        // counts from the story's start, where the paragraph break is one more unit.
+        let mut bases = Vec::with_capacity(paragraphs.len());
+        let mut base = 0u32;
+        for paragraph in paragraphs {
+            bases.push(base);
+            let length: usize = paragraph
+                .runs
+                .iter()
+                .map(|run| run.text.encode_utf16().count())
+                .sum();
+            base = base
+                .saturating_add(u32::try_from(length).unwrap_or(u32::MAX))
+                .saturating_add(1);
+        }
         let texts: Vec<String> = paragraphs
             .iter()
             .map(|paragraph| paragraph.runs.iter().map(|run| run.text.as_str()).collect())
             .collect();
+        let destination = self.destination;
         for line in lines {
             for run in &line.runs {
-                let Some(paragraph) =
-                    paragraphs.iter().zip(&texts).find_map(|(paragraph, text)| {
-                        let start = run.start as usize;
-                        let end = run.end as usize;
-                        (!paragraph.links.is_empty()
-                            && end <= text.encode_utf16().count()
+                let Some(paragraph) = paragraphs.iter().zip(&texts).zip(&bases).find_map(
+                    |((paragraph, text), &base)| {
+                        let start = run.start.checked_sub(base)? as usize;
+                        let end = run.end.checked_sub(base)? as usize;
+                        (end <= text.encode_utf16().count()
                             && utf16_slice(text, start, end).as_deref() == Some(run.text.as_str()))
-                        .then_some(paragraph)
-                    })
-                else {
+                        .then_some((paragraph, base))
+                    },
+                ) else {
                     continue;
                 };
+                let (paragraph, base) = paragraph;
                 for link in &paragraph.links {
-                    let start = link.start.max(run.start);
-                    let end = link.end.min(run.end);
+                    let start = base.saturating_add(link.start).max(run.start);
+                    let end = base.saturating_add(link.end).min(run.end);
                     if start >= end {
                         continue;
                     }
                     let Some(rects) = glyph_rects(run, line, start, end) else {
                         continue;
                     };
-                    let Some(target) = link_target(&link.target) else {
-                        self.warn(PdfWarningKind::LinkSchemeRejected);
-                        continue;
+                    let target = match &link.target {
+                        TextLinkTarget::Url { href } => match url_target(href) {
+                            Some(target) => target,
+                            None => {
+                                self.warn(PdfWarningKind::LinkSchemeRejected);
+                                continue;
+                            }
+                        },
+                        other => match destination(other) {
+                            Some(name) => LinkTarget::Dest(name),
+                            None => {
+                                self.warn(PdfWarningKind::DestinationMissing {
+                                    name: destination_name(other),
+                                });
+                                continue;
+                            }
+                        },
                     };
-                    if let LinkTarget::Dest(name) = &target
-                        && !name.starts_with("slide-")
-                    {
-                        self.warn(PdfWarningKind::DestinationMissing { name: name.clone() });
-                        continue;
-                    }
                     self.ops.push(Op::Link { rects, target });
                 }
             }
@@ -779,20 +826,22 @@ impl SlidePaint<'_> {
     }
 }
 
-fn link_target(target: &crate::display_list::TextLinkTarget) -> Option<LinkTarget> {
+fn url_target(href: &str) -> Option<LinkTarget> {
+    let href = href.trim();
+    let allowed = href.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|name| scheme.eq_ignore_ascii_case(name))
+    });
+    (allowed && !href.chars().any(char::is_control)).then(|| LinkTarget::Uri(href.to_owned()))
+}
+
+/// How a link target is named in warnings and destination names.
+fn destination_name(target: &TextLinkTarget) -> String {
     match target {
-        TextLinkTarget::Url { href } => {
-            let href = href.trim();
-            let allowed = href.split_once(':').is_some_and(|(scheme, _)| {
-                ["http", "https", "mailto"]
-                    .iter()
-                    .any(|name| scheme.eq_ignore_ascii_case(name))
-            });
-            (allowed && !href.chars().any(char::is_control))
-                .then(|| LinkTarget::Uri(href.to_owned()))
-        }
-        TextLinkTarget::Slide { index } => Some(LinkTarget::Dest(format!("slide-{index}"))),
-        TextLinkTarget::Jump { jump } => Some(LinkTarget::Dest(jump.clone())),
+        TextLinkTarget::Slide { index } => format!("slide-{index}"),
+        TextLinkTarget::Jump { jump } => jump.clone(),
+        TextLinkTarget::Url { href } => href.clone(),
     }
 }
 
@@ -867,13 +916,9 @@ fn clusters_for(run: &PositionedTextRun) -> Vec<Cluster> {
     let mut distinct: Vec<usize> = starts.clone();
     distinct.sort_unstable();
     distinct.dedup();
-    let mut ends: HashMap<usize, usize> = HashMap::new();
-    for &start in &distinct {
-        let next = distinct
-            .iter()
-            .copied()
-            .find(|&candidate| candidate > start)
-            .unwrap_or(text_len);
+    let mut ends: HashMap<usize, usize> = HashMap::with_capacity(distinct.len());
+    for (index, &start) in distinct.iter().enumerate() {
+        let next = distinct.get(index + 1).copied().unwrap_or(text_len);
         ends.insert(start, next);
     }
     let mut clusters = Vec::new();
@@ -913,6 +958,9 @@ fn parse_color(value: &str) -> Option<Color> {
         });
     }
     let hex = value.strip_prefix('#').unwrap_or(value);
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let parse = |text: &str| u8::from_str_radix(text, 16).ok();
     match hex.len() {
         3 | 4 => {
@@ -1140,4 +1188,94 @@ fn local_affine(primitive: &Primitive) -> Option<PdfAffine> {
     let e = center_x - a * center_x - c * center_y;
     let f = center_y - b * center_x - d * center_y;
     Some(PdfAffine([a, b, c, d, e * PT, f * PT]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display_list::PositionedGlyph;
+
+    fn run(text: &str, start: u32) -> PositionedTextRun {
+        let mut glyphs = Vec::new();
+        let mut utf16 = 0u32;
+        for (index, character) in text.chars().enumerate() {
+            glyphs.push(PositionedGlyph {
+                glyph_id: index as u32 + 1,
+                cluster: start + utf16,
+                x: index as f32 * 10.0,
+                advance: 10.0,
+                x_offset: 0.0,
+                y_offset: 20.0,
+            });
+            if !character.is_ascii() {
+                glyphs.push(PositionedGlyph {
+                    glyph_id: index as u32 + 100,
+                    cluster: start + utf16 + character.len_utf16() as u32,
+                    x: index as f32 * 10.0 + 5.0,
+                    advance: 0.0,
+                    x_offset: 0.0,
+                    y_offset: 20.0,
+                });
+            }
+            utf16 += character.len_utf16() as u32;
+        }
+        PositionedTextRun {
+            text: text.to_owned(),
+            start,
+            end: start + utf16,
+            x: 0.0,
+            width: utf16 as f32 * 10.0,
+            font_id: 0,
+            font_family: "Arial".into(),
+            font_size_px: 16.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            strike: None,
+            color: "#000000".into(),
+            letter_spacing_px: 0.0,
+            baseline_offset_px: 0.0,
+            kerning: true,
+            glyphs,
+        }
+    }
+
+    #[test]
+    fn clusters_cover_the_glyphs_in_order() {
+        let run = run("aé€ b", 7);
+        let clusters = clusters_for(&run);
+        let mut glyph = 0u32;
+        let mut previous_text_end = 0usize;
+        for cluster in &clusters {
+            assert_eq!(cluster.glyphs.start, glyph);
+            assert!(cluster.glyphs.end > cluster.glyphs.start);
+            glyph = cluster.glyphs.end;
+            let start = cluster.text.start as usize;
+            let end = cluster.text.end as usize;
+            assert!(start >= previous_text_end, "{clusters:?}");
+            assert!(run.text.get(start..end).is_some(), "{clusters:?}");
+            previous_text_end = end;
+        }
+        assert_eq!(glyph as usize, run.glyphs.len());
+    }
+
+    #[test]
+    fn long_runs_stay_linear() {
+        let text: String = std::iter::repeat_n('m', 50_000).collect();
+        let run = run(&text, 0);
+        let clusters = clusters_for(&run);
+        assert_eq!(clusters.len(), 50_000);
+        assert_eq!(clusters[49_999].text, 49_999..50_000);
+    }
+
+    #[test]
+    fn malformed_colors_are_rejected_instead_of_panicking() {
+        assert_eq!(parse_color("€€"), None);
+        assert_eq!(parse_color("#€€"), None);
+        assert_eq!(parse_color("#12345z"), None);
+        assert_eq!(parse_color(""), None);
+        let color = parse_color("#FF8800CC").unwrap();
+        assert_eq!((color.r, color.g, color.b, color.a), (255, 136, 0, 204));
+        assert_eq!(parse_color("transparent").map(|color| color.a), Some(0));
+    }
 }
