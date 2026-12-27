@@ -30,6 +30,24 @@ test('numbers_and_letters_are_ordered_as_in_the_language', () => {
   expect(sorted(['zebra', 'öl', 'ost'], {}, 'sv')).toEqual(['ost', 'zebra', 'öl']);
 });
 
+test('numbers_in_brackets_are_negative_and_every_digit_counts', () => {
+  for (const [language, ...values] of [
+    ['en', '(100)', '(20)', '50'], ['en', '(50%)', '(10%)', '5%'], ['en', '($100)', '$(20)', '$5'], ['pl', '(100 zł)', '(20) zł', '5 zł'],
+    ['de', '(1.234,50)', '(20)', '1.234,5', '9.007.199.254.740.992', '9.007.199.254.740.993'],
+    ['en', '-.125', '.125', '.5'], ['pl', '-,125', ',25', '0,5'], ['en', '-9007199254740993', '-9007199254740992', '0', '9007199254740992', '9007199254740993'],
+    ['pl', '61109010140000071219812874', '61109010140000071219812875', '71109010140000071219812874'], ['en', '0.1', '0.10000000000000000001', '0.2'],
+  ] as const) for (const type of [undefined, 'number'] as const) expect(sorted([...values].reverse(), { type }, language)).toEqual([...values]);
+  const small = `0.${'0'.repeat(330)}1`;
+  expect(sorted(['0', small, `-${small}`, '-0'], {}, 'en')).toEqual([`-${small}`, '0', '-0', small]);
+  const started = performance.now();
+  expect(sorted([`0.${'0'.repeat(200_000)}1`, '2', '0'], {}, 'en')).toHaveLength(3);
+  expect(performance.now() - started).toBeLessThan(2000);
+  for (const text of ['(-100)', '(-$100)', '($-100)', '$(-100)']) for (const type of [undefined, 'number'] as const) {
+    expect([text, sorted([text, '$50'], { type }, 'en')]).toEqual([text, 'ambiguous-number']);
+  }
+  expect(sorted(['(100', '50'], {}, 'en')).toBe('not-a-number');
+});
+
 test('numbers_are_read_in_the_digits_and_groups_of_the_language', () => {
   for (const [language, values] of [
     ['ar', ['٩', '١٠', '١٬٢٣٤٫٥', '١٢٬٣٤٥']], ['fa', ['۹۹٫۵', '۱۰۰']], ['hi', ['९९,९९९', '१,२५,०००', '12,34,567']],

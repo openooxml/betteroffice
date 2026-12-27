@@ -1,4 +1,4 @@
-import { latinDigits, readTableNumber, writtenOtherwise } from './tableNumber';
+import { compareTableNumbers, latinDigits, readTableNumber, writtenOtherwise } from './tableNumber';
 
 /** Order of table rows by one column; without `type` the values decide between date, number and text. */
 export interface DocxTableSortKey {
@@ -96,7 +96,7 @@ function comparer(
     if (ambiguous) return 'ambiguous-number';
     if (texts.some((text, index) => text && !numbers[index])) return 'not-a-number';
     const units = new Set(numbers.flatMap((number) => number ? [number.unit] : []));
-    return units.size > 1 ? 'mixed-units' : ordered((a, b) => numbers[a]!.value - numbers[b]!.value);
+    return units.size > 1 ? 'mixed-units' : ordered((a, b) => compareTableNumbers(numbers[a]!, numbers[b]!));
   }
   const collator = new Intl.Collator([language, 'en'], { numeric: type === undefined, sensitivity: 'base' });
   return ordered((a, b) => collator.compare(texts[a]!, texts[b]!));
