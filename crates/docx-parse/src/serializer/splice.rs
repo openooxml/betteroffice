@@ -4353,6 +4353,25 @@ mod tests {
         assignments: &[(u32, &str)],
         (before, after): (&str, &str),
     ) -> Option<String> {
+        splice_beside(
+            source,
+            written,
+            edit,
+            assignments,
+            (before, after),
+            no_comments(),
+        )
+    }
+
+    /// As [`splice_written`], in a save with `comments`.
+    fn splice_beside(
+        source: &str,
+        written: &[(Option<u32>, &str)],
+        edit: Edit,
+        assignments: &[(u32, &str)],
+        (before, after): (&str, &str),
+        comments: SavedComments,
+    ) -> Option<String> {
         let mut recorded = RecordedParagraphs::default();
         for (ordinal, xml) in written {
             match ordinal {
@@ -4391,7 +4410,7 @@ mod tests {
             &assignments,
             &BTreeMap::new(),
             &mut Vec::new(),
-            no_comments(),
+            comments,
         )
     }
 
@@ -6414,6 +6433,11 @@ mod tests {
         let plain = format!("<w:p>{text}</w:p>");
         let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
         let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let comments = SavedComments {
+            deleted: &HashSet::from(["1".to_owned()]),
+            held: &CommentKeys::new(),
+            rewritten_outside_changes: None,
+        };
         for front in ["", first] {
             let ordinal = u32::from(!front.is_empty());
             let mut written = vec![(None, new), (Some(ordinal), plain.as_str())];
@@ -6425,12 +6449,13 @@ mod tests {
                 ..Edit::default()
             };
             assert_eq!(
-                splice_written(
+                splice_beside(
                     &body(&format!("{front}{noted}")),
                     &written,
                     edit,
                     &[],
-                    ("", "")
+                    ("", ""),
+                    comments
                 ),
                 Some(body(&format!("{front}{new}{plain}")))
             );
