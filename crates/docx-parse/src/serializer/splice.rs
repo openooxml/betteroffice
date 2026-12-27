@@ -3476,7 +3476,7 @@ fn splice_story_part_inner(
         let range = span(ordinal)?;
         let patched =
             changed_comment_ranges(&source[range.clone()], &written[&ordinal], &unloaded)?;
-        edits.push((range, 0, patched));
+        edits.push((range, 2, patched));
     }
     let structural = rows.inserted.union(&tables.inserted).copied().collect();
     let offsets = insertion_offsets(
@@ -6402,6 +6402,39 @@ mod tests {
             ),
             Some(body(&format!("{first}{behind}\n{before}{second}")))
         );
+    }
+
+    #[test]
+    fn a_paragraph_goes_in_front_of_one_that_loses_a_comment_in_the_same_save() {
+        let text = "<w:r><w:t>B</w:t></w:r>";
+        let range = |kind: &str| format!("<w:{kind} w:id=\"1\"/>");
+        let [start, end] = ["commentRangeStart", "commentRangeEnd"].map(range);
+        let reference = range("commentReference");
+        let noted = format!("<w:p>{start}{text}{end}<w:r>{reference}</w:r></w:p>");
+        let plain = format!("<w:p>{text}</w:p>");
+        let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        for front in ["", first] {
+            let ordinal = u32::from(!front.is_empty());
+            let mut written = vec![(None, new), (Some(ordinal), plain.as_str())];
+            if !front.is_empty() {
+                written.insert(0, (Some(0), front));
+            }
+            let edit = Edit {
+                inserted: &[S13SpliceAnchor::Before(ordinal)],
+                ..Edit::default()
+            };
+            assert_eq!(
+                splice_written(
+                    &body(&format!("{front}{noted}")),
+                    &written,
+                    edit,
+                    &[],
+                    ("", "")
+                ),
+                Some(body(&format!("{front}{new}{plain}")))
+            );
+        }
     }
 
     #[test]

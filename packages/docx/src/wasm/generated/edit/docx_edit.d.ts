@@ -819,7 +819,7 @@ export class EditSession {
      * Merges `para_id` with the FOLLOWING paragraph by deleting (plain) or
      * `del`- and `pPrDel`-marking (suggesting) its pilcrow. On a plain merge
      * the survivor adopts the deleted mark's properties and paraId, so the
-     * earlier paragraph's identity wins, unless the survivor closes a section:
+     * earlier paragraph's identity wins, unless only the survivor closes a section:
      * that one keeps its section and paraId. Receipt:
      * `{"revisionId": string|null}`. Errors on the story's final paragraph,
      * which has no following paragraph to merge with.

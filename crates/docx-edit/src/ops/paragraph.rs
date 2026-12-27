@@ -15,7 +15,8 @@
 //! opposite rule, for the reasons its own module docs give.
 //!
 //! A mark that closes a section is the exception to both: while it stays in the
-//! story it keeps the section and its own identity.
+//! story it keeps the section and its own identity, unless the earlier paragraph
+//! it is joined with closes one too.
 //!
 //! Style resolution stays outside the CRDT. Ops that apply a style take a
 //! host-supplied [`ResolvedStyleProjection`] rather than reading `styles.xml`,
@@ -589,8 +590,8 @@ impl EditingDoc {
 
     /// Merges the paragraph with its neighbour by deleting the boundary
     /// pilcrow. The survivor adopts the deleted mark's properties and paraId,
-    /// so the EARLIER paragraph's identity wins. A survivor that closes a section
-    /// takes the properties only, and keeps its section and paraId.
+    /// so the EARLIER paragraph's identity wins. When only the survivor closes a
+    /// section, it takes the properties only, and keeps its section and paraId.
     ///
     /// Suggesting mode normally retains the mark, stamping it `del` and
     /// `pPrDel`. The exception is backspacing over this same author's still

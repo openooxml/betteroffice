@@ -676,9 +676,8 @@ fn alters_section(change: &Any) -> bool {
     previous != current
 }
 
-/// Adopts the donor's formatting and identity. A section stays with its mark: a survivor that
-/// closes one keeps both it and its own identity, and the section and identity of a donor that
-/// closed one go with that mark.
+/// Adopts the donor's formatting and identity, and the section if its mark closed one. Otherwise a
+/// survivor that closes a section keeps both the section and its own identity.
 pub(crate) fn adopt_pilcrow(
     txn: &mut TransactionMut<'_>,
     survivor: &MapRef,
@@ -686,12 +685,11 @@ pub(crate) fn adopt_pilcrow(
     donor_props: &[(String, Any)],
     preserve: &[&str],
 ) {
-    let keep_identity = has_section_mark(survivor, txn)
-        || donor_props
+    let keeps = has_section_mark(survivor, txn)
+        && !donor_props
             .iter()
             .any(|(key, value)| SECTION_KEYS.contains(&key.as_str()) && *value != Any::Null);
-    let kept =
-        |key: &str| SECTION_KEYS.contains(&key) || (keep_identity && crate::is_identity_key(key));
+    let kept = |key: &str| keeps && (SECTION_KEYS.contains(&key) || crate::is_identity_key(key));
     let existing: Vec<String> = survivor
         .iter(txn)
         .filter(|(key, _)| *key != KIND_KEY && !preserve.contains(key) && !kept(key))
@@ -700,7 +698,7 @@ pub(crate) fn adopt_pilcrow(
     for key in existing {
         survivor.remove(txn, &key);
     }
-    if !keep_identity {
+    if !keeps {
         survivor.insert(txn, PARA_ID, donor_para_id);
     }
     for (key, value) in donor_props {

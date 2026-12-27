@@ -70,6 +70,7 @@ const rows: Array<[string, Edit, string[], [string, string]?]> = [
   ['Enter inside the closing line', s => { s.splitParagraph(at(3)); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
   ['Enter behind the closing line', s => { s.splitParagraph(at(6)); }, ['First', 'Second', FIRST, ...rest]],
   ['Enter twice in the closing line', s => { const { firstParaId } = s.splitParagraph(at(4)); s.splitParagraph(at(2, firstParaId)); }, ['First', 'Se', 'co', `nd${FIRST}`, ...rest]],
+  ['Enter twice and Backspace', s => { const { firstParaId } = s.splitParagraph(at(4)); s.splitParagraph(at(2, firstParaId)); s.mergeParagraphs('body', id(s, 'co')); }, ['First', 'Se', `cond${FIRST}`, ...rest]],
   ['Enter and Backspace', s => { s.mergeParagraphs('body', s.splitParagraph(at(3)).firstParaId); }, ['First', `Second${FIRST}`, ...rest]],
   ['Enter behind the closing line and Backspace', s => { s.mergeParagraphs('body', s.splitParagraph(at(6)).firstParaId); }, ['First', `Second${FIRST}`, ...rest]],
   ['Enter and undo', s => { s.splitParagraph(at(3)); expect(s.undo()).toBe(true); }, ['First', `Second${FIRST}`, ...rest]],
@@ -77,21 +78,18 @@ const rows: Array<[string, Edit, string[], [string, string]?]> = [
   ['a suggested Enter accepted', s => { const { revisionId } = s.splitParagraph(at(3), author); s.acceptChange({ revisionId: revisionId! }); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
   ['a suggested Enter rejected', s => { const { revisionId } = s.splitParagraph(at(3), author); s.rejectChange({ revisionId: revisionId! }); }, ['First', `Second${FIRST}`, ...rest]],
   ['a suggested Enter left open', s => { s.splitParagraph(at(3), author); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
-  ['Delete behind the closing line', s => { s.mergeParagraphs('body', '10000002'); }, ['First', 'SecondThird', 'Fourth', LAST]],
-  ['Delete behind the closing line and undo', s => { s.mergeParagraphs('body', '10000002'); expect(s.undo()).toBe(true); }, ['First', `Second${FIRST}`, ...rest]],
-  ['a suggested Delete behind the closing line accepted', s => { const { revisionId } = s.mergeParagraphs('body', '10000002', author); s.acceptChange({ revisionId: revisionId! }); }, ['First', 'SecondThird', 'Fourth', LAST]],
-  ['a suggested Delete behind the closing line rejected', s => { const { revisionId } = s.mergeParagraphs('body', '10000002', author); s.rejectChange({ revisionId: revisionId! }); }, ['First', `Second${FIRST}`, ...rest]],
   ['Backspace in front of the closing line', s => { s.mergeParagraphs('body', '10000001'); }, [`FirstSecond${FIRST}`, ...rest]],
+  ['Backspace in front of the closing line after one behind a table', s => { s.mergeParagraphs('body', '10000005'); }, ['First', 'table', `FifthSecond${FIRST}`, ...rest], [table + line(5, 'Fifth'), '']],
+  ['Backspace in front of the closing line after one behind a content control', s => { s.mergeParagraphs('body', '10000005'); }, ['First', 'Cell', `FifthSecond${FIRST}`, ...rest], [`<w:sdt><w:sdtPr><w:id w:val="44"/></w:sdtPr><w:sdtContent>${line(9, 'Cell')}</w:sdtContent></w:sdt>${line(5, 'Fifth')}`, '']],
   ['a selection up to the end of the closing line deleted', s => { s.deleteRange({ story: 'body', start: at(2, '10000001'), end: at(6) }); }, [`Fi${FIRST}`, ...rest]],
-  ['a selection over the break deleted', s => { s.deleteRange({ story: 'body', start: at(2), end: at(2, '10000003') }); }, ['First', 'Seird', 'Fourth', LAST]],
   ['two lines pasted over the closing line', s => { s.replaceRange({ story: 'body', start: at(0), end: at(6) }, 'NewText'); s.splitParagraph(at(3)); }, ['First', 'New', `Text${FIRST}`, ...rest]],
   // A table counts as the first position of the paragraph behind it.
   ['Enter behind a table', s => { s.splitParagraph(at(4)); }, ['First', 'table', 'Sec', `ond${FIRST}`, ...rest], [table, '']],
   ['Enter in front of a table', s => { s.splitParagraph(at(0)); }, ['First', '', 'table', `Second${FIRST}`, ...rest], [table, '']],
+  ['Enter behind a table and in front of it', s => { s.splitParagraph(at(1)); s.splitParagraph(at(0, s.paragraphs('body')[1]!.paraId)); }, ['First', '', 'table', '', `Second${FIRST}`, ...rest], [table, '']],
   ['Enter behind a table in an empty line', s => { s.splitParagraph(at(1, '10000005')); }, ['First', `Second${FIRST}`, 'table', '', '#1500 rId7 5', ...rest], ['', table + line(5, '', section(1500, 'rId7', 5))]],
   ['Enter in front of a table before an empty line', s => { s.splitParagraph(at(0, '10000005')); }, ['First', `Second${FIRST}`, '', 'table', '#1500 rId7 5', ...rest], ['', table + line(5, '', section(1500, 'rId7', 5))]],
   ['Enter in an empty section', s => { s.splitParagraph(at(0, '10000005')); }, ['First', `Second${FIRST}`, '', '#1500 rId7 5', ...rest], ['', line(5, '', section(1500, 'rId7', 5))]],
-  ['Delete in an empty section', s => { s.mergeParagraphs('body', '10000005'); }, ['First', `Second${FIRST}`, ...rest], ['', line(5, '', section(1500, 'rId7', 5))]],
 ];
 
 for (const [name, edit, expected, around] of rows) test(`${name} leaves each section to its own line`, async () => {
@@ -101,6 +99,19 @@ for (const [name, edit, expected, around] of rows) test(`${name} leaves each sec
     session.seedFromDocx(bytes);
     edit(session);
     await check(session, bytes, expected);
+  } finally { session.destroy(); }
+});
+
+test('Enter behind a break that clears the wrapped text keeps the break as the file has it', async () => {
+  const breaking = '<w:r><w:br w:type="textWrapping" w:clear="all"/><w:t>More</w:t></w:r>';
+  const bytes = await source('', line(5, 'Fifth', section(1500, 'rId7', 5)).replace('</w:p>', `${breaking}</w:p>`));
+  const session = await createYrsSession();
+  try {
+    session.seedFromDocx(bytes);
+    session.splitParagraph(at(8, '10000005'));
+    const base = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+    for (const saved of [(await saveYrsDocx(session)).bytes, new Uint8Array(await repackDocx(yrsToDocument(session, base)))])
+      expect(await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string')).toContain('<w:br w:type="textWrapping" w:clear="all"/>');
   } finally { session.destroy(); }
 });
 

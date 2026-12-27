@@ -1708,6 +1708,8 @@ function applyPreparedDocxCommand(
       }
       const receipt = engine.deleteRange(range, command.payload.suggesting);
       if (!receipt.range) throw new Error('Delete receipt lacks range');
+      if (state.storedMarks?.story === range.story && state.storedMarks.paraId === range.start.paraId)
+        state.storedMarks = { ...state.storedMarks, paraId: receipt.range.start.paraId };
       if (state.storedMarks && (state.storedMarks.story !== receipt.range.story ||
         state.storedMarks.paraId !== receipt.range.start.paraId)) state.storedMarks = null;
       const advance = command.kind === 'deleteForward' && command.payload.suggesting !== undefined &&

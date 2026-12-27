@@ -7,7 +7,7 @@
 //! with the paragraph: a split's first half keeps it and the second half is
 //! allocated a fresh one, a plain merge keeps the earlier paragraph's and a
 //! tracked join the later one's. A paragraph that closes a section keeps its
-//! own through all of them. Editor-only paragraphs carry
+//! own, unless one it is joined with closes one too. Editor-only paragraphs carry
 //! `paraOrigin: synthetic` until authoring promotes them.
 //!
 //! Allocated IDs are recorded as claims `{id}/{owner}` in the replicated
@@ -5822,12 +5822,19 @@ fn spliced_part<'a>(
                 continue;
             };
             for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
-                if is.single_leading_block && was.block_content.is_empty() && *story == "body" {
+                if is.single_leading_block
+                    && was.block_content.is_empty()
+                    && was.content_digest == is.content_digest
+                    && *story == "body"
+                {
                     (seed.root == now.root && seed.comments == now.comments).then_some(())?;
                     rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
                     continue;
                 }
-                if blocks_went_ahead(&seed.units, &now.units, was, is) {
+                // Joined with the paragraph before it, one that closes a section has its blocks.
+                if blocks_went_ahead(&seed.units, &now.units, was, is)
+                    || blocks_went_ahead(&now.units, &seed.units, is, was)
+                {
                     continue;
                 }
                 admit_row_splices(
@@ -5930,6 +5937,13 @@ fn spliced_part<'a>(
         {
             return None;
         }
+        let blocks_passed_on = |was: &UnitState| {
+            is_units.iter().any(|is| {
+                let old = is.key.as_deref().and_then(|key| was_keys.get(key));
+                is.blocks == was.blocks
+                    && old.is_some_and(|old| blocks_went_ahead(is_units, was_units, is, old))
+            })
+        };
         for was in was_units {
             let key = was.key.as_deref()?;
             if is_keys.contains(key) {
@@ -5937,7 +5951,10 @@ fn spliced_part<'a>(
             }
             match source.view_of(key) {
                 Some(((i, ordinal), 0))
-                    if i == index && (!was.has_blocks() || rows.transfer == Some(ordinal)) =>
+                    if i == index
+                        && (!was.has_blocks()
+                            || rows.transfer == Some(ordinal)
+                            || blocks_passed_on(was)) =>
                 {
                     removed.push(ordinal);
                 }
@@ -5948,12 +5965,13 @@ fn spliced_part<'a>(
         let mut anchor = None;
         let mut pending = 0usize;
         let mut split = None;
-        // The next unit of each one that the seed holds too.
+        // The next unit of each one that the seed holds too, with no other blocks before it.
         let mut known = vec![None; is_units.len()];
         for at in (1..is_units.len()).rev() {
             let next = &is_units[at];
             let was = was_keys.get(next.key.as_deref()?).copied();
-            known[at - 1] = was.map(|was| (next, was)).or(known[at]);
+            let past = known[at].filter(|_| !next.has_blocks());
+            known[at - 1] = was.map(|was| (next, was)).or(past);
         }
         for (at, is) in is_units.iter().enumerate() {
             let key = is.key.as_deref()?;
@@ -5995,8 +6013,8 @@ fn spliced_part<'a>(
                 // behind whatever stands there, unless that is a table of the rest itself.
                 let rest = known[at].filter(|(rest, _)| {
                     let whole = rest.key.as_deref().unwrap_or_default();
-                    key.strip_prefix(whole)
-                        .is_some_and(|new| new.starts_with('~'))
+                    let split = key.strip_prefix(whole);
+                    is.has_blocks() || split.is_some_and(|new| new.starts_with('~'))
                 });
                 if is.has_blocks()
                     && !rest.is_some_and(|(rest, was)| {

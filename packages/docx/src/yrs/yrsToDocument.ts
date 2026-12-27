@@ -5400,6 +5400,7 @@ class SaveContext {
             this.revisionIds,
             this.inheritedFormatting(storyId, segment.properties, baseParagraph)
           ), segment.properties);
+          if (!baseParagraph) restoreLineBreaks(paragraph.content, this.baseParagraphs.get(segment.paraId.split('~', 1)[0]!));
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);
           const leading = leadingBlockBreaks(paragraph);

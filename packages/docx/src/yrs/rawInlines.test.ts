@@ -403,7 +403,7 @@ describe("a foreign element holding content between 'Hel' and 'lo'", () => {
         const paragraphs = xml.split('</w:p>');
         expect(xml.split(FOREIGN)).toHaveLength(2);
         expect(paragraphs[0]!.split(FOREIGN).map(texts)).toEqual(offsets.at(-1) === 2 ? ['He', ''] : ['Hel', 'lo']);
-        expect(paragraphs[offsets.length]).toContain('<w:sectPr');
+        expect(paragraphs.slice(0, -1).map(paragraph => paragraph.includes('<w:sectPr'))).toEqual([...offsets.map(() => false), true, false]);
         expect(texts(paragraphs[offsets.length]!)).toBe('Hello'.slice(offsets[0]));
       });
     }

@@ -881,12 +881,12 @@ fn rejecting_a_suggested_break_type_leaves_no_break_without_its_section() {
         .unwrap();
     let target = ChangeTarget::Revision(change.revision_ids[0].clone());
     doc.reject_change(&ctx(), &target).unwrap();
-    for p in doc.paragraphs("body").unwrap() {
-        if active(&p.properties, "sectionBreakType") {
-            assert_eq!(p.properties["sectionBreakType"], Any::from("nextPage"));
-            assert_eq!(p.properties.get("sectPr"), Some(&section));
-        }
-    }
+    let mut closing = doc.paragraphs("body").unwrap();
+    closing.retain(|p| active(&p.properties, "sectionBreakType"));
+    assert_eq!(closing.len(), 1);
+    let kept = &closing[0].properties;
+    assert_eq!(kept["sectionBreakType"], Any::from("nextPage"));
+    assert_eq!(kept.get("sectPr"), Some(&section));
 }
 
 #[test]
