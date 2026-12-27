@@ -28,6 +28,8 @@ pub(crate) struct Criterion {
     text: String,
     /// whether the text carries `*`/`?` wildcards (only meaningful for =/<>).
     wildcard: bool,
+    /// the error the criterion names, as `"<>#N/A"` does.
+    error: Option<ErrorValue>,
 }
 
 impl Criterion {
@@ -39,6 +41,7 @@ impl Criterion {
                 number: Some(*value),
                 text: String::new(),
                 wildcard: false,
+                error: None,
             },
             CellValue::Bool { value } => {
                 Criterion::parse(if *value { "TRUE" } else { "FALSE" }, ctx)
@@ -51,8 +54,9 @@ impl Criterion {
                 number: Some(0.0),
                 text: String::new(),
                 wildcard: false,
+                error: None,
             },
-            _ => Criterion::parse("", ctx),
+            CellValue::Error { value } => Criterion::parse(value.as_str(), ctx),
         }
     }
 
@@ -70,6 +74,7 @@ impl Criterion {
                 rest.to_lowercase()
             },
             wildcard,
+            error: error_named(rest),
         }
     }
 
@@ -83,6 +88,9 @@ impl Criterion {
     }
 
     fn eq_matches(&self, v: &CellValue, ctx: &EvalContext<'_>) -> bool {
+        if self.error.is_some() {
+            return matches!(v, CellValue::Error { value } if self.error == Some(*value));
+        }
         if let Some(target) = self.number {
             return cell_number(v, ctx).map(|n| n == target).unwrap_or(false);
         }
@@ -128,6 +136,13 @@ impl Criterion {
             None => false,
         }
     }
+}
+
+fn error_named(text: &str) -> Option<ErrorValue> {
+    use ErrorValue::*;
+    let mut errors = [Div0, NA, Name, Null, Num, Ref, Value, Spill, Calc].into_iter();
+    text.starts_with('#')
+        .then(|| errors.find(|error| error.as_str().eq_ignore_ascii_case(text)))?
 }
 
 fn split_op(s: &str) -> (Op, &str) {
@@ -427,7 +442,7 @@ impl CountTable {
     /// print as.
     pub fn count(&self, criterion: &CellValue, ctx: &EvalContext<'_>) -> Option<u64> {
         let criterion = Criterion::from_value(criterion, ctx);
-        if criterion.op != Op::Eq || criterion.wildcard {
+        if criterion.op != Op::Eq || criterion.wildcard || criterion.error.is_some() {
             return None;
         }
         let numeric_text = criterion

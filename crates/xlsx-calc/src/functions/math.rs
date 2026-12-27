@@ -76,11 +76,11 @@ fn sum_matching(
     for i in indices {
         let (r, c) = (i / cols, i % cols);
         match value_area.get_ref(ctx, r, c) {
-            Ok(v) => {
-                if let CellValue::Number { value } = *v {
-                    total += value;
-                }
-            }
+            Ok(v) => match *v {
+                CellValue::Number { value } => total += value,
+                CellValue::Error { value } => return err(value),
+                _ => {}
+            },
             Err(error) => return err(error),
         }
     }

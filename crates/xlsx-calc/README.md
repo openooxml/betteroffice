@@ -44,7 +44,7 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 |---|---|
 | `SUM` | Numeric cells only from references; literals coerce; errors propagate. |
 | `SUMIF(range, criteria, [sum_range])` | `sum_range` is anchored at its top-left with the criteria shape. |
-| `SUMIFS(sum_range, crit_range, crit, …)` | All ranges must share dimensions. |
+| `SUMIFS(sum_range, crit_range, crit, …)` | All ranges must share dimensions. An error in a matching cell comes through, as in `SUMIF`, `AVERAGEIF(S)`, `MAXIFS` and `MINIFS`; a criterion that names an error, such as `"<>#N/A"`, compares with it. |
 | `SUMPRODUCT(array1, [array2], …)` | Element-wise product summed; non-numeric cells = 0; arrays must match length. |
 | `MMULT(array1, array2)` | `cols(array1)` must equal `rows(array2)`. The scalar evaluator gives `#VALUE!` for any non-numeric operand cell; array evaluation reads blanks, logicals and numeric text as numbers. Returns the whole product as an array (see Dynamic arrays). |
 | `PRODUCT` | No numbers → 0. |
