@@ -876,7 +876,7 @@ fn sorted_numbers(arg: &Expr, ctx: &EvalContext<'_>) -> Result<Vec<f64>, ErrorVa
 fn percentile_exc(sorted: &[f64], k: f64) -> Result<f64, ErrorValue> {
     let n = sorted.len() as f64;
     let rank = k * (n + 1.0);
-    if k <= 0.0 || k >= 1.0 || rank < 1.0 || rank > n {
+    if !(k > 0.0 && k < 1.0 && rank >= 1.0 && rank <= n) {
         return Err(ErrorValue::Num);
     }
     let lower = rank.floor() as usize;
