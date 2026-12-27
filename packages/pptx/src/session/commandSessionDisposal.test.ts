@@ -1,5 +1,6 @@
 import { configureFontCdn } from '@betteroffice/fonts';
 import { expect, mock, test } from 'bun:test';
+import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import type { FontPackReply } from '../../../../shared/office-session/optionalFontPacks';
 import { isClientMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
@@ -49,6 +50,7 @@ function heldWorker(onPost?: (message: unknown) => void) {
   } as unknown as Worker;
   return { worker, terminate, calls,
     dispatchMessage(data: unknown) { events.dispatchEvent(new MessageEvent('message', { data })); },
+    dispatchError(message?: string) { events.dispatchEvent(Object.assign(new Event('error'), { message })); },
     listenerCount: () => [...listeners.values()].reduce((count, active) => count + active.size, 0),
     waitFor(method: string) {
       if (calls.some((call) => call.method === method)) return Promise.resolve();
@@ -76,6 +78,18 @@ test('a host-supplied worker factory receives one reply per font pack request', 
     await replied;
     expect(replies).toEqual([expect.objectContaining({ protocol: 1, kind: 'font-pack-reply', id: 'intl-request' })]);
   } finally { await session.dispose(); }
+});
+
+test.each([[undefined, true], ['', true], ['Out of memory', false]])('a worker error with message %p is a failed load: %p', async (message, load) => {
+  const endpoint = heldWorker();
+  const session = createPptxWorkerSession(new Uint8Array(), { worker: () => {
+    queueMicrotask(() => endpoint.dispatchError(message));
+    return endpoint.worker;
+  } });
+  const error = await session.ready.then(() => undefined, (error: unknown) => error);
+  expect(error).toMatchObject({ name: 'SessionFailure', code: 'crash', message: message || 'Session worker crashed' });
+  expect(isEngineLoadError(error)).toBe(load);
+  await session.dispose();
 });
 
 for (const method of ['edit', 'readEditor', 'thumbnailFrame', 'renderCommandPng'] as const) {
