@@ -89,6 +89,10 @@ export function createWorkerWasmInitializer(
   async function load(input?: ArrayBuffer | WebAssembly.Module): Promise<void> {
     if (input !== undefined) return initialize(input);
     const compiling = module();
+    if (!advertised) {
+      // Also without an announced body: the client then gives the download more time than a silent worker gets.
+      try { transport.post({ protocol: 1, kind: 'wasm-accept' } satisfies HostMessage); } catch {}
+    }
     let compiled: WebAssembly.Module;
     try {
       compiled = await compiling;
@@ -100,7 +104,9 @@ export function createWorkerWasmInitializer(
     if (!advertised) {
       advertised = true;
       const message: HostMessage = { protocol: 1, kind: 'wasm-module', url: url.href, module: compiled };
-      try { transport.post(message); } catch {}
+      try { transport.post(message); } catch {
+        try { transport.post({ protocol: 1, kind: 'progress', id: 1 } satisfies HostMessage); } catch {}
+      }
     }
   }
   return (input) => load(input).catch((error: unknown) => { throw markEngineLoadError(error); });

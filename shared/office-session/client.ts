@@ -1,4 +1,4 @@
-import { ENGINE_LOAD_FAILED, markEngineLoadError } from './engineLoad';
+import { ENGINE_LOAD_FAILED, ENGINE_SILENCE_MS, markEngineLoadError } from './engineLoad';
 import { hasOwn, isHostMessage, type ClientMessage, type HostMessage } from './protocol';
 import type { SessionTransport } from './transport';
 import { SessionFailure, type Promisified, type SessionEvents, type SessionMethods } from './types';
@@ -129,6 +129,8 @@ export function createSessionClient<M extends SessionMethods, E extends SessionE
   let nextId = 1;
   let failure: SessionFailure | undefined;
   let cancelWatchdog: (() => void) | undefined;
+  /** The worker waits for its engine: it has said so, and nothing since shows that the engine is there. */
+  let engineAwaited = false;
   let disposal: Promise<void> | undefined;
   let unlisten = () => {};
   let unerror = () => {};
@@ -162,10 +164,14 @@ export function createSessionClient<M extends SessionMethods, E extends SessionE
     disarm();
     if (pending.size === 0 || failure) return;
     const started = now();
-    cancelWatchdog = timer(() => end(new SessionFailure(
-      'silence', `Session received no message within ${silenceMs}ms`,
-      `Waiting for ${pending.size} call(s); silent for ${now() - started}ms`
-    )), silenceMs);
+    const limit = engineAwaited && options.silenceMs === undefined ? ENGINE_SILENCE_MS : silenceMs;
+    cancelWatchdog = timer(() => {
+      const error = new SessionFailure(
+        'silence', `Session received no message within ${limit}ms`,
+        `Waiting for ${pending.size} call(s); silent for ${now() - started}ms`
+      );
+      end(engineAwaited ? markEngineLoadError(error) : error);
+    }, limit);
   }
   function request(method: string, args: unknown[], transfer: Transferable[] = []): Promise<unknown> {
     if (failure) return Promise.reject(failure);
@@ -187,6 +193,10 @@ export function createSessionClient<M extends SessionMethods, E extends SessionE
   }
   unlisten = transport.listen((message) => {
     if (failure) return;
+    const { kind, id } = Object(message) as { kind?: unknown; id?: number };
+    if (kind === 'wasm-accept') engineAwaited = true;
+    // Events and answers that nobody waits for, such as those of a font search, need no engine.
+    else if (kind === 'wasm-module' || kind === 'progress' || (kind === 'reply' && pending.has(id!))) engineAwaited = false;
     arm();
     if (!isHostMessage(message)) {
       if (message !== null && typeof message === 'object' &&

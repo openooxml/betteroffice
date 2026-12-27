@@ -119,6 +119,8 @@ describe('worker wasm advertisements', () => {
 });
 
 describe('worker wasm initialization', () => {
+  const WAITS: HostMessage = { protocol: 1, kind: 'wasm-accept' };
+
   it('starts compilation on the message and open awaits it before initialization', async () => {
     const module = new WebAssembly.Module(WASM_BYTES);
     const messages: HostMessage[] = [];
@@ -138,18 +140,18 @@ describe('worker wasm initialization', () => {
     const open = init();
     await Promise.resolve();
     expect(initialize).not.toHaveBeenCalled();
-    expect(messages).toEqual([]);
+    expect(messages).toEqual([WAITS]);
     resolve(module);
     await pending;
     expect(initialize).toHaveBeenCalledWith(module);
-    expect(messages).toEqual([]);
+    expect(messages).toEqual([WAITS]);
     finishInitialize();
     await open;
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
     await init();
     expect(initialize).toHaveBeenCalledWith(module);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toHaveLength(1);
+    expect(messages).toHaveLength(2);
   });
 
   it('compiles lazily in open when no message or input was supplied', async () => {
@@ -163,7 +165,7 @@ describe('worker wasm initialization', () => {
     expect(compile).toHaveBeenCalledTimes(1);
     expect(compile).toHaveBeenCalledWith(URL_INPUT);
     expect(initialize).toHaveBeenCalledWith(module);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('does not compile or publish when a module or bytes are supplied', async () => {
@@ -203,7 +205,7 @@ describe('worker wasm initialization', () => {
     await init();
     expect(initialize).toHaveBeenNthCalledWith(2, module);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('propagates initialization failure without advertising and retains the compiled module', async () => {
@@ -220,12 +222,12 @@ describe('worker wasm initialization', () => {
     expect(isEngineLoadError(error)).toBe(true);
     expect(initialize).toHaveBeenCalledWith(module);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toEqual([]);
+    expect(messages).toEqual([WAITS]);
 
     await init();
     expect(initialize).toHaveBeenCalledTimes(2);
     expect(compile).toHaveBeenCalledTimes(1);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('retains an eager compile error until open and retries the next attempt', async () => {
@@ -247,7 +249,7 @@ describe('worker wasm initialization', () => {
     await init();
     expect(compile).toHaveBeenCalledTimes(2);
     expect(initialize).toHaveBeenCalledWith(module);
-    expect(messages).toEqual([{ protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
+    expect(messages).toEqual([WAITS, WAITS, { protocol: 1, kind: 'wasm-module', url: URL_INPUT.href, module }]);
   });
 
   it('ignores malformed compile messages until open', async () => {

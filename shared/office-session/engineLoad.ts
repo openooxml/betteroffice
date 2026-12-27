@@ -3,6 +3,12 @@ const ENGINE_LOAD_ERROR = Symbol.for('betteroffice.engineLoadError');
 /** The reply code that carries the mark out of a worker. */
 export const ENGINE_LOAD_FAILED = 'engine-load-failed';
 
+/**
+ * How long a worker may stay silent while it waits for its engine, which can take minutes on a slow line:
+ * the largest engine is about 25 MB, so this is enough from about 0.7 Mbit/s.
+ */
+export const ENGINE_SILENCE_MS = 300_000;
+
 /** Marks a failure to load the engine, so that an editor does not blame the file. Hosts do not see the mark. */
 export function markEngineLoadError<T>(error: T): T {
   if (error instanceof Error && Object.isExtensible(error)) {

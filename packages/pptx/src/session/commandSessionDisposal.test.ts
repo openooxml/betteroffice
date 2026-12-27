@@ -1,12 +1,14 @@
 import { configureFontCdn } from '@betteroffice/fonts';
-import { expect, mock, test } from 'bun:test';
-import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
+import { expect, mock, spyOn, test } from 'bun:test';
+import { OFFICE_SESSION_SILENCE_MS } from '../../../../shared/office-session/client';
+import { ENGINE_SILENCE_MS, isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { getFontCdnConfiguration, setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import type { FontPackReply } from '../../../../shared/office-session/optionalFontPacks';
 import { isClientMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
 import { createPptxWorkerSession } from './commandSession';
 import type { PresentationCommandOpenOptions, PresentationCommandOpenResult } from './commandProtocol';
 import { createPresentationCommandProjection } from './commandSharedAdapter';
+import { fontMode, getOrCreatePreparedFontWorker } from './preparedFontWorkers';
 
 function heldWorker(onPost?: (message: unknown) => void) {
   const events = new EventTarget();
@@ -90,6 +92,25 @@ test.each([[undefined, true], ['', true], ['Out of memory', false]])('a worker e
   expect(error).toMatchObject({ name: 'SessionFailure', code: 'crash', message: message || 'Session worker crashed' });
   expect(isEngineLoadError(error)).toBe(load);
   await session.dispose();
+});
+
+test.each([false, true])('silence of an adopted font worker counts as a failed engine load only if it still waits (%s)', async (waits) => {
+  const events = new EventTarget();
+  const worker = { postMessage() {}, terminate() {}, addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events) } as unknown as Worker;
+  const bytes = new Uint8Array();
+  getOrCreatePreparedFontWorker(bytes, fontMode(), () => ({ retired: () => false, shared: () => false, take: () => worker,
+    handle() { throw new Error('Not used'); } }));
+  const timer = spyOn(globalThis, 'setTimeout');
+  try {
+    const failed = createPptxWorkerSession(bytes).ready.then(() => undefined, (error: unknown) => error);
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    if (waits) events.dispatchEvent(new MessageEvent('message', { data: { protocol: 1, kind: 'wasm-accept' } }));
+    (timer.mock.calls.filter(([, ms]) => ms === (waits ? ENGINE_SILENCE_MS : OFFICE_SESSION_SILENCE_MS)).pop()![0] as () => void)();
+    const error = await failed;
+    expect(error).toMatchObject({ code: 'silence' });
+    expect(isEngineLoadError(error)).toBe(waits);
+  } finally { timer.mockRestore(); }
 });
 
 for (const method of ['edit', 'readEditor', 'thumbnailFrame', 'renderCommandPng'] as const) {
