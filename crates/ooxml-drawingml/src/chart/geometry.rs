@@ -3568,7 +3568,8 @@ fn label_part(text: &str) -> String {
 
 /// Series share their categories, except in an x-y chart, where each has its own x values.
 fn label_category(family: PlotFamily<'_>, series: &SeriesView<'_>, index: usize) -> String {
-    let sources = if matches!(family.chart_type, "scatter" | "bubble") {
+    let own_x = matches!(family.chart_type, "scatter" | "bubble");
+    let sources = if own_x {
         std::slice::from_ref(series)
     } else {
         family.series
@@ -3577,6 +3578,10 @@ fn label_category(family: PlotFamily<'_>, series: &SeriesView<'_>, index: usize)
         .iter()
         .find_map(|series| series.series.categories.get(index))
         .map(|text| label_part(text))
+        .or_else(|| {
+            let x = series.x_value(index).filter(|_| own_x)?;
+            Some(label_part(&x.to_string()))
+        })
         .unwrap_or_else(|| (index + 1).to_string())
 }
 
@@ -7487,6 +7492,33 @@ mod tests {
         ));
         for (text, shown) in [("3.25", true), ("4.75", true), ("North", false)] {
             assert_eq!(drawn.iter().any(|drawn| drawn == text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_scatter_point_without_a_text_is_labelled_by_its_x_value() {
+        let shared = Source {
+            categories: vec!["10".to_owned(), "20".to_owned()],
+            values: vec![1.0, 2.0],
+        };
+        let own = Source {
+            categories: Vec::new(),
+            values: vec![1.5, 2.5],
+        };
+        let mut first = series("A", &shared);
+        first.x_values = &[10.0, 20.0];
+        let mut second = series("B", &own);
+        second.x_values = &[12.25, 17.75];
+        second.labels = Some(PlotDataLabels {
+            show_category_name: true,
+            ..PlotDataLabels::default()
+        });
+        let drawn = texts(&plot_chart(
+            &grouped("scatter", group("scatter", vec![first, second])),
+            rect(),
+        ));
+        for text in ["12.25", "17.75"] {
+            assert!(drawn.iter().any(|drawn| drawn == text), "{text}: {drawn:?}");
         }
     }
 

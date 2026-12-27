@@ -891,22 +891,22 @@ fn source_linked<E: ChartXml>(format: &E) -> bool {
     matches!(format.attribute(None, "sourceLinked"), Some("1" | "true"))
 }
 
-/// The title's style: the first run of its `c:rich` over the paragraph default
-/// it sits under, over the title's `c:txPr`.
+/// The title's style: the first run of its `c:rich` over the default of the
+/// paragraph it sits in, over the title's `c:txPr`.
 fn parse_title_text<E: ChartXml>(title: &E) -> Option<ChartTextProperties> {
     let rich = first_deep(title, "rich", 0);
-    let run = rich
-        .and_then(|rich| first_deep(rich, "rPr", 0))
-        .map(run_properties)
-        .filter(|parsed| !parsed.is_empty());
+    let own = |run: Option<&E>| run.map(run_properties).filter(|parsed| !parsed.is_empty());
     let over = |own: Option<ChartTextProperties>, base| match (own, base) {
         (Some(own), Some(base)) => Some(own.over(&base)),
         (own, base) => own.or(base),
     };
-    over(
-        over(run, parse_text_properties(rich)),
-        parse_text_properties(child(title, "txPr")),
-    )
+    let run = own(rich.and_then(|rich| first_deep(rich, "rPr", 0)));
+    let paragraph = own(rich
+        .and_then(|rich| child(rich, "p"))
+        .and_then(|paragraph| child(paragraph, "pPr"))
+        .and_then(|properties| child(properties, "defRPr")));
+    let base = parse_text_properties(child(title, "txPr")).or_else(|| parse_text_properties(rich));
+    over(over(run, paragraph), base)
 }
 
 /// Run properties off a `c:txPr` or a `c:rich`: the first `a:defRPr`, else the
@@ -2650,6 +2650,26 @@ mod tests {
         );
         let text = parse_title_text(&title).unwrap();
         assert_eq!((text.size_pt, text.bold), (Some(15.0), Some(true)));
+    }
+
+    #[test]
+    fn a_list_style_in_a_title_leaves_the_size_of_its_properties() {
+        let sized = |size: &str| Node::el("a:defRPr", Vec::new()).attr("sz", size);
+        let paragraph = |children: Vec<Node>| Node::el("a:p", children);
+        let second_level = Node::el("a:lvl2pPr", vec![sized("900")]);
+        let rich = vec![
+            Node::el("a:lstStyle", vec![second_level]),
+            paragraph(vec![Node::text("a:t", "Revenue")]),
+        ];
+        let properties = paragraph(vec![Node::el("a:pPr", vec![sized("1800")])]);
+        let title = Node::el(
+            "c:title",
+            vec![
+                Node::el("c:tx", vec![Node::el("c:rich", rich)]),
+                Node::el("c:txPr", vec![properties]),
+            ],
+        );
+        assert_eq!(parse_title_text(&title).unwrap().size_pt, Some(18.0));
     }
 
     #[test]
