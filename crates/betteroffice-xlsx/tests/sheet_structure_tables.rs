@@ -1396,3 +1396,213 @@ fn a_table_with_alternate_column_lists_follows_its_rows() {
     assert_eq!(range(&reopened), "A1:A6");
     assert_eq!(value(&workbook, "A1"), number(19.0));
 }
+
+const CANNOT_BE_SHARED: &str = "this workbook cannot be shared: a formula names a table that \
+    inserted or deleted rows or columns have moved; save the file and share the saved file instead";
+
+/// Six numbers in `Amounts`, and [`book`]'s formulas and sheet list with `replaced` in them.
+fn book_naming(replaced: &[(&str, &str)]) -> Vec<u8> {
+    let book = book_with_table(&table(1, "Amounts", "A1:A7", "Amt"));
+    let mut parts = ooxml_opc::unzip_parts(&book).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet4.xml" || name == "xl/workbook.xml" {
+            let mut xml = String::from_utf8(bytes.clone()).unwrap();
+            for (from, to) in replaced {
+                xml = xml.replace(from, to);
+            }
+            *bytes = xml.into_bytes();
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// Who opens `file` to share it and takes over the state of `workbook`.
+fn taken_over(workbook: &Workbook, file: &[u8]) -> Result<Workbook, String> {
+    let error = |error: betteroffice_xlsx::Error| error.to_string();
+    let state = workbook.try_encode_state_as_update_v1().map_err(error);
+    let since_nothing = workbook.encode_diff_v1(&[0]).map_err(error);
+    assert_eq!(since_nothing.map(drop), state.clone().map(drop));
+    let mut joiner = Workbook::open_collaborative_recalculated(file, 7, OPTIONS).unwrap();
+    joiner.apply_update_v1(&state?, OPTIONS).map_err(error)?;
+    Ok(joiner)
+}
+
+/// The end of a sheet list, with `names` as (attributes, formula).
+fn defining(names: &[(&str, &str)]) -> String {
+    let names = names
+        .iter()
+        .map(|(name, formula)| format!(r#"<definedName name="{name}">{formula}</definedName>"#));
+    format!(
+        "</sheets><definedNames>{}</definedNames>",
+        names.collect::<String>()
+    )
+}
+
+fn through_amounts() -> [Op; 5] {
+    let (sheet, count) = (SheetId(1), 1);
+    [
+        insert_rows(1, 0),
+        insert_rows(1, 3),
+        Op::DeleteRows {
+            sheet,
+            at: 3,
+            count,
+        },
+        Op::InsertCols {
+            sheet,
+            at: 0,
+            count,
+        },
+        Op::DeleteRows {
+            sheet,
+            at: 5,
+            count: 2,
+        },
+    ]
+}
+
+/// A state does not say where rows and columns moved a table, so whoever takes it over would see a
+/// total over other rows. The saved file says it.
+#[test]
+fn a_workbook_with_a_moved_table_that_a_formula_names_is_not_shared() {
+    let total = "SUM(amounts[Amt])";
+    let by_name = |formula, names: &[_]| {
+        let names = defining(names);
+        book_naming(&[("SUM(Amounts[Amt])", formula), ("</sheets>", &names)])
+    };
+    let twice = [("Twice", "2*Total"), ("Total", total)];
+    let on_other = [("Total\" localSheetId=\"3", total), ("Total", "7")];
+    let colored = r#"</sheetData><conditionalFormatting sqref="A1"><cfRule type="expression" priority="1"><formula>total&gt;5</formula></cfRule></conditionalFormatting>"#;
+    let named = defining(&[("Total", total)]);
+    let colors = [
+        ("SUM(Amounts[Amt])", "SUM(Data!A1:A9)"),
+        ("</sheets>", &named),
+        ("</sheetData>", colored),
+    ];
+    for file in [
+        book_naming(&[]),
+        by_name("total", &[("Total", total)]),
+        by_name("Twice/2", &twice),
+        by_name("Total", &on_other),
+        by_name("Other!Total", &on_other),
+        book_naming(&colors),
+    ] {
+        for op in through_amounts() {
+            let mut workbook = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+            for _ in 0..2 {
+                let joiner = taken_over(&workbook, &file).unwrap();
+                assert_eq!(value(&joiner, "A1"), number(21.0));
+                edit(&mut workbook, op.clone()).unwrap();
+                let refused = taken_over(&workbook, &file).err();
+                assert_eq!(refused.as_deref(), Some(CANNOT_BE_SHARED), "{op:?}");
+                workbook.undo(OPTIONS).unwrap();
+            }
+            workbook.redo(OPTIONS).unwrap();
+            assert!(taken_over(&workbook, &file).is_err(), "redo of {op:?}");
+
+            let file = workbook.save().unwrap();
+            let saved = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+            let joiner = taken_over(&saved, &file).unwrap();
+            assert_eq!(value(&joiner, "A1"), value(&workbook, "A1"), "{op:?}");
+            assert_eq!(joiner.model().tables, workbook.model().tables, "{op:?}");
+        }
+    }
+}
+
+/// Everything else is shared as before: a table that stays, one that no formula names, and one
+/// that only a text or a name no cell calculates with names.
+#[test]
+fn a_workbook_whose_cells_calculate_with_no_moved_table_is_shared() {
+    let by_cells = "SUM(Data!A1:A9)";
+    let back = Op::DeleteRows {
+        sheet: SheetId(1),
+        at: 3,
+        count: 1,
+    };
+    let fewer = Op::SetCell {
+        sheet: SheetId(1),
+        at: at("A4"),
+        cell: betteroffice_xlsx::CellState {
+            value: number(50.0),
+            ..Default::default()
+        },
+    };
+    let named = book_naming(&[]);
+    let mut cases = [
+        vec![insert_rows(1, 9)],
+        vec![insert_rows(0, 0)],
+        vec![insert_rows(3, 5)],
+        vec![insert_rows(1, 3), back],
+        vec![insert_rows(1, 3), formula_cell(SheetId(3), "A1", by_cells)],
+        vec![fewer],
+    ]
+    .map(|ops| (named.clone(), ops))
+    .to_vec();
+    let quoted = r#"IF("Amounts[Amt]"="",0,SUM(Data!A1:A9))"#;
+    let total = ("Total", "SUM(Amounts[Amt])");
+    for (formula, end) in [
+        (by_cells, "</sheets>".to_string()),
+        (quoted, "</sheets>".to_string()),
+        (by_cells, defining(&[total, ("Twice", "2*Total")])),
+        (by_cells, defining(&[("Sum", total.1)])),
+        (
+            "Total",
+            defining(&[total, ("Total\" localSheetId=\"3", "21")]),
+        ),
+    ] {
+        let file = book_naming(&[("SUM(Amounts[Amt])", formula), ("</sheets>", &end)]);
+        // no session takes over a header cell that moved
+        for op in through_amounts().into_iter().filter(keeps_header) {
+            cases.push((file.clone(), vec![op]));
+        }
+    }
+    for (file, ops) in cases {
+        let mut workbook = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+        for op in &ops {
+            edit(&mut workbook, op.clone()).unwrap();
+        }
+        let joiner =
+            taken_over(&workbook, &file).unwrap_or_else(|error| panic!("{ops:?}: {error}"));
+        for address in ["A1", "A2"] {
+            assert_eq!(
+                value(&joiner, address),
+                value(&workbook, address),
+                "{ops:?}"
+            );
+        }
+    }
+}
+
+fn keeps_header(op: &Op) -> bool {
+    !matches!(op, Op::InsertRows { at: 0, .. } | Op::InsertCols { .. })
+}
+
+/// What the engine does not read, or not calculate, may still read the table.
+#[test]
+fn a_formula_that_may_read_a_moved_table_is_not_shared() {
+    let names = defining(&[
+        ("Total", "LAMBDA(SUM(Amounts[Amt]))"),
+        ("Other", "2"),
+        ("Über", "SUM(Amounts[Amt])"),
+        ("Own\" localSheetId=\"3", "SUM(Amounts[Amt])"),
+    ]);
+    let file = book_naming(&[("SUM(Amounts[Amt])", "1"), ("</sheets>", &names)]);
+    for (formula, shared) in [
+        ("Total()", false),
+        ("Total(", false),
+        ("SUM(Amounts[Amt", false),
+        ("Total&\"open", false),
+        ("Other&\"open", true),
+        ("Other(", true),
+        ("SUM(", true),
+        ("über+Über", false),
+        ("Other!Own", false),
+        ("Own", true),
+    ] {
+        let mut workbook = Workbook::open_recalculated(&file, OPTIONS).unwrap();
+        edit(&mut workbook, insert_rows(1, 3)).unwrap();
+        taken_over(&workbook, &file).unwrap();
+        edit(&mut workbook, formula_cell(SheetId(0), "C1", formula)).unwrap();
+        assert_eq!(taken_over(&workbook, &file).is_ok(), shared, "{formula}");
+    }
+}

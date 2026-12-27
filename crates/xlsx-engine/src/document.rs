@@ -211,8 +211,8 @@ impl Document {
         self.session.encode_state_vector()
     }
 
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.session.encode_state_as_update()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, EngineError> {
+        self.session.encode_state_as_update().map_err(message)
     }
 
     pub fn encode_diff(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>, EngineError> {

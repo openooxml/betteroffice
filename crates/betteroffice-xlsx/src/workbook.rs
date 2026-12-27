@@ -1364,17 +1364,59 @@ impl Workbook {
 
     /// # Panics
     ///
-    /// As [`Workbook::client_id`]; see [`Workbook::try_encode_state_as_update_v1`].
+    /// As [`Workbook::client_id`], and where [`Workbook::try_encode_state_as_update_v1`] refuses.
     pub fn encode_state_as_update_v1(&self) -> Vec<u8> {
-        self.built_authority().encode_state_as_update_v1()
+        self.try_encode_state_as_update_v1()
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
+    /// Refuses once inserted or deleted rows or columns have moved a table that a cell calculates
+    /// with.
     pub fn try_encode_state_as_update_v1(&self) -> Result<Vec<u8>> {
+        self.ensure_tables_can_be_shared()?;
         Ok(self.authority()?.encode_state_as_update_v1())
+    }
+
+    /// Whoever takes over this state has the tables where the opened file has them, so a cell that
+    /// calculates with a moved one would read other rows there.
+    fn ensure_tables_can_be_shared(&self) -> Result<()> {
+        let Some(package) = &self.source_package else {
+            return Ok(());
+        };
+        let tables = &self.model.tables;
+        if self.is_collaborative() || tables.is_empty() {
+            return Ok(());
+        }
+        // a package that is not unpacked yet is unpacked only for a formula that may name a table
+        if package.materialized().is_none() {
+            let names = self.model.defined_names.iter().map(|name| &name.formula);
+            let formulas = calculating_formulas(&self.model).map(|(_, formula)| formula);
+            if !names.chain(formulas).any(|formula| formula.contains('[')) {
+                return Ok(());
+            }
+        }
+        let opened = &package.materialize()?.original_workbook().tables;
+        let moved = tables.iter().filter(|table| {
+            let of_name = opened.iter().filter(|source| source.name == table.name);
+            let mut source = of_name.map(|source| source.range).peekable();
+            table.created.is_none()
+                && source.peek().is_some()
+                && source.all(|range| range != table.range)
+        });
+        let moved: Vec<_> = moved.map(|table| table.name.to_lowercase()).collect();
+        if !moved.is_empty() && calculates_with_a_table(&self.model, &moved) {
+            return Err(Error::InvalidOperation(
+                "this workbook cannot be shared: a formula names a table that inserted or deleted \
+                 rows or columns have moved; save the file and share the saved file instead"
+                    .to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         validate_collaboration_size(remote_state_vector)?;
+        self.ensure_tables_can_be_shared()?;
         let update = self
             .authority()?
             .encode_diff_v1(remote_state_vector)
@@ -8075,6 +8117,93 @@ fn names_a_table(model: &WorkbookModel) -> bool {
         .filter_map(|formula| xlsx_calc::lexer::lex_for_rewrite(formula).ok())
         .flatten()
         .any(|token| matches!(token.kind, xlsx_calc::lexer::TokKind::TableRef { .. }))
+}
+
+/// The formulas of the cells and conditional formats of `model`, each with its sheet.
+fn calculating_formulas(model: &WorkbookModel) -> impl Iterator<Item = (SheetId, &String)> {
+    model.sheets.iter().zip(0..).flat_map(|(sheet, index)| {
+        let cells = sheet.iter_cells();
+        let cells = cells.filter_map(|(_, cell)| cell.formula.as_ref());
+        let rules = sheet.conditional_formats.iter();
+        let rules = rules.flat_map(|group| &group.rules);
+        let formulas = cells.chain(rules.flat_map(|rule| &rule.formulas));
+        formulas.map(move |formula| (SheetId(index), formula))
+    })
+}
+
+/// Whether a cell or a conditional format of `model` calculates with one of `tables`, in lower
+/// case, by its name or through defined names. A name nothing calculates with does not count.
+fn calculates_with_a_table(model: &WorkbookModel, tables: &[String]) -> bool {
+    let mut names = HashMap::new();
+    for name in &model.defined_names {
+        let key = (name.local_sheet, name.name.to_ascii_lowercase());
+        names.entry(key).or_insert(name);
+    }
+    let through_names = names.values().any(|name| {
+        name.formula.contains('[') && names_unless_table(&name.formula, tables, &[]).is_none()
+    });
+    let mut followed = HashSet::new();
+    let mut pending = Vec::new();
+    calculating_formulas(model).any(|(sheet, formula)| {
+        if through_names || formula.contains('[') {
+            pending.push((sheet, formula));
+        }
+        while let Some((sheet, formula)) = pending.pop() {
+            let Some(used) = names_unless_table(formula, tables, &model.defined_names) else {
+                return true;
+            };
+            for (scope, name) in used {
+                let scope = scope.map(|scope| Some(model.sheet_by_name(&scope)?.0));
+                let Some(from) = scope.unwrap_or(Some(sheet)) else {
+                    continue;
+                };
+                let key = name.to_ascii_lowercase();
+                if !followed.insert((from, key.clone())) {
+                    continue;
+                }
+                let own = names.get(&(Some(from), key.clone()));
+                if let Some(name) = own.or_else(|| names.get(&(None, key))) {
+                    pending.push((name.local_sheet.unwrap_or(from), &name.formula));
+                }
+            }
+        }
+        false
+    })
+}
+
+/// The names `formula` calculates with, each with the sheet it is written with, or `None` when it
+/// holds one of `tables`. A formula that does not read counts as each of `names` in its text, and
+/// as any table when a bracket says it can hold one.
+fn names_unless_table(
+    formula: &str,
+    tables: &[String],
+    names: &[DefinedName],
+) -> Option<Vec<(Option<String>, String)>> {
+    use xlsx_calc::functions::may_call_uncomputable;
+    use xlsx_calc::lexer::{TokKind, lex_for_rewrite};
+    let Ok(tokens) = lex_for_rewrite(formula) else {
+        let text = formula.to_lowercase();
+        let names = names.iter().map(|name| name.name.clone());
+        let names = names.filter(|name| text.contains(&name.to_lowercase()));
+        return (!formula.contains('[')).then(|| names.map(|name| (None, name)).collect());
+    };
+    let mut used = Vec::new();
+    let mut tokens = tokens.into_iter().map(|token| token.kind).peekable();
+    while let Some(token) = tokens.next() {
+        let (scope, name) = match token {
+            TokKind::TableRef { table, .. } if tables.contains(&table.to_lowercase()) => {
+                return None;
+            }
+            TokKind::Ident(name) => (None, name),
+            TokKind::Name { scope, name } => (scope, name),
+            _ => continue,
+        };
+        // a name can be a function of its own, but it never hides a built-in one
+        if tokens.peek() != Some(&TokKind::LParen) || may_call_uncomputable(&format!("{name}(")) {
+            used.push((scope, name));
+        }
+    }
+    Some(used)
 }
 
 fn validate_cell_input_state(state: &CellState, table_header: bool) -> Result<()> {

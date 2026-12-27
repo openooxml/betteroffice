@@ -588,6 +588,26 @@ def test_a_fresh_replica_catches_up_from_one_update(sample_bytes):
     assert joiner.value("Budget", "B3") == pytest.approx(1000.0)
 
 
+def test_a_workbook_with_a_moved_table_is_shared_as_a_saved_file(sample_bytes):
+    made = bo.Workbook.open(sample_bytes)
+    corners = {"start": {"row": 0, "col": 23}, "end": {"row": 2, "col": 23}}
+    table = {"type": "addTable", "sheet": 0, "range": corners, "name": "Made"}
+    made.apply_ops([{**table, "header_row": True, "totals_row": False}])
+    made["Budget"]["X2"] = 4
+    made["Budget"]["Z1"] = "=SUM(Made[Column1])"
+
+    source = bo.Workbook.open(made.save())
+    source.state_as_update()
+    source.apply_ops([{"type": "insertRows", "sheet": 0, "at": 0, "count": 1}])
+    with pytest.raises(bo.OperationError, match="share the saved file instead"):
+        source.state_as_update()
+
+    saved = source.save()
+    joiner = bo.Workbook.open_collaborative(saved, client_id=303)
+    joiner.apply_update(bo.Workbook.open(saved).state_as_update())
+    assert joiner.value("Budget", "Z2") == pytest.approx(4.0)
+
+
 def test_undo_covers_local_edits_but_not_remote_ones(sample_bytes):
     left = bo.Workbook.open_collaborative(sample_bytes, client_id=101)
     right = bo.Workbook.open_collaborative(sample_bytes, client_id=202)
