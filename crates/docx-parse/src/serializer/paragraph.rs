@@ -770,10 +770,13 @@ fn serialize_hyperlink(
     }
     let (before, base) = context.direction.enter_wrapper(shared);
     let mut upcoming = Upcoming::new(&written, None, within);
+    let deletion = context.deletion;
+    context.deletion = deletion && (context.in_control || holds_only_text(hyperlink));
     for (index, child) in written.iter().enumerate() {
         upcoming.look_ahead(index, context);
         children.push_str(&serialize_inline_node(child, context)?);
     }
+    context.deletion = deletion;
     children.push_str(&context.direction.leave_wrapper(base));
     let xml = serialize_hyperlink_element(hyperlink, children);
     Ok(prefixed(before, xml))

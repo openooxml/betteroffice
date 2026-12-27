@@ -394,6 +394,32 @@ describe('a field inside a tracked change', () => {
     }
   });
 
+  const linked = (code: string, inner: string) =>
+    `${char('begin')}${run(`<w:instrText xml:space="preserve"> ${code} </w:instrText>`)}${char('separate')}${inner}${char('end')}`;
+
+  it('keeps the text of a link in a field that a suggestion deletes', async () => {
+    const session = await opened(docx(paragraph(linked('REF a', `<w:hyperlink w:anchor="top">${t('link')}</w:hyperlink>`))));
+    const { paraId } = session.paragraphs('body')[0]!;
+    const at = (offset: number) => ({ story: 'body', paraId, offset });
+    session.deleteRange({ story: 'body', start: at(4), end: at(9) }, SUGGESTER);
+    const xml = body(part(await save(session), 'word/document.xml'));
+    expect(render(xml)).toBe('Headlink tail');
+    expect(count(xml, /<w:fldChar\b/g)).toBe(3);
+    expect(count(xml, /<w:del\b/g)).toBeGreaterThan(0);
+  });
+
+  it('keeps the words of a contents line that a suggestion deletes when the file is opened again', async () => {
+    const entry = `<w:hyperlink w:anchor="top">${t('Chapter 1')}${run('<w:tab/>')}${linked('PAGEREF top', t('3'))}</w:hyperlink>`;
+    const session = await opened(docx(`<w:p w14:paraId="1A2B3C01">${linked('TOC', entry)}</w:p><w:p w14:paraId="1A2B3C02">${t('Next')}</w:p>`));
+    const { paraId } = session.paragraphs('body')[0]!;
+    const line = session.storySegments('body').slice(0, session.storySegments('body').findIndex(segment => segment.kind === 'pilcrow'));
+    const length = line.reduce((sum, segment) => sum + (segment.kind === 'text' ? segment.text.length : 1), 0);
+    session.deleteRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: length } }, SUGGESTER);
+    const again = await opened(await save(session));
+    for (const { revisionId } of again.listRevisions()) again.rejectChange({ revisionId });
+    expect(render(body(part(await save(again), 'word/document.xml')))).toBe('Chapter 13Next');
+  });
+
   it('both seeders read the same field', async () => {
     for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const field of [simple, complex]) {
       const bytes = docx(paragraph(tracked(change, field(change.kind === 'deletion'))));

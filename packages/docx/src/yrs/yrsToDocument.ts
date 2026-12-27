@@ -1599,9 +1599,9 @@ function restoreProjectedFieldResults(
     const group = children.get(index) ?? [];
     const attributes = { ...item.attributes };
     delete attributes.fieldResult;
-    if (item.kind === 'embed' && item.embedKind === 'noteRef') {
-      delete attributes.ins;
-      delete attributes.del;
+    const noteRef = item.kind === 'embed' && item.embedKind === 'noteRef';
+    for (const mark of ['ins', 'del'] as const) {
+      if (noteRef || (attributes[mark] && sameJson(attributes[mark], owner.attributes[mark]))) delete attributes[mark];
     }
     group.push({ ...item, attributes });
     children.set(index, group);
