@@ -483,6 +483,18 @@ describe('a field inside a tracked change', () => {
     expect(fonts.map(([found]) => render(found)).join('')).toBe('code');
   });
 
+  it('keeps the words of a deleted contents line whose link holds deleted text and a page reference', async () => {
+    const deleted = (code: string, inner: string) =>
+      `${char('begin')}${run(`<w:delInstrText xml:space="preserve"> ${code} </w:delInstrText>`)}${char('separate')}${inner}${char('end')}`;
+    const line = deleted('TOC', `<w:hyperlink w:anchor="top">${dt('Entry')}${deleted('PAGEREF top', dt('7'))}</w:hyperlink>`);
+    const bytes = docx(paragraph(tracked(DEL, line)));
+    for (const [saved, words] of [
+      [await typedAndSaved(bytes, 'X'), 'XHeadEntry7 tail'],
+      [await resolvedAndSaved(bytes, DEL, 'reject'), 'HeadEntry7 tail'],
+      [await resolvedAndSaved(bytes, DEL, 'accept'), 'Head tail'],
+    ] as const) expect(render(body(part(saved, 'word/document.xml')))).toBe(words);
+  });
+
   it('both seeders read the same field', async () => {
     for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const field of [simple, complex]) {
       const bytes = docx(paragraph(tracked(change, field(change.kind === 'deletion'))));

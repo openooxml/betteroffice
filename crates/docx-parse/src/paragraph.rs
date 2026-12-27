@@ -608,7 +608,7 @@ fn parse_paragraph_contents(
             &normalized
         } else if tracked_context == TrackedContext::Deletion
             && child.local_name() == "hyperlink"
-            && !holds_field(child)
+            && (!fields.is_empty() || !holds_field(child))
         {
             let mut link = child.clone();
             normalize_deleted_link(&mut link);
