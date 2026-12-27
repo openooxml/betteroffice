@@ -186,6 +186,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         .collect::<Vec<_>>();
     let axes = parse_axes(plot_area, series.first());
     let title = outside_plot_area(chart_space, "title", 0);
+    let text = parse_text_properties(child(chart_space, "txPr"));
     Some(ChartSpace {
         chart_type,
         title: text_from_rich_text(title)
@@ -195,8 +196,14 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         axes,
         plot_groups,
         axis_list: (!axis_list.is_empty()).then_some(axis_list),
-        text: parse_text_properties(child(chart_space, "txPr")),
-        title_text: title.and_then(parse_title_text),
+        title_text: title.and_then(|title| {
+            let mut style = parse_title_text(title).unwrap_or_default();
+            style.size_pt = style
+                .size_pt
+                .or_else(|| plain_title_size(title, text.as_ref()));
+            (!style.is_empty()).then_some(style)
+        }),
+        text,
         fill: parse_fill(child(chart_space, "spPr")),
         plot_layout,
         user_shapes: Vec::new(),
@@ -261,6 +268,14 @@ fn names_a_blank_cell<E: ChartXml>(chart_space: &E) -> bool {
     first_deep(chart_space, "ser", 0)
         .and_then(|series| child(series, "tx"))
         .is_some_and(|name| child(name, "strRef").is_some())
+}
+
+/// The size of a typed title that has none and no paragraph defaults: that of the chart's
+/// text, where Office makes every other title larger.
+fn plain_title_size<E: ChartXml>(title: &E, text: Option<&ChartTextProperties>) -> Option<f64> {
+    let rich = first_deep(title, "rich", 0)?;
+    let plain = first_deep(rich, "defRPr", 0).is_none() && child(title, "txPr").is_none();
+    text.filter(|_| plain)?.size_pt
 }
 
 /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
@@ -2586,6 +2601,26 @@ mod tests {
         let cell = Node::el("c:strRef", vec![Node::text("c:f", "Sheet1!$A$2"), blank]);
         assert_eq!(title(vec![Node::el("c:tx", vec![cell])]), None);
         assert_eq!(title(Vec::new()).as_deref(), Some("Chart Title"));
+    }
+
+    #[test]
+    fn a_typed_title_without_paragraph_defaults_is_as_large_as_the_charts_text() {
+        let size = |properties: Vec<Node>| {
+            let mut paragraph = properties;
+            paragraph.push(Node::el("a:r", vec![Node::text("a:t", "Revenue")]));
+            let rich = Node::el("c:rich", vec![Node::el("a:p", paragraph)]);
+            let title = Node::el("c:title", vec![Node::el("c:tx", vec![rich])]);
+            let default = Node::el("a:defRPr", Vec::new()).attr("sz", "1800");
+            let bars = Node::el("c:barChart", vec![Node::val("c:barDir", "col")]);
+            let mut space = plot_area(bars);
+            space.children[0].children.insert(0, title);
+            space.children.push(Node::el("c:txPr", vec![default]));
+            let title_text = parse_chart_space(&space).unwrap().title_text;
+            title_text.and_then(|style| style.size_pt)
+        };
+        let defaults = Node::el("a:pPr", vec![Node::el("a:defRPr", Vec::new())]);
+        assert_eq!(size(Vec::new()), Some(18.0));
+        assert_eq!(size(vec![defaults]), None);
     }
 
     #[test]
