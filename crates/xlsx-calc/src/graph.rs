@@ -19,7 +19,7 @@ use xlsx_model::{
 };
 
 use crate::TableSpec;
-use crate::deps::{offset_target, positional_argument, range_join_span, references};
+use crate::deps::{offset_target, place_inputs, positional_argument, range_join_span, references};
 use crate::eval::{ParseCache, parse_cached, parse_definition_cached};
 use crate::functions::Func;
 use crate::parser::Expr;
@@ -1406,12 +1406,12 @@ impl DepGraph {
         let mut pending = Vec::new();
         push_defined_name_uses(node.sheet, expr, &mut pending);
         let mut expanded = HashSet::new();
-        while let Some((owner, scope, name)) = pending.pop() {
+        while let Some((owner, scope, name, placed)) = pending.pop() {
             let Some((lookup_sheet, defined)) = self.resolve_defined_name(owner, &scope, &name)
             else {
                 continue;
             };
-            let key = (lookup_sheet, name.to_ascii_lowercase());
+            let key = (lookup_sheet, name.to_ascii_lowercase(), placed);
             if !expanded.insert(key) {
                 continue;
             }
@@ -1420,10 +1420,19 @@ impl DepGraph {
             else {
                 continue;
             };
-            self.add_references(definition_sheet, &expression, out, seen);
+            let mut places = Vec::new();
+            let reads = definition_reads(definition_sheet, &expression, placed, &mut places);
+            for read in &reads {
+                self.add_references(definition_sheet, read, out, seen);
+            }
             // a name's body reads structured references of its own
-            self.add_table_references(node, &expression, out, seen);
-            push_defined_name_uses(definition_sheet, &expression, &mut pending);
+            for read in &reads {
+                self.add_table_references(node, read, out, seen);
+            }
+            for read in &reads {
+                push_defined_name_uses(definition_sheet, read, &mut pending);
+            }
+            pending.extend(places);
         }
     }
 
@@ -1486,7 +1495,7 @@ impl DepGraph {
         let mut pending = Vec::new();
         push_uncomputable_calls(owner, expr, &mut found, &mut pending);
         let mut expanded = HashSet::new();
-        while let Some((owner, scope, name)) = pending.pop() {
+        while let Some((owner, scope, name, _)) = pending.pop() {
             let Some((lookup_sheet, defined)) = self.resolve_defined_name(owner, &scope, &name)
             else {
                 continue;
@@ -1510,7 +1519,7 @@ impl DepGraph {
             return true;
         }
         let mut expanded = HashSet::new();
-        while let Some((owner, scope, name)) = pending.pop() {
+        while let Some((owner, scope, name, _)) = pending.pop() {
             let Some((lookup_sheet, defined)) = self.resolve_defined_name(owner, &scope, &name)
             else {
                 continue;
@@ -1706,14 +1715,35 @@ fn push_table_uses<'a>(expr: &'a Expr, uses: &mut Vec<(&'a str, &'a TableSpec)>)
     }
 }
 
-type DefinedNameUse = (SheetId, Option<String>, String);
+/// the sheet a name is used from, its scope and text, and whether only the
+/// place it designates is read.
+type DefinedNameUse = (SheetId, Option<String>, String, bool);
+
+/// what a name's definition reads: all of it, or only what its place hangs on,
+/// with the names it takes its place from in `places`.
+fn definition_reads<'e>(
+    owner: SheetId,
+    expression: &'e Expr,
+    placed: bool,
+    places: &mut Vec<DefinedNameUse>,
+) -> Vec<&'e Expr> {
+    if !placed {
+        return vec![expression];
+    }
+    let (mut inputs, mut names) = (Vec::new(), Vec::new());
+    place_inputs(expression, &mut inputs, &mut names);
+    for (scope, name) in names {
+        places.push((owner, scope.clone(), name.to_owned(), true));
+    }
+    inputs
+}
 
 fn push_defined_name_uses(owner: SheetId, expr: &Expr, pending: &mut Vec<DefinedNameUse>) {
     let mut expressions = vec![expr];
     let mut uses = Vec::new();
     while let Some(expression) = expressions.pop() {
         match expression {
-            Expr::Name { scope, name } => uses.push((owner, scope.clone(), name.clone())),
+            Expr::Name { scope, name } => uses.push((owner, scope.clone(), name.clone(), false)),
             Expr::Literal(_) => {}
             Expr::ArrayLiteral { values, .. } => expressions.extend(values),
             Expr::RangeJoin { start, end } => {
@@ -1725,13 +1755,15 @@ fn push_defined_name_uses(owner: SheetId, expr: &Expr, pending: &mut Vec<Defined
                 expressions.push(rhs);
                 expressions.push(lhs);
             }
-            Expr::FuncCall { name, args, .. } => expressions.extend(
-                args.iter()
-                    .enumerate()
-                    .rev()
-                    .filter(|(index, arg)| !positional_argument(name, *index, arg))
-                    .map(|(_, arg)| arg),
-            ),
+            Expr::FuncCall { name, args, .. } => {
+                for (index, arg) in args.iter().enumerate().rev() {
+                    if !positional_argument(name, index, arg) {
+                        expressions.push(arg);
+                    } else if let Expr::Name { scope, name } = arg {
+                        uses.push((owner, scope.clone(), name.clone(), true));
+                    }
+                }
+            }
             Expr::Number(_)
             | Expr::Text(_)
             | Expr::Bool(_)
@@ -1763,7 +1795,9 @@ fn push_uncomputable_calls(
                 }
                 expressions.extend(args);
             }
-            Expr::Name { scope, name } => pending.push((owner, scope.clone(), name.clone())),
+            Expr::Name { scope, name } => {
+                pending.push((owner, scope.clone(), name.clone(), false));
+            }
             Expr::ArrayLiteral { values, .. } => expressions.extend(values),
             Expr::RangeJoin { start, end } => {
                 expressions.push(end);
@@ -1802,7 +1836,7 @@ fn push_volatile_name_uses(owner: SheetId, expr: &Expr, pending: &mut Vec<Define
                 }
                 expressions.extend(args.iter().rev());
             }
-            Expr::Name { scope, name } => uses.push((owner, scope.clone(), name.clone())),
+            Expr::Name { scope, name } => uses.push((owner, scope.clone(), name.clone(), false)),
             Expr::Literal(_) => {}
             Expr::ArrayLiteral { values, .. } => expressions.extend(values),
             Expr::RangeJoin { start, end } => {

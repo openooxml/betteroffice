@@ -210,7 +210,10 @@ with `~` escaping a literal `*`, `?`, or `~`.
 - **`ROW` / `COLUMN` / `ROWS` / `COLUMNS` of a direct reference** are positional
   queries, not value reads, so they contribute no dependency edge: `ROW($X$1)`
   written in `$X$1` is not a cycle. A computed argument
-  (`ROW(OFFSET(A1,B1,0))`) is still walked for the cells it reads.
+  (`ROW(OFFSET(A1,B1,0))`) is still walked for the cells it reads. A defined
+  name there is read for its place: the position cells of an `INDEX` or `OFFSET`
+  and the choice of an `IF` or `CHOOSE` in its definition are dependencies, the
+  cells it designates are not, and any other function in it is not followed.
 - **`OFFSET` in scalar context** follows the evaluator's no-implicit-intersection
   rule: a multi-cell result is `#VALUE!`, exactly as a bare `A1:A5` would be.
 - **`OFFSET`'s anchor** gives coordinates, never a value, so it is no more a
