@@ -38,9 +38,9 @@ use crate::identity::{
 use crate::op::{OpError, OpResult, ParaBounds, Receipt, SplitReceipt, para_bounds};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
-    Chunk, ChunkKind, adjacent_paragraph_change_revision_id, adjacent_revision_id, adopt_pilcrow,
-    block_embed_at, capture_pilcrow, needs_mark_before, paragraph_content_before, position_chunks,
-    revision_id_in_range, snapshot_range, snapshot_ranges,
+    Chunk, ChunkKind, SuggestionEnds, adjacent_paragraph_change_revision_id, adjacent_revision_id,
+    adopt_pilcrow, block_embed_at, capture_pilcrow, needs_mark_before, paragraph_content_before,
+    position_chunks, revision_id_in_range, snapshot_range, snapshot_ranges,
 };
 use crate::{
     DEL, EditCtx, EditingDoc, KIND_KEY, PARA_ID, PPR_CHANGE, PPR_DEL, PPR_INS, ParagraphId,
@@ -467,12 +467,15 @@ impl EditingDoc {
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         let carry = Carry::capture(&story, txn, at.index, at.index, None);
+        let ends =
+            SuggestionEnds::around(&story, txn, at.index..at.index, &chunks, ins.as_ref(), None);
         let new_pilcrow = story.insert_embed_with_attributes(
             txn,
             at.index,
             MapPrelim::default(),
             insertion_attrs(ins, None),
         );
+        ends.write(txn, &story, at.index + 1);
         new_pilcrow.insert(txn, KIND_KEY, crate::PILCROW_KIND);
         new_pilcrow.insert(txn, PARA_ID, first_para_id.as_str());
         for (key, value) in &props {
