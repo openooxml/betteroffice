@@ -232,3 +232,40 @@ fn theme_effect_refs_follow_explicit_and_placeholder_effects() {
         );
     }
 }
+
+#[test]
+fn theme_effect_refs_to_slot_zero_keep_the_inherited_effects() {
+    let explicit =
+        r#"<a:effectLst><a:outerShdw><a:srgbClr val="123456"/></a:outerShdw></a:effectLst>"#;
+    let placeholder = |index, effects| {
+        shape("sp", index, effects).replace(
+            "<p:nvPr/>",
+            r#"<p:nvPr><p:ph type="body" idx="1"/></p:nvPr>"#,
+        )
+    };
+    for (layout_index, layout_effects, master_index, master_effects, expected) in [
+        (3, explicit, 2, "", Some("#123456")),
+        (3, "<a:effectLst/>", 2, explicit, None),
+        (3, "", 2, explicit, Some("#2468AC80")),
+        (0, "", 3, explicit, Some("#123456")),
+        (0, "", 3, "<a:effectLst/>", None),
+        (0, "", 2, "", Some("#00000061")),
+        (0, "", 0, "", None),
+    ] {
+        let layout = LAYOUT.replace(
+            "</p:spTree>",
+            &format!("{}</p:spTree>", placeholder(layout_index, layout_effects)),
+        );
+        let master = MASTER.replace(
+            "</p:spTree>",
+            &format!("{}</p:spTree>", placeholder(master_index, master_effects)),
+        );
+        let bytes = fixture_with_master(&placeholder(0, ""), &layout, &master);
+        let shadow = rendered_shadow(&bytes, "slide:");
+        assert_eq!(
+            shadow.as_ref().map(|shadow| shadow.color.as_str()),
+            expected,
+            "{layout_index}, {layout_effects}, {master_index}, {master_effects}"
+        );
+    }
+}
