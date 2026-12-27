@@ -156,7 +156,7 @@ export function registerPresentationCommandHandlers(
     | { kind: 'insertion'; slideId: string; draft: ShapeDraft | PresetShapeDraft | PictureDraft; receipt?: ShapeReceipt }
     | { kind: 'object'; object: PresentationCommandObjectSelection; part: boolean }
     | { kind: 'transform'; object: PresentationCommandObjectSelection; rect: ShapeRect; move: boolean }
-    | { kind: 'history'; direction: 'undo' | 'redo'; receipt?: PresentationHistoryReceipt }
+    | { kind: 'history'; direction: 'undo' | 'redo'; receipt?: PresentationHistoryReceipt; takenBack?: boolean }
     | { kind: 'activation'; slideId: string }
     | { kind: 'mode'; readOnly: boolean }
     | { kind: 'selection'; selection: PresentationCommandSelection | null }
@@ -1653,9 +1653,12 @@ export function registerPresentationCommandHandlers(
     if (admitted.kind === 'history') {
       if (!(admitted.direction === 'undo' ? opened.canUndo() : opened.canRedo())) return false;
       opened.addUndoBoundary();
+      const before = opened.version();
       const result = opened.historyStep(admitted.direction);
-      if (!result.applied) return false;
+      if (!result.applied && opened.version() === before) return false;
       admitted.receipt = result;
+      admitted.takenBack = !result.applied;
+      if (admitted.takenBack) return true;
       typing = undefined;
       composition = undefined;
       selection = null;
@@ -1924,7 +1927,9 @@ export function registerPresentationCommandHandlers(
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
       committed = apply(command, admitted);
       if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
-      const historyDirtySlideIds = committed && admitted.kind === 'history'
+      // A 'noop' that moved the version: the shared command host of the other editors throws on one.
+      const takenBack = admitted.kind === 'history' && admitted.takenBack;
+      const historyDirtySlideIds = committed && admitted.kind === 'history' && !takenBack
         ? refreshHistory(command.seq, admitted.receipt!, true)
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
           ? admitted.receipt?.changedSlideIds : undefined;
@@ -1940,7 +1945,8 @@ export function registerPresentationCommandHandlers(
       metadataVersion = version;
       if (committed) projection.commit(version);
       if (!versions.has(version) && version !== retainedBasis?.version) versions.set(version, throughSeq);
-      const outcome: PresentationCommandOutcome = { seq: command.seq,
+      const outcome: PresentationCommandOutcome = takenBack
+        ? { seq: command.seq, status: 'noop', reason: 'stale-basis', committed } : { seq: command.seq,
         status: command.kind === 'compositionCommit' && command.payload.text === '' ? 'cancelled'
           : committed || admitted.kind === 'invoke' && admitted.method === 'propose' ||
           admitted.kind === 'format' || admitted.kind === 'alignment' ||
