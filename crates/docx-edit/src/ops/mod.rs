@@ -587,6 +587,21 @@ pub(crate) fn past_leading_blocks_indexed<T: ReadTxn>(
     index
 }
 
+/// Whether the paragraph mark before `index` has to stay when a plain edit takes it: a block stands
+/// there that is not open itself, or a page or column break, which no line can hold.
+pub(crate) fn needs_mark_before<T: ReadTxn>(story: &TextRef, txn: &T, index: u32) -> bool {
+    let chunks = snapshot_range(story, txn, index, index.saturating_add(1));
+    let Some(block) = chunks.first().filter(|chunk| chunk.is_block_embed(txn)) else {
+        return false;
+    };
+    matches!(&block.kind, ChunkKind::Embed(Some(map)) if matches!(
+        map_string(map, txn, KIND_KEY).as_deref(),
+        Some("pageBreak" | "columnBreak")
+    )) || block
+        .block_revisions(txn)
+        .is_none_or(|revisions| revisions.iter().all(Option::is_none))
+}
+
 pub(crate) fn inherit_block_revisions(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,

@@ -39,7 +39,7 @@ use crate::op::{OpError, OpResult, ParaBounds, Receipt, SplitReceipt, para_bound
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
     Chunk, ChunkKind, adjacent_paragraph_change_revision_id, adjacent_revision_id, adopt_pilcrow,
-    block_embed_at, capture_pilcrow, paragraph_content_before, position_chunks,
+    block_embed_at, capture_pilcrow, needs_mark_before, paragraph_content_before, position_chunks,
     revision_id_in_range, snapshot_range, snapshot_ranges,
 };
 use crate::{
@@ -575,10 +575,7 @@ impl EditingDoc {
         let pilcrow_index = boundary.bounds.pilcrow;
         let needs_boundary = block_embed_at(&story, &txn, pilcrow_index + 1)
             && paragraph_content_before(&story, &txn, pilcrow_index)
-            && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)
-                .first()
-                .and_then(|chunk| chunk.block_revisions(&txn))
-                .is_none_or(|revisions| revisions.iter().all(Option::is_none));
+            && needs_mark_before(&story, &txn, pilcrow_index + 1);
         let own_insert = ctx
             .is_suggesting()
             .then(|| paragraph_revision_id(&boundary.map, &txn, PPR_INS, &ctx.author))
@@ -594,6 +591,27 @@ impl EditingDoc {
                 .unwrap_or_else(|| self.next_id(&txn))
         });
 
+        // Ahead of a break that is itself suggested, the author's own split stays a suggestion.
+        let waits = needs_boundary
+            && own_insert.is_some()
+            && snapshot_range(&story, &txn, pilcrow_index + 1, pilcrow_index + 2)
+                .first()
+                .and_then(|chunk| chunk.block_revisions(&txn))
+                .is_some_and(|revisions| revisions.iter().any(Option::is_some));
+        if waits {
+            let caret = crate::op::loc_range_in_txn(
+                &boundary.story_id,
+                &story,
+                &txn,
+                pilcrow_index,
+                pilcrow_index,
+            )?;
+            return Ok(Receipt {
+                new_para_ids: Vec::new(),
+                revision_ids: Vec::new(),
+                range: Some(caret),
+            });
+        }
         if revision_id.is_some() || own_insert.is_some() || !needs_boundary {
             self.mark_provenance_key(&txn, &boundary.bounds.para_id);
         }
