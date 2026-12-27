@@ -1843,13 +1843,14 @@ fn carry_field_characters(source: &str, written: &str) -> Option<String> {
         let last = &inner[elements.last()?.clone()];
         let carried = if let Some(change) = change_opening_a_field(source, &source_tags) {
             let opening = field_opening(source, change)?;
-            let kept = change_like(source, &change[0], source, &source_tags)?;
-            if kept.range != change[0].range {
+            let alike = changes_like(source, &change[0], source, &source_tags)?;
+            let living = changes_like(source, &change[0], written, &written_tags)?;
+            if alike.first()?.range != change[0].range
+                || (alike.len() > 1 && alike.len() != living.len())
+            {
                 return None;
             }
-            let at = change_like(source, &change[0], written, &written_tags)?
-                .range
-                .end;
+            let at = living.first()?.range.end;
             format!("{}{opening}{}", &written[..at], &written[at..])
         } else if lone_field_end(written, last) {
             let run = last.first()?.range.start..last.last()?.range.end;
@@ -1913,27 +1914,28 @@ fn change_opening_a_field<'t, 'a>(xml: &str, tags: &'t [Tag<'a>]) -> Option<&'t 
     })
 }
 
-/// The start tag of the first change directly in the paragraph `other` with the kind, number,
-/// author and date of `change`, a start tag in `xml`.
-fn change_like<'t, 'a>(
+/// The start tags of the changes directly in the paragraph `other` with the kind, number, author
+/// and date of `change`, a start tag in `xml`. One insertion is cut into several at a bookmark.
+fn changes_like<'t, 'a>(
     xml: &str,
     change: &Tag<'_>,
     other: &str,
     tags: &'t [Tag<'a>],
-) -> Option<&'t Tag<'a>> {
+) -> Option<Vec<&'t Tag<'a>>> {
     let stamp = |xml: &str, tag: &Tag<'_>| {
         ["w:id", "w:author", "w:date"]
             .map(|name| attribute(tag, name).and_then(|range| unescaped(xml, range)))
     };
     let wanted = stamp(xml, change);
     let (inner, elements) = paragraph_elements(tags)?;
-    let mut starts = elements.into_iter().map(|element| &inner[element.start]);
-    starts.find(|tag| {
+    let starts = elements.into_iter().map(|element| &inner[element.start]);
+    let alike = starts.filter(|tag| {
         !tag.empty
             && local_name(tag.name) == local_name(change.name)
             && wanted[0].is_some()
             && stamp(other, tag) == wanted
-    })
+    });
+    Some(alike.collect())
 }
 
 /// The runs from the begin to the separate of the field that `change`, a tracked change in `xml`,
@@ -8657,6 +8659,17 @@ mod tests {
         }
         let twice = change(1, &text("Before")) + &source(&opening);
         assert_eq!(saved(&twice, &typed), None);
+        let cut = |first: &str| change(1, first) + &text("between") + &change(1, &text("Second"));
+        let source = cut(&(opening.clone() + &text("First")));
+        assert_eq!(
+            saved(&source, &(text("X") + &cut(&text("First")))),
+            Some(body(&(line(&(text("X") + &source)) + &closing)))
+        );
+        let first_gone = text("between") + &change(1, &text("Second"));
+        assert_eq!(saved(&source, &first_gone), None);
+        let behind_a_field = change(1, &(page("1") + &opening + &text("First")));
+        let field_kept = page("1") + &change(1, &text("First"));
+        assert_eq!(saved(&behind_a_field, &field_kept), None);
     }
 
     #[test]

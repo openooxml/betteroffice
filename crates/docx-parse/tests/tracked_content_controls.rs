@@ -279,15 +279,31 @@ fn a_moved_away_field_in_a_control_keeps_its_instruction_tag() {
 }
 
 #[test]
-fn a_deleted_link_holding_a_field_is_read_as_before() {
-    let link = format!(
-        r#"<w:hyperlink w:anchor="target">{}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink>"#,
-        run("Linked", true),
-        run("1", true)
+fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
+    let complex = format!(
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText> SEQ Figure </w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+        run("41", true)
     );
-    let model = parse(&package(&tracked("del", &link))).to_string();
-    assert!(!model.contains("SEQ"), "{model}");
-    assert!(!model.contains("Linked"), "{model}");
+    let simple = format!(
+        r#"<w:fldSimple w:instr=" SEQ Figure ">{}</w:fldSimple>"#,
+        run("41", true)
+    );
+    let control = format!(
+        "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
+        run("41", true)
+    );
+    for held in [complex, simple, control] {
+        let link = format!(
+            r#"<w:hyperlink w:anchor="target">{}{held}</w:hyperlink>"#,
+            run("Linked", true)
+        );
+        let (_, xml) = repacked_document(&package(&tracked("del", &link)));
+        assert!(xml.contains("Linked</w:delText>"), "{xml}");
+        assert!(xml.contains("41</w:delText>"), "{xml}");
+        assert!(!xml.contains("</w:t>"), "{xml}");
+        assert!(!xml.contains("</w:instrText>"), "{xml}");
+        assert_eq!(xml.contains("SEQ"), held.contains("SEQ"), "{xml}");
+    }
 }
 
 fn without_source_drawings(value: &mut Value) {

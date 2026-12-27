@@ -442,6 +442,35 @@ describe('a field inside a tracked change', () => {
     }
   });
 
+  it('keeps a page break that another change or a link holds when the only field of its line goes', async () => {
+    const pageBreak = run('<w:br w:type="page"/>'), another = 'w:id="51" w:author="Lin" w:date="2025-03-04T05:06:07Z"';
+    const holders = [`<w:ins ${another}>${pageBreak}</w:ins>`, `<w:del ${another}>${pageBreak}</w:del>`, `<w:hyperlink w:anchor="top">${pageBreak}</w:hyperlink>`];
+    for (const [change, resolution] of [[INS, 'reject'], [DEL, 'accept']] as const) for (const holder of holders) {
+      const field = tracked(change, complex(change === DEL));
+      for (const [line, next] of [[`${holder}${field}`, 'Next'], [`${holder}${field}`, ''], [`${field}${holder}`, '']] as const) {
+        const behind = next && `<w:p w14:paraId="1A2B3C03">${t(next)}</w:p>`;
+        const bytes = docx(`<w:p w14:paraId="1A2B3C01">${t('Head')}</w:p><w:p w14:paraId="1A2B3C02">${line}</w:p>${behind}`);
+        expect(render(body(part(await resolvedAndSaved(bytes, change, resolution), 'word/document.xml')))).toBe(`Head[br]${next}`);
+      }
+    }
+  });
+
+  it('takes the page and column breaks in the text of a field in a change along with it', async () => {
+    for (const type of ['page', 'column']) {
+      const inner = `${t('One')}${run(`<w:br w:type="${type}"/>`)}${t('Two')}`, first = inner.replace(t('One'), '');
+      for (const field of [linked('REF a', inner), linked('REF a', first), `<w:fldSimple w:instr=" REF a ">${inner}</w:fldSimple>`]) {
+        for (const [change, resolution, kept] of [[INS, 'accept', true], [INS, 'reject', false], [DEL, 'accept', false], [DEL, 'reject', true]] as const) {
+          for (const next of ['', 'Next']) {
+            const behind = next && `<w:p w14:paraId="1A2B3C03">${t(next)}</w:p>`;
+            const bytes = docx(`<w:p w14:paraId="1A2B3C01">${t('Head')}</w:p><w:p w14:paraId="1A2B3C02">${tracked(change, field)}</w:p>${behind}`);
+            const saved = await resolvedAndSaved(bytes, change, resolution);
+            expect(render(body(part(saved, 'word/document.xml')))).toBe(`Head${kept ? render(field) : ''}${next}`);
+          }
+        }
+      }
+    }
+  });
+
   it('writes a page break in front of or inside a field in a change once after an edit of its line or the next', async () => {
     const pageBreak = run('<w:br w:type="page"/>');
     for (const change of [INS, DEL]) for (const [line, shown] of [
@@ -476,15 +505,19 @@ describe('a field inside a tracked change', () => {
 
   it('keeps a bookmark and a comment behind a field with a link that a suggestion deletes', async () => {
     const bookmark = '<w:bookmarkStart w:id="9" w:name="here"/><w:bookmarkEnd w:id="9"/>', link = `<w:hyperlink w:anchor="top">${t('link')}</w:hyperlink>`;
-    for (const field of [linked('REF a', link), linked('REF a', `<w:fldSimple w:instr=" PAGE ">${t('link')}</w:fldSimple>`)]) {
+    const number = linked('PAGEREF a', `${t('1')}<w:r><w:rPr><w:b/></w:rPr><w:t>2</w:t></w:r>`);
+    const entry = linked('TOC', `<w:hyperlink w:anchor="a">${t('link')}${number}</w:hyperlink>`);
+    for (const [field, shown] of [
+      [linked('REF a', link), 'link'], [linked('REF a', `<w:fldSimple w:instr=" PAGE ">${t('link')}</w:fldSimple>`), 'link'], [entry, 'link12'],
+    ] as const) {
       const session = await opened(docx(paragraph(`${field}${t('one')}${bookmark}${t('two')}${COMMENTED}${COMMENT_REFERENCE}`)));
       const { paraId } = session.paragraphs('body')[0]!, at = (offset: number) => ({ paraId, offset });
       const end = session.storySegments('body').slice(1).findIndex(segment => segment.kind === 'text' && segment.text.startsWith('one'));
       const length = session.storySegments('body').slice(1, end + 1).reduce((sum, segment) => sum + (segment.kind === 'text' ? segment.text.length : 1), 0);
       session.deleteRange({ story: 'body', start: at(4), end: at(4 + length) }, SUGGESTER);
       const xml = body(part(await save(session), 'word/document.xml')), before = (sign: string) => render(xml.slice(0, xml.indexOf(sign)));
-      expect(before('<w:bookmarkStart')).toBe('Headlinkone');
-      expect(before('<w:commentRangeStart')).toBe('Headlinkonetwo');
+      expect(before('<w:bookmarkStart')).toBe(`Head${shown}one`);
+      expect(before('<w:commentRangeStart')).toBe(`Head${shown}onetwo`);
     }
   });
 
@@ -502,16 +535,18 @@ describe('a field inside a tracked change', () => {
   it('keeps the words of a deleted contents line whose link holds deleted text and a page reference', async () => {
     const deleted = (code: string, inner: string) =>
       `${char('begin')}${run(`<w:delInstrText xml:space="preserve"> ${code} </w:delInstrText>`)}${char('separate')}${inner}${char('end')}`;
-    const line = deleted('TOC', `<w:hyperlink w:anchor="top">${dt('Entry')}${deleted('PAGEREF top', dt('7'))}</w:hyperlink>`);
-    const bytes = docx(paragraph(tracked(DEL, line)));
-    for (const [saved, words] of [
-      [await typedAndSaved(bytes, 'X'), 'XHeadEntry7 tail'],
-      [await resolvedAndSaved(bytes, DEL, 'reject'), 'HeadEntry7 tail'],
-      [await resolvedAndSaved(bytes, DEL, 'accept'), 'Head tail'],
-    ] as const) expect(render(body(part(saved, 'word/document.xml')))).toBe(words);
-    const typed = body(part(await typedAndSaved(bytes, 'X'), 'word/document.xml')), change = typed.slice(typed.indexOf('<w:del '), typed.indexOf('</w:del>'));
-    expect(change).toContain('<w:delText');
-    expect(change).not.toMatch(/<w:t[ >]|<w:instrText[ >]/);
+    const entry = `<w:hyperlink w:anchor="top">${dt('Entry')}${deleted('PAGEREF top', dt('7'))}</w:hyperlink>`;
+    for (const line of [deleted('TOC', entry), entry]) {
+      const bytes = docx(paragraph(tracked(DEL, line)));
+      for (const [saved, words] of [
+        [await typedAndSaved(bytes, 'X'), 'XHeadEntry7 tail'],
+        [await resolvedAndSaved(bytes, DEL, 'reject'), 'HeadEntry7 tail'],
+        [await resolvedAndSaved(bytes, DEL, 'accept'), 'Head tail'],
+      ] as const) expect(render(body(part(saved, 'word/document.xml')))).toBe(words);
+      const typed = body(part(await typedAndSaved(bytes, 'X'), 'word/document.xml')), change = typed.slice(typed.indexOf('<w:del '), typed.indexOf('</w:del>'));
+      expect(change).toContain('<w:delText');
+      expect(change).not.toMatch(/<w:t[ >]|<w:instrText[ >]/);
+    }
   });
 
   it('both seeders read the same field', async () => {

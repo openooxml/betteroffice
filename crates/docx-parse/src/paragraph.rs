@@ -606,10 +606,7 @@ fn parse_paragraph_contents(
         {
             normalized = normalize_deletion_element(child);
             &normalized
-        } else if tracked_context == TrackedContext::Deletion
-            && child.local_name() == "hyperlink"
-            && (!fields.is_empty() || !holds_field(child))
-        {
+        } else if tracked_context == TrackedContext::Deletion && child.local_name() == "hyperlink" {
             let mut link = child.clone();
             normalize_deleted_link(&mut link);
             normalized = link;
@@ -1201,16 +1198,6 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
 
 fn is_revision(element: &XmlElement) -> bool {
     matches!(element.local_name(), "ins" | "del" | "moveFrom" | "moveTo")
-}
-
-fn holds_field(element: &XmlElement) -> bool {
-    matches!(
-        element.local_name(),
-        "fldSimple" | "fldChar" | "instrText" | "delInstrText"
-    ) || element
-        .children
-        .iter()
-        .any(|node| matches!(node, XmlNode::Element(child) if holds_field(child)))
 }
 
 /// Normalizes the runs and controls of a deleted link; children the model keeps as raw XML,

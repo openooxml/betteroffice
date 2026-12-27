@@ -2326,7 +2326,7 @@ function restoreOriginalRuns(
 
 /** The story units a run entry projects from: one per UTF-16 unit of text, one per inline embed. */
 function runContentLength(content: RunContent): number {
-  if (content.type === 'text' || content.type === 'instrText') return content.text.length;
+  if (content.type === 'text') return content.text.length;
   if (content.type === 'symbol') return content.char.length;
   if (
     content.type === 'tab' ||
@@ -2447,7 +2447,7 @@ function splitItems<T>(
 }
 
 function splitRunContent(content: RunContent, at: number): Split<RunContent> | null {
-  if (content.type !== 'text' && content.type !== 'instrText') return null;
+  if (content.type !== 'text') return null;
   return [
     { ...content, text: content.text.slice(0, at) },
     { ...content, text: content.text.slice(at) },
@@ -2692,7 +2692,7 @@ function sourceRuns(content: readonly ParagraphContent[], intoFields = false, li
     if (child.type === 'run') {
       return [{
         text: child.content.map((entry) => {
-          if (entry.type === 'text' || entry.type === 'instrText') return entry.text;
+          if (entry.type === 'text') return entry.text;
           if (entry.type === 'symbol') return entry.char;
           if (entry.type === 'tab') return '\t';
           if (entry.type === 'softHyphen') return '\u00ad';
@@ -2958,7 +2958,9 @@ function paragraphFromStory(
     items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
   const opening = baseParagraph?.content.find(child => flowTokens([child]).length > 0);
-  const lostItsField = opening?.type === 'run' && flowTokens(content).length === 0 &&
+  const opensWithBreaks = opening?.type === 'run' ||
+    (opening && (opening.type === 'hyperlink' || isTrackedWrapper(opening)) && !flowTokens([opening]).includes('visible'));
+  const lostItsField = opensWithBreaks && flowTokens(content).length === 0 &&
     baseParagraph?.content.some(child => isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(isField));
   if (holdsKeptElement || lostItsField) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
@@ -4513,7 +4515,10 @@ function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = 
       for (const child of [...item.fieldCode, ...item.fieldResult]) runFlowTokens(child, tokens);
     } else if (item.type === 'inlineSdt') flowTokens(item.content as ParagraphContent[], tokens);
     else if (item.type === 'insertion' || item.type === 'deletion' || item.type === 'moveFrom' || item.type === 'moveTo') {
-      for (const child of item.content) if (child.type === 'run' || isField(child)) flowTokens([child], tokens);
+      for (const child of item.content) {
+        if (child.type === 'run') runFlowTokens(child, tokens);
+        else if (isField(child)) tokens.push('visible');
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
   return tokens;

@@ -1791,7 +1791,10 @@ function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphTok
       item.type === 'moveFrom' ||
       item.type === 'moveTo'
     ) {
-      inlineTokens(item.content.filter(child => child.type === 'run' || child.type === 'simpleField' || child.type === 'complexField') as ParagraphContent[], tokens);
+      for (const child of item.content) {
+        if (child.type === 'run') runTokens(child, tokens);
+        else if (child.type === 'simpleField' || child.type === 'complexField') tokens.push('visible');
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
 }

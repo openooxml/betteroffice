@@ -739,11 +739,12 @@ fn shared_direction_scopes(nodes: &[InlineNode], within: Within) -> Option<&[Dir
     shared
 }
 
-/// Whether a link holds runs of text alone, so a reopened file reads its deleted text back.
+/// Whether a link holds runs of text, fields and controls alone, so a reopened file reads its
+/// deleted text back.
 fn holds_only_text(link: &Hyperlink) -> bool {
     let children = link.structured_children.as_ref().unwrap_or(&link.children);
-    children.iter().all(|child| {
-        matches!(child, InlineNode::Run(run) if run.content.iter().all(|content| {
+    children.iter().all(|child| match child {
+        InlineNode::Run(run) => run.content.iter().all(|content| {
             matches!(
                 content,
                 RunContent::Text { .. }
@@ -752,8 +753,12 @@ fn holds_only_text(link: &Hyperlink) -> bool {
                     | RunContent::Symbol { .. }
                     | RunContent::SoftHyphen
                     | RunContent::NoBreakHyphen
+                    | RunContent::FieldChar { .. }
+                    | RunContent::InstrText { .. }
             )
-        }))
+        }),
+        InlineNode::SimpleField(_) | InlineNode::ComplexField(_) | InlineNode::InlineSdt(_) => true,
+        _ => false,
     })
 }
 

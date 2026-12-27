@@ -6188,11 +6188,10 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
             "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
             "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                 for child in array(field(Some(item), "content")) {
-                    if matches!(
-                        string(field(Some(child), "type")),
-                        Some("run" | "simpleField" | "complexField")
-                    ) {
-                        inline_tokens(std::slice::from_ref(child), tokens);
+                    match string(field(Some(child), "type")) {
+                        Some("run") => run_tokens(child, tokens),
+                        Some("simpleField" | "complexField") => tokens.push("visible"),
+                        _ => {}
                     }
                 }
             }
