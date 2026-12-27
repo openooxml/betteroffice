@@ -704,6 +704,19 @@ mod tests {
 
     #[cfg(all(feature = "fonts-latin", feature = "fonts-cjk"))]
     #[test]
+    fn aptos_narrow_chains_its_stand_in_then_the_word_base_face_then_hebrew() {
+        assert_eq!(
+            bundled_chain("Aptos Narrow", false, &["hebrew"]),
+            [
+                "Carlito regular view",
+                "Liberation Sans regular view",
+                "Noto Sans Hebrew regular raw"
+            ]
+        );
+    }
+
+    #[cfg(all(feature = "fonts-latin", feature = "fonts-cjk"))]
+    #[test]
     fn a_family_whose_face_is_the_base_face_drops_the_last_resort() {
         assert_eq!(
             bundled_chain("Arial", true, &[]),

@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::block::{BlockContent, is_bookmark_block, story_block_elements, table_part_elements};
-use crate::inline::{ComplexField, InlineNode, RunContent, parse_run};
+use crate::inline::{ComplexField, InlineNode, Run, RunContent, parse_run};
 use crate::notes::{Note, parse_note_type};
 use crate::paragraph::{Paragraph, ParagraphContent, TrackedInline, parse_tracked_change_info};
 use crate::paragraph_identity::parse_paragraph_id;
@@ -9,6 +9,7 @@ use crate::paragraph_patch::{DonorV1, ParagraphPatchV1};
 use crate::table::Table;
 use crate::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
 
+use super::paragraph::{Within, written_link_children};
 use super::paragraph_ids::S13SplicedPart;
 
 #[derive(Clone, Debug, Default)]
@@ -262,20 +263,28 @@ impl<'a> SourceParagraph<'a> {
     }
 }
 
+fn append_run_text(run: &Run, text: &mut String) {
+    for item in &run.content {
+        match item {
+            RunContent::Text { text: value, .. } => text.push_str(value),
+            RunContent::Tab => text.push('\t'),
+            _ => {}
+        }
+    }
+}
+
 fn append_text(node: &InlineNode, text: &mut String) {
     match node {
-        InlineNode::Run(run) => {
-            for item in &run.content {
-                match item {
-                    RunContent::Text { text: value, .. } => text.push_str(value),
-                    RunContent::Tab => text.push('\t'),
-                    _ => {}
-                }
-            }
-        }
+        InlineNode::Run(run) => append_run_text(run, text),
         InlineNode::Hyperlink(link) => {
-            for child in link.structured_children.as_ref().unwrap_or(&link.children) {
-                append_text(child, text);
+            for child in written_link_children(link, Within::default()) {
+                if let InlineNode::SimpleField(field) = child {
+                    for run in &field.content {
+                        append_run_text(run, text);
+                    }
+                } else {
+                    append_text(child, text);
+                }
             }
         }
         InlineNode::ComplexField(field) => {

@@ -1694,9 +1694,29 @@ test('worker render props initialize layout and update through the shared comman
   expect(requests.find((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toMatchObject({ command: {
     payload: { themeColors: { accent1: '0000FF' }, showHiddenText: false, showTableGridlines: false },
   } });
+  await expect(ref.current!.refreshPageNumbers()).resolves.toEqual({ ok: false, reason: 'read-only' });
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  const editsBeforePrint = requests.filter((request) => request.type === 'edit').length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  expect(requests.filter((request) => request.type === 'edit').length).toBe(editsBeforePrint);
   expect(view.getByTestId('docx-editor').classList.contains('dark')).toBe(false);
   expect(requests.filter((request) => request.type === 'openSource')).toHaveLength(1);
   expect(coreSession).not.toHaveBeenCalled();
+});
+
+test('refreshPageNumbers sends one worker command', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await ref.current!.refreshPageNumbers();
+  const edits = () => requests.filter((request) => request.type === 'edit');
+  expect(edits().filter((request) => request.command.kind === 'refreshPageNumbers')).toMatchObject([{ command: { payload: {} } }]);
+  const before = edits().length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(edits()).toHaveLength(before);
 });
 
 test('font callbacks follow worker readiness and a reverted provider is reapplied after a held acknowledgement', async () => {

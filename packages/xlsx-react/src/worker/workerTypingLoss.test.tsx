@@ -649,3 +649,374 @@ for (const formatAccepted of [false, true]) {
     if (!formatAccepted) expect(await cellInput(run.session)).toBe('be');
   }, 20_000);
 }
+
+const PROTECTED = 'This cell is on a protected sheet.';
+const tab = { key: 'Tab', shiftKey: false };
+
+/** Rows 1 and 2 of a protected sheet: column A is locked, column B is not. With `plain`, an unprotected sheet comes first. */
+async function protectedWorkbook(plain = false) {
+  const zip = await JSZip.loadAsync(await numbersWorkbook(2));
+  const replace = async (path: string, from: string | RegExp, to: string) =>
+    zip.file(path, (await zip.file(path)!.async('string')).replace(from, to));
+  await replace('[Content_Types].xml', '</Types>',
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
+  await replace('xl/_rels/workbook.xml.rels', '</Relationships>',
+    '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  zip.file('xl/styles.xml', '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>');
+  await replace('xl/worksheets/sheet1.xml', /(<c r="B\d")/g, '$1 s="1"');
+  await replace('xl/worksheets/sheet1.xml', '</worksheet>', '<sheetProtection sheet="1"/></worksheet>');
+  if (plain) {
+    zip.file('xl/worksheets/sheet2.xml', '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>');
+    await replace('[Content_Types].xml', '</Types>',
+      '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
+    await replace('xl/_rels/workbook.xml.rels', '</Relationships>',
+      '<Relationship Id="rIdPlain" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>');
+    await replace('xl/workbook.xml', '<sheets>', '<sheets><sheet name="Plain" sheetId="2" r:id="rIdPlain"/>');
+  }
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+const mountProtected = async () => mount('A1', await protectedWorkbook());
+
+const refusal = (run: MountedEditor) => run.view.queryByTestId('xlsx-input-refusal')?.textContent ?? null;
+
+async function goTo(run: MountedEditor, address: string) {
+  const name = run.view.getByTestId('xlsx-name-box');
+  fireEvent.change(name, { target: { value: address } });
+  fireEvent.keyDown(name, { key: 'Enter' });
+  await paintFrames();
+}
+
+for (const [name, leave] of [
+  ['Tab', (run: MountedEditor) => typeCell(run, 'locked', tab)],
+  ['the name box', async (run: MountedEditor) => { await typeCell(run, 'locked'); await goTo(run, 'B1'); }],
+  ['the arrow keys', async (run: MountedEditor) => {
+    await typeCell(run, 'locked', { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(run.grid, { key: 'ArrowRight' });
+    await paintFrames();
+  }],
+] as const) {
+  test(`typing in the next cell, reached with ${name}, is kept when protection refuses the cell before it`, async () => {
+    const run = await mountProtected();
+    await run.withHeldReplies(async (reply) => {
+      await leave(run);
+      await reply(edit('locked'));
+      await typeCell(run);
+    });
+    expect(await run.status(edit('locked'))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+    expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+    expect(await cellInput(run.session)).toBe('0');
+    expect(await cellInput(run.session, 'B1')).toBe('be');
+    await paintFrames();
+    expect(refusal(run)).toBe(PROTECTED);
+  }, 20_000);
+}
+
+for (const [key, address, col, row] of [['Tab', 'B1', 1, 0], ['Enter', 'A2', 0, 1]] as const) {
+  test(`the selection stays where ${key} moved it when protection refuses the cell before it`, async () => {
+    const run = await mountProtected();
+    await typeCell(run, 'locked', { key, shiftKey: false });
+    expect(await run.status(edit('locked'))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+    await run.selected({ kind: 'rowCol', start: { row, col }, end: { row, col } });
+    await paintFrames();
+    expect((run.view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe(address);
+    expect(refusal(run)).toBe(PROTECTED);
+  }, 20_000);
+}
+
+test('the selection stays in the next cell when a save starts before the cell before it is refused', async () => {
+  const run = await mountProtected();
+  const { saved } = await run.withHeldReplies(async (reply) => {
+    await typeCell(run, 'locked', tab);
+    await reply(edit('locked'));
+    return { saved: run.api.save() };
+  });
+  expect((await saved).byteLength).toBeGreaterThan(0);
+  await paintFrames();
+  expect((run.view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('B1');
+  await typeCell(run);
+  expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+}, 20_000);
+
+test('typing after two refused cells goes into the cell the selection moved to', async () => {
+  const run = await mountProtected();
+  await run.withHeldReplies(async (reply) => {
+    await typeCell(run, 'locked');
+    await reply(edit('locked'));
+    await typeCell(run, 'locked too', tab);
+  });
+  await run.selected({ kind: 'rowCol', start: { row: 1, col: 1 }, end: { row: 1, col: 1 } });
+  await typeCell(run);
+  await paintFrames();
+  expect(await cellInput(run.session, 'B2')).toBe('be');
+}, 20_000);
+
+test('typing in the next cell is kept right after switching to a protected sheet', async () => {
+  const run = await mount('A1', await protectedWorkbook(true));
+  await run.withHeldReplies(async (reply) => {
+    fireEvent.click(run.view.getByRole('tab', { name: 'Data' }));
+    act(() => { run.grid.focus(); });
+    for (const key of [...'locked', 'Tab', ...'be', 'Enter']) fireEvent.keyDown(run.grid, { key });
+    await reply((command) => command.kind === 'setActiveSheet');
+  });
+  expect(await run.status(edit('locked'))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+  expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+  expect(await cellInput(run.session, 'B1', 1)).toBe('be');
+}, 20_000);
+
+const activeTab = (run: MountedEditor) => run.view.getAllByRole('tab', { selected: true }).map((tab) => tab.textContent);
+
+test('switching the sheet right after text in a locked cell goes through and typing there is kept', async () => {
+  const run = await mount('A1', await protectedWorkbook(true));
+  fireEvent.click(run.view.getByRole('tab', { name: 'Data' }));
+  await frames.until(() => run.session.editState.activeSheet === 1 ? true : undefined, 'the protected sheet');
+  await paintFrames();
+  await run.withHeldReplies(async (reply) => {
+    await typeCell(run, 'locked');
+    fireEvent.click(run.view.getByRole('tab', { name: 'Plain' }));
+    act(() => { run.grid.focus(); });
+    for (const key of [...'be', 'Enter']) fireEvent.keyDown(run.grid, { key });
+    await reply(edit('locked'));
+  });
+  expect(await run.status(edit('locked'))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+  expect(await run.status(edit('be'))).toMatchObject({ status: 'applied', committed: true });
+  await paintFrames();
+  expect(await cellInput(run.session)).toBe('be');
+  expect(run.session.editState.activeSheet).toBe(0);
+  expect(activeTab(run)).toEqual(['Plain']);
+}, 20_000);
+
+test('switching the sheet after text refused for its length on a protected sheet is undone with it', async () => {
+  const run = await mount('A1', await protectedWorkbook(true));
+  fireEvent.click(run.view.getByRole('tab', { name: 'Data' }));
+  await frames.until(() => run.session.editState.activeSheet === 1 ? true : undefined, 'the protected sheet');
+  await goTo(run, 'B1');
+  await run.selected({ kind: 'rowCol', start: { row: 0, col: 1 }, end: { row: 0, col: 1 } });
+  const oversized = 'x'.repeat(32_768);
+  await run.withHeldReplies(async (reply) => {
+    await typeCell(run, oversized);
+    fireEvent.click(run.view.getByRole('tab', { name: 'Plain' }));
+    await reply(edit(oversized, 1));
+  });
+  expect(await run.status(edit(oversized, 1))).toMatchObject({ status: 'refused', reason: 'invalid-step' });
+  await paintFrames();
+  expect(run.session.editState.activeSheet).toBe(1);
+  expect(activeTab(run)).toEqual(['Data']);
+}, 20_000);
+
+for (const [name, flush] of [
+  ['save()', async (run: MountedEditor) => (await run.api.save()).byteLength],
+  ['version()', async (run: MountedEditor) => (await run.api.version()).length],
+] as const) {
+  test(`${name} drops the text being typed in a locked cell and goes on`, async () => {
+    const run = await mountProtected();
+    fireEvent.change(await openDraft(run), { target: { value: 'locked' } });
+    expect(await flush(run)).toBeGreaterThan(0);
+    await paintFrames();
+    expect(refusal(run)).toBe(PROTECTED);
+    expect(run.view.queryByTestId('xlsx-cell-editor')).toBeNull();
+    expect(await cellInput(run.session)).toBe('0');
+  }, 20_000);
+
+  test(`${name} goes on after a locked cell was left for another before the answer`, async () => {
+    const run = await mountProtected();
+    const { flushed } = await run.withHeldReplies(async (reply) => {
+      await typeCell(run, 'locked');
+      await goTo(run, 'B1');
+      await reply(edit('locked'));
+      return { flushed: flush(run) };
+    });
+    expect(await flushed).toBeGreaterThan(0);
+    await paintFrames();
+    expect(refusal(run)).toBe(PROTECTED);
+    expect((run.view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('B1');
+  }, 20_000);
+
+  test(`${name} goes on while protection refuses two cells and accepts a third`, async () => {
+    const run = await mountProtected();
+    const { flushed } = await run.withHeldReplies(async (reply) => {
+      await typeCell(run, 'locked');
+      await reply(edit('locked'));
+      await typeCell(run, 'locked too', tab);
+      await typeCell(run);
+      return { flushed: flush(run) };
+    });
+    expect(await flushed).toBeGreaterThan(0);
+    expect(await Promise.all(['A1', 'A2', 'B2'].map((address) => cellInput(run.session, address)))).toEqual(['0', '1', 'be']);
+  }, 20_000);
+}
+
+test('the message about dropped text stays when what was typed before it is accepted after it', async () => {
+  const run = await mountProtected();
+  const { saved } = await run.withHeldReplies(async (reply) => {
+    await typeCell(run, 'locked', tab);
+    await reply(edit('locked'));
+    const saving = run.api.save();
+    for (const key of [...'be', 'Enter']) fireEvent.keyDown(run.grid, { key });
+    return { saved: saving };
+  });
+  expect((await saved).byteLength).toBeGreaterThan(0);
+  expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+  await paintFrames();
+  expect(refusal(run)).toBe(PROTECTED);
+}, 20_000);
+
+function paste({ grid }: MountedEditor) {
+  fireEvent.keyDown(grid, { key: 'v', ctrlKey: !isMacPlatform(), metaKey: isMacPlatform() });
+  expect(fireEvent.paste(grid, { clipboardData: { types: ['text/plain'], getData: () => 'pasted' } })).toBe(false);
+}
+
+test('typing after Delete in the next cell is kept when protection refuses the cell before it', async () => {
+  const run = await mountProtected();
+  const press = (...keys: string[]) => { for (const key of keys) {
+    const input = run.view.queryByTestId('xlsx-cell-editor') as HTMLInputElement | null;
+    fireEvent.keyDown(input ?? run.grid, { key });
+    if (input && key.length === 1) fireEvent.change(input, { target: { value: input.value + key } });
+  } };
+  await run.withHeldReplies(async (reply) => {
+    press('Delete', ...'no', 'Tab', 'Delete', ...'be', 'Enter');
+    await reply(() => true);
+  });
+  expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+  expect(await cellInput(run.session, 'B1')).toBe('be');
+}, 20_000);
+
+test('a paste cancelled right after Tab from a locked cell is reported', async () => {
+  const run = await mountProtected();
+  await run.withHeldReplies(async (reply) => {
+    await typeCell(run, 'locked', tab);
+    paste(run);
+    await reply(edit('locked'));
+  });
+  await frames.until(() => refusal(run)?.startsWith('The cell entry before this could not be saved.') || undefined,
+    'the message about the paste');
+  expect(await cellInput(run.session, 'B1')).toBe('0');
+}, 20_000);
+
+test('a Delete protection refuses still fails the save under way', async () => {
+  const run = await mountProtected();
+  const { saved } = await run.withHeldReplies(async () => {
+    fireEvent.keyDown(run.grid, { key: 'Delete' });
+    return { saved: run.api.save().then(() => true, () => false) };
+  });
+  expect(await saved).toBe(false);
+  await paintFrames();
+  expect(refusal(run)).toBe(PROTECTED);
+  expect((await run.api.save()).byteLength).toBeGreaterThan(0);
+}, 20_000);
+
+for (const [lost, enter] of [
+  ['paste', paste],
+  ['Delete', (run: MountedEditor) => { fireEvent.keyDown(run.grid, { key: 'Delete' }); }],
+] as const) for (const [name, save] of [
+  ['save()', (run: MountedEditor) => run.api.save().then(() => true, () => false)],
+  ['the save command', (run: MountedEditor) => run.api.commands.execute('save', null).then((result) => result.ok)],
+] as const) {
+  test(`a ${lost} cancelled with the locked cell before it is reported and fails ${name} under way`, async () => {
+    const run = await mountProtected();
+    const { saved } = await run.withHeldReplies(async (reply) => {
+      await typeCell(run, 'locked');
+      await goTo(run, 'B1');
+      enter(run);
+      await reply(edit('locked'));
+      return { saved: save(run) };
+    });
+    expect(await saved).toBe(false);
+    await frames.until(() => refusal(run)?.startsWith('The cell entry before this could not be saved.') || undefined,
+      `the message about the ${lost}`);
+    expect(await cellInput(run.session, 'B1')).toBe('0');
+    expect((await run.api.save()).byteLength).toBeGreaterThan(0);
+  }, 20_000);
+}
+
+test('the message about a cancelled paste stays when the text typed after it is accepted', async () => {
+  const run = await mountProtected();
+  await run.withHeldReplies(async (reply) => {
+    await typeCell(run, 'locked');
+    await goTo(run, 'B1');
+    paste(run);
+    await goTo(run, 'B2');
+    for (const key of ['7', 'Enter']) fireEvent.keyDown(run.grid, { key });
+    await reply(edit('locked'));
+  });
+  expect(await run.status((command) => command.kind === 'editCell' && command.payload.args[3] === '7'))
+    .toMatchObject({ status: 'applied', committed: true });
+  await paintFrames();
+  expect(refusal(run)).toContain('dependency-refused');
+  expect(await cellInput(run.session, 'B2')).toBe('7');
+}, 20_000);
+
+test('the message about text composed in a locked cell stays after Tab', async () => {
+  const run = await mountProtected();
+  await run.withHeldReplies(async (reply) => {
+    const input = await openDraft(run);
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: '한국어' } });
+    await act(async () => { fireEvent.compositionEnd(input, { data: '한국어' }); });
+    fireEvent.keyDown(input, tab);
+    await reply(edit('한국어'));
+  });
+  await paintFrames();
+  await run.api.version();
+  await paintFrames();
+  expect(refusal(run)).toBe(PROTECTED);
+}, 20_000);
+
+test('text composed in a locked cell is dropped and the next Enter counts', async () => {
+  const run = await mountProtected();
+  const input = await openDraft(run);
+  fireEvent.compositionStart(input);
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+  fireEvent.change(input, { target: { value: '日本語' } });
+  await act(async () => { fireEvent.compositionEnd(input, { data: '日本語' }); });
+  expect(await run.status(edit('日本語'))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+  await paintFrames();
+  expect(refusal(run)).toBe(PROTECTED);
+  expect(run.view.queryByTestId('xlsx-cell-editor')).toBeNull();
+  await goTo(run, 'B1');
+  await typeCell(run);
+  expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+}, 20_000);
+
+test('saving works after a refused text in a locked cell was shortened', async () => {
+  const run = await mountProtected();
+  const oversized = 'x'.repeat(1_048_577);
+  await typeCell(run, oversized);
+  expect(await run.status(edit(oversized))).toMatchObject({ status: 'refused', reason: 'limit-exceeded' });
+  await paintFrames();
+  commitDraft(run.view.getByTestId('xlsx-cell-editor') as HTMLInputElement, 'locked');
+  expect(await run.status(edit('locked'))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+  expect((await run.api.save()).byteLength).toBeGreaterThan(0);
+}, 20_000);
+
+test('the message about dropped text stays while another person edits and goes with the next own edit', async () => {
+  const bytes = await protectedWorkbook();
+  const run = await mount('A1', bytes, { collaborative: true, clientId: 701 });
+  await typeCell(run, 'locked');
+  expect(await run.status(edit('locked'))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+  await paintFrames();
+  expect(refusal(run)).toBe(PROTECTED);
+  const peer = await createTestWorkbookSession(bytes, undefined, { collaborative: true, clientId: 702 });
+  try {
+    const local = run.api.collaboration!;
+    const remote = peer.replica!.async;
+    await remote.applyUpdate(await local.encodeStateAsUpdate(await remote.encodeStateVector()));
+    const ticket = peer.editSession!.submit('applyOps', { payload: { args: [[{
+      type: 'setCell', sheet: 0, at: { row: 1, col: 1 },
+      cell: { value: { kind: 'text', value: 'from the peer' }, formula: null, style: 1 },
+    }]] } });
+    expect(await ticket.ack).toMatchObject({ status: 'applied' });
+    const update = await remote.encodeStateAsUpdate(await local.encodeStateVector());
+    await act(async () => { await local.applyUpdate(update); });
+  } finally {
+    await peer.dispose();
+  }
+  expect(await cellInput(run.session, 'B2')).toBe('from the peer');
+  await paintFrames();
+  expect(refusal(run)).toBe(PROTECTED);
+  await goTo(run, 'B1');
+  await typeCell(run);
+  expect(await run.status(edit('be', 1))).toMatchObject({ status: 'applied', committed: true });
+  await paintFrames();
+  expect(refusal(run)).toBeNull();
+}, 20_000);

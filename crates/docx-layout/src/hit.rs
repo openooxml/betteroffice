@@ -984,10 +984,7 @@ fn over_selectable_image<'a>(
         .rev()
         .find_map(|(index, primitive)| match primitive {
             Primitive::Image(img) => {
-                let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
-                let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
-                (x >= ix && x <= ix + iw && y >= iy && y <= iy + ih)
-                    .then_some(img.attrs.doc_start.is_some())
+                image_contains_point(img, x, y).then_some(img.attrs.doc_start.is_some())
             }
             Primitive::Shape(shape)
                 if shape_can_hit(shape) && shape_contains_point(shape, x, y) =>
@@ -1054,12 +1051,117 @@ fn connector_group(node: &Value) -> bool {
 }
 
 fn shape_contains_point(shape: &ShapePrimitive, x: f64, y: f64) -> bool {
+    if cell_clip(&shape.attrs).is_some_and(|clip| !clip.contains(x, y)) {
+        return false;
+    }
     if is_connector(shape) {
         return connector::contains(shape, x, y, 3.0);
     }
     let px = |number: &Number| number.as_f64().unwrap_or(0.0);
     let (sx, sy, w, h) = (px(&shape.x), px(&shape.y), px(&shape.w), px(&shape.h));
     x >= sx && x <= sx + w && y >= sy && y <= sy + h
+}
+
+struct CellClip {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+impl CellClip {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        self.left <= x && x < self.left + self.width && self.top <= y && y < self.top + self.height
+    }
+}
+
+fn cell_clip(attrs: &DocAttrs) -> Option<CellClip> {
+    attrs.cell.as_ref()?;
+    let clip = attrs.clip_group.as_ref()?.clip.as_ref()?;
+    Some(CellClip {
+        left: clip.x.as_ref()?.as_f64()?,
+        top: clip.y.as_ref()?.as_f64()?,
+        width: clip.w.as_ref()?.as_f64()?,
+        height: clip.h.as_ref()?.as_f64()?,
+    })
+}
+
+/// Whether the point lies in the painted cell that holds `hit`.
+fn in_own_cell(hit: &TextHit<'_>, x: f64, y: f64) -> bool {
+    let cell = hit.attrs.cell.as_ref();
+    cell.is_some_and(|cell| cell.continuation != Some(true))
+        && cell_clip(hit.attrs).is_some_and(|clip| clip.contains(x, y))
+}
+
+/// The table of `hit` and the rows painted with it. A table that runs on into the next text
+/// column shows other rows there, unless a row is cut between the columns.
+fn table_part<'a>(hit: &TextHit<'a>) -> Option<(&'a str, u64, u64)> {
+    let table = hit.attrs.table.as_ref()?;
+    Some((table.table_id.as_str(), table.row_start, table.row_end))
+}
+
+/// The table around each table of the page, if it has one.
+fn table_parents(prims: &[Primitive]) -> HashMap<&str, Option<&str>> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Line(line) => line.attrs.table.as_ref(),
+            _ => doc_attrs(p)?.table.as_ref(),
+        })
+        .map(|table| (table.table_id.as_str(), table.parent_table_id.as_deref()))
+        .collect()
+}
+
+/// Whether `inner` is nested in `outer`, or `None` if the page lacks a table needed to follow the
+/// chain outwards from `inner`.
+fn is_nested<'a>(
+    parents: &HashMap<&'a str, Option<&'a str>>,
+    mut inner: &'a str,
+    outer: &str,
+) -> Option<bool> {
+    for _ in 0..parents.len() {
+        match *parents.get(inner)? {
+            Some(parent) if parent == outer => return Some(true),
+            Some(parent) => inner = parent,
+            None => return Some(false),
+        }
+    }
+    None
+}
+
+/// Drops the text of every table under the point that lies behind the front one: the innermost
+/// table painted last. A separate table and another part of the same one lie behind it. A table
+/// around it, or one whose relation to it is unknown, keeps its text.
+fn drop_tables_behind(hits: &mut Vec<TextHit<'_>>, prims: &[Primitive]) {
+    let mut parts: Vec<_> = hits.iter().filter_map(table_part).collect();
+    parts.dedup();
+    if parts.len() < 2 {
+        return;
+    }
+    let parents = table_parents(prims);
+    let is_innermost = |table: &str| {
+        let mut inside = parts.iter().map(|part| is_nested(&parents, part.0, table));
+        !inside.any(|nested| nested == Some(true))
+    };
+    let Some(front) = parts.iter().copied().rfind(|part| is_innermost(part.0)) else {
+        return;
+    };
+    let is_behind = |part: (&str, u64, u64)| {
+        part != front
+            && is_nested(&parents, front.0, part.0) == Some(false)
+            && is_nested(&parents, part.0, front.0) == Some(false)
+    };
+    hits.retain(|hit| !table_part(hit).is_some_and(is_behind));
+}
+
+fn image_contains_point(img: &ImagePrimitive, x: f64, y: f64) -> bool {
+    let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
+    let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
+    x >= ix
+        && x <= ix + iw
+        && y >= iy
+        && y <= iy + ih
+        && cell_clip(&img.attrs).is_none_or(|clip| clip.contains(x, y))
 }
 
 /// The shared point resolver over one primitive list — a page body or a single
@@ -1080,7 +1182,7 @@ fn resolve_point_in<'a>(
     // outranks text for the CURSOR only: the pointer path selects an image
     // before it asks for a position, so position resolution keeps its own order
     let image_target = over_selectable_image(prims, candidates.clone(), x, y);
-    let hits: Vec<_> = candidates
+    let mut hits: Vec<_> = candidates
         .clone()
         .filter_map(|(_, p)| text_hit(p))
         .collect();
@@ -1095,12 +1197,20 @@ fn resolve_point_in<'a>(
         HoverTarget::None
     };
 
+    let in_cell = hits.iter().any(|hit| in_own_cell(hit, x, y));
     // 1. direct hit on a text primitive's box, in paint order
     for h in &hits {
         if h.width <= 0.0 {
             continue;
         }
-        if x >= h.x && x <= h.x + h.width && y >= h.top - BAND_SLACK && y <= h.bottom + BAND_SLACK {
+        // Inside a cell, neither overflowing glyphs nor pointer tolerance can extend a
+        // direct hit from another one. Floating text has no cell clip.
+        if x >= h.x
+            && x <= h.x + h.width
+            && y >= h.top - BAND_SLACK
+            && y <= h.bottom + BAND_SLACK
+            && (!in_cell || cell_clip(h.attrs).is_none_or(|clip| clip.contains(x, y)))
+        {
             return PointResolution {
                 pos: Some(position_in_run(h, x)),
                 target: if image_target {
@@ -1122,9 +1232,7 @@ fn resolve_point_in<'a>(
                 let Some(ds) = img.attrs.doc_start else {
                     continue;
                 };
-                let (ix, iy) = (img.x.as_f64().unwrap_or(0.0), img.y.as_f64().unwrap_or(0.0));
-                let (iw, ih) = (img.w.as_f64().unwrap_or(0.0), img.h.as_f64().unwrap_or(0.0));
-                if x >= ix && x <= ix + iw && y >= iy && y <= iy + ih {
+                if image_contains_point(img, x, y) {
                     return PointResolution {
                         pos: Some(ds),
                         target,
@@ -1146,6 +1254,20 @@ fn resolve_point_in<'a>(
             }
             _ => {}
         }
+    }
+
+    // Only text of the cells under the point stays, without the cells around a nested table there.
+    if in_cell {
+        hits.retain(|hit| in_own_cell(hit, x, y));
+        let parents: Vec<_> = hits
+            .iter()
+            .filter_map(|hit| hit.attrs.table.as_ref()?.parent_table_id.as_deref())
+            .collect();
+        hits.retain(|hit| {
+            let table = hit.attrs.table.as_ref();
+            !table.is_some_and(|table| parents.contains(&table.table_id.as_str()))
+        });
+        drop_tables_behind(&mut hits, prims);
     }
 
     if hits.is_empty() {
@@ -2653,6 +2775,261 @@ mod tests {
             }]
         }))
         .unwrap()
+    }
+
+    fn cell_run(left: f64, top: f64, col: u64, pos: i64, blank: bool) -> serde_json::Value {
+        let mut item = run(left + 6.0, top + 16.0, 30.0, pos);
+        if blank {
+            item["width"] = 0.into();
+            item["text"] = "".into();
+            item["docEnd"] = pos.into();
+        }
+        item["cell"] = serde_json::json!({"row": if top == 200.0 { 3 } else { 2 }, "col": col, "colSpan": 1, "rowSpan": 1});
+        item["clipGroup"] = serde_json::json!({"clip":{"x":left,"y":top,"w":120,"h":40}});
+        item
+    }
+
+    #[test]
+    fn table_click_stays_inside_the_cell_across_its_blank_space() {
+        for blank in [true, false] {
+            let dl = page(
+                serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+                vec![
+                    cell_run(40.0, 160.0, 0, 1, true),
+                    cell_run(160.0, 160.0, 1, 11, blank),
+                    cell_run(280.0, 160.0, 2, 21, true),
+                    cell_run(160.0, 200.0, 1, 31, true),
+                ],
+            );
+            let end = if blank { 11 } else { 16 };
+            for x in [220.0, 232.0, 262.0, 279.0] {
+                for y in [170.0, 198.0] {
+                    assert_eq!(hit_test(&dl, 0, x, y), Some(end), "{x}, {y}");
+                    assert_eq!(hit_test_regions(&dl, 0, x, y).unwrap().pos, Some(end));
+                }
+            }
+            assert_eq!(hit_test(&dl, 0, 159.0, 170.0), Some(1));
+            assert_eq!(hit_test(&dl, 0, 281.0, 170.0), Some(21));
+            assert_eq!(hit_test(&dl, 0, 161.0, 201.0), Some(31));
+        }
+    }
+
+    #[test]
+    fn table_click_preserves_direct_hits_on_floating_text_over_blank_cells() {
+        let mut text_box = run(216.0, 176.0, 50.0, 41);
+        text_box["blockKey"] = "text-box-paragraph".into();
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![
+                cell_run(160.0, 160.0, 1, 11, true),
+                cell_run(280.0, 160.0, 2, 21, true),
+                text_box,
+            ],
+        );
+        assert_eq!(hit_test(&dl, 0, 216.0, 176.0), Some(41));
+        assert_eq!(
+            hit_test_regions(&dl, 0, 216.0, 176.0).unwrap().pos,
+            Some(41)
+        );
+        assert_eq!(hit_test(&dl, 0, 274.0, 176.0), Some(11));
+    }
+
+    #[test]
+    fn table_click_respects_the_cell_clip_even_with_line_slack_or_overflow() {
+        let mut upper = cell_run(160.0, 160.0, 1, 11, false);
+        upper["clipGroup"]["clip"]["h"] = 20.into();
+        upper["width"] = 155.into();
+        let lower = cell_run(160.0, 180.0, 1, 31, true);
+        let right = cell_run(280.0, 160.0, 2, 21, true);
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![upper, right, lower],
+        );
+        // The text ends at y=180. Its hit tolerance crosses the next row.
+        for (x, y, pos) in [
+            (166.0, 178.0, 11),
+            (166.0, 180.0, 31),
+            (166.0, 182.0, 31),
+            (280.0, 176.0, 21),
+            (288.0, 176.0, 21),
+        ] {
+            assert_eq!(hit_test(&dl, 0, x, y), Some(pos), "{x}, {y}");
+            assert_eq!(hit_test_regions(&dl, 0, x, y).unwrap().pos, Some(pos));
+        }
+    }
+
+    #[test]
+    fn click_just_below_a_table_reaches_its_cut_off_last_line() {
+        let mut cut = cell_run(160.0, 160.0, 1, 11, false);
+        cut["clipGroup"]["clip"]["h"] = 12.into();
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![cut, run(160.0, 188.0, 0.0, 41)],
+        );
+        for (y, pos) in [(170.0, 11), (178.0, 11), (190.0, 41)] {
+            assert_eq!(hit_test(&dl, 0, 167.0, y), Some(pos), "{y}");
+            assert_eq!(hit_test_regions(&dl, 0, 167.0, y).unwrap().pos, Some(pos));
+        }
+    }
+
+    #[test]
+    fn table_click_ignores_the_clipped_part_of_an_inline_image() {
+        let cell = cell_run(160.0, 160.0, 1, 11, true);
+        let mut pic = image(254.0, 160.0, Some(41));
+        pic["cell"] = cell["cell"].clone();
+        pic["clipGroup"] = cell["clipGroup"].clone();
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![cell, pic, cell_run(280.0, 160.0, 2, 21, true)],
+        );
+        assert_eq!(hit_test(&dl, 0, 270.0, 176.0), Some(41));
+        assert_eq!(hit_test(&dl, 0, 286.0, 176.0), Some(21));
+        let p = hit_test_regions(&dl, 0, 286.0, 176.0).unwrap();
+        assert_eq!(p.pos, Some(21));
+        assert_eq!(p.target, HoverTarget::Text);
+    }
+
+    fn table_line(
+        table: &str,
+        parent: Option<&str>,
+        clip: [f64; 4],
+        center: f64,
+        pos: i64,
+    ) -> serde_json::Value {
+        let [x, y, w, h] = clip;
+        let mut item = cell_run(x, center - 10.0, 0, pos, true);
+        item["clipGroup"]["clip"] = serde_json::json!({"x":x,"y":y,"w":w,"h":h});
+        item["table"] = serde_json::json!({
+            "tableId":table,"rowStart":0,"rowEnd":1,"rowCount":1,"columnCount":1,"parentTableId":parent
+        });
+        item
+    }
+
+    fn assert_click(lines: &[serde_json::Value], y: f64, pos: i64) {
+        let area = serde_json::json!({"x":0,"y":0,"width":500,"height":500});
+        let dl = page(area, lines.to_vec());
+        assert_eq!(hit_test(&dl, 0, 130.0, y), Some(pos), "{y}");
+        assert_eq!(hit_test_regions(&dl, 0, 130.0, y).unwrap().pos, Some(pos));
+    }
+
+    #[test]
+    fn table_click_takes_the_front_one_of_two_overlapping_tables() {
+        let back = [100.0, 100.0, 80.0, 60.0];
+        for (front, above) in [
+            ([100.0, 120.0, 160.0, 60.0], 11),
+            ([90.0, 90.0, 200.0, 100.0], 31),
+        ] {
+            let lines = [
+                table_line("back", None, back, 110.0, 11),
+                table_line("front", None, front, 150.0, 31),
+            ];
+            for (y, pos) in [(105.0, above), (125.0, 31), (145.0, 31)] {
+                assert_click(&lines, y, pos);
+            }
+        }
+    }
+
+    #[test]
+    fn table_click_leaves_nested_tables_alone_when_another_table_lies_behind() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let elsewhere = [300.0, 300.0, 80.0, 60.0];
+        let mut lines = vec![
+            table_line("behind", None, area, 130.0, 41),
+            table_line("innermost", Some("inner"), area, 110.0, 11),
+            table_line("inner", Some("outer"), elsewhere, 330.0, 21),
+            table_line("outer", None, area, 150.0, 31),
+        ];
+        for _ in 0..2 {
+            for (y, pos) in [(105.0, 11), (127.0, 11), (133.0, 31), (155.0, 31)] {
+                assert_click(&lines, y, pos);
+                assert_click(&lines[1..], y, pos);
+            }
+            let mut next_part = table_line("outer", None, area, 150.0, 31);
+            next_part["table"]["rowEnd"] = 2.into();
+            lines.push(next_part);
+        }
+    }
+
+    #[test]
+    fn table_click_takes_the_front_one_of_two_tables_overlapping_in_a_cell() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let lines = [
+            table_line("first", Some("outer"), area, 110.0, 11),
+            table_line("second", Some("outer"), area, 130.0, 21),
+            table_line("outer", None, area, 150.0, 31),
+        ];
+        for y in [105.0, 125.0, 155.0] {
+            assert_click(&lines, y, 21);
+        }
+    }
+
+    #[test]
+    fn table_click_takes_the_front_part_of_a_table_only_between_its_parts() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let mut lines = [
+            table_line("table", None, area, 110.0, 11),
+            table_line("table", None, area, 150.0, 31),
+        ];
+        assert_click(&lines, 105.0, 11);
+        assert_click(&lines, 155.0, 31);
+        lines[1]["table"]["rowEnd"] = 2.into();
+        assert_click(&lines, 105.0, 31);
+        assert_click(&lines, 155.0, 31);
+    }
+
+    #[test]
+    fn table_click_keeps_both_tables_when_the_one_between_them_is_unknown() {
+        let area = [100.0, 100.0, 80.0, 60.0];
+        let mut lines = [
+            table_line("innermost", Some("inner"), area, 110.0, 11),
+            table_line("other", None, area, 150.0, 31),
+        ];
+        for _ in 0..2 {
+            assert_click(&lines, 105.0, 11);
+            assert_click(&lines, 155.0, 31);
+            lines.reverse();
+        }
+    }
+
+    #[test]
+    fn table_click_stays_in_a_nested_cell_when_a_line_of_the_outer_one_is_nearer() {
+        let outer = [160.0, 160.0, 120.0, 90.0];
+        let inner = [180.0, 164.0, 80.0, 40.0];
+        let innermost = [190.0, 166.0, 20.0, 30.0];
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![
+                table_line("innermost", Some("inner"), innermost, 174.0, 11),
+                table_line("inner", Some("outer"), inner, 202.0, 21),
+                table_line("outer", None, outer, 215.0, 31),
+            ],
+        );
+        for (x, y, pos) in [
+            (200.0, 195.0, 11),
+            (240.0, 203.0, 21),
+            (240.0, 205.0, 31),
+            (270.0, 180.0, 31),
+        ] {
+            assert_eq!(hit_test(&dl, 0, x, y), Some(pos), "{x}, {y}");
+            assert_eq!(hit_test_regions(&dl, 0, x, y).unwrap().pos, Some(pos));
+        }
+    }
+
+    #[test]
+    fn table_click_prefers_nested_cell_and_keeps_regular_hits_outside() {
+        let mut inner = cell_run(180.0, 164.0, 0, 11, true);
+        inner["clipGroup"]["clip"] = serde_json::json!({"x":180,"y":164,"w":80,"h":24});
+        let dl = page(
+            serde_json::json!({"x":0,"y":0,"width":500,"height":500}),
+            vec![
+                cell_run(160.0, 160.0, 1, 1, true),
+                inner,
+                run(280.0, 176.0, 50.0, 21),
+            ],
+        );
+        assert_eq!(hit_test(&dl, 0, 259.0, 180.0), Some(11));
+        assert_eq!(hit_test(&dl, 0, 260.0, 180.0), Some(1));
+        assert_eq!(hit_test(&dl, 0, 280.0, 176.0), Some(21));
     }
 
     /// A content box at x 80..420 / y 80..420, one run whose band is y 84..104

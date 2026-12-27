@@ -158,13 +158,14 @@ impl EditingDoc {
         self.clear_edit_provenance();
         let PeerMetadata {
             mut source,
-            index,
+            mut index,
             media,
             retained_source,
             source_digest,
             comment_baseline: CommentBaseline::RebaseOnFirstLoad,
             media_sources,
         } = bootstrap.metadata;
+        index.keep_body_tables(self);
         source.watch_comments(self);
         self.install_source(source, entropy);
         self.retain_source(SourcePackage::Ready(Arc::new(index)));
@@ -2305,6 +2306,7 @@ mod tests {
             },
             depth,
             &docx_parse::ParseLimits::default(),
+            true,
         )?;
         document.install_media(media);
         document.begin_opening(Some("peer-bootstrap-test"));

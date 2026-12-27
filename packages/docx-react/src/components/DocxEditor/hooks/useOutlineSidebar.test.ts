@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { createYrsSession, readOutlineHeadings } from '@betteroffice/docx/yrs';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { sidebarDocx } from '../../../../../docx/src/yrs/__fixtures__/sidebarDocx';
+import { makeDocx } from '../../../../../docx/src/yrs/__fixtures__/structureKeptDocx';
 import type { PagedEditorRef } from '../PagedEditor';
 import { collectYrsHeadings } from './useOutlineSidebar';
 
@@ -68,6 +69,23 @@ test('editor and viewer outlines omit suggested deletions and wholly deleted hea
     const expected = [['heading', 1]];
     expect(viewer.map(({ text, level }) => [text, level])).toEqual(expected);
     expect(collectYrsHeadings(editor).map(({ text, level }) => [text, level])).toEqual(expected);
+  } finally {
+    session.destroy();
+  }
+});
+
+test('editor and viewer outlines show a linked page number in a heading', async () => {
+  const session = await createYrsSession();
+  try {
+    const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    session.openDocx(makeDocx(`<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:hyperlink w:anchor="One"><w:r><w:t xml:space="preserve">Page </w:t></w:r>` +
+      `${mark('begin')}<w:r><w:instrText> PAGEREF One </w:instrText></w:r>${mark('separate')}<w:r><w:t>12</w:t></w:r>${mark('end')}</w:hyperlink></w:p>`), true);
+    const editor = {
+      getYrsSession: () => session,
+      yrsLocToDisplayPosition: () => 3,
+    } as unknown as PagedEditorRef;
+    expect(collectYrsHeadings(editor).map(({ text }) => text)).toEqual(['Page 12']);
+    expect(readOutlineHeadings(session, session.version())!.map(({ text }) => text)).toEqual(['Page 12']);
   } finally {
     session.destroy();
   }

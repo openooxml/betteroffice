@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const VERSION: &str = "docx-document-canonical-v1";
@@ -53,7 +52,7 @@ pub fn to_canonical_bytes(value: &CanonicalValue) -> Result<Vec<u8>, CanonicalEr
 /// SHA-256 of the exact canonical bytes, rendered as lowercase hexadecimal.
 pub fn canonical_sha256(value: &CanonicalValue) -> Result<String, CanonicalError> {
     let bytes = to_canonical_bytes(value)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(format!("{:x}", crate::sha256::digest(bytes)))
 }
 
 /// Convert a typed serde DTO into the strict canonical value vocabulary.

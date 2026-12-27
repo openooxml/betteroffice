@@ -997,7 +997,8 @@ fn holds_suggestion_container<T: ReadTxn>(chunks: &[crate::ops::Chunk], txn: &T)
             || matches!(&chunk.kind, crate::ops::ChunkKind::Embed(Some(map))
                 if crate::map_string(map, txn, crate::KIND_KEY).as_deref() == Some("sdt")
                     || (crate::map_string(map, txn, crate::KIND_KEY).as_deref() == Some("field")
-                        && crate::map_string(map, txn, "modelKind").as_deref() == Some("field")))
+                        && crate::map_string(map, txn, "modelKind").as_deref() == Some("field")
+                        && !map.contains_key(txn, crate::seed::LINK_RUNS)))
     })
 }
 
@@ -1229,7 +1230,11 @@ fn story_chunks<T: ReadTxn>(
         if offset <= range.start {
             continue;
         }
-        let text = matches!(diff.insert, Out::Any(Any::String(_)));
+        let text = match &diff.insert {
+            Out::Any(Any::String(_)) => true,
+            Out::YMap(embed) => embed.contains_key(txn, crate::seed::LINK_RUNS),
+            _ => false,
+        };
         let pilcrow = matches!(&diff.insert, Out::YMap(embed) if crate::is_pilcrow(embed, txn));
         let (font_text, block) = match diff.insert {
             Out::Any(Any::String(text)) if merge_font => (Some(text), None),
@@ -1984,15 +1989,20 @@ impl EditingDoc {
                 {
                     return Err(OpError::OverlapsTrackedChange);
                 }
-                let crate::ops::ChunkKind::Text(text) = &chunk.kind else {
-                    return Err(OpError::InvalidFormatValue(
-                        "suggested hyperlinks require a text range".to_owned(),
-                    ));
+                let text = match &chunk.kind {
+                    crate::ops::ChunkKind::Text(text) => String::from_utf16_lossy(
+                        &text.encode_utf16().collect::<Vec<_>>()
+                            [(start - chunk.start) as usize..(end - chunk.start) as usize],
+                    ),
+                    crate::ops::ChunkKind::Embed(Some(map)) if chunk.is_run_text(&txn) => {
+                        map_string(map, &txn, "displayText").unwrap_or_default()
+                    }
+                    _ => {
+                        return Err(OpError::InvalidFormatValue(
+                            "suggested hyperlinks require a text range".to_owned(),
+                        ));
+                    }
                 };
-                let text = String::from_utf16_lossy(
-                    &text.encode_utf16().collect::<Vec<_>>()
-                        [(start - chunk.start) as usize..(end - chunk.start) as usize],
-                );
                 let mut attrs = chunk.attrs.clone();
                 changed |= attrs.get(HYPERLINK) != hyperlink.as_ref();
                 for (key, value) in style_delta(start, &chunk.attrs)? {
@@ -2014,11 +2024,15 @@ impl EditingDoc {
             if !changed {
                 return Ok(Receipt::default());
             }
+            let written = runs
+                .iter()
+                .map(|run| crate::ops::utf16_len(&run.text))
+                .sum();
             let (receipt, at) = self.replace_range_rich_placed_in(&mut txn, ctx, range, &runs)?;
             story.format(
                 &mut txn,
                 at,
-                len,
+                written,
                 Attrs::from([(Arc::from(HYPERLINK), hyperlink.unwrap_or(Any::Null))]),
             );
             return Ok(receipt);
@@ -2028,7 +2042,7 @@ impl EditingDoc {
             for chunk in crate::ops::snapshot_range(&story, &txn, range.start, range.end) {
                 let start = chunk.start.max(range.start);
                 let end = chunk.end().min(range.end);
-                if start >= end || !matches!(chunk.kind, crate::ops::ChunkKind::Text(_)) {
+                if start >= end || !chunk.is_run_text(&txn) {
                     continue;
                 }
                 let attrs = style_delta(start, &chunk.attrs)?;

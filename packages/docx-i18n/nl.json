@@ -571,7 +571,8 @@
     "addComment": "Opmerking toevoegen",
     "resizeImage": "Afbeeldingsgrootte wijzigen",
     "moveImage": "Afbeelding verplaatsen",
-    "columnWidth": "Kolombreedte"
+    "columnWidth": "Kolombreedte",
+    "updatePageNumbers": "Paginanummers bijwerken"
   },
   "documentOutline": {
     "ariaLabel": "Documentoverzicht",
