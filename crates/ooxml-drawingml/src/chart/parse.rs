@@ -891,8 +891,8 @@ fn source_linked<E: ChartXml>(format: &E) -> bool {
     matches!(format.attribute(None, "sourceLinked"), Some("1" | "true"))
 }
 
-/// The title's style: the first run of its `c:rich` over the default of the
-/// paragraph it sits in, over the title's `c:txPr`.
+/// The title's style: its first run with words over the default of the paragraph
+/// that run sits in, over the title's `c:txPr`.
 fn parse_title_text<E: ChartXml>(title: &E) -> Option<ChartTextProperties> {
     let rich = first_deep(title, "rich", 0);
     let own = |run: Option<&E>| run.map(run_properties).filter(|parsed| !parsed.is_empty());
@@ -900,13 +900,28 @@ fn parse_title_text<E: ChartXml>(title: &E) -> Option<ChartTextProperties> {
         (Some(own), Some(base)) => Some(own.over(&base)),
         (own, base) => own.or(base),
     };
-    let run = own(rich.and_then(|rich| first_deep(rich, "rPr", 0)));
-    let paragraph = own(rich
-        .and_then(|rich| children(rich, "p").find(|p| first_deep(*p, "t", 0).is_some()))
+    let words = rich.and_then(|rich| {
+        children(rich, "p").find_map(|paragraph| {
+            let run = paragraph.child_elements().find(|run| {
+                matches!(run.local_name(), "r" | "fld")
+                    && child(*run, "t")
+                        .is_some_and(|text| !text.descendant_text().trim().is_empty())
+            })?;
+            Some((paragraph, child(run, "rPr")))
+        })
+    });
+    let (paragraph, run) = match words {
+        Some((paragraph, run)) => (Some(paragraph), run),
+        None => (
+            rich.and_then(|rich| child(rich, "p")),
+            rich.and_then(|rich| first_deep(rich, "rPr", 0)),
+        ),
+    };
+    let default = paragraph
         .and_then(|paragraph| child(paragraph, "pPr"))
-        .and_then(|properties| child(properties, "defRPr")));
+        .and_then(|properties| child(properties, "defRPr"));
     let base = parse_text_properties(child(title, "txPr")).or_else(|| parse_text_properties(rich));
-    over(over(run, paragraph), base)
+    over(over(own(run), own(default)), base)
 }
 
 /// Run properties off a `c:txPr` or a `c:rich`: the first `a:defRPr`, else the
@@ -2664,6 +2679,28 @@ mod tests {
             "c:rich",
             vec![sized("900", None), sized("1800", Some("Revenue"))],
         );
+        let title = Node::el("c:title", vec![Node::el("c:tx", vec![rich])]);
+        assert_eq!(parse_title_text(&title).unwrap().size_pt, Some(18.0));
+    }
+
+    #[test]
+    fn a_line_break_before_the_words_of_a_title_leaves_their_own_size() {
+        let run = |name: &str, size: Option<&str>, words: Option<&str>| {
+            let own = Node::el("a:rPr", Vec::new()).attr("b", "1");
+            let own = size.map_or(own.clone(), |size| own.attr("sz", size));
+            let words = words.map(|words| Node::text("a:t", words));
+            Node::el(name, std::iter::once(own).chain(words).collect())
+        };
+        let default = Node::el("a:defRPr", Vec::new()).attr("sz", "900");
+        let blank = Node::el("a:p", vec![run("a:br", None, None)]);
+        let words = Node::el(
+            "a:p",
+            vec![
+                Node::el("a:pPr", vec![default]),
+                run("a:r", Some("1800"), Some("Revenue")),
+            ],
+        );
+        let rich = Node::el("c:rich", vec![blank, words]);
         let title = Node::el("c:title", vec![Node::el("c:tx", vec![rich])]);
         assert_eq!(parse_title_text(&title).unwrap().size_pt, Some(18.0));
     }
