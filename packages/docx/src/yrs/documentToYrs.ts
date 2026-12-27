@@ -1292,7 +1292,7 @@ function trackedToUnits(
     if (child.type === 'run') {
       units.push(...runToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]));
     } else if (child.type === 'hyperlink') {
-      opaqueSequences.push(...hyperlinkSequenceNames(child));
+      if (content.type !== 'deletion') opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
     } else if (inControl || child.type === 'inlineSdt' || child.type === 'simpleField' || child.type === 'complexField' || hasTrackedControlContent(child)) {

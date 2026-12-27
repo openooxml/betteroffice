@@ -2113,6 +2113,22 @@ function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBre
     : content;
 }
 
+/**
+ * Whether a line that lost all it showed with a field in a change keeps the break it began with:
+ * one outside every change, or in a change that still stands or held nothing but breaks. Word
+ * cuts one change into several at a bookmark, so those of one author and time count as one.
+ */
+function leavesItsBreak(source: Paragraph | undefined, content: readonly ParagraphContent[]): boolean {
+  const opening = source?.content.find(child => flowTokens([child]).length > 0);
+  if (!source || !opening || flowTokens(content).length > 0) return false;
+  if (!source.content.some(child => isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(isField))) return false;
+  if (opening.type === 'run') return true;
+  if (!isTrackedWrapper(opening)) return opening.type === 'hyperlink' && seededLength(opening) === 0;
+  const ofOne = (child: ParagraphContent) => isTrackedWrapper(child) && child.type === opening.type &&
+    child.info.author === opening.info.author && child.info.date === opening.info.date;
+  return content.some(ofOne) || source.content.filter(ofOne).every(change => seededLength(change) === 0);
+}
+
 function holdsKeptWordInline(content: readonly ParagraphContent[]): boolean {
   return content.some(child =>
     child.type === 'rawXml' ? KEPT_WORD_INLINE.test(child.xml)
@@ -2945,6 +2961,7 @@ function paragraphFromStory(
     !item.attributes.hyperlink && !item.attributes.ins && !item.attributes.del && !item.attributes.rPrChange
   ) && sources.map(source => source.text).join('') !== items.map(item => item.kind === 'text' ? item.text : '').join('');
   let content = buildParagraphContent(preserveSourceRunFormatting(items, sources, coalesce), recovery, format, revisionIds);
+  markResolvedFields(content, baseParagraph);
   content = restoreOriginalRuns(
     content,
     items,
@@ -2957,12 +2974,7 @@ function paragraphFromStory(
   const holdsKeptElement = rawMarks.length > 0 ||
     items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
-  const opening = baseParagraph?.content.find(child => flowTokens([child]).length > 0);
-  const opensWithBreaks = opening?.type === 'run' ||
-    (opening && (opening.type === 'hyperlink' || isTrackedWrapper(opening)) && !flowTokens([opening]).includes('visible'));
-  const lostItsField = opensWithBreaks && flowTokens(content).length === 0 &&
-    baseParagraph?.content.some(child => isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(isField));
-  if (holdsKeptElement || lostItsField) content = withLiveLeadingPage(content, liveBreaks);
+  if (holdsKeptElement || leavesItsBreak(baseParagraph, content)) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
   content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
@@ -4496,6 +4508,24 @@ function blockBreakKind(embedKind: string): BlockBreakKind | null {
 
 type FlowToken = BlockBreakKind | 'visible';
 
+/** Fields out of a resolved change, whose breaks were not laid out when the change was read. */
+const resolvedFields = new WeakSet<ParagraphContent>();
+
+function markResolvedFields(content: readonly ParagraphContent[], source: Paragraph | undefined): void {
+  const plain = (source?.content ?? []).filter(isField);
+  const held = (source?.content ?? []).flatMap(child => isTrackedWrapper(child) ? (child.content as ParagraphContent[]).filter(isField) : [])
+    .concat(plain.filter(field => resolvedFields.has(field)));
+  if (held.length === 0) return;
+  const outside = plain.filter(field => !resolvedFields.has(field));
+  const shown = (field: SimpleField | ComplexField) => field.type === 'simpleField' ? field.content : field.fieldResult;
+  for (const child of content) {
+    if (!isField(child)) continue;
+    const same = (field: SimpleField | ComplexField) => field.type === child.type &&
+      field.instruction === child.instruction && sameJson(shown(field), shown(child));
+    if (held.some(same) && !outside.some(same)) resolvedFields.add(child);
+  }
+}
+
 function runFlowTokens(run: Run, tokens: FlowToken[]): void {
   for (const content of run.content) {
     if (content.type === 'break' && (content.breakType === 'page' || content.breakType === 'column')) {
@@ -4507,6 +4537,7 @@ function runFlowTokens(run: Run, tokens: FlowToken[]): void {
 function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
   for (const item of content) {
     if (item.type === 'run') runFlowTokens(item, tokens);
+    else if (resolvedFields.has(item)) tokens.push('visible');
     else if (item.type === 'hyperlink') {
       for (const child of item.children) if (child.type === 'run') runFlowTokens(child, tokens);
     } else if (item.type === 'simpleField') {

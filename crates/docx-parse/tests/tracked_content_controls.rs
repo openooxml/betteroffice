@@ -292,7 +292,10 @@ fn a_deleted_link_holding_a_field_keeps_its_text_and_its_deleted_tags() {
         "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
         run("41", true)
     );
-    for held in [complex, simple, control] {
+    let marked = format!(
+        r#"<w:bookmarkStart w:id="3" w:name="Mark"/>{complex}<w:bookmarkEnd w:id="3"/><w:r><w:commentReference w:id="5"/></w:r>"#
+    );
+    for held in [complex, simple, control, marked] {
         let link = format!(
             r#"<w:hyperlink w:anchor="target">{}{held}</w:hyperlink>"#,
             run("Linked", true)

@@ -1915,7 +1915,8 @@ fn change_opening_a_field<'t, 'a>(xml: &str, tags: &'t [Tag<'a>]) -> Option<&'t 
 }
 
 /// The start tags of the changes directly in the paragraph `other` with the kind, number, author
-/// and date of `change`, a start tag in `xml`. One insertion is cut into several at a bookmark.
+/// and date of `change`, a start tag in `xml`. One insertion is cut into several at a bookmark;
+/// parts with nothing between them count once.
 fn changes_like<'t, 'a>(
     xml: &str,
     change: &Tag<'_>,
@@ -1928,14 +1929,17 @@ fn changes_like<'t, 'a>(
     };
     let wanted = stamp(xml, change);
     let (inner, elements) = paragraph_elements(tags)?;
+    let mut before = false;
     let starts = elements.into_iter().map(|element| &inner[element.start]);
-    let alike = starts.filter(|tag| {
-        !tag.empty
+    let parts = starts.filter(|tag| {
+        let alike = !tag.empty
             && local_name(tag.name) == local_name(change.name)
             && wanted[0].is_some()
-            && stamp(other, tag) == wanted
+            && stamp(other, tag) == wanted;
+        let touches = std::mem::replace(&mut before, alike);
+        alike && !touches
     });
-    Some(alike.collect())
+    Some(parts.collect())
 }
 
 /// The runs from the begin to the separate of the field that `change`, a tracked change in `xml`,
@@ -8664,6 +8668,14 @@ mod tests {
         assert_eq!(
             saved(&source, &(text("X") + &cut(&text("First")))),
             Some(body(&(line(&(text("X") + &source)) + &closing)))
+        );
+        let touching = change(1, &(opening.clone() + &text("First"))) + &change(1, &text("Second"));
+        let merged = |opening: &str| {
+            text("X") + &change(1, &(opening.to_owned() + &text("First") + &text("Second")))
+        };
+        assert_eq!(
+            saved(&touching, &merged("")),
+            Some(body(&(line(&merged(&opening)) + &closing)))
         );
         let first_gone = text("between") + &change(1, &text("Second"));
         assert_eq!(saved(&source, &first_gone), None);

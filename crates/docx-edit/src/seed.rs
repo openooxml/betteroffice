@@ -4775,7 +4775,9 @@ fn tracked_to_units_in_control(
                 source,
             ));
         } else if string(field(Some(child), "type")) == Some("hyperlink") {
-            opaque_sequences.extend(hyperlink_sequence_names(child));
+            if content_type != "deletion" {
+                opaque_sequences.extend(hyperlink_sequence_names(child));
+            }
             let linked = hyperlink_to_units(
                 child,
                 style_formatting,
@@ -5603,6 +5605,10 @@ fn control_break_offsets(
         }
         at
     };
+    let in_change = matches!(
+        string(field(Some(sdt), "type")),
+        Some("insertion" | "deletion" | "moveFrom" | "moveTo")
+    );
     let breaks_below = |node: &Value| {
         let mut tokens = Vec::new();
         inline_tokens(std::slice::from_ref(node), &mut tokens);
@@ -5613,7 +5619,7 @@ fn control_break_offsets(
     };
     for child in array(field(Some(sdt), "content")) {
         let kind = string(field(Some(child), "type")).unwrap_or_default();
-        let below = if kind == "inlineSdt" {
+        let below = if kind == "inlineSdt" || (in_change && is_field(child)) {
             0
         } else {
             breaks_below(child)
@@ -5770,11 +5776,9 @@ fn content_breaks(
                         Some(&revision),
                         output,
                     );
+                } else if is_field(child) {
+                    offset += 1;
                 } else if in_control
-                    || matches!(
-                        string(field(Some(child), "type")),
-                        Some("simpleField" | "complexField")
-                    )
                     || string(field(Some(child), "type")) == Some("inlineSdt")
                     || has_tracked_control(child, false, true)
                 {
@@ -6160,6 +6164,15 @@ fn run_tokens(run: &Value, tokens: &mut Vec<&'static str>) {
     }
 }
 
+fn is_field(content: &Value) -> bool {
+    matches!(
+        string(field(Some(content), "type")),
+        Some("simpleField" | "complexField")
+    )
+}
+
+/// What of `content` flows in a line, in order. A field inside a change is one visible unit; the
+/// breaks in its text stay inside it.
 fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
     for item in content {
         match string(field(Some(item), "type")).unwrap_or_default() {
@@ -6188,10 +6201,10 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
             "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
             "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                 for child in array(field(Some(item), "content")) {
-                    match string(field(Some(child), "type")) {
-                        Some("run") => run_tokens(child, tokens),
-                        Some("simpleField" | "complexField") => tokens.push("visible"),
-                        _ => {}
+                    if is_field(child) {
+                        tokens.push("visible");
+                    } else if string(field(Some(child), "type")) == Some("run") {
+                        run_tokens(child, tokens);
                     }
                 }
             }
@@ -10502,6 +10515,33 @@ mod tests {
                     .get(&txn, OPAQUE_SEQUENCES),
                 present.then(|| Out::Any(Any::Array(Vec::new().into()))),
                 "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deleted_link_names_no_sequence() {
+        for (tag, text, code, names) in [
+            ("ins", "t", "instrText", Some(vec![Any::from("figure")])),
+            ("del", "delText", "delInstrText", None),
+        ] {
+            let mark = |kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+            let caption = format!(
+                r#"<w:{tag} w:id="1" w:author="A"><w:hyperlink w:anchor="top">{}<w:r><w:{code}> SEQ Figure </w:{code}></w:r>{}<w:r><w:{text}>1</w:{text}></w:r>{}</w:hyperlink></w:{tag}>"#,
+                mark("begin"),
+                mark("separate"),
+                mark("end")
+            );
+            let bytes = fixture::Package::new(&fixture::para("00000001", &caption)).bytes();
+            let document = EditingDoc::new(1);
+            crate::seed_from_docx(&document, &bytes).unwrap();
+            let txn = document.yrs_doc().transact();
+            assert_eq!(
+                txn.get_map(crate::identity::SESSION)
+                    .unwrap()
+                    .get(&txn, OPAQUE_SEQUENCES),
+                names.map(|names| Out::Any(Any::Array(names.into()))),
+                "{tag}"
             );
         }
     }

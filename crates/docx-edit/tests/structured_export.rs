@@ -486,6 +486,44 @@ fn atoms_tabs_and_surrogates_follow_the_offset_contract() {
 }
 
 #[test]
+fn a_break_in_the_text_of_a_tracked_field_hides_no_other_break() {
+    let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let field = format!(
+        r#"<w:ins w:id="41" w:author="Grace"><w:fldSimple w:instr="REF a">{}<w:r><w:br w:type="column"/></w:r>{}</w:fldSimple></w:ins>"#,
+        fixture::run("One"),
+        fixture::run("Two")
+    );
+    let line = format!("{page}{}{field}", fixture::run("Head"));
+    let control = format!(
+        "<w:sdt><w:sdtContent>{}{page}{}{field}</w:sdtContent></w:sdt>",
+        fixture::run("Say"),
+        fixture::run("now")
+    );
+    let exported = |content: &str| {
+        let bytes = fixture::Package::new(&fixture::para("00000001", content)).bytes();
+        export(&bytes, &options(RevisionView::Original))
+    };
+    let kinds = |inlines: &[Inline]| -> Vec<String> {
+        let kind = |inline: &Inline| match &inline.content {
+            InlineKind::Text { text, .. } => text.clone(),
+            InlineKind::Break { .. } => "<break>".to_owned(),
+            other => format!("{other:?}"),
+        };
+        inlines.iter().map(kind).collect()
+    };
+    assert_eq!(
+        kinds(inlines(&body(&exported(&line))[0])),
+        ["<break>", "Head"]
+    );
+    let exported = exported(&control);
+    let InlineKind::ContentControl { inlines, .. } = &inlines(&body(&exported)[0])[0].content
+    else {
+        panic!("a control");
+    };
+    assert_eq!(kinds(inlines), ["Say", "<break>", "now"]);
+}
+
+#[test]
 fn images_and_fields_report_metadata_and_cached_results() {
     let content = export(&fixture::principal_docx(), &options(RevisionView::Accepted));
     let image = inlines(block(&content, "00000010"))

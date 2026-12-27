@@ -471,6 +471,50 @@ describe('a field inside a tracked change', () => {
     }
   });
 
+  it('leaves a page break with the change that holds it and a link, whoever inserted the field behind it', async () => {
+    const inserted = (id: string, author: string, inner: string) => `<w:ins w:id="${id}" w:author="${author}" w:date="2025-03-04T05:06:07Z">${inner}</w:ins>`;
+    const first = inserted('41', 'Grace', `${run('<w:br w:type="page"/>')}<w:hyperlink w:anchor="top">${t('link')}</w:hyperlink>`);
+    for (const author of ['Grace', 'Lin']) for (const rejected of [['Grace', 'Lin'], ['Lin']]) {
+      const session = await opened(docx(`<w:p w14:paraId="1A2B3C01">${t('Head')}</w:p><w:p w14:paraId="1A2B3C02">${first}${inserted('42', author, `${t('Page')}${simple(false)}`)}</w:p>`));
+      for (const revisionId of new Set(session.listRevisions().filter(entry => rejected.includes(entry.author)).map(entry => entry.revisionId))) session.rejectChange({ revisionId });
+      const text = render(body(part(await save(session), 'word/document.xml')));
+      expect(text).toBe(rejected.length === 2 ? 'Head' : author === 'Lin' ? 'Head[br]link' : 'Head[br]linkPage7');
+    }
+  });
+
+  it('takes a page break along with the rest of its change, which a bookmark cuts in two', async () => {
+    const bookmark = '<w:bookmarkStart w:id="9" w:name="here"/><w:bookmarkEnd w:id="9"/>', pageBreak = run('<w:br w:type="page"/>');
+    for (const [change, resolution] of [[INS, 'reject'], [DEL, 'accept']] as const) for (const second of [change.id, '51']) for (const next of ['', 'Next']) {
+      const rest = tracked(change, `${textFor(change)('Page')}${simple(change === DEL)}`).replace(`w:id="${change.id}"`, `w:id="${second}"`);
+      const behind = next && `<w:p w14:paraId="1A2B3C03">${t(next)}</w:p>`;
+      const bytes = docx(`<w:p w14:paraId="1A2B3C01">${t('Head')}</w:p><w:p w14:paraId="1A2B3C02">${tracked(change, pageBreak)}${bookmark}${rest}</w:p>${behind}`);
+      const xml = body(part(await resolvedAndSaved(bytes, change, resolution), 'word/document.xml'));
+      expect(render(xml)).toBe(`Head${next}`);
+      expect(count(xml, /<w:bookmark(?:Start|End)\b/g)).toBe(2);
+    }
+  });
+
+  it('keeps a page break in front of an accepted field whose own text holds one', async () => {
+    const pageBreak = run('<w:br w:type="page"/>'), inner = `${t('One')}${pageBreak}${t('Two')}`;
+    for (const field of [linked('REF a', inner), `<w:fldSimple w:instr=" REF a ">${inner}</w:fldSimple>`]) for (const [change, resolution] of [[INS, 'accept'], [DEL, 'reject']] as const) {
+      const bytes = docx(`<w:p w14:paraId="1A2B3C01">${t('Head')}</w:p><w:p w14:paraId="1A2B3C02">${pageBreak}${tracked(change, field)}</w:p><w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`);
+      expect(render(body(part(await resolvedAndSaved(bytes, change, resolution), 'word/document.xml')))).toBe('Head[br]One[br]TwoNext');
+    }
+  });
+
+  it('keeps a page break behind an accepted field whose own text holds one', async () => {
+    const pageBreak = run('<w:br w:type="page"/>'), inner = `${t('One')}${pageBreak}${t('Two')}`;
+    for (const field of [linked('REF a', inner), `<w:fldSimple w:instr=" REF a ">${inner}</w:fldSimple>`]) for (const next of ['', 'Next']) {
+      const behind = next && `<w:p w14:paraId="1A2B3C03">${t(next)}</w:p>`;
+      const session = await opened(docx(`<w:p w14:paraId="1A2B3C01">${t('Head')}</w:p><w:p w14:paraId="1A2B3C02">${tracked(INS, `${t('A')}${field}`)}${pageBreak}</w:p>${behind}`));
+      session.acceptChange({ revisionId: session.listRevisions()[0]!.revisionId });
+      const text = async () => render(body(part(await save(session), 'word/document.xml')));
+      expect(await text()).toBe(`HeadAOne[br]Two[br]${next}`);
+      session.insertText({ story: 'body', paraId: session.paragraphs('body')[1]!.paraId, offset: 0 }, 'X');
+      expect(await text()).toBe(`HeadXAOne[br]Two[br]${next}`);
+    }
+  });
+
   it('writes a page break in front of or inside a field in a change once after an edit of its line or the next', async () => {
     const pageBreak = run('<w:br w:type="page"/>');
     for (const change of [INS, DEL]) for (const [line, shown] of [
