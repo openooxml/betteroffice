@@ -15,7 +15,7 @@ pub struct SnapshotGraphBuilder {
     reverse_growth: MapGrowth<SheetId, SheetEdges>,
     volatile_growth: SetGrowth<NodeKey>,
     spills_growth: MapGrowth<NodeKey, CellRange>,
-    spill_sheets_growth: MapGrowth<SheetId, Vec<(NodeKey, CellRange)>>,
+    spill_sheets_growth: MapGrowth<SheetId, SheetSpills>,
     asts_growth: MapGrowth<String, Arc<Expr>>,
     migrated_entries: usize,
     phase: u8,
@@ -518,7 +518,8 @@ impl SnapshotGraphBuilder {
                                 .spills
                                 .pop_first()
                                 .ok_or_else(|| "snapshot spill edges are missing".to_owned())?;
-                            self.graph.spills_by_sheet.insert(sheet, edges.finish()?);
+                            let spills = self.graph.spills_by_sheet.entry(sheet).or_default();
+                            *spills.edges_mut() = edges.finish()?;
                         }
                         return Ok((false, 1, bytes));
                     }

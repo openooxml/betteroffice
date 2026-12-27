@@ -270,6 +270,14 @@ pub struct ContentTypes {
 }
 
 impl ContentTypes {
+    #[doc(hidden)]
+    pub fn declares(&self, content_type: &str) -> bool {
+        self.overrides
+            .values()
+            .chain(self.defaults.values())
+            .any(|value| media_type(value).eq_ignore_ascii_case(content_type))
+    }
+
     pub fn content_type_for(&self, part_name: &str) -> Option<&str> {
         let part_name = normalize_part_name(part_name);
         if let Some(content_type) = self.overrides.get(part_name.as_ref()) {
@@ -1861,11 +1869,15 @@ fn is_xml_part(path: &str) -> bool {
     path.ends_with(".xml") || path.ends_with(".vml")
 }
 
-fn is_xml_content_type(content_type: &str) -> bool {
-    let content_type = content_type
+fn media_type(content_type: &str) -> &str {
+    content_type
         .split_once(';')
-        .map_or(content_type, |(content_type, _)| content_type)
-        .trim();
+        .map_or(content_type, |(media_type, _)| media_type)
+        .trim()
+}
+
+fn is_xml_content_type(content_type: &str) -> bool {
+    let content_type = media_type(content_type);
     content_type.eq_ignore_ascii_case("application/xml")
         || content_type.eq_ignore_ascii_case("text/xml")
         || content_type.to_ascii_lowercase().ends_with("+xml")

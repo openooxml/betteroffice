@@ -163,8 +163,23 @@ pub fn office_document_path(
     parts: &[(String, Vec<u8>)],
     budget: &mut ParseBudget<'_>,
 ) -> Result<String, ParseError> {
-    let Some((path, xml)) = parts.iter().find(|(path, _)| path == "_rels/.rels") else {
+    let Some(target) = office_document_target(parts, budget)? else {
         return Ok("word/document.xml".to_owned());
+    };
+    if !parts.iter().any(|(path, _)| path == &target) {
+        return Err(ParseError::Container(format!(
+            "not a Word document: main document part is missing: {target}"
+        )));
+    }
+    Ok(target)
+}
+
+pub(crate) fn office_document_target(
+    parts: &[(String, Vec<u8>)],
+    budget: &mut ParseBudget<'_>,
+) -> Result<Option<String>, ParseError> {
+    let Some((path, xml)) = parts.iter().find(|(path, _)| path == "_rels/.rels") else {
+        return Ok(None);
     };
     let relationships = parse_relationships(xml, path, budget)?;
     let Some(relationship) = relationships.values().find(|relationship| {
@@ -172,7 +187,7 @@ pub fn office_document_path(
             || relationship.relationship_type
                 == "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"
     }) else {
-        return Ok("word/document.xml".to_owned());
+        return Ok(None);
     };
     let RelationshipTarget::Internal(target) = resolve_relationship_target(path, relationship)?
     else {
@@ -181,12 +196,7 @@ pub fn office_document_path(
             message: "officeDocument target must be internal".to_owned(),
         });
     };
-    if !parts.iter().any(|(path, _)| path == &target) {
-        return Err(ParseError::Container(format!(
-            "not a Word document: main document part is missing: {target}"
-        )));
-    }
-    Ok(target)
+    Ok(Some(target))
 }
 
 pub(crate) fn relationship_part_path(part: &str) -> String {

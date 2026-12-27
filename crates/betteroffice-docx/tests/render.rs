@@ -313,7 +313,7 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
                     w:header="0" w:footer="0" w:gutter="0"/>
             </w:sectPr>"#
         ));
-        let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+        let (parsed, parts, depth, _) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
             &bytes,
             docx_parse::S9ParseOptions {
                 detect_variables: false,
@@ -321,6 +321,7 @@ fn docx_bold_with_only_a_regular_face_adds_ink_without_moving_glyphs() {
                 ..Default::default()
             },
             &docx_parse::ParseLimits::default(),
+            |_| None,
         )
         .unwrap();
         let package = serde_json::to_value(&parsed.document.package).unwrap();
@@ -428,7 +429,7 @@ fn docx_italic_with_only_an_upright_face_shears_glyphs_without_moving_advances()
                     w:header="0" w:footer="0" w:gutter="0"/>
             </w:sectPr>"#
         ));
-        let (parsed, parts, depth) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
+        let (parsed, parts, depth, _) = docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
             &bytes,
             docx_parse::S9ParseOptions {
                 detect_variables: false,
@@ -436,6 +437,7 @@ fn docx_italic_with_only_an_upright_face_shears_glyphs_without_moving_advances()
                 ..Default::default()
             },
             &docx_parse::ParseLimits::default(),
+            |_| None,
         )
         .unwrap();
         let package = serde_json::to_value(&parsed.document.package).unwrap();

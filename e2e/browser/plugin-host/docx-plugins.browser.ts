@@ -316,7 +316,7 @@ test('document focus excludes the plugin panel', async ({ page }) => {
   await page.evaluate(() => {
     (window as unknown as { __probe: { events: ProbeEvent[] } }).__probe.events = [];
   });
-  await page.locator('canvas[data-page-index="0"]').click({ position: { x: 100, y: 100 } });
+  await page.locator('.canvas-page[data-page-index="0"]').click({ position: { x: 100, y: 100 } });
   await expect.poll(async () => (await events()).at(-1)?.focused).toBe(true);
   await page.getByTestId('probe-input').click();
   await expect.poll(async () => (await events()).at(-1)?.focused).toBe(false);
@@ -484,6 +484,7 @@ test('dock tabs work by keyboard, and narrow docks open panels as drawers', asyn
 test('plugin toolbar commands work by pointer, shortcut and the keyboard overflow menu', async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1600, height: 1000 });
   await open(page);
   const marks = () =>
     page.evaluate(() => (window as unknown as { __probe: { marks: number } }).__probe.marks);
@@ -492,7 +493,7 @@ test('plugin toolbar commands work by pointer, shortcut and the keyboard overflo
   await expect.poll(marks).toBe(1);
 
   await page
-    .locator('.canvas-page canvas')
+    .locator('.canvas-page')
     .first()
     .click({ position: { x: 150, y: 150 } });
   await expect(page.locator(peerless ? '.paged-editor__input' : '[data-testid=yrs-input]')).toBeFocused();
@@ -734,8 +735,9 @@ test('a drop point on page 2 resolves like a caret click and inserts there at ev
     await expect(second).toBeInViewport();
     const query = await operate(page, async (worker) => {
       const { editor } = (window as unknown as LooseProbe).__probe;
-      const surface = document.querySelector('canvas[data-page-index="1"]')!;
-      const canvas = surface.getBoundingClientRect();
+      const surface = document.querySelector('.canvas-page[data-page-index="1"]')!;
+      const painted = document.querySelector('canvas[data-page-index="1"]')!;
+      const canvas = painted.getBoundingClientRect();
       const session = worker ? null : editor.getEditorRef().getYrsSession();
       const selection = JSON.stringify(worker ? await editor.readSelectionInfo() : session!.selection());
       const active = document.activeElement;
@@ -745,7 +747,7 @@ test('a drop point on page 2 resolves like a caret click and inserts there at ev
           const x = Math.trunc(canvas.left + canvas.width * fx);
           const y = Math.trunc(canvas.top + canvas.height * fy);
           if (y < 0 || y > window.innerHeight) continue;
-          if (document.elementFromPoint(x, y) !== surface) continue;
+          if (![surface, painted].includes(document.elementFromPoint(x, y)!)) continue;
           const hit = worker ? await editor.readPositionAtPoint(x, y) : editor.getPositionAtPoint(x, y);
           if (hit?.region === 'body' && hit.pageIndex === 1 && hit.target.start.offset > 4) {
             found = { x, y, hit };

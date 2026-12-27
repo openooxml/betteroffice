@@ -48,6 +48,8 @@ export type ResolveDocxSelectionIntentResult = {
   range: YrsStoryRange;
   goalX?: number;
   cells?: YrsTableRange | null;
+  /** The note the press itself landed in, and the page it was pressed on. */
+  note?: { story: string; pageIndex: number };
 };
 
 interface SelectionReads {
@@ -385,6 +387,7 @@ export function resolveDocxSelectionIntent(
   let anchor: YrsLoc = base.anchor;
   let focus: YrsLoc = base.focus;
   let cells: YrsTableRange | null | undefined;
+  let note: ResolveDocxSelectionIntentResult['note'];
   if (command.kind === 'navigate') {
     const navigation = command.payload;
     const backward = navigation.direction === 'backward' || navigation.direction === 'up';
@@ -493,6 +496,7 @@ export function resolveDocxSelectionIntent(
     if (at) {
       focus = at;
       if (hitRoot?.startsWith('hf:')) selectPartPage(reads, hitRoot, page.pageIndex);
+      else if (hitRoot && hitRoot !== 'body') note = { story: hitRoot, pageIndex: page.pageIndex };
     } else {
       clamped = true;
       const lines = queries.visualLinesOnPage(page.pageIndex);
@@ -538,5 +542,6 @@ export function resolveDocxSelectionIntent(
   }
   if (!range) throw new Error('Document has no valid selection');
   return { status: clamped ? 'clamped' : 'resolved', selection, range,
-    ...(goalX === undefined ? {} : { goalX }), ...(cells === undefined ? {} : { cells }) };
+    ...(goalX === undefined ? {} : { goalX }), ...(cells === undefined ? {} : { cells }),
+    ...(note && (selection.focus.story === note.story || selection.focus.story.startsWith(`${note.story}:`)) ? { note } : {}) };
 }

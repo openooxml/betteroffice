@@ -89,7 +89,7 @@ async function cellText(page: Page, address: string, value: string) {
   await expect(page.getByRole('gridcell').filter({ hasText: new RegExp(`^${text}(?:, selected)?$`) })).toHaveCount(1);
 }
 
-async function edit(page: Page, address: string, value: string) {
+async function edit(page: Page, address: string, value: string, shown = value) {
   await select(page, address);
   await page.getByTestId('xlsx-scroll').press('F2');
   const input = page.getByTestId('xlsx-cell-editor');
@@ -99,7 +99,7 @@ async function edit(page: Page, address: string, value: string) {
   await expect(input).toHaveValue(value);
   await input.press('Enter');
   await expect(input).toHaveCount(0);
-  await inputAt(page, address, value);
+  await inputAt(page, address, shown);
 }
 
 async function history(page: Page, address: string, before: string, after: string) {
@@ -181,9 +181,9 @@ test('xlsx roundtrip: mixed edits on two sheets preserve values, formulas, dates
   await edit(page, 'B1', '42.5');
   await cellText(page, 'B1', '42.5');
   await history(page, 'B1', '12.5', '42.5');
-  await edit(page, 'C1', '45306');
+  await edit(page, 'C1', '45306', '1/15/2024');
   await cellText(page, 'C1', '1/15/24');
-  await history(page, 'C1', '45292', '45306');
+  await history(page, 'C1', '1/1/2024', '1/15/2024');
   await select(page, 'D1');
   await page.getByTestId('xlsx-formula-input').fill('=SUM(B1,7.5)');
   await page.getByTestId('xlsx-formula-input').press('Enter');
@@ -224,7 +224,7 @@ test('xlsx roundtrip: mixed edits on two sheets preserve values, formulas, dates
   await inputAt(page, 'A1', 'Roundtrip text & <xml> café');
   await cellText(page, 'A1', 'Roundtrip text & <xml> café');
   await inputAt(page, 'B1', '42.5');
-  await inputAt(page, 'C1', '45306');
+  await inputAt(page, 'C1', '1/15/2024');
   await cellText(page, 'C1', '1/15/24');
   await inputAt(page, 'D1', '=SUM(B1,7.5)');
   await cellText(page, 'D1', '50');
@@ -255,11 +255,11 @@ test('xlsx roundtrip: unchanged reopen keeps sheet, styles, and shared strings X
 
 test('xlsx roundtrip: cleared content stays empty while its date style survives undo, redo, and reopen', async ({ page }, info) => {
   await open(page);
-  await inputAt(page, 'C1', '45292');
+  await inputAt(page, 'C1', '1/1/2024');
   await page.getByTestId('xlsx-scroll').press('Backspace');
   await inputAt(page, 'C1', '');
   await cellText(page, 'C1', '');
-  await history(page, 'C1', '45292', '');
+  await history(page, 'C1', '1/1/2024', '');
   const cleared = await save(page, info, 'cleared-date');
   const model = await inspect(page, cleared.parts);
   expect(model['xl/worksheets/sheet1.xml'].C1).toMatchObject({ value: '', formula: null, style: { numFmtId: '14' } });

@@ -1,6 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, expect, mock, test } from 'bun:test';
-import type { DocxFindDisplayMatch, YrsSession } from '@betteroffice/docx/yrs';
+import type { DocxFindDisplayMatch, YrsLoc, YrsSelection, YrsSession } from '@betteroffice/docx/yrs';
+import type { DocxCommandResult } from '../../../commands/types';
 import type { useFindReplace } from '../../../hooks/useFindReplace';
 import type { PagedEditorRef } from '../PagedEditor';
 import { useFindReplaceBridge } from './useFindReplaceBridge';
@@ -31,13 +32,29 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function mount(viewer = true) {
+function mount(viewer = true, text = 'word Word wording', fieldAt?: number) {
   const paragraphs = mock(() => {
     if (viewer) throw new Error('unexpected replica read');
-    return [{ paraId: 'p', text: 'word Word wording' }];
+    return [{ paraId: 'p', text }];
   });
   const version = mock(() => 'v1');
-  const session = { paragraphs, setSelection: mock(() => {}), version } as unknown as YrsSession;
+  let selection: YrsSelection | null = null;
+  const session = {
+    paragraphs, version,
+    paragraphSpans: () => [{ paraId: 'p', length: text.length + (fieldAt === undefined ? 0 : 1) }],
+    storySegments: () => {
+      if (fieldAt === undefined) throw new Error('unexpected segment read');
+      return [
+        { kind: 'text', text: text.slice(0, fieldAt) },
+        { kind: 'embed', embedKind: 'field', payload: {} },
+        { kind: 'text', text: text.slice(fieldAt) },
+        { kind: 'pilcrow', paraId: 'p' },
+      ];
+    },
+    selection: () => selection,
+    setSelection: mock((anchor: YrsLoc, head = anchor) => { selection = { anchor, head }; }),
+    replaceRange: mock(() => ({ revisionId: null })),
+  } as unknown as YrsSession;
   const editor = {
     isWorkerViewer: mock(() => viewer),
     getYrsSession: mock(() => session),
@@ -51,7 +68,7 @@ function mount(viewer = true) {
   const findReplace = {
     setMatches: mock(() => {}), goToMatch: mock((_index: number) => {}), state: { isOpen: true },
   };
-  const complete = mock(async () => ({ ok: true, status: 'executed' } as const));
+  const complete = mock(async (write: () => DocxCommandResult) => write());
   const hook = renderHook(() => useFindReplaceBridge({
     pagedEditorRef, findReplace: findReplace as unknown as ReturnType<typeof useFindReplace>, complete,
   }));
@@ -110,6 +127,36 @@ test('viewer replacements refuse before completing or reading the replica', asyn
   expect(await hook.result.current.handleReplaceAll('word', 'new', options)).toBe(0);
   expect(complete).not.toHaveBeenCalled();
   expect(paragraphs).not.toHaveBeenCalled();
+});
+
+test('Replace All skips a word spanning a field and replaces the following word', async () => {
+  const { hook, session } = mount(false, 'word word', 2);
+  expect(await hook.result.current.handleReplaceAll('word', 'new', options)).toBe(1);
+  expect(session.replaceRange).toHaveBeenCalledTimes(1);
+  expect(session.replaceRange).toHaveBeenCalledWith(
+    { story: 'body', start: { paraId: 'p', offset: 6 }, end: { paraId: 'p', offset: 10 } },
+    'new'
+  );
+});
+
+test('Replace All does nothing when the only match spans a field', async () => {
+  const { hook, session, complete } = mount(false, 'word', 2);
+  expect(await hook.result.current.handleReplaceAll('word', 'new', options)).toBe(0);
+  expect(await complete.mock.results[0]!.value).toEqual({ ok: true, status: 'noop' });
+  expect(session.replaceRange).not.toHaveBeenCalled();
+  expect(session.setSelection).not.toHaveBeenCalled();
+});
+
+test('Replace leaves a word spanning a field selected and Find Next still advances', async () => {
+  const { hook, session } = mount(false, 'word word', 2);
+  expect(hook.result.current.handleFind('word', options)?.totalCount).toBe(2);
+  expect(session.setSelection).toHaveBeenCalledWith(
+    { story: 'body', paraId: 'p', offset: 0 }, { story: 'body', paraId: 'p', offset: 5 }
+  );
+  expect(await hook.result.current.handleReplace('new')).toBe(false);
+  expect(session.replaceRange).not.toHaveBeenCalled();
+  expect(session.setSelection).toHaveBeenCalledTimes(1);
+  expect(hook.result.current.handleFindNext()?.startOffset).toBe(5);
 });
 
 test('empty search clears results and invalidates a pending viewer search', async () => {

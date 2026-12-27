@@ -31,7 +31,7 @@ async function open(page: Page, worker: boolean) {
   });
   await page.goto(`/?format=docx&peerless=${worker ? 1 : 0}`);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'lists.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await docxFile() });
-  await expect(page.locator('[data-page-index="0"] canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index="0"]').first()).toBeVisible({ timeout: 60000 });
   await expect(page.locator('.canvas-page-mirror').getByText('Delta')).toBeAttached();
 }
 
@@ -48,7 +48,7 @@ for (const worker of [false, true]) {
 
   test(`docx list numbers stay out of what a selection copies (${worker ? 'worker' : 'in-thread'} editor)`, async ({ page }) => {
     await open(page, worker);
-    await page.locator('[data-page-index="0"] canvas').first().click({ position: { x: 150, y: 150 } });
+    await page.locator('.canvas-page[data-page-index="0"]').first().click({ position: { x: 150, y: 150 } });
     const input = page.locator(worker ? '.paged-editor__input' : '[data-testid="yrs-input"]');
     await expect(input).toBeEditable();
     await input.focus();
@@ -63,8 +63,7 @@ for (const worker of [false, true]) {
 
   test(`docx find does not match a list number (${worker ? 'worker' : 'in-thread'} editor)`, async ({ page }) => {
     await open(page, worker);
-    const canvas = page.locator('[data-page-index="0"] canvas').first();
-    await canvas.click({ position: { x: 150, y: 150 } });
+    await page.locator('.canvas-page[data-page-index="0"]').first().click({ position: { x: 150, y: 150 } });
     const input = page.locator(worker ? '.paged-editor__input' : '[data-testid="yrs-input"]');
     await expect(input).toBeEditable();
     await input.press('ControlOrMeta+f');

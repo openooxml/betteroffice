@@ -63,6 +63,20 @@ def test_session_export_is_versioned_and_changes_nothing(sample_bytes):
     assert not deck.can_undo
 
 
+def test_block_markers_are_optional(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    read = deck.export_markdown(block_markers=False)
+    assert read["ok"] and read["version"] == deck.version()
+    plain = bo.export_pptx_markdown(sample_bytes, block_markers=False)
+    assert plain["anchors"] == read["content"]["anchors"] == []
+    assert plain["markdown"] == read["content"]["markdown"]
+    assert plain["markdown"].startswith("## Slide 1")
+    assert "<!-- pptx-export:" not in plain["markdown"]
+    content = bo.export_pptx_structured(sample_bytes)
+    assert plain == bo.render_pptx_markdown(content, block_markers=False)
+    assert deck.export_markdown() == deck.export_markdown(block_markers=True)
+
+
 def test_range_anchors_are_batch_targets(sample_bytes):
     deck = bo.Presentation.open(sample_bytes)
     read = deck.export_structured()

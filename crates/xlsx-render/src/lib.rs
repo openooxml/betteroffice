@@ -30,8 +30,8 @@ use std::ops::{Range, RangeInclusive};
 use serde::{Deserialize, Serialize};
 
 use xlsx_model::numfmt::{
-    NumberSeparators, builtin_format_code, format_value, format_value_with_separators,
-    renders_output,
+    DateConventions, FormatConventions, builtin_format_code, format_value,
+    format_value_with_separators, renders_output,
 };
 use xlsx_model::styles::{BorderEdge, BorderStyle, FormatCode, Stylesheet};
 use xlsx_model::value::CellValue;
@@ -834,7 +834,7 @@ where
         Some(geometry),
         max_cells,
         text_runs,
-        NumberSeparators::default(),
+        &FormatConventions::default(),
         formats,
     )
 }
@@ -914,7 +914,7 @@ where
         Some(geometry),
         None,
         text_runs,
-        NumberSeparators::default(),
+        &FormatConventions::default(),
         |_, _| CellFormats::new(),
     )
 }
@@ -961,7 +961,7 @@ where
         None,
         None,
         text_runs,
-        NumberSeparators::default(),
+        &FormatConventions::default(),
         |_, _| CellFormats::new(),
     )
 }
@@ -979,7 +979,7 @@ pub fn build_frame_with_geometry<F, R>(
     geometry: Option<&GridGeometry>,
     max_cells: Option<u64>,
     text_runs: Option<&CellTextRuns<'_>>,
-    separators: NumberSeparators,
+    conventions: &FormatConventions,
     formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
 ) -> Result<DisplayList, RenderError>
 where
@@ -1026,7 +1026,7 @@ where
         .clone()
         .unwrap_or_else(|| geometry::normal_font_family(styles).into());
     let indent_step = geometry::indent_step_px(styles, print.map(|(m, _)| m));
-    let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet);
+    let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet, conventions);
     let computed;
     let geom = match geometry {
         Some(geom) => geom,
@@ -1287,7 +1287,7 @@ where
             xf,
             wb.date_system,
             cell,
-            separators,
+            conventions,
             conditional.and_then(|format| format.font_color.as_deref()),
             &text_color,
         );
@@ -2494,11 +2494,13 @@ fn spill_clip(
     else {
         return cell_box.clip;
     };
+    let dates = fx.conventions.dates.as_deref();
     let mut blank = |col: u32| {
         let neighbour = CellRef::new(at.row, col);
         merges.covering(neighbour).is_none()
             && sheet.cell(neighbour).is_none_or(|cell| {
-                !renders_output(&cell.value, &fx.xf(cell.style).format_code, date_system)
+                let xf = fx.xf(cell.style);
+                !renders_output(&cell.value, &xf.format_code, date_system, dates)
             })
             && !draws_hyperlink_label(links, neighbour)
     };
@@ -2831,6 +2833,7 @@ struct ResolvedBorderEdge {
 /// ids are workbook-controlled `u32`s, so indexing a vec by them is unsafe.
 struct FrameStyles<'a> {
     styles: &'a Stylesheet,
+    conventions: &'a FormatConventions,
     xfs: HashMap<u32, Arc<ResolvedXf>>,
     defaults: ColumnDefaults<'a>,
     tables: SheetTables<'a>,
@@ -2838,9 +2841,16 @@ struct FrameStyles<'a> {
 }
 
 impl<'a> FrameStyles<'a> {
-    fn new(styles: &'a Stylesheet, sheet: &'a Sheet, tables: &'a [Table], id: SheetId) -> Self {
+    fn new(
+        styles: &'a Stylesheet,
+        sheet: &'a Sheet,
+        tables: &'a [Table],
+        id: SheetId,
+        conventions: &'a FormatConventions,
+    ) -> Self {
         FrameStyles {
             styles,
+            conventions,
             xfs: HashMap::new(),
             defaults: ColumnDefaults::new(sheet),
             tables: SheetTables::new(tables, id),
@@ -2859,37 +2869,57 @@ impl<'a> FrameStyles<'a> {
             return self.xf(style);
         };
         let (styles, xfs, tables) = (self.styles, &mut self.xfs, &self.tables);
+        let dates = self.conventions.dates.as_deref();
         self.table_xfs
             .entry((style.unwrap_or(0), table, mask))
             .or_insert_with(|| {
                 let format = tables.format(table, mask);
-                let normal = Self::cached(xfs, styles, Some(0)).font.clone();
-                let xf = Self::cached(xfs, styles, style);
+                let normal = Self::cached(xfs, styles, Some(0), dates).font.clone();
+                let xf = Self::cached(xfs, styles, style, dates);
                 Arc::new(xf.under_table(&format, &normal.unwrap_or_default()))
             })
     }
 
     fn xf(&mut self, style: Option<u32>) -> &Arc<ResolvedXf> {
-        Self::cached(&mut self.xfs, self.styles, style)
+        Self::cached(
+            &mut self.xfs,
+            self.styles,
+            style,
+            self.conventions.dates.as_deref(),
+        )
     }
 
     fn cached<'x>(
         xfs: &'x mut HashMap<u32, Arc<ResolvedXf>>,
         styles: &Stylesheet,
         style: Option<u32>,
+        dates: Option<&DateConventions>,
     ) -> &'x Arc<ResolvedXf> {
         let style = style.unwrap_or(0);
         xfs.entry(style)
-            .or_insert_with(|| Arc::new(Self::resolve(styles, Some(style))))
+            .or_insert_with(|| Arc::new(Self::resolve(styles, Some(style), dates)))
     }
 
-    fn resolve(styles: &Stylesheet, style: Option<u32>) -> ResolvedXf {
-        let format_code = match style.map(|s| styles.format_code_for(s)) {
-            Some(FormatCode::Custom(code)) => Arc::from(code),
-            Some(FormatCode::Builtin(id)) => {
+    fn resolve(
+        styles: &Stylesheet,
+        style: Option<u32>,
+        dates: Option<&DateConventions>,
+    ) -> ResolvedXf {
+        let format_code = match (style.map(|s| styles.format_code_for(s)), dates) {
+            (Some(FormatCode::Custom(code)), _) => Arc::from(code),
+            (Some(FormatCode::Builtin(14)), Some(dates)) => Arc::from(dates.short_date.as_str()),
+            (Some(FormatCode::Builtin(22)), Some(dates)) => {
+                let hour = if dates.time.starts_with("hh") {
+                    "hh"
+                } else {
+                    "h"
+                };
+                Arc::from(format!("{} {hour}:mm", dates.short_date))
+            }
+            (Some(FormatCode::Builtin(id)), _) => {
                 Arc::from(builtin_format_code(id).unwrap_or("General"))
             }
-            None => Arc::from("General"),
+            (None, _) => Arc::from("General"),
         };
         let font = style
             .and_then(|s| styles.font_for(s))
@@ -2981,7 +3011,7 @@ fn cell_display_text(
     xf: &ResolvedXf,
     date_system: xlsx_model::DateSystem,
     cell: &xlsx_model::Cell,
-    separators: NumberSeparators,
+    conventions: &FormatConventions,
     font_color: Option<&str>,
     default_color: &Arc<str>,
 ) -> Option<(Arc<str>, Arc<str>, Vec<xlsx_model::numfmt::FormatPart>)> {
@@ -2989,7 +3019,7 @@ fn cell_display_text(
         return None;
     }
     let formatted =
-        format_value_with_separators(&cell.value, &xf.format_code, date_system, separators);
+        format_value_with_separators(&cell.value, &xf.format_code, date_system, conventions);
     if formatted.text.is_empty() && formatted.layout.is_empty() {
         return None;
     }
@@ -3523,6 +3553,154 @@ mod tests {
     }
 
     #[test]
+    fn regional_date_formats() {
+        let mut styles = Stylesheet::default();
+        let codes = [
+            "d/m/yyyy",
+            r"d\/m\/yyyy",
+            "[$-407]d. mmmm yyyy",
+            "[$-409]d mmmm yyyy",
+            "[$-40C]mmmm",
+            "[$-F800]",
+            "[$-F400]",
+            "m/d/yy",
+            "[$-x-sysdate]yyyy",
+            "[$-x-systime]h",
+        ];
+        for id in [14, 22, 15, 16, 17, 20].into_iter().chain(164..174) {
+            styles.cell_xfs.push(Xf {
+                num_fmt_id: Some(id),
+                ..Xf::default()
+            });
+        }
+        for (index, code) in codes.iter().enumerate() {
+            styles.num_fmts.push((164 + index as u16, code.to_string()));
+        }
+        for (locale, short, long, month, abbr, sunday, date, full) in [
+            (
+                "de-DE",
+                "dd.mm.yyyy",
+                r#"dddd", "d". "mmmm" "yyyy"#,
+                "Februar",
+                "Feb",
+                "Sonntag",
+                "01.02.2026",
+                "Sonntag, 1. Februar 2026",
+            ),
+            (
+                "fr-FR",
+                "dd/mm/yyyy",
+                r#"dddd" "d" "mmmm" "yyyy"#,
+                "février",
+                "févr.",
+                "dimanche",
+                "01/02/2026",
+                "dimanche 1 février 2026",
+            ),
+            (
+                "en-GB",
+                "dd/mm/yyyy",
+                r#"dddd", "d" "mmmm" "yyyy"#,
+                "February",
+                "Feb",
+                "Sunday",
+                "01/02/2026",
+                "Sunday, 1 February 2026",
+            ),
+            (
+                "de-CH",
+                "dd.mm.yyyy",
+                r#"dddd", "d". "mmmm" "yyyy"#,
+                "Februar",
+                "Feb.",
+                "Sonntag",
+                "01.02.2026",
+                "Sonntag, 1. Februar 2026",
+            ),
+            (
+                "ja-JP",
+                "yyyy/mm/dd",
+                r#"yyyy"年"mmmmd"日"dddd"#,
+                "2月",
+                "2月",
+                "日曜日",
+                "2026/02/01",
+                "2026年2月1日日曜日",
+            ),
+            ("en-US", "", "", "February", "Feb", "Sunday", "2/1/26", ""),
+        ] {
+            let language = &locale[..2];
+            let us = locale == "en-US";
+            let mut conventions = FormatConventions::default();
+            if !us {
+                conventions = serde_json::from_value(serde_json::json!({
+                    "decimal": ".", "group": ",", "dates": {
+                        "language": language, "shortDate": short, "longDate": long,
+                        "time": if language == "ja" { "h:mm:ss" } else { "hh:mm:ss" },
+                        "months": vec![month; 12], "monthsShort": vec![abbr; 12],
+                        "weekdays": vec![sunday; 7]
+                    }
+                }))
+                .unwrap();
+            }
+            for (value, hour) in [(46054.0, "0"), (46054.604166666664, "14")] {
+                let padded = if us || language == "ja" {
+                    hour.to_string()
+                } else {
+                    format!("{hour:0>2}")
+                };
+                let minute = if hour == "0" { "00" } else { "30" };
+                let time = format!("{padded}:{minute}:00");
+                let de = language == "de";
+                let expected = [
+                    date.to_string(),
+                    format!("{date} {padded}:{minute}"),
+                    format!("1-{abbr}-26"),
+                    format!("1-{abbr}"),
+                    format!("{abbr}-26"),
+                    format!("{hour}:{minute}"),
+                    if de { "1.2.2026" } else { "1/2/2026" }.into(),
+                    "1/2/2026".into(),
+                    if de {
+                        "1. Februar 2026"
+                    } else {
+                        "1. February 2026"
+                    }
+                    .into(),
+                    "1 February 2026".into(),
+                    if language == "fr" {
+                        "février"
+                    } else {
+                        "February"
+                    }
+                    .into(),
+                    full.into(),
+                    if us { String::new() } else { time.clone() },
+                    if de { "2.1.26" } else { "2/1/26" }.into(),
+                    if us { "2026" } else { full }.into(),
+                    if us { hour.into() } else { time },
+                ];
+                for (i, expected) in expected.iter().enumerate() {
+                    let xf =
+                        FrameStyles::resolve(&styles, Some(i as u32), conventions.dates.as_deref());
+                    let cell = num_cell(value);
+                    let ds = xlsx_model::DateSystem::V1900;
+                    let actual = format_value_with_separators(
+                        &cell.value,
+                        &xf.format_code,
+                        ds,
+                        &conventions,
+                    );
+                    assert_eq!(&actual.text, expected, "{locale} {i} {value}");
+                    if us {
+                        assert_eq!(actual, format_value(&cell.value, &xf.format_code, ds));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn narrow_date_display_list_enables_numeric_overflow() {
         let mut wb = Workbook::default();
         wb.styles.cell_xfs.push(Xf {
@@ -3840,6 +4018,65 @@ mod tests {
             })
             .unwrap();
         assert_eq!((clip.x, clip.w), (dc, dc));
+    }
+
+    #[test]
+    fn spilling_text_stops_at_a_system_date_of_the_region() {
+        let region: FormatConventions = serde_json::from_value(serde_json::json!({
+            "decimal": ",", "group": ".", "dates": {
+                "language": "de", "shortDate": "dd.mm.yyyy", "longDate": "d. mmmm yyyy",
+                "time": "hh:mm:ss"
+            }
+        }))
+        .unwrap();
+        let long = "a very long label that overflows its cell";
+        let dc = geometry::col_chars_to_px(geometry::DEFAULT_COL_WIDTH_CHARS);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: dc * 3.0,
+            height: 100.0,
+        };
+        for code in ["[$-F800]", "[$-F400]"] {
+            let mut wb = Workbook::default();
+            wb.styles.num_fmts.push((164, code.into()));
+            wb.styles.cell_xfs.push(Xf {
+                num_fmt_id: Some(164),
+                ..Xf::default()
+            });
+            let mut sheet = Sheet::new("Sheet1");
+            sheet.set_cell(CellRef::new(0, 0), text_cell(long));
+            sheet.set_cell(
+                CellRef::new(0, 1),
+                Cell {
+                    style: Some(0),
+                    ..num_cell(46054.0)
+                },
+            );
+            wb.sheets.push(sheet);
+            for (conventions, columns) in [(&region, 1.0), (&FormatConventions::default(), 4.0)] {
+                let frame = build_frame_with_geometry(
+                    &wb,
+                    SheetId(0),
+                    &vp,
+                    &[],
+                    &[],
+                    |_| -> Result<ChartSpace, _> { unreachable!() },
+                    None,
+                    None,
+                    None,
+                    None,
+                    conventions,
+                    |_, _| CellFormats::new(),
+                )
+                .unwrap();
+                let clip = frame.commands.iter().find_map(|command| match command {
+                    DrawCmd::Text { text, clip, .. } if &**text == long => Some(*clip),
+                    _ => None,
+                });
+                assert_eq!(clip.unwrap().w, dc * columns, "{code}");
+            }
+        }
     }
 
     #[test]

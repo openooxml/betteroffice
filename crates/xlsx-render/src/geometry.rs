@@ -1920,6 +1920,17 @@ mod tests {
     }
 
     #[test]
+    fn print_custom_rows_without_a_number_follow_the_previous_row() {
+        let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="15"/><sheetData><row/><row ht="24" customHeight="1"/><row r="7"/><row ht="24" customHeight="1"/></sheetData></worksheet>"#;
+        let parsed = xlsx_parse::parse_workbook_with_owned_package(synthetic_print_parts(
+            "Calibri", 11.0, sheet_xml,
+        ))
+        .unwrap();
+        let (_, rows) = parsed.package.source_print_custom_rows(0).unwrap();
+        assert_eq!(rows.into_iter().collect::<Vec<_>>(), [1, 7]);
+    }
+
+    #[test]
     fn print_shrinks_stored_ht_when_calibri_default_is_above_natural() {
         let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr defaultRowHeight="15"/><sheetData><row r="1" ht="15" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" ht="24" customHeight="1"><c r="A2"><v>2</v></c></row></sheetData></worksheet>"#;
         let parsed = xlsx_parse::parse_workbook_with_owned_package(synthetic_print_parts(

@@ -389,7 +389,7 @@ impl DeckSession {
             required_map(&txn, COMMENTS)?
         };
         self.automatic_undo_barrier();
-        let comment_id = self.next_id("comment");
+        let comment_id = self.next_free_id("comment", &comments, &self.doc.transact());
         let mut txn = self.transact_for(context);
         let entry = comments.insert(&mut txn, comment_id.as_str(), MapPrelim::default());
         entry.insert(&mut txn, "id", comment_id.as_str());
@@ -437,7 +437,7 @@ impl DeckSession {
             (comments, slide_id)
         };
         self.automatic_undo_barrier();
-        let reply_id = self.next_id("comment");
+        let reply_id = self.next_free_id("comment", &comments, &self.doc.transact());
         let mut txn = self.transact_for(context);
         let entry = comments.insert(&mut txn, reply_id.as_str(), MapPrelim::default());
         entry.insert(&mut txn, "id", reply_id.as_str());

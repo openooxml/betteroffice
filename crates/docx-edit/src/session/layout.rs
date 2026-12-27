@@ -1,6 +1,21 @@
 use super::{EditSessionCore, EngineError, EngineResult};
 
 impl EditSessionCore {
+    /// For our editors, no promise.
+    #[doc(hidden)]
+    pub fn refresh_page_numbers(&self) -> String {
+        self.on_stack(|| {
+            let _fonts = self.fonts.enter();
+            self.engine.refresh_page_numbers().to_string()
+        })
+    }
+
+    /// For our editors, no promise.
+    #[doc(hidden)]
+    pub fn is_in_contents(&self, story: &str, paragraph_id: &str) -> bool {
+        self.on_stack(|| self.engine.is_in_contents(story, paragraph_id))
+    }
+
     /// Measurement input JSON in, `ParagraphExtent` JSON out. Also records the
     /// paragraph's immutable width/font envelope under its stable block id, so
     /// a later resident edit re-measures only the changed block. Errors with

@@ -1,9 +1,11 @@
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use ooxml_drawingml::SymbolFont;
+use xlsx_model::numfmt::FormattedValue;
 use xlsx_model::styles::DifferentialFormat;
-use xlsx_model::{CellRef, CellValue, RichRun, SheetId};
+use xlsx_model::{Cell, CellRef, CellValue, RichRun, SheetId};
 use xlsx_render::{CellFormats, CellTextRuns};
 
 use super::Workbook;
@@ -13,7 +15,96 @@ thread_local! {
     static TEXT_RUN_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(crate) struct ExportText<'a> {
+    workbook: &'a Workbook,
+    fonts: OnceCell<HashMap<u32, SymbolFont>>,
+    /// `None` when the source package cannot be read.
+    has_runs: OnceCell<Option<bool>>,
+    rich_texts: OnceCell<HashSet<String>>,
+}
+
+impl ExportText<'_> {
+    pub(crate) fn symbol_text(
+        &self,
+        sheet: SheetId,
+        at: CellRef,
+        cell: &Cell,
+        formatted: &FormattedValue,
+    ) -> Option<String> {
+        let CellValue::Text { value } = &cell.value else {
+            return None;
+        };
+        let has_runs = || {
+            *self.has_runs.get_or_init(|| {
+                let source = self.workbook.source_package.as_ref();
+                source.map_or(Some(false), |source| {
+                    Some(source.materialize().ok()?.holds_text_runs())
+                })
+            })
+        };
+        let check_runs = cell.formula.is_none() && has_runs()?;
+        let styles = &self.workbook.model.styles;
+        let fonts = self.fonts.get_or_init(|| {
+            styles
+                .fonts
+                .iter()
+                .enumerate()
+                .filter_map(|(id, font)| {
+                    Some((id as u32, SymbolFont::named(font.name.as_deref()?)?))
+                })
+                .collect()
+        });
+        let face = if fonts.is_empty() {
+            None
+        } else {
+            styles
+                .xf(cell.style.unwrap_or(0))
+                .and_then(|xf| fonts.get(&xf.font?).copied())
+        };
+        if (face.is_none() && !check_runs)
+            || !formatted.layout.is_empty()
+            || formatted.text != *value
+        {
+            return None;
+        }
+        if !check_runs
+            || self.workbook.is_new_plain_text(sheet, at)
+            || !self
+                .workbook
+                .source_text_may_be_rich(sheet, at, cell, &self.rich_texts)
+        {
+            return Some(face?.export_text(value)?.text);
+        }
+        let runs = self.workbook.matching_text_runs(sheet, at, true)?;
+        let mut shown = String::new();
+        let mut from = 0;
+        for run in runs.iter().filter(|run| run.start < run.end) {
+            let font = run.style.name.as_deref().map_or(face, SymbolFont::named);
+            let (start, end) = (run.start as usize, run.end as usize);
+            if let Some(symbol) = font.and_then(|font| font.export_text(&value[start..end])) {
+                shown.push_str(&value[from..start]);
+                shown.push_str(&symbol.text);
+                from = end;
+            }
+        }
+        if from == 0 {
+            return None;
+        }
+        shown.push_str(&value[from..]);
+        Some(shown)
+    }
+}
+
 impl Workbook {
+    pub(crate) fn export_text(&self) -> ExportText<'_> {
+        ExportText {
+            workbook: self,
+            fonts: OnceCell::new(),
+            has_runs: OnceCell::new(),
+            rich_texts: OnceCell::new(),
+        }
+    }
+
     /// Whether [`Self::painted_text_runs`] can find runs in any cell: the
     /// session keeps source runs and the parsed source holds a string with
     /// runs. A display list built without it takes no runs lookup at all.
@@ -80,12 +171,23 @@ impl Workbook {
     /// Source runs in UTF-8 bytes; unavailable after content writes, including undo.
     /// No-op inputs retain runs. Collaborative and recovered sessions return `None`.
     pub fn cell_text_runs(&self, sheet: SheetId, cell: CellRef) -> Option<&[RichRun]> {
+        self.matching_text_runs(sheet, cell, false)
+    }
+
+    fn matching_text_runs(
+        &self,
+        sheet: SheetId,
+        cell: CellRef,
+        include_rewritten: bool,
+    ) -> Option<&[RichRun]> {
         if self.is_collaborative() {
             return None;
         }
         let invalidated = self.invalidated_text_sources.as_ref()?;
         let (source_sheet, source_cell) = self.text_source_cell(sheet, cell)?;
-        if invalidated.contains(&(source_sheet, source_cell.row, source_cell.col)) {
+        if !include_rewritten
+            && invalidated.contains(&(source_sheet, source_cell.row, source_cell.col))
+        {
             return None;
         }
         let current = self.model.sheets.get(sheet.0 as usize)?.cell(cell)?;
@@ -125,11 +227,27 @@ impl Workbook {
         &self,
         sheet: SheetId,
         cell: CellRef,
+        current: &Cell,
         rich_texts: &OnceCell<HashSet<String>>,
     ) -> bool {
-        let Some(current) = self.model.sheet(sheet).and_then(|cells| cells.cell(cell)) else {
-            return false;
-        };
+        let rewritten = self
+            .text_source_cell(sheet, cell)
+            .is_some_and(|(source, at)| {
+                self.invalidated_text_sources
+                    .as_ref()
+                    .is_some_and(|invalidated| invalidated.contains(&(source, at.row, at.col)))
+            });
+        (!rewritten || self.is_collaborative())
+            && self.source_text_may_be_rich(sheet, cell, current, rich_texts)
+    }
+
+    fn source_text_may_be_rich(
+        &self,
+        sheet: SheetId,
+        cell: CellRef,
+        current: &Cell,
+        rich_texts: &OnceCell<HashSet<String>>,
+    ) -> bool {
         let CellValue::Text { value } = &current.value else {
             return false;
         };
@@ -140,14 +258,6 @@ impl Workbook {
             return false;
         };
         let source_cell = self.text_source_cell(sheet, cell).map(|(_, at)| at);
-        let rewritten = source_cell.is_some_and(|at| {
-            self.invalidated_text_sources
-                .as_ref()
-                .is_some_and(|invalidated| invalidated.contains(&(source_sheet, at.row, at.col)))
-        });
-        if rewritten && !self.is_collaborative() {
-            return false;
-        }
         let Some(source) = self.source_package.as_ref() else {
             return false;
         };
@@ -200,6 +310,15 @@ impl Workbook {
         }
     }
 
+    /// Whether `cell` was added to a source sheet without one of its strings.
+    fn is_new_plain_text(&self, sheet: SheetId, cell: CellRef) -> bool {
+        let index = sheet.0 as usize;
+        let strings = self.preserved.shared_string_cells.get(index);
+        matches!(self.preserved.axes.get(index), Some(Some(_)))
+            && self.text_source_cell(sheet, cell).is_none()
+            && strings.is_none_or(|cells| !cells.contains_key(&(cell.row, cell.col)))
+    }
+
     fn text_source_cell(&self, sheet: SheetId, cell: CellRef) -> Option<(usize, CellRef)> {
         let index = sheet.0 as usize;
         let source_sheet = (*self.preserved.origins.get(index)?)?;
@@ -225,6 +344,26 @@ mod paint_tests {
             .find(|(path, _)| path == "xl/sharedStrings.xml")
             .unwrap();
         *strings = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3"><si><t>Alpha</t></si><si><t>Alpha rich</t></si><si><t>Beta</t></si></sst>"#.as_bytes().to_vec();
+        ooxml_opc::rezip_parts(&parts).unwrap()
+    }
+
+    /// Sheet 1 whose first row is `row`, with a bold run in shared string 0.
+    /// Model-only regeneration of that sheet writes every run as plain text.
+    pub(super) fn rich_bytes(row: &str) -> Vec<u8> {
+        let mut parts = ooxml_opc::unzip_parts(&workbook_bytes()).unwrap();
+        let (_, sheet) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
+            .unwrap();
+        let xml = String::from_utf8(std::mem::take(sheet)).unwrap();
+        let start = xml.find("<sheetData>").unwrap() + "<sheetData>".len();
+        let end = xml.find("</sheetData>").unwrap();
+        *sheet = format!("{}{row}{}", &xml[..start], &xml[end..]).into_bytes();
+        let (_, strings) = parts
+            .iter_mut()
+            .find(|(path, _)| path == "xl/sharedStrings.xml")
+            .unwrap();
+        *strings = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3"><si><r><rPr><b/></rPr><t>Alpha</t></r><r><t xml:space="preserve"> rich</t></r></si><si><t>Alpha rich</t></si><si><t>Beta</t></si></sst>"#.as_bytes().to_vec();
         ooxml_opc::rezip_parts(&parts).unwrap()
     }
 
@@ -282,34 +421,36 @@ mod paint_tests {
         let rich = frame_lookups(&workbook_bytes());
         assert!(rich.iter().all(|&count| count > 0), "{rich:?}");
     }
+
+    #[test]
+    fn a_guard_accepts_exported_symbols_while_the_source_is_unparsed() {
+        let row = r#"<row r="1"><c r="A1" t="inlineStr"><is><r><rPr><rFont val="Symbol"/></rPr><t>a</t></r></is></c></row>"#;
+        let mut workbook = Workbook::open(&rich_bytes(row)).unwrap();
+        for (text, accepted) in [("a", true), ("b", false), ("α", true)] {
+            workbook.defer_source_package_for_test().unwrap();
+            let request = serde_json::from_value(serde_json::json!({
+                "expectVersion": workbook.version(),
+                "steps": [{
+                    "op": "setCellInputs",
+                    "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "A1"}},
+                    "inputs": [["new"]],
+                    "expect": {"cells": [[{"displayText": text}]]}
+                }]
+            }))
+            .unwrap();
+            let outcome = workbook.validate_edits(&request).unwrap();
+            assert_eq!(outcome.is_ok(), accepted, "{text}");
+        }
+    }
 }
 
 #[cfg(all(test, feature = "unstable-track-moves"))]
 mod tests {
+    use super::paint_tests::rich_bytes;
     use super::*;
     use crate::Error;
-    use crate::workbook::edit_tests::{options, r, workbook_bytes};
+    use crate::workbook::edit_tests::{options, r};
     use xlsx_ops::Op;
-
-    /// Sheet 1 whose first row is `row`, with a bold run in shared string 0.
-    /// Model-only regeneration of that sheet writes every run as plain text.
-    fn rich_bytes(row: &str) -> Vec<u8> {
-        let mut parts = ooxml_opc::unzip_parts(&workbook_bytes()).unwrap();
-        let (_, sheet) = parts
-            .iter_mut()
-            .find(|(path, _)| path == "xl/worksheets/sheet1.xml")
-            .unwrap();
-        let xml = String::from_utf8(std::mem::take(sheet)).unwrap();
-        let start = xml.find("<sheetData>").unwrap() + "<sheetData>".len();
-        let end = xml.find("</sheetData>").unwrap();
-        *sheet = format!("{}{row}{}", &xml[..start], &xml[end..]).into_bytes();
-        let (_, strings) = parts
-            .iter_mut()
-            .find(|(path, _)| path == "xl/sharedStrings.xml")
-            .unwrap();
-        *strings = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3"><si><r><rPr><b/></rPr><t>Alpha</t></r><r><t xml:space="preserve"> rich</t></r></si><si><t>Alpha rich</t></si><si><t>Beta</t></si></sst>"#.as_bytes().to_vec();
-        ooxml_opc::rezip_parts(&parts).unwrap()
-    }
 
     /// A1 is shared string 0, D1 an inline italic run: a move of B before D
     /// leaves D1 where it is.

@@ -3,15 +3,15 @@ import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../../
 import { Suspense, lazy, useCallback, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement, type Ref, type RefObject } from 'react';
 import { effectiveZoom } from '@betteroffice/docx/layout/render';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
-import type { DocxClipboardFragment, DocxCommandSelection } from '@betteroffice/docx/yrs';
+import { clipboardFragmentHasPictures, type DocxClipboardFragment, type DocxCommandSelection } from '@betteroffice/docx/yrs';
 import { scrollIntoViewDelta, scrollViewport } from '../internals/viewportBand';
-import { parseClipboardHtml } from '../internals/clipboardHtml';
+import { clipboardContent, clipboardHasImageFile } from '../internals/clipboardHtml';
 import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFragment } from '../pasteOptions/pasteText';
 import { mergeFormattingFragment, type PasteFormattingOption } from '../pasteOptions/clipboardFragmentTransforms';
 import { beginComposition, updateComposition, endComposition, type PeerlessCompositionEndResult, type PeerlessCompositionState } from './composition';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
-import { admitInputIntents, admitIntent, appliedTicket, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut } from './inputAdmission';
-import { normalizeInputEvent, selectsAll, type PeerlessInputEvent, type PeerlessInputEventState } from './inputEvents';
+import { admitDeferredPaste, admitInputIntents, admitIntent, appliedTicket, submitFormattingIntent, type PeerlessAdmissionResult, type PeerlessInputAdmission, type PeerlessQueuedCut, type PeerlessQueuedPaste } from './inputAdmission';
+import { normalizeInputEvent, pasteTextIntents, selectsAll, type PeerlessInputEvent, type PeerlessInputEventState } from './inputEvents';
 import type { PeerlessViewStore } from './viewStore';
 import { useTranslation } from '../../../i18n';
 import { usePasteOptions } from '../pasteOptions/usePasteOptions';
@@ -19,12 +19,13 @@ import { usePasteOptions } from '../pasteOptions/usePasteOptions';
 const LazyPasteOptionsControl = lazy(() => import('../pasteOptions/PasteOptionsControl'));
 
 /** @internal Records a submitted fragment paste so Paste Options can offer it once the worker applied that paste. */
-export type PeerlessPasteRecorder = (fragment: DocxClipboardFragment, submission: PeerlessAdmissionResult) => void;
+export type PeerlessPasteRecorder = (fragment: DocxClipboardFragment, submission: PeerlessAdmissionResult, pastedAs?: PasteFormattingOption) => void;
 
 type PastePoint = DocxCommandSelection['focus'];
 
 type PasteRecord = {
   fragment: DocxClipboardFragment;
+  pastedAs?: PasteFormattingOption;
   offered: readonly PasteFormattingOption[];
   ticket: CommandTicket | null;
   end: PastePoint | null;
@@ -61,7 +62,8 @@ export interface PeerlessInputProps {
   onRecoverableText?(text: string): void;
   /** Fills `data` synchronously when the selection's clipboard payload is ready. */
   onClipboard?(cut: boolean, data?: DataTransfer | null, queuedCut?: PeerlessQueuedCut): Promise<void>;
-  onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number): boolean;
+  onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number, queuedPaste?: PeerlessQueuedPaste, onSuggestionRefused?: (message: string) => void): boolean;
+  onPasteRefused?(message?: string): void;
   pasteOptions?: boolean;
   onPasteOptionsLiveChange?(dismiss: (() => void) | null): void;
   onReplacePasteFragment?(fragment: DocxClipboardFragment, selection: DocxCommandSelection, variant?: 'plain' | 'merge'): PeerlessAdmissionResult | false;
@@ -207,7 +209,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
   });
   const pasteOptionsRef = useRef(pasteOptions);
   pasteOptionsRef.current = pasteOptions;
-  const recordPaste = useCallback<PeerlessPasteRecorder>((fragment, submission) => {
+  const recordPaste = useCallback<PeerlessPasteRecorder>((fragment, submission, pastedAs) => {
     pasteOptionsRef.current.dismiss();
     if (callbacks.current.pasteOptions === false) return;
     if (viewStore.getRecovering?.() === true) return;
@@ -215,7 +217,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
     const offered = pasteOptionsOffered(fragment);
     if (offered.length === 0) return;
     awaitPaste({
-      fragment: structuredClone(fragment), offered, ticket: null, end: null,
+      fragment: structuredClone(fragment), pastedAs, offered, ticket: null, end: null,
       version: view.version, incarnation: view.identity.incarnation, reveal: 'show',
       landed: null, queued: null, waiting: null, composition: null,
     }, submission);
@@ -303,7 +305,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       const caret = caretPoint(state.workerSelection);
       if (shown?.end && caret && samePoint(caret, shown.end) && state.version === shown.version) {
         const anchorPos = { left: (bounds?.left ?? 0) + focus.x * zoom + 6, top: top + height + 4 };
-        if (shown.reveal === 'show') pasteOptionsRef.current.show(anchorPos, shown.offered);
+        if (shown.reveal === 'show') pasteOptionsRef.current.show(anchorPos, shown.offered, shown.pastedAs);
         else if (shown.reveal === 'anchor' || pasteOptionsRef.current.visible) pasteOptionsRef.current.setAnchor(anchorPos);
         shown.reveal = null;
       }
@@ -543,22 +545,46 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       clearEscape();
       pasteOptionsRef.current.dismiss();
       if (state.composing) return;
+      const prevented = event.defaultPrevented;
       event.preventDefault();
       const gesture = takeClipboardGesture(element);
       if (gesture === 'ignore') return;
       active = { id: ++nextEventId, phase: 'start', inputType: 'insertFromPaste', keyboard: false };
-      const html = gesture === 'plain' ? '' : event.clipboardData?.getData('text/html') ?? '';
-      if (html) {
-        const fragment = parseClipboardHtml(html, { formatted: true });
-        if (fragment && callbacks.current.onPasteFragment?.(fragment, event.timeStamp) === true) {
-          element.value = '';
-          return;
-        }
-      }
-      dispatch({ source: 'paste', eventId: active.id, inputTime: event.timeStamp,
-        text: event.clipboardData?.getData('text/plain') ?? '',
-      }, event);
+      const eventId = active.id;
       element.value = '';
+      const content = gesture === 'plain' ? null : clipboardContent(event.clipboardData, prevented, true);
+      const picture = content instanceof Promise;
+      let reason: string | undefined;
+      const submit = (fragment: DocxClipboardFragment | null, queued?: PeerlessQueuedPaste) =>
+        fragment && callbacks.current.onPasteFragment?.(fragment, event.timeStamp, queued, message => { reason = message; });
+      if (!picture && submit(content)) return;
+      const text = event.clipboardData?.getData('text/plain') ?? '';
+      const report = !text && !prevented && gesture !== 'plain' && !isReadOnly() &&
+        (picture || clipboardFragmentHasPictures(content) || clipboardHasImageFile(event.clipboardData));
+      if (!picture || isReadOnly() || !callbacks.current.onPasteFragment) {
+        if (report) callbacks.current.onPasteRefused?.(reason);
+        dispatch({ source: 'paste', eventId, inputTime: event.timeStamp, text }, event);
+        return;
+      }
+      const identity = { ...viewStore.getSnapshot().identity };
+      const fallbackIntents = pasteTextIntents(text);
+      state = { ...state, lastHandledEventId: eventId, trailingCompositionText: null };
+      admitDeferredPaste(admission, {
+        inputTime: event.timeStamp,
+        isCurrent: () => {
+          const current = viewStore.getSnapshot().identity;
+          return mounted && !viewStore.getRecovering?.() &&
+            current.session === identity.session && current.epoch === identity.epoch &&
+            current.incarnation === identity.incarnation;
+        },
+        resolve: async (queuedPaste) => {
+          const fragment = await content;
+          if (!queuedPaste.isCurrent()) return [];
+          if (submit(fragment, queuedPaste)) return [];
+          if (report) callbacks.current.onPasteRefused?.(reason);
+          return fallbackIntents;
+        },
+      });
     };
     const compositionstart = (event: CompositionEvent) => {
       clearEscape();

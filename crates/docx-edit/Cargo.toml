@@ -17,6 +17,9 @@ name = "docx_edit"
 # native unit tests and in-workspace crate consumers unchanged.
 crate-type = ["cdylib", "rlib"]
 
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz"]
+
 [features]
 base-latin = ["docx-layout/base-latin"]
 # The JS/wasm session boundary (src/wasm.rs). Off by default so native builds
@@ -34,6 +37,7 @@ tiff = ["docx-parse/tiff"]
 metafile = ["docx-parse/metafile"]
 
 [dependencies]
+base64 = "0.22"
 betteroffice-fonts = { workspace = true, optional = true, features = ["woff2"] }
 # 0.27.3 is the newest crates.io release. The repository's minimumReleaseAge is a Bun/npm
 # policy; there is no Cargo deny/release-age policy, and the existing lockfile already pins it.
@@ -47,7 +51,7 @@ ooxml-drawingml = { workspace = true, features = ["chart"] }
 ooxml-opc.workspace = true
 ooxml-text.workspace = true
 ryu-js = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 yrs = "0.27.3"

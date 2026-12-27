@@ -139,7 +139,7 @@ workbook's date system reaches the evaluator as `EvalContext::date_system`, and
 | `MATCH(value, area, [type])` | Types 1 (default, ascending), 0 (exact), -1 (descending). |
 | `INDEX(area, row, [col])` | Single-row/column areas accept one index; out of range → `#REF!`. |
 | `OFFSET(reference, rows, cols, [height], [width])` | Returns a reference, so it feeds the area-taking functions. Sizes default to the reference's own; a negative size extends back from the shifted corner; a zero size or a rectangle off the sheet → `#REF!`. A multi-cell result in scalar context is `#VALUE!` (see below). |
-| `XLOOKUP(value, lookup, return, [if_not_found], …)` | Scalar: exact, forward. Array evaluation: exact, approximate or wildcard, either direction. |
+| `XLOOKUP(value, lookup, return, [if_not_found], [match_mode], [search_mode])` | Exact, next smaller, next larger or wildcard, from the first or the last value. The binary search modes read every value, so unsorted data is found too. |
 | `CHOOSE(index, …)` | Only the chosen argument is evaluated. |
 | `TRANSPOSE(array)` | Swaps rows and columns of an array or range; blanks transpose to `0`. |
 | `ROW` / `COLUMN([ref])` | The reference's top-left position; with no reference, the calling cell's own. |

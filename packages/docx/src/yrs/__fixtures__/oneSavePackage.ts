@@ -78,9 +78,8 @@ function drawing(id: number, name: string, uri: string, graphic: string): string
 }
 
 function move(kind: 'moveFrom' | 'moveTo', rangeId: number, revisionId: number): string {
-  const text = kind === 'moveFrom' ? 'delText' : 't';
   const revision = `w:author="Author" w:date="${DATE}"`;
-  return `<w:${kind}RangeStart w:id="${rangeId}" ${revision} w:name="Moved"/><w:${kind} w:id="${revisionId}" ${revision}><w:r><w:${text}>Moved text</w:${text}></w:r></w:${kind}><w:${kind}RangeEnd w:id="${rangeId}"/>`;
+  return `<w:${kind}RangeStart w:id="${rangeId}" ${revision} w:name="Moved"/><w:${kind} w:id="${revisionId}" ${revision}><w:r><w:t>Moved text</w:t></w:r></w:${kind}><w:${kind}RangeEnd w:id="${rangeId}"/>`;
 }
 
 function notes(kind: 'footnote' | 'endnote', id: number, text: string): string {

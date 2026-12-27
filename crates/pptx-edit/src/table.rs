@@ -468,7 +468,16 @@ impl DeckSession {
             .table_structure
             .as_ref()
             .map_or("source", |structure| structure.generation.as_str());
-        let generation = self.next_id("table");
+        let generation = loop {
+            let id = self.next_id("table");
+            let txn = self.doc.transact();
+            let cell = |i: usize| stories.contains_key(&txn, &format!("cell:{id}:{i}"));
+            if !target.contains_key(&txn, &format!("tableEdit:{id}"))
+                && !(0..copies.len()).any(cell)
+            {
+                break id;
+            }
+        };
         sources.generation.clone_from(&generation);
         let ids: Vec<_> = (0..copies.len())
             .map(|i| {
@@ -516,6 +525,9 @@ impl DeckSession {
                     let old = map_string(&marker, &txn, PARA_ID).unwrap_or_default();
                     let suffix = old.strip_prefix(&prefix).unwrap_or(&old);
                     marker.insert(&mut txn, PARA_ID, format!("para:{key}:{suffix}"));
+                    if text.is_some() {
+                        marker.remove(&mut txn, crate::links::EMPTY_FIELDS);
+                    }
                     if text.is_some()
                         && let Some(run) = snapshot.paragraphs[paragraph_index].runs.first()
                     {
@@ -570,6 +582,7 @@ impl DeckSession {
                         false,
                         donor_east_asian.as_deref(),
                     );
+                    crate::story::set_link(&story, &mut txn, 0, text, None);
                 }
                 let snapshot = snapshot_story(&story, &txn, key)?;
                 new_cell_refs.push(project_paragraph_id(

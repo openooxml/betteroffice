@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
+use ooxml_drawingml::{GeometryPathCommand, connector_geometry_for_rendering};
 use pptx_edit::{
-    DeckSession, EditCtx, LineDraft, LineEnd, ProposalChangeKind, ProposalEdit, ProposalRequest,
-    ShapePoint, ShapeRect, ShapeSnapshot, ShapeStroke,
+    ConnectorSide, DeckSession, EditCtx, EditError, LineDraft, LineEnd, ProposalChangeKind,
+    ProposalEdit, ProposalRequest, ShapePoint, ShapeRect, ShapeSnapshot, ShapeStroke,
 };
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
 const SOURCE: &[u8] = include_bytes!("fixtures/deck-schema-v2-connectors.pptx");
+const NESTED: &[u8] = include_bytes!("fixtures/deck-schema-v2-nested-connectors.pptx");
+const START: &str = r#"<a:stCxn id="2" idx="1"/>"#;
+const END: &str = r#"<a:endCxn id="4" idx="2"/>"#;
 const V2_UPDATE: &[u8] = include_bytes!("fixtures/deck-schema-v2-connectors.update.bin");
 const V2_MOVED_UPDATE: &[u8] =
     include_bytes!("fixtures/deck-schema-v2-connectors-moved.update.bin");
@@ -22,6 +26,12 @@ fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
 
 fn slide_xml(bytes: &[u8]) -> String {
     String::from_utf8(parts(bytes).remove(SLIDE).unwrap()).unwrap()
+}
+
+fn with_slide(xml: String) -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(SOURCE).unwrap();
+    parts.iter_mut().find(|(path, _)| path == SLIDE).unwrap().1 = xml.into_bytes();
+    ooxml_opc::rezip_parts(&parts).unwrap()
 }
 
 fn element<'a>(xml: &'a str, open: &str, close: &str) -> &'a str {
@@ -105,6 +115,258 @@ fn a_connector_edit_keeps_its_joins() {
 }
 
 #[test]
+fn deleting_either_target_detaches_only_its_end_and_undo_restores_it() {
+    let source = slide_xml(SOURCE);
+    for (name, end) in [("Before", START), ("After", END)] {
+        let session = DeckSession::open(SOURCE, 41).unwrap();
+        let (slide, target) = shape_named(&session, name);
+        session
+            .remove_shape(&context(), &slide, &target.id)
+            .unwrap();
+        let saved = slide_xml(&session.save().unwrap());
+        assert_eq!(connector(&saved), connector(&source).replace(end, ""));
+        assert!(session.undo());
+        assert_eq!(slide_xml(&session.save().unwrap()), source);
+        assert!(session.redo());
+        assert_eq!(slide_xml(&session.save().unwrap()), saved);
+    }
+}
+
+#[test]
+fn detaching_preserves_locks_extensions_and_an_already_dangling_end() {
+    let start = "<a:stCxn idx='1' id='2' />";
+    let xml = slide_xml(SOURCE)
+        .replace(START, &format!("<a:cxnSpLocks noMove='1' />\n{start}"))
+        .replace(
+            END,
+            concat!(
+                "<a:endCxn idx='2' id='99' />",
+                "<a:extLst><a:ext uri='custom'><a:stCxn id='2' idx='9'/></a:ext></a:extLst>"
+            ),
+        );
+    let session = DeckSession::open(&with_slide(xml.clone()), 42).unwrap();
+    let (slide, target) = shape_named(&session, "Before");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(connector(&saved), connector(&xml).replace(start, ""));
+}
+
+#[test]
+fn deleting_a_group_detaches_the_surviving_connector_from_its_children() {
+    let session = DeckSession::open(NESTED, 43).unwrap();
+    let (slide, group) = shape_named(&session, "Outer");
+    session.remove_shape(&context(), &slide, &group.id).unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    let source = slide_xml(NESTED);
+    let outside = connector(source.rsplit_once("</p:grpSp>").unwrap().1);
+    assert!(outside.contains(START) && outside.contains(END));
+    assert_eq!(saved.matches("<p:cxnSp>").count(), 1);
+    assert_eq!(
+        connector(&saved),
+        outside.replace(START, "").replace(END, "")
+    );
+}
+
+#[test]
+fn removing_one_group_child_in_the_writer_detaches_connectors_at_every_depth() {
+    use pptx_parse::{DeckWrite, ShapePatch, ShapeWrite, SlideWrite, write_pptx_with_edits};
+
+    let keep = |source_index| ShapeWrite::Keep { source_index };
+    let deck = DeckWrite {
+        slides: vec![SlideWrite::Patch {
+            part_path: SLIDE.to_owned(),
+            shapes: vec![
+                ShapeWrite::Patch {
+                    source_index: 0,
+                    patch: Box::new(ShapePatch {
+                        children: vec![keep(1), keep(2), keep(3)],
+                        ..ShapePatch::default()
+                    }),
+                },
+                keep(1),
+            ],
+            background: None,
+            layout_part_path: None,
+        }],
+        comments: None,
+        notes: None,
+    };
+    let package = pptx_parse::parse_pptx(NESTED).unwrap();
+    let saved = slide_xml(&write_pptx_with_edits(&package, &deck).unwrap());
+    let source = slide_xml(NESTED);
+    assert_eq!(source.matches(START).count(), 3);
+    assert_eq!(
+        saved,
+        source.replace(shape(&source, 2), "").replace(START, "")
+    );
+}
+
+#[test]
+fn deleting_a_target_detaches_both_ends_in_each_alternate_copy() {
+    let xml = slide_xml(SOURCE);
+    let line = connector(&xml).replace(END, r#"<a:endCxn id="2" idx="2"/>"#);
+    let twins = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="x" xmlns:x="urn:x">{line}</mc:Choice><mc:Fallback>{line}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let source = with_slide(xml.replace(connector(&xml), &twins));
+    let session = DeckSession::open(&source, 44).unwrap();
+    let (slide, target) = shape_named(&session, "Before");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(saved.matches("<p:cxnSp>").count(), 2);
+    assert!(!saved.contains("stCxn"));
+    assert!(!saved.contains("endCxn"));
+}
+
+#[test]
+fn deleting_one_target_in_a_shared_fallback_keeps_the_other_attached() {
+    let xml = slide_xml(SOURCE);
+    let before = shape(&xml, 2);
+    let after = shape(&xml, 4);
+    let wrapper = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback>{before}{after}</mc:Fallback></mc:AlternateContent>"#
+    );
+    let source = with_slide(xml.replace(after, "").replace(before, &wrapper));
+    let session = DeckSession::open(&source, 53).unwrap();
+    let (slide, target) = shape_named(&session, "Before");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    assert_eq!(shape(&saved, 4), after);
+    assert_eq!(connector(&saved), connector(&xml).replace(START, ""));
+}
+
+#[test]
+fn a_legacy_session_detaches_an_unmodeled_connector() {
+    let session = DeckSession::open_from_update_with_source(V2_UPDATE, SOURCE, 45).unwrap();
+    let (slide, target) = shape_named(&session, "After");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let saved = slide_xml(&session.save().unwrap());
+    let source = slide_xml(SOURCE);
+    assert_eq!(connector(&saved), connector(&source).replace(END, ""));
+}
+
+#[test]
+fn a_concurrent_stroke_edit_survives_detachment_and_local_undo() {
+    let left = DeckSession::open(SOURCE, 46).unwrap();
+    let right = DeckSession::open(SOURCE, 47).unwrap();
+    let base = left.encode_state_vector_v1();
+    let (slide, target) = shape_named(&left, "Before");
+    let (_, line) = shape_named(&right, "Straight Arrow Connector 2");
+    left.remove_shape(&context(), &slide, &target.id).unwrap();
+    right
+        .set_shape_stroke(
+            &context(),
+            &slide,
+            &line.id,
+            &ShapeStroke {
+                color: Some("#0088FF".to_owned()),
+                ..ShapeStroke::default()
+            },
+        )
+        .unwrap();
+    let styled = slide_xml(&right.save().unwrap());
+    assert!(styled.contains("0088FF"));
+    let deletion = left.encode_diff_v1(&base).unwrap();
+    let stroke = right.encode_diff_v1(&base).unwrap();
+    left.apply_update_v1(&stroke).unwrap();
+    right.apply_update_v1(&deletion).unwrap();
+    let saved = slide_xml(&left.save().unwrap());
+    assert_eq!(saved, slide_xml(&right.save().unwrap()));
+    assert_eq!(connector(&saved), connector(&styled).replace(START, ""));
+    assert!(left.undo());
+    let restored = slide_xml(&left.save().unwrap());
+    assert_eq!(connector(&restored), connector(&styled));
+}
+
+#[test]
+fn copies_detach_independently_and_inherit_prior_deletions() {
+    let session = DeckSession::open(SOURCE, 48).unwrap();
+    let ctx = context();
+    let (slide, target) = shape_named(&session, "Before");
+    session.duplicate_slide(&ctx, &slide, 1).unwrap();
+    let copy = &session.snapshot().unwrap().slides[1];
+    session
+        .remove_shape(&ctx, &copy.id, &copy.shapes[2].id)
+        .unwrap();
+    let saved = session.save().unwrap();
+    assert_eq!(slide_xml(&saved), slide_xml(SOURCE));
+    session.remove_shape(&ctx, &slide, &target.id).unwrap();
+    session.duplicate_slide(&ctx, &slide, 2).unwrap();
+    let saved = parts(&session.save().unwrap());
+    let source = slide_xml(SOURCE);
+    for (part, end) in [
+        (SLIDE, START),
+        ("ppt/slides/slide2.xml", END),
+        ("ppt/slides/slide3.xml", START),
+    ] {
+        let xml = std::str::from_utf8(&saved[part]).unwrap();
+        assert_eq!(connector(xml), connector(&source).replace(end, ""));
+    }
+}
+
+#[test]
+fn reusing_a_deleted_id_after_reopening_cannot_reconnect_the_line() {
+    let session = DeckSession::open(SOURCE, 49).unwrap();
+    let (slide, target) = shape_named(&session, "After");
+    session
+        .remove_shape(&context(), &slide, &target.id)
+        .unwrap();
+    let reopened = DeckSession::open(&session.save().unwrap(), 50).unwrap();
+    for (deck, expected_id) in [(&reopened, 4), (&session, 5)] {
+        deck.add_line(
+            &context(),
+            &slide,
+            &LineDraft {
+                name: "Replacement".to_owned(),
+                to: ShapePoint { x: 200_000, y: 0 },
+                ..LineDraft::default()
+            },
+        )
+        .unwrap();
+        let saved = slide_xml(&deck.save().unwrap());
+        assert!(saved.contains(&format!(
+            r#"<p:cNvPr id="{expected_id}" name="Replacement"/>"#
+        )));
+        assert!(saved.contains("<p:cNvCxnSpPr/>"));
+        assert!(!saved.contains("endCxn"));
+    }
+}
+
+#[test]
+fn deleting_the_target_and_connector_keeps_both_out_of_the_file() {
+    let session = DeckSession::open(SOURCE, 51).unwrap();
+    let slide = &session.snapshot().unwrap().slides[0];
+    for shape in &slide.shapes[..2] {
+        session
+            .remove_shape(&context(), &slide.id, &shape.id)
+            .unwrap();
+    }
+    let saved = slide_xml(&session.save().unwrap());
+    assert!(!saved.contains("Before"));
+    assert!(!saved.contains("cxnSp"));
+    assert_eq!(shape(&saved, 4), shape(&slide_xml(SOURCE), 4));
+}
+
+#[test]
+fn the_editor_cannot_delete_a_group_child_directly() {
+    let session = DeckSession::open(NESTED, 52).unwrap();
+    let (slide, group) = shape_named(&session, "Outer");
+    assert!(matches!(
+        session.remove_shape(&context(), &slide, &group.children[0].id),
+        Err(EditError::ShapeNotFound(_))
+    ));
+    assert_eq!(slide_xml(&session.save().unwrap()), slide_xml(NESTED));
+}
+
+#[test]
 fn an_untouched_pre_connector_update_saves_its_source_byte_for_byte() {
     let session = DeckSession::open_from_update_with_source(V2_UPDATE, SOURCE, 23).unwrap();
     assert_eq!(slide_xml(&session.save().unwrap()), slide_xml(SOURCE));
@@ -154,7 +416,7 @@ fn a_pre_connector_update_keeps_numbering_shapes_without_the_connector() {
 
 #[test]
 fn legacy_nested_and_trailing_connectors_survive_save_and_child_edits() {
-    let source = include_bytes!("fixtures/deck-schema-v2-nested-connectors.pptx");
+    let source = NESTED;
     let update = include_bytes!("fixtures/deck-schema-v2-nested-connectors.update.bin");
     let session = DeckSession::open_from_update_with_source(update, source, 26).unwrap();
     assert_eq!(parts(&session.save().unwrap()), parts(source));
@@ -270,6 +532,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                             length: Some("lg".to_owned()),
                         }),
                     }),
+                    ..LineDraft::default()
                 },
             )
             .unwrap();
@@ -312,6 +575,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                 },
                 geometry: Some("bentConnector3".to_owned()),
                 stroke: None,
+                ..LineDraft::default()
             },
         )
         .unwrap();
@@ -360,6 +624,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                     to: ShapePoint { x: 100, y: 100 },
                     geometry: None,
                     stroke: None,
+                    ..LineDraft::default()
                 },
             )
             .is_err()
@@ -375,6 +640,7 @@ fn add_line_supports_all_directions_connectors_dashes_arrows_and_round_trips() {
                     to: ShapePoint { x: 100, y: 100 },
                     geometry: Some("rect".to_owned()),
                     stroke: None,
+                    ..LineDraft::default()
                 },
             )
             .is_err()
@@ -625,6 +891,7 @@ fn add_line_proposal_previews_accepts_and_undoes_with_refs() {
                             width_pt: Some(2.0),
                             ..ShapeStroke::default()
                         }),
+                        ..LineDraft::default()
                     },
                 },
                 ProposalEdit::SetShapeStroke {
@@ -697,6 +964,23 @@ fn line_draft_and_shape_point_reject_unknown_fields() {
         .unwrap_err()
         .to_string()
         .contains("unknown field `unknown`")
+    );
+    assert!(
+        serde_json::from_str::<LineDraft>(
+            r#"{"from":{"x":0,"y":0},"to":{"x":10,"y":10},"fromSide":"center"}"#
+        )
+        .is_err()
+    );
+    let parsed: LineDraft = serde_json::from_str(
+        r#"{"from":{"x":0,"y":0},"to":{"x":100,"y":200},"geometry":"bentConnector3","fromSide":"bottom","toSide":"top","detour":342900,"adjustValues":{"adj1":0.75}}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.from_side, Some(ConnectorSide::Bottom));
+    assert_eq!(parsed.to_side, Some(ConnectorSide::Top));
+    assert_eq!(parsed.detour, Some(342_900));
+    assert_eq!(
+        parsed.adjust_values,
+        Some(BTreeMap::from([("adj1".to_owned(), 0.75)]))
     );
 }
 
@@ -814,4 +1098,258 @@ fn clearing_existing_arrowheads_preserves_explicit_none_and_omitting_keeps_them(
     assert_eq!(after_dash.style.as_deref(), Some("dot"));
     assert_eq!(after_dash.head_end, Some(explicit_none()));
     assert_eq!(after_dash.tail_end, Some(explicit_none()));
+}
+
+const SIDES: [ConnectorSide; 4] = [
+    ConnectorSide::Top,
+    ConnectorSide::Right,
+    ConnectorSide::Bottom,
+    ConnectorSide::Left,
+];
+
+fn outward(side: ConnectorSide) -> [f64; 2] {
+    match side {
+        ConnectorSide::Top => [0.0, -1.0],
+        ConnectorSide::Right => [1.0, 0.0],
+        ConnectorSide::Bottom => [0.0, 1.0],
+        ConnectorSide::Left => [-1.0, 0.0],
+    }
+}
+
+fn slide_points(shape: &ShapeSnapshot) -> Vec<[f64; 2]> {
+    let adjustments = shape.adjust_values.clone().into_iter().collect();
+    let (sin, cos) = shape.rotation_deg.to_radians().sin_cos();
+    let [width, height] = [shape.width as f64, shape.height as f64];
+    connector_geometry_for_rendering(&shape.geometry, &adjustments)
+        .unwrap()
+        .into_iter()
+        .map(|command| {
+            let (GeometryPathCommand::Move { x, y } | GeometryPathCommand::Line { x, y }) = command
+            else {
+                panic!("{command:?}");
+            };
+            let dx = (x - 0.5) * width * if shape.flip_h { -1.0 } else { 1.0 };
+            let dy = (y - 0.5) * height * if shape.flip_v { -1.0 } else { 1.0 };
+            [
+                shape.x as f64 + width / 2.0 + dx * cos - dy * sin,
+                shape.y as f64 + height / 2.0 + dx * sin + dy * cos,
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn routed_connectors_leave_and_arrive_at_right_angles_to_their_sides() {
+    let session = DeckSession::open(SOURCE, 41).unwrap();
+    let slide_id = session.slide_ids().unwrap()[0].clone();
+    let from = ShapePoint {
+        x: 3_000_000,
+        y: 2_000_000,
+    };
+    let spans = [-900_001, -10, 0, 10, 900_001];
+    let mut routes = Vec::new();
+    for dx in spans {
+        for dy in spans.into_iter().filter(|dy| (dx, *dy) != (0, 0)) {
+            let to = ShapePoint {
+                x: from.x + dx,
+                y: from.y + dy,
+            };
+            for from_side in SIDES {
+                for to_side in SIDES {
+                    for detour in [None, Some(2_500)] {
+                        let name = format!("{dx} {dy} {from_side:?} {to_side:?} {detour:?}");
+                        session
+                            .add_line(
+                                &context(),
+                                &slide_id,
+                                &LineDraft {
+                                    name: name.clone(),
+                                    from,
+                                    to,
+                                    from_side: Some(from_side),
+                                    to_side: Some(to_side),
+                                    detour,
+                                    ..LineDraft::default()
+                                },
+                            )
+                            .unwrap();
+                        routes.push((name, to, from_side, to_side));
+                    }
+                }
+            }
+        }
+    }
+    let reopened = DeckSession::open(&session.save().unwrap(), 42).unwrap();
+    for deck in [&session, &reopened] {
+        let snapshot = deck.snapshot().unwrap();
+        for (name, to, from_side, to_side) in &routes {
+            let shape = snapshot.slides[0]
+                .shapes
+                .iter()
+                .find(|shape| shape.name == *name)
+                .unwrap();
+            let mut points = slide_points(shape);
+            for (point, end) in [(points[0], &from), (points[points.len() - 1], to)] {
+                assert!(
+                    (point[0] - end.x as f64).abs() <= 1_251.0
+                        && (point[1] - end.y as f64).abs() <= 1_251.0,
+                    "{name}: {points:?}"
+                );
+            }
+            points.dedup_by(|a, b| (a[0] - b[0]).abs() < 1.0 && (a[1] - b[1]).abs() < 1.0);
+            let directions: Vec<_> = points
+                .windows(2)
+                .map(|pair| [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]])
+                .collect();
+            for [dx, dy] in &directions {
+                assert!(dx.abs() < 1.0 || dy.abs() < 1.0, "{name}: {points:?}");
+            }
+            let along = |[dx, dy]: [f64; 2], side: ConnectorSide| {
+                let [x, y] = outward(side);
+                dx * x + dy * y
+            };
+            assert!(along(directions[0], *from_side) > 1.0, "{name}: {points:?}");
+            assert!(
+                along(directions[directions.len() - 1], *to_side) < -1.0,
+                "{name}: {points:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn routes_use_the_preset_with_the_bends_they_need() {
+    use ConnectorSide::{Bottom, Left, Right, Top};
+    let session = DeckSession::open(SOURCE, 43).unwrap();
+    let slide_id = session.slide_ids().unwrap()[0].clone();
+    let cases = [
+        ((200, 300), Bottom, Top, "3 90 300x200 [0.5]"),
+        ((200, 300), Right, Right, "3 0 200x300 [2.0]"),
+        ((-400, 400), Right, Left, "5 0 400x400 [-0.5, 0.5, 1.5]"),
+        ((400, 300), Right, Top, "2 0 400x300 []"),
+        ((400, 300), Bottom, Left, "2 90 300x400 []"),
+        ((400, 400), Left, Bottom, "4 0 400x400 [-0.5, 1.5]"),
+    ];
+    for ((dx, dy), from_side, to_side, expected) in cases {
+        let name = format!("{from_side:?} {to_side:?} {dx}");
+        session
+            .add_line(
+                &context(),
+                &slide_id,
+                &LineDraft {
+                    name: name.clone(),
+                    from: ShapePoint {
+                        x: 800_000,
+                        y: 200_000,
+                    },
+                    to: ShapePoint {
+                        x: 800_000 + dx * 1_000,
+                        y: 200_000 + dy * 1_000,
+                    },
+                    geometry: Some("bentConnector3".to_owned()),
+                    from_side: Some(from_side),
+                    to_side: Some(to_side),
+                    detour: Some(200_000),
+                    ..LineDraft::default()
+                },
+            )
+            .unwrap();
+        let (_, shape) = shape_named(&session, &name);
+        let route = format!(
+            "{} {} {}x{} {:?}",
+            shape.geometry.trim_start_matches("bentConnector"),
+            shape.rotation_deg,
+            shape.width / 1_000,
+            shape.height / 1_000,
+            shape.adjust_values.values().collect::<Vec<_>>()
+        );
+        assert_eq!(route, expected, "{name}");
+    }
+}
+
+#[test]
+fn explicit_bends_replace_the_defaults_and_round_trip() {
+    let session = DeckSession::open(SOURCE, 44).unwrap();
+    let slide_id = session.slide_ids().unwrap()[0].clone();
+    let line = LineDraft {
+        name: "Bends".to_owned(),
+        from: ShapePoint {
+            x: 200_000,
+            y: 200_000,
+        },
+        to: ShapePoint {
+            x: 600_000,
+            y: 500_000,
+        },
+        geometry: Some("bentConnector4".to_owned()),
+        adjust_values: Some(BTreeMap::from([("adj1".to_owned(), 1.75)])),
+        ..LineDraft::default()
+    };
+    session.add_line(&context(), &slide_id, &line).unwrap();
+    session
+        .add_line(
+            &context(),
+            &slide_id,
+            &LineDraft {
+                name: "Routed".to_owned(),
+                from_side: Some(ConnectorSide::Bottom),
+                to_side: Some(ConnectorSide::Top),
+                ..line.clone()
+            },
+        )
+        .unwrap();
+    let reopened = DeckSession::open(&session.save().unwrap(), 45).unwrap();
+    for deck in [&session, &reopened] {
+        let (_, bends) = shape_named(deck, "Bends");
+        assert_eq!(bends.rotation_deg, 0.0);
+        assert_eq!(bends.adjust_values["adj1"], 1.75);
+        let (_, routed) = shape_named(deck, "Routed");
+        assert_eq!(routed.geometry, "bentConnector3");
+        assert_eq!(routed.rotation_deg, 90.0);
+        assert_eq!(routed.adjust_values["adj1"], 1.75);
+    }
+
+    let before = session.snapshot().unwrap();
+    let sides = (Some(ConnectorSide::Right), Some(ConnectorSide::Left));
+    let refused = |change: &dyn Fn(&mut LineDraft)| {
+        let mut draft = line.clone();
+        change(&mut draft);
+        session.add_line(&context(), &slide_id, &draft).unwrap_err()
+    };
+    for change in [
+        &(|draft: &mut LineDraft| draft.from_side = sides.0) as &dyn Fn(&mut LineDraft),
+        &|draft| draft.to_side = sides.1,
+        &|draft| draft.detour = Some(200_000),
+        &|draft| {
+            (draft.from_side, draft.to_side) = sides;
+            draft.geometry = Some("curvedConnector2".to_owned());
+        },
+        &|draft| {
+            (draft.from_side, draft.to_side) = sides;
+            draft.detour = Some(2_499);
+        },
+        &|draft| {
+            (draft.from_side, draft.to_side) = sides;
+            draft.detour = Some(50_000_001);
+        },
+    ] {
+        assert!(matches!(refused(change), EditError::InvalidGeometry(_)));
+    }
+    for (geometry, guide, value) in [
+        ("bentConnector2", "adj1", 0.5),
+        ("bentConnector3", "adj2", 0.5),
+        ("curvedConnector3", "adj1", 0.5),
+        ("bentConnector3", "adj1", 21_475.0),
+        ("bentConnector3", "adj1", f64::NAN),
+    ] {
+        let error = refused(&|draft| {
+            draft.geometry = Some(geometry.to_owned());
+            draft.adjust_values = Some(BTreeMap::from([(guide.to_owned(), value)]));
+        });
+        assert!(
+            matches!(error, EditError::InvalidAdjustment(_)),
+            "{geometry} {guide} {value}"
+        );
+    }
+    assert_eq!(session.snapshot().unwrap(), before);
 }

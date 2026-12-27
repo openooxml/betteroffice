@@ -127,6 +127,7 @@ for (const entry of ['packages/xlsx/src/session/client.ts', 'packages/xlsx/src/s
     const eager = inputs([...seen]);
     const deferred = inputs(Object.keys(outputs).filter((path) => !seen.has(path)));
     for (const path of ['shared/collaboration-pipe/main.ts', 'shared/collaboration-pipe/worker.ts',
+      'shared/collaboration-errors.ts',
       'packages/xlsx/src/collaboration/provider.ts', 'packages/xlsx/src/collaboration/asyncReplica.ts',
       'packages/xlsx/src/collaboration/protocol.ts', 'packages/xlsx/src/collaboration/awareness.ts',
       'packages/xlsx/src/session/collaborationHost.ts', 'packages/xlsx/src/session/collaborationClient.ts'])

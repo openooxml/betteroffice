@@ -42,6 +42,11 @@ unsupported content is listed in the content's diagnostics, and options out of
 range return `Error::Export`. `betteroffice-docx-edit`'s `EngineSession`
 attaches a page map to a layout it computed itself.
 
+Markdown includes numbered block comments by default. Set
+`MarkdownOptions::block_markers` to `Some(false)` in
+`export_markdown_with_options` or `render_docx_markdown` to omit them and leave
+`anchors` empty; neighbouring lists then alternate their signs. The smaller supplied `max_bytes` applies, defaulting to 8 MiB.
+
 `list_content_controls` and `find_content_controls` list the content controls of
 the current model, edits included, with their tag, alias, type, lock, placement,
 anchor and current text; ids and anchors address the returned snapshot. Filling

@@ -1374,9 +1374,7 @@ fn inserted_rows_with_offsets_use_the_base_row_splice() {
     let receipt = doc
         .insert_row(&ctx(), &CellLoc::new("body", 0, 0, 1), true)
         .unwrap();
-    let mut template = model["content"][0]["rows"][0].clone();
-    let cell = template["cells"][0].clone();
-    template["cells"] = json!([cell.clone(), cell.clone(), cell.clone(), cell]);
+    let template = model["content"][0]["rows"][0].clone();
     let inserted = inserted_model_row(&doc, template, &receipt);
     model["content"][0]["rows"]
         .as_array_mut()

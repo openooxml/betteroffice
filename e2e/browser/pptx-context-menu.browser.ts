@@ -119,7 +119,7 @@ test('denied clipboard reads close the menu without changing text or breaking su
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.evaluate(() => {
-    Object.defineProperty(navigator.clipboard, 'readText', { configurable: true,
+    for (const method of ['read', 'readText']) Object.defineProperty(navigator.clipboard, method, { configurable: true,
       value: () => Promise.reject(new DOMException('Denied', 'NotAllowedError')) });
   });
   await choose(page, await openText(page), 'Paste');

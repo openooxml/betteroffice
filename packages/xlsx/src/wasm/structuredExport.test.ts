@@ -207,6 +207,12 @@ describe('xlsx structured export', () => {
     expect(await exportXlsxMarkdown(bytes, {}, { maxRows: 5 })).toEqual(rendered);
     expect(rendered.markdown.startsWith('<!-- xlsx-export:0 -->\n## Budget')).toBe(true);
 
+    const options = { maxRows: 5, blockMarkers: false };
+    const plain = await renderXlsxMarkdown(full, options);
+    expect(await exportXlsxMarkdown(bytes, {}, options)).toEqual(plain);
+    expect(plain.anchors).toEqual([]);
+    expect(plain.markdown).toBe(rendered.markdown.replace(/<!-- xlsx-export:\d+ -->[ \n]/g, ''));
+
     await expect(exportXlsxStructured(new Uint8Array([1, 2, 3]))).rejects.toThrow();
     await expect(exportXlsxStructured(bytes, { maxBytes: 10 })).rejects.toThrow('maxBytes');
     await expect(

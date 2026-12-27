@@ -335,7 +335,7 @@ mod tests {
                     );
                     assert_eq!(actual.spills.len(), 3);
                     assert_eq!(
-                        actual.spills_by_sheet[&SheetId(0)],
+                        actual.spills_by_sheet[&SheetId(0)].edges,
                         vec![
                             (NodeKey::new(SheetId(0), a1("D2")), range("$D$2:$E$3")),
                             (NodeKey::new(SheetId(0), a1("F10")), range("F10:G12")),

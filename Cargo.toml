@@ -88,16 +88,19 @@ opt-level = 3
 [profile.release.package.betteroffice-ooxml-font-preflight]
 opt-level = "z"
 
-# The per-keystroke hot path lives in docx-edit (engine session, frame
-# encoding), ooxml-text (shaping/measurement), and yrs (text CRDT ops); the
-# size-optimized workspace default measurably slows all three.
+# Every keystroke runs through docx-edit, ooxml-text and yrs, and the default "s" slows all three.
+# At 3 docx-edit alone exceeds the 25 MiB that Cloudflare accepts for one file.
 [profile.release.package.betteroffice-docx-edit]
-opt-level = 3
+opt-level = 2
 
 [profile.release.package.betteroffice-ooxml-text]
 opt-level = 3
 
 [profile.release.package.yrs]
+opt-level = 3
+
+# Opening and saving a document hash all of its text.
+[profile.release.package.sha2]
 opt-level = 3
 
 [patch.crates-io]

@@ -38,6 +38,7 @@ export type TextContextAction =
   | 'selectTable'
   | 'deleteTable'
   | 'addComment'
+  | 'updatePageNumbers'
   | 'resizeImage'
   | 'moveImage'
   | 'resizeColumn'

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { clipboardWorkbook, selectCell, workbookXml } from './xlsx-async-clipboard-helpers';
 
 test.beforeEach(async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await context.grantPermissions(['clipboard-write']);
   await open(page, await clipboardWorkbook());
 });
 
@@ -48,6 +48,7 @@ async function range(page: Page) {
 }
 
 async function copy(page: Page, expected?: string, cut = false) {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.evaluate(() => navigator.clipboard.writeText('clipboard-sentinel'));
   await page.getByTestId('xlsx-scroll').press(cut ? 'ControlOrMeta+x' : 'ControlOrMeta+c');
   const clipboard = expect.poll(() => page.evaluate(() => navigator.clipboard.readText()));
@@ -76,6 +77,12 @@ async function history(page: Page, info: TestInfo, row: number, col: number, val
 
 const sheet = 'xl/worksheets/sheet1.xml';
 const other = 'xl/worksheets/sheet2.xml';
+
+test('keyboard paste works without clipboard-read permission', async ({ page }) => {
+  await selectCell(page, 2, 0);
+  await pasteText(page, 'outside text');
+  await expect(page.getByTestId('xlsx-formula-input')).toHaveValue('outside text');
+});
 
 test('copy a two-dimensional range into another sheet and preserve the source', async ({ page }, info) => {
   await range(page);
