@@ -18,6 +18,8 @@ pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
 const MAX_DEEP_DEPTH: usize = 64;
 const MAX_POINTS: usize = 100_000;
 const MAX_PLOT_GROUPS: usize = 64;
+/// Office's `c:rotX` of a 3-D pie that sets none.
+const DEFAULT_PIE_TILT: f64 = 15.0;
 const MAX_AXES: usize = 128;
 /// Chart-wide, so per-vector limits cannot multiply into an unbounded parse.
 const MAX_CHART_SERIES: usize = 1_024;
@@ -111,7 +113,18 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
     }
     let mut plot_groups = chart_elements
         .iter()
-        .map(|chart| parse_plot_group(*chart, budget))
+        .map(|chart| {
+            let mut group = parse_plot_group(*chart, budget);
+            if chart.local_name() == "pie3DChart" {
+                let view = |angle: &str| {
+                    let view = child(child(chart_space, "chart")?, "view3D")?;
+                    parse_number(val_attr(child(view, angle)))
+                };
+                group.pie_tilt = Some(view("rotX").unwrap_or(DEFAULT_PIE_TILT));
+                group.first_slice_angle = view("rotY");
+            }
+            group
+        })
         .collect::<Vec<_>>();
     // Colours come last, from what the data left of the budget, so varying
     // them can never cost a later group its values.
@@ -1082,6 +1095,7 @@ fn parse_plot_group<E: ChartXml>(chart: &E, budget: &mut Budget) -> ChartPlotGro
         vary_colors: varies_by_point(chart),
         first_slice_angle: parse_number(val_attr(child(chart, "firstSliceAng"))),
         hole_size: parse_number(val_attr(child(chart, "holeSize"))),
+        pie_tilt: None,
         show_data_labels: shows_data_labels(chart),
         scatter_style: val_attr(child(chart, "scatterStyle"))
             .filter(|style| {
