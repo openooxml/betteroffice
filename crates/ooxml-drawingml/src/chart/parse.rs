@@ -902,7 +902,7 @@ fn parse_title_text<E: ChartXml>(title: &E) -> Option<ChartTextProperties> {
     };
     let run = own(rich.and_then(|rich| first_deep(rich, "rPr", 0)));
     let paragraph = own(rich
-        .and_then(|rich| child(rich, "p"))
+        .and_then(|rich| children(rich, "p").find(|p| first_deep(*p, "t", 0).is_some()))
         .and_then(|paragraph| child(paragraph, "pPr"))
         .and_then(|properties| child(properties, "defRPr")));
     let base = parse_text_properties(child(title, "txPr")).or_else(|| parse_text_properties(rich));
@@ -2650,6 +2650,22 @@ mod tests {
         );
         let text = parse_title_text(&title).unwrap();
         assert_eq!((text.size_pt, text.bold), (Some(15.0), Some(true)));
+    }
+
+    #[test]
+    fn an_empty_paragraph_before_the_words_of_a_title_leaves_their_size() {
+        let sized = |size: &str, words: Option<&str>| {
+            let default = Node::el("a:defRPr", Vec::new()).attr("sz", size);
+            let mut children = vec![Node::el("a:pPr", vec![default])];
+            children.extend(words.map(|words| Node::el("a:r", vec![Node::text("a:t", words)])));
+            Node::el("a:p", children)
+        };
+        let rich = Node::el(
+            "c:rich",
+            vec![sized("900", None), sized("1800", Some("Revenue"))],
+        );
+        let title = Node::el("c:title", vec![Node::el("c:tx", vec![rich])]);
+        assert_eq!(parse_title_text(&title).unwrap().size_pt, Some(18.0));
     }
 
     #[test]
