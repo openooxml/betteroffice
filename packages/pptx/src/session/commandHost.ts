@@ -1519,6 +1519,7 @@ export function registerPresentationCommandHandlers(
     if (!validText(text) || story.text.length - (end - start) + text.length > 0xfffffffe) {
       return 'invalid-payload';
     }
+    text = text.replace(/\r\n?/g, '\n');
     if (command.kind === 'compositionCommit' && text === '') {
       return { kind: 'text', selection: { ...at }, start, end, text };
     }
