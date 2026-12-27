@@ -306,7 +306,8 @@ pub(crate) fn xmatch(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 }
 
 /// INDEX(area, row_num, [col_num]). for a single-row or single-column area the
-/// lone index selects along that axis. 1-based; out of range -> #REF!.
+/// lone index selects along that axis, and the other one may be 0 or left out.
+/// 1-based; out of range -> #REF!, negative -> #VALUE!.
 pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 || args.len() > 3 {
         return err(ErrorValue::Value);
@@ -333,6 +334,11 @@ pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         None if area.cols == 1 => (first, 1),
         None => return err(ErrorValue::Ref),
     };
+    let lone = |index: i64, lines: usize| if index == 0 && lines == 1 { 1 } else { index };
+    let (row, col) = (lone(row, area.rows), lone(col, area.cols));
+    if row < 0 || col < 0 {
+        return err(ErrorValue::Value);
+    }
     if row < 1 || col < 1 || row as usize > area.rows || col as usize > area.cols {
         return err(ErrorValue::Ref);
     }

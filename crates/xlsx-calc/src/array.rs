@@ -1930,7 +1930,10 @@ fn index_one(args: &[Expr], ctx: &EvalContext<'_>, reference: bool) -> Value {
             None if data.rows == 1 && data.cols > 1 => (0.0, first),
             None => (first, 0.0),
         };
-        if row < 0.0 || col < 0.0 || row > data.rows as f64 || col > data.cols as f64 {
+        if row < 0.0 || col < 0.0 {
+            return Err(ErrorValue::Value);
+        }
+        if row > data.rows as f64 || col > data.cols as f64 {
             return Err(ErrorValue::Ref);
         }
         Ok(match (row as usize, col as usize) {

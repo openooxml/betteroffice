@@ -137,7 +137,7 @@ workbook's date system reaches the evaluator as `EvalContext::date_system`, and
 |---|---|
 | `VLOOKUP` / `HLOOKUP(value, table, index, [range_lookup])` | `range_lookup` defaults to TRUE (approximate on a sorted first column/row); FALSE reads wildcards in a text value; a blank value is 0; index out of range → `#REF!`. |
 | `MATCH(value, area, [type])` | Types 1 (default, ascending), 0 (exact, with wildcards in a text value), -1 (descending). A blank value is 0. |
-| `INDEX(area, row, [col])` | Single-row/column areas accept one index; out of range → `#REF!`. |
+| `INDEX(area, row, [col])` | Single-row/column areas accept one index, or 0 or none for the other; out of range → `#REF!`, negative → `#VALUE!`. |
 | `OFFSET(reference, rows, cols, [height], [width])` | Returns a reference, so it feeds the area-taking functions. Sizes default to the reference's own; a negative size extends back from the shifted corner; a zero size or a rectangle off the sheet → `#REF!`. A multi-cell result in scalar context is `#VALUE!` (see below). |
 | `XLOOKUP(value, lookup, return, [if_not_found], [match_mode], [search_mode])` | Exact, next smaller, next larger or wildcard, from the first or the last value. The binary search modes read every value, so unsorted data is found too. |
 | `CHOOSE(index, …)` | Only the chosen argument is evaluated. |
