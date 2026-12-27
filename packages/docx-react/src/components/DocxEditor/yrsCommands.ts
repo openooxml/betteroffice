@@ -133,6 +133,12 @@ export function currentYrsSelectionRange(session: YrsSession): YrsStoryRange | n
   };
 }
 
+/** The page number a page reference in a link shows: one story unit that reads as text. */
+export function linkedPageNumber(segment: ReturnType<YrsSession['storySegments']>[number]): string {
+  return segment.kind === 'embed' && segment.payload.linkRuns !== undefined &&
+    typeof segment.payload.displayText === 'string' ? segment.payload.displayText : '';
+}
+
 interface FlatStorySegment {
   start: number;
   end: number;
@@ -148,7 +154,7 @@ function flatStorySegments(session: YrsSession, story: string): FlatStorySegment
     result.push({
       start: offset,
       end: offset + length,
-      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : '',
+      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : linkedPageNumber(segment),
       attributes: segment.attributes,
     });
     offset += length;
@@ -215,6 +221,18 @@ export function yrsHyperlinkAtSelection(
   };
 }
 
+/** Whether a link that is to show `displayText` shows it already with a page number that a replacement would turn into text. */
+export function keepsLinkedPageNumber(session: YrsSession, link: YrsHyperlinkHit, displayText: string): boolean {
+  const { story, start, end } = link.range;
+  if (displayText.trim() !== link.text.trim() || start.paraId !== end.paraId) return false;
+  let offset = 0;
+  return (session.paragraphSegments(story, start.paraId) ?? []).some((segment) => {
+    const at = offset;
+    offset += segment.kind === 'text' ? segment.text.length : 1;
+    return at >= start.offset && at < end.offset && linkedPageNumber(segment) !== '';
+  });
+}
+
 /** Plain text covered by the current Yrs selection. */
 export function yrsSelectedText(session: YrsSession): string {
   const range = currentYrsSelectionRange(session);
@@ -226,7 +244,8 @@ export function yrsSelectedText(session: YrsSession): string {
     .map((segment) => {
       const from = Math.max(start, segment.start);
       const to = Math.min(end, segment.end);
-      return from < to ? segment.text.slice(from - segment.start, to - segment.start) : '';
+      if (from >= to) return '';
+      return segment.end - segment.start === 1 ? segment.text : segment.text.slice(from - segment.start, to - segment.start);
     })
     .join('');
 }

@@ -267,8 +267,11 @@ class Document:
         include_formatting: bool = True,
         max_blocks: int = 10_000,
         max_bytes: int = 8_388_608,
+        block_markers: bool = True,
     ) -> "dict[str, Any]":
         """``export_structured`` rendered as Markdown with source anchors.
+
+        Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
 
         Only direct Markdown export includes the text of text boxes and the state
         of empty checkbox and drop-down fields and empty checkbox controls.
@@ -281,6 +284,7 @@ class Document:
             include_formatting=include_formatting,
             max_blocks=max_blocks,
             max_bytes=max_bytes,
+            block_markers=block_markers,
         )
 
     def list_content_controls(

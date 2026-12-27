@@ -15,8 +15,8 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    is_connector_geometry, normalized_background, shape_fill, stroked_outline,
-    validate_adjustments, validate_background, validate_shape_rect,
+    clamp_adjustment, is_connector_geometry, normalize_rotation, normalized_background, shape_fill,
+    stroked_outline, validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
@@ -298,6 +298,8 @@ pub enum EditStep {
         target: ShapeTarget,
         adjustments: BTreeMap<String, f64>,
     },
+    /// Clockwise degrees around the shape's center.
+    SetShapeRotation { target: ShapeTarget, degrees: f64 },
 }
 
 fn units(text: &str) -> usize {
@@ -534,6 +536,7 @@ enum Property {
     Fill,
     Stroke,
     Adjust,
+    Rotation,
 }
 
 enum Effect {
@@ -568,6 +571,7 @@ enum Effect {
     Fill(Option<String>),
     Stroke(ShapeStroke),
     Adjust(BTreeMap<String, f64>),
+    Rotation(f64),
 }
 
 impl Effect {
@@ -1409,12 +1413,8 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             let adjusted: BTreeMap<_, _> = adjustments
                 .iter()
                 .map(|(name, value)| {
-                    let maximum = if shape.geometry == "roundRect" && name == "adj" {
-                        0.5
-                    } else {
-                        1.0
-                    };
-                    (name.clone(), value.clamp(0.0, maximum))
+                    let value = clamp_adjustment(&shape.geometry, name, *value);
+                    (name.clone(), value)
                 })
                 .collect();
             let effect = (shape.adjust_values != adjusted).then_some(Effect::Adjust(adjusted));
@@ -1424,6 +1424,35 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
                 &target.slide_id,
                 Some(&shape.id),
                 Property::Adjust,
+                effect,
+            ))
+        }
+        EditStep::SetShapeRotation { target, degrees } => {
+            let requested = EditTarget::Shape(target.clone());
+            let shape = top_level_shape(deck, target, &requested)?;
+            if shape.kind == ShapeKind::GraphicFrame {
+                return Err(unsupported("graphic frames cannot be rotated", &requested));
+            }
+            if !deck.has_size(deck.slide(&target.slide_id, &requested)?, shape) {
+                return Err(unsupported(
+                    "a shape without a size cannot be rotated",
+                    &requested,
+                ));
+            }
+            let degrees =
+                normalize_rotation(*degrees).map_err(|error| invalid(error, &requested))?;
+            let current = shape
+                .inherited
+                .map_or(shape.rotation_deg, |inherited| inherited.rotation_deg);
+            let current =
+                normalize_rotation(current).map_err(|error| invalid(error, &requested))?;
+            let effect = (current != degrees).then_some(Effect::Rotation(degrees));
+            Ok(Planned::property(
+                index,
+                requested,
+                &target.slide_id,
+                Some(&shape.id),
+                Property::Rotation,
                 effect,
             ))
         }
@@ -1485,6 +1514,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             }
             Some(Effect::Adjust(adjustments)) => {
                 stage.set_shape_adjust(&context, slide, shape, adjustments)?;
+            }
+            Some(Effect::Rotation(degrees)) => {
+                stage.set_shape_rotation(&context, slide, shape, *degrees)?;
             }
         }
         Ok(())
@@ -1573,10 +1605,28 @@ impl DeckSession {
             let deck = Deck::new(&before, &self.package);
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
-                let planned = match plan_step(&deck, index, step) {
+                let mut planned = match plan_step(&deck, index, step) {
                     Ok(planned) => planned,
                     Err(failure) => return refuse(failure.at(index)),
                 };
+                if planned.effect.is_none()
+                    && let EditStep::FormatText { patch, .. } = step
+                    && let Some(color) = patch.color.as_deref()
+                    && let EditTarget::Range(range) = &planned.target
+                    && range.start < range.end
+                {
+                    let txn = self.doc.transact();
+                    let story = crate::story::story_ref(&txn, &range.story_id)?;
+                    let (start, end) = (range.start, range.end);
+                    if !crate::story::link_color_changes(&story, &txn, start, end, color).is_empty()
+                    {
+                        planned.effect = Some(Effect::Format {
+                            start,
+                            end,
+                            patch: patch.clone(),
+                        });
+                    }
+                }
                 if let Some(earlier) = steps.iter().find(|earlier| earlier.conflicts(&planned)) {
                     let mut conflict = failure(
                         EditFailureCode::OverlappingSteps,
@@ -1630,8 +1680,8 @@ impl DeckSession {
             }
         };
         if staged == plan.before
-            && crate::save::collect_east_asian_fonts(&stage.doc, &staged)?
-                == crate::save::collect_east_asian_fonts(&self.doc, &plan.before)?
+            && crate::save::collect_run_data(&stage, &staged)?
+                == crate::save::collect_run_data(self, &plan.before)?
         {
             return Ok(Ok(None));
         }

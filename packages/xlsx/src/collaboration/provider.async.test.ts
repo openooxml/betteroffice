@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { createAsyncCollaborationReplica } from './asyncReplica';
 import { CollaborationProvider } from './provider';
 import { decodeMessages, encodeSyncStep1, encodeSyncStep2, encodeUpdate } from './protocol';
-import type { CollaborationTransport, CollaborationTransportEvent } from './types';
+import type { CollaborationError, CollaborationTransport, CollaborationTransportEvent } from './types';
 import type { WorkbookSession } from '../session/client';
 import { createTestWorkbookSession, loadWorkbookSessionFixtures } from '../session/testHelpers';
 
@@ -56,6 +56,30 @@ test('async handshakes and merges wait for acknowledgements and ignore closed co
     await settle();
     expect(frames).toHaveLength(count);
     expect(provider.synced).toBe(false);
+  } finally { provider.destroy(); }
+});
+
+test('an oversized async answer keeps the replica code and diagnostic', async () => {
+  let receive!: (event: CollaborationTransportEvent) => void;
+  const replica = createAsyncCollaborationReplica({ clientId: 101,
+    encodeStateVector: async () => Uint8Array.of(0),
+    encodeStateAsUpdate: async () => new Uint8Array(256),
+    applyUpdate: async () => {}, onUpdate: () => () => {},
+  });
+  const provider = new CollaborationProvider(replica, {
+    connect() { receive({ type: 'open' }); }, disconnect() {}, send: () => true,
+    onEvent(listener) { receive = listener; return () => {}; },
+  }, { maxFrameBytes: 256 });
+  const errors: CollaborationError[] = [];
+  provider.onError(error => errors.push(error));
+  try {
+    provider.connect();
+    receive({ type: 'message', data: encodeSyncStep1(Uint8Array.of(0)) });
+    await Bun.sleep(0);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ code: 'replica', message: 'This document is too large to be edited together.' });
+    expect((errors[0].cause as Error).message).toBe('Async replica operation failed: Frame exceeds 256 bytes');
+    expect(provider.status).toBe('disconnected');
   } finally { provider.destroy(); }
 });
 

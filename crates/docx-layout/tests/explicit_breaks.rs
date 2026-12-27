@@ -1,4 +1,5 @@
-use docx_layout::display_list::build_display_list_json;
+use docx_layout::display_list::{DisplayList, build_display_list_json};
+use docx_layout::hit::{VerticalDirection, caret_rect, hit_test, vertical_move};
 use serde_json::{Value, json};
 
 /// A paragraph fragment showing lines `[from_line, to_line)` at column `x`.
@@ -136,4 +137,84 @@ fn a_paragraph_continued_in_the_next_column_keeps_its_break_between_the_columns(
             (8, "before", "\t".to_owned())
         ]
     );
+}
+
+/// `text` and `breaks` line breaks that end its paragraph, above a paragraph "Cd".
+/// `edge` positions follow the last break, as where a content control closes.
+fn closed_by_breaks(text: &str, breaks: usize, edge: usize) -> DisplayList {
+    let first = 1 + text.len();
+    let end = first + breaks + edge;
+    let mut runs = Vec::new();
+    if !text.is_empty() {
+        runs.push(json!({ "kind": "text", "text": text, "pmStart": 1, "pmEnd": first }));
+    }
+    let head = runs.len();
+    runs.extend(
+        (first..first + breaks)
+            .map(|at| json!({ "kind": "lineBreak", "pmStart": at, "pmEnd": at + 1 })),
+    );
+    let line = |head: usize, tail: usize, tail_char: usize| {
+        json!({
+            "headRun": head, "headChar": 0, "tailRun": tail, "tailChar": tail_char,
+            "width": 20, "ascent": 14, "descent": 4, "lineHeight": 20
+        })
+    };
+    let mut lines = vec![line(0, head, 0)];
+    lines.extend((head + 1..=head + breaks).map(|run| line(run, run, 0)));
+    let input = json!({
+        "contractVersion": 1,
+        "measured": [
+            {
+                "block": { "kind": "paragraph", "id": "broken", "runs": runs, "pmStart": 0, "pmEnd": end + 1 },
+                "measure": { "kind": "paragraph", "totalHeight": 20 * lines.len(), "lines": lines }
+            },
+            {
+                "block": {
+                    "kind": "paragraph", "id": "next",
+                    "runs": [{ "kind": "text", "text": "Cd", "pmStart": end + 2, "pmEnd": end + 4 }],
+                    "pmStart": end + 1, "pmEnd": end + 5
+                },
+                "measure": { "kind": "paragraph", "totalHeight": 20, "lines": [line(0, 0, 2)] }
+            }
+        ],
+        "options": {},
+        "layout": { "pages": [page(vec![
+            json!({
+                "kind": "paragraph", "blockId": "broken", "x": 20, "y": 20, "width": 120,
+                "height": 20 * lines.len(), "fromLine": 0, "toLine": lines.len(), "pmStart": 0, "pmEnd": end + 1
+            }),
+            json!({
+                "kind": "paragraph", "blockId": "next", "x": 20, "y": 20 + 20 * lines.len(), "width": 120,
+                "height": 20, "fromLine": 0, "toLine": 1, "pmStart": end + 1, "pmEnd": end + 5
+            })
+        ])] }
+    });
+    serde_json::from_str(&build_display_list_json(&input.to_string()).expect("display list builds"))
+        .expect("valid display list")
+}
+
+#[test]
+fn the_empty_line_after_a_closing_break_holds_the_end_of_the_paragraph() {
+    for (text, breaks, edge, end) in [
+        ("Ab", 1, 0, 4),
+        ("Ab", 3, 0, 6),
+        ("Ab", 1, 1, 5),
+        ("", 1, 0, 2),
+    ] {
+        let display = closed_by_breaks(text, breaks, edge);
+        let caret = |position| {
+            caret_rect(&display, position)
+                .unwrap_or_else(|| panic!("{text:?}, {breaks} breaks: no caret at {position}"))
+        };
+        let last = caret(end);
+        assert_eq!(last.y - caret(1).y, 20.0 * breaks as f64);
+        assert_eq!(
+            hit_test(&display, 0, 100.0, last.y + last.height / 2.0),
+            Some(end)
+        );
+        let step =
+            |from, direction| vertical_move(&display, from, direction, None).map(|to| to.position);
+        assert_eq!(step(end, VerticalDirection::Down), Some(end + 2));
+        assert_eq!(step(end + 2, VerticalDirection::Up), Some(end));
+    }
 }

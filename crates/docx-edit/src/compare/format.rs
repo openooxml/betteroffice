@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use docx_parse::{TextFormatting, Theme, XmlElement, merge_text_formatting, parse_run_properties};
 
 use super::package::parse;
-use super::xml::{Namespaces, run_text};
+use super::xml::{Namespaces, is_bookkeeping_element, run_text};
 
 /// Run formatting as runs of equal formatting: `(units, readings)`, where the readings are
 /// [`RunStyles::effective`]'s.
@@ -231,7 +231,7 @@ impl Read<'_> {
                     .map(str::to_owned);
                 true
             }
-            Some("r") => self.run(child, ns),
+            Some("r") => self.run(child, ns, view),
             Some("ins") if view == View::Accepted => {
                 child.child_elements().all(|run| self.wrapped(run, ns))
             }
@@ -240,7 +240,7 @@ impl Read<'_> {
             }
             Some("ins") if view == View::Original => true,
             Some("del") if view == View::Accepted => true,
-            Some("proofErr") => true,
+            name if is_bookkeeping_element(name) => true,
             _ => false,
         };
         ns.leave(mark);
@@ -249,12 +249,15 @@ impl Read<'_> {
 
     fn wrapped(&mut self, run: &XmlElement, ns: &mut Namespaces) -> bool {
         let mark = ns.enter(run);
-        let complete = ns.w_local(run) == Some("r") && self.run(run, ns);
+        let complete = match ns.w_local(run) {
+            Some("r") => self.run(run, ns, View::Plain),
+            name => is_bookkeeping_element(name),
+        };
         ns.leave(mark);
         complete
     }
 
-    fn run(&mut self, run: &XmlElement, ns: &mut Namespaces) -> bool {
+    fn run(&mut self, run: &XmlElement, ns: &mut Namespaces, view: View) -> bool {
         let mut direct = None;
         let mut units = 0u32;
         for child in run.child_elements() {
@@ -262,12 +265,19 @@ impl Read<'_> {
             let local = ns.w_local(child);
             ns.leave(mark);
             match local {
-                Some("rPr") => direct = parse_run_properties(Some(child), Some(&self.styles.theme)),
+                Some("rPr") => {
+                    let properties = match (view, child.child("w", "rPrChange")) {
+                        (View::Plain, Some(_)) => return false,
+                        (View::Original, Some(change)) => change.child("w", "rPr"),
+                        _ => Some(child),
+                    };
+                    direct = parse_run_properties(properties, Some(&self.styles.theme));
+                }
                 Some("t" | "delText") => {
                     units += run_text(child).encode_utf16().count() as u32;
                 }
                 Some("tab" | "softHyphen" | "noBreakHyphen" | "br") => units += 1,
-                Some("lastRenderedPageBreak") => {}
+                name if is_bookkeeping_element(name) => {}
                 _ => return false,
             }
         }
@@ -296,6 +306,56 @@ mod tests {
     use serde_json::{Value, json};
 
     const FONT: &[u8] = include_bytes!("../../../docx-raster/tests/assets/Carlito-Regular.ttf");
+
+    #[test]
+    fn absent_styles_agree_across_compare_editing_and_preview() {
+        let source = fixture::Package::new(&"<w:p/>".repeat(80));
+        let compare = RunStyles::read(&source.parts()).unwrap();
+        let bytes = source.bytes();
+        let session = EditSessionCore::new(7, Host::deterministic());
+        let full = session.seed_from_docx(&bytes, None).unwrap();
+        let full: Value = serde_json::from_str(&full).unwrap();
+        let styles = session.paragraph_style_resolver().unwrap();
+        for resolver in [&compare.resolver, styles.as_ref().unwrap()] {
+            let props = resolver.paragraph_defaults(None, None);
+            assert_eq!(props["spaceAfter"].as_f64(), Some(160.0));
+            assert_eq!(props["lineSpacing"].as_f64(), Some(278.0));
+            assert_eq!(props["lineSpacingRule"], "auto");
+        }
+        for budget in [None, Some(2)] {
+            let preview = EditSessionCore::new(8, Host::deterministic());
+            let host = preview
+                .open_docx_preview_with_budget(&bytes, 4, budget)
+                .unwrap()
+                .unwrap();
+            let host: Value = serde_json::from_str(&host).unwrap();
+            assert_eq!(
+                host["envelope"]["document"]["package"]["styles"],
+                full["envelope"]["document"]["package"]["styles"]
+            );
+        }
+    }
+
+    #[test]
+    fn compare_and_next_style_require_the_exact_styles_path() {
+        let xml = format!(
+            "<w:styles {}><w:style w:styleId='A'><w:next w:val='B'/></w:style><w:style w:styleId='B'/></w:styles>",
+            fixture::NS
+        );
+        for (name, expected) in [("styles.xml", Some("B")), ("Styles.xml", None)] {
+            let source = fixture::Package::new("<w:p/>").part(name, "", "", "other", &xml);
+            let compare = RunStyles::read(&source.parts()).unwrap();
+            let session = EditSessionCore::new(7, Host::deterministic());
+            session.seed_from_docx(&source.bytes(), None).unwrap();
+            let styles = session.paragraph_style_resolver().unwrap();
+            for resolver in [&compare.resolver, styles.as_ref().unwrap()] {
+                let next = resolver.next_paragraph_style(Some("A"));
+                assert_eq!(next.as_deref(), expected, "{name}");
+                let defaults = resolver.paragraph_defaults(None, None);
+                assert_eq!(defaults.contains_key("spaceAfter"), expected.is_some());
+            }
+        }
+    }
 
     #[test]
     fn paragraph_defaults_agree_across_parse_seed_and_style_resolution() {

@@ -682,6 +682,7 @@ export async function writeSessionSave(
     const modelBody = (part: string) => sectionPlan !== undefined && !sectionEdits && part === bodyPart;
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
     const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits)));
+    const { pageNumbers } = capture.plan;
     const plan: RustParagraphIds = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
@@ -693,11 +694,12 @@ export async function writeSessionSave(
       assignments: capture.plan.assignments,
       ...(whole.length ? { wholeParts: whole.map(({ part, sha256, changed }) => ({ part, sha256, changed })) } : {}),
       ...(capture.plan.touchedParts?.length ? { touchedParts: capture.plan.touchedParts } : {}),
+      ...(pageNumbers ? { pageNumbers } : {}),
       patchedParts: capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart)),
       ...(spliced.length === 0
         ? {}
         : {
-            splicedParts: spliced.map(({ part, sha256, paragraphs, changed, sectionOnly, inserted, removed, paragraphPatches, legacyParagraphs, tablePatches, formatOnly }) => {
+            splicedParts: spliced.map(({ part, sha256, paragraphs, changed, sectionOnly, inserted, removed, replaced, paragraphPatches, legacyParagraphs, tablePatches, formatOnly }) => {
               const kept = <T>(entries: T[], ordinal: (entry: T) => number) =>
                 sectionEdits && part === bodyPart ? entries.filter(entry => !sectionOnly?.includes(ordinal(entry))) : entries;
               return {
@@ -707,6 +709,7 @@ export async function writeSessionSave(
                 changed: kept(changed, ordinal => ordinal),
                 ...(inserted?.length ? { inserted } : {}),
                 ...(removed?.length ? { removed } : {}),
+                ...(replaced?.length ? { replaced } : {}),
                 ...(paragraphPatches === undefined ? {} : { paragraphPatches: kept(paragraphPatches, patch => patch.ordinal) }),
                 ...(legacyParagraphs === undefined ? {} : { legacyParagraphs: kept(legacyParagraphs, legacy => legacy.ordinal) }),
                 ...(tablePatches === undefined ? {} : { tablePatches }),

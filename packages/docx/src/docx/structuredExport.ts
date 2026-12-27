@@ -68,10 +68,13 @@ export async function exportDocxStructured(
  */
 export async function exportDocxMarkdown(
   bytes: Uint8Array,
-  options: DocxExportOptions
+  options: DocxExportOptions,
+  markdownOptions: DocxMarkdownOptions = {}
 ): Promise<DocxMarkdownContent> {
   const wasm = await edit();
-  return unwrap(wasm.exportDocxMarkdownJson(bytes, JSON.stringify(options)));
+  return unwrap(
+    wasm.exportDocxMarkdownJson(bytes, JSON.stringify(options), JSON.stringify(markdownOptions))
+  );
 }
 
 /**

@@ -70,7 +70,7 @@ pub struct CompareLimits {
     pub max_alignment_cells: usize,
     /// Text-diff table cells, cumulative, similarity checks included.
     pub max_diff_cells: usize,
-    /// Changes, which is also the number of batch steps.
+    /// Text edits and formatting stretches combined.
     pub max_changes: usize,
     /// Diagnostics; one more ends inspection with `diagnostics-truncated`.
     pub max_diagnostics: usize,
@@ -333,7 +333,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// Validates an RFC 3339 timestamp with an explicit offset and returns it in UTC, keeping any
 /// fractional seconds without trailing zeros.
-pub(crate) fn normalize_date(value: &str) -> Result<String, String> {
+pub fn normalize_date(value: &str) -> Result<String, String> {
     check_date_length(value)?;
     let invalid = || {
         let preview: String = value.chars().take(24).collect();

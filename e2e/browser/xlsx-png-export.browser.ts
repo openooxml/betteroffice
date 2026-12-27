@@ -215,9 +215,43 @@ test.describe('xlsx worker PNG pictures', () => {
     expect(whiteBackgroundOnly, 'the C3 export contains picture pixels').toBe(false);
   });
 
+  test('draws a picture above the decoded pixel limit', async ({ page }) => {
+    const { pictureCoverage } = await exportPicture(page, picturePng(5000, 5000));
+    expect(pictureCoverage, 'fraction of the C3 interior matching the picture colour').toBeGreaterThanOrEqual(MIN_PICTURE_COVERAGE);
+  });
+
+  test('keeps the proportions of a large photo that carries an orientation tag', async ({ page }) => {
+    const [small, large] = await served(page, {}, () => page.evaluate(async () => {
+      const { createSheetPictures } = await import(`${location.origin}/__xlsx/worker.js`);
+      // An Exif block with orientation 6: the browser turns the stored picture by 90 degrees.
+      const orientation = [0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8,
+        0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
+      const load = async (width: number, height: number) => {
+        const canvas = new OffscreenCanvas(width, height);
+        const ctx = canvas.getContext('2d')!;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, width / 2, height / 2);
+        const jpeg = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg' })).arrayBuffer());
+        const pictures = createSheetPictures(() => new Uint8Array([...jpeg.subarray(0, 2), ...orientation, ...jpeg.subarray(2)]));
+        try {
+          const bitmap: ImageBitmap = (await pictures.loadAll(['photo.jpeg']))('photo.jpeg');
+          const thumbnail = new OffscreenCanvas(40, 40).getContext('2d')!;
+          thumbnail.drawImage(bitmap, 0, 0, 40, 40);
+          const dark = [[10, 10], [30, 10], [10, 30], [30, 30]].map(([x, y]) => thumbnail.getImageData(x, y, 1, 1).data[0] < 128);
+          return { width: bitmap.width, height: bitmap.height, dark };
+        } finally { pictures.dispose(); }
+      };
+      return [await load(500, 400), await load(5000, 4000)];
+    }));
+    expect(small).toEqual({ width: 400, height: 500, dark: [false, true, false, false] });
+    expect(large).toEqual({ width: 2930, height: 3662, dark: small.dark });
+  });
+
   for (const [name, picture] of [
     ['an undecodable PNG', () => picturePng(8, 8, Buffer.from('invalid zlib data'))],
-    ['a PNG above the decoded pixel limit', () => picturePng(5000, 5000)],
+    ['a PNG above the source pixel limit', () => picturePng(16_385, 8192)],
   ] as const) {
     test(`preserves the C3 background for ${name}`, async ({ page }) => {
       const { whiteBackgroundOnly } = await exportPicture(page, picture());

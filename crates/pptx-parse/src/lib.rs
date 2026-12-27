@@ -20,6 +20,7 @@ mod table_style;
 #[doc(hidden)]
 pub mod test_counters;
 mod theme;
+mod timing;
 mod write;
 mod xml;
 
@@ -48,4 +49,4 @@ pub use write::{
 pub use xml::ParseLimits;
 
 #[doc(hidden)]
-pub use write::paragraph_properties_template;
+pub use write::{LinkTextColor, paragraph_properties_template, write_pptx_with_edits_reusing};

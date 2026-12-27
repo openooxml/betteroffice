@@ -183,6 +183,14 @@ export type DocxExportInline = {
     control: DocxControlMetadata;
     inlines: DocxExportInline[];
 } | {
+    kind: 'equation';
+    /** The equation as LaTeX without dollar signs, null when it cannot be read. */
+    latex: string | null;
+    /** Its letters in reading order, without their structure. */
+    text: string;
+    /** On a line of its own. */
+    display: boolean;
+} | {
     kind: 'unsupported';
     element: string;
     altText: string | null;
@@ -227,6 +235,11 @@ export interface DocxExportOptions {
 /** `maxBytes` bounds the Markdown text; the default and range are the export's. */
 export interface DocxMarkdownOptions {
     maxBytes?: number;
+    /**
+     * Defaults to true. Set to false to omit numbered block comments and leave `anchors` empty.
+     * Neighbouring lists then alternate their signs (`-` and `*`, `1.` and `1)`).
+     */
+    blockMarkers?: boolean;
 }
 /**
  * Markdown rendered from structured content. Each `<!-- docx-export:N -->` marker precedes the

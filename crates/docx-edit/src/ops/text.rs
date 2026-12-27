@@ -1169,9 +1169,7 @@ impl EditingDoc {
         let formatting = chunks
             .iter()
             .find(|chunk| {
-                matches!(chunk.kind, ChunkKind::Text(_))
-                    && chunk.end() > range.start
-                    && chunk.start < range.end
+                chunk.is_run_text(txn) && chunk.end() > range.start && chunk.start < range.end
             })
             .map(|chunk| {
                 chunk

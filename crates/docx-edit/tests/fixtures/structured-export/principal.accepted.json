@@ -2050,10 +2050,10 @@
                 "marks": [],
                 "link": null,
                 "revisions": [],
-                "kind": "unsupported",
-                "element": "m:oMath",
-                "altText": "x=1",
-                "drawing": null
+                "kind": "equation",
+                "latex": "x=1",
+                "text": "x=1",
+                "display": false
               },
               {
                 "id": "s0.b22.i4",
@@ -2935,24 +2935,6 @@
         "view": "accepted"
       },
       "message": "An inline wps:wsp is not represented in the export."
-    },
-    {
-      "code": "unsupported-content",
-      "severity": "warning",
-      "anchor": {
-        "kind": "range",
-        "story": "body",
-        "start": {
-          "paraId": "00000015",
-          "offset": 18
-        },
-        "end": {
-          "paraId": "00000015",
-          "offset": 19
-        },
-        "view": "accepted"
-      },
-      "message": "An inline m:oMath is not represented in the export."
     },
     {
       "code": "unsupported-content",

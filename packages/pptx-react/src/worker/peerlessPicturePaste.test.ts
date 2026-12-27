@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'bun:test';
-import { pastePeerlessPictures } from './peerlessPicturePaste';
+import { capturePeerlessPicturePaste, pastePeerlessPictures } from './peerlessPicturePaste';
 import { createPeerlessViewStore } from './peerlessViewStore';
 import type { PeerlessPresentation } from './usePeerlessPresentation';
 
@@ -48,7 +48,7 @@ function realRun() {
   const run = { inputEnabled: true, current: true,
     client: { state: { version: 'v0', slides: [{ id: 'slide' }], size: { width: 9144000, height: 5143500 } } },
     store, require() {} };
-  return { run: run as unknown as PeerlessPresentation & { current: boolean }, dispatch };
+  return { run: run as unknown as PeerlessPresentation & { current: boolean }, dispatch, frame };
 }
 
 const pictureFile = (name = 'picture.png') => ({ name, type: 'image/png', size: PNG.byteLength,
@@ -90,6 +90,47 @@ test('refused picture reports one error and dispatches nothing', async () => {
   expect(onError).toHaveBeenCalledTimes(1);
   expect(onError.mock.calls[0]![0]).toBeInstanceOf(Error);
   expect(onError.mock.calls[0]![0].message).toBe('Unsupported picture type or size');
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test('a command waits for event paste and checks the live block before reading its picture', async () => {
+  const { run, dispatch } = realRun();
+  let blocked = false;
+  const onError = mock((_error: Error) => {});
+  const options = { blocked: () => blocked, onError };
+  let finish!: (bytes: ArrayBuffer) => void;
+  const bytes = new Promise<ArrayBuffer>(resolve => { finish = resolve; });
+  const pending = { ...pictureFile(), arrayBuffer: () => bytes };
+  expect(pastePeerlessPictures(run, pasteEvent([pending]), options)).toBe(true);
+  const read = mock(async () => pictureFile());
+  const result = capturePeerlessPicturePaste(run, options)!(read);
+  await flush();
+  expect(read).not.toHaveBeenCalled();
+  blocked = true;
+  finish(new ArrayBuffer(0));
+  expect(await result).toBe('target-changed');
+  expect(read).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Unsupported picture type or size', 'Picture target changed']);
+});
+
+test('a slide change during a large event paste preserves the next file refusal', async () => {
+  const { run, dispatch, frame } = realRun();
+  const onError = mock((_error: Error) => {});
+  const options = { blocked: () => false, onError };
+  const large = new Uint8Array(8 * 1024 * 1024);
+  large.set(PNG);
+  let finish!: (bytes: ArrayBuffer) => void;
+  const pending = { ...pictureFile(), size: large.byteLength,
+    arrayBuffer: () => new Promise<ArrayBuffer>(resolve => { finish = resolve; }) };
+  const bad = new File(['bad'], 'bad.png', { type: 'image/png' });
+  expect(pastePeerlessPictures(run, pasteEvent([pending]), options)).toBe(true);
+  expect(pastePeerlessPictures(run, pasteEvent([bad]), options)).toBe(true);
+  await flush();
+  frame.slideId = 'other';
+  finish(large.buffer);
+  await flush();
+  expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Picture target changed', 'Unsupported picture type or size']);
   expect(dispatch).not.toHaveBeenCalled();
 });
 

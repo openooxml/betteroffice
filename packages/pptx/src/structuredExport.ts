@@ -149,7 +149,11 @@ export type PptxExportMark =
   | { kind: 'bold' | 'italic' | 'superscript' | 'subscript' | 'smallCaps' | 'allCaps' }
   | { kind: 'underline'; style: string };
 
-/** Line breaks are one `\n` unit, fields cover their cached result; unsupported runs are zero-width. */
+/**
+ * Line breaks are one `\n` unit, fields cover their cached result, and equations and unsupported
+ * runs are zero-width. When a symbol font changes what a reader sees, Markdown uses `displayText`
+ * while offsets and edit guards use the stored `text`.
+ */
 export type PptxExportRun = {
   anchor: PptxAnchor;
   /** `null` when the export excludes formatting. */
@@ -157,10 +161,19 @@ export type PptxExportRun = {
   /** A click hyperlink: an external URL, or the part an internal link jumps to. */
   link: { href: string; external: boolean } | null;
 } & (
-  | { kind: 'text'; text: string }
+  | { kind: 'text'; text: string; displayText?: string }
   | { kind: 'lineBreak' }
   /** A field's cached result; fields are never evaluated. */
-  | { kind: 'field'; fieldType: string | null; text: string }
+  | { kind: 'field'; fieldType: string | null; text: string; displayText?: string }
+  | {
+      kind: 'equation';
+      /** The equation as LaTeX without dollar signs, null when LaTeX cannot say it. */
+      latex: string | null;
+      /** Its letters in reading order, without their structure. */
+      text: string;
+      /** On a line of its own. */
+      display: boolean;
+    }
   | { kind: 'unsupported'; element: string }
 );
 

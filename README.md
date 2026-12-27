@@ -11,9 +11,9 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://betteroffice.dev/api/badge?label=license&amp;message=Apache-2.0&amp;color=4ade80" alt="license"></a>
-  <a href="https://www.npmjs.com/org/betteroffice"><img src="https://betteroffice.dev/api/npm-downloads-badge" alt="npm downloads: 7,060,773/month (snapshot 2026-12-16)"></a>
-  <a href="https://crates.io/search?q=betteroffice"><img src="https://betteroffice.dev/api/crates-downloads-badge" alt="crates.io downloads: 55,260/month (snapshot 2026-12-16)"></a>
-  <a href="https://docs.betteroffice.dev/docs/python"><img src="https://betteroffice.dev/api/pypi-downloads-badge" alt="PyPI downloads: 239,351/month (snapshot 2026-12-16)"></a>
+  <a href="https://www.npmjs.com/org/betteroffice"><img src="https://betteroffice.dev/api/npm-downloads-badge" alt="npm downloads: 8,548,377/month (snapshot 2026-12-26)"></a>
+  <a href="https://crates.io/search?q=betteroffice"><img src="https://betteroffice.dev/api/crates-downloads-badge" alt="crates.io downloads: 83,061/month (snapshot 2026-12-26)"></a>
+  <a href="https://docs.betteroffice.dev/docs/python"><img src="https://betteroffice.dev/api/pypi-downloads-badge" alt="PyPI downloads: 383,950/month (snapshot 2026-12-26)"></a>
   <a href="https://betteroffice.dev"><img src="https://betteroffice.dev/api/badge?label=&amp;message=betteroffice.dev&amp;color=0a0a0a" alt="betteroffice.dev"></a>
   <a href="https://betteroffice.dev/blog"><img src="https://betteroffice.dev/api/badge?label=&amp;message=blog&amp;color=0a0a0a" alt="BetterOffice blog"></a>
 </p>
@@ -59,7 +59,7 @@ More packages:
 
 - **Agent tools:** [`@betteroffice/agents`](https://www.npmjs.com/package/@betteroffice/agents), the TypeScript SDK and `betteroffice-mcp` server.
 - **Command line:** [`@betteroffice/cli`](https://www.npmjs.com/package/@betteroffice/cli), the `betteroffice` tool to read, search, edit, verify and render Office files ([guide](https://docs.betteroffice.dev/docs/cli)).
-- **WOPI app (alpha):** use BetterOffice in Nextcloud, OpenCloud and Seafile ([setup](https://docs.betteroffice.dev/docs/wopi)).
+- **WOPI app:** use BetterOffice in Nextcloud, OpenCloud and Seafile ([setup](https://docs.betteroffice.dev/docs/wopi)).
 - **Fonts:** [`@betteroffice/fonts`](https://www.npmjs.com/package/@betteroffice/fonts), [`@betteroffice/fonts-cjk`](https://www.npmjs.com/package/@betteroffice/fonts-cjk), [`@betteroffice/fonts-intl`](https://www.npmjs.com/package/@betteroffice/fonts-intl), [`@betteroffice/fonts-latin`](https://www.npmjs.com/package/@betteroffice/fonts-latin).
 - **i18n:** [`@betteroffice/docx-i18n`](https://www.npmjs.com/package/@betteroffice/docx-i18n), [`@betteroffice/xlsx-i18n`](https://www.npmjs.com/package/@betteroffice/xlsx-i18n), [`@betteroffice/pptx-i18n`](https://www.npmjs.com/package/@betteroffice/pptx-i18n).
 

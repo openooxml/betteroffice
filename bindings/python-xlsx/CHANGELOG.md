@@ -1,5 +1,54 @@
 # @betteroffice/python-xlsx
 
+## 0.5.0
+
+### Minor Changes
+
+- 6c06b4f: 3D pie charts are drawn tilted with their depth instead of flat. In `@betteroffice/docx`, `ChartPlotGroup` gains the optional `pieTilt`.
+- 4a04c93: Adds `Workbook.new()`, which creates a workbook with one empty sheet named `Sheet1`.
+- 7365f66: `applyEdits` takes an `addTable` step that turns a range into an Excel table with a header row, optional totals row and built-in style. Breaking: the Rust `Table` struct gains a `created` field.
+- 0a022fa: Conditional color scales with two or three colors are painted, unless a stop reads a formula. A scale that an inserted or deleted row or column moves is hidden until the edit is undone.
+- dabf378: Add `blockMarkers`, on by default, to the Markdown options of Excel exports (`block_markers` in Rust and in Python's `render_xlsx_markdown`); `false` omits the numbered comments and leaves `anchors` empty. Rust literals listing every field of `XlsxMarkdownOptions` must add `block_markers`.
+- dabf378: Excel Markdown exports now share grid positions and bytes across sheets by default and keep whole rows. The smaller supplied `maxBytes` limits the UTF-8 bytes of the returned Markdown.
+- 2a35bca: Excel exports now show text in symbol fonts as the characters a reader sees, in `displayText` and in Markdown. Edit guards accept both those characters and the stored formatted text.
+
+### Patch Changes
+
+- a18e167: Shape-cache inserts go through the entry API, hashing the key once instead of twice per insert.
+- 05000e6: Without Aptos Narrow installed, its text is drawn with a narrow font in Word documents, most pictures of sheets and the WOPI app; the sheet editor needs `remoteFonts: 'off'`. In those documents and pictures, signs the narrow font lacks still come from Liberation Sans.
+- 2929668: Shaping cache probes borrow the run text, features, language and context instead of allocating an owned key on every lookup.
+- e40d305: xlsx-parse and ooxml-opc now borrow XML events straight from the input slice
+  instead of copying every event into an owned one, removing a per-event
+  allocation on the parse and sanitize paths.
+- 102981d: Reading a package now sizes each part's first buffer from its declared size, capped at the part's compressed bytes, so stored parts are read in one allocation and deflated parts regrow fewer times.
+- 7a143e5: XLOOKUP over ranges honours its match mode (next smaller, next larger, wildcard) and its search mode (last match first), and gives #N/A when nothing is found and the fourth argument is left out. Ranges of different shape give #VALUE!.
+- df98ebd: Typed amounts with both brackets and a sign after the dollar sign, such as "($-5)", stay text instead of becoming the positive number 5.
+- 3cf7f8f: Recalculating workbooks with many formulas is faster.
+- 725d7d1: Reading cells on a chart sheet returns empty cells instead of an error.
+- 3a6aae5: The fill colour of a new conditional formatting rule is saved as the background colour, the form Excel itself writes.
+- df98ebd: Cells with the built-in minutes, seconds and tenths format show `30:12.5`, as Excel does.
+- dabf378: Before any edits or recalculation, structured XLSX export now reports `formulaResult` as `"missing"` instead of `"unverified"` for formulas with an empty numeric `<v>` and emits the `formula-result-missing` diagnostic.
+- ce80d6b: Large workbooks recalculate faster after edits to cells that feed many formulas.
+- 9b5d2fa: Excel charts with no cached or literal data now draw series from local worksheet ranges. Saving leaves these charts free of generated points.
+- b504e82: `VALUE`, arithmetic and numeric function arguments now read amounts such as "+1,234.56" stored as text. Functions such as `ROUND`, `YEAR` and `DAYS` no longer interpret amounts such as "1,001.50" as dates.
+- 00d0e63: Workbooks whose cells store ISO 8601 dates (`t="d"`) open: dates and times become numbers, unreadable ones text. Saving other edits keeps these dates.
+- dabf378: The Markdown export of a workbook shows the formula, as inline code, in a cell whose formula has no stored or calculated result, instead of an empty cell. A formula whose result is empty text still gives an empty cell.
+- f7d94ea: Deleting the first or last rows or columns of a merged range now keeps the remaining cells merged when at least two cells remain.
+- e529c3a: Fix a crash when exporting a sheet with text in a very large merged range to PNG.
+- 4aea5ac: Fix workbooks that lost all their text when saved after an edit because the file spells a part name, such as `xl/SharedStrings.xml`, with other capitals than the places that refer to it.
+- 426c1e0: Cells with phonetic (furigana) text now read as their base text in formulas, lookups, search and the grid; the phonetic runs are kept on save. A collaborative snapshot of such a workbook from an earlier version is refused with an error; reopen the file.
+- a147b43: Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
+- 3f3c020: Sheets with styled rows or columns render faster.
+- fb4fc9b: Sheets with long labels next to formatted numbers draw and scroll faster.
+- df98ebd: The first fill colour added to a workbook without fills is stored after the `none` and `gray125` entries, as Excel writes them.
+- 9aaa8f1: Workbooks whose rows carry no number, as some exporters write them, open with every row in its place. Before, each of them was read as the first row, so cells or heights could replace each other.
+- 44b0d79: Merged worksheet cells stay painted with their own fill, borders and text when their top-left cell scrolls out of view, also in frozen rows and columns. A conditional format on that cell shows again once it is back in view.
+- 056a637: Edits that change many cells recalculate faster when many formulas read the same large range.
+- 056a637: Editing a cell that thousands of formulas filling several cells depend on recalculates faster.
+- 056a637: Recalculating a sheet where thousands of formulas each read a range filled by many other formulas takes less time and much less memory.
+- df98ebd: Dates typed with `/` into cells that show a weekday and the month before the day, like `Sunday, February 1, 2026`, are read month first: `2/1/2026` is stored as 1 February, not 2 January, and `31/1/2026` stays text.
+- 13b9063: Removing the active sheet through `applyOps` now activates the next visible sheet, as `applyEdits` does, and undo makes the removed sheet active again. Removing a sheet, or redoing the removal, no longer activates a hidden sheet while a visible one exists.
+
 ## 0.4.1
 
 ### Patch Changes

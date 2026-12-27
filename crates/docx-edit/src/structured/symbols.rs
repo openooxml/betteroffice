@@ -46,23 +46,27 @@ impl Symbols {
         })
     }
 
-    pub(super) fn display_text(self, text: &str) -> Option<String> {
+    /// The text to show where it differs, and whether a symbol in it is unknown.
+    pub(super) fn display_text(self, text: &str) -> (Option<String>, bool) {
+        let mut unknown = false;
+        let mut export = |face: Option<SymbolFont>, text: &str| {
+            let symbols = face?.export_text(text)?;
+            unknown |= symbols.unmapped > 0;
+            Some(symbols.text)
+        };
         let shown = if self.faces.iter().all(|face| *face == self.faces[0]) {
-            self.faces[0]?.export_text(text)?.text
+            export(self.faces[0], text)
         } else {
             let mut shown = String::with_capacity(text.len());
             for (ch, slot) in font_slot_characters(text, self.complex_script, self.hint) {
-                if let Some(face) = self.faces[slot]
-                    && let Some(symbol) = face.export_text(ch.encode_utf8(&mut [0; 4]))
-                {
-                    shown.push_str(&symbol.text);
-                } else {
-                    shown.push(ch);
+                match export(self.faces[slot], ch.encode_utf8(&mut [0; 4])) {
+                    Some(symbol) => shown.push_str(&symbol),
+                    None => shown.push(ch),
                 }
             }
-            shown
+            Some(shown)
         };
-        (shown != text).then_some(shown)
+        (shown.filter(|shown| shown != text), unknown)
     }
 }
 

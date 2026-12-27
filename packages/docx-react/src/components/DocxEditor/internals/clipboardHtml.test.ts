@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, expect, test } from 'bun:test';
 import type { DocxClipboardFragment, DocxTableFragment, DocxTableFragmentCell } from '@betteroffice/docx/yrs';
-import { clipboardFragmentHtml, parseClipboardHtml } from './clipboardHtml';
+import { clipboardFragmentHtml, clipboardPaste, parseClipboardHtml } from './clipboardHtml';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -223,4 +223,40 @@ test('a crafted payload is refused and nothing of it reaches a paste', () => {
 
 test('external html without a payload stays plain text', () => {
   expect(parseClipboardHtml('<p><b style="color:red">bold</b> <a href="https://example.test">link</a></p>')).toBeNull();
+});
+
+test('image-only HTML reads CSS dimensions before HTML attributes and natural size', async () => {
+  const original = globalThis.Image;
+  globalThis.Image = class {
+    naturalWidth = 1200;
+    naturalHeight = 600;
+    onload: (() => void) | null = null;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  } as never;
+  const src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const pasteSize = async (html: string) => {
+    const fragment = await clipboardPaste(html, undefined, true);
+    const image = fragment?.paragraphs[0]?.inlines?.[0];
+    return image && 'image' in image ? { width: image.image.width, height: image.image.height } : null;
+  };
+  try {
+    expect(await pasteSize(`<img style="width:240px;height:120px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:240px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="height:120px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:180pt;height:90pt" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:2.5in;height:1.25in" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:5.08cm;height:2.54cm" src="${src}">`)).toEqual({ width: 192, height: 96 });
+    expect(await pasteSize(`<img style="width:25.4mm" src="${src}">`)).toEqual({ width: 96, height: 48 });
+    expect(await pasteSize(`<img style="width:15pc" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:101.6q" src="${src}">`)).toEqual({ width: 96, height: 48 });
+    expect(await pasteSize(`<img width="600" height="600" style="/* scaled */ width:240px !important; height:auto" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<style>img{width:300px;height:150px}</style><img src="${src}">`)).toEqual({ width: 300, height: 150 });
+    expect(await pasteSize(`<body><style>.thumb{width:200px}</style><img class="thumb" src="${src}"></body>`)).toEqual({ width: 200, height: 100 });
+    expect(await pasteSize(`<style>img{width:400px;height:200px}</style><img style="width:240px;height:120px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img width="240" style="width:50%;height:0px" src="${src}">`)).toEqual({ width: 240, height: 120 });
+    expect(await pasteSize(`<img style="width:-10px;height:0px" src="${src}">`)).toEqual({ width: 612, height: 306 });
+    expect(await pasteSize(`<img style="width:1000px;height:500px" src="${src}">`)).toEqual({ width: 612, height: 306 });
+  } finally {
+    globalThis.Image = original;
+  }
 });

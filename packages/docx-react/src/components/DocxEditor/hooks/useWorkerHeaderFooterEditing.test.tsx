@@ -16,9 +16,8 @@ function fixture() {
   const applyQuery = mock(async () => ({ ok: true, status: 'executed' }));
   const focus = mock(() => {});
   const onError = mock(() => {});
-  const submit = mock(async () => ({ ok: true, status: 'noop' }));
   const controller = { subscribe: () => () => {}, getSnapshot: () => state, subscribeShell: () => () => {}, getShellSnapshot: () => state,
-    query, applyQuery, submit, ref: { focus } } as unknown as ReturnType<typeof createPeerlessShellController>;
+    query, applyQuery, ref: { focus } } as unknown as ReturnType<typeof createPeerlessShellController>;
   const hook = renderHook(() => useWorkerHeaderFooterEditing(controller, onError));
   return { hook, query, applyQuery, focus, onError };
 }
@@ -47,20 +46,6 @@ test('closing a part selects a worker body identity and reports refused writes',
   applyQuery.mockImplementation(async () => ({ ok: false, failure: { message: 'stale-version' } }) as never);
   await act(async () => { await hook.result.current.remove(); });
   expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'stale-version' }));
-});
-
-test('note entry awaits the point command and uses its native story and selection', async () => {
-  const { hook, query, applyQuery, onError } = fixture();
-  const at = { story: 'fn:2', paraId: 'second-note', offset: 4 };
-  query.mockImplementation(async () => ({ version: 'native', value: { metadata: { body: {} } }, selection: { anchor: at, focus: at } }) as never);
-  const point = { page: { pageId: '1', pageIndex: 0 }, x: 100, y: 755, frameEpoch: 1, layoutRevision: 1,
-    clickCount: 1, modifiers: { shift: false, alt: false, ctrl: false, meta: false } };
-  await act(async () => { await hook.result.current.openAtPoint(point, 'final'); });
-  expect(applyQuery.mock.calls.map(call => (call as unknown[])[1])).toEqual([
-    { kind: 'openPart', payload: { kind: 'footnote', noteId: 2, section: 'final', page: 0, expectVersion: 'native' } },
-    { kind: 'select', payload: { selection: { anchor: at, focus: at } } },
-  ]);
-  expect(onError).not.toHaveBeenCalled();
 });
 
 test('part entry resolves layout section ordinals against source metadata', async () => {

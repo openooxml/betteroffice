@@ -1,0 +1,1 @@
+{"baseVersion":"<base>","version":"<next>","applied":true,"source":"agent","changedStories":["body"],"receipts":[{"stepIndex":0,"changed":true,"range":{"story":"body","start":{"paraId":"<para>","offset":10},"end":{"paraId":"<para>","offset":11},"view":"accepted"},"newParagraphs":[],"removedParagraphs":[],"revisionIds":[]}]}

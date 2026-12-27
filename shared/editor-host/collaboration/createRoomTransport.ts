@@ -1,3 +1,5 @@
+import { roomFullError } from "../../collaboration-errors";
+import { ROOM_FULL_REASON } from "../../collaboration-limits";
 import type {
   CollaborationTransport,
   CollaborationTransportEvent,
@@ -124,6 +126,12 @@ export function createRoomTransport(
       socket = null;
       clearDrain();
       emitPeerCount(null);
+      if (event.code === 1009 && event.reason === ROOM_FULL_REASON) {
+        wantsConnection = false;
+        clearReconnect();
+        emit({ type: "error", error: roomFullError() });
+        return;
+      }
       emit({ type: "close", reason: event.reason });
       scheduleReconnect();
     };

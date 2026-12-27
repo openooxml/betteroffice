@@ -1765,7 +1765,7 @@ pub(crate) fn remap_auto_filter(sheet: &mut xlsx_model::Sheet, id: SheetId, op: 
     let previous = sheet.auto_filter.clone();
     sheet.auto_filter = sheet.auto_filter.take().and_then(|mut filter| {
         let old_range = filter.range;
-        filter.range = remap_hyperlink_range(old_range, op)?;
+        filter.range = remap_clipped_range(old_range, op)?;
         filter.filter_columns = filter
             .filter_columns
             .iter()
@@ -1895,7 +1895,7 @@ fn remap_auto_filter_xml(
                         {
                             state.remove = true;
                         }
-                        match remap_hyperlink_range(range, op) {
+                        match remap_clipped_range(range, op) {
                             Some(moved) => {
                                 if sort {
                                     state.region = Some(moved);
@@ -1984,7 +1984,7 @@ fn remap_auto_filter_xml(
     Some((xml, has_sort_state))
 }
 
-pub(crate) fn remap_hyperlink_range(range: CellRange, op: &Op) -> Option<CellRange> {
+pub(crate) fn remap_clipped_range(range: CellRange, op: &Op) -> Option<CellRange> {
     match remap_span(range, op) {
         Remapped::Unchanged => Some(range),
         Remapped::Moved(range) => Some(range),

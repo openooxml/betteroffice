@@ -6,7 +6,7 @@ export {
 /** @internal */
 export type { EffectiveTextStyle, SelectionTextFormatting } from './textFormatting';
 /** @internal */
-export { presentationMetadata, presentationStoryFormatting } from './wasm/loader';
+export { presentationMetadata, presentationStoryFormatting, presentationReplaceText } from './wasm/loader';
 /** @internal */
 export { browserFrameImages } from './render/browserFrameImages';
 /** @internal */

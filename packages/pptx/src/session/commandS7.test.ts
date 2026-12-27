@@ -76,6 +76,7 @@ test.each([
   ['infinite rectangle height', 'setShapeRect', { rect: { ...rect, height: Number.NEGATIVE_INFINITY } }],
   ['infinite stroke width', 'setShapeStroke', { stroke: { widthPt: Number.POSITIVE_INFINITY } }],
   ['NaN adjustment value', 'setShapeAdjust', { adjustments: { adj: Number.NaN } }],
+  ['NaN rotation', 'setShapeRotation', { degrees: Number.NaN }],
   ['non-finite range start', 'replaceText', { start: Number.POSITIVE_INFINITY }],
   ['non-finite range end', 'replaceText', { end: Number.NaN }],
 ])('%s is refused without closing the command connection', async (_, type, fields) => {

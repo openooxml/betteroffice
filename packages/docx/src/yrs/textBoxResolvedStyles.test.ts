@@ -33,20 +33,23 @@ async function session(clientId = 97800 + sessions.length): Promise<YrsSession> 
   return result;
 }
 
-function fixture(extraBody = ''): Uint8Array<ArrayBuffer> {
+type Boxes = (drawing: string, vml: string) => { body: string; header: string };
+
+function fixture(extraBody = '', place: Boxes = (drawing, vml) => ({ body: drawing + vml, header: drawing + vml })): Uint8Array<ArrayBuffer> {
   const paragraph = '<w:p><w:pPr><w:pStyle w:val="Box"/></w:pPr><w:r><w:rPr><w:rStyle w:val="Accent"/></w:rPr><w:t>Styled box</w:t></w:r></w:p>';
   const nested = '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>' + paragraph + '</w:tc></w:tr></w:tbl>' +
     '<w:sdt><w:sdtPr/><w:sdtContent>' + paragraph + '</w:sdtContent></w:sdt>';
   const drawing = `<w:p><w:r><w:drawing><wp:anchor simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="2743200" cy="1371600"/><wp:wrapNone/><wp:docPr id="1" name="Drawing box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent>${paragraph}${nested}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>`;
   const vml = `<w:p><w:r><w:pict><v:shape id="VML box" style="position:absolute;width:216pt;height:108pt" filled="f" stroked="f"><v:textbox><w:txbxContent>${paragraph}${nested}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>`;
+  const { body, header } = place(drawing, vml);
   const parts = new Map<string, Uint8Array>();
   const add = (name: string, xml: string) => parts.set(name, toBytes(xml));
   add('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
   add('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="office" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`);
   add('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="header" Type="${R}/header" Target="header1.xml"/><Relationship Id="styles" Type="${R}/styles" Target="styles.xml"/></Relationships>`);
   add('word/styles.xml', `<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Box"><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:line="300"/></w:pPr><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="30"/></w:rPr></w:style><w:style w:type="character" w:styleId="Accent"><w:rPr><w:b/><w:lang w:val="de-DE"/></w:rPr></w:style><w:style w:type="character" w:styleId="Later"><w:rPr><w:rFonts w:ascii="Verdana" w:hAnsi="Verdana"/><w:sz w:val="42"/></w:rPr></w:style><w:style w:type="character" w:styleId="Secret"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>`);
-  add('word/document.xml', `<w:document ${NS}><w:body>${extraBody}${drawing}${vml}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>`);
-  add('word/header1.xml', `<w:hdr ${NS}>${drawing}${vml}</w:hdr>`);
+  add('word/document.xml', `<w:document ${NS}><w:body>${extraBody}${body}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>`);
+  add('word/header1.xml', `<w:hdr ${NS}>${header}</w:hdr>`);
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
@@ -129,6 +132,22 @@ function styledRuns(session: YrsSession, story: string, text = 'Styled box'): Re
   return runs;
 }
 
+function styledParagraphs(session: YrsSession, story: string, text = 'Styled box'): unknown[] {
+  const paragraphs: unknown[] = [];
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) value.forEach(visit);
+    else if (value && typeof value === 'object') {
+      const node = value as { attrs?: unknown; runs?: Record<string, unknown>[] };
+      if (Array.isArray(node.runs) && node.runs.some((run) => run.text === text)) {
+        paragraphs.push({ attrs: node.attrs, runs: node.runs.map(({ pmStart, pmEnd, ...run }) => run) });
+      }
+      Object.values(node).forEach(visit);
+    }
+  };
+  visit(session.yrsBlocksForStory(story, {}));
+  return paragraphs;
+}
+
 test('shared text-box styles match state-only and shared-bootstrap peers in body and headers', async () => {
   const bytes = fixture();
   const source = await session();
@@ -188,8 +207,83 @@ test('shared styles preserve payload strings and original bytes on both seed pat
   older.openDocx(bytes, false);
   older.loadState(legacy.encodeState());
   expect(older.yrsBlocksForStory('body', {})).toEqual(legacy.yrsBlocksForStory('body', {}));
-  expect(styledRuns(older, 'body').every((run) => run.fontFamily !== 'Courier New')).toBe(true);
+  expect(styledRuns(older, 'body').every((run) => run.fontFamily === 'Courier New')).toBe(true);
   expect((await saveYrsDocx(older, { updateModifiedDate: false })).bytes).toEqual(bytes);
+});
+
+function withoutStyles(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const parts = new Map(Object.entries(unzipContainer(bytes)));
+  parts.delete('word/styles.xml');
+  for (const name of ['[Content_Types].xml', 'word/_rels/document.xml.rels']) {
+    const xml = new TextDecoder().decode(parts.get(name)!);
+    parts.set(name, toBytes(xml.replace(/<(Override|Relationship) [^>]*styles\.xml"[^>]*\/>/, '')));
+  }
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
+
+async function seedParsed(target: YrsSession, bytes: Uint8Array): Promise<void> {
+  documentToYrs(target, await parseDocx(bytes.slice().buffer as ArrayBuffer, { preloadFonts: false }));
+}
+
+const styled = { attrs: { alignment: 'center', spacing: { before: 8 } } };
+
+test.each([
+  ['DrawingML and VML boxes', () => fixture(), 12, styled],
+  ['a VML box in the body', () => fixture('', (_, vml) => ({ body: vml, header: '<w:p/>' })), 3, styled],
+  ['a DrawingML box in a header', () => fixture('', (drawing) => ({ body: '<w:p/>', header: drawing })), 3, styled],
+  ['boxes of a file without styles', () => withoutStyles(fixture()), 12, {}],
+])('a parsed document lays out %s like its bytes', async (_, build, count, shape) => {
+  const bytes = build();
+  const source = await session();
+  source.openDocx(bytes, true);
+  const parsed = await session();
+  await seedParsed(parsed, bytes);
+  const cold = await session();
+  cold.loadState(parsed.encodeState());
+  const paragraphs = (from: YrsSession) => source.storyIds().flatMap((story) => styledParagraphs(from, story));
+  const expected = paragraphs(source);
+  expect(expected).toHaveLength(count);
+  expect(expected[0]).toMatchObject(shape);
+  expect(paragraphs(parsed)).toEqual(expected);
+  expect(paragraphs(cold)).toEqual(expected);
+});
+
+test('a parsed document without a text box seeds no styles for them', async () => {
+  const seeded = async (place?: Boxes) => {
+    const target = await session();
+    await seedParsed(target, fixture('<w:p><w:r><w:t>Body</w:t></w:r></w:p>', place));
+    return new TextDecoder('latin1').decode(target.encodeState());
+  };
+  expect(await seeded()).toContain('shapeStyles');
+  expect(await seeded(() => ({ body: '', header: '<w:p/>' }))).not.toContain('shapeStyles');
+});
+
+test.each(['bytes', 'parsed'])('a connected peer gets the text-box styles while a document is seeded from %s', async (route) => {
+  const source = await session();
+  const peer = await session();
+  source.onUpdate((update, origin) => {
+    if (origin === 'local') peer.applyUpdate(update);
+  });
+  if (route === 'bytes') source.openDocx(fixture(), true);
+  else await seedParsed(source, fixture());
+  for (const story of source.storyIds()) {
+    expect(styledParagraphs(source, story)[0]).toMatchObject(styled);
+    expect(styledParagraphs(peer, story)).toEqual(styledParagraphs(source, story));
+  }
+});
+
+test.each(['bytes', 'parsed'])('seeding another document from %s replaces the text-box styles', async (route) => {
+  const target = await session();
+  for (const size of [30, 32, 34, 36, 30, 36, 32]) {
+    const parts = new Map(Object.entries(unzipContainer(fixture())));
+    const styles = new TextDecoder().decode(parts.get('word/styles.xml')!);
+    parts.set('word/styles.xml', toBytes(styles.replace('<w:sz w:val="30"/>', `<w:sz w:val="${size}"/>`)));
+    const bytes = new Uint8Array(rezipPartsToArrayBuffer(parts));
+    for (const story of target.storyIds()) target.deleteStory(story);
+    if (route === 'bytes') target.openDocx(bytes, true);
+    else await seedParsed(target, bytes);
+    expect(styledRuns(target, 'body').map((run) => run.fontSize)).toEqual(Array(6).fill(size / 2));
+  }
 });
 
 test('edited text-box saves and Document projections contain only authored values', async () => {

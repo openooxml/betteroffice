@@ -36,8 +36,8 @@ use xlsx_model::{
 use crate::package::PartContentType;
 use crate::tree::{Edit, Element, Part, Replacement, names_are_resolvable, parse_tree};
 use crate::xml::{
-    PartNames, find_part, format_code_text, resolve_part_name, resolve_part_path,
-    xstring_attribute_value,
+    PartNames, find_entry, find_part, format_code_text, in_own_case, resolve_part_name,
+    resolve_part_path, xstring_attribute_value,
 };
 use crate::{MAX_CHART_ANCHORS, MAX_CHART_REFS, MAX_DEPTH, ParseError};
 
@@ -747,10 +747,11 @@ pub(crate) fn parse_sheet_charts(
                 declined.push(drawing_path.clone());
                 continue;
             };
-            let Some(chart_xml) = find_part(parts, &part) else {
+            let Some((own, chart_xml)) = find_entry(parts, &part) else {
                 declined.push(part);
                 continue;
             };
+            let part = in_own_case(own, part);
             let Ok(root) = parse_tree(chart_xml) else {
                 declined.push(part);
                 continue;
@@ -791,8 +792,8 @@ pub(crate) fn sheet_drawings<'a>(
     };
     let mut drawings: Vec<(String, &[u8])> = Vec::new();
     for path in sheet_drawing_paths(rels, sheet_path)? {
-        if let Some(bytes) = find_part(parts, &path) {
-            drawings.push((path, bytes));
+        if let Some((path, bytes)) = find_entry(parts, &path) {
+            drawings.push((path.to_owned(), bytes));
         }
     }
     Ok(drawings)

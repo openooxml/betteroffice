@@ -1241,8 +1241,11 @@ impl Stylesheet {
         if self.fonts.is_empty() && format.font != Font::default() {
             self.fonts.push(Font::default());
         }
-        if self.fills.is_empty() && format.fill != Fill::default() {
-            self.fills.push(Fill::default());
+        if self.fills.len() < RESERVED_FILLS.len()
+            && format.fill != Fill::default()
+            && !self.fills.contains(&format.fill)
+        {
+            reserve_fills(&mut self.fills, &self.cell_xfs);
         }
         if self.borders.is_empty() && format.border != Border::default() {
             self.borders.push(Border::default());
@@ -1676,9 +1679,11 @@ impl Stylesheet {
             return index;
         }
         let xf = Xf {
-            font: saved_default(&mut self.fonts, &mut self.saved_plain.font),
-            fill: saved_default(&mut self.fills, &mut self.saved_plain.fill),
-            border: saved_default(&mut self.borders, &mut self.saved_plain.border),
+            font: saved_default(&mut self.fonts, &mut self.saved_plain.font, |_| {}),
+            fill: saved_default(&mut self.fills, &mut self.saved_plain.fill, |fills| {
+                reserve_fills(fills, &self.cell_xfs);
+            }),
+            border: saved_default(&mut self.borders, &mut self.saved_plain.border, |_| {}),
             num_fmt_id: None,
             alignment: None,
             ..Xf::default()
@@ -1838,6 +1843,27 @@ fn seed_memo(memo: &mut PoolMemo, pool_len: usize, key: Option<u64>, index: u32)
     memo.pool_len = pool_len;
 }
 
+const RESERVED_FILLS: [Fill; 2] = [
+    Fill::None,
+    Fill::Pattern {
+        pattern: PatternType::Gray125,
+        fg: None,
+        bg: None,
+    },
+];
+
+/// fills a list shorter than the reserved entries up to them, and on through ids below 256 that
+/// a cell format of a damaged file names without a stored fill, so those cells stay unfilled.
+fn reserve_fills(fills: &mut Vec<Fill>, xfs: &[Xf]) {
+    if fills.len() >= RESERVED_FILLS.len() {
+        return;
+    }
+    fills.extend_from_slice(&RESERVED_FILLS[fills.len()..]);
+    let ids = xfs.iter().filter_map(|xf| xf.fill);
+    let last = ids.filter(|&id| id < 256).fold(1, u32::max);
+    fills.resize(last as usize + 1, Fill::None);
+}
+
 fn intern<T>(
     values: &mut Vec<T>,
     memo: &mut PoolMemo,
@@ -1902,6 +1928,7 @@ where
 fn saved_default<T: Default + PartialEq>(
     pool: &mut Vec<T>,
     saved: &mut Option<u32>,
+    before_append: impl FnOnce(&mut Vec<T>),
 ) -> Option<u32> {
     if pool.is_empty() {
         return None;
@@ -1911,6 +1938,7 @@ fn saved_default<T: Default + PartialEq>(
         Some(0) => None,
         Some(index) => Some(index),
         None => {
+            before_append(pool);
             pool.push(default);
             let index = (pool.len() - 1) as u32;
             *saved = Some(index);
@@ -2393,6 +2421,216 @@ mod tests {
         assert_eq!(ss.intern_xf(&xf_b), 1);
         assert_eq!(ss.intern_xf(&xf_a), 0);
         assert_eq!(ss.cell_xfs.len(), 2);
+    }
+
+    #[test]
+    fn new_fills_append_after_the_reserved_ids() {
+        let gray125 = Fill::Pattern {
+            pattern: PatternType::Gray125,
+            fg: None,
+            bg: None,
+        };
+        let red = Fill::Solid(Color::Rgb("#ff0000".into()));
+        let green = Fill::Solid(Color::Rgb("#00aa00".into()));
+        let cases: [(Vec<Fill>, Fill, u32, Vec<Fill>); 5] = [
+            (
+                Vec::new(),
+                red.clone(),
+                2,
+                vec![Fill::None, gray125.clone(), red.clone()],
+            ),
+            (
+                vec![Fill::None],
+                Fill::None,
+                0,
+                vec![Fill::None, gray125.clone(), red.clone()],
+            ),
+            (
+                vec![green.clone()],
+                green.clone(),
+                0,
+                vec![green.clone(), gray125.clone(), red.clone()],
+            ),
+            (
+                vec![Fill::None, green.clone()],
+                green.clone(),
+                1,
+                vec![Fill::None, green.clone(), red.clone()],
+            ),
+            (
+                vec![Fill::None, gray125.clone()],
+                gray125.clone(),
+                1,
+                vec![Fill::None, gray125.clone(), red.clone()],
+            ),
+        ];
+        fn fill_id(ss: &mut Stylesheet, fill: &Fill) -> Option<u32> {
+            let format = CellFormat {
+                font: Font {
+                    bold: *fill == Fill::default(),
+                    ..Font::default()
+                },
+                fill: fill.clone(),
+                ..CellFormat::default()
+            };
+            let index = ss.intern_cell_format(&format).unwrap().unwrap();
+            ss.xf(index).unwrap().fill
+        }
+        for (initial, reused, reused_index, after_new) in cases {
+            let mut reused_ss = Stylesheet {
+                fills: initial.clone(),
+                ..Stylesheet::default()
+            };
+            if reused_ss.fills.is_empty() {
+                assert_eq!(fill_id(&mut reused_ss, &reused), Some(2));
+                assert_eq!(reused_ss.fills, after_new);
+            } else if reused == Fill::None {
+                assert_eq!(fill_id(&mut reused_ss, &reused), None);
+                assert_eq!(reused_ss.fills, initial);
+            } else {
+                assert_eq!(fill_id(&mut reused_ss, &reused), Some(reused_index));
+                assert_eq!(reused_ss.fills, initial);
+            }
+            let mut new_ss = Stylesheet {
+                fills: initial,
+                ..Stylesheet::default()
+            };
+            assert_eq!(fill_id(&mut new_ss, &red), Some(2), "{:?}", new_ss.fills);
+            assert_eq!(new_ss.fills, after_new);
+            assert_eq!(fill_id(&mut new_ss, &red), Some(2));
+            assert_eq!(new_ss.fills, after_new);
+        }
+    }
+
+    #[test]
+    fn missing_named_fills_are_reserved_again_after_rollback() {
+        let mut ss = Stylesheet {
+            fills: vec![Fill::Solid(Color::Rgb("#00aa00".into()))],
+            cell_xfs: [0, 5, 2, 256, u32::MAX]
+                .into_iter()
+                .map(|id| Xf {
+                    fill: Some(id),
+                    ..Xf::default()
+                })
+                .collect(),
+            ..Stylesheet::default()
+        };
+        let marks = ss.pool_marks();
+        for rgb in ["#ff0000", "#0000ff"] {
+            let format = CellFormat {
+                fill: Fill::Solid(Color::Rgb(rgb.into())),
+                ..CellFormat::default()
+            };
+            let index = ss.intern_cell_format(&format).unwrap().unwrap();
+            assert_eq!(ss.xf(index).unwrap().fill, Some(6));
+            assert!(ss.fills[2..6].iter().all(|fill| *fill == Fill::None));
+            ss.restore_pools(marks);
+            assert_eq!(ss.fills.len(), 1);
+        }
+        let index = ss.plain_xf();
+        assert_eq!(ss.xf(index).unwrap().fill, Some(6));
+    }
+
+    #[test]
+    fn first_cell_fill_lands_at_id_two_and_rolls_back() {
+        let mut ss = Stylesheet::default();
+        let marks = ss.pool_marks();
+        let format = CellFormat {
+            fill: Fill::Solid(Color::Rgb("#ff0000".into())),
+            ..CellFormat::default()
+        };
+        let index = ss.intern_cell_format(&format).unwrap().unwrap();
+        assert_eq!(ss.xf(index).unwrap().fill, Some(2));
+        assert_eq!(
+            ss.fills,
+            [
+                Fill::None,
+                Fill::Pattern {
+                    pattern: PatternType::Gray125,
+                    fg: None,
+                    bg: None,
+                },
+                Fill::Solid(Color::Rgb("#ff0000".into())),
+            ]
+        );
+        ss.restore_pools(marks);
+        assert!(ss.fills.is_empty());
+        assert_eq!(ss.intern_cell_format(&format).unwrap(), Some(index));
+        assert_eq!(ss.fills.len(), 3);
+    }
+
+    #[test]
+    fn bold_only_leaves_the_fill_list_as_it_was() {
+        let mut ss = Stylesheet::default();
+        let format = CellFormat {
+            font: Font {
+                bold: true,
+                ..Font::default()
+            },
+            ..CellFormat::default()
+        };
+        ss.intern_cell_format(&format).unwrap().unwrap();
+        assert_eq!(ss.fills, [Fill::None]);
+    }
+
+    #[test]
+    fn large_pool_first_fill_lands_at_id_two() {
+        let mut ss = Stylesheet {
+            fills: vec![Fill::None],
+            cell_xfs: vec![Xf::default(); INTERN_CACHE_MIN_POOL],
+            ..Stylesheet::default()
+        };
+        let format = CellFormat {
+            fill: Fill::Solid(Color::Rgb("#ff0000".into())),
+            ..CellFormat::default()
+        };
+        let index = ss.intern_cell_format(&format).unwrap().unwrap();
+        assert_eq!(ss.xf(index).unwrap().fill, Some(2));
+        assert_eq!(ss.fills.len(), 3);
+        assert_eq!(ss.intern_cell_format(&format).unwrap(), Some(index));
+        assert_eq!(ss.fills.len(), 3);
+        let other = CellFormat {
+            fill: Fill::Solid(Color::Rgb("#0000ff".into())),
+            ..CellFormat::default()
+        };
+        let other_index = ss.intern_cell_format(&other).unwrap().unwrap();
+        assert_eq!(ss.xf(other_index).unwrap().fill, Some(3));
+        assert_eq!(ss.intern_cell_format(&other).unwrap(), Some(other_index));
+        assert_eq!(ss.fills.len(), 4);
+    }
+
+    #[test]
+    fn plain_xf_reserves_the_second_fill_id() {
+        for fills in [
+            vec![Fill::None],
+            vec![Fill::Solid(Color::Rgb("#00aa00".into()))],
+        ] {
+            let mut ss = Stylesheet {
+                fonts: vec![Font {
+                    bold: true,
+                    ..Font::default()
+                }],
+                fills: fills.clone(),
+                borders: vec![Border::default()],
+                cell_xfs: vec![Xf {
+                    font: Some(0),
+                    fill: Some(0),
+                    border: Some(0),
+                    ..Xf::default()
+                }],
+                ..Stylesheet::default()
+            };
+            let index = ss.plain_xf();
+            let mut expected = fills;
+            expected.push(Fill::Pattern {
+                pattern: PatternType::Gray125,
+                fg: None,
+                bg: None,
+            });
+            expected.push(Fill::None);
+            assert_eq!(ss.fills, expected);
+            assert_eq!(ss.xf(index).unwrap().fill, Some(2));
+        }
     }
 
     #[test]

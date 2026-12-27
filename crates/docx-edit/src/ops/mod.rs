@@ -145,6 +145,23 @@ impl Chunk {
         matches!(self.attrs.get(key), Some(value) if *value != Any::Null)
     }
 
+    /// Text, or a page reference in a link, which holds the text of its runs.
+    pub fn is_run_text<T: ReadTxn>(&self, txn: &T) -> bool {
+        match &self.kind {
+            ChunkKind::Text(_) => true,
+            ChunkKind::Embed(Some(map)) => map.contains_key(txn, crate::seed::LINK_RUNS),
+            _ => false,
+        }
+    }
+
+    /// The page number that a page reference in a link shows in its one story unit.
+    pub fn linked_number<T: ReadTxn>(&self, txn: &T) -> Option<String> {
+        match &self.kind {
+            ChunkKind::Embed(Some(map)) => crate::seed::linked_number(map, txn),
+            _ => None,
+        }
+    }
+
     pub fn is_block_embed<T: ReadTxn>(&self, txn: &T) -> bool {
         matches!(&self.kind, ChunkKind::Embed(Some(map)) if map_string(map, txn, KIND_KEY)
             .is_some_and(|kind| crate::segments::is_block_embed(&kind)))

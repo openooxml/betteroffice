@@ -147,6 +147,7 @@ async function packaged(
       '<Default Extension="xml" ContentType="application/xml"/>' +
       `<Override PartName="/word/document.xml" ContentType="${PART}.document.main+xml"/>` +
       `<Override PartName="/word/settings.xml" ContentType="${PART}.settings+xml"/>` +
+      `<Override PartName="/word/styles.xml" ContentType="${PART}.styles+xml"/>` +
       entries
         .map(([rId, [kind]]) => `<Override PartName="/word/${rId}.xml" ContentType="${PART}.${kind}+xml"/>`)
         .join('') +
@@ -162,6 +163,7 @@ async function packaged(
     'word/_rels/document.xml.rels',
     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
       `<Relationship Id="rIdS" Type="${R}/settings" Target="settings.xml"/>` +
+      `<Relationship Id="rIdStyles" Type="${R}/styles" Target="styles.xml"/>` +
       entries
         .map(([rId, [kind]]) => `<Relationship Id="${rId}" Type="${R}/${kind}" Target="${rId}.xml"/>`)
         .join('') +
@@ -170,6 +172,7 @@ async function packaged(
         .join('') +
       '</Relationships>'
   );
+  zip.file('word/styles.xml', `<w:styles xmlns:w="${W}"><w:docDefaults><w:pPrDefault/></w:docDefaults></w:styles>`);
   zip.file(
     'word/settings.xml',
     `<w:settings xmlns:w="${W}">${evenAndOdd ? '<w:evenAndOddHeaders/>' : ''}</w:settings>`

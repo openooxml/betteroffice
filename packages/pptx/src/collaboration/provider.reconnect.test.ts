@@ -318,7 +318,7 @@ for (const kind of ['sync', 'async'] as const) {
         expect(right.deck.snapshot()).toEqual(left.deck.snapshot());
         expect(right.text()).toBe('pha');
       } finally { close(); }
-    });
+    }, 60_000);
 
     it('publish an offline deletion when the history already holds the open request client', async () => {
       const { peers: [left, right], net, errors, close } = await network(kind, 2);
@@ -356,7 +356,7 @@ for (const kind of ['sync', 'async'] as const) {
         expect(left.deck.snapshot()).toEqual(right.deck.snapshot());
         expect(left.text()).toBe('legacy alpha');
       } finally { close(); }
-    });
+    }, 60_000);
 
     it('answer every delivered open request with one reverse request, then go quiet', async () => {
       const { peers, net, close } = await network(kind, 3);

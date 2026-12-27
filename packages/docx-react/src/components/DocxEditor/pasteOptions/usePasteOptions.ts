@@ -37,12 +37,12 @@ export function usePasteOptions(options: {
     callbacks.current.onHide?.();
   }, []);
 
-  const show = useCallback((nextAnchor: PasteOptionsAnchor, nextOffered: readonly PasteFormattingOption[]) => {
+  const show = useCallback((nextAnchor: PasteOptionsAnchor, nextOffered: readonly PasteFormattingOption[], pastedAs: PasteFormattingOption = 'keep-source') => {
     if (!callbacks.current.enabled) return;
     ctrlAlone.current = false;
     setAnchor(nextAnchor);
     setOffered(nextOffered);
-    setSelected('keep-source');
+    setSelected(pastedAs);
     setMenuOpen(false);
     setVisible(true);
   }, []);

@@ -171,11 +171,12 @@ if not result["ok"]:
     print(result["failure"]["code"])   # "stale-version", "content-mismatch", ...
 ```
 
+A `displayText` guard accepts the formatted text or the structured export's display text.
 Steps set inputs (parsed like `set`), formulas (source without `=`), number
 formats and styles. `{"op": "addTable", "target": ..., "name": "Sales"}` makes a
 table of a range, with optional `headerRow`, `totalsRow` and `style`; cell edits
 in the same batch are applied first. `validate_edits` stages a batch without changing anything,
-`find_text` searches display text exactly, and `history: "none"` keeps a batch
+`find_text` searches formatted text exactly, and `history: "none"` keeps a batch
 out of undo (`addTable` refuses it). A malformed request raises `ValueError`.
 
 ## Workbook reads
@@ -203,6 +204,7 @@ with `<!-- xlsx-export:N -->` markers by default. Pass
 `markdown_options={"blockMarkers": False}` on export or `block_markers=False` to
 `render_xlsx_markdown` to omit the markers and leave `anchors` empty. Neither
 export recalculates: formula results are the stored values.
+For text in a symbol font, `displayText` gives the characters a reader sees.
 A formula with no stored or calculated result appears as inline code in the Markdown grid.
 
 ```python

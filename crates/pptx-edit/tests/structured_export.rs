@@ -506,11 +506,13 @@ fn paragraph_texts(shape: &ExportShape) -> Vec<String> {
                 .runs
                 .iter()
                 .map(|run| match &run.content {
-                    ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => {
+                    ExportRunKind::Text { text, .. } | ExportRunKind::Field { text, .. } => {
                         text.clone()
                     }
                     ExportRunKind::LineBreak => "\n".to_owned(),
-                    ExportRunKind::Unsupported { .. } => String::new(),
+                    ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => {
+                        String::new()
+                    }
                 })
                 .collect()
         })
@@ -731,6 +733,7 @@ fn runs_carry_links_fields_breaks_and_unsupported_inlines() {
         .collect();
     let text = |text: &str| ExportRunKind::Text {
         text: text.to_owned(),
+        display_text: None,
     };
     assert_eq!(
         kinds,
@@ -744,7 +747,8 @@ fn runs_carry_links_fields_breaks_and_unsupported_inlines() {
             (
                 &ExportRunKind::Field {
                     field_type: Some("slidenum".to_owned()),
-                    text: "1".to_owned()
+                    text: "1".to_owned(),
+                    display_text: None,
                 },
                 None,
                 (10, 11)
@@ -787,6 +791,7 @@ fn text_anchors_are_batch_targets() {
         .collect();
     let text = |text: &str| ExportRunKind::Text {
         text: text.to_owned(),
+        display_text: None,
     };
     assert_eq!(texts, [&text("Docs"), &text(" site ")]);
 }
@@ -826,11 +831,13 @@ fn text_anchors_agree_with_batch_reads() {
                 let slice =
                     String::from_utf16(&units[range.start as usize..range.end as usize]).unwrap();
                 match &run.content {
-                    ExportRunKind::Text { text } | ExportRunKind::Field { text, .. } => {
+                    ExportRunKind::Text { text, .. } | ExportRunKind::Field { text, .. } => {
                         assert_eq!(&slice, text)
                     }
                     ExportRunKind::LineBreak => assert_eq!(slice, "\n"),
-                    ExportRunKind::Unsupported { .. } => assert!(slice.is_empty()),
+                    ExportRunKind::Equation { .. } | ExportRunKind::Unsupported { .. } => {
+                        assert!(slice.is_empty())
+                    }
                 }
             }
             checked += 1;
@@ -894,7 +901,7 @@ fn tables_keep_merges_and_read_current_cell_text() {
     assert_eq!(edited.paragraphs[0].runs.len(), 1);
     assert!(matches!(
         &edited.paragraphs[0].runs[0].content,
-        ExportRunKind::Text { text } if text == "Edited A <b>"
+        ExportRunKind::Text { text, .. } if text == "Edited A <b>"
     ));
     assert_eq!(table.rows[1].cells[0].id, "s0.h8.r1c0");
 
@@ -1674,7 +1681,7 @@ fn the_renderer_refuses_content_that_breaks_its_contract() {
             }
         }),
         Box::new(|content| {
-            if let ExportRunKind::Text { text } = &mut title(content).runs[0].content {
+            if let ExportRunKind::Text { text, .. } = &mut title(content).runs[0].content {
                 text.push('!');
             }
         }),
@@ -1856,6 +1863,115 @@ fn fixture_with(changes: &[(&str, &str, &str)]) -> Vec<u8> {
         *bytes = xml.replace(from, to).into_bytes();
     }
     ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+#[test]
+fn symbol_fonts_follow_the_text_cascade_even_without_marks() {
+    let slide = "ppt/slides/slide1.xml";
+    let deck = fixture_with(&[
+        (
+            "ppt/slideLayouts/slideLayout1.xml",
+            &run("Layout title prompt"),
+            r#"<a:pPr><a:defRPr><a:latin typeface="Symbol"/></a:defRPr></a:pPr>"#,
+        ),
+        (
+            slide,
+            &run("Quarterly review"),
+            r#"<a:r><a:rPr><a:latin typeface="+mj-lt"/></a:rPr><a:t>Q </a:t></a:r>
+            <a:r><a:t>a&#xF061;</a:t></a:r>"#,
+        ),
+        (
+            "ppt/slideMasters/slideMaster1.xml",
+            r#"<a:buChar char="•"/>"#,
+            r#"<a:buChar char="•"/><a:defRPr b="1"><a:latin typeface="Wingdings 2"/></a:defRPr>"#,
+        ),
+        (slide, &run("First point"), &run("P")),
+        (
+            "ppt/slides/slide3.xml",
+            &format!("<a:lstStyle/><a:p>{}</a:p>", run("Last slide")),
+            r#"<a:lstStyle><a:lvl1pPr><a:defRPr><a:latin typeface="Webdings"/></a:defRPr>
+            </a:lvl1pPr></a:lstStyle><a:p><a:r><a:t>a</a:t></a:r></a:p>"#,
+        ),
+        (
+            slide,
+            r#"<a:rPr lang="en-US"/><a:t>1</a:t></a:fld>"#,
+            r#"<a:rPr><a:latin typeface="Symbol"/><a:sym typeface="Wingdings"/></a:rPr>
+            <a:t>a&#xF061;</a:t></a:fld>"#,
+        ),
+    ]);
+    for formatting in [true, false] {
+        let opts = options(json!({"includeFormatting": formatting}));
+        let content = export_pptx_structured(&deck, &opts).unwrap();
+        for (name, stored, shown) in [
+            ("Title", "Q a\u{f061}", "Q αα"),
+            ("Body", "P", "✓"),
+            ("Plain", "a", "✔"),
+        ] {
+            let runs = &shape(&content, name).stories[0].paragraphs[0].runs;
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].marks.is_some(), formatting);
+            let run = json!(runs[0]);
+            assert_eq!(run["text"], stored);
+            assert_eq!(run["displayText"], shown);
+        }
+        let field = json!(shape(&content, "Linked").stories[0].paragraphs[0].runs[2]);
+        assert_eq!(field["kind"], "field");
+        assert_eq!(field["text"], "a\u{f061}");
+        assert_eq!(field["displayText"], "α♋");
+        let md = export_pptx_markdown(&deck, &opts).unwrap();
+        let restored = serde_json::from_value(json!(content)).unwrap();
+        assert_eq!(
+            md,
+            render_pptx_markdown(&restored, &Default::default()).unwrap()
+        );
+        let title = if formatting {
+            "### **Q αα**"
+        } else {
+            "### Q αα"
+        };
+        assert!(md.markdown.contains(title));
+        assert!(md.markdown.contains("- ✓"));
+        assert!(md.markdown.contains("page α♋"));
+    }
+}
+
+#[test]
+fn joined_symbols_keep_stored_ranges_and_run_local_faces_require_matching_text() {
+    let paragraphs = r#"<a:p><a:r><a:t>L</a:t></a:r>
+        <a:r><a:rPr><a:latin typeface="Wingdings"/></a:rPr><a:t>ü&#xF0FC;!</a:t></a:r>
+        <a:r><a:t>R</a:t></a:r></a:p>
+        <a:p><a:r><a:rPr><a:latin typeface="Arial"/><a:sym typeface="Wingdings"/></a:rPr>
+        <a:t>a&#xF0E0;</a:t></a:r><a:r><a:rPr><a:latin typeface="Arial"/></a:rPr>
+        <a:t>ü&#xF0E0;</a:t></a:r></a:p>"#;
+    let bytes = read_facts_deck(&text_shape(2, "Symbols", "", paragraphs), "");
+    let session = DeckSession::open(&bytes, 91).unwrap();
+    let read = session
+        .export_structured(&Default::default())
+        .unwrap()
+        .unwrap();
+    let paragraphs = &shape(&read.content, "Symbols").stories[0].paragraphs;
+    let first = &paragraphs[0].runs;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].anchor, paragraphs[0].anchor);
+    let first = json!(first[0]);
+    assert_eq!(first["anchor"]["end"], 5);
+    assert_eq!(first["text"], "Lü\u{f0fc}!R");
+    assert_eq!(first["displayText"], "L✓✓\u{1f589}R");
+    let arrow = &paragraphs[1].runs[0];
+    assert_eq!(json!(arrow)["displayText"], "a→ü\u{f0e0}");
+    let md = render_pptx_markdown(&read.content, &Default::default()).unwrap();
+    assert!(md.markdown.contains("L✓✓\u{1f589}R") && md.markdown.contains("a→ü"));
+    let request: EditRequest = serde_json::from_value(json!({
+        "expectVersion": read.version,
+        "steps": [{"op": "replaceText", "target": arrow.anchor,
+                   "expect": {"text": "a\u{f0e0}ü\u{f0e0}"}, "text": "\u{f0fc}"}],
+    }))
+    .unwrap();
+    assert!(session.apply_edits(&request).unwrap().unwrap().applied);
+    let edited = session_export(&session, json!({}));
+    let run = json!(shape(&edited, "Symbols").stories[0].paragraphs[1].runs[0]);
+    assert_eq!(run["text"], "\u{f0fc}");
+    assert!(run.get("displayText").is_none());
 }
 
 #[test]
