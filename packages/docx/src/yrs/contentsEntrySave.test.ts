@@ -217,3 +217,32 @@ test.each([['', ''], ['', 'X'], [' ', ''], ['Z', 'X']] as const)('two page refer
   expect(engine.refreshPageNumbers()).toEqual({ ok: true, changed: 2 });
   expect(plain(await savedXml(bytes, engine.encodeState()))).toEqual(plain(body('2', '3', typed + between && run(typed + between))));
 }, TIMEOUT);
+
+test.each([['with', complex('First', '1')], ['without', '']])('typing into the first line of a contents inside a tracked insertion, %s a page reference, keeps the contents', async (_name, field) => {
+  const code = open('TOC \\h').replace('</w:instrText></w:r>', '</w:instrText></w:r><w:r><w:noBreakHyphen/><w:instrText xml:space="preserve">3 </w:instrText></w:r>');
+  const body = (text: string, front = '') =>
+    `<w:p>${front}<w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">${code}${run(text)}${field}</w:ins></w:p>` +
+    `<w:p>${run('Last', true)}${character('end')}</w:p><w:p>${run('After')}<w:r><w:lastRenderedPageBreak/></w:r></w:p>`;
+  const bytes = makeDocx(body('First'));
+  const rest = (whole: string) => whole.slice(whole.indexOf('</w:p>'));
+  for (const [offset, written] of [[1, body('FXirst')], [0, body('First', run('X'))]] as const) {
+    const xml = await savedXml(bytes, undefined, session =>
+      session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset }, 'X'));
+    expect(plain(xml)).toBe(plain(written));
+    expect(rest(xml)).toBe(rest(new TextDecoder().decode(unzipContainer(bytes)['word/document.xml'])));
+  }
+}, TIMEOUT);
+
+test('a contents inside a tracked insertion does not come back, and its page reference stays whole, once the change is resolved', async () => {
+  const bytes = makeDocx(`<w:p><w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z">${open('TOC \\h')}${run('First')}${complex('First', '1')}</w:ins></w:p>` +
+    `<w:p>${run('Last')}${character('end')}</w:p><w:p>${run('After')}</w:p>`);
+  for (const [step, words, ends] of [['acceptChange', 'First1', 1], ['rejectChange', '', 0]] as const) {
+    const xml = await savedXml(bytes, undefined, session => {
+      for (const revisionId of new Set(session.listRevisions().map(revision => revision.revisionId))) session[step]({ revisionId });
+    });
+    const line = xml.slice(xml.indexOf('<w:p'), xml.indexOf('</w:p>'));
+    expect(line).not.toMatch(/<w:ins[ >]/);
+    expect([...line.matchAll(/<w:t(?: [^>]*)?>([^<]*)</g)].map(([, text]) => text).join('')).toBe(words);
+    expect(line.match(/fldCharType="end"/g)?.length ?? 0).toBe(ends);
+  }
+}, TIMEOUT);

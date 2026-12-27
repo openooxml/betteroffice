@@ -1802,8 +1802,9 @@ fn declares_namespace(tag: &Tag<'_>) -> bool {
 /// declares a namespace. Where `source` closes fields begun before it with runs holding only
 /// their ends, last in the paragraph, and `written` closes none, those runs are appended to
 /// `written`. Where `source` leaves one field open and `written` writes it closed with a last run
-/// holding only its end, that run is removed, provided as many whole fields come before the open
-/// one as in `source`. `None` for every other paragraph.
+/// holding only its end, that run is removed. Where a tracked change of `source` opens the field,
+/// which `written` never holds, the opening is put back into that change. Both provided as many
+/// whole fields come before the open one as in `source`. `None` for every other paragraph.
 fn carry_field_characters(source: &str, written: &str) -> Option<String> {
     let wanted = unpaired_field_characters(source)?;
     if wanted.is_empty() || !unpaired_field_characters(written)?.is_empty() {
@@ -1840,11 +1841,22 @@ fn carry_field_characters(source: &str, written: &str) -> Option<String> {
     {
         let (inner, elements) = paragraph_elements(&written_tags)?;
         let last = &inner[elements.last()?.clone()];
-        if !lone_field_end(written, last) {
+        let carried = if let Some(change) = change_opening_a_field(source, &source_tags) {
+            let opening = field_opening(source, change)?;
+            let kept = change_like(source, &change[0], source, &source_tags)?;
+            if kept.range != change[0].range {
+                return None;
+            }
+            let at = change_like(source, &change[0], written, &written_tags)?
+                .range
+                .end;
+            format!("{}{opening}{}", &written[..at], &written[at..])
+        } else if lone_field_end(written, last) {
+            let run = last.first()?.range.start..last.last()?.range.end;
+            format!("{}{}", &written[..run.start], &written[run.end..])
+        } else {
             return None;
-        }
-        let run = last.first()?.range.start..last.last()?.range.end;
-        let carried = format!("{}{}", &written[..run.start], &written[run.end..]);
+        };
         if whole_fields_before_open(&carried)? != whole_fields_before_open(source)? {
             return None;
         }
@@ -1886,6 +1898,64 @@ fn top_level_elements(tags: &[Tag<'_>]) -> Option<Vec<Range<usize>>> {
         }
     }
     (depth == 0).then_some(elements)
+}
+
+/// The tracked change directly in the paragraph `xml` that opens a field and leaves it open.
+fn change_opening_a_field<'t, 'a>(xml: &str, tags: &'t [Tag<'a>]) -> Option<&'t [Tag<'a>]> {
+    let (inner, elements) = paragraph_elements(tags)?;
+    let mut elements = elements.into_iter().map(|element| &inner[element]);
+    elements.find(|element| {
+        let range = element[0].range.start..element[element.len() - 1].range.end;
+        matches!(
+            local_name(element[0].name),
+            "ins" | "del" | "moveFrom" | "moveTo"
+        ) && unpaired_field_characters(&xml[range]).is_some_and(|kinds| kinds.contains(&"begin"))
+    })
+}
+
+/// The start tag of the first change directly in the paragraph `other` with the kind and the
+/// number of `change`, a start tag in `xml`.
+fn change_like<'t, 'a>(
+    xml: &str,
+    change: &Tag<'_>,
+    other: &str,
+    tags: &'t [Tag<'a>],
+) -> Option<&'t Tag<'a>> {
+    let number = unescaped(xml, attribute(change, "w:id")?)?;
+    let (inner, elements) = paragraph_elements(tags)?;
+    let mut starts = elements.into_iter().map(|element| &inner[element.start]);
+    starts.find(|tag| {
+        let id = attribute(tag, "w:id").and_then(|range| unescaped(other, range));
+        !tag.empty && local_name(tag.name) == local_name(change.name) && id == Some(number.clone())
+    })
+}
+
+/// The runs from the begin to the separate of the field that `change`, a tracked change in `xml`,
+/// opens first. `None` where it begins with anything else or the run of the separate goes on.
+fn field_opening<'a>(xml: &'a str, change: &[Tag<'_>]) -> Option<&'a str> {
+    let [open, runs @ .., _] = change else {
+        return None;
+    };
+    for (index, run) in top_level_elements(runs)?.into_iter().enumerate() {
+        let [_, content @ .., end] = &runs[run] else {
+            return None;
+        };
+        let held = top_level_elements(content)?.into_iter();
+        let mut held = held
+            .map(|at| local_name(content[at.start].name))
+            .filter(|name| *name != "rPr");
+        if index == 0 && held.next() != Some("fldChar") {
+            return None;
+        }
+        let opening = &xml[open.range.end..end.range.end];
+        let unpaired = unpaired_field_characters(opening)?;
+        if unpaired != ["begin"] {
+            let whole = unpaired == ["begin", "separate"]
+                && held.next_back().is_none_or(|name| name == "fldChar");
+            return whole.then_some(opening);
+        }
+    }
+    None
 }
 
 /// Whether `tags`, one element of `xml`, is a run holding only an empty field end character,
@@ -8531,6 +8601,46 @@ mod tests {
             replaced(&source, &[edited_opening, written_closing, outside], &[0]),
             None
         );
+    }
+
+    #[test]
+    fn a_line_whose_change_opens_a_field_gets_the_opening_back_into_that_change() {
+        let part = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+        let text = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let change = |id: u8, content: &str| {
+            format!("<w:ins w:id=\"{id}\" w:author=\"A\">{content}</w:ins>")
+        };
+        let mark = "<w:bookmarkStart w:id=\"3\" w:name=\"Mark\"/>";
+        let page = |result: &str| {
+            let code = "<w:r><w:instrText> PAGEREF Mark </w:instrText></w:r>";
+            part("begin") + code + &part("separate") + &text(result) + &part("end")
+        };
+        let closing = format!("<w:p>{}{}</w:p>", text("Last"), part("end"));
+        let line = |content: &str| format!("<w:p>{mark}{content}</w:p>");
+        let code = "<w:r><w:instrText> TOC \\o 1</w:instrText></w:r><w:r><w:noBreakHyphen/><w:instrText>3 </w:instrText></w:r>";
+        let opening = format!("{}{code}{}", part("begin"), part("separate"));
+        let saved = |source: &str, written: &str| {
+            let source = body(&(line(source) + &closing));
+            replaced(&source, &[&line(written), &closing], &[0])
+        };
+        let source = |opening: &str| change(1, &(opening.to_owned() + &text("First") + &page("2")));
+        let typed = text("X") + &change(1, &(text("First") + &page("2")));
+        let kept = text("X") + &change(1, &(opening.clone() + &text("First") + &page("2")));
+        assert_eq!(
+            saved(&source(&opening), &typed),
+            Some(body(&(line(&kept) + &closing)))
+        );
+        let accepted = text("First") + &page("2");
+        for resolved in [accepted.clone(), change(2, &accepted), text("Other")] {
+            assert_eq!(saved(&source(&opening), &resolved), None, "{resolved}");
+        }
+        let separate = "<w:fldChar w:fldCharType=\"separate\"/>";
+        let shown = opening.replace(separate, &format!("{separate}<w:t>Shown</w:t>"));
+        for opening in [text("Before") + &opening, shown] {
+            assert_eq!(saved(&source(&opening), &typed), None, "{opening}");
+        }
+        let twice = change(1, &text("Before")) + &source(&opening);
+        assert_eq!(saved(&twice, &typed), None);
     }
 
     #[test]

@@ -791,10 +791,11 @@ fn parse_paragraph_contents(
                             ParagraphContent::Inline(
                                 node @ (InlineNode::Run(_)
                                 | InlineNode::Hyperlink(_)
-                                | InlineNode::SimpleField(_)
-                                | InlineNode::ComplexField(_)
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
+                            ParagraphContent::Inline(
+                                node @ (InlineNode::SimpleField(_) | InlineNode::ComplexField(_)),
+                            ) => fields.is_empty().then_some(node),
                             ParagraphContent::Tracked(change) => {
                                 let node = InlineNode::Tracked(Box::new(change));
                                 node.has_tracked_control(false, true).then_some(node)
@@ -878,8 +879,8 @@ fn parse_paragraph_contents(
                 Box::new(completed),
             )));
         } else {
-            let result = completed.field_result.into_iter();
-            output.extend(result.map(|run| ParagraphContent::Inline(InlineNode::Run(run))));
+            let result = completed.structured_result.and_then(|part| part.inline);
+            output.extend(result.into_iter().flatten().map(ParagraphContent::Inline));
         }
     }
     assign_marker_offsets(&mut output);
