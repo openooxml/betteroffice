@@ -2116,7 +2116,8 @@ function withLiveLeadingPage(content: ParagraphContent[], live: LiveParagraphBre
 /**
  * Whether a line that lost all it showed with a field in a change keeps the break it began with:
  * one outside every change, or in a change that still stands or held nothing but breaks. Word
- * cuts one change into several at a bookmark, so those of one author and time count as one.
+ * cuts one change into several at a bookmark, so those of one author and time count as one, and
+ * without a time those of one number.
  */
 function leavesItsBreak(source: Paragraph | undefined, content: readonly ParagraphContent[]): boolean {
   const opening = source?.content.find(child => flowTokens([child]).length > 0);
@@ -2125,7 +2126,8 @@ function leavesItsBreak(source: Paragraph | undefined, content: readonly Paragra
   if (opening.type === 'run') return true;
   if (!isTrackedWrapper(opening)) return opening.type === 'hyperlink' && seededLength(opening) === 0;
   const ofOne = (child: ParagraphContent) => isTrackedWrapper(child) && child.type === opening.type &&
-    child.info.author === opening.info.author && child.info.date === opening.info.date;
+    child.info.author === opening.info.author && child.info.date === opening.info.date &&
+    (!!opening.info.date || child.info.id === opening.info.id);
   return content.some(ofOne) || source.content.filter(ofOne).every(change => seededLength(change) === 0);
 }
 

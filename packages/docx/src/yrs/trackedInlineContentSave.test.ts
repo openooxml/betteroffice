@@ -494,6 +494,18 @@ describe('a field inside a tracked change', () => {
     }
   });
 
+  it('tells two changes of one person without a date apart by their number', async () => {
+    const inserted = (id: string, inner: string) => `<w:ins w:id="${id}" w:author="Grace">${inner}</w:ins>`;
+    const pageBreak = run('<w:br w:type="page"/>'), link = `<w:hyperlink w:anchor="top">${t('link')}</w:hyperlink>`, page = `${t('Page')}${simple(false)}`;
+    for (const [first, second, rejected, text] of [
+      [`${pageBreak}${page}`, link, 0, 'Headlink'], [`${pageBreak}${link}`, page, 1, 'Head[br]link'],
+    ] as const) {
+      const session = await opened(docx(`<w:p w14:paraId="1A2B3C01">${t('Head')}</w:p><w:p w14:paraId="1A2B3C02">${inserted('41', first)}${inserted('42', second)}</w:p>`));
+      session.rejectChange({ revisionId: [...new Set(session.listRevisions().map(entry => entry.revisionId))][rejected]! });
+      expect(render(body(part(await save(session), 'word/document.xml')))).toBe(text);
+    }
+  });
+
   it('keeps a page break in front of an accepted field whose own text holds one', async () => {
     const pageBreak = run('<w:br w:type="page"/>'), inner = `${t('One')}${pageBreak}${t('Two')}`;
     for (const field of [linked('REF a', inner), `<w:fldSimple w:instr=" REF a ">${inner}</w:fldSimple>`]) for (const [change, resolution] of [[INS, 'accept'], [DEL, 'reject']] as const) {
