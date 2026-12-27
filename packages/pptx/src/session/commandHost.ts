@@ -720,9 +720,9 @@ export function registerPresentationCommandHandlers(
   }
 
   function change(): WireChange {
-    const published = wholeChanges ? undefined : changeSnapshotJson(true);
+    const published = changeSnapshotJson(true);
     return { ...identity!, throughSeq, version,
-      ...(published === undefined ? { snapshot: presentation().snapshot() } : { parts: changeParts(published) }) };
+      ...(wholeChanges || published === undefined ? { snapshot: presentation().snapshot() } : { parts: changeParts(published) }) };
   }
 
   function matches(value: PresentationCommandIdentity): boolean {

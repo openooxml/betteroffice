@@ -145,11 +145,13 @@ async function createCommandClient(
           const ack = value as PresentationCommandAck | PresentationSharedAck | undefined;
           const payload = ack && typeof ack === 'object' ? ('pptx' in ack ? ack.pptx : ack) : undefined;
           if (payload?.change) {
-            const change = changes.read(payload.change as WireChange);
+            const wire = payload.change as WireChange;
+            const expected = awaited && wire.session === wireOptions.session && wire.incarnation === wireOptions.incarnation;
+            const change = expected ? changes.read(wire) : undefined;
             if (change) payload.change = change;
             else {
               delete payload.change;
-              wholeChanges = true;
+              wholeChanges ||= expected;
             }
           }
         }

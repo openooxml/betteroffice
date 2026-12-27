@@ -5143,6 +5143,33 @@ mod tests {
     }
 
     #[test]
+    fn changes_reach_a_slide_that_returned_through_the_order_alone() {
+        let context = EditCtx::local("test");
+        let (session, slide, shape) = shape_on_two_slides(&mut ChangeReader::default());
+        let first = session.slide_ids().unwrap()[0].clone();
+        let order = |edit: &dyn Fn(&ArrayRef, &mut TransactionMut<'_>)| {
+            let mut txn = session.transact_for(&context);
+            let order = required_order(&txn).unwrap();
+            edit(&order, &mut txn);
+        };
+        order(&|order, txn| remove_slide_entries(order, txn, &slide));
+        let peer = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 102);
+        let peer = peer.unwrap();
+        let mut reader = ChangeReader::default();
+        reader.read(&peer);
+        assert_eq!(peer.slide_ids().unwrap(), std::slice::from_ref(&first));
+        order(&|order, txn| {
+            order.push_back(txn, slide.as_str());
+        });
+        peer.apply_update_v1(&session.encode_state_as_update_v1())
+            .unwrap();
+        reader.read(&peer);
+        assert_eq!(peer.slide_ids().unwrap(), [first.clone(), slide]);
+        peer.move_shape(&context, &first, &shape, 9, 9).unwrap();
+        reader.read(&peer);
+    }
+
+    #[test]
     fn a_letter_after_any_ordinary_edit_changes_one_slide() {
         let context = &EditCtx::local("test");
         let session = &crate::owner_lookup_tests::table_session(101);

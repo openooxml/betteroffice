@@ -37,7 +37,7 @@ export function createChangeReader() {
     const slides = new Map<string, string>();
     const pictures = new Map<number, string>();
     for (const id of parts.slideIds) {
-      const text = arrived.get(id) ?? base?.slides.get(id);
+      const text = arrived.has(id) ? arrived.get(id) : base?.slides.get(id);
       if (text === undefined) return undefined;
       slides.set(id, text);
     }

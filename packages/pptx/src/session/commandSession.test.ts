@@ -514,7 +514,7 @@ function picture(slideId: string, data = pixel): PresentationCommandIntent {
 }
 
 function recordChanges(transport: SessionTransport, intercept?: (
-  change: WireChange, deliver: () => void, ack: { epoch: number }
+  change: WireChange, deliver: (other?: unknown) => void, ack: { epoch: number }
 ) => void) {
   const wire: string[] = [];
   const recording: SessionTransport = { ...transport, listen(listener) {
@@ -524,7 +524,7 @@ function recordChanges(transport: SessionTransport, intercept?: (
         const change = (ack?.pptx?.change ?? ack?.change) as WireChange | undefined;
         if (ack && change) {
           wire.push(JSON.stringify(change));
-          if (intercept) return intercept(change, () => listener(message), ack);
+          if (intercept) return intercept(change, (other = message) => listener(structuredClone(other)), ack);
         }
       }
       listener(message);
@@ -870,6 +870,7 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
     ['another base', (parts) => { parts.base = 7; }],
     ['no text for a picture', (parts) => { parts.added = []; }],
     ['no text for a slide', (parts) => { parts.slideIds.push('unknown'); }],
+    ['no text for a changed slide', (parts) => { parts.texts.pop(); }],
   ] as [string, (parts: NonNullable<WireChange['parts']>) => void][])(
     `a change with %s is not put together and the next ones come whole (${mode})`, async (_, damage) => {
       const host = await engineHost();
@@ -897,6 +898,48 @@ for (const [mode, createClient] of [['command', createPresentationCommandClient]
         expect(failures).toEqual([]);
       } finally { await client?.dispose(); host.dispose(); }
     });
+
+  test.each(['doubled', 'swapped', 'foreign'])(`a %s reply never passes an old deck on as the new one (${mode})`, async (order) => {
+    const host = await engineHost();
+    let late: (() => void) | undefined;
+    let first: WireChange;
+    const { transport, wire } = recordChanges(host.transport, (change, deliver) => {
+      const { throughSeq } = change;
+      if (throughSeq === 1) first = structuredClone(change);
+      if (throughSeq === 2) late = () => deliver();
+      if (throughSeq !== 2 || order !== 'swapped') deliver();
+      if (throughSeq === 3 && order === 'swapped' || throughSeq === 4 && order === 'doubled') late!();
+      if (throughSeq === 4 && order === 'foreign') {
+        const earlier = { session: change.session, incarnation: 'earlier worker', version: 1, epoch: 1, throughSeq: 1, outcomes: [] };
+        deliver({ protocol: 1, kind: 'event', name: 'ack', payload: { ...earlier,
+          change: { ...first, ...earlier, parts: { ...first.parts!, state: change.parts!.state } } } });
+      }
+    });
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(['alpha', 'beta']), { ...host.options, observeChanges: true }, transport);
+      const starts = host.handle().snapshot().slides.map(({ id, shapes: [shape] }) => selection({ slideId: id, shapeId: shape!.id,
+        storyId: shape!.textStories[0]!.id } as PptxStoryText));
+      const type = (seq: number) => client!.dispatch(insert(starts[seq % 2]!, `${seq} `));
+      const observed: PresentationCommandAck[] = [];
+      client.subscribe((ack) => observed.push(ack));
+      await type(1);
+      for (const ack of await Promise.all([type(2), type(3)])) expect(ack.outcomes[0]?.committed).toBe(true);
+      await type(4);
+      const last = await type(5);
+      expect(last.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(observed.map((ack) => ack.throughSeq)).toEqual(order === 'swapped' ? [1, 3, 4, 5] : [1, 2, 3, 4, 5]);
+      const inParts = (JSON.parse(wire[wire.length - 1]!) as WireChange).parts !== undefined;
+      expect(inParts && observed.every((ack) => ack.change)).toBe(order !== 'swapped');
+      for (const { change, throughSeq } of observed) if (change) {
+        const newest = throughSeq > 1 ? [throughSeq - 1, throughSeq] : [throughSeq];
+        for (const seq of newest) {
+          const [run] = change.snapshot.slides[seq % 2]!.shapes[0]!.textStories[0]!.paragraphs[0]!.runs;
+          expect(run!.text, `change ${throughSeq}`).toStartWith(`${seq} `);
+        }
+      }
+    } finally { await client?.dispose(); host.dispose(); }
+  });
 
   test(`a picture based on the version before a peer edit is refused before subsequent typing (${mode})`, async () => {
     const host = await engineHost();

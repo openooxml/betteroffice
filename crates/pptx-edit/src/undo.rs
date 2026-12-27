@@ -133,6 +133,7 @@ pub struct HistoryReceipt {
 #[derive(Default)]
 struct HistoryState {
     owners: HashMap<String, String>,
+    indexed_slides: HashSet<String>,
     comment_slides: HashMap<String, String>,
     /// Whether two slides have claimed the same id, which `owners` cannot tell.
     shared_ids: bool,
@@ -201,6 +202,7 @@ fn index_slide<T: ReadTxn>(txn: &T, state: &mut HistoryState, slide_id: &str) {
     let Ok(slide) = crate::deck::slide_ref(txn, slide_id) else {
         return;
     };
+    state.indexed_slides.insert(slide_id.to_owned());
     if let Ok(order) = crate::deck::slide_shape_order(&slide, txn) {
         for id in crate::deck::string_array_ref(&order, txn) {
             index_shape(txn, state, &id, slide_id);
@@ -309,8 +311,14 @@ impl DeckSession {
             .get_array(SLIDE_ORDER)
             .ok_or_else(|| EditError::InvalidState("missing slide order".to_owned()))?;
         let order_state = state.clone();
-        subscriptions.push(order.observe_deep(move |_, _| {
-            if let Some(receipt) = &mut order_state.lock().unwrap().receipt {
+        subscriptions.push(order.observe_deep(move |txn, _| {
+            let mut state = order_state.lock().unwrap();
+            for id in crate::deck::live_slide_ids(txn).unwrap_or_default() {
+                if !state.indexed_slides.contains(&id) {
+                    index_slide(txn, &mut state, &id);
+                }
+            }
+            if let Some(receipt) = &mut state.receipt {
                 receipt.slide_order_changed = true;
             }
         }));
