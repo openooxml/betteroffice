@@ -1913,29 +1913,38 @@ fn change_opening_a_field<'t, 'a>(xml: &str, tags: &'t [Tag<'a>]) -> Option<&'t 
     })
 }
 
-/// The start tag of the first change directly in the paragraph `other` with the kind and the
-/// number of `change`, a start tag in `xml`.
+/// The start tag of the first change directly in the paragraph `other` with the kind, number,
+/// author and date of `change`, a start tag in `xml`.
 fn change_like<'t, 'a>(
     xml: &str,
     change: &Tag<'_>,
     other: &str,
     tags: &'t [Tag<'a>],
 ) -> Option<&'t Tag<'a>> {
-    let number = unescaped(xml, attribute(change, "w:id")?)?;
+    let stamp = |xml: &str, tag: &Tag<'_>| {
+        ["w:id", "w:author", "w:date"]
+            .map(|name| attribute(tag, name).and_then(|range| unescaped(xml, range)))
+    };
+    let wanted = stamp(xml, change);
     let (inner, elements) = paragraph_elements(tags)?;
     let mut starts = elements.into_iter().map(|element| &inner[element.start]);
     starts.find(|tag| {
-        let id = attribute(tag, "w:id").and_then(|range| unescaped(other, range));
-        !tag.empty && local_name(tag.name) == local_name(change.name) && id == Some(number.clone())
+        !tag.empty
+            && local_name(tag.name) == local_name(change.name)
+            && wanted[0].is_some()
+            && stamp(other, tag) == wanted
     })
 }
 
 /// The runs from the begin to the separate of the field that `change`, a tracked change in `xml`,
 /// opens first. `None` where it begins with anything else or the run of the separate goes on.
 fn field_opening<'a>(xml: &'a str, change: &[Tag<'_>]) -> Option<&'a str> {
-    let [open, runs @ .., _] = change else {
+    let [open, runs @ .., close] = change else {
         return None;
     };
+    if whole_fields_before_open(&xml[open.range.end..close.range.start])? > 0 {
+        return None;
+    }
     for (index, run) in top_level_elements(runs)?.into_iter().enumerate() {
         let [_, content @ .., end] = &runs[run] else {
             return None;
@@ -8631,7 +8640,14 @@ mod tests {
             Some(body(&(line(&kept) + &closing)))
         );
         let accepted = text("First") + &page("2");
-        for resolved in [accepted.clone(), change(2, &accepted), text("Other")] {
+        let of_another = change(1, &accepted).replace("w:author=\"A\"", "w:author=\"B\"");
+        let resolved = [
+            accepted.clone(),
+            change(2, &accepted),
+            text("Other"),
+            of_another,
+        ];
+        for resolved in resolved {
             assert_eq!(saved(&source(&opening), &resolved), None, "{resolved}");
         }
         let separate = "<w:fldChar w:fldCharType=\"separate\"/>";

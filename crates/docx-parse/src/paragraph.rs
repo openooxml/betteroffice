@@ -1219,7 +1219,7 @@ fn normalize_deleted_link(link: &mut XmlElement) {
     for node in &mut link.children {
         if let XmlNode::Element(child) = node {
             match child.local_name() {
-                "r" | "sdt" => *child = normalize_deletion_element(child),
+                "r" | "sdt" | "fldSimple" => *child = normalize_deletion_element(child),
                 "smartTag" | "customXml" | "dir" | "bdo" => normalize_deleted_link(child),
                 _ => {}
             }

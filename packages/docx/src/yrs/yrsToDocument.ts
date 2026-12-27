@@ -2404,14 +2404,19 @@ function paragraphContentLength(content: ParagraphContent): number {
     case 'deletion':
     case 'moveFrom':
     case 'moveTo':
-      return content.content.reduce((sum, child) => sum + (
-        child.type === 'complexField' && !projectedFieldLengths.has(child) ? 1 : paragraphContentLength(child)
-      ), 0);
+      return content.content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
     case 'rawXml':
       return rawInlineEmbeds.has(content) ? 1 : 0;
     default:
       return 0;
   }
+}
+
+/** The story units content of the source was seeded as: a field inside a change is one embed. */
+function seededLength(content: ParagraphContent): number {
+  return isTrackedWrapper(content)
+    ? content.content.reduce((sum, child) => sum + (isField(child) ? 1 : paragraphContentLength(child)), 0)
+    : paragraphContentLength(content);
 }
 
 type Split<T> = [T | null, T | null];
@@ -2643,7 +2648,7 @@ function restoreForeignInlines(content: ParagraphContent[], base: Paragraph | un
       const field = match < 0 ? undefined : fields.splice(match, 1)[0];
       offset += (field && projectedFieldLengths.get(field)?.seeded) ?? paragraphContentLength(child);
     } else if (child.type !== 'rawXml') {
-      offset += paragraphContentLength(child);
+      offset += seededLength(child);
     } else if (KEPT_WORD_INLINE.test(child.xml)) {
       offset += baseRawInlineUnits(child);
     } else {
@@ -2952,7 +2957,8 @@ function paragraphFromStory(
   const holdsKeptElement = rawMarks.length > 0 ||
     items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
-  const lostItsField = flowTokens(content).length === 0 &&
+  const opening = baseParagraph?.content.find(child => flowTokens([child]).length > 0);
+  const lostItsField = opening?.type === 'run' && flowTokens(content).length === 0 &&
     baseParagraph?.content.some(child => isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(isField));
   if (holdsKeptElement || lostItsField) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
