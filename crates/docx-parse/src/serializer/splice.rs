@@ -762,7 +762,7 @@ impl Edges<'_> {
             },
             S13SpliceAnchor::Before(_) => match self.before {
                 Some((name, false)) => PARENTS.contains(&name),
-                Some((name, true)) => name == "w:tcPr",
+                Some((name, true)) => matches!(name, "w:tcPr" | "w:p" | "w:tbl"),
                 None => false,
             },
         }

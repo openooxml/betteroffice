@@ -87,6 +87,9 @@ const rows: Array<[string, Edit, string[], [string, string]?]> = [
   ['two lines pasted over the closing line', s => { s.replaceRange({ story: 'body', start: at(0), end: at(6) }, 'NewText'); s.splitParagraph(at(3)); }, ['First', 'New', `Text${FIRST}`, ...rest]],
   // A table counts as the first position of the paragraph behind it.
   ['Enter behind a table', s => { s.splitParagraph(at(4)); }, ['First', 'table', 'Sec', `ond${FIRST}`, ...rest], [table, '']],
+  ['Enter in front of a table', s => { s.splitParagraph(at(0)); }, ['First', '', 'table', `Second${FIRST}`, ...rest], [table, '']],
+  ['Enter behind a table in an empty line', s => { s.splitParagraph(at(1, '10000005')); }, ['First', `Second${FIRST}`, 'table', '', '#1500 rId7 5', ...rest], ['', table + line(5, '', section(1500, 'rId7', 5))]],
+  ['Enter in front of a table before an empty line', s => { s.splitParagraph(at(0, '10000005')); }, ['First', `Second${FIRST}`, '', 'table', '#1500 rId7 5', ...rest], ['', table + line(5, '', section(1500, 'rId7', 5))]],
   ['Enter in an empty section', s => { s.splitParagraph(at(0, '10000005')); }, ['First', `Second${FIRST}`, '', '#1500 rId7 5', ...rest], ['', line(5, '', section(1500, 'rId7', 5))]],
   ['Delete in an empty section', s => { s.mergeParagraphs('body', '10000005'); }, ['First', `Second${FIRST}`, ...rest], ['', line(5, '', section(1500, 'rId7', 5))]],
 ];
@@ -125,4 +128,27 @@ for (const [name, first, second, expected] of together) test(`${name}: both see 
     }
     expect(id(b, expected[2]!.split('#')[0]!)).toBe(id(a, expected[2]!.split('#')[0]!));
   } finally { a.destroy(); b.destroy(); }
+});
+
+for (const [name, twin] of [['holds a tilde', '10000002~1'], ['stands twice', '10000002']] as const) test(`a paragraph number that ${name} in the file is not taken for the first part of a split`, async () => {
+  const bookmark = '<w:bookmarkStart w:id="4" w:name="around"/>';
+  const end = '<w:bookmarkEnd w:id="4"/>';
+  const other = line(9, 'Twin').replace('10000009', twin);
+  for (const [before, behind] of [[bookmark, end + other], [other + bookmark, end]] as const) {
+    const bytes = await source(before, behind);
+    const session = await createYrsSession();
+    try {
+      session.seedFromDocx(bytes);
+      session.insertText({ story: 'body', paraId: id(session, 'Twin'), offset: 4 }, '!');
+      session.splitParagraph({ story: 'body', paraId: id(session, 'Second'), offset: 3 });
+      session.splitParagraph({ story: 'body', paraId: id(session, 'Sec'), offset: 2 });
+      const base = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+      for (const saved of [(await saveYrsDocx(session)).bytes, new Uint8Array(await repackDocx(yrsToDocument(session, base)))]) {
+        const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string');
+        const order = [...xml.matchAll(/<w:bookmarkStart|<w:bookmarkEnd|<w:t(?: [^>]*)?>([^<]*)</g)].map(([tag, text]) => text ?? tag.slice(3)).join(' ').replace('Twin !', 'Twin!');
+        expect(order).toContain('bookmarkStart Se c ond bookmarkEnd');
+        expect(order.split('Twin!')).toHaveLength(2);
+      }
+    } finally { session.destroy(); }
+  }
 });

@@ -5947,6 +5947,14 @@ fn spliced_part<'a>(
         }
         let mut anchor = None;
         let mut pending = 0usize;
+        let mut split = None;
+        // The next unit of each one that the seed holds too.
+        let mut known = vec![None; is_units.len()];
+        for at in (1..is_units.len()).rev() {
+            let next = &is_units[at];
+            let was = was_keys.get(next.key.as_deref()?).copied();
+            known[at - 1] = was.map(|was| (next, was)).or(known[at]);
+        }
         for (at, is) in is_units.iter().enumerate() {
             let key = is.key.as_deref()?;
             if is.has_blocks() {
@@ -5982,32 +5990,46 @@ fn spliced_part<'a>(
                 if source.view_of(key).is_some() {
                     return None;
                 }
-                if is.has_blocks() {
-                    let (rest, was) = is_units[at + 1..]
-                        .iter()
-                        .find_map(|next| Some((next, was_keys.get(next.key.as_deref()?)?)))?;
-                    if !blocks_went_ahead(was_units, is_units, was, rest) {
-                        return None;
-                    }
-                    let ordinal = last_block_paragraph(is, &before, source, index)?;
-                    inserted.push(SpliceAnchor::After(ordinal));
-                    anchor = Some(ordinal);
-                    only_cells = false;
-                    continue;
+                // The first part of a paragraph that closes a section, split since. It and the new
+                // paragraphs behind it go right in front of the rest, which kept the key, and
+                // behind whatever stands there, unless that is a table of the rest itself.
+                let rest = known[at].filter(|(rest, _)| {
+                    let whole = rest.key.as_deref().unwrap_or_default();
+                    key.strip_prefix(whole)
+                        .is_some_and(|new| new.starts_with('~'))
+                });
+                if is.has_blocks()
+                    && !rest.is_some_and(|(rest, was)| {
+                        blocks_went_ahead(was_units, is_units, was, rest)
+                    })
+                {
+                    return None;
                 }
                 if synthetic(key) && !is.inline {
                     continue;
                 }
-                only_cells &= !key.is_empty() && new_keys.insert(key) && is.segments.is_some();
+                only_cells &= !is.has_blocks()
+                    && !key.is_empty()
+                    && new_keys.insert(key)
+                    && is.segments.is_some();
                 for run in is.segments.iter().flatten() {
                     only_cells &= plain_cell_segment(run);
                 }
-                match anchor {
-                    Some(ordinal) => inserted.push(SpliceAnchor::After(ordinal)),
-                    None => pending += 1,
+                if let Some((rest, _)) = rest
+                    && !rest.has_blocks()
+                    && let Some(((part_index, ordinal), 0)) = source.view_of(rest.key.as_deref()?)
+                    && part_index == index
+                {
+                    split = Some(ordinal);
+                }
+                match (split, anchor) {
+                    (Some(ordinal), _) => inserted.push(SpliceAnchor::Before(ordinal)),
+                    (None, Some(ordinal)) => inserted.push(SpliceAnchor::After(ordinal)),
+                    (None, None) => pending += 1,
                 }
                 continue;
             };
+            split = None;
             let same = was.content_digest == is.content_digest;
             match source.view_of(key) {
                 Some(((part_index, ordinal), 0)) if part_index == index => {
