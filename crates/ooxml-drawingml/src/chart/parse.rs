@@ -242,12 +242,25 @@ fn automatic_title<E: ChartXml>(
     }
     let name = match groups {
         [group] => match (group.chart_type.as_deref(), group.series.as_slice()) {
-            (_, [series]) | (Some("pie" | "ofPie"), [series, ..]) => series.name.clone(),
+            (_, [series]) | (Some("pie" | "ofPie"), [series, ..]) => {
+                if series.name.is_none() && names_a_blank_cell(chart_space) {
+                    return None;
+                }
+                series.name.clone()
+            }
             _ => None,
         },
         _ => None,
     };
     name.or_else(|| title.map(|_| DEFAULT_CHART_TITLE.to_owned()))
+}
+
+/// Whether the first series takes its name from a cell. Office shows no title where that
+/// cell is blank.
+fn names_a_blank_cell<E: ChartXml>(chart_space: &E) -> bool {
+    first_deep(chart_space, "ser", 0)
+        .and_then(|series| child(series, "tx"))
+        .is_some_and(|name| child(name, "strRef").is_some())
 }
 
 /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
@@ -2556,6 +2569,23 @@ mod tests {
         assert_eq!(title(Some("0"), None, vec![bars(&[""])]), None);
         let pie = Node::el("c:pieChart", vec![named("Sales"), named("Hidden")]);
         assert_eq!(title(Some("0"), None, vec![pie]), sales);
+    }
+
+    #[test]
+    fn an_empty_title_over_a_series_named_by_a_blank_cell_stays_empty() {
+        let title = |name: Vec<Node>| {
+            let mut series = name;
+            series.push(num_cache("c:val", &[1.0]));
+            let bars = Node::el("c:barChart", vec![Node::el("c:ser", series)]);
+            let mut space = plot_area(bars);
+            let empty = Node::el("c:title", vec![Node::val("c:overlay", "0")]);
+            space.children[0].children.insert(0, empty);
+            parse_chart_space(&space).unwrap().title
+        };
+        let blank = Node::el("c:strCache", vec![Node::val("c:ptCount", "1")]);
+        let cell = Node::el("c:strRef", vec![Node::text("c:f", "Sheet1!$A$2"), blank]);
+        assert_eq!(title(vec![Node::el("c:tx", vec![cell])]), None);
+        assert_eq!(title(Vec::new()).as_deref(), Some("Chart Title"));
     }
 
     #[test]
