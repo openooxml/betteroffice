@@ -1,7 +1,7 @@
 //! table-driven coverage for the function library: each case parses a formula,
 //! evaluates it against a shared in-memory workbook, and asserts the value.
 
-use xlsx_calc::{EvalContext, evaluate, evaluate_array, parse_formula};
+use xlsx_calc::{EvalContext, evaluate, evaluate_array, parse_formula, rebuild_and_recalc_all};
 use xlsx_model::{Cell, CellRef, CellValue, ErrorValue, Sheet, SheetId, Workbook};
 
 fn n(v: f64) -> CellValue {
@@ -1026,6 +1026,30 @@ fn array_mmult_takes_only_numbers_from_cells() {
     ] {
         assert_eq!(array(src).into_scalar(), expected, "{src}");
     }
+}
+
+/// a range that a call computes is read once: twice would exceed what one
+/// formula may read.
+#[test]
+fn mmult_reads_a_computed_range_once() {
+    let mut sheet = Sheet::new("Sheet1");
+    let far = Cell {
+        value: n(3.0),
+        ..Cell::default()
+    };
+    sheet.set_cell(CellRef::parse_a1("A600000").unwrap(), far);
+    let at = CellRef::parse_a1("C1").unwrap();
+    let product = Cell {
+        formula: Some("MMULT(TRIMRANGE(A1:A600000),{2})".into()),
+        ..Cell::default()
+    };
+    sheet.set_cell(at, product);
+    let mut wb = Workbook {
+        sheets: vec![sheet],
+        ..Workbook::default()
+    };
+    rebuild_and_recalc_all(&mut wb, None);
+    assert_eq!(wb.sheets[0].cell(at).unwrap().value, n(6.0));
 }
 
 /// an argument that is not a reference is a 1x1 matrix, and an argument that

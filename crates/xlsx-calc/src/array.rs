@@ -611,10 +611,15 @@ fn lookup_argument(
         {
             Ok((argument(args, ctx, index)?, true))
         }
-        // a plain or LET-held reference resolves without evaluating anything
+        // a call resolves a second time here, which a block of numbers spares:
+        // where they were read makes no difference to either caller
         _ => {
             let block = argument(args, ctx, index)?;
-            Ok((block, as_area(arg, ctx).is_some()))
+            let asked = !matches!(arg, Expr::FuncCall { .. })
+                || block.values.iter().any(|value| {
+                    !matches!(value, CellValue::Number { .. } | CellValue::Error { .. })
+                });
+            Ok((block, asked && as_area(arg, ctx).is_some()))
         }
     }
 }
