@@ -28,6 +28,8 @@ pub const CHART_SERIES_COLORS: [&str; 8] = [
 pub const CHART_FONT_FAMILY: &str = "Calibri, sans-serif";
 pub const CHART_LABEL_SIZE_PX: f64 = 10.0;
 pub const CHART_TITLE_SIZE_PX: f64 = 13.0;
+/// How much larger than the chart's text Office sets a title without a size.
+const TITLE_SIZE_RATIO: f64 = 1.2;
 
 /// The label font of a chart whose `c:txPr` says nothing.
 pub fn chart_label_font() -> PlotFont {
@@ -1042,11 +1044,15 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
     }
 
     let title_h = if let Some(title) = chart.title.filter(|s| !s.is_empty()) {
-        let mut style = chart
-            .text
-            .title
-            .over(chart_text)
-            .resolve(CHART_TITLE_SIZE_PX, 600);
+        let mut style = PlotTextStyle {
+            size_pt: chart
+                .text
+                .title
+                .size_pt
+                .or(chart_text.size_pt.map(|size| size * TITLE_SIZE_RATIO)),
+            ..chart.text.title.over(chart_text)
+        }
+        .resolve(CHART_TITLE_SIZE_PX, 600);
         // A title never takes more than half the chart: past that its type
         // shrinks to the band.
         let fits = (height / 2.0 - CHART_PAD - BAND_GAP) / TITLE_LINE_EM;
@@ -4446,25 +4452,54 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
     {
         max = value;
     }
-    if !(max - min).is_finite()
-        || constant && axis.is_none_or(|axis| axis.range.min.is_none() && axis.range.max.is_none())
-    {
+    let normalized = |data, rule| {
         let (min, max, unit, log_base) = normalize_value_range(
-            Some((min, max)),
+            Some(data),
             axis.map(|axis| axis.range).unwrap_or_default(),
-            ValueRangeRule::Scatter {
-                intervals: target_intervals(plot.w),
-            },
+            rule,
             axis.and_then(|axis| axis.log_base),
             axis.and_then(|axis| axis.major_unit),
         );
-        return ValueScale {
+        ValueScale {
             min,
             max,
             unit,
             log_base,
             reversed: axis.is_some_and(|axis| axis.reversed),
             percent: false,
+        }
+    };
+    let unpinned = axis.is_none_or(|axis| axis.range.min.is_none() && axis.range.max.is_none());
+    if !(max - min).is_finite() || constant && unpinned {
+        return normalized(
+            (min, max),
+            ValueRangeRule::Scatter {
+                intervals: target_intervals(plot.w),
+            },
+        );
+    }
+    // Office starts an automatic axis at zero unless the values lie within a
+    // sixth of their maximum, then scales it like any other value axis.
+    if seen
+        && unpinned
+        && axis.is_none_or(|axis| axis.log_base.is_none())
+        && max > 0.0
+        && max - min > max / 6.0
+    {
+        let scale = normalized((min.min(0.0), max), ValueRangeRule::Value);
+        let span = scale.max - scale.min;
+        let roomy = nice_unit(span / target_intervals(plot.w));
+        if axis.is_some_and(|axis| axis.major_unit.is_some())
+            || scale.unit >= roomy
+            || roomy >= span
+        {
+            return scale;
+        }
+        return ValueScale {
+            min: round_to_unit(scale.min, roomy, false),
+            max: round_to_unit(scale.max, roomy, true),
+            unit: roomy,
+            ..scale
         };
     }
     if !(max - min).is_finite() || max <= min {
@@ -7352,6 +7387,68 @@ mod tests {
     }
 
     #[test]
+    fn an_automatic_scatter_x_axis_starts_at_zero_and_leaves_headroom() {
+        for (x, bounds, unit) in [
+            (vec![1.0, 2.0, 3.0, 4.0], (0.0, 5.0), 1.0),
+            (vec![1.0, 10.0], (0.0, 12.0), 2.0),
+            (vec![2010.0, 2020.0], (2010.0, 2020.0), 1.0),
+        ] {
+            let data = source(&vec![1.0; x.len()]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let (scale, _) = xy_scales(&grouped("scatter", group("scatter", vec![xy])));
+            assert_eq!((scale.min, scale.max), bounds, "{x:?}");
+            assert_eq!(scale.unit, unit, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_scatter_chart_labels_fewer_x_ticks() {
+        let x = [1.0, 9.0];
+        let data = source(&[1.0, 2.0]);
+        let ticks = |width: f64| {
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let chart = grouped("scatter", group("scatter", vec![xy]));
+            let label = PlotTextStyle::default().resolve(CHART_LABEL_SIZE_PX, 400);
+            let views = vec![series_views(
+                &chart.plot_groups[0].series,
+                &mut ScanBudget::new(),
+            )];
+            let plot = PlotArea {
+                w: width,
+                ..xy_plot()
+            };
+            axis_ticks(
+                scatter_x_scale(plot_families(&chart, &views, &label)[0], plot),
+                None,
+            )
+        };
+        assert_eq!(ticks(240.0).len(), 11);
+        assert_eq!(ticks(80.0), [0.0, 5.0, 10.0]);
+    }
+
+    #[test]
+    fn a_title_without_a_size_is_a_fifth_larger_than_the_charts_text() {
+        let data = source(&[1.0, 2.0]);
+        let title_size = |own: Option<f64>| {
+            let mut chart = grouped("line", group("line", vec![series("Sales", &data)]));
+            chart.title = Some("Revenue");
+            chart.text.chart.size_pt = Some(15.0);
+            chart.text.title.size_pt = own;
+            plot_chart(&chart, rect())
+                .iter()
+                .find_map(|op| match op {
+                    PlotOp::Text { text, font, .. } if text == "Revenue" => Some(font.size_px),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(title_size(None), 24.0);
+        assert_eq!(title_size(Some(12.0)), 16.0);
+    }
+
+    #[test]
     fn scatter_and_bubble_never_substitute_indexes_for_missing_x_values() {
         let data = source(&[10.0, 20.0]);
         let x = [3.0];
@@ -7586,11 +7683,11 @@ mod tests {
             let (scale, _) = xy_scales(&chart);
             assert_scale_bits(
                 scale,
-                (1.0, 100.0),
+                (0.0, 105.0),
                 1.0,
-                &[1.0, 25.75, 50.5, 75.25, 100.0],
+                &[0.0, 26.25, 52.5, 78.75, 105.0],
                 2.0,
-                1.0 / 99.0,
+                2.0 / 105.0,
             );
         }
     }
@@ -7875,6 +7972,16 @@ mod tests {
                                         && data_bounds.0 == data_bounds.1
                                         && min.is_none()
                                         && max.is_none();
+                                    let from_zero = is_x
+                                        && !sample.is_empty()
+                                        && min.is_none()
+                                        && max.is_none()
+                                        && data_bounds.1 > 0.0
+                                        && data_bounds.1 - data_bounds.0 > data_bounds.1 / 6.0;
+                                    if from_zero {
+                                        expected_min = expected_min.min(0.0);
+                                    }
+                                    let value_rule = !is_x || from_zero;
                                     let inverted_pins =
                                         min.zip(max).is_some_and(|(min, max)| min > max);
                                     let mut normalized = !(expected_max - expected_min).is_finite()
@@ -7896,7 +8003,7 @@ mod tests {
                                         {
                                             (expected_min, expected_max) = (0.0, 1.0);
                                         }
-                                        if !is_x {
+                                        if value_rule {
                                             let padding = (expected_max - expected_min) * 0.05;
                                             if max.is_none() && expected_max > 0.0 {
                                                 expected_max += padding;
@@ -7907,15 +8014,16 @@ mod tests {
                                         }
                                         normalized = !(expected_max - expected_min).is_finite();
                                         let unit = major_unit.unwrap_or_else(|| {
-                                            if is_x {
+                                            if value_rule {
+                                                excel_unit(expected_max - expected_min)
+                                            } else {
                                                 nice_unit(
                                                     (expected_max - expected_min)
                                                         / target_intervals(xy_plot().w),
                                                 )
-                                            } else {
-                                                excel_unit(expected_max - expected_min)
                                             }
                                         });
+                                        let unrounded = (expected_min, expected_max);
                                         if min.is_none() {
                                             expected_min = round_to_unit(expected_min, unit, false);
                                         } else {
@@ -7933,6 +8041,9 @@ mod tests {
                                                 expected_max.to_bits(),
                                                 "{context:?}"
                                             );
+                                        }
+                                        if from_zero && expected_max <= expected_min {
+                                            (expected_min, expected_max) = unrounded;
                                         }
                                         if !normalized {
                                             assert_eq!(

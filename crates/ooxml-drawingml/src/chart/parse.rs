@@ -15,6 +15,8 @@ use super::model::{
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
     "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47", "#264478", "#9E480E",
 ];
+/// What Office titles a chart whose `c:title` holds no text and names no series.
+const DEFAULT_CHART_TITLE: &str = "Chart Title";
 const MAX_DEEP_DEPTH: usize = 64;
 const MAX_POINTS: usize = 100_000;
 const MAX_PLOT_GROUPS: usize = 64;
@@ -183,10 +185,11 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         })
         .collect::<Vec<_>>();
     let axes = parse_axes(plot_area, series.first());
-    let title = chart_title(chart_space, 0);
+    let title = outside_plot_area(chart_space, "title", 0);
     Some(ChartSpace {
         chart_type,
-        title: text_from_rich_text(title),
+        title: text_from_rich_text(title)
+            .or_else(|| automatic_title(chart_space, title, &plot_groups)),
         legend: parse_legend(chart_space),
         series,
         axes,
@@ -202,19 +205,47 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
     })
 }
 
-/// The first `title` in document order outside every `plotArea`: axis titles
+/// The first `local` in document order outside every `plotArea`: axis titles
 /// live in the plot area and never name the chart.
-fn chart_title<E: ChartXml>(element: &E, depth: usize) -> Option<&E> {
+fn outside_plot_area<'a, E: ChartXml>(element: &'a E, local: &str, depth: usize) -> Option<&'a E> {
     if depth > MAX_DEEP_DEPTH {
         return None;
     }
     match element.local_name() {
         "plotArea" => None,
-        "title" => Some(element),
+        name if name == local => Some(element),
         _ => element
             .child_elements()
-            .find_map(|node| chart_title(node, depth + 1)),
+            .find_map(|node| outside_plot_area(node, local, depth + 1)),
     }
+}
+
+/// The title Office writes for a `c:title` without text: the name of the only
+/// series, or a placeholder where several share the chart. Without a `c:title`,
+/// `c:autoTitleDeleted` set to false still shows the name of the only series.
+fn automatic_title<E: ChartXml>(
+    chart_space: &E,
+    title: Option<&E>,
+    groups: &[ChartPlotGroup],
+) -> Option<String> {
+    match title {
+        Some(title) if child(title, "tx").is_some() => return None,
+        Some(_) => {}
+        None => {
+            let kept = outside_plot_area(chart_space, "autoTitleDeleted", 0)
+                .is_some_and(|flag| matches!(val_attr(Some(flag)), Some("0" | "false")));
+            if !kept {
+                return None;
+            }
+        }
+    }
+    if let [group] = groups {
+        match (group.chart_type.as_deref(), group.series.as_slice()) {
+            (_, [series]) | (Some("pie" | "ofPie"), [series, ..]) => return series.name.clone(),
+            _ => {}
+        }
+    }
+    title.map(|_| DEFAULT_CHART_TITLE.to_owned())
 }
 
 /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
@@ -443,6 +474,10 @@ fn string_cache<E: ChartXml>(parent: &E) -> Option<&E> {
         .or_else(|| first_deep(parent, "numLit", 0))
 }
 
+fn has_text_cache<E: ChartXml>(parent: &E) -> bool {
+    string_cache(parent).is_some_and(|cache| !matches!(cache.local_name(), "numCache" | "numLit"))
+}
+
 fn cache_points<E: ChartXml>(cache: &E) -> &E {
     // A multi-level cache keeps its points in `c:lvl`, innermost level first.
     if cache.local_name() == "multiLvlStrCache" {
@@ -501,7 +536,7 @@ fn parse_num_cache_with_strings<E: ChartXml>(
     };
     let Some(cache) = first_deep(parent, "numCache", 0).or_else(|| first_deep(parent, "numLit", 0))
     else {
-        return (Vec::new(), Vec::new());
+        return (parse_string_cache(Some(parent), budget), Vec::new());
     };
     let mut next = 0;
     let entries = take_points(children(cache, "pt"), budget, |point| {
@@ -700,6 +735,10 @@ fn parse_series<E: ChartXml>(
             let values = parse_num_cache(value, budget);
             if !uses_x_as_category {
                 x_values = parse_num_cache(x_value, budget);
+            }
+            // Office plots an x-y series whose x values are text at 1, 2, 3...
+            if x_values.is_empty() && x_value.is_some_and(has_text_cache) {
+                x_values = (1..=values.len()).map(|index| index as f64).collect();
             }
             let bubble_sizes = child(series, "bubbleSize")
                 .map(|element| parse_num_cache(Some(element), budget))
@@ -2468,6 +2507,69 @@ mod tests {
             group.series[0].x_values.as_deref(),
             Some([1.0, 4.0].as_ref())
         );
+    }
+
+    #[test]
+    fn a_title_without_text_takes_the_name_of_the_only_series() {
+        let named = |name: &str| {
+            Node::el(
+                "c:ser",
+                vec![
+                    Node::el("c:tx", vec![Node::text("c:v", name)]),
+                    num_cache("c:val", &[1.0]),
+                ],
+            )
+        };
+        let title = |automatic: Option<&str>, element: Option<Node>, plots: Vec<Node>| {
+            let mut nodes: Vec<Node> = element.into_iter().collect();
+            nodes.extend(automatic.map(|value| Node::val("c:autoTitleDeleted", value)));
+            nodes.push(Node::el("c:plotArea", plots));
+            parse_chart_space(&Node::el("c:chartSpace", vec![Node::el("c:chart", nodes)]))
+                .unwrap()
+                .title
+        };
+        let empty = || Some(Node::el("c:title", vec![Node::val("c:overlay", "0")]));
+        let bars =
+            |names: &[&str]| Node::el("c:barChart", names.iter().map(|name| named(name)).collect());
+        let sales = Some("Sales".to_owned());
+
+        assert_eq!(title(Some("0"), empty(), vec![bars(&["Sales"])]), sales);
+        assert_eq!(title(None, empty(), vec![bars(&["Sales"])]), sales);
+        assert_eq!(title(Some("0"), None, vec![bars(&["Sales"])]), sales);
+        assert_eq!(title(None, None, vec![bars(&["Sales"])]), None);
+        assert_eq!(title(Some("1"), None, vec![bars(&["Sales"])]), None);
+        assert_eq!(title(Some("0"), None, vec![bars(&["A", "B"])]), None);
+        assert_eq!(
+            title(Some("0"), empty(), vec![bars(&["A", "B"])]).as_deref(),
+            Some("Chart Title")
+        );
+        assert_eq!(
+            title(Some("0"), None, vec![bars(&["A"]), bars(&["B"])]),
+            None
+        );
+        let pie = Node::el("c:pieChart", vec![named("Sales"), named("Hidden")]);
+        assert_eq!(title(Some("0"), None, vec![pie]), sales);
+    }
+
+    #[test]
+    fn a_scatter_series_with_text_x_values_counts_its_points() {
+        let texts = Node::el(
+            "c:xVal",
+            vec![Node::el(
+                "c:strCache",
+                vec![
+                    Node::val("c:ptCount", "3"),
+                    Node::el("c:pt", vec![Node::text("c:v", "1st Qtr")]).attr("idx", "0"),
+                    Node::el("c:pt", vec![Node::text("c:v", "3rd Qtr")]).attr("idx", "2"),
+                ],
+            )],
+        );
+        let series = Node::el("c:ser", vec![texts, num_cache("c:yVal", &[8.0, 3.0, 1.0])]);
+        let space =
+            parse_chart_space(&plot_area(Node::el("c:scatterChart", vec![series]))).unwrap();
+        let series = &space.plot_groups[0].series[0];
+        assert_eq!(series.x_values.as_deref(), Some([1.0, 2.0, 3.0].as_ref()));
+        assert_eq!(series.categories, ["1st Qtr", "", "3rd Qtr"]);
     }
 
     #[test]

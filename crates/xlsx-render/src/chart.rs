@@ -2010,7 +2010,10 @@ mod tests {
         }
         let (commands, regions) = render_scatter(&space);
         assert!(!regions[0].placeholder);
-        assert_scatter_centers(&commands, &[(80.0, 183.75), (320.0, 127.5), (170.0, 71.25)]);
+        assert_scatter_centers(
+            &commands,
+            &[(104.0, 183.75), (296.0, 127.5), (176.0, 71.25)],
+        );
     }
 
     #[test]
@@ -2378,8 +2381,8 @@ mod tests {
             assert_scatter_centers(
                 &commands,
                 &[
-                    (80.0, (240.0 - 180.0 * (5.0 / 1.2e9)) as f32),
-                    (320.0, (240.0 - 180.0 * (10.0 / 1.2e9)) as f32),
+                    (104.0, (240.0 - 180.0 * (5.0 / 1.2e9)) as f32),
+                    (296.0, (240.0 - 180.0 * (10.0 / 1.2e9)) as f32),
                 ],
             );
             assert!(commands.iter().any(|command| {
