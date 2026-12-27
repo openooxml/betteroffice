@@ -18,7 +18,7 @@ import { directMutationCases, directMutationError, pictureTransportCases } from 
 import { addSourceLayouts } from './__fixtures__/sourceLayouts';
 import { createPresentationCommandClient, createSharedPresentationCommandClient } from './commandClient';
 import { registerPresentationCommandHandlers } from './commandHost';
-import { hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry } from './commandGeometry';
+import { findLine, hitGeometry, indexGeometry, indexHitGeometry, navigateGeometry, selectionGeometry } from './commandGeometry';
 import {
   CommandOutcomeUnknown,
   PRESENTATION_COMMAND_METHODS,
@@ -2805,6 +2805,76 @@ test('afterSeq_navigation_survives_expired_entry_basis', async () => {
     expect((await session.read(261)).stories[0]!.text).toBe(`a${'x'.repeat(256)}Zxbc`);
   } finally { await session.dispose(); }
 }, 30_000);
+
+test('the caret stands before a line break at the end of its line and behind it on the next line', async () => {
+  const zip = await JSZip.loadAsync(await deck(['One']));
+  const path = 'ppt/slides/slide1.xml', source = await zip.file(path)!.async('string'), run = /<a:r>.*?<\/a:r>/.exec(source)![0];
+  zip.file(path, source.replace(run, `${run}<a:br/>${run.replace('One', 'Two')}<a:br/><a:br/>`));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const story = (await session.read()).stories[0]!;
+    expect(story.text).toBe('One\nTwo\n\n');
+    const cases: [from: number, motion: PresentationCommandMotion, to: number, line: number][] = [
+      [0, 'lineEnd', 3, 0], [3, 'right', 4, 1], [6, 'lineStart', 4, 1], [4, 'left', 3, 0], [4, 'lineEnd', 7, 1], [0, 'down', 4, 1],
+      [7, 'right', 8, 2], [8, 'lineStart', 8, 2], [8, 'lineEnd', 8, 2], [8, 'right', 9, 3], [9, 'lineStart', 9, 3], [4, 'down', 8, 2],
+      [8, 'down', 9, 3], [9, 'up', 8, 2], [8, 'up', 4, 1],
+    ];
+    let ack: PresentationCommandAck = session.state, seq = 0;
+    for (const [from, motion, to, line] of cases) {
+      ack = await session.rpc.call.command(envelope(ack, ++seq, { kind: 'moveSelection', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, from) }, motion, extend: false } }));
+      const index = indexGeometry(decode(session.state.frame)), lines = [...index.lines.values()][0]!;
+      expect([from, motion, ack.selection?.focus, lines.indexOf(findLine(index, ack.selection!)!)]).toEqual([from, motion, to, line]);
+    }
+    const box = decode(session.state.frame).primitives.find((primitive) => primitive.kind === 'textBox');
+    if (box?.kind !== 'textBox') throw new Error('Expected text box');
+    expect(box.lines.map((line) => hitGeometry(indexHitGeometry(decode(session.state.frame)), { x: box.x + box.w - 20, y: line.y + line.height / 2 })))
+      .toMatchObject([3, 7, 8, 9].map((position) => ({ kind: 'text', position })));
+    const rounded = (...values: number[]) => values.map((value) => Math.round(value * 100) / 100);
+    const selected = (from: number, to: number) => selectionGeometry(indexGeometry(decode(session.state.frame)), selection(story, from, to))
+      .selectionRects.map(({ x, y, width, height }) => rounded(x, y, width, height));
+    for (const [at, line] of [[3, 0], [7, 1], [8, 2]] as const) {
+      const { y, height, caretStops } = box.lines[line]!;
+      expect(selected(at, at + 1)).toEqual([rounded(caretStops[caretStops.length - 1]!.x, y, 0, height)]);
+    }
+    expect(selected(0, 4)).toEqual(selected(0, 3));
+    ack = await session.rpc.call.command(envelope(ack, ++seq, insert(selection(story, 9), 'X')));
+    expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect((await session.read(seq)).stories[0]!.text).toBe('One\nTwo\n\nX');
+  } finally { await session.dispose(); }
+});
+
+test('a text whose slide number is shown with another length keeps its places at a line break', async () => {
+  const path = 'ppt/slides/slide1.xml', run = (text: string) => `<a:r><a:rPr sz="2400"/><a:t>${text}</a:t></a:r>`;
+  for (const [stored, shown, behind, next, motion, focus, line, clickFocus] of [
+    ['1', 10, '', 'Z', 'down', 2, 1, 2], ['10', 1, 'AB', 'Y', 'lineEnd', 4, 0, 3],
+  ] as const) {
+    const zip = await JSZip.loadAsync(await fieldDeck('', stored, behind));
+    zip.file(path, (await zip.file(path)!.async('string')).replace('</a:p>', next === 'Z' ? `<a:br/></a:p><a:p>${run(next)}</a:p>` : `<a:br/>${run(next)}</a:p>`));
+    zip.file('ppt/presentation.xml', (await zip.file('ppt/presentation.xml')!.async('string')).replace('<p:presentation ', `<p:presentation firstSlideNum="${shown}" `));
+    const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const story = (await session.read()).stories[0]!, index = indexGeometry(decode(session.state.frame)), lines = [...index.lines.values()][0]!;
+      expect(lines[0]!.line.runs.map(({ text }) => text).join('')).toBe(`${shown}${behind}`);
+      expect(navigateGeometry(index, selection(story, 0), motion, false)?.focus).toBe(focus);
+      const { box, line: { y, height } } = lines[line]!;
+      const clicked = await session.rpc.call.command(envelope(session.state, 1, { kind: 'selectAtPoint', payload: {
+        ...input, frame: frameTag(session.state.frame), x: box.x + box.w - 20, y: y + height / 2, extend: false } }));
+      expect([shown, clicked.selection?.focus, lines.indexOf(findLine(index, clicked.selection!)!)]).toEqual([shown, clickFocus, line]);
+    } finally { await session.dispose(); }
+  }
+});
+
+test('a selected right-to-left line that ends in digits and a break is marked to its edge', async () => {
+  const zip = await JSZip.loadAsync(await deck(['One'])), path = 'ppt/slides/slide1.xml', run = (text: string) => `<a:r><a:rPr sz="2400"/><a:t>${text}</a:t></a:r>`;
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:p>.*<\/a:p>/, `<a:p><a:pPr algn="r" rtl="1"/>${run('\u05d0\u05d112')}<a:br/>${run('\u05d2')}</a:p>`));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const story = (await session.read()).stories[0]!, index = indexGeometry(decode(session.state.frame));
+    const { line } = [...index.lines.values()][0]![0]!, [first] = selectionGeometry(index, selection(story, 0, story.text.length)).selectionRects;
+    expect([first!.x, first!.width].map(Math.round)).toEqual([line.x, line.width].map(Math.round));
+  } finally { await session.dispose(); }
+});
 
 test('p4_moveSelection_resolves_each_motion_after_held_insert', async () => {
   const cases: { motion: PresentationCommandMotion; position: number }[] = [
