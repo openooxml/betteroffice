@@ -1449,12 +1449,8 @@ impl DepGraph {
     /// what `Workbook::defined_name` finds among the names snapshot at build,
     /// through the index instead of a scan.
     pub(crate) fn defined_name(&self, sheet: SheetId, name: &str) -> Option<&DefinedName> {
-        let normalized = name.to_ascii_lowercase();
-        let index = self
-            .defined_name_indices
-            .get(&(Some(sheet), normalized.clone()))
-            .or_else(|| self.defined_name_indices.get(&(None, normalized)))?;
-        self.defined_names.get(*index)
+        let (_, index) = self.defined_name_index(sheet, &None, name)?;
+        self.defined_names.get(index)
     }
 
     /// whether the names snapshot at build are still `names`.
@@ -1473,10 +1469,14 @@ impl DepGraph {
             Some(scope) => *with_folded(scope, |key| self.names.get(key))?,
             None => owner,
         };
+        let (local, name) = match name.strip_prefix("[0]!") {
+            Some(name) => (None, name),
+            None => (Some(lookup_sheet), name),
+        };
         let normalized = name.to_ascii_lowercase();
         let index = self
             .defined_name_indices
-            .get(&(Some(lookup_sheet), normalized.clone()))
+            .get(&(local, normalized.clone()))
             .or_else(|| self.defined_name_indices.get(&(None, normalized)))?;
         Some((lookup_sheet, *index))
     }
