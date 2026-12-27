@@ -2010,6 +2010,10 @@ function sourceBreakBoundaries(paragraph: Paragraph | undefined): OriginalRunBou
   return boundaries;
 }
 
+function isField(content: { type: string }): content is SimpleField | ComplexField {
+  return content.type === 'simpleField' || content.type === 'complexField';
+}
+
 function inlineSpanText(child: ParagraphContent): string | null {
   switch (child.type) {
     case 'simpleField':
@@ -2029,8 +2033,10 @@ function inlineSpanText(child: ParagraphContent): string | null {
     case 'insertion':
     case 'deletion':
     case 'moveFrom':
-    case 'moveTo':
-      return plainRunsText(child.content);
+    case 'moveTo': {
+      const spans = child.content.map(nested => isField(nested) ? '￼' : plainRunsText([nested]));
+      return spans.includes(null) ? null : spans.join('');
+    }
     default:
       return null;
   }
@@ -2946,7 +2952,9 @@ function paragraphFromStory(
   const holdsKeptElement = rawMarks.length > 0 ||
     items.some(item => item.kind === 'embed' && item.embedKind === RAW_INLINE_KIND) ||
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
-  if (holdsKeptElement) content = withLiveLeadingPage(content, liveBreaks);
+  const lostItsField = flowTokens(content).length === 0 &&
+    baseParagraph?.content.some(child => isTrackedWrapper(child) && (child.content as ParagraphContent[]).some(isField));
+  if (holdsKeptElement || lostItsField) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
   content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
@@ -4499,7 +4507,7 @@ function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = 
       for (const child of [...item.fieldCode, ...item.fieldResult]) runFlowTokens(child, tokens);
     } else if (item.type === 'inlineSdt') flowTokens(item.content as ParagraphContent[], tokens);
     else if (item.type === 'insertion' || item.type === 'deletion' || item.type === 'moveFrom' || item.type === 'moveTo') {
-      for (const child of item.content) if (child.type === 'run') runFlowTokens(child, tokens);
+      for (const child of item.content) if (child.type === 'run' || isField(child)) flowTokens([child], tokens);
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
   return tokens;

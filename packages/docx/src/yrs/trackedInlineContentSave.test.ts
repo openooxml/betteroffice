@@ -420,6 +420,42 @@ describe('a field inside a tracked change', () => {
     expect(render(body(part(await save(again), 'word/document.xml')))).toBe('Chapter 13Next');
   });
 
+  it('keeps a page break in its place beside a field whose change is accepted or rejected', async () => {
+    const pageBreak = run('<w:br w:type="page"/>');
+    for (const [change, resolution, kept] of [[INS, 'accept', '7'], [INS, 'reject', ''], [DEL, 'accept', ''], [DEL, 'reject', '7']] as const) {
+      const field = tracked(change, complex(change === DEL));
+      for (const [inner, text] of [[`${pageBreak}${field}`, `[br]${kept}`], [`${field}${pageBreak}`, `${kept}[br]`]] as const) {
+        const saved = await resolvedAndSaved(docx(paragraph(inner)), change, resolution);
+        expect(render(body(part(saved, 'word/document.xml')))).toBe(`Head${text} tail`);
+      }
+    }
+  });
+
+  it('keeps a page break whose line loses its only field', async () => {
+    const pageBreak = run('<w:br w:type="page"/>');
+    for (const [change, resolution] of [[INS, 'reject'], [DEL, 'accept']] as const) {
+      const bytes = docx(`<w:p w14:paraId="1A2B3C01">${pageBreak}${tracked(change, complex(change === DEL))}</w:p><w:p w14:paraId="1A2B3C02">${t('Next')}</w:p>`);
+      const saved = await resolvedAndSaved(bytes, change, resolution);
+      expect(render(body(part(saved, 'word/document.xml')))).toBe('[br]Next');
+    }
+  });
+
+  it('writes a page break in front of or inside a field in a change once after an edit of its line or the next', async () => {
+    const pageBreak = run('<w:br w:type="page"/>');
+    for (const change of [INS, DEL]) for (const [line, shown] of [
+      [`${pageBreak}${tracked(change, complex(change === DEL))}`, '[br]7'],
+      [tracked(change, linked('REF a', `${t('One')}${pageBreak}${t('Two')}`)), 'One[br]Two'],
+    ] as const) {
+      const bytes = docx(`<w:p w14:paraId="1A2B3C01">${line}</w:p><w:p w14:paraId="1A2B3C02">${t('Next')}</w:p>`);
+      for (const [edit, next] of [['bold', 'Next'], ['typing', 'XNext']] as const) {
+        const session = await opened(bytes), [first, second] = session.paragraphSpans('body');
+        if (edit === 'typing') session.insertText({ story: 'body', paraId: second!.paraId, offset: 0 }, 'X');
+        else session.toggleMark({ story: 'body', start: { paraId: first!.paraId, offset: 0 }, end: { paraId: first!.paraId, offset: first!.length } }, { type: 'bold' });
+        expect(render(body(part(await save(session), 'word/document.xml')))).toBe(`${shown}${next}`);
+      }
+    }
+  });
+
   it('keeps comments, bookmarks and foreign markup in place behind a field in a change that holds a link', async () => {
     const mark = '<x:mark xmlns:x="urn:example:x" n="1"/>', bookmark = '<w:bookmarkStart w:id="9" w:name="here"/><w:bookmarkEnd w:id="9"/>';
     const field = tracked(INS, linked('REF a', `<w:hyperlink w:anchor="top">${t('link')}</w:hyperlink>`));
