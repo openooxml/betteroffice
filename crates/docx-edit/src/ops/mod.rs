@@ -658,6 +658,13 @@ fn has_section_mark(map: &MapRef, txn: &impl ReadTxn) -> bool {
         .any(|key| !matches!(map.get(txn, key), None | Some(Out::Any(Any::Null))))
 }
 
+/// Whether a paragraph with these properties closes a section.
+pub(crate) fn closes_section(properties: &BTreeMap<String, Any>) -> bool {
+    SECTION_KEYS
+        .iter()
+        .any(|key| !matches!(properties.get(*key), None | Some(Any::Null)))
+}
+
 fn section_or_identity(key: &str) -> bool {
     SECTION_KEYS.contains(&key) || crate::is_identity_key(key)
 }

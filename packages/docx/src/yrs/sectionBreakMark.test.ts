@@ -102,6 +102,50 @@ for (const [name, edit, expected, around] of rows) test(`${name} leaves each sec
   } finally { session.destroy(); }
 });
 
+/** A line only some people may edit in a protected document. */
+const OPEN = '<w:permStart w:id="7" w:edGrp="everyone"/><w:r><w:t>Fifth</w:t></w:r><w:permEnd w:id="7"/>';
+for (const [name, content] of [['an empty line', ''], ['a line', '<w:r><w:t>Fifth</w:t></w:r>'], ['a line open for editing', OPEN]] as const)
+for (const [place, before] of [['', ''], [' behind a table', table]] as const)
+for (const closing of ['Sixth', ''])
+for (const margin of [false, true]) test(`Backspace after ${name}${place} in ${closing ? 'a' : 'an empty'} closing line${margin ? ' and a changed margin' : ''} touches nothing else`, async () => {
+  const session = await createYrsSession();
+  try {
+    session.seedFromDocx(await source('', before + line(5, '').replace('</w:p>', `${content}</w:p>`) + line(6, closing, section(1500, 'rId7', 5))));
+    session.mergeParagraphs('body', '10000005');
+    if (margin) session.setSectionProperties('final', { margins: { left: 1800 } });
+    const saved = (await saveYrsDocx(session)).bytes;
+    expect(await lines(saved)).toEqual(['First', `Second${FIRST}`, ...(before ? ['table'] : []), `${content && 'Fifth'}${closing}#1500 rId7 5`, 'Third', 'Fourth', margin ? LAST.replace('1700', '1800') : LAST]);
+    const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string');
+    expect(xml).toContain(UNKNOWN);
+    expect(xml.split('<w:perm')).toHaveLength(content === OPEN ? 3 : 1);
+    if (content === OPEN) expect(xml.indexOf('<w:permStart')).toBeGreaterThan(xml.indexOf('10000006'));
+  } finally { session.destroy(); }
+});
+
+test('Backspace in a line open for editing in front of the closing line leaves the closing line alone', async () => {
+  const session = await createYrsSession();
+  try {
+    session.seedFromDocx(await source('', line(7, 'Zero') + line(5, '').replace('</w:p>', `${OPEN}</w:p>`) + line(6, 'Sixth', section(1500, 'rId7', 5))));
+    session.mergeParagraphs('body', '10000007');
+    const saved = (await saveYrsDocx(session)).bytes;
+    expect(await lines(saved)).toEqual(['First', `Second${FIRST}`, 'ZeroFifth', 'Sixth#1500 rId7 5', ...rest]);
+    const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string');
+    expect(xml.slice(xml.indexOf('10000006'))).not.toContain('<w:perm');
+  } finally { session.destroy(); }
+});
+
+for (const [name, before] of [['', ''], [' behind a table', table]] as const) test(`Enter in a closing line open for editing${name} leaves both halves open`, async () => {
+  const session = await createYrsSession();
+  try {
+    session.seedFromDocx(await source('', before + line(5, '', section(1500, 'rId7', 5)).replace('</w:p>', `${OPEN}</w:p>`)));
+    session.splitParagraph(at(before ? 3 : 2, '10000005'));
+    const saved = (await saveYrsDocx(session)).bytes;
+    expect(await lines(saved)).toEqual(['First', `Second${FIRST}`, ...(before ? ['table'] : []), 'Fi', 'fth#1500 rId7 5', ...rest]);
+    const xml = await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string');
+    expect(xml.replace(/<w:p[ >][^>]*>|<w:pPr>[\s\S]*?<\/w:pPr>/g, '')).toMatch(/<w:permStart [^>]*\/><w:r><w:t[^>]*>Fi<\/w:t><\/w:r><\/w:p><w:r><w:t[^>]*>fth<\/w:t><\/w:r><w:permEnd [^>]*\/>/);
+  } finally { session.destroy(); }
+});
+
 test('Enter behind a break that clears the wrapped text keeps the break as the file has it', async () => {
   const breaking = '<w:r><w:br w:type="textWrapping" w:clear="all"/><w:t>More</w:t></w:r>';
   const bytes = await source('', line(5, 'Fifth', section(1500, 'rId7', 5)).replace('</w:p>', `${breaking}</w:p>`));

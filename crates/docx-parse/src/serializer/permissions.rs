@@ -8,7 +8,7 @@ use std::ops::Range;
 use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
 
 use super::context::RecordedParagraphs;
-use super::paragraph_ids::S13SplicedPart;
+use super::paragraph_ids::{S13SpliceAnchor, S13SplicedPart};
 use super::splice::{POSITIONED, paragraph_span};
 
 const MARKERS: [&str; 2] = ["w:permStart", "w:permEnd"];
@@ -130,15 +130,24 @@ fn placements(
         }
     }
     let mut sources: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
+    // A paragraph that closes a section keeps its place when text moves over the mark in front of
+    // it: it is read as one text with the paragraph before that.
+    let mut heads: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut head = None;
     for &ordinal in &written {
+        let joined = (part.inserted.contains(&S13SpliceAnchor::Before(ordinal))
+            || ordinal > 0 && part.removed.contains(&(ordinal - 1)))
+            && xml(ordinal).is_some_and(|xml| xml.contains("<w:sectPr"));
+        let first = head.filter(|_| joined).unwrap_or(ordinal);
+        head = Some(first);
+        heads.insert(ordinal, first);
         let mut ordinals = taken.remove(&ordinal).unwrap_or_default();
         ordinals.push(ordinal);
         ordinals.sort_unstable();
-        let paragraphs: Vec<&str> = ordinals.into_iter().filter_map(&xml).collect();
-        if paragraphs.iter().any(|paragraph| has_markers(paragraph)) {
-            sources.insert(ordinal, paragraphs);
-        }
+        let paragraphs = ordinals.into_iter().filter_map(&xml);
+        sources.entry(first).or_default().extend(paragraphs);
     }
+    sources.retain(|_, paragraphs| paragraphs.iter().any(|paragraph| has_markers(paragraph)));
     if sources.is_empty() {
         return None;
     }
@@ -152,6 +161,7 @@ fn placements(
         match *entry {
             Some(ordinal) => {
                 slots.push(Slot::Written(ordinal));
+                let ordinal = heads.get(&ordinal).copied().unwrap_or(ordinal);
                 current = Some(ordinal);
                 if sources.contains_key(&ordinal) {
                     let group = groups.entry(ordinal).or_default();

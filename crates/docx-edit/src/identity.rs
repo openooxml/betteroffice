@@ -1279,6 +1279,7 @@ struct UnitProjection {
     single_leading_block: bool,
     content_digest: [u8; 32],
     section_digest: [u8; 32],
+    closes_section: bool,
     /// Whether the unit holds anything besides those embeds and its pilcrow.
     inline: bool,
     markers: Vec<(u32, String, bool)>,
@@ -2226,6 +2227,7 @@ impl<'a> StoryFingerprint<'a> {
                             section_digest: std::mem::take(&mut self.section_content)
                                 .finalize()
                                 .into(),
+                            closes_section: crate::ops::closes_section(&properties.values),
                             inline: std::mem::take(&mut self.inline),
                             markers: std::mem::take(&mut self.markers),
                         },
@@ -2344,6 +2346,7 @@ impl<'a> StoryFingerprint<'a> {
                     single_leading_block: self.block_positions == [0],
                     content_digest: self.inline_content.finalize().into(),
                     section_digest: self.section_content.finalize().into(),
+                    closes_section: false,
                     inline: self.inline,
                     markers: self.markers,
                 },
@@ -5488,15 +5491,16 @@ fn shaped_table_payload(
     })
 }
 
-/// Whether the blocks in front of the paragraph `was` stand in front of a new one of `live` that
-/// comes before `is`, what is left of it: a split before a section end gives them to its first part.
+/// Whether the blocks in front of `was`, a paragraph that closes a section, stand in front of a new
+/// one of `live` that comes before `is`, what is left of it: a split gives them to its first part.
 fn blocks_went_ahead(
     old: &[UnitState],
     live: &[UnitState],
     was: &UnitState,
     is: &UnitState,
 ) -> bool {
-    was.has_blocks()
+    (was.closes_section || is.closes_section)
+        && was.has_blocks()
         && !is.has_blocks()
         && live
             .iter()
@@ -5824,7 +5828,7 @@ fn spliced_part<'a>(
             for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
                 if is.single_leading_block
                     && was.block_content.is_empty()
-                    && was.content_digest == is.content_digest
+                    && !(was.closes_section || is.closes_section)
                     && *story == "body"
                 {
                     (seed.root == now.root && seed.comments == now.comments).then_some(())?;
