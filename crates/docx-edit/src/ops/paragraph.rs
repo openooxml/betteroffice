@@ -423,8 +423,8 @@ impl EditingDoc {
     /// A paragraph that closes a section swaps the identities: its mark, now on
     /// the second half, keeps the section and both IDs, and the first half is
     /// the new paragraph. While a suggested change of the section is pending, `at`
-    /// at the end leaves all of it with the first half; so does every split where
-    /// the file says in or beside the paragraph who may edit.
+    /// at the end leaves all of it with the first half. A file with marks that say
+    /// who may edit, and a session without its file, do not swap them.
     ///
     /// Paragraph borders are cleared in every case, because Word never
     /// propagates `w:pBdr` across a split. Suggesting mode stamps the inserted
@@ -488,13 +488,7 @@ impl EditingDoc {
         });
         let section = super::has_section_mark(&orig_map, txn)
             && !(second_half_empty && section_changes)
-            && !self.editors_marked(
-                super::keys_beside(&story, txn, orig_index)
-                    .iter()
-                    .flatten()
-                    .chain([&original])
-                    .map(String::as_str),
-            );
+            && !self.may_mark_editors();
         let fresh = if section {
             props.retain(|(key, _)| !super::section_or_identity(key));
             format!("{original}~{fresh}")
@@ -654,14 +648,6 @@ impl EditingDoc {
             .is_suggesting()
             .then(|| paragraph_revision_id(&boundary.map, &txn, PPR_INS, &ctx.author))
             .flatten();
-        let section_stays = super::has_section_mark(&survivor.map, &txn)
-            && !self.editors_marked(
-                targets[boundary_index..]
-                    .iter()
-                    .take(3)
-                    .filter(|target| target.story_id == boundary.story_id)
-                    .map(|target| target.bounds.para_id.as_str()),
-            );
         let revision_id = (ctx.is_suggesting() && own_insert.is_none()).then(|| {
             let chunks = snapshot_range(
                 &story,
@@ -716,12 +702,12 @@ impl EditingDoc {
                 donor_props.retain(|(key, _)| !mark_revisions.contains(&key.as_str()));
                 story.remove_range(&mut txn, pilcrow_index, 1);
                 adopt_pilcrow(
+                    self,
                     &mut txn,
                     &survivor.map,
                     &donor_id,
                     &donor_props,
                     &mark_revisions,
-                    section_stays,
                 );
                 if let Some(carry) = carry {
                     carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
@@ -739,14 +725,7 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(
-                &mut txn,
-                &survivor.map,
-                &donor_id,
-                &donor_props,
-                &[],
-                section_stays,
-            );
+            adopt_pilcrow(self, &mut txn, &survivor.map, &donor_id, &donor_props, &[]);
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }

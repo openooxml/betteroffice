@@ -138,6 +138,46 @@ for (const [where, front, end, behind] of [
   }
 });
 
+for (const [name, first] of [
+  ['joined with an empty line', s => { s.mergeParagraphs('body', '10000005'); }], ['given an empty line in front', s => { s.splitParagraph(at(0, '10000008')); }],
+] as Array<[string, Edit]>) test(`a line open for editing, ${name}: a section end behind it opens no other text`, async () => {
+  const edits: Array<[Edit, number]> = [
+    [s => { const all = s.paragraphs('body'); s.mergeParagraphs('body', all[all.findIndex(paragraph => paragraph.paraId === '10000006') - 1]!.paraId); }, 2],
+    [s => { s.splitParagraph(at(3, '10000006')); }, 4],
+  ];
+  for (const [second, sections] of edits) {
+    const session = await createYrsSession();
+    try {
+      session.seedFromDocx(await source('', line(5, '') + open(line(8, 'Eighth')) + closing.replace('<w:noEndnote/>', '')));
+      first(session);
+      second(session);
+      expect(session.listSections()).toHaveLength(sections);
+      const xml = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const opened = /<w:permStart[\s\S]*<w:permEnd/.exec(xml)?.[0].replace(/<[^>]*>?/g, '') ?? '';
+      expect(['', 'Eighth']).toContain(opened);
+    } finally { session.destroy(); }
+  }
+});
+
+for (const marked of [false, true]) for (const withFile of [true, false]) test(`a person who joined ${withFile ? 'with' : 'without'} the file splits a section end${marked ? ' in a file whose header says who may edit' : ''}`, async () => {
+  const zip = await JSZip.loadAsync(await source());
+  if (marked) zip.file('word/header2.xml', open(await zip.file('word/header2.xml')!.async('string')));
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  const opener = await createYrsSession({ clientId: 71 });
+  const joined = await createYrsSession({ clientId: 72 });
+  try {
+    opener.seedFromDocx(bytes);
+    if (withFile) joined.openDocx(bytes, false);
+    joined.applyUpdate(opener.encodeState());
+    joined.splitParagraph(at(3));
+    opener.applyUpdate(joined.encodeState());
+    opener.splitParagraph(at(1, '10000001'));
+    const stays = withFile && !marked;
+    for (const session of [opener, joined]) expect(session.listSections()).toHaveLength(stays ? 2 : 3);
+    expect(await lines((await saveYrsDocx(opener)).bytes)).toEqual(['F', 'irst', stays ? 'Sec' : `Sec${FIRST}`, `ond${FIRST}`, ...rest]);
+  } finally { opener.destroy(); joined.destroy(); }
+});
+
 test('taking out a line that only some may edit in front of the closing line leaves the closing line alone', async () => {
   const session = await createYrsSession();
   try {

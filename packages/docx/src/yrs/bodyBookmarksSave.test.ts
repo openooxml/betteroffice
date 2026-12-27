@@ -41,32 +41,29 @@ beforeAll(async () => {
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
 }, 30_000);
 
-for (const seeder of ['native', 'projected']) {
-  for (const offsets of [[3], [7], [5, 2]]) {
-    it(`${seeder} keeps the bookmark and foreign block before Section after Enter at ${offsets.join(' then ')}`, async () => {
-      const closing = section.replace('<w:p>', '<w:p w14:paraId="00000008">');
-      const bytes = fixture(`${sectionStart}<x:before xmlns:x="urn:bookmark"/>${closing}${sectionEnd}`);
-      const base = await parseDocx(bytes.buffer, { preloadFonts: false });
-      const session = await createYrsSession();
-      try {
-        if (seeder === 'native') session.seedFromDocx(bytes);
-        else documentToYrs(session, base);
-        for (const offset of offsets) {
-          session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset });
-        }
-        const saves: Uint8Array[] = [new Uint8Array(await repackDocx(yrsToDocument(session, base)))];
-        if (seeder === 'native') saves.push((await saveYrsDocx(session)).bytes);
-        for (const saved of saves) {
-          const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
-          expect(xml.match(/<w:bookmarkStart\b|<x:before\b|<w:p\b|<w:sectPr\b|<w:bookmarkEnd\b/g)).toEqual([
-            '<w:bookmarkStart', '<x:before', ...offsets.map(() => '<w:p'), '<w:p', '<w:sectPr', '<w:bookmarkEnd', '<w:sectPr',
-          ]);
-          expect(xml.split('</w:p>')[0]).toContain(`>${'Section'.slice(0, offsets.at(-1))}<`);
-        }
-      } finally { session.destroy(); }
-    });
-  }
+for (const offsets of [[3], [7], [5, 2]]) {
+  it(`keeps the bookmark and foreign block before Section after Enter at ${offsets.join(' then ')}`, async () => {
+    const closing = section.replace('<w:p>', '<w:p w14:paraId="00000008">');
+    const bytes = fixture(`${sectionStart}<x:before xmlns:x="urn:bookmark"/>${closing}${sectionEnd}`);
+    const base = await parseDocx(bytes.buffer, { preloadFonts: false });
+    const session = await createYrsSession();
+    try {
+      session.seedFromDocx(bytes);
+      for (const offset of offsets) {
+        session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset });
+      }
+      for (const saved of [new Uint8Array(await repackDocx(yrsToDocument(session, base))), (await saveYrsDocx(session)).bytes]) {
+        const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
+        expect(xml.match(/<w:bookmarkStart\b|<x:before\b|<w:p\b|<w:sectPr\b|<w:bookmarkEnd\b/g)).toEqual([
+          '<w:bookmarkStart', '<x:before', ...offsets.map(() => '<w:p'), '<w:p', '<w:sectPr', '<w:bookmarkEnd', '<w:sectPr',
+        ]);
+        expect(xml.split('</w:p>')[0]).toContain(`>${'Section'.slice(0, offsets.at(-1))}<`);
+      }
+    } finally { session.destroy(); }
+  });
+}
 
+for (const seeder of ['native', 'projected']) {
   it(`${seeder} keeps body bookmarks in place after repeated text edits and saves`, async () => {
     const bytes = fixture();
     const base = await parseDocx(bytes.buffer, { preloadFonts: false });
@@ -143,7 +140,7 @@ async function assertSavedPair(bytes: Uint8Array, order: string[]): Promise<void
 }
 
 const deletionBody = `${p('Before')}${tableStart}${p('Anchor')}${tableEnd}${p('After')}`;
-const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => void; order: string[] }> = [
+const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => void; order: string[]; withFile?: true }> = [
   {
     name: 'deletes an anchored paragraph', body: deletionBody,
     edit(session) {
@@ -196,6 +193,7 @@ const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => 
   },
   {
     name: 'deletes the section end after splitting the bookmarked paragraph',
+    withFile: true,
     body: `${p('Before')}${tableStart}${section}${tableEnd}`,
     edit(session) {
       const { paraId } = session.paragraphs('body')[1]!;
@@ -219,6 +217,7 @@ const cases: Array<{ name: string; body: string; edit: (session: YrsSession) => 
 
 for (const seeder of ['native', 'projected']) {
   for (const scenario of cases) {
+    if (scenario.withFile && seeder !== 'native') continue;
     it(`${seeder} keeps body bookmarks when it ${scenario.name}`, async () => {
       const bytes = fixture(scenario.body);
       const base = await parseDocx(bytes.buffer, { preloadFonts: false });

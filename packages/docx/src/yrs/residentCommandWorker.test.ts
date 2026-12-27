@@ -4479,6 +4479,7 @@ test('a page break at a final section mark returns the paragraph containing the 
   const peer = await createYrsSession({ clientId: 8325 });
   try {
     engine.setParagraphAttrs({ story: 'body', start: point, end: point }, { other: { sectPr: { marginLeft: 720 } } });
+    peer.openDocx(syntheticDocument(), false);
     peer.loadState(engine.encodeState());
     for (const session of [engine, peer]) {
       const target = session.insertPageBreak(point);

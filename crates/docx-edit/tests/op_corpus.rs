@@ -684,8 +684,29 @@ fn split_first_half_keeps_original_para_id_and_full_ppr() {
     assert_eq!(paragraphs[1].properties, properties);
 }
 
+/// Gives `doc` a file without marks that say who may edit.
+fn with_file(doc: EditingDoc) -> EditingDoc {
+    let part = |name: &str, xml: &str| (name.to_owned(), xml.as_bytes().to_vec());
+    let package = ooxml_opc::rezip_parts(&[
+        part(
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#,
+        ),
+        part(
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        part(
+            "word/document.xml",
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p/></w:body></w:document>"#,
+        ),
+    ]);
+    doc.retain_source_docx(package.unwrap());
+    doc
+}
+
 fn section_story() -> (EditingDoc, Vec<ParagraphId>) {
-    let doc = EditingDoc::new(7);
+    let doc = with_file(EditingDoc::new(7));
     let ids = doc
         .seed_story(
             "body",
@@ -757,6 +778,7 @@ fn enter_leaves_the_section_and_both_ids_on_the_original_end() {
 #[test]
 fn reopening_after_enter_at_a_section_end_keeps_both_paragraph_keys_reserved() {
     let (doc, id) = doc_with("Ending");
+    let doc = with_file(doc);
     doc.set_paragraph_attr(&id, "sectPr", Any::from_json("{}").unwrap())
         .unwrap();
     let split = doc
@@ -818,6 +840,7 @@ fn rejecting_a_suggested_section_change_restores_the_section() {
     for (before, after) in changes {
         for (enter, join) in [(false, false), (true, false), (true, true)] {
             let (doc, id) = doc_with("Ending");
+            let doc = with_file(doc);
             let keys = ["sectPr", "sectionBreakType"];
             for (key, value) in keys.into_iter().zip(before) {
                 if let Some(value) = value {
@@ -865,6 +888,7 @@ fn rejecting_a_suggested_section_change_restores_the_section() {
 #[test]
 fn rejecting_a_suggested_break_type_leaves_no_break_without_its_section() {
     let (doc, id) = doc_with("Ending");
+    let doc = with_file(doc);
     let section = Any::from_json(r#"{"marginLeft":720}"#).unwrap();
     doc.set_paragraph_attr(&id, "sectPr", section.clone())
         .unwrap();
@@ -893,6 +917,7 @@ fn rejecting_a_suggested_break_type_leaves_no_break_without_its_section() {
 fn accepting_or_rejecting_a_suggested_split_keeps_the_same_section_end() {
     for accept in [false, true] {
         let (doc, id) = doc_with("Ending");
+        let doc = with_file(doc);
         doc.set_paragraph_attr(&id, "_sectionProperties", Any::from_json("{}").unwrap())
             .unwrap();
         let split = doc
@@ -937,7 +962,7 @@ fn taking_back_a_suggested_split_keeps_the_section_end_and_its_revision() {
 fn concurrent_splits_and_joins_before_a_section_end_keep_one_boundary() {
     for join in [false, true] {
         let (a, ids) = section_story();
-        let b = EditingDoc::new(8);
+        let b = with_file(EditingDoc::new(8));
         b.apply_update_v1(&a.encode_state_as_update_v1()).unwrap();
         let original = identities(&a)[1].clone();
         a.split_paragraph(&ctx(), Position::new("body", 5), None)

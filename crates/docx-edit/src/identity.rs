@@ -476,9 +476,6 @@ struct SourcePart {
     roots: Vec<String>,
     #[serde(skip)]
     simple_tables: OnceLock<BTreeSet<u32>>,
-    /// The paragraphs that hold a mark saying who may edit, or have one right beside them.
-    #[serde(skip)]
-    editor_marks: OnceLock<BTreeSet<u32>>,
 }
 
 impl SourcePart {
@@ -546,6 +543,8 @@ pub(crate) struct SourceIndex {
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
     mirror_margins: OnceLock<bool>,
+    #[serde(skip)]
+    editor_marks: OnceLock<bool>,
     #[serde(skip)]
     run_size_sources: Mutex<BTreeMap<String, Option<Arc<ParagraphSizes>>>>,
     #[serde(skip)]
@@ -642,6 +641,7 @@ impl SourceIndex {
         self.bytes = bytes;
         self.render_theme = OnceLock::new();
         self.mirror_margins = OnceLock::new();
+        self.editor_marks = OnceLock::new();
         Ok(())
     }
 
@@ -891,7 +891,6 @@ impl SourceIndex {
                 backed: HashMap::new(),
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
-                editor_marks: OnceLock::new(),
             };
             for (root, item_id) in &input.roots {
                 roots.insert(root.clone(), part.story(item_id.as_deref()));
@@ -941,6 +940,7 @@ impl SourceIndex {
             group_pictures: OnceLock::new(),
             render_theme: OnceLock::new(),
             mirror_margins: OnceLock::new(),
+            editor_marks: OnceLock::new(),
             run_size_sources: Mutex::new(BTreeMap::new()),
             run_size_paragraphs: Mutex::new(BTreeMap::new()),
             run_size_seeded: OnceLock::new(),
@@ -968,34 +968,14 @@ impl SourceIndex {
             .contains(&ordinal)
     }
 
-    /// Whether the paragraph `key` was seeded from holds a mark that says who may edit, which no
-    /// story keeps, or has one right beside it.
-    pub(crate) fn marks_editors(&self, key: &str) -> bool {
-        let Some(((part, ordinal), _)) = self.view_of(key) else {
-            return false;
-        };
-        let part = &self.parts[part];
-        let marked = part.editor_marks.get_or_init(|| {
-            let xml = self.part_xml(part).unwrap_or_default();
-            let mut marked = BTreeSet::new();
-            for (at, _) in ["permStart", "permEnd"]
-                .into_iter()
-                .flat_map(|name| xml.match_indices(name))
-            {
-                let next = part.occurrences.partition_point(|held| held.tag.start < at);
-                let before = next.checked_sub(1).and_then(|before| {
-                    let start = part.occurrences[before].tag.start;
-                    let span = docx_parse::serializer::element_span(&xml[start..], &[])?;
-                    Some((before, start + span.end > at))
-                });
-                marked.extend(before.map(|(before, _)| before as u32));
-                if !before.is_some_and(|(_, inside)| inside) {
-                    marked.insert(next as u32);
-                }
-            }
-            marked
-        });
-        marked.contains(&ordinal)
+    /// Whether the file may hold a mark that says who may edit, which no story keeps.
+    pub(crate) fn marks_editors(&self) -> bool {
+        *self.editor_marks.get_or_init(|| {
+            self.parts.iter().any(|part| {
+                self.part_xml(part)
+                    .is_none_or(|xml| xml.contains("permStart") || xml.contains("permEnd"))
+            })
+        })
     }
 
     fn simple_table_paragraphs(part: &SourcePart, xml: &str) -> Option<BTreeSet<u32>> {
@@ -5853,10 +5833,6 @@ fn spliced_part<'a>(
         }
         range.is_empty().then_some(removed)
     };
-    let marked = |unit: &UnitState| {
-        let key = unit.key.as_deref();
-        key.is_some_and(|key| source.marks_editors(key))
-    };
     let admit = |patch_tables| {
         let mut rows = RowSplices::default();
         for (story, seed) in &before {
@@ -5866,7 +5842,7 @@ fn spliced_part<'a>(
             for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
                 if is.single_leading_block
                     && was.block_content.is_empty()
-                    && (!(was.closes_section || is.closes_section) || marked(was))
+                    && (!(was.closes_section || is.closes_section) || source.marks_editors())
                     && *story == "body"
                 {
                     (seed.root == now.root && seed.comments == now.comments).then_some(())?;
@@ -5876,7 +5852,7 @@ fn spliced_part<'a>(
                 // Joined with the paragraph before it, one that closes a section has its blocks.
                 if (blocks_went_ahead(&seed.units, &now.units, was, is)
                     || blocks_went_ahead(&now.units, &seed.units, is, was))
-                    && !marked(was)
+                    && !source.marks_editors()
                 {
                     continue;
                 }
@@ -5985,7 +5961,7 @@ fn spliced_part<'a>(
                 let old = is.key.as_deref().and_then(|key| was_keys.get(key));
                 is.blocks == was.blocks
                     && old.is_some_and(|old| blocks_went_ahead(is_units, was_units, is, old))
-            }) && !marked(was)
+            }) && !source.marks_editors()
         };
         for was in was_units {
             let key = was.key.as_deref()?;
@@ -6061,7 +6037,7 @@ fn spliced_part<'a>(
                 });
                 if is.has_blocks()
                     && !rest.is_some_and(|(rest, was)| {
-                        blocks_went_ahead(was_units, is_units, was, rest)
+                        blocks_went_ahead(was_units, is_units, was, rest) && !source.marks_editors()
                     })
                 {
                     return None;

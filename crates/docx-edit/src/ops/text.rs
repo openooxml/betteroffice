@@ -606,10 +606,6 @@ fn plain_delete_span(
     let donor = pilcrows_in_range
         .first()
         .map(|(_, map)| capture_pilcrow(map, txn));
-    let keys: Vec<String> = pilcrows_in_range
-        .iter()
-        .filter_map(|(_, map)| crate::map_string(map, txn, crate::PARA_ID))
-        .collect();
 
     let protected_pilcrow = final_pilcrow
         .as_ref()
@@ -662,13 +658,7 @@ fn plain_delete_span(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            let section_stays = super::has_section_mark(&survivor, txn) && {
-                let at = crate::next_pilcrow(story, txn, start).map_or(start, |(at, _)| at);
-                let [_, next] = super::keys_beside(story, txn, at);
-                let keys = keys.iter().chain(&survivor_id).chain(&next);
-                !doc.editors_marked(keys.map(String::as_str))
-            };
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[], section_stays);
+            adopt_pilcrow(doc, txn, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }

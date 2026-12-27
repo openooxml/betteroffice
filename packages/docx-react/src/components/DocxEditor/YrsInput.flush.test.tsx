@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, expect, mock, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import JSZip from 'jszip';
 import { cloneElement, createRef } from 'react';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import {
@@ -162,7 +163,14 @@ async function pendingHydration() {
 }
 
 test('Backspace and Delete leave the caret in the paragraph that still closes the section', async () => {
-  const { session, input, view } = await mount();
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Seed</w:t></w:r></w:p></w:body></w:document>');
+  const session = await createYrsSession();
+  sessions.push(session);
+  session.openDocx(await zip.generateAsync({ type: 'uint8array' }), true);
+  const input = createRef<YrsInputRef>();
+  const view = render(inputFor(session, input));
   const textarea = view.getByTestId('yrs-input');
   const paraId = session.paragraphs('body')[0]!.paraId;
   session.setParagraphAttr(paraId, 'sectPr', { marginLeft: 720 });
