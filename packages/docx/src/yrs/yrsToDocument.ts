@@ -856,7 +856,10 @@ function storedFieldFromPayload(item: EmbedItem, format: RunFormatter): SimpleFi
       ) {
         const displayMode = asString(payload.displayMode) as 'result' | 'code' | undefined;
         if (stored.fieldTree && displayMode) stored.fieldTree.displayMode = displayMode;
-        if (stored.type === 'complexField' && (item.projectedFieldLengths || payload.spanningFieldProjection !== undefined)) {
+        if (stored.type === 'complexField' && (
+          item.projectedFieldLengths || payload.spanningFieldProjection !== undefined ||
+          (payload.resultProjection === undefined && paragraphContentLength(stored) > 1)
+        )) {
           projectedFieldLengths.set(stored, item.projectedFieldLengths ?? { live: 1, seeded: 1 });
         }
         return stored;
@@ -2395,7 +2398,9 @@ function paragraphContentLength(content: ParagraphContent): number {
     case 'deletion':
     case 'moveFrom':
     case 'moveTo':
-      return content.content.reduce((sum, child) => sum + paragraphContentLength(child), 0);
+      return content.content.reduce((sum, child) => sum + (
+        child.type === 'complexField' && !projectedFieldLengths.has(child) ? 1 : paragraphContentLength(child)
+      ), 0);
     case 'rawXml':
       return rawInlineEmbeds.has(content) ? 1 : 0;
     default:

@@ -420,6 +420,33 @@ describe('a field inside a tracked change', () => {
     expect(render(body(part(await save(again), 'word/document.xml')))).toBe('Chapter 13Next');
   });
 
+  it('keeps comments, bookmarks and foreign markup in place behind a field in a change that holds a link', async () => {
+    const mark = '<x:mark xmlns:x="urn:example:x" n="1"/>', bookmark = '<w:bookmarkStart w:id="9" w:name="here"/><w:bookmarkEnd w:id="9"/>';
+    const field = tracked(INS, linked('REF a', `<w:hyperlink w:anchor="top">${t('link')}</w:hyperlink>`));
+    const bytes = docx(paragraph(`${field}${bookmark}${t('one')}${mark}${t('two')}${COMMENTED}${COMMENT_REFERENCE}`));
+    const typed = await typedAndSaved(bytes, 'X'), accepted = await resolvedAndSaved(bytes, INS, 'accept');
+    for (const saved of [typed, accepted]) {
+      const xml = body(part(saved, 'word/document.xml')).replace('X', '');
+      const before = (sign: string) => render(xml.slice(0, xml.indexOf(sign)));
+      expect(before('<w:bookmarkStart')).toBe('Headlink');
+      if (saved === accepted) expect(before('<x:mark')).toBe('Headlinkone');
+      expect(before('<w:commentRangeStart')).toBe('Headlinkonetwo');
+      expect(before('<w:commentRangeEnd')).toBe('Headlinkonetwonoted');
+      expect(render(xml)).toBe('Headlinkonetwonoted[ref 5] tail');
+    }
+  });
+
+  it('keeps the end of a move and the font of the text behind a moved field that holds a link', async () => {
+    const field = linked('REF a', `<w:hyperlink w:anchor="top">${t('link')}</w:hyperlink>`);
+    const moved = `<w:moveFromRangeStart w:id="50" w:author="Grace" w:date="2025-03-04T05:06:07Z" w:name="move1"/>${tracked(MOVE_FROM, field)}<w:moveFromRangeEnd w:id="50"/>`;
+    const code = '<w:r><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr><w:t>code</w:t></w:r>';
+    const xml = body(part(await typedAndSaved(docx(paragraph(`${moved}${t('one')}${code}`)), 'X'), 'word/document.xml')).replace('X', '');
+    expect(render(xml.slice(0, xml.indexOf('<w:moveFromRangeEnd')))).toBe('Headlink');
+    expect(render(xml)).toBe('Headlinkonecode tail');
+    const fonts = [...xml.matchAll(/<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*?<\/w:r>/g)].filter(([found]) => found.includes('Courier New'));
+    expect(fonts.map(([found]) => render(found)).join('')).toBe('code');
+  });
+
   it('both seeders read the same field', async () => {
     for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) for (const field of [simple, complex]) {
       const bytes = docx(paragraph(tracked(change, field(change.kind === 'deletion'))));
