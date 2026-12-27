@@ -1067,7 +1067,7 @@ fn patch_chart_parts(
             source.to_vec()
         };
         if let Some(bytes) =
-            refreshed_chart_bytes(&rewritten, &claims, wb, &package.original_workbook)
+            refreshed_chart_bytes(&rewritten, &claims, wb, (package, origins, sheet_axes))
             && bytes != rewritten
         {
             refreshes.push((path.to_owned(), bytes));
@@ -1145,12 +1145,13 @@ fn refreshed_chart_bytes(
     source: &[u8],
     claims: &[ChartClaim<'_>],
     wb: &Workbook,
-    original: &Workbook,
+    file: crate::chart::ChartFile<'_>,
 ) -> Option<Vec<u8>> {
     let plan = crate::chart::ChartRefreshPlan::new(source);
+    let edited = claims.iter().any(|claim| claim.chart.raw_xml.is_some());
     let mut refresh = plan
-        .save_refresh(wb, original)
-        .edited(claims.iter().any(|claim| claim.chart.raw_xml.is_some()));
+        .save_refresh(wb, &file.0.original_workbook)
+        .edited(edited);
     let mut refreshed = None;
     let mut seen: BTreeMap<_, Vec<&[ChartRef]>> = BTreeMap::new();
     for claim in claims {
@@ -1173,12 +1174,16 @@ fn refreshed_chart_bytes(
             continue;
         }
         references.push(claim.original_refs.as_ref());
-        let bytes = refresh
-            .refresh_changed(
-                claim.sheet,
-                claim.original_sheet,
-                claim.original_refs.as_ref(),
-            )
+        let bytes = (!edited)
+            .then(|| plan.saved_with_gaps(wb, claim.sheet, file))
+            .flatten()
+            .or_else(|| {
+                refresh.refresh_changed(
+                    claim.sheet,
+                    claim.original_sheet,
+                    claim.original_refs.as_ref(),
+                )
+            })
             .unwrap_or_else(|| source.to_vec());
         match &refreshed {
             Some(first) if *first != bytes => return None,

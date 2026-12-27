@@ -8900,8 +8900,8 @@ fn oversized_generated_caches_leave_the_whole_chart_unchanged() {
     let xml = range_chart(&series.repeat(127), "");
     let part = xml.as_bytes();
     let plan = crate::ChartRefreshPlan::new(part);
-    let refresh = plan.refresh(&workbook, "Data");
-    let no_edits = plan.refresh(&Workbook::default(), "Data");
+    let refresh = plan.refresh(&workbook, "Data", || None);
+    let no_edits = plan.refresh(&Workbook::default(), "Data", || None);
     assert!(refresh == no_edits);
     let theme = &workbook.styles.theme;
     assert_eq!(
@@ -9213,9 +9213,103 @@ fn three_point_chart() -> Vec<u8> {
     br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:cat><c:strRef><c:f>Data!$A$2:$A$4</c:f><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Data!$B$2:$B$4</c:f><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>7</c:v></c:pt><c:pt idx="2"><c:v>9</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.to_vec()
 }
 
+fn package_of(workbook: &Workbook) -> crate::PreservedPackage {
+    let parts = crate::serialize_workbook(workbook).unwrap();
+    parse_workbook_with_package(&parts).unwrap().package
+}
+
+/// `package` with its one sheet where the file has it.
+fn unmoved(package: &crate::PreservedPackage) -> crate::chart::ChartFile<'_> {
+    static AXES: std::sync::LazyLock<[Option<crate::SheetAxes>; 1]> =
+        std::sync::LazyLock::new(|| [Some(crate::SheetAxes::default())]);
+    (package, &[Some(0)], &*AXES)
+}
+
+/// The first series as drawn when the file held the cells of `before`.
+fn edited_series(
+    part: &[u8],
+    workbook: &Workbook,
+    before: &Workbook,
+) -> ooxml_drawingml::chart::ChartSeries {
+    let package = package_of(before);
+    let plan = crate::ChartRefreshPlan::new(part);
+    let refresh = plan.refresh(workbook, "Data", || Some(unmoved(&package)));
+    let space = plan.chart_space(&refresh, part, &workbook.styles.theme);
+    space.unwrap().plot_groups[0].series[0].clone()
+}
+
+/// What a chart stores for a cell the file leaves without a number stays until a cell of the
+/// series holds something else, and a formula nobody calculated yet is not a gap.
+#[test]
+fn an_interior_hole_of_the_file_keeps_the_stored_points() {
+    let holed = holed_source(CellValue::Empty);
+    let mut uncalculated = holed.clone();
+    uncalculated.sheets[0].set_cell(
+        CellRef::parse_a1("B3").unwrap(),
+        Cell {
+            formula: Some("3+4".to_owned()),
+            ..Cell::default()
+        },
+    );
+    let mut edited = uncalculated.clone();
+    edited.sheets[0].set_cell(
+        CellRef::parse_a1("B2").unwrap(),
+        Cell {
+            value: CellValue::Number { value: 13.0 },
+            ..Cell::default()
+        },
+    );
+    let chart = three_point_chart();
+    for series in [
+        imported_series(&chart, &holed),
+        edited_series(&chart, &holed, &holed),
+        edited_series(&chart, &uncalculated, &uncalculated),
+        edited_series(&chart, &edited, &uncalculated),
+    ] {
+        assert_eq!(series.values, [12.0, 7.0, 9.0]);
+        assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+    }
+
+    let plan = crate::ChartRefreshPlan::new(&chart);
+    let saved = |workbook: &Workbook, before: &Workbook| {
+        let part = plan.saved_with_gaps(workbook, "Data", unmoved(&package_of(before)));
+        part.map(|part| String::from_utf8(part).unwrap())
+    };
+    assert!(saved(&holed, &holed).is_none());
+    assert!(saved(&edited, &uncalculated).is_none());
+    edited.sheets[0].set_cell(CellRef::parse_a1("B3").unwrap(), Cell::default());
+    assert!(
+        saved(&edited, &holed)
+            .unwrap()
+            .contains(r#"<c:pt idx="0"><c:v>13</c:v></c:pt><c:pt idx="2">"#)
+    );
+}
+
+/// A series that stores no points and has a hole in the file is left out until it is edited.
+#[test]
+fn an_edited_interior_hole_is_drawn_where_no_points_are_stored() {
+    let mut chart = String::from_utf8(three_point_chart()).unwrap();
+    for cache in ["strCache", "numCache"] {
+        let from = chart.find(&format!("<c:{cache}>")).unwrap();
+        let end = format!("</c:{cache}>");
+        let to = chart.find(&end).unwrap() + end.len();
+        chart.replace_range(from..to, "");
+    }
+    let holed = holed_source(CellValue::Empty);
+    let opened = edited_series(chart.as_bytes(), &holed, &holed);
+    assert!(opened.values.is_empty());
+    let before = holed_source(CellValue::Number { value: 7.0 });
+    let series = edited_series(chart.as_bytes(), &holed, &before);
+    assert_eq!(series.values.len(), 3);
+    assert!(series.values[1].is_nan());
+    assert_eq!([series.values[0], series.values[2]], [12.0, 9.0]);
+    assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+}
+
 /// The value after a hole keeps its slot, under its own category label.
 #[test]
 fn an_interior_hole_projects_as_a_gap() {
+    let before = holed_source(CellValue::Number { value: 7.0 });
     for (middle, reason) in [
         (CellValue::Empty, "a cleared cell"),
         (
@@ -9231,7 +9325,7 @@ fn an_interior_hole_projects_as_a_gap() {
             "an =NA() result",
         ),
     ] {
-        let series = imported_series(&three_point_chart(), &holed_source(middle));
+        let series = edited_series(&three_point_chart(), &holed_source(middle), &before);
         assert_eq!(series.values.len(), 3, "{reason}");
         assert!(series.values[1].is_nan(), "{reason}");
         assert_eq!(
@@ -9249,7 +9343,8 @@ fn an_interior_hole_projects_as_a_gap() {
 
 #[test]
 fn an_interior_category_hole_leaves_its_label_blank() {
-    let mut workbook = holed_source(CellValue::Number { value: 7.0 });
+    let before = holed_source(CellValue::Number { value: 7.0 });
+    let mut workbook = before.clone();
     workbook.sheets[0].set_cell(CellRef::parse_a1("A3").unwrap(), Cell::default());
     workbook.sheets[0].set_cell(
         CellRef::parse_a1("B2").unwrap(),
@@ -9258,7 +9353,7 @@ fn an_interior_category_hole_leaves_its_label_blank() {
             ..Cell::default()
         },
     );
-    let series = imported_series(&three_point_chart(), &workbook);
+    let series = edited_series(&three_point_chart(), &workbook, &before);
     assert_eq!(series.categories, vec!["Q1", "", "Q3"]);
     assert_eq!(series.values, vec![4242.0, 7.0, 9.0]);
 }

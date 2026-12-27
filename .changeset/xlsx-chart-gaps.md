@@ -5,4 +5,4 @@
 '@betteroffice/python-xlsx': patch
 ---
 
-A chart follows its cells when one between two others is blank. Before, it kept the values stored in the file.
+A chart follows its cells after one between two others was cleared. Before, it kept the values stored in the file.

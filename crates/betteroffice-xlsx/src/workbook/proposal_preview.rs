@@ -214,11 +214,15 @@ impl Workbook {
         if plan.references_moved(&chart.refs)
             && let Ok(bytes) = self.chart_bytes(chart, model, owner)
         {
-            return xlsx_parse::preserved_chart_space(&bytes, model, owner, &model.styles.theme)
+            let plan = ChartRefreshPlan::new(&bytes);
+            let refresh = plan.refresh(model, owner, || self.chart_file());
+            return plan
+                .chart_space(&refresh, &bytes, &model.styles.theme)
                 .map(Arc::new)
                 .ok_or_else(failed);
         }
-        plan.chart_space(&plan.refresh(model, owner), bytes, &model.styles.theme)
+        let refresh = plan.refresh(model, owner, || self.chart_file());
+        plan.chart_space(&refresh, bytes, &model.styles.theme)
             .map(Arc::new)
             .ok_or_else(failed)
     }
