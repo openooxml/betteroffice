@@ -2189,7 +2189,7 @@ fn unit(name: &str) -> Option<(u8, f64)> {
     let mut chars = name.chars();
     let head = chars.next()?;
     let rest = chars.as_str();
-    let (family, scale) = base_unit(rest)?;
+    let (family, scale) = base_unit(rest).filter(|_| rest != "Picapt")?;
     if !matches!(family, 0..=3) {
         return None;
     }
