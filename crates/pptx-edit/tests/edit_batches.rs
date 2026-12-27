@@ -427,6 +427,7 @@ fn surrogates_and_overlapping_occurrences_are_never_split_or_guessed() {
                 },
                 text: "aaa".into(),
                 style: TextStyle::default(),
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -929,6 +930,64 @@ fn adjustment_batches_validate_apply_clamp_and_undo() {
     assert_eq!(refused(edit(&session, json!([{
         "op": "setShapeAdjust", "target": shape_target(&before, "Table"), "adjustments": {"adj": 0.2}
     }]))).code, EditFailureCode::Unsupported);
+}
+
+#[test]
+fn adjustment_batches_keep_arc_angles() {
+    let session = open();
+    let slide_id = read(&session).slides[0].id.clone();
+    let draft = serde_json::from_value(json!({
+        "name": "Slice", "geometry": "pie",
+        "rect": {"x": 0, "y": 0, "width": 914_400, "height": 914_400}
+    }))
+    .unwrap();
+    session
+        .add_shape(&EditCtx::local("test"), &slide_id, &draft)
+        .unwrap();
+    let target = shape_target(&read(&session), "Slice");
+    let steps = json!([{
+        "op": "setShapeAdjust", "target": target, "adjustments": {"adj1": 171.0, "adj2": 300.0}
+    }]);
+    assert!(edit(&session, steps).unwrap().applied);
+    let after = read(&session);
+    let adjusted = &shape(&after, "Slice").adjust_values;
+    assert_eq!((adjusted["adj1"], adjusted["adj2"]), (171.0, 215.999_99));
+}
+
+#[test]
+fn rotation_batches_apply_normalize_and_undo() {
+    let session = open();
+    let before = read(&session);
+    let target = shape_target(&before, "Card");
+    let turned = json!([
+        {"op": "setShapeRotation", "target": target, "degrees": -90},
+        {"op": "setShapeRect", "target": target,
+         "rect": {"x": 0, "y": 0, "width": 914_400, "height": 457_200}},
+    ]);
+    assert!(edit(&session, turned.clone()).unwrap().applied);
+    let after = read(&session);
+    let card = shape(&after, "Card");
+    assert_eq!(
+        (card.rotation_deg, card.width, card.height),
+        (270.0, 914_400, 457_200)
+    );
+    assert!(!edit(&session, turned.clone()).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(shape(&read(&session), "Card"), shape(&before, "Card"));
+    assert_eq!(
+        refused(edit(&session, json!([turned[0], turned[0]]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+    for name in ["Table", "Nested"] {
+        let step = json!([{
+            "op": "setShapeRotation", "target": shape_target(&before, name), "degrees": 90
+        }]);
+        assert_eq!(
+            refused(edit(&session, step)).code,
+            EditFailureCode::Unsupported,
+            "{name}"
+        );
+    }
 }
 
 #[test]

@@ -5,9 +5,10 @@ use betteroffice_xlsx::{
     EditOperation, EditRequest, EditSource, EditStep, Error, Op, ProposalEditInput,
     ProposalRequest, RangeAddress, RangeTarget, ReadRequest, SheetId, Workbook, XlsxAnchor,
     XlsxExportCell, XlsxExportDiagnosticCode, XlsxExportFailureCode, XlsxExportOptions,
-    XlsxExportScope, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownOptions, XlsxObjectKind,
-    XlsxStructuredContent, export_xlsx_markdown, export_xlsx_structured,
-    export_xlsx_structured_json, render_xlsx_markdown, render_xlsx_markdown_json,
+    XlsxExportScope, XlsxExportSeverity, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownContent,
+    XlsxMarkdownOptions, XlsxObjectKind, XlsxStructuredContent, export_xlsx_markdown,
+    export_xlsx_structured, export_xlsx_structured_json, render_xlsx_markdown,
+    render_xlsx_markdown_json,
 };
 use serde_json::{Value, json};
 
@@ -314,10 +315,15 @@ fn hidden_links_fixture() -> Vec<u8> {
     )
 }
 
-/// Formulas the engine cannot parse: one stored without a result, one with an empty one.
+/// Unparseable formulas keep their values through recalculation.
 fn blank_results_fixture() -> Vec<u8> {
     one_sheet_package(
-        r#"<sheetData><row r="1"><c r="A1"><f>SUM(</f></c><c r="B1"><f>SUM(</f><v></v></c></row></sheetData>"#,
+        concat!(
+            r#"<sheetData><row r="1"><c r="A1"><f>SUM(</f></c>"#,
+            r#"<c r="B1"><f>SUM(</f><v></v></c><c r="C1" t="n"><f>SUM(</f><v/></c>"#,
+            r#"<c r="D1" t="str"><f>SUM(</f><v/></c><c r="E1" t="str"><f>SUM(</f></c>"#,
+            "</row></sheetData>",
+        ),
         &[],
         Vec::new(),
     )
@@ -432,6 +438,203 @@ fn codes(content: &XlsxStructuredContent) -> Vec<XlsxExportDiagnosticCode> {
 
 fn to_json(value: &impl serde::Serialize) -> Value {
     serde_json::to_value(value).unwrap()
+}
+
+fn symbol_styles() -> String {
+    format!(
+        r#"<styleSheet xmlns="{MAIN}">
+        <numFmts count="2"><numFmt numFmtId="164" formatCode="0;0;0;&quot;item &quot;@"/><numFmt numFmtId="165" formatCode="@*."/></numFmts>
+        <fonts count="3"><font><name val="Calibri"/></font><font><name val="Wingdings"/></font><font><name val="Symbol"/></font></fonts>
+        <cellXfs count="5"><xf fontId="0"/><xf fontId="1"/><xf fontId="2"/><xf fontId="1" numFmtId="164"/><xf fontId="1" numFmtId="165"/></cellXfs>
+        </styleSheet>"#
+    )
+}
+
+fn symbol_book(rows: &str) -> Vec<u8> {
+    one_sheet_package(
+        &format!("<sheetData>{rows}</sheetData>"),
+        &[],
+        vec![("xl/styles.xml", symbol_styles())],
+    )
+}
+
+#[test]
+fn symbol_fonts_change_only_the_exported_display_text() {
+    let bytes = symbol_book(concat!(
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>ü</t></is></c>"#,
+        r#"<c r="B1" s="1" t="inlineStr"><is><t>&#xF0FC;</t></is></c>"#,
+        r#"<c r="C1" s="2" t="inlineStr"><is><t>a</t></is></c>"#,
+        r#"<c r="D1" s="1" t="inlineStr"><is><r><t>ü</t></r><r><rPr><rFont val="Calibri"/></rPr><t>ü</t></r><r><t>ü</t></r></is></c>"#,
+        r#"<c r="E1" s="2" t="str"><f>"a"</f><v>a</v></c><c r="F1" s="1"><v>42</v></c>"#,
+        r#"<c r="G1" s="3" t="inlineStr"><is><t>ü</t></is></c>"#,
+        r#"<c r="H1" s="4" t="inlineStr"><is><t>ü</t></is></c>"#,
+        r#"<c r="I1" s="1" t="inlineStr"><is><r><rPr><sz val="0"/></rPr><t>ü</t></r></is></c></row>"#,
+        r#"<row r="2"><c r="A2" s="1" t="inlineStr"><is><t>&#xF0FF;</t></is></c></row>"#,
+        r#"<row r="3"><c r="A3" s="2" t="inlineStr"><is><t>&#xF0E6;</t></is></c></row>"#,
+    ));
+    let workbook = Workbook::open(&bytes).unwrap();
+    let live = workbook
+        .export_structured(&Default::default())
+        .unwrap()
+        .unwrap();
+    let content = export(&bytes, json!({}));
+    assert_eq!(live.content.sheets, content.sheets);
+    let cells = &content.sheets[0].cells;
+    let shown: Vec<_> = cells.iter().map(|c| c.display_text.as_str()).collect();
+    assert_eq!(
+        shown,
+        [
+            "✓", "✓", "α", "✓ü✓", "α", "42", "item ü", "ü", "ü", "\u{f0ff}", "\u{f0e6}"
+        ]
+    );
+    assert_eq!(cells[0].value, XlsxExportValue::Text { value: "ü".into() });
+    assert_eq!(cells[4].formula.as_deref(), Some(r#""a""#));
+    assert_eq!(cells[6].number_format, r#"0;0;0;"item "@"#);
+
+    let rendered = export_xlsx_markdown(&bytes, &Default::default(), &Default::default()).unwrap();
+    assert_eq!(
+        rendered,
+        render_xlsx_markdown(&content, &Default::default()).unwrap()
+    );
+    assert!(
+        rendered
+            .markdown
+            .contains("| 1 | ✓ | ✓ | α | ✓ü✓ | α | 42 | item ü |")
+    );
+    assert!(rendered.markdown.contains('\u{f0ff}'));
+    let notes = |md: &XlsxMarkdownContent| {
+        let message = "Symbol characters without a known Unicode character are written as stored.";
+        md.diagnostics
+            .iter()
+            .filter(|d| d.code == XlsxExportDiagnosticCode::MarkdownLossy && d.message == message)
+            .count()
+    };
+    assert_eq!(notes(&rendered), 1);
+    let first = XlsxMarkdownOptions {
+        max_rows: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(notes(&render_xlsx_markdown(&content, &first).unwrap()), 0);
+}
+
+#[test]
+fn restored_symbol_text_uses_the_original_runs() {
+    let runs = r#"<r><t>ü</t></r><r><rPr><rFont val="Calibri"/></rPr><t>ü</t></r>"#;
+    let inline = symbol_book(&format!(
+        r#"<row r="1"><c r="A1" s="1" t="inlineStr"><is>{runs}</is></c></row>"#
+    ));
+    let strings = format!(r#"<sst xmlns="{MAIN}"><si>{runs}</si></sst>"#);
+    let shared = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1" s="1" t="s"><v>0</v></c></row></sheetData>"#,
+        &[],
+        vec![
+            ("xl/styles.xml", symbol_styles()),
+            ("xl/sharedStrings.xml", strings),
+        ],
+    );
+    let at = CellRef::new(0, 0);
+    let edit = |book: &mut Workbook, input: &str| {
+        book.edit_cell(SheetId(0), at, input, CalculationOptions::default())
+            .unwrap();
+    };
+    let check = |book: &Workbook, expected: &str| {
+        let live = book
+            .export_structured(&Default::default())
+            .unwrap()
+            .unwrap();
+        let saved = export(&book.save().unwrap(), json!({}));
+        assert_eq!(cell(&live.content, 0, "A1").display_text, expected);
+        assert_eq!(cell(&saved, 0, "A1").display_text, expected);
+    };
+    for bytes in [inline, shared] {
+        let mut book = Workbook::open(&bytes).unwrap();
+        check(&book, "✓ü");
+        edit(&mut book, "x");
+        book.undo(CalculationOptions::default()).unwrap();
+        check(&book, "✓ü");
+        edit(&mut book, "x");
+        edit(&mut book, "üü");
+        check(&book, "✓ü");
+        edit(&mut book, "ü");
+        check(&book, "✓");
+        let insert = Op::InsertRows {
+            sheet: SheetId(0),
+            at: 0,
+            count: 1,
+        };
+        let write = Op::SetCell {
+            sheet: SheetId(0),
+            at,
+            cell: CellState {
+                value: CellValue::Text {
+                    value: "üü".into()
+                },
+                formula: None,
+                style: Some(1),
+            },
+        };
+        book.apply_ops(vec![insert, write], CalculationOptions::default())
+            .unwrap();
+        check(&book, "✓✓");
+    }
+}
+
+#[test]
+fn a_shared_run_can_supply_the_only_symbol_font() {
+    let strings = format!(
+        r#"<sst xmlns="{MAIN}"><si><r><rPr><rFont val="Calibri"/></rPr><t>été</t></r><r><rPr><rFont val="Symbol"/></rPr><t>a</t></r><r><t>b</t></r></si></sst>"#
+    );
+    let bytes = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#,
+        &[],
+        vec![("xl/sharedStrings.xml", strings)],
+    );
+    let content = export(&bytes, json!({}));
+    let first = cell(&content, 0, "A1");
+    assert_eq!(first.display_text, "étéαb");
+    let workbook = Workbook::open(&bytes).unwrap();
+    let validate = |text: &str| {
+        let request = serde_json::from_value(json!({
+            "expectVersion": workbook.version(),
+            "steps": [{
+                "op": "setCellInputs", "target": batch_target(&first.anchor), "inputs": [["new"]],
+                "expect": {"cells": [[{"displayText": text}]]}
+            }]
+        }))
+        .unwrap();
+        workbook.validate_edits(&request).unwrap()
+    };
+    validate(first.display_text.as_str()).unwrap();
+    validate("étéab").unwrap();
+    assert_eq!(
+        validate("étéβb").unwrap_err().failure.code,
+        betteroffice_xlsx::EditFailureCode::ContentMismatch
+    );
+}
+
+#[test]
+fn symbol_byte_limits_count_the_characters_written() {
+    for (slot, limit, fits) in [("a", 6_000, false), ("\u{f061}", 12_800, true)] {
+        let stored = slot.repeat(2_200);
+        let bytes = symbol_book(&format!(
+            r#"<row r="1"><c r="A1" s="2" t="inlineStr"><is><t>{stored}</t></is></c></row>"#
+        ));
+        let bounded = export(&bytes, json!({"maxBytes": limit}));
+        assert!(serde_json::to_vec(&bounded).unwrap().len() <= limit);
+        assert_eq!(!bounded.truncated, fits);
+
+        let full = export_xlsx_markdown(&bytes, &Default::default(), &Default::default()).unwrap();
+        assert!(full.markdown.contains(&"α".repeat(2_200)));
+        let size = full.markdown.len();
+        for limit in [size - 1, size] {
+            let options = options(json!({"maxBytes": limit}));
+            let md = export_xlsx_markdown(&bytes, &options, &Default::default()).unwrap();
+            check_markdown(&md, limit, limit < size);
+            if limit == size {
+                assert_eq!(md, full);
+            }
+        }
+    }
 }
 
 #[test]
@@ -1314,6 +1517,20 @@ fn missing_caches_rich_inline_text_and_later_merges_are_reported() {
 }
 
 #[test]
+fn an_empty_result_in_an_array_formula_range_is_uncertain() {
+    let bytes = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1"><f t="array" ref="A1:B1">C1:D1</f><v/></c></row></sheetData>"#,
+        &[],
+        Vec::new(),
+    );
+    let stored = export(&bytes, json!({}));
+    assert_eq!(
+        cell(&stored, 0, "A1").formula_result,
+        Some(XlsxFormulaResult::Uncertain)
+    );
+}
+
+#[test]
 fn a_recalculation_that_only_finds_a_cycle_moves_the_version() {
     let mut workbook = Workbook::open(&picture_fixture()).unwrap();
     let opened = workbook
@@ -1341,17 +1558,29 @@ fn a_recalculation_that_only_finds_a_cycle_moves_the_version() {
 }
 
 #[test]
-fn an_empty_formula_value_is_missing_only_where_the_file_stored_none() {
+fn empty_numeric_formula_results_are_missing_until_recalculation() {
     let bytes = blank_results_fixture();
     let stored = export(&bytes, json!({}));
+    for a1 in ["A1", "B1", "C1"] {
+        let exported = cell(&stored, 0, a1);
+        assert_eq!(exported.value, XlsxExportValue::Empty, "{a1}");
+        assert_eq!(
+            exported.formula_result,
+            Some(XlsxFormulaResult::Missing),
+            "{a1}"
+        );
+    }
+
+    let scoped = export(&bytes, json!({"scope": [{"sheet": 0, "range": "B1:C1"}]}));
+    let mut missing = scoped
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == XlsxExportDiagnosticCode::FormulaResultMissing);
     assert_eq!(
-        cell(&stored, 0, "A1").formula_result,
-        Some(XlsxFormulaResult::Missing)
+        missing.next().unwrap().anchor.as_ref(),
+        Some(&cell(&scoped, 0, "B1").anchor)
     );
-    assert_eq!(
-        cell(&stored, 0, "B1").formula_result,
-        Some(XlsxFormulaResult::Unverified)
-    );
+    assert!(missing.next().is_none());
 
     let mut workbook = Workbook::open(&bytes).unwrap();
     workbook.recalculate_all(CalculationOptions::default());
@@ -1360,7 +1589,7 @@ fn an_empty_formula_value_is_missing_only_where_the_file_stored_none() {
         .unwrap()
         .unwrap()
         .content;
-    for a1 in ["A1", "B1"] {
+    for a1 in ["A1", "B1", "C1"] {
         let exported = cell(&calculated, 0, a1);
         assert_eq!(exported.value, XlsxExportValue::Empty, "{a1}");
         assert_eq!(
@@ -1380,6 +1609,38 @@ fn an_empty_formula_value_is_missing_only_where_the_file_stored_none() {
             .unwrap();
         assert_eq!(to_json(&opened.content), to_json(&calculated));
         assert_eq!(workbook.save().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn an_empty_result_is_missing_where_every_formula_has_a_value_element() {
+    let bytes = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1"><f>1+1</f><v></v></c></row></sheetData>"#,
+        &[],
+        Vec::new(),
+    );
+    assert_eq!(
+        cell(&export(&bytes, json!({})), 0, "A1").formula_result,
+        Some(XlsxFormulaResult::Missing)
+    );
+}
+
+#[test]
+fn an_empty_formula_string_is_a_result_only_with_a_value_element() {
+    let stored = export(&blank_results_fixture(), json!({}));
+    for (a1, result) in [
+        ("D1", XlsxFormulaResult::Unverified),
+        ("E1", XlsxFormulaResult::Missing),
+    ] {
+        let exported = cell(&stored, 0, a1);
+        assert_eq!(
+            exported.value,
+            XlsxExportValue::Text {
+                value: String::new()
+            },
+            "{a1}"
+        );
+        assert_eq!(exported.formula_result, Some(result), "{a1}");
     }
 }
 
@@ -1590,6 +1851,837 @@ fn markers(markdown: &str) -> Vec<&str> {
         .collect()
 }
 
+fn check_markdown(rendered: &XlsxMarkdownContent, limit: usize, byte_cut: bool) {
+    let text = &rendered.markdown;
+    assert!(text.len() <= limit, "{} > {limit}", text.len());
+    let found = markers(text);
+    assert_eq!(found.len(), rendered.anchors.len());
+    for (index, anchor) in rendered.anchors.iter().enumerate() {
+        assert_eq!(anchor.marker, format!("<!-- xlsx-export:{index} -->"));
+        assert_eq!(found[index], anchor.marker);
+    }
+    let stop = "\n_Markdown stopped at its maxBytes limit._\n";
+    assert_eq!(text.matches(stop).count(), usize::from(byte_cut));
+    assert_eq!(text.ends_with(stop), byte_cut);
+    assert_eq!(
+        rendered
+            .diagnostics
+            .iter()
+            .filter(|note| note.code == XlsxExportDiagnosticCode::Truncated)
+            .count(),
+        usize::from(byte_cut)
+    );
+    if byte_cut {
+        assert!(rendered.truncated);
+        assert_eq!(
+            rendered.diagnostics.last().unwrap().message,
+            "Markdown reached its maxBytes limit; some content is not rendered."
+        );
+    }
+}
+
+fn grid_bytes(sizes: &[(u32, usize)], merge: bool) -> Vec<u8> {
+    let mut model = xlsx_model::Workbook::default();
+    for (index, &(rows, width)) in sizes.iter().enumerate() {
+        let mut sheet = xlsx_model::Sheet::new(format!("Grid{index}"));
+        for row in 0..rows {
+            let values = [format!("S{index}R{}", row + 1), "é".repeat(width)];
+            for (col, value) in values.into_iter().enumerate() {
+                sheet.set_cell(
+                    CellRef::new(row, col as u32),
+                    xlsx_model::Cell {
+                        value: CellValue::Text { value },
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if merge && index == 0 {
+            sheet.merges.push(CellRange::new(
+                CellRef::new(0, 0),
+                CellRef::new(rows - 1, 0),
+            ));
+        }
+        model.sheets.push(sheet);
+    }
+    ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap()
+}
+
+fn partial_sheets(rendered: &XlsxMarkdownContent) -> Vec<&XlsxAnchor> {
+    rendered
+        .diagnostics
+        .iter()
+        .filter(|note| {
+            note.code == XlsxExportDiagnosticCode::MarkdownLossy
+                && note.message.contains("only part of this sheet")
+        })
+        .map(|note| note.anchor.as_ref().unwrap())
+        .collect()
+}
+
+#[test]
+fn markdown_can_omit_block_markers_and_anchors() {
+    let content = export(
+        &fixture(),
+        json!({"scope": [{"sheet": 0, "range": "A1:K12"}, {"sheet": 1}]}),
+    );
+    let render = |block_markers| {
+        let options = XlsxMarkdownOptions {
+            block_markers,
+            ..Default::default()
+        };
+        render_xlsx_markdown(&content, &options).unwrap()
+    };
+    let marked = render(Some(true));
+    assert_eq!(render(None), marked);
+    assert!(!marked.anchors.is_empty());
+    let mut expected = marked.markdown.clone();
+    for marker in markers(&marked.markdown) {
+        expected = expected
+            .replace(&format!("{marker}\n"), "")
+            .replace(&format!("{marker} "), "");
+    }
+    let plain = render(Some(false));
+    assert_eq!(plain.markdown, expected);
+    assert!(plain.anchors.is_empty());
+    assert_eq!(plain.diagnostics, marked.diagnostics);
+    assert_eq!(plain.truncated, marked.truncated);
+    assert!(plain.markdown.contains("</table>\n\n- Table Sales"));
+    assert!(plain.markdown.contains("\n- Link at A7:"));
+    assert!(plain.markdown.contains("\n\n## Summary\n\n|"));
+    assert!(plain.markdown.contains("## Defined names\n\n- Total:"));
+}
+
+#[test]
+fn markdown_without_markers_keeps_partial_lists_separate() {
+    let mut content = export(
+        &fixture(),
+        json!({"scope": [{"sheet": 0, "range": "A1:D7"}, {"sheet": 1}]}),
+    );
+    content.sheets[0].hyperlinks[0].location = Some("x".repeat(4096));
+    content.defined_names[1].formula = "x".repeat(4096);
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        block_markers: Some(false),
+        ..Default::default()
+    };
+    let plain = render_xlsx_markdown(&content, &limits).unwrap();
+    check_markdown(&plain, 4096, true);
+    let text = &plain.markdown;
+    assert!(text.contains("columns Name, Qty, Price, Total\n\n## Summary"));
+    assert!(text.contains("## Defined names\n\n- Total:"));
+    assert!(!text.contains("\n\n\n"));
+}
+
+#[test]
+fn markdown_passes_unused_bytes_to_the_next_sheet() {
+    let width = (3_000 - "| 1 | S1R1 |  |\n".len()) / 'é'.len_utf8();
+    let bytes = grid_bytes(&[(1, width); 2], false);
+    let rendered = export_xlsx_markdown(
+        &bytes,
+        &options(json!({"maxBytes": 4096})),
+        &Default::default(),
+    )
+    .unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert!(rendered.markdown.contains("## Grid0\n\n_Grid omitted"));
+    let row = format!("| 1 | S1R1 | {} |\n", "é".repeat(width));
+    assert_eq!(row.len(), 3_000);
+    assert!(rendered.markdown.contains(&row));
+    assert_eq!(partial_sheets(&rendered), [&rendered.anchors[0].anchor]);
+}
+
+#[test]
+fn markdown_notes_a_sheet_whose_links_do_not_fit() {
+    let mut content = export(&hidden_links_fixture(), json!({}));
+    content.sheets[0].hyperlinks[0].location = Some("x".repeat(4096));
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    let rendered = render_xlsx_markdown(&content, &limits).unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert!(rendered.markdown.contains("| 3 | after |"));
+    assert!(!rendered.markdown.contains("Link at"));
+    assert_eq!(partial_sheets(&rendered), [&content.sheets[0].anchor]);
+}
+
+#[test]
+fn markdown_shares_utf8_bytes_in_either_sheet_order_and_option_object() {
+    for large in [0, 1] {
+        let mut sizes = [(3, 1); 2];
+        sizes[large] = (200, 30);
+        let bytes = grid_bytes(&sizes, false);
+        let small = 1 - large;
+        let content = export(&bytes, json!({}));
+        let markdown = XlsxMarkdownOptions {
+            max_bytes: Some(4096),
+            ..Default::default()
+        };
+        let expected = render_xlsx_markdown(&content, &markdown).unwrap();
+        check_markdown(&expected, 4096, true);
+        assert_eq!(partial_sheets(&expected), [&content.sheets[large].anchor]);
+        let text = &expected.markdown;
+        assert!(text.find("## Grid0\n").unwrap() < text.find("## Grid1\n").unwrap());
+        assert!(text.contains(&format!("| 3 | S{small}R3 | é |\n")));
+        let count = text.matches(&format!("S{large}R")).count();
+        assert!((40..60).contains(&count), "{count}");
+        for row in 1..=count {
+            assert!(text.contains(&format!(
+                "| {row} | S{large}R{row} | {} |\n",
+                "é".repeat(30)
+            )));
+        }
+        assert!(matches!(
+            &expected.anchors[large * 2 + 1].anchor,
+            XlsxAnchor::Range { a1, .. } if a1 == &format!("A1:B{count}")
+        ));
+        let workbook = Workbook::open_for_read(&bytes).unwrap();
+        for (export_max, markdown_max) in [
+            (Some(4096), None),
+            (None, Some(4096)),
+            (Some(4096), Some(8192)),
+            (Some(8192), Some(4096)),
+        ] {
+            let options = XlsxExportOptions {
+                max_bytes: export_max,
+                ..Default::default()
+            };
+            let limits = XlsxMarkdownOptions {
+                max_bytes: markdown_max,
+                ..Default::default()
+            };
+            let snapshot = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
+            let live = workbook
+                .export_markdown(&options, &limits)
+                .unwrap()
+                .unwrap();
+            for rendered in [snapshot, live.content] {
+                check_markdown(&rendered, 4096, true);
+                assert_eq!(rendered.markdown, *text);
+            }
+        }
+    }
+}
+
+#[test]
+fn markdown_keeps_ten_grids_and_renumbers_markers_after_an_omission() {
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    for first in [24, 700, 3000] {
+        let mut sizes = [(40, 24); 10];
+        sizes[0] = (1, first);
+        sizes[5] = (1, 1);
+        sizes[9] = (1, 1);
+        let bytes = grid_bytes(&sizes, false);
+        let rendered = export_xlsx_markdown(&bytes, &Default::default(), &limits).unwrap();
+        check_markdown(&rendered, 4096, true);
+        let text = &rendered.markdown;
+        for index in 0..10 {
+            assert!(text.contains(&format!("## Grid{index}\n")));
+            if index == 0 && first > 24 {
+                assert!(text.contains("## Grid0\n\n_Grid omitted"));
+                assert!(!text.contains("S0R1"));
+            } else {
+                assert!(text.contains(&format!("| 1 | S{index}R1 |")));
+            }
+        }
+        assert_eq!(rendered.anchors.len(), if first > 24 { 19 } else { 20 });
+    }
+}
+
+#[test]
+fn markdown_walk_counts_only_visible_cells_in_the_requested_window() {
+    let options = options(json!({
+        "scope": [{"sheet": 0, "range": "D3:H1000"}, {"sheet": 1, "range": "A1"}],
+        "maxCells": 2, "maxBytes": 4096
+    }));
+    let limits = XlsxMarkdownOptions {
+        max_rows: Some(2),
+        max_columns: Some(2),
+        ..Default::default()
+    };
+    let rendered = export_xlsx_markdown(&fixture(), &options, &limits).unwrap();
+    check_markdown(&rendered, 4096, false);
+    assert!(rendered.truncated);
+    assert!(rendered.markdown.contains("|  | D | F |\n"));
+    assert!(
+        rendered
+            .markdown
+            .contains("| 3 | `=B3*C3` |  |\n| 5 |  |  |\n")
+    );
+    assert!(rendered.markdown.contains("## Summary\n"));
+    assert!(rendered.markdown.contains("| 1 | 4.5 |\n"));
+    assert!(rendered.markdown.contains("Table Sales at A1:D3, clipped"));
+    assert!(
+        rendered
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("only part of this sheet"))
+    );
+}
+
+#[test]
+fn markdown_rows_past_max_rows_spend_no_stored_cells() {
+    let bytes = grid_bytes(&[(300, 1), (2, 1)], false);
+    let limits = XlsxMarkdownOptions {
+        max_rows: Some(2),
+        ..Default::default()
+    };
+    let options = options(json!({"maxCells": 8, "maxBytes": 4096}));
+    let rendered = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
+    check_markdown(&rendered, 4096, false);
+    assert!(rendered.truncated);
+    assert!(!rendered.markdown.contains("S0R3"));
+    assert!(rendered.markdown.contains("| 2 | S1R2 | é |\n"));
+    let structured = export_xlsx_structured(&bytes, &options).unwrap();
+    assert_eq!(structured.sheets.len(), 1);
+    assert!(structured.truncated);
+}
+
+#[test]
+fn markdown_gives_the_first_200_of_250_equal_grids_a_whole_row() {
+    let bytes = grid_bytes(&[(1, 1); 250], false);
+    let scope: Vec<_> = (0..250)
+        .map(|sheet| json!({"sheet": sheet, "range": "A1:AX1"}))
+        .collect();
+    let options = options(json!({"scope": scope}));
+    let limits = XlsxMarkdownOptions::default();
+    let rendered = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
+    check_markdown(&rendered, 8_388_608, false);
+    assert!(rendered.truncated);
+    assert_eq!(rendered.markdown.matches("_Grid omitted").count(), 50);
+    for sheet in 0..250 {
+        let row = format!("| 1 | S{sheet}R1 |");
+        assert_eq!(rendered.markdown.contains(&row), sheet < 200);
+    }
+    let content = export_xlsx_structured(&bytes, &options).unwrap();
+    assert_eq!(rendered, render_xlsx_markdown(&content, &limits).unwrap());
+}
+
+#[test]
+fn markdown_shares_positions_before_walking_stored_cells() {
+    let bytes = grid_bytes(&[(300, 1), (300, 1), (1, 1)], false);
+    let limits = XlsxMarkdownOptions {
+        max_cells: Some(16),
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    let export_options = options(json!({"maxCells": 16}));
+    let rendered = export_xlsx_markdown(&bytes, &export_options, &limits).unwrap();
+    check_markdown(&rendered, 4096, false);
+    assert!(rendered.truncated);
+    assert_eq!(rendered.markdown.matches("| 3 |").count(), 2);
+    assert!(!rendered.markdown.contains("| 4 | S0R4 |"));
+    assert!(rendered.markdown.contains("| 4 | S1R4 |"));
+    assert!(rendered.markdown.contains("| 1 | S2R1 | é |"));
+    let from_content = render_xlsx_markdown(&export(&bytes, json!({})), &limits).unwrap();
+    assert_eq!(rendered, from_content);
+
+    let limits = XlsxMarkdownOptions {
+        max_cells: Some(1),
+        ..limits
+    };
+    let omitted = export_xlsx_markdown(&bytes, &export_options, &limits).unwrap();
+    check_markdown(&omitted, 4096, false);
+    assert_eq!(omitted.anchors.len(), 3);
+    assert_eq!(
+        omitted
+            .markdown
+            .matches("_Grid omitted: the Markdown cell limit was reached._")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn markdown_shares_bytes_after_reserving_unequal_sheet_headings() {
+    let mut model = xlsx_model::Workbook::default();
+    for (name, size) in [("A".to_owned(), 1990), ("表".repeat(31), 2000)] {
+        let value = "x".repeat(size - name.len() - 85);
+        let mut sheet = xlsx_model::Sheet::new(name);
+        sheet.set_cell(
+            CellRef::new(0, 0),
+            xlsx_model::Cell {
+                value: CellValue::Text { value },
+                ..Default::default()
+            },
+        );
+        model.sheets.push(sheet);
+    }
+    model.defined_names.push(xlsx_model::DefinedName {
+        name: "Total".to_owned(),
+        formula: "x".repeat(449),
+        local_sheet: None,
+        hidden: false,
+    });
+    let bytes = ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap();
+    let content = export(&bytes, json!({}));
+    let full = render_xlsx_markdown(&content, &Default::default()).unwrap();
+    let (sheets, _) = full.markdown.split_once("## Defined names").unwrap();
+    assert_eq!(sheets.len(), 3990);
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    let rendered = render_xlsx_markdown(&content, &limits).unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert!(rendered.markdown.starts_with(sheets));
+    assert!(partial_sheets(&rendered).is_empty());
+}
+
+#[test]
+fn markdown_spends_only_leftover_bytes_on_defined_names() {
+    let mut content = export(&fixture(), json!({}));
+    content.defined_names[1].formula = "x".repeat(4096);
+    let limits = XlsxMarkdownOptions {
+        max_rows: Some(2),
+        max_columns: Some(2),
+        max_bytes: Some(4096),
+        ..Default::default()
+    };
+    let rendered = render_xlsx_markdown(&content, &limits).unwrap();
+    check_markdown(&rendered, 4096, true);
+    let text = &rendered.markdown;
+    assert!(text.contains("## Dialog (dialogsheet)\n\n## Defined names\n"));
+    assert!(text.contains("Total: Data"));
+    assert!(!text.contains("Local (Summary)"));
+}
+
+#[test]
+fn markdown_keeps_headings_when_rows_or_even_the_omission_lines_do_not_fit() {
+    let bytes = grid_bytes(&[(1, 1); 70], false);
+    let options = options(json!({"maxBytes": 4096}));
+    let rendered = export_xlsx_markdown(&bytes, &options, &Default::default()).unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert_eq!(rendered.anchors.len(), 70);
+    assert_eq!(rendered.markdown.matches("_Grid omitted").count(), 70);
+    assert!(rendered.markdown.contains("## Grid69\n"));
+
+    let bytes = grid_bytes(&[(1, 1); 150], false);
+    let rendered = export_xlsx_markdown(&bytes, &options, &Default::default()).unwrap();
+    check_markdown(&rendered, 4096, true);
+    assert!((1..150).contains(&rendered.anchors.len()));
+    assert!(rendered.markdown.contains("## Grid0\n"));
+
+    let limits = XlsxMarkdownOptions {
+        block_markers: Some(false),
+        ..Default::default()
+    };
+    let plain = export_xlsx_markdown(&bytes, &options, &limits).unwrap();
+    check_markdown(&plain, 4096, true);
+    assert_eq!(plain.markdown.matches("## Grid").count(), 150);
+    assert!((1..150).contains(&plain.markdown.matches("_Grid omitted").count()));
+}
+
+#[test]
+fn markdown_validates_both_byte_limits_before_taking_the_smaller() {
+    let bytes = grid_bytes(&[(1, 1)], false);
+    let workbook = Workbook::open_for_read(&bytes).unwrap();
+    for (export_max, markdown_max, expected) in [
+        (100, 4096, "maxBytes must be at least 1024"),
+        (4096, 100, "maxBytes must be at least 4096"),
+        (16_777_217, 4096, "maxBytes is at most 16777216"),
+        (4096, 16_777_217, "maxBytes is at most 16777216"),
+    ] {
+        let options = options(json!({"maxBytes": export_max}));
+        let limits = XlsxMarkdownOptions {
+            max_bytes: Some(markdown_max),
+            ..Default::default()
+        };
+        let refusal = workbook
+            .export_markdown(&options, &limits)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.failure.code, XlsxExportFailureCode::LimitExceeded);
+        assert_eq!(refusal.failure.message, expected);
+        assert!(matches!(
+            export_xlsx_markdown(&bytes, &options, &limits),
+            Err(Error::InvalidRequest(message)) if message == expected
+        ));
+    }
+}
+
+#[test]
+fn markdown_closes_a_cut_html_grid_and_clips_its_rowspan() {
+    let bytes = grid_bytes(&[(100, 40), (2, 1)], true);
+    let rendered = export_xlsx_markdown(
+        &bytes,
+        &options(json!({"maxBytes": 4096})),
+        &XlsxMarkdownOptions::default(),
+    )
+    .unwrap();
+    check_markdown(&rendered, 4096, true);
+    let text = &rendered.markdown;
+    let rows = text.matches("<tr><th>").count() - 1;
+    assert!((1..100).contains(&rows));
+    assert!(text.contains(&format!(
+        "rowspan=\"{rows}\" colspan=\"1\" data-merge=\"A1:A100\""
+    )));
+    assert!(text.contains("</td></tr>\n</tbody>\n</table>\n\n<!-- xlsx-export:2 -->\n## Grid1"));
+    assert!(text.contains("| 2 | S1R2 | é |\n"));
+
+    let limits = XlsxMarkdownOptions {
+        max_bytes: Some(4096),
+        block_markers: Some(false),
+        ..Default::default()
+    };
+    let plain = export_xlsx_markdown(&bytes, &Default::default(), &limits).unwrap();
+    check_markdown(&plain, 4096, true);
+    assert!(plain.anchors.is_empty());
+    let plain_rows = plain.markdown.matches("<tr><th>").count() - 1;
+    assert!(plain_rows >= rows);
+    let text = &plain.markdown;
+    assert!(text.contains("</td></tr>\n</tbody>\n</table>\n\n## Grid1"));
+    assert!(!text.contains("\n\n\n"));
+}
+
+#[test]
+fn markdown_fits_exactly_without_a_truncation_reserve() {
+    let bytes = grid_bytes(&[(100, 19), (3, 1)], false);
+    let full = export_xlsx_markdown(&bytes, &Default::default(), &Default::default()).unwrap();
+    let size = full.markdown.len();
+    assert!(size > 4096);
+    let bounded = export_xlsx_markdown(
+        &bytes,
+        &options(json!({"maxBytes": size})),
+        &XlsxMarkdownOptions::default(),
+    )
+    .unwrap();
+    check_markdown(&bounded, size, false);
+    assert!(!bounded.truncated);
+    assert_eq!(bounded, full);
+    assert!(bounded.markdown.starts_with(concat!(
+        "<!-- xlsx-export:0 -->\n## Grid0\n\n<!-- xlsx-export:1 -->\n",
+        "|  | A | B |\n| ---: | --- | --- |\n| 1 | S0R1 | "
+    )));
+}
+
+const FORMULA_NOTE: &str = "Formulas without a stored result are shown as the formula.";
+const LINE_BREAK_NOTE: &str =
+    "Line breaks and control characters inside cell text are shown as spaces.";
+
+#[test]
+fn markdown_distinguishes_missing_formula_results_from_empty_text() {
+    let cases = [
+        ("", "", "`=1+1`"),
+        ("", "<v></v>", "`=1+1`"),
+        ("", "<v/>", "`=1+1`"),
+        (r#"t="n""#, "", "`=1+1`"),
+        (r#"t="n""#, "<v></v>", "`=1+1`"),
+        (r#"t="n""#, "<v/>", "`=1+1`"),
+        (r#"t="str""#, "<v></v>", ""),
+        (r#"t="str""#, "<v/>", ""),
+        (r#"t="str""#, "", "`=1+1`"),
+        (r#"t="b""#, "", "`=1+1`"),
+        (r#"t="e""#, "", "`=1+1`"),
+        (r#"t="str""#, "<v>a|b</v>", r"a\|b"),
+        (r#"t="b""#, "<v>0</v>", "FALSE"),
+        (r#"t="e""#, "<v>#DIV/0!</v>", r"\#DIV/0\!"),
+        ("", "<v>0</v>", "0"),
+        ("", "<v>2</v>", "2"),
+        (r#"s="1""#, "", "`=1+1`"),
+        (r#"s="1""#, "<v>45000</v>", "3/15/23"),
+        (r#"s="2""#, "<v>2</v>", ""),
+    ];
+    let mut xml = String::from("<sheetData>");
+    for (index, (attrs, result, _)) in cases.iter().enumerate() {
+        let row = index + 1;
+        xml.push_str(&format!(
+            r#"<row r="{row}"><c r="A{row}" {attrs}><f>1+1</f>{result}</c></row>"#
+        ));
+    }
+    xml.push_str("</sheetData>");
+    let styles = format!(
+        r#"<styleSheet xmlns="{MAIN}"><numFmts count="1"><numFmt numFmtId="164" formatCode=";;;"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>"#
+    );
+    let bytes = one_sheet_package(&xml, &[], vec![("xl/styles.xml", styles)]);
+    let content = export(&bytes, json!({}));
+    let rendered = render_xlsx_markdown(&content, &XlsxMarkdownOptions::default()).unwrap();
+    for (index, (attrs, result, expected)) in cases.iter().enumerate() {
+        let row = index + 1;
+        assert!(
+            rendered
+                .markdown
+                .contains(&format!("| {row} | {expected} |\n")),
+            "{attrs} {result} in {}",
+            rendered.markdown
+        );
+    }
+    assert!(codes(&content).contains(&XlsxExportDiagnosticCode::FormulaResultMissing));
+    assert!(rendered.diagnostics.starts_with(&content.diagnostics));
+    let notes = &rendered.diagnostics[content.diagnostics.len()..];
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes[0].message,
+        "Markdown shows each cell's display text; formulas, typed values and number formats stay in the structured export."
+    );
+    assert_eq!(notes[1].message, FORMULA_NOTE);
+    assert_eq!(notes[1].code, XlsxExportDiagnosticCode::MarkdownLossy);
+    assert_eq!(notes[1].severity, XlsxExportSeverity::Info);
+    assert!(notes[1].anchor.is_none());
+}
+
+#[test]
+fn markdown_keeps_a_formula_without_a_result_after_a_format_edit() {
+    let bytes = one_sheet_package(
+        r#"<sheetData><row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><v>0.5</v></c></row></sheetData>"#,
+        &[],
+        Vec::new(),
+    );
+    let mut workbook = Workbook::open(&bytes).unwrap();
+    let edit = workbook
+        .set_range_number_format(
+            SheetId(0),
+            CellRange::parse_a1("B1").unwrap(),
+            betteroffice_xlsx::NumberFormatMutation::Percent,
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    assert!(edit.applied);
+    let rendered = workbook
+        .export_markdown(
+            &XlsxExportOptions::default(),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        rendered
+            .content
+            .markdown
+            .contains("| 1 | `=1+1` | 50.00% |")
+    );
+}
+
+#[test]
+fn markdown_shows_shared_and_array_formulas_on_included_hidden_sheets() {
+    let bytes = package(vec![
+        ("[Content_Types].xml", content_types()),
+        (
+            "_rels/.rels",
+            relationships(&[("rId1", "officeDocument", "xl/workbook.xml")]),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{DOC_RELS}"><sheets><sheet name="Open" sheetId="1" r:id="rId1"/><sheet name="Secret" state="hidden" sheetId="2" r:id="rId2"/></sheets></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            relationships(&[
+                ("rId1", "worksheet", "worksheets/sheet1.xml"),
+                ("rId2", "worksheet", "worksheets/sheet2.xml"),
+            ]),
+        ),
+        ("xl/worksheets/sheet1.xml", worksheet("<sheetData/>")),
+        (
+            "xl/worksheets/sheet2.xml",
+            worksheet(concat!(
+                r#"<sheetData><row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A3">C1+1</f><v>1</v></c><c r="B1"><f t="array" ref="B1:B2">C1:C2*2</f></c></row>"#,
+                r#"<row r="2"><c r="A2"><f t="shared" si="0"/></c><c r="B2"/></row>"#,
+                r#"<row r="3"><c r="A3"><f t="shared" si="0"/><v/></c><c r="B3"><f></f></c></row></sheetData>"#,
+            )),
+        ),
+    ]);
+    let render = |include| {
+        export_xlsx_markdown(
+            &bytes,
+            &options(json!({"includeHiddenSheets": include})),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap()
+    };
+    let visible = render(false);
+    assert!(!visible.markdown.contains("Secret"));
+    assert!(
+        !visible
+            .diagnostics
+            .iter()
+            .any(|d| d.message == FORMULA_NOTE)
+    );
+    let rendered = render(true);
+    assert!(rendered.markdown.contains("## Secret (hidden)"));
+    assert!(
+        rendered
+            .diagnostics
+            .iter()
+            .any(|d| d.message == FORMULA_NOTE)
+    );
+    assert!(
+        rendered
+            .markdown
+            .contains("| 1 | 1 | `=C1:C2*2` |\n| 2 | `=C2+1` |  |\n| 3 | `=C3+1` |  |\n")
+    );
+    let found = markers(&rendered.markdown);
+    assert_eq!(rendered.anchors.len(), 3);
+    assert_eq!(found.len(), rendered.anchors.len());
+    for (index, anchor) in rendered.anchors.iter().enumerate() {
+        assert_eq!(anchor.marker, format!("<!-- xlsx-export:{index} -->"));
+        assert_eq!(found[index], anchor.marker);
+    }
+    assert_eq!(
+        to_json(&rendered.anchors[2].anchor),
+        json!({"kind": "range", "sheet": {"sheetId": "sheet:1", "index": 1, "name": "Secret"}, "a1": "A1:B3"})
+    );
+}
+
+#[test]
+fn markdown_keeps_formula_code_on_one_line() {
+    for (formula, expected) in [
+        ("   ", ""),
+        (r#""a|b"&amp;"&lt;i&gt;""#, r#"`="a\|b"&"<i>"`"#),
+        (r#""\|&lt;b&gt;""#, r#"<code>="\\\|&lt;b&gt;"</code>"#),
+        (r#""a``b`""#, r#"<code>="a\`\`b\`"</code>"#),
+        ("x`", r"<code>=x\`</code>"),
+        ("1+&#10;2+&#x2028;3", "`=1+ 2+ 3`"),
+    ] {
+        let bytes = one_sheet_package(
+            &format!(r#"<sheetData><row r="1"><c r="A1"><f>{formula}</f></c></row></sheetData>"#),
+            &[],
+            Vec::new(),
+        );
+        let rendered = export_xlsx_markdown(
+            &bytes,
+            &XlsxExportOptions::default(),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            rendered.markdown.contains(&format!("| 1 | {expected} |\n")),
+            "{}",
+            rendered.markdown
+        );
+        assert_eq!(
+            rendered
+                .diagnostics
+                .iter()
+                .any(|d| d.message == LINE_BREAK_NOTE),
+            formula.contains("&#10;")
+        );
+    }
+}
+
+#[test]
+fn markdown_formulas_cannot_add_anchor_markers() {
+    for (merge, expected) in [
+        ("", r#"<code>="&lt;\!-- xlsx-export:0 --&gt;"</code>"#),
+        (
+            r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>"#,
+            "<code>=&quot;&lt;!-- xlsx-export:0 --&gt;&quot;</code>",
+        ),
+    ] {
+        let bytes = one_sheet_package(
+            &format!(
+                r#"<sheetData><row r="1"><c r="A1"><f>"&lt;!-- xlsx-export:0 --&gt;"</f></c></row></sheetData>{merge}"#
+            ),
+            &[],
+            Vec::new(),
+        );
+        let rendered = export_xlsx_markdown(
+            &bytes,
+            &XlsxExportOptions::default(),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            rendered.markdown.contains(expected),
+            "{}",
+            rendered.markdown
+        );
+        assert_eq!(
+            markers(&rendered.markdown),
+            rendered
+                .anchors
+                .iter()
+                .map(|anchor| anchor.marker.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn markdown_escapes_merged_formulas_and_reports_covered_ones() {
+    let bytes = one_sheet_package(
+        concat!(
+            r#"<sheetData><row r="1"><c r="A1"><f>"&lt;b&gt;|&#10;"</f></c>"#,
+            r#"<c r="B1"><f>HIDDEN(&#10;)</f></c><c r="C1"><f>A1&amp;"!"</f></c></row></sheetData>"#,
+            r#"<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>"#,
+        ),
+        &[],
+        Vec::new(),
+    );
+    for range in ["A1:C1", "B1"] {
+        let rendered = export_xlsx_markdown(
+            &bytes,
+            &options(json!({"scope": [{"sheet": 0, "range": range}]})),
+            &XlsxMarkdownOptions::default(),
+        )
+        .unwrap();
+        assert!(!rendered.markdown.contains("HIDDEN"));
+        assert!(rendered.diagnostics.iter().any(|d| {
+            d.message
+                .starts_with("Values stored in cells a merge covers")
+        }));
+        if range == "A1:C1" {
+            assert!(rendered.markdown.contains(
+                r#"data-merge="A1:B1"><code>=&quot;&lt;b&gt;| &quot;</code></td><td><code>=A1&amp;&quot;!&quot;</code></td>"#
+            ));
+        } else {
+            assert!(rendered.markdown.contains("[merged from A1]"));
+        }
+        for note in [FORMULA_NOTE, LINE_BREAK_NOTE] {
+            assert_eq!(
+                rendered.diagnostics.iter().any(|d| d.message == note),
+                range == "A1:C1"
+            );
+        }
+    }
+}
+
+#[test]
+fn markdown_writes_a_long_formula_whole_or_stops_before_its_row() {
+    let formula = format!(r#""{}""#, "x".repeat(5_000));
+    let bytes = one_sheet_package(
+        &format!(
+            r#"<sheetData><row r="1"><c r="A1"><v>7</v></c></row><row r="2"><c r="A2"><f>{formula}</f></c></row></sheetData>"#
+        ),
+        &[],
+        Vec::new(),
+    );
+    let content = export(&bytes, json!({}));
+    let full = render_xlsx_markdown(&content, &XlsxMarkdownOptions::default()).unwrap();
+    assert!(full.markdown.contains(&format!("| 2 | `={formula}` |\n")));
+    let bounded = render_xlsx_markdown(
+        &content,
+        &XlsxMarkdownOptions {
+            max_bytes: Some(4_096),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(bounded.truncated);
+    assert!(bounded.markdown.len() <= 4_096);
+    assert!(
+        bounded
+            .markdown
+            .ends_with("| 1 | 7 |\n\n\n_Markdown stopped at its maxBytes limit._\n")
+    );
+    assert_eq!(
+        bounded.diagnostics.last().unwrap().code,
+        XlsxExportDiagnosticCode::Truncated
+    );
+    assert!(
+        !bounded
+            .diagnostics
+            .iter()
+            .any(|d| d.message == FORMULA_NOTE)
+    );
+}
+
 #[test]
 fn markdown_renders_bounded_labelled_grids() {
     let rendered = export_xlsx_markdown(
@@ -1604,7 +2696,9 @@ fn markdown_renders_bounded_labelled_grids() {
         markdown.contains("<thead><tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th><th>F</th>")
     );
     assert!(!markdown.contains("<th>E</th>"));
-    assert!(markdown.contains("<tr><th>3</th><td>Pear &lt;script&gt;|*x* &amp; [y](z)</td>"));
+    assert!(markdown.contains(
+        "<tr><th>3</th><td>Pear &lt;script&gt;|*x* &amp; [y](z)</td><td>2</td><td></td><td><code>=B3*C3</code></td>"
+    ));
     assert!(!markdown.contains("<script>"));
     assert!(!markdown.contains("<tr><th>4</th>"));
     assert!(markdown.contains(
@@ -1653,16 +2747,9 @@ fn markdown_renders_bounded_labelled_grids() {
         &serde_json::from_value(json!({"maxRows": 2, "maxColumns": 2, "maxCells": 4})).unwrap(),
     )
     .unwrap();
-    assert!(
-        small.markdown.contains(
-            "|  | A | B |\n| ---: | --- | --- |\n| 1 | Name | Qty |\n| 2 | Apple | 3 |\n\n"
-        )
-    );
-    assert!(
-        small
-            .markdown
-            .contains("Grid omitted: the Markdown cell limit was reached.")
-    );
+    assert!(small.markdown.contains("| 1 | Name | Qty |\n\n"));
+    assert!(small.markdown.contains("| 1 | 4.5 |\n| 2 | 45000.5 |\n\n"));
+    check_markdown(&small, 8_388_608, false);
 
     for max_bytes in [4_096, 5_000, 8_000] {
         let bounded = export_xlsx_markdown(
@@ -1822,11 +2909,11 @@ fn exports_match_their_goldens() {
         "fixture.json",
         &(serde_json::to_string_pretty(&content).unwrap() + "\n"),
     );
-    let rendered = render_xlsx_markdown(
-        &content,
-        &serde_json::from_value(json!({"maxRows": 12, "maxColumns": 10})).unwrap(),
-    )
-    .unwrap();
+    let limits = serde_json::from_value(json!({"maxRows": 12, "maxColumns": 10})).unwrap();
+    let rendered = render_xlsx_markdown(&content, &limits).unwrap();
+    let direct = export_xlsx_markdown(&bytes, &Default::default(), &limits).unwrap();
+    check_markdown(&direct, 8_388_608, false);
+    assert_eq!(direct.markdown, rendered.markdown);
     golden("fixture.md", &rendered.markdown);
     golden(
         "fixture.markdown-anchors.json",

@@ -70,11 +70,14 @@ pub struct SaveReport {
     pub bytes: Vec<u8>,
     pub kept_unchanged: Option<KeptUnchanged>,
     /// Structure the save dropped from the body, header, footer and note parts it wrote whole,
-    /// part by part; comment parts are not checked. `None` means none was found only when
-    /// `whole_model_write` is false; when it is true, `None` means this was not computed.
+    /// part by part, or `None` when none was found. Comment parts, and parts that do not use the
+    /// usual `w:` names, are not checked. When `whole_model_write` is true, text effects such as
+    /// `w14:textFill`, tracked changes of paragraph and section properties, permission ranges,
+    /// alignment tabs, and what the edits themselves removed count too.
     pub structure_dropped: Option<Vec<DroppedStructure>>,
-    /// The save had no session plan and wrote the document's stories from the model:
-    /// structure the model does not carry may be gone and is not itemised in `structure_dropped`.
+    /// The save had no session plan and wrote the document's stories from the model: what the
+    /// model does not carry is gone. `structure_dropped` does not name other properties inside
+    /// paragraphs.
     pub whole_model_write: bool,
 }
 

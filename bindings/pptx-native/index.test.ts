@@ -127,6 +127,47 @@ describe('@betteroffice/pptx-native', () => {
       await session.dispose();
     }
   });
+
+  test('saves embedded-text shapes and vertical textAnchor on the native engine', async () => {
+    const pptx = await entry('.') as typeof import('../../packages/pptx/src/index');
+    await pptx.initWasm();
+    const doc = pptx.openPresentation(fixture);
+    let saved: Uint8Array;
+    try {
+      const slide = doc.insertSlide(doc.snapshot().slides.length);
+      const card = doc.addShape(slide.slideId, {
+        name: 'Anchored Card',
+        geometry: 'roundRect',
+        rect: { x: 100_000, y: 100_000, width: 2_400_000, height: 1_000_000 },
+        fill: '#EEF2FF',
+        text: 'Service Node',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 14, bold: true },
+        textAnchor: 'ctr',
+      });
+      const footer = doc.addTextBox(slide.slideId, {
+        name: 'Anchored Footer',
+        rect: { x: 100_000, y: 1_300_000, width: 2_400_000, height: 400_000 },
+        text: 'Footnote',
+        style: { fontFamily: 'Liberation Sans', fontSizePt: 12 },
+        textAnchor: 'b',
+      });
+      const shapes = doc.snapshot().slides.at(-1)!.shapes;
+      expect(shapes.find((s) => s.id === card.shapeId)!.textAnchor).toBe('ctr');
+      expect(shapes.find((s) => s.id === footer.shapeId)!.textAnchor).toBe('b');
+      saved = doc.save();
+    } finally {
+      doc.dispose();
+    }
+
+    const JSZip = (await import('jszip')).default;
+    const zip = await JSZip.loadAsync(saved);
+    const slideFiles = Object.keys(zip.files)
+      .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
+      .sort((a, b) => Number(a.match(/\d+/)![0]) - Number(b.match(/\d+/)![0]));
+    const lastSlideXml = await zip.file(slideFiles.at(-1)!)!.async('string');
+    expect(lastSlideXml).toContain('<a:bodyPr anchor="ctr"/>');
+    expect(lastSlideXml).toContain('<a:bodyPr anchor="b"/>');
+  });
 });
 
 describe('@betteroffice/pptx-native allocator', () => {

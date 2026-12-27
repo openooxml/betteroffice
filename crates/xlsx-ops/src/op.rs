@@ -414,6 +414,24 @@ define_ops! {
         SetTables => "setTables" {
             tables: Vec<Table>,
         },
+        /// Makes a table of `range`, header and totals rows included. Columns take their names
+        /// from the header cells; `style` names a built-in style.
+        AddTable => "addTable" {
+            sheet: SheetId,
+            range: CellRange,
+            name: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            style: Option<String>,
+            header_row: bool,
+            totals_row: bool,
+        },
+        /// Puts `table` at `index`, or removes the one called `name`.
+        #[doc(hidden)]
+        RestoreTable => "restoreTable" {
+            name: String,
+            index: usize,
+            table: Option<Table>,
+        },
         #[doc(hidden)]
         RestoreTableColumn => "restoreTableColumn" {
             sheet: SheetId,

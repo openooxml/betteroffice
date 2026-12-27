@@ -655,7 +655,7 @@ fn plain_delete_span(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props);
+            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }
@@ -1169,9 +1169,7 @@ impl EditingDoc {
         let formatting = chunks
             .iter()
             .find(|chunk| {
-                matches!(chunk.kind, ChunkKind::Text(_))
-                    && chunk.end() > range.start
-                    && chunk.start < range.end
+                chunk.is_run_text(txn) && chunk.end() > range.start && chunk.start < range.end
             })
             .map(|chunk| {
                 chunk

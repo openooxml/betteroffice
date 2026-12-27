@@ -37,4 +37,4 @@ export declare function readAdjacentRevision(reader: DocxSidebarReader, selectio
 } | null, direction: 'next' | 'previous', excluded: ReadonlySet<string>): {
     revisionId: string;
 } | null;
-export declare function readOutlineHeadings(reader: DocxSidebarReader, expectVersion: string): DocxOutlineHeading[] | null;
+export declare function readOutlineHeadings(reader: DocxSidebarReader, expectVersion: string, proposalRevisions?: ReadonlySet<string>): DocxOutlineHeading[] | null;

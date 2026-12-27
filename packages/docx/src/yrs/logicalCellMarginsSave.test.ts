@@ -122,3 +122,179 @@ describe('logical cell margins survive a save after an edit', () => {
     });
   });
 });
+
+const ROW_TABLE_MARGINS =
+  '<w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="100" w:type="dxa"/>' +
+  '<w:bottom w:w="50" w:type="dxa"/><w:right w:w="110" w:type="dxa"/></w:tblCellMar>';
+const ROW_EXCEPTION =
+  '<w:tblPrEx><w:tblCellMar><w:top w:w="200" w:type="dxa"/><w:left w:w="180" w:type="dxa"/></w:tblCellMar></w:tblPrEx>';
+
+const rowCell = (text: string, props = '') =>
+  `<w:tc><w:tcPr><w:tcW w:w="3600" w:type="dxa"/>${props}</w:tcPr>` +
+  (text ? `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p></w:tc>` : '<w:p/></w:tc>');
+
+const rowTableBody = (rows: string) =>
+  `<w:tbl><w:tblPr><w:tblW w:w="7200" w:type="dxa"/>${ROW_TABLE_MARGINS}</w:tblPr>` +
+  '<w:tblGrid><w:gridCol w:w="3600"/><w:gridCol w:w="3600"/></w:tblGrid>' +
+  `${rows}</w:tbl><w:sectPr/>`;
+
+const ROW_BODY = rowTableBody(
+  `<w:tr>${ROW_EXCEPTION}${rowCell('First one', '<w:tcMar><w:left w:w="60" w:type="dxa"/></w:tcMar>')}${rowCell('First two')}</w:tr>` +
+    `<w:tr>${rowCell('Second one')}${rowCell('Second two')}</w:tr>`
+);
+
+const mergedRowBody = (exceptionOnLower: boolean) =>
+  rowTableBody(
+    `<w:tr>${exceptionOnLower ? '' : ROW_EXCEPTION}${rowCell('Merged', '<w:vMerge w:val="restart"/>')}${rowCell('Top right')}</w:tr>` +
+      `<w:tr>${exceptionOnLower ? ROW_EXCEPTION : ''}${rowCell('', '<w:vMerge/>')}${rowCell('Bottom right')}</w:tr>`
+  );
+
+function rowMarginFixture(body = ROW_BODY): Uint8Array {
+  const parts: PartsMap = new Map();
+  parts.set('[Content_Types].xml', toBytes(
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    `<Override PartName="/word/document.xml" ContentType="${OFFICE}.wordprocessingml.document.main+xml"/></Types>`
+  ));
+  parts.set('_rels/.rels', toBytes(
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    `<Relationship Id="rIdDoc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`
+  ));
+  parts.set('word/document.xml', toBytes(
+    `<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body>${body}</w:body></w:document>`
+  ));
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
+
+interface CellPadding {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+const cellAt = (row: number, column: number) => ({
+  story: 'body',
+  tableIndex: 0,
+  row,
+  column,
+});
+
+function tablePaddings(session: YrsSession): CellPadding[][] {
+  const blocks = session.yrsBlocksForStory('body', {}) as Array<{
+    kind?: string;
+    rows?: Array<{ cells: Array<{ padding: CellPadding }> }>;
+  }>;
+  const tableBlock = blocks.find((block) => block.kind === 'table');
+  if (!tableBlock?.rows) throw new Error('missing table block');
+  return tableBlock.rows.map((row) =>
+    row.cells.map(({ padding: { top, right, bottom, left } }) => ({
+      top,
+      right,
+      bottom,
+      left,
+    }))
+  );
+}
+
+describe('row cell margin exceptions', () => {
+  it('keeps only a cell\u2019s own sides in a row with a margin exception', async () => {
+    const session = await createYrsSession();
+    owned.push(session);
+    session.openDocx(rowMarginFixture().slice(), true);
+    const payload = session.tablePayload('body', 0) as {
+      rows: Array<{ cells: Array<{ tcPr: { margins?: Record<string, number | null | undefined> } }> }>;
+    } | null;
+    const sides = payload?.rows.map((row) =>
+      row.cells.map((cell) => [
+        cell.tcPr.margins?.top ?? null,
+        cell.tcPr.margins?.right ?? null,
+        cell.tcPr.margins?.bottom ?? null,
+        cell.tcPr.margins?.left ?? null,
+      ])
+    );
+    expect(sides).toEqual([
+      [
+        [null, null, null, 60],
+        [null, null, null, null],
+      ],
+      [
+        [null, null, null, null],
+        [null, null, null, null],
+      ],
+    ]);
+  });
+
+  it('returns word/document.xml unchanged on an untouched save', async () => {
+    const bytes = rowMarginFixture();
+    const session = await createYrsSession();
+    owned.push(session);
+    session.openDocx(bytes.slice(), true);
+    expect(documentXml((await saveYrsDocx(session)).bytes)).toBe(documentXml(bytes));
+  });
+
+  it('keeps the row margin exception and adds no cell margins on a save after an edit', async () => {
+    const xml = documentXml(await saveAfterReplace(rowMarginFixture(), 'First one', 'First edited'));
+    expect(xml).toContain('First edited');
+    const rows = xml.match(/<w:tr>[\s\S]*?<\/w:tr>/g) ?? [];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain(
+      '<w:tblPrEx><w:tblCellMar><w:top w:w="200" w:type="dxa"/><w:left w:w="180" w:type="dxa"/></w:tblCellMar></w:tblPrEx>'
+    );
+    const firstRowCells = rows[0]!.match(/<w:tc>[\s\S]*?<\/w:tc>/g) ?? [];
+    expect(firstRowCells).toHaveLength(2);
+    expect(firstRowCells[0]).toContain('<w:tcMar><w:left w:w="60" w:type="dxa"/></w:tcMar>');
+    expect(firstRowCells[1]).not.toContain('<w:tcMar');
+  });
+
+  it('keeps live and reopened paddings equal across table edits on row margin exceptions', async () => {
+    const cases: Array<{
+      body: string;
+      operate: (session: YrsSession) => void;
+      checkLive?: (paddings: CellPadding[][]) => void;
+    }> = [
+      {
+        body: mergedRowBody(false),
+        operate: (session) => session.splitCell(cellAt(0, 0)),
+        checkLive: (paddings) => {
+          expect(paddings.map((row) => row.length)).toEqual([2, 2]);
+          expect(paddings.map((row) => row[0]!.left)).toEqual([
+            (180 / 1440) * 96,
+            (100 / 1440) * 96,
+          ]);
+        },
+      },
+      {
+        body: mergedRowBody(true),
+        operate: (session) => session.splitCell(cellAt(0, 0)),
+      },
+      {
+        body: mergedRowBody(false),
+        operate: (session) => session.deleteRow({ anchor: cellAt(0, 1), head: cellAt(0, 1) }),
+      },
+      {
+        body: ROW_BODY,
+        operate: (session) =>
+          session.setCellTextFormat(
+            { anchor: cellAt(0, 0), head: cellAt(0, 0) },
+            { margins: null }
+          ),
+      },
+    ];
+
+    for (const { body, operate, checkLive } of cases) {
+      const session = await createYrsSession();
+      owned.push(session);
+      session.openDocx(rowMarginFixture(body).slice(), true);
+      operate(session);
+      const live = tablePaddings(session);
+      checkLive?.(live);
+      const saved = (await saveYrsDocx(session)).bytes;
+      const reopened = await createYrsSession();
+      owned.push(reopened);
+      reopened.openDocx(saved.slice(), true);
+      expect(tablePaddings(reopened)).toEqual(live);
+    }
+  });
+});

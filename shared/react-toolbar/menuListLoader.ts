@@ -1,5 +1,7 @@
 type MenuListModule = typeof import('./MenuList');
 
+const IDLE_TIMEOUT_MS = 500;
+
 /** Fetches the menu list's chunk; replaceable in tests. */
 export const menuListLoader = {
   load: (): Promise<MenuListModule> => import('./MenuList'),
@@ -30,7 +32,7 @@ export function preloadMenuList(): () => void {
   if (loaded) return () => {};
   const load = () => { loadMenuList().catch(() => {}); };
   if (typeof requestIdleCallback === 'function') {
-    const id = requestIdleCallback(load);
+    const id = requestIdleCallback(load, { timeout: IDLE_TIMEOUT_MS });
     return () => cancelIdleCallback(id);
   }
   const id = setTimeout(load, 0);

@@ -28,7 +28,7 @@ async function open(browser: Browser, worker: boolean) {
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await longDocument(),
   });
-  await expect(page.locator('.canvas-page[data-page-index="1"] canvas')).toBeAttached({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index="1"]')).toBeAttached({ timeout: 60_000 });
   await expect(page.getByRole('status').filter({ hasText: /^\d+ of \d+$/ })).toHaveText(`1 of ${PAGES}`, { timeout: 60_000 });
   await expect(page.locator('.notice, [data-testid$="-error"]')).toHaveCount(0);
   if (worker) await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false');

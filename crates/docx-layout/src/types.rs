@@ -415,6 +415,8 @@ pub struct ImageRun {
     /// sits `baseline_depth` below the baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_math: Option<Box<ooxml_text::math::MathLayout>>,
+    #[serde(skip)]
+    pub deleted_math: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_depth: Option<f64>,
     /// VML `o:hr` picture: alone on its line, the line is the picture's height.
@@ -442,6 +444,8 @@ pub struct ImageRun {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LineBreakRun {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_start: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1166,6 +1170,8 @@ pub struct ImageBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1231,6 +1237,8 @@ pub struct ShapeBlock {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartBlock {
+    #[serde(skip)]
+    pub is_deletion: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sdt_groups: Option<Vec<SdtGroup>>,
     pub id: BlockId,
@@ -1577,6 +1585,7 @@ impl PartialEq for ImageRun {
             inline_shape: _,
             inline_chart: _,
             inline_math: _,
+            deleted_math: _,
             baseline_depth: _,
             horizontal_rule: _,
             is_insertion: _,
@@ -1671,6 +1680,7 @@ impl PartialEq for ReservedBlock {
 impl PartialEq for LineBreakRun {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             pm_start: _,
             pm_end: _,
         } = other;
@@ -1827,6 +1837,7 @@ impl PartialEq for ImageBlock {
 impl PartialEq for ShapeBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             shape_type: _,
@@ -1892,6 +1903,7 @@ impl PartialEq for ShapeBlock {
 impl PartialEq for ChartBlock {
     fn eq(&self, other: &Self) -> bool {
         let Self {
+            is_deletion: _,
             sdt_groups: _,
             id: _,
             chart: _,
@@ -2247,6 +2259,11 @@ pub struct LayoutOptions {
         deserialize_with = "mirror_margins"
     )]
     pub mirror_margins: Option<bool>,
+    /// Whether the whole document has a footnote or endnote, even outside these blocks.
+    /// When unset, empty paragraphs keep their full line height.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_has_notes: Option<bool>,
     #[serde(default)]
     pub contract_version: Option<u32>,
     pub page_size: Option<Size>,

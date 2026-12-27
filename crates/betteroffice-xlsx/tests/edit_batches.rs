@@ -1816,6 +1816,7 @@ fn merge_steps_refuse_partial_merges_and_tables() {
         totals_rows: 0,
         columns: vec!["Item".to_owned(), "Count".to_owned()],
         style: Vec::new(),
+        created: None,
     });
     let mut workbook = Workbook::from_model(model).unwrap();
     for (a1, across) in [("G1:H1", false), ("G1:H2", true), ("K2:L2", false)] {
@@ -2162,6 +2163,7 @@ fn defined_name_steps_leave_unchanged_legacy_names_valid_and_allow_deletion() {
         totals_rows: 0,
         columns: vec!["Item".to_owned(), "Count".to_owned()],
         style: Vec::new(),
+        created: None,
     });
     let mut parts = xlsx_parse::serialize_workbook(&model).unwrap();
     let (_, workbook_xml) = parts

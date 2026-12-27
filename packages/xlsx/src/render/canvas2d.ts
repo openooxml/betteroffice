@@ -84,7 +84,7 @@ export function paintDisplayList(
   const bottom = Math.min(dl.height, ((ctx.canvas?.height ?? Infinity) - origin.y) / dpr);
   const bounds = { x: left, y: top, w: right - left, h: bottom - top };
   const { cellScriptFamilies } = dl as ScriptFontDisplayList;
-  for (const cmd of dl.commands) paintCommand(ctx, cmd, dpr, origin, options, bounds, cellScriptFamilies);
+  for (const cmd of dl.commands) paintCommand(ctx, cmd, dpr, origin, options, bounds, cellScriptFamilies, dl.numberDecimal);
   ctx.restore();
 }
 
@@ -96,6 +96,7 @@ function paintCommand(
   options: PaintOptions,
   bounds: Rect,
   cellScriptFamilies?: CellScriptFamilies,
+  decimal?: string,
 ): void {
   switch (cmd.op) {
     case 'image':
@@ -117,7 +118,7 @@ function paintCommand(
       paintClipped(ctx, cmd.clip, () => paintPath(ctx, cmd));
       return;
     case 'text':
-      paintText(ctx, cmd, bounds, cellScriptFamilies);
+      paintText(ctx, cmd, bounds, cellScriptFamilies, decimal);
       return;
   }
 }
@@ -288,7 +289,7 @@ function strokeSegment(
 // this run so it never bleeds into later commands. underline/strike are drawn
 // as lines positioned off the measured run box, since canvas has no native
 // text-decoration.
-function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, cellScriptFamilies?: CellScriptFamilies): void {
+function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, cellScriptFamilies?: CellScriptFamilies, decimal?: string): void {
   ctx.save();
   if (cmd.clip) {
     ctx.beginPath();
@@ -308,9 +309,9 @@ function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, ce
   } else if (cmd.stacked) {
     paintStackedText(ctx, cmd);
   } else if (cmd.rotationDeg !== undefined && cmd.rotationDeg !== null) {
-    paintRotatedText(ctx, cmd, cmd.rotationDeg);
+    paintRotatedText(ctx, cmd, cmd.rotationDeg, decimal);
   } else if (cmd.numberFormat) {
-    paintNumberFormat(ctx, cmd, cmd.numberFormat, paintRun);
+    paintNumberFormat(ctx, cmd, cmd.numberFormat, paintRun, decimal);
   } else if (cmd.wrap) {
     const wrap = cmd.wrap;
     const align = cmd.align ?? 'left';
@@ -492,7 +493,7 @@ function graphemeClusters(text: string): string[] {
   return [...text];
 }
 
-function paintRotatedText(ctx: CanvasRenderingContext2D, cmd: TextCmd, deg: number): void {
+function paintRotatedText(ctx: CanvasRenderingContext2D, cmd: TextCmd, deg: number, decimal?: string): void {
   const box = cmd.rotationBox ?? cmd.clip ?? { x: cmd.x, y: cmd.y, w: 0, h: 0 };
   const fontSize = fontSizePx(cmd);
   let segments: { text: string; offset: number }[] = [{ text: cmd.text, offset: 0 }];
@@ -508,7 +509,8 @@ function paintRotatedText(ctx: CanvasRenderingContext2D, cmd: TextCmd, deg: numb
         const w = ctx.measureText(text).width;
         const left = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
         raw.push({ text, x: left });
-      }
+      },
+      decimal
     );
     if (raw.length > 0) {
       const minX = Math.min(...raw.map((run) => run.x));

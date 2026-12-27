@@ -115,6 +115,7 @@ fn generated(seed: u64, extras: bool) -> WorkbookModel {
         totals_rows: 0,
         columns: vec!["Item".into(), "Amount".into()],
         style: Vec::new(),
+        created: None,
     });
     model.sheets.push(table);
     let mut spill = Sheet::new("Spill");

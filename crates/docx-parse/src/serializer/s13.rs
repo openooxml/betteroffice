@@ -4,6 +4,7 @@
 //! and re-emit unchanged markup, so every byte outside an explicitly changed
 //! paragraph remains authored exactly as it appeared in the source package.
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -12,7 +13,6 @@ use base64::Engine as _;
 use indexmap::IndexMap;
 use indexmap::map::Entry;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::block::BlockContent;
 use crate::document::DocumentBody;
@@ -34,20 +34,26 @@ use crate::xml::{ParseBudget, ParseError, XmlElement, namespaces, parse_xml};
 use super::comment_references::{ParagraphLocation, normalize_comment_references};
 use super::context::{S13SaveReport, SerializerContext};
 use super::field_spans::FieldSpans;
+use super::note_parts::{
+    ENDNOTES, FOOTNOTES, NoteKind, settings_with_separators, styles_with_note_styles,
+    with_separators,
+};
 use super::numbering::serialize_numbering_xml;
-use super::paragraph::serialize_paragraph;
+use super::paragraph::{Within, link_writes, serialize_paragraph, written_link_children};
 use super::paragraph_ids::{
     COMMENTS_PART, S13ParagraphIds, S13SplicedPart, S13TouchedPart, S13WholePart,
     apply_assignments, comment_companions, model_paragraph_ids, patch_comment_parts, patch_part,
 };
+use super::part_links;
 use super::parts::{
     serialize_comments_extended_part, serialize_comments_extensible_part,
     serialize_comments_ids_part, serialize_document_part, serialize_endnotes_part,
     serialize_footnotes_part, serialize_header_footer_part,
 };
 use super::raw::{validate_math_subtree, validate_raw_subtree, validate_replayed_fragment};
+use super::run::SVG_BLIP_EXTENSION_URI;
 use super::s10::SerializerDeterminism;
-use super::splice::changes_comment_references;
+use super::splice::{changes_comment_references, dropped_by_formatting, dropped_structure};
 use super::xml_writer::escape_xml;
 
 const EMPTY_RELS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"></Relationships>";
@@ -57,6 +63,8 @@ const FOOTER_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
 const NUMBERING_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
+const STYLES_CONTENT_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 const COMMENTS_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
 const COMMENTS_EXTENDED_CONTENT_TYPE: &str =
@@ -171,8 +179,13 @@ pub fn write_docx_s13_with_warnings(
     original_docx: &[u8],
 ) -> Result<(Vec<u8>, Vec<String>), ParseError> {
     let original_parts = ooxml_opc::unzip_parts(original_docx).map_err(ParseError::Container)?;
-    write_docx_s13_parts_with_report(request, &original_parts, Some(original_docx))
-        .map(|(bytes, report)| (bytes, report.warnings))
+    write_parts_with_report(
+        request,
+        &original_parts,
+        Some(original_docx),
+        WriteMode::default(),
+    )
+    .map(|(bytes, report)| (bytes, report.warnings))
 }
 
 /// [`write_docx_s13`] seeded from already-inflated parts. `source` is the
@@ -183,16 +196,22 @@ pub fn write_docx_s13_parts(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<Vec<u8>, ParseError> {
-    write_docx_s13_parts_with_report(request, original_parts, source).map(|(bytes, _)| bytes)
+    write_parts_with_report(request, original_parts, source, WriteMode::default())
+        .map(|(bytes, _)| bytes)
 }
 
-/// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes.
+/// [`write_docx_s13_parts`] returning the save's diagnostics beside its bytes, with what a save
+/// without paragraph identities drops from the stories it writes.
 pub fn write_docx_s13_parts_with_report(
     request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
-    write_parts_with_report(request, original_parts, source, false)
+    let mode = WriteMode {
+        reports_unplanned: true,
+        ..WriteMode::default()
+    };
+    write_parts_with_report(request, original_parts, source, mode)
 }
 
 /// Internal to this workspace's crates, with no stability promise.
@@ -205,27 +224,31 @@ pub fn write_docx_s13_parts_with_complete_changes(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
-    write_parts_with_report(request, original_parts, source, true)
+    let mode = WriteMode {
+        complete_changes: true,
+        ..WriteMode::default()
+    };
+    write_parts_with_report(request, original_parts, source, mode)
+}
+
+#[derive(Clone, Copy, Default)]
+struct WriteMode {
+    /// Each splice's `changed` names every paragraph edited in text or comment marks.
+    complete_changes: bool,
+    /// Report what a whole write without paragraph identities drops.
+    reports_unplanned: bool,
 }
 
 fn write_parts_with_report(
     request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
-    complete_changes: bool,
+    mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
-        write_parts(
-            request,
-            original_parts,
-            source,
-            limits,
-            depth,
-            None,
-            complete_changes,
-        )
+        write_parts(request, original_parts, source, limits, depth, None, mode)
     })
 }
 
@@ -261,7 +284,7 @@ pub(crate) fn write_json_with_report(
             limits,
             depth,
             body_source_ordinals.as_ref(),
-            false,
+            WriteMode::default(),
         )
         .map_err(|error| error.to_string())
     })
@@ -278,19 +301,72 @@ impl From<ParseError> for WriteError {
     }
 }
 
+/// Writes the planned page numbers into the source part they stand in, which the rest of the plan
+/// then names by its new digest.
+fn numbered_source(
+    ids: &mut S13ParagraphIds,
+    package: &Package<'_>,
+) -> Result<Option<(usize, Vec<u8>)>, ParseError> {
+    let Some(numbers) = ids.page_numbers.take() else {
+        return Ok(None);
+    };
+    let error = |code, detail: &str| paragraph_patch_save_error(&numbers.part, None, code, detail);
+    let index = package.positions.get(package.resolve_path(&numbers.part));
+    let (index, (_, source)) = index
+        .and_then(|index| Some((*index, package.original.get(*index)?)))
+        .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
+    let digest = |bytes: &[u8]| format!("{:x}", crate::sha256::digest(bytes));
+    let was = digest(source);
+    if was != numbers.sha256.to_ascii_lowercase() {
+        // Over another package the part is written from the model, which holds the numbers.
+        let patched = &ids.patched_parts;
+        if !patched.iter().any(|part| part.part == numbers.part) {
+            return Ok(None);
+        }
+        return Err(error(
+            PatchErrorCode::SourceDigestMismatch,
+            "source part digest differs",
+        ));
+    }
+    let bytes = numbers.write(source).ok_or_else(|| {
+        error(
+            PatchErrorCode::InvalidPlan,
+            "page number is not in the source",
+        )
+    })?;
+    let now = digest(&bytes);
+    let spliced = ids.spliced_parts.iter_mut();
+    let named = spliced.map(|part| (&part.part, &mut part.sha256)).chain(
+        ids.whole_parts
+            .iter_mut()
+            .map(|part| (&part.part, &mut part.sha256)),
+    );
+    for (part, sha256) in named {
+        if *part == numbers.part && sha256.to_ascii_lowercase() == was {
+            sha256.clone_from(&now);
+        }
+    }
+    if let Some(sections) = &mut ids.section_edits
+        && sections.sha256.to_ascii_lowercase() == was
+    {
+        sections.sha256 = now;
+    }
+    Ok(Some((index, bytes)))
+}
+
 fn write_parts(
-    request: S13SaveRequest,
+    mut request: S13SaveRequest,
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
     limits: crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
-    complete_changes: bool,
+    mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
-    let package = Package::new(original_parts, document_path);
+    let mut package = Package::new(original_parts, document_path);
     let commented = |ids: &S13ParagraphIds| {
         ids.spliced_parts.iter().any(|part| {
             part.part != COMMENTS_PART
@@ -301,8 +377,15 @@ fn write_parts(
                     .any(|patch| patch.part == part.part)
         })
     };
-    let retry = (complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
+    let retry = (mode.complete_changes && request.paragraph_ids.as_ref().is_some_and(commented))
         .then(|| Box::new(request.clone()));
+    let numbered = request
+        .paragraph_ids
+        .as_mut()
+        .map_or(Ok(None), |ids| numbered_source(ids, &package))?;
+    package.numbered = numbered
+        .as_ref()
+        .map(|(index, bytes)| (*index, bytes.as_slice()));
     match write_package(
         request,
         package,
@@ -310,7 +393,7 @@ fn write_parts(
         &limits,
         depth,
         body_source_ordinals,
-        complete_changes,
+        mode,
     ) {
         Ok(saved) => Ok(saved),
         Err(WriteError::Parse(error)) => Err(error),
@@ -321,7 +404,10 @@ fn write_parts(
             limits,
             depth,
             body_source_ordinals,
-            false,
+            WriteMode {
+                complete_changes: false,
+                ..mode
+            },
         ),
     }
 }
@@ -333,9 +419,10 @@ fn write_package(
     limits: &crate::ParseLimits,
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
-    complete_changes: bool,
+    mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), WriteError> {
     let original_parts = package.original;
+    let complete_changes = mode.complete_changes;
     let comment_ids: HashSet<_> = request
         .document
         .comments
@@ -360,7 +447,7 @@ fn write_package(
     if let Some(ids) = &mut request.paragraph_ids {
         let patched_parts = &ids.patched_parts;
         ids.spliced_parts.retain(|part| {
-            part.table_patches.is_empty()
+            (part.table_patches.is_empty() && part.replaced.is_empty())
                 || (request.selective.is_none()
                     && part.part != COMMENTS_PART
                     && !patched_parts
@@ -369,7 +456,7 @@ fn write_package(
                     && package
                         .original_bytes(package.resolve_path(&part.part))
                         .is_some_and(|original| {
-                            format!("{:x}", Sha256::digest(original))
+                            format!("{:x}", crate::sha256::digest(original))
                                 == part.sha256.to_ascii_lowercase()
                         }))
         });
@@ -399,7 +486,8 @@ fn write_package(
             let original = package
                 .original_bytes(package.resolve_path(&part.part))
                 .ok_or_else(|| error(PatchErrorCode::MissingSource, "source part is missing"))?;
-            if format!("{:x}", Sha256::digest(original)) != part.sha256.to_ascii_lowercase() {
+            if format!("{:x}", crate::sha256::digest(original)) != part.sha256.to_ascii_lowercase()
+            {
                 return Err(error(
                     PatchErrorCode::SourceDigestMismatch,
                     "source part digest differs",
@@ -454,12 +542,10 @@ fn write_package(
             .bytes("word/document.xml")
             .ok_or_else(|| save_error("selective save has no word/document.xml"))?;
         let mut context = SerializerContext::new(&request.determinism)?;
-        context.set_chart_drawings(chart_drawings_in_part(
+        set_story_drawings(
+            &mut context,
             &package.text("word/document.xml").unwrap_or_default(),
-        ));
-        context.set_group_drawings(group_drawings_in_part(
-            &package.text("word/document.xml").unwrap_or_default(),
-        ));
+        );
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
@@ -468,14 +554,16 @@ fn write_package(
         return Ok((bytes, context.take_report()));
     }
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
-    let reports_dropped = request.paragraph_ids.is_some();
+    let projected = request.paragraph_ids.is_some();
+    let unplanned = mode.reports_unplanned && !projected && request.selective.is_none();
     let paragraph_ids = request.paragraph_ids.take().unwrap_or_default();
     paragraph_ids.validate()?;
     if let Some(sections) = &paragraph_ids.section_edits {
         let original = package
             .original_bytes(&package.document_path)
             .ok_or_else(|| save_error("section source part unavailable"))?;
-        if format!("{:x}", Sha256::digest(original)) != sections.sha256.to_ascii_lowercase() {
+        if format!("{:x}", crate::sha256::digest(original)) != sections.sha256.to_ascii_lowercase()
+        {
             return Err(save_error("section source digest mismatch").into());
         }
     }
@@ -556,7 +644,8 @@ fn write_package(
             .section_edits
             .as_ref()
             .is_none_or(|sections| sections.edits.iter().all(|edit| edit.paragraph.is_none())),
-        reports_dropped,
+        reports_dropped: projected || unplanned,
+        unplanned,
         comment_ids: &comment_ids,
         comments: super::splice::SavedComments {
             deleted: &removed_comments,
@@ -637,12 +726,10 @@ fn write_package(
             .original_bytes(&package.document_path)
             .and_then(|bytes| std::str::from_utf8(bytes).ok()),
     );
-    context.set_chart_drawings(chart_drawings_in_part(
+    set_story_drawings(
+        &mut context,
         &package.text(&package.document_path).unwrap_or_default(),
-    ));
-    context.set_group_drawings(group_drawings_in_part(
-        &package.text(&package.document_path).unwrap_or_default(),
-    ));
+    );
     let document_xml = if let Some(patched) = patched_parts.remove(&package.document_path) {
         String::from_utf8(patched).map_err(|error| save_error(error.to_string()))?
     } else if let Some(selective) = request.selective.as_ref() {
@@ -694,7 +781,8 @@ fn write_package(
                         ordinals.part == path
                             && xml.contains("fldChar")
                             && source.is_some_and(|bytes| {
-                                format!("{:x}", Sha256::digest(bytes)) == ordinals.package_sha256
+                                format!("{:x}", crate::sha256::digest(bytes))
+                                    == ordinals.package_sha256
                             })
                     })
                     .map(|ordinals| ordinals.ordinals.as_slice());
@@ -702,9 +790,9 @@ fn write_package(
                     xml,
                     &request.document.content,
                     &context.field_spans.paragraphs,
-                    reports_dropped,
+                    projected,
                     ordinals,
-                    || crate::s9::source_body_blocks(original_parts, source, limits),
+                    || crate::s9::source_body_blocks(&package.numbered_parts(), source, limits),
                 );
             }
         }
@@ -840,21 +928,22 @@ fn write_package(
     }
 
     if request.selective.is_none() {
-        for (path, mut notes, content, serialize) in [
+        for (kind, mut notes, content, serialize) in [
             (
-                "word/footnotes.xml",
+                &FOOTNOTES,
                 request.footnote_separators,
                 request.footnotes,
                 serialize_footnotes_part
                     as fn(&[Note], &mut SerializerContext) -> Result<String, ParseError>,
             ),
             (
-                "word/endnotes.xml",
+                &ENDNOTES,
                 request.endnote_separators,
                 request.endnotes,
                 serialize_endnotes_part,
             ),
         ] {
+            let path = kind.path;
             notes.extend(content);
             if let Some(bytes) = patched_parts.remove(path) {
                 package.set(path, bytes);
@@ -870,11 +959,17 @@ fn write_package(
                         stories.spliced.get(path).copied(),
                     );
                 }
+                let separators =
+                    (!package.contains(path)).then(|| with_separators(&mut notes, kind));
                 let xml = stories.write(&package, path, &mut context, |context| {
                     serialize(&notes, context)
                 });
                 context.field_spans = FieldSpans::default();
                 package.set_text(path, xml?);
+                if let Some(separators) = separators {
+                    relate_notes_part(kind, &separators, &relationships, &mut package);
+                }
+                ensure_note_styles(kind, &mut package);
             }
         }
     }
@@ -933,7 +1028,70 @@ fn write_package(
     Ok((bytes, context.take_report()))
 }
 
-/// Authored chart placements in one story part, keyed by relationship id.
+fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
+    context.set_chart_drawings(chart_drawings_in_part(xml));
+    context.set_group_drawings(group_drawings_in_part(xml));
+    context.svg_blips = svg_blips_in_part(xml);
+}
+
+/// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.
+fn svg_blips_in_part(xml: &str) -> HashMap<String, String> {
+    use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
+
+    let mut blips = HashMap::new();
+    if !xml.contains("svgBlip") {
+        return blips;
+    }
+    let Some(tags) = tags(xml) else {
+        return blips;
+    };
+    let relationship = |tag: &Tag<'_>, name: &str| {
+        attribute(tag, name)
+            .or_else(|| attribute(tag, crate::xml::local_name(name)))
+            .and_then(|range| unescaped(xml, range))
+    };
+    let mut excluded = HashSet::new();
+    let mut path: Vec<(&str, &Tag<'_>, Vec<String>)> = Vec::new();
+    for tag in &tags {
+        if !tag.end {
+            let name = crate::xml::local_name(tag.name);
+            if name == "imagedata" {
+                excluded.extend(relationship(tag, "r:id"));
+            }
+            if name == "svgBlip"
+                && let [.., ("blip", _, ids), ("extLst", ..), ("ext", ext, _)] = path.as_mut_slice()
+                && attribute(ext, "uri")
+                    .and_then(|range| unescaped(xml, range))
+                    .is_some_and(|uri| uri.eq_ignore_ascii_case(SVG_BLIP_EXTENSION_URI))
+                && let Some(id) = relationship(tag, "r:embed")
+                && !id.is_empty()
+            {
+                ids.push(id);
+            }
+            path.push((name, tag, Vec::new()));
+        }
+        if (tag.end || tag.empty)
+            && let Some(("blip", blip, mut ids)) = path.pop()
+        {
+            ids.dedup();
+            let Some(png) = relationship(blip, "r:embed") else {
+                excluded.extend(relationship(blip, "r:link"));
+                continue;
+            };
+            match ids.as_slice() {
+                [svg] if blips.get(&png).is_none_or(|previous| previous == svg) => {
+                    blips.insert(png, svg.clone());
+                }
+                _ => {
+                    excluded.insert(png);
+                }
+            }
+        }
+    }
+    blips.retain(|id, _| !id.is_empty() && !excluded.contains(id));
+    blips
+}
+
 /// The part's `w:drawing` elements whose graphic is a group or canvas, keyed by `wp:docPr` id.
 fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
     let mut drawings = HashMap::new();
@@ -1039,39 +1197,47 @@ fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
     drawings
 }
 
+/// Authored chart placements in one story part, keyed by relationship id.
 fn chart_drawings_in_part(xml: &str) -> HashMap<String, String> {
-    let drawing_prefix = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w");
-    let chart_prefix = declared_prefix(xml, &CHART_URIS, "c");
-    let open = format!("<{drawing_prefix}:drawing");
-    let close = format!("</{drawing_prefix}:drawing>");
-    let chart_open = format!("<{chart_prefix}:chart");
     let mut drawings = HashMap::new();
-    let mut cursor = 0;
-    while let Some(relative) = xml[cursor..].find(&open) {
-        let start = cursor + relative;
-        let boundary = xml.as_bytes().get(start + open.len()).copied();
-        if !matches!(boundary, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
-            cursor = start + open.len();
+    let drawing_name = declared_prefix(xml, &WORDPROCESSINGML_URIS, "w") + ":drawing";
+    let chart_name = declared_prefix(xml, &CHART_URIS, "c") + ":chart";
+    if !xml.contains(&chart_name) {
+        return drawings;
+    }
+    let Some(tags) = crate::paragraph_identity::tags(xml) else {
+        return drawings;
+    };
+    let mut open = None;
+    for (index, tag) in tags.iter().enumerate() {
+        if tag.name != drawing_name || tag.empty {
             continue;
         }
-        let Some(tag_end) = find_tag_end(xml.as_bytes(), start) else {
-            break;
-        };
-        cursor = tag_end + 1;
-        if xml.as_bytes()[start..tag_end].ends_with(b"/") {
+        if !tag.end {
+            open = Some(index);
             continue;
         }
-        let Some(relative_close) = xml[cursor..].find(&close) else {
+        // a chart belongs to the innermost drawing around it
+        let Some(first) = open.take() else {
             continue;
         };
-        let span = &xml[start..cursor + relative_close + close.len()];
-        let Some(chart) = prefixed_tag(span, &chart_open) else {
-            continue;
-        };
-        if let Some(id) = xml_attribute(chart, "r:id").or_else(|| xml_attribute(chart, "id")) {
+        let id = tags[first..index]
+            .iter()
+            .find(|tag| !tag.end && tag.name == chart_name)
+            .and_then(|chart| {
+                let named = |wanted: fn(&str) -> bool| {
+                    chart.attributes.iter().find(|(name, _)| wanted(name))
+                };
+                named(|name| name == "r:id").or_else(|| {
+                    named(|name| {
+                        name == "id" || (name.ends_with(":id") && !name.starts_with("xmlns:"))
+                    })
+                })
+            });
+        if let Some((_, id)) = id {
             drawings
-                .entry(id.to_owned())
-                .or_insert_with(|| span.to_owned());
+                .entry(xml[id.clone()].to_owned())
+                .or_insert_with(|| xml[tags[first].range.start..tag.range.end].to_owned());
         }
     }
     drawings
@@ -1157,22 +1323,6 @@ fn root_tag_end(xml: &str) -> Option<usize> {
     }
 }
 
-/// First opening tag starting with `open`, requiring a tag-name boundary.
-fn prefixed_tag<'a>(xml: &'a str, open: &str) -> Option<&'a str> {
-    let mut cursor = 0;
-    while let Some(relative) = xml[cursor..].find(open) {
-        let start = cursor + relative;
-        let boundary = xml.as_bytes().get(start + open.len()).copied();
-        if !matches!(boundary, Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>')) {
-            cursor = start + open.len();
-            continue;
-        }
-        let end = find_tag_end(xml.as_bytes(), start)?;
-        return Some(&xml[start..=end]);
-    }
-    None
-}
-
 fn update_core_part(options: &S13SaveOptions, package: &mut Package, now: &str) {
     if (options.update_modified_date || options.modified_by.is_some())
         && let Some(core_xml) = package.text("docProps/core.xml")
@@ -1199,6 +1349,8 @@ fn rezip_package(package: &Package, source: Option<&[u8]>) -> Result<Vec<u8>, Pa
 #[derive(Debug)]
 struct Package<'a> {
     original: &'a [(String, Vec<u8>)],
+    /// The original entry this save reads and writes with new page numbers.
+    numbered: Option<(usize, &'a [u8])>,
     appended: Vec<(String, Vec<u8>)>,
     overrides: HashMap<usize, Vec<u8>>,
     /// Maps a part path to an index into `original` followed by `appended`.
@@ -1218,6 +1370,7 @@ impl<'a> Package<'a> {
             crate::relationships::relationship_part_path(&document_path);
         Self {
             original,
+            numbered: None,
             appended: Vec::new(),
             overrides: HashMap::new(),
             positions,
@@ -1243,7 +1396,7 @@ impl<'a> Package<'a> {
         Some(if index < self.original.len() {
             self.overrides
                 .get(&index)
-                .map_or(self.original[index].1.as_slice(), Vec::as_slice)
+                .map_or(self.source(index)?, Vec::as_slice)
         } else {
             self.appended[index - self.original.len()].1.as_slice()
         })
@@ -1256,8 +1409,23 @@ impl<'a> Package<'a> {
 
     /// The part as the source package holds it, ignoring this save's edits.
     fn original_bytes(&self, path: &str) -> Option<&'a [u8]> {
-        let index = *self.positions.get(self.resolve_path(path))?;
-        self.original.get(index).map(|(_, bytes)| bytes.as_slice())
+        self.source(*self.positions.get(self.resolve_path(path))?)
+    }
+
+    /// The original entries, with the new page numbers.
+    fn numbered_parts(&self) -> Cow<'a, [(String, Vec<u8>)]> {
+        let mut parts = Cow::Borrowed(self.original);
+        if let Some((index, bytes)) = self.numbered {
+            parts.to_mut()[index].1 = bytes.to_vec();
+        }
+        parts
+    }
+
+    fn source(&self, index: usize) -> Option<&'a [u8]> {
+        match self.numbered {
+            Some((numbered, bytes)) if numbered == index => Some(bytes),
+            _ => self.original.get(index).map(|(_, bytes)| bytes.as_slice()),
+        }
     }
 
     fn has_comment_markers(&self, path: &str) -> bool {
@@ -1298,10 +1466,8 @@ impl<'a> Package<'a> {
     fn refs(&self) -> Vec<(String, &[u8])> {
         let mut entries = Vec::with_capacity(self.original.len() + self.appended.len());
         for (index, (path, bytes)) in self.original.iter().enumerate() {
-            let bytes = self
-                .overrides
-                .get(&index)
-                .map_or(bytes.as_slice(), Vec::as_slice);
+            let bytes = self.source(index).unwrap_or(bytes);
+            let bytes = self.overrides.get(&index).map_or(bytes, Vec::as_slice);
             entries.push((path.clone(), bytes));
         }
         entries.extend(
@@ -1489,6 +1655,8 @@ struct StoryParts<'r> {
     /// No section edit of this save moves a paragraph's section boundary.
     boundaries_stay: bool,
     reports_dropped: bool,
+    /// The save has no paragraph identities, so no edit is known to account for a loss.
+    unplanned: bool,
     comment_ids: &'r HashSet<String>,
     /// The comments this save deletes, whose markers its splices take out, and the comment
     /// markers its model holds.
@@ -1733,12 +1901,7 @@ impl StoryParts<'_> {
         serialize: impl Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
-        context.set_chart_drawings(chart_drawings_in_part(
-            &package.text(path).unwrap_or_default(),
-        ));
-        context.set_group_drawings(group_drawings_in_part(
-            &package.text(path).unwrap_or_default(),
-        ));
+        set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {
                 return Err(save_error("section save requires a safe paragraph splice").into());
@@ -1748,9 +1911,9 @@ impl StoryParts<'_> {
                 && let Some(source) = package
                     .original_bytes(path)
                     .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                && format!("{:x}", Sha256::digest(source.as_bytes()))
+                && format!("{:x}", crate::sha256::digest(source.as_bytes()))
                     == whole.sha256.to_ascii_lowercase()
-                && let dropped = dropped_names(source, &xml)
+                && let dropped = dropped_names(dropped_by_formatting(source, &xml), source, &xml)
                 && !dropped.is_empty()
             {
                 let kept = KeptSource::new(source);
@@ -1783,7 +1946,7 @@ impl StoryParts<'_> {
         let empty = BTreeMap::new();
         let assignments = self.assignments.get(path).unwrap_or(&empty);
         let strict = self.strict && path == package.document_path;
-        if part.table_patches.is_empty() {
+        if part.table_patches.is_empty() && part.replaced.is_empty() {
             let keeps = !strict || self.boundaries_stay;
             let written =
                 self.splice(source, part, assignments, strict, keeps, context, serialize)?;
@@ -1835,7 +1998,8 @@ impl StoryParts<'_> {
     }
 
     /// Reports the structure a session save's whole write of `path` holds less of than its source,
-    /// outside the `touched` paragraphs of the edits, whose structure is theirs to change.
+    /// outside the `touched` paragraphs of the edits, whose structure is theirs to change. An
+    /// unplanned save has no such paragraphs: everything its write of the part lost is reported.
     fn report_dropped(
         &self,
         package: &Package,
@@ -1852,7 +2016,12 @@ impl StoryParts<'_> {
         else {
             return;
         };
-        if dropped_names(source, xml).is_empty() {
+        let from_story = if self.unplanned {
+            super::splice::dropped_from_story(source, xml)
+        } else {
+            dropped_names(dropped_structure(source, xml), source, xml)
+        };
+        if from_story.is_empty() {
             return;
         }
         let occurrences =
@@ -1864,7 +2033,17 @@ impl StoryParts<'_> {
                 .or(occurrence.para_id.as_ref())
                 .cloned()
         };
-        let source_ids: HashSet<String> = occurrences.iter().filter_map(&id_of).collect();
+        let mut source_ids: HashSet<String> = HashSet::new();
+        let repeated: HashSet<String> = occurrences
+            .iter()
+            .filter_map(&id_of)
+            .filter(|id| !source_ids.insert(id.clone()))
+            .collect();
+        let reported: Vec<&str> = from_story
+            .iter()
+            .map(String::as_str)
+            .filter(|name| super::splice::reported_anywhere(name))
+            .collect();
         let identified = source_ids.len() == occurrences.len();
         let mut written = HashMap::new();
         let mut unidentified: Vec<(String, std::ops::Range<usize>)> = Vec::new();
@@ -1917,10 +2096,16 @@ impl StoryParts<'_> {
             if now.is_none() && !identified {
                 continue;
             }
-            let lost = super::splice::dropped_structure(
-                &source[was.clone()],
-                now.map_or("", |now| &xml[now.clone()]),
-            );
+            if self.unplanned && para_id.as_ref().is_some_and(|id| repeated.contains(id)) {
+                continue;
+            }
+            let was_xml = &source[was.clone()];
+            let now_xml = now.map_or("", |now| &xml[now.clone()]);
+            let lost = if self.unplanned {
+                super::splice::dropped_from_paragraph(&reported, was_xml, now_xml)
+            } else {
+                super::splice::dropped_structure(was_xml, now_xml)
+            };
             if now.is_none() && text.is_empty() && lost == ["w:p"] {
                 inside_source.push(was);
                 continue;
@@ -1935,18 +2120,23 @@ impl StoryParts<'_> {
                 dropped: lost.into_iter().map(str::to_owned).collect(),
             });
         }
-        inside_written.extend(unidentified.into_iter().map(|(_, span)| span));
-        let mut dropped: Vec<String> = super::splice::dropped_structure(
-            &without_spans(source, inside_source),
-            &without_spans(xml, inside_written),
-        )
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        if touched.is_empty() {
-            dropped.extend(super::splice::dropped_outside_paragraphs(source, xml));
-            dropped.dedup();
-        }
+        let dropped = if self.unplanned {
+            from_story
+        } else {
+            inside_written.extend(unidentified.into_iter().map(|(_, span)| span));
+            let mut dropped: Vec<String> = super::splice::dropped_structure(
+                &without_spans(source, inside_source),
+                &without_spans(xml, inside_written),
+            )
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            if touched.is_empty() {
+                dropped.extend(super::splice::dropped_outside_paragraphs(source, xml));
+                dropped.dedup();
+            }
+            dropped
+        };
         if dropped.is_empty() {
             return;
         }
@@ -2072,6 +2262,10 @@ impl StoryParts<'_> {
             });
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
+        if !written.conflict && !part.replaced.is_empty() {
+            written.conflict =
+                super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
+        }
         if strict && written.conflict {
             return Err(save_error("section splice conflict"));
         }
@@ -2152,7 +2346,7 @@ impl StoryParts<'_> {
         if strict && !formatting_alone {
             return Err(save_error("unsafe section paragraph splice"));
         }
-        if !part.table_patches.is_empty() {
+        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
             return Ok(StoryWrite {
                 xml: serialized,
                 spliced: false,
@@ -2202,7 +2396,11 @@ impl StoryParts<'_> {
                 whole: false,
             });
         }
-        let dropped = dropped_names(source, &serialized);
+        let dropped = dropped_names(
+            dropped_by_formatting(source, &serialized),
+            source,
+            &serialized,
+        );
         if formatting_alone && !dropped.is_empty() {
             for &ordinal in &part.changed {
                 record_kept(
@@ -2266,12 +2464,10 @@ fn without_spans(xml: &str, mut spans: Vec<std::ops::Range<usize>>) -> String {
     kept
 }
 
-/// The names of the elements a whole write of a part changing only formatting would lose.
-fn dropped_names(source: &str, written: &str) -> Vec<String> {
-    let mut dropped: Vec<String> = super::splice::dropped_structure(source, written)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+/// The names in `dropped` and those of the elements a whole write of a part would lose outside
+/// its paragraphs.
+fn dropped_names(dropped: Vec<&str>, source: &str, written: &str) -> Vec<String> {
+    let mut dropped: Vec<String> = dropped.into_iter().map(str::to_owned).collect();
     for name in super::splice::dropped_outside_paragraphs(source, written) {
         if !dropped.contains(&name) {
             dropped.push(name);
@@ -2477,6 +2673,102 @@ fn ensure_numbering_part(
         }
     }
     Ok(())
+}
+
+/// Adds the content type and relationship of a new notes part, and lists its separators in the
+/// settings.
+fn relate_notes_part(
+    kind: &NoteKind,
+    separators: &[f64],
+    relationships: &IndexMap<String, Relationship>,
+    package: &mut Package,
+) {
+    let id = relationships
+        .iter()
+        .find(|(_, relationship)| relationship.relationship_type == kind.relationship)
+        .map(|(id, _)| id.as_str());
+    relate_part(kind.path, kind.relationship, kind.content_type, id, package);
+    if let Some(settings) = part_links::related_part(
+        &document_relationships(package),
+        &package.document_path,
+        "/relationships/settings",
+        package.paths(),
+    ) && let Some(updated) = package
+        .text(&settings)
+        .and_then(|xml| settings_with_separators(&xml, separators, kind))
+    {
+        package.set_text(settings, updated);
+    }
+}
+
+/// Defines the styles of note text and numbers that this save starts to use.
+fn ensure_note_styles(kind: &NoteKind, package: &mut Package) {
+    let document = package.document_path.clone();
+    let parts = [document.as_str(), kind.path];
+    let holds = |bytes: Option<&[u8]>, value: &str| {
+        bytes.is_some_and(|bytes| find_bytes(bytes, 0, value.as_bytes()).is_some())
+    };
+    let used = |id: &str| {
+        let value = format!("\"{id}\"");
+        parts.iter().any(|part| {
+            holds(package.bytes(part), &value) && !holds(package.original_bytes(part), &value)
+        })
+    };
+    let related = part_links::related_part(
+        &document_relationships(package),
+        &package.document_path,
+        "/relationships/styles",
+        package.paths(),
+    );
+    let linked = related.is_some();
+    let path = related.unwrap_or_else(|| part_links::spelled("word/styles.xml", package.paths()));
+    let source = package.text(&path).unwrap_or_else(|| {
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"{}\"></w:styles>", namespaces::W)
+    });
+    let Some(updated) = styles_with_note_styles(&source, kind, used) else {
+        return;
+    };
+    package.set_text(path.clone(), updated);
+    if !linked {
+        relate_part(
+            &path,
+            relationship_types::STYLES,
+            STYLES_CONTENT_TYPE,
+            None,
+            package,
+        );
+    }
+}
+
+fn document_relationships(package: &Package) -> String {
+    package
+        .text(&package.document_relationships_path)
+        .unwrap_or_else(|| EMPTY_RELS_XML.to_owned())
+}
+
+/// Adds the content type of a part and its relationship from the main document, named `id` when
+/// that is free, unless the package has them.
+fn relate_part(
+    path: &str,
+    relationship_type: &str,
+    content_type: &str,
+    id: Option<&str>,
+    package: &mut Package,
+) {
+    if let Some(updated) = package
+        .text("[Content_Types].xml")
+        .and_then(|xml| part_links::with_content_type(&xml, path, content_type))
+    {
+        package.set_text("[Content_Types].xml", updated);
+    }
+    let xml = document_relationships(package);
+    let document = &package.document_path;
+    if part_links::related_part(&xml, document, relationship_type, package.paths()).is_none()
+        && let Some(updated) =
+            part_links::with_relationship(&xml, document, path, relationship_type, id)
+    {
+        package.set_text(package.document_relationships_path.clone(), updated);
+    }
 }
 
 fn serialize_comment_parts(
@@ -2746,13 +3038,15 @@ fn visit_opaque_drawings(blocks: &[BlockContent], visit: &mut impl FnMut(&str)) 
     fn visit_inline(node: &InlineNode, visit: &mut impl FnMut(&str)) {
         match node {
             InlineNode::Run(run) => visit_run(run, visit),
-            InlineNode::Hyperlink(hyperlink) => {
-                for child in hyperlink
-                    .children
-                    .iter()
-                    .chain(hyperlink.structured_children.iter().flatten())
-                {
-                    visit_inline(child, visit);
+            InlineNode::Hyperlink(link) => {
+                for child in written_link_children(link, Within::default()) {
+                    if let InlineNode::SimpleField(field) = child {
+                        for run in &field.content {
+                            visit_run(run, visit);
+                        }
+                    } else {
+                        visit_inline(child, visit);
+                    }
                 }
             }
             _ => {}
@@ -3204,12 +3498,13 @@ fn run_has_drawing_image(run: &Run) -> bool {
 fn inline_has_drawing_image(node: &InlineNode, control: bool, revision: bool) -> bool {
     match node {
         InlineNode::Run(run) => control && revision && run_has_drawing_image(run),
-        InlineNode::Hyperlink(link) => link
-            .structured_children
-            .as_ref()
-            .unwrap_or(&link.children)
-            .iter()
-            .any(|child| inline_has_drawing_image(child, control, revision)),
+        InlineNode::Hyperlink(link) => {
+            let within = Within::new(control, revision);
+            written_link_children(link, within).any(|child| match child {
+                InlineNode::SimpleField(field) => field.content.iter().any(run_has_drawing_image),
+                _ => inline_has_drawing_image(child, control, revision),
+            })
+        }
         InlineNode::InlineSdt(sdt) => sdt
             .content
             .iter()
@@ -3358,10 +3653,19 @@ fn visit_inline_images(
             }
             return Ok(());
         }
-        InlineNode::Hyperlink(link) => link
-            .structured_children
-            .as_mut()
-            .unwrap_or(&mut link.children),
+        InlineNode::Hyperlink(link) => {
+            let within = Within::new(control, revision);
+            for child in within.link_children_mut(link) {
+                if let InlineNode::SimpleField(field) = child {
+                    for run in &mut field.content {
+                        visit_run_images(run, visit)?;
+                    }
+                } else if link_writes(child, within) {
+                    visit_inline_images(child, visit, control, revision)?;
+                }
+            }
+            return Ok(());
+        }
         InlineNode::InlineSdt(sdt) => {
             control = true;
             &mut sdt.content
@@ -3449,8 +3753,9 @@ fn register_image_extensions(package: &mut Package, extensions: &HashSet<String>
             ordered.push(extension.to_owned());
         }
     }
+    let declared = content_types.to_ascii_lowercase();
     for extension in ordered {
-        if content_types.contains(&format!("Extension=\"{extension}\"")) {
+        if declared.contains(&format!("extension=\"{extension}\"").to_ascii_lowercase()) {
             continue;
         }
         let content_type = image_content_type(&extension);
@@ -4126,22 +4431,9 @@ impl<'a> SelectiveParagraphIndex<'a> {
     }
 
     fn hyperlink(&mut self, hyperlink: &Hyperlink) -> Option<()> {
-        let expanded = self.in_control && self.in_revision;
-        let nested = hyperlink.structured_children.as_ref().filter(|children| {
-            expanded
-                || children
-                    .iter()
-                    .any(|child| child.has_tracked_control(false, self.in_revision))
-        });
-        for child in nested.unwrap_or(&hyperlink.children) {
-            match child {
-                _ if expanded => self.inline(child)?,
-                InlineNode::Run(run) => self.run(run)?,
-                InlineNode::InlineSdt(_) if child.has_tracked_control(false, self.in_revision) => {
-                    self.inline(child)?
-                }
-                _ => {}
-            }
+        let within = Within::new(self.in_control, self.in_revision);
+        for child in written_link_children(hyperlink, within) {
+            self.inline(child)?;
         }
         Some(())
     }
@@ -4347,7 +4639,8 @@ fn build_source_patched_document_xml(
     sources: &S13SourceParagraphs,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
-    if format!("{:x}", Sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase() {
+    if format!("{:x}", crate::sha256::digest(original)) != sources.part_sha256.to_ascii_lowercase()
+    {
         return Err(save_error(
             "the main document part is not the one the source paragraphs address",
         ));
@@ -4876,6 +5169,7 @@ fn find_bytes(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use sha2::{Digest, Sha256};
 
     mod paragraph_patch_tests {
         include!("paragraph_patch/s13_tests.rs");
@@ -4951,6 +5245,180 @@ mod tests {
             .expect("unzip")
             .into_iter()
             .collect()
+    }
+
+    fn picture_blip(png: &str, svg: &str) -> String {
+        format!(
+            r#"<a:blip r:embed="{png}"><a:alphaModFix amt="50000"/><a:extLst><a:ext uri="{SVG_BLIP_EXTENSION_URI}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{svg}"/></a:ext></a:extLst></a:blip>"#
+        )
+    }
+
+    fn picture_package(container: &str, body: &[&str]) -> Vec<u8> {
+        let bindings = format!(
+            r#"xmlns:w="{}" xmlns:wp="{}" xmlns:a="{}" xmlns:pic="{}" xmlns:r="{}""#,
+            namespaces::W,
+            namespaces::WP,
+            namespaces::A,
+            namespaces::PIC,
+            namespaces::R
+        );
+        let picture = |blip: &str| {
+            format!(
+                r#"<w:p><w:r><w:drawing><wp:{container}><wp:extent cx="1000000" cy="500000"/><a:graphic><a:graphicData uri="{}"><pic:pic><pic:blipFill>{blip}</pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:{container}></w:drawing></w:r></w:p>"#,
+                namespaces::PIC
+            )
+        };
+        let body: String = body.iter().map(|blip| picture(blip)).collect();
+        let mut parts = part_map(&base_package(&format!(
+            r#"<w:document {bindings}><w:body>{body}<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>"#
+        )));
+        let header = picture(&picture_blip("png", "headerSvg"));
+        let note = picture(&picture_blip("png", "noteSvg"));
+        parts.insert(
+            "word/header1.xml".into(),
+            format!("<w:hdr {bindings}>{header}</w:hdr>").into_bytes(),
+        );
+        parts.insert(
+            "word/footnotes.xml".into(),
+            format!(
+                r#"<w:footnotes {bindings}><w:footnote w:id="1">{note}</w:footnote></w:footnotes>"#
+            )
+            .into_bytes(),
+        );
+        for (part, svg) in [
+            ("document", "bodySvg"),
+            ("header1", "headerSvg"),
+            ("footnotes", "noteSvg"),
+        ] {
+            let image = relationship_types::IMAGE;
+            let mut rels = format!(
+                r#"<Relationships xmlns="{}"><Relationship Id="png" Type="{image}" Target="media/{part}.png"/><Relationship Id="{svg}" Type="{image}" Target="media/{part}.svg"/>"#,
+                namespaces::PR
+            );
+            if part == "document" {
+                rels.push_str(&format!(
+                    r#"<Relationship Id="header" Type="{}" Target="header1.xml"/><Relationship Id="notes" Type="{}" Target="footnotes.xml"/><Relationship Id="other" Type="{image}" Target="media/other.svg"/>"#,
+                    relationship_types::HEADER, relationship_types::FOOTNOTES
+                ));
+            }
+            rels.push_str("</Relationships>");
+            parts.insert(format!("word/_rels/{part}.xml.rels"), rels.into_bytes());
+            parts.insert(format!("word/media/{part}.png"), part.as_bytes().to_vec());
+            parts.insert(
+                format!("word/media/{part}.svg"),
+                format!(r#"<svg id="{svg}"/>"#).into_bytes(),
+            );
+        }
+        parts.insert("word/media/other.svg".into(), b"<svg/>".to_vec());
+        ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    fn picture_request(original: &[u8]) -> S13SaveRequest {
+        let package = crate::parse_docx_s9_wire(original, Default::default())
+            .unwrap()
+            .document
+            .package;
+        serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": {
+                "content": package.document.content,
+                "finalSectionProperties": package.document.final_section_properties
+            },
+            "headerEntries": package.header_entries.unwrap_or_default(),
+            "footnotes": package.footnotes.unwrap_or_default(),
+            "relationshipEntries": package.relationship_entries,
+            "options": { "updateModifiedDate": false }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn two_saves_keep_the_svg_beside_a_png_in_the_body_header_and_footnotes() {
+        for container in ["inline", "anchor"] {
+            let original = picture_package(container, &[&picture_blip("png", "bodySvg")]);
+            let source = part_map(&original);
+            let mut current = original;
+            for _ in 0..2 {
+                current = write_docx_s13(picture_request(&current), &current).unwrap();
+                let saved = part_map(&current);
+                for (part, svg) in [
+                    ("document", "bodySvg"),
+                    ("header1", "headerSvg"),
+                    ("footnotes", "noteSvg"),
+                ] {
+                    let xml = String::from_utf8_lossy(&saved[&format!("word/{part}.xml")]);
+                    assert!(xml.contains(&format!("</wp:{container}>")), "{xml}");
+                    let expected = picture_blip("png", svg);
+                    assert!(xml.contains(&expected), "{xml}");
+                    for path in [
+                        format!("word/_rels/{part}.xml.rels"),
+                        format!("word/media/{part}.png"),
+                        format!("word/media/{part}.svg"),
+                    ] {
+                        assert_eq!(saved[&path], source[&path], "{path}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_blips_own_svg_extension_counts() {
+        let uri = SVG_BLIP_EXTENSION_URI.to_ascii_lowercase();
+        let ext = format!(r#"<a:ext uri="{uri}"><asvg:svgBlip r:embed="s&#118;g"/></a:ext>"#);
+        let xml = format!(
+            r#"<root xmlns:a="{}" xmlns:r="{}" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main">
+              <a:blip r:embed="p&amp;g"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="noList">{ext}</a:blip>
+              <a:blip r:embed="wrong"><a:extLst><a:ext uri="{uri}"/><a:ext uri="other"><asvg:svgBlip r:embed="bad"/></a:ext></a:extLst></a:blip>
+              <a:blip r:embed="nested"><a:other><a:extLst>{ext}</a:extLst></a:other></a:blip>
+              <a:blip r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="" r:link="linked"><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed=""><a:extLst>{ext}</a:extLst></a:blip>
+              <a:blip r:embed="shared"><a:extLst>{ext}</a:extLst></a:blip>
+              <v:imagedata r:id="shared"/>
+            </root>"#,
+            namespaces::A,
+            namespaces::R
+        );
+        assert_eq!(
+            svg_blips_in_part(&xml),
+            HashMap::from([("p&g".to_owned(), "svg".to_owned())])
+        );
+    }
+
+    #[test]
+    fn pictures_sharing_a_png_need_the_same_svg() {
+        let pair = picture_blip("png", "bodySvg");
+        for second in [
+            picture_blip("png", "other"),
+            r#"<a:blip r:embed="png"/>"#.to_owned(),
+        ] {
+            let original = picture_package("inline", &[&pair, &second]);
+            let saved = part_map(&write_docx_s13(picture_request(&original), &original).unwrap());
+            let xml = String::from_utf8_lossy(&saved["word/document.xml"]);
+            assert_eq!(xml.matches(r#"<a:blip r:embed="png""#).count(), 2);
+            assert!(!xml.contains("svgBlip"), "{xml}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_png_does_not_inherit_the_svg() {
+        let pair = picture_blip("png", "bodySvg");
+        let original = picture_package("inline", &[&pair]);
+        let mut request = picture_request(&original);
+        visit_new_images(&mut request.document.content, &mut |image| {
+            image.relationship_id.clear();
+            image.src = Some("data:image/png;base64,AQID".into());
+            Ok(())
+        })
+        .unwrap();
+        let saved = part_map(&write_docx_s13(request, &original).unwrap());
+        let xml = String::from_utf8_lossy(&saved["word/document.xml"]);
+        assert_eq!(saved["word/media/image1.png"], [1, 2, 3]);
+        assert!(xml.contains(r#"<a:blip r:embed="rId1""#), "{xml}");
+        assert!(!xml.contains("svgBlip"), "{xml}");
     }
 
     #[test]
@@ -5790,6 +6258,272 @@ mod tests {
         assert_eq!(held_comment_searches(), 1);
     }
 
+    fn save_first_note(settings: &str, styles: Option<&str>) -> IndexMap<String, Vec<u8>> {
+        save_first_note_in(settings, styles, |_| {})
+    }
+
+    fn save_first_note_in(
+        settings: &str,
+        styles: Option<&str>,
+        edit: impl FnOnce(&mut IndexMap<String, Vec<u8>>),
+    ) -> IndexMap<String, Vec<u8>> {
+        let mut parts = part_map(&base_package(&format!(
+            r#"<w:document xmlns:w="{}"><w:body><w:p/></w:body></w:document>"#,
+            namespaces::W
+        )));
+        let relate = |name: &str| {
+            format!(
+                r#"<Relationship Id="{name}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{name}" Target="{name}.xml"/>"#
+            )
+        };
+        let mut related = relate("settings");
+        let part = |root: &str, children: &str| {
+            format!(
+                r#"<w:{root} xmlns:w="{}">{children}</w:{root}>"#,
+                namespaces::W
+            )
+            .into_bytes()
+        };
+        parts.insert("word/settings.xml".to_owned(), part("settings", settings));
+        if let Some(styles) = styles {
+            related.push_str(&relate("styles"));
+            parts.insert("word/styles.xml".to_owned(), part("styles", styles));
+        }
+        parts.insert(
+            "word/_rels/document.xml.rels".to_owned(),
+            format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{related}</Relationships>"#).into_bytes(),
+        );
+        edit(&mut parts);
+        let original = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+        let run = |style: &str, content: serde_json::Value| json!({ "type": "run", "formatting": { "styleId": style }, "content": [content] });
+        let request: S13SaveRequest = serde_json::from_value(json!({
+            "determinism": determinism(),
+            "document": { "content": [{
+                "type": "paragraph",
+                "content": [run("FootnoteReference", json!({ "type": "footnoteRef", "id": 1 }))]
+            }] },
+            "footnotes": [{ "type": "footnote", "id": 1, "noteType": "normal", "content": [{
+                "type": "paragraph",
+                "formatting": { "styleId": "FootnoteText" },
+                "content": [run("FootnoteReference", json!({ "type": "footnoteRefMark" }))]
+            }] }],
+            "options": { "updateModifiedDate": false }
+        }))
+        .expect("request");
+        part_map(&write_docx_s13(request, &original).expect("save"))
+    }
+
+    #[test]
+    fn a_first_footnote_brings_its_part_separators_settings_and_styles() {
+        let normal = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Standaard"><w:name w:val="Normal"/></w:style>"#;
+        let saved = save_first_note(r#"<w:zoom w:percent="90"/><w:compat/>"#, Some(normal));
+        let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+        let notes = text("word/footnotes.xml");
+        let position = |value: &str| {
+            notes
+                .find(value)
+                .unwrap_or_else(|| panic!("{value}: {notes}"))
+        };
+        assert!(
+            position(r#"<w:footnote w:type="separator" w:id="-1">"#)
+                < position(r#"<w:footnote w:type="continuationSeparator" w:id="0">"#)
+        );
+        assert!(position("<w:continuationSeparator/>") < position(r#"<w:footnote w:id="1">"#));
+        assert!(text("[Content_Types].xml").contains(&format!(
+            r#"PartName="/word/footnotes.xml" ContentType="{}""#,
+            FOOTNOTES.content_type
+        )));
+        assert_eq!(
+            text("word/_rels/document.xml.rels")
+                .matches(r#"/relationships/footnotes" Target="footnotes.xml""#)
+                .count(),
+            1
+        );
+        assert!(text("word/settings.xml").contains(
+            r#"<w:zoom w:percent="90"/><w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr><w:compat/>"#
+        ));
+        let styles = text("word/styles.xml");
+        assert!(styles.contains(r#"w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Standaard"/>"#));
+        assert!(styles.contains(
+            r#"w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:uiPriority"#
+        ));
+        crate::parse_docx_s9_wire(
+            &ooxml_opc::rezip_parts(&saved.into_iter().collect::<Vec<_>>()).unwrap(),
+            Default::default(),
+        )
+        .expect("reopen");
+    }
+
+    #[test]
+    fn a_first_footnote_is_linked_from_a_main_document_in_a_subfolder() {
+        let saved = save_first_note_in("", None, |parts| {
+            for (from, to) in [
+                ("word/document.xml", "word/sub/document.xml"),
+                (
+                    "word/_rels/document.xml.rels",
+                    "word/sub/_rels/document.xml.rels",
+                ),
+            ] {
+                let bytes = parts.shift_remove(from).unwrap();
+                parts.insert(to.to_owned(), bytes);
+            }
+            for path in ["_rels/.rels", "[Content_Types].xml"] {
+                parts[path] = std::str::from_utf8(&parts[path])
+                    .unwrap()
+                    .replace("word/document.xml", "word/sub/document.xml")
+                    .into_bytes();
+            }
+        });
+        let related = std::str::from_utf8(&saved["word/sub/_rels/document.xml.rels"]).unwrap();
+        for path in ["word/footnotes.xml", "word/styles.xml"] {
+            assert!(saved.contains_key(path), "{path}");
+            assert!(
+                related.contains(&format!(r#"Target="/{path}""#)),
+                "{related}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_footnote_is_saved_whatever_form_the_part_links_have() {
+        for (name, renamed) in [
+            ("settings", false),
+            ("styles", false),
+            ("styles", true),
+            ("footnotes", false),
+        ] {
+            let authored = format!(r#"Target="{name}.xml""#);
+            for link in [
+                format!(r#"Target="{}.xml""#, name.to_uppercase()),
+                format!(r#"Target="../../{name}.xml""#),
+                format!(r#"TargetMode="External" Target="https://example.com/{name}.xml""#),
+                r#"Target="""#.to_owned(),
+            ] {
+                let saved = save_first_note_in("", Some(""), |parts| {
+                    if renamed {
+                        let styles = parts.swap_remove("word/styles.xml").unwrap();
+                        parts.insert("word/Styles.xml".to_owned(), styles);
+                    }
+                    let related = &mut parts["word/_rels/document.xml.rels"];
+                    let mut xml = String::from_utf8(related.clone()).unwrap();
+                    if name == "footnotes" {
+                        let notes = relationship_types::FOOTNOTES;
+                        xml = xml.replace(
+                            "</Relationships>",
+                            &format!(
+                                r#"<Relationship Id="notes" Type="{notes}" {authored}/></Relationships>"#
+                            ),
+                        );
+                    }
+                    *related = xml.replace(&authored, &link).into_bytes();
+                });
+                let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+                assert!(text("word/footnotes.xml").contains(r#"<w:footnote w:id="1">"#));
+                let styles: Vec<_> = saved
+                    .keys()
+                    .filter(|path| path.eq_ignore_ascii_case("word/styles.xml"))
+                    .collect();
+                assert_eq!(styles.len(), 1, "{link}");
+                assert!(text(styles[0]).contains(r#"w:styleId="FootnoteText""#));
+            }
+        }
+    }
+
+    #[test]
+    fn a_first_footnote_follows_the_spelling_of_the_package_parts() {
+        let types = "<ct:Types xmlns:ct='http://schemas.openxmlformats.org/package/2006/content-types'><ct:Default Extension='xml' ContentType='application/xml'/><ct:Default Extension='rels' ContentType='application/vnd.openxmlformats-package.relationships+xml'/><ct:Override PartName='/word/styles.xml' ContentType='application/xml'/></ct:Types>";
+        let related = "<p:Relationships xmlns:p='http://schemas.openxmlformats.org/package/2006/relationships'><p:Relationship Id='rId7' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings' Target='settings.xml'/></p:Relationships>";
+        let saved = save_first_note_in("", Some(""), |parts| {
+            parts.insert("[Content_Types].xml".to_owned(), types.into());
+            parts.insert("word/_rels/document.xml.rels".to_owned(), related.into());
+        });
+        let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+        assert_eq!(
+            text("[Content_Types].xml"),
+            types.replace(
+                "</ct:Types>",
+                &format!(
+                    r#"<ct:Override PartName="/word/footnotes.xml" ContentType="{}"/></ct:Types>"#,
+                    FOOTNOTES.content_type
+                )
+            )
+        );
+        assert_eq!(
+            text("word/_rels/document.xml.rels"),
+            related.replace(
+                "</p:Relationships>",
+                &format!(
+                    r#"<p:Relationship Id="rId8" Type="{}" Target="footnotes.xml"/><p:Relationship Id="rId9" Type="{}" Target="styles.xml"/></p:Relationships>"#,
+                    relationship_types::FOOTNOTES,
+                    relationship_types::STYLES
+                )
+            )
+        );
+        assert!(text("word/settings.xml").contains(r#"<w:footnote w:id="-1"/>"#));
+    }
+
+    #[test]
+    fn note_styles_under_another_id_become_the_base_of_the_ids_in_use() {
+        let own = concat!(
+            r#"<w:style w:type="paragraph" w:styleId="Voetnoottekst"><w:name w:val="footnote text"/></w:style>"#,
+            r#"<w:style w:type="character" w:styleId="Voetnootmarkering"><w:name w:val="Footnote Reference"/></w:style>"#
+        );
+        let saved = save_first_note("", Some(own));
+        let styles = std::str::from_utf8(&saved["word/styles.xml"]).unwrap();
+        assert!(styles.contains(own));
+        for (id, base) in [
+            ("FootnoteText", "Voetnoottekst"),
+            ("FootnoteReference", "Voetnootmarkering"),
+        ] {
+            assert!(
+                styles.contains(&format!(
+                    r#"w:styleId="{id}"><w:name w:val="{id}"/><w:basedOn w:val="{base}"/>"#
+                )),
+                "{styles}"
+            );
+        }
+        assert_eq!(styles.matches("<w:vertAlign").count(), 0);
+    }
+
+    #[test]
+    fn note_styles_escape_the_id_of_the_default_style() {
+        let normal = r#"<w:style w:type="paragraph" w:default="&#49;" w:styleId='A"&amp;B'><w:name w:val="Normal"/></w:style>"#;
+        let saved = save_first_note("", Some(normal));
+        let styles = std::str::from_utf8(&saved["word/styles.xml"]).unwrap();
+        assert!(
+            styles.contains(r#"<w:basedOn w:val="A&quot;&amp;B"/>"#),
+            "{styles}"
+        );
+    }
+
+    #[test]
+    fn a_first_footnote_keeps_the_settings_and_styles_there_are() {
+        let own = concat!(
+            r#"<w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/></w:style>"#,
+            r#"<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/></w:style>"#
+        );
+        let saved = save_first_note(
+            r#"<w:footnotePr><w:numFmt w:val="lowerRoman"/></w:footnotePr>"#,
+            Some(own),
+        );
+        let text = |path: &str| std::str::from_utf8(&saved[path]).unwrap();
+        assert_eq!(text("word/styles.xml").matches("<w:style ").count(), 2);
+        assert!(text("word/settings.xml").contains(
+            r#"<w:footnotePr><w:numFmt w:val="lowerRoman"/><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>"#
+        ));
+        let bare = save_first_note("", None);
+        assert!(
+            std::str::from_utf8(&bare["word/styles.xml"])
+                .unwrap()
+                .contains(r#"w:styleId="FootnoteText""#)
+        );
+        assert!(
+            std::str::from_utf8(&bare["[Content_Types].xml"])
+                .unwrap()
+                .contains(r#"PartName="/word/styles.xml""#)
+        );
+    }
+
     #[test]
     fn selective_save_counts_block_controls_in_table_cells() {
         let document = concat!(
@@ -6269,6 +7003,46 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_inside_another_drawing_resolves_to_its_own_placement() {
+        let inner = "<w:drawing><c:chart r:id=\"rId5\"/></w:drawing>";
+        let xml = format!(
+            "<w:document><w:body><w:p><w:r><w:drawing><wps:txbx>{inner}</wps:txbx></w:drawing></w:r></w:p></w:body></w:document>"
+        );
+        assert_eq!(
+            chart_drawings_in_part(&xml).get("rId5").map(String::as_str),
+            Some(inner)
+        );
+    }
+
+    #[test]
+    fn unclosed_drawings_do_not_multiply_the_text_kept_for_charts() {
+        let open: String = (0..2_000)
+            .map(|id| format!("<w:drawing><c:chart r:id=\"rId{id}\"/>"))
+            .collect();
+        let drawings = chart_drawings_in_part(&format!("<w:document>{open}</w:drawing>"));
+        assert_eq!(
+            drawings,
+            HashMap::from([(
+                "rId1999".to_owned(),
+                "<w:drawing><c:chart r:id=\"rId1999\"/></w:drawing>".to_owned()
+            )])
+        );
+    }
+
+    #[test]
+    fn a_comment_neither_ends_nor_holds_a_chart_placement() {
+        let drawing =
+            "<w:drawing><c:chart r:id='rId5'/><!-- <w:drawing/> </w:drawing> --></w:drawing >";
+        let xml = format!(
+            "<w:document><!-- <w:drawing><c:chart r:id=\"rId6\"/></w:drawing> -->{drawing}</w:document>"
+        );
+        assert_eq!(
+            chart_drawings_in_part(&xml),
+            HashMap::from([("rId5".to_owned(), drawing.to_owned())])
+        );
+    }
+
+    #[test]
     fn removed_new_header_footer_relationships_are_not_registered() {
         let original = base_package(
             "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
@@ -6416,6 +7190,37 @@ mod tests {
             String::from_utf8_lossy(&parts["word/_rels/document.xml.rels"])
                 .contains("Id=\"rIdHeader\"")
         );
+    }
+
+    #[test]
+    fn a_new_picture_reuses_a_content_type_whose_extension_is_in_capitals() {
+        for declared in ["png", "PNG", "Png"] {
+            let mut parts = part_map(&base_package(
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>",
+            ));
+            let types = String::from_utf8(parts["[Content_Types].xml"].clone()).unwrap();
+            let types = types.replacen(
+                "<Default ",
+                &format!("<Default Extension=\"{declared}\" ContentType=\"image/png\"/><Default "),
+                1,
+            );
+            parts.insert("[Content_Types].xml".to_owned(), types.clone().into_bytes());
+            let original = ooxml_opc::rezip_parts(&parts.into_iter().collect::<Vec<_>>()).unwrap();
+            let request: S13SaveRequest = serde_json::from_value(json!({
+                "determinism": determinism(),
+                "document": { "content": [image_paragraph("data:image/png;base64,AQID")] },
+                "options": { "updateModifiedDate": false }
+            }))
+            .expect("request");
+            let saved = part_map(&write_docx_s13(request, &original).expect("save"));
+
+            assert_eq!(saved["word/media/image1.png"], [1, 2, 3]);
+            assert_eq!(
+                String::from_utf8_lossy(&saved["[Content_Types].xml"]),
+                types,
+                "{declared}"
+            );
+        }
     }
 
     #[test]
@@ -6568,6 +7373,28 @@ mod tests {
 
     fn hyperlink_value() -> serde_json::Value {
         json!({ "type": "hyperlink", "anchor": "top", "children": [] })
+    }
+
+    #[test]
+    fn selective_save_counts_paragraphs_in_a_linked_simple_field() {
+        let drawing = json!({"type": "run", "content": [{
+            "type": "opaqueDrawing", "kind": "pict",
+            "xml": "<w:pict><v:shape><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict>"
+        }]});
+        let mut link = hyperlink_value();
+        link["structuredChildren"] = json!([{
+            "type": "simpleField", "instruction": " QUOTE x ", "fieldType": "QUOTE",
+            "content": [drawing]
+        }]);
+        let paragraph: Arc<Paragraph> =
+            serde_json::from_value(json!({"type": "paragraph", "content": [link]})).unwrap();
+        let mut index = SelectiveParagraphIndex::new(&[]);
+        index.paragraph(&paragraph).unwrap();
+        let settings = serde_json::from_value(determinism()).unwrap();
+        let mut context = SerializerContext::new(&settings).unwrap();
+        let saved = serialize_paragraph(&paragraph, &mut context).unwrap();
+        assert_eq!(index.count, 2);
+        assert_eq!(count_paragraph_elements(&saved), Some(index.count));
     }
 
     #[test]

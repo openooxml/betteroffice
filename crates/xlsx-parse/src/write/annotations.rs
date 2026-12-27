@@ -21,7 +21,7 @@ use crate::axis::{AxisMap, SheetAxes};
 use crate::package::{
     PreservedPackage, PreservedSheet, XmlTemplate, parse_relationships, relationship_part_path,
 };
-use crate::xml::{attr, formula_text, resolve_entity, resolve_part_name};
+use crate::xml::{attr, find_entry, formula_text, resolve_entity, resolve_part_name};
 use crate::{MAX_DEPTH, ParseError};
 
 /// Each current sheet's name with where its source rows and columns sit now.
@@ -139,7 +139,7 @@ fn followed_comment_parts(
             continue;
         };
         let path = resolve_part_name(base, target);
-        let Some(bytes) = package.part_bytes(&path) else {
+        let Some((path, bytes)) = find_entry(&package.parts, &path) else {
             continue;
         };
         let patched = if element == b"ClientData" {
@@ -147,11 +147,11 @@ fn followed_comment_parts(
         } else {
             follow_comment_refs(bytes, element, axes)
         }
-        .map_err(|refusal| refusal.in_part(&path))?;
+        .map_err(|refusal| refusal.in_part(path))?;
         if let Some(bytes) = patched
             && !moved.iter().any(|(seen, _)| *seen == path)
         {
-            moved.push((path, bytes));
+            moved.push((path.to_owned(), bytes));
         }
     }
     Ok(moved)

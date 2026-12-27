@@ -57,7 +57,8 @@ struct Built {
 }
 
 fn build(fixture: &Fixture, runs: Value, attrs: Value, width: f64) -> Built {
-    let chains = json!({ "face|0|0": [fixture.face.to_u32(), fixture.latin.to_u32()] });
+    let chain = [fixture.face.to_u32(), fixture.latin.to_u32()];
+    let chains = json!({ "face|0|0": chain, "face|0|1": chain });
     let block = json!({ "kind": "paragraph", "id": 0, "runs": runs, "attrs": attrs, "pmStart": 1, "pmEnd": 200 });
     let mut measure_block = block.clone();
     for run in measure_block["runs"].as_array_mut().unwrap() {
@@ -551,6 +552,35 @@ fn a_complex_script_size_paints_at_that_size() {
 }
 
 #[test]
+fn only_italic_text_on_an_upright_face_needs_synthetic_italic() {
+    let upright = fixture(LATIN);
+    let italic = fixture(include_bytes!(
+        "../../../packages/fonts/assets/LiberationSans-Italic.ttf"
+    ));
+    for (fixture, requested, expected) in [
+        (&upright, true, true),
+        (&italic, true, false),
+        (&upright, false, false),
+    ] {
+        let mut run = text_run("fi", 1);
+        run["ligatures"] = json!("standardContextual");
+        run["italic"] = json!(requested);
+        let built = build(fixture, json!([run]), json!({}), FRAG_WIDTH);
+        for list in [painted(fixture, &built), reshaped(fixture, &built)] {
+            let runs = glyph_runs(&list);
+            assert!(!runs.is_empty());
+            for run in runs {
+                assert_eq!(
+                    fixture.store.canonical_face(FontId::from_u32(run.font_id)),
+                    fixture.store.canonical_face(fixture.face)
+                );
+                assert_eq!(run.synthetic_italic, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn carets_and_ranges_resolve_inside_a_merged_run() {
     let fixture = fixture(NASKH);
     let built = build(
@@ -576,6 +606,38 @@ fn carets_and_ranges_resolve_inside_a_merged_run() {
     let width =
         |list: &DisplayList| -> f64 { range_rects(list, 2, 5).iter().map(|rect| rect.width).sum() };
     assert!((width(&list) - width(&before)).abs() < 1.0);
+}
+
+#[test]
+fn tabs_around_a_number_on_one_position_are_read_before_and_after_all_of_it() {
+    let fixture = fixture(LATIN);
+    let numbers = ["104", "\u{5d9}\u{5d0}", "\u{5e7}\u{5db}\u{5d2}"];
+    for (number, rtl) in numbers
+        .into_iter()
+        .flat_map(|number| [(number, false), (number, true)])
+    {
+        let tab = |at: i64| json!({ "kind": "tab", "pmStart": at, "pmEnd": at + 1 });
+        let mut run = text_run(number, 3);
+        run["pmEnd"] = json!(4);
+        let runs = json!([text_run("a", 1), tab(2), run, tab(4)]);
+        let list = painted(
+            &fixture,
+            &build(&fixture, runs, json!({ "bidi": rtl }), FRAG_WIDTH),
+        );
+        let mut read = glyph_runs(&list);
+        read.sort_by_key(|run| run.attrs.logical_order);
+        let read: String = read
+            .iter()
+            .flat_map(|run| {
+                [
+                    run.attrs.separator_before.as_ref().map_or("", |text| text),
+                    run.text.as_str(),
+                    run.attrs.separator_after.as_ref().map_or("", |text| text),
+                ]
+            })
+            .collect();
+        assert_eq!(read, format!("a\t{number}\t"), "right to left: {rtl}");
+    }
 }
 
 #[test]

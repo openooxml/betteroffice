@@ -228,7 +228,9 @@ type GlyphLineOptions = { shiftX?: number; caretLine?: number; later?: DisplayPa
   /** Paint before the paragraph's runs, as a cell border or a list marker comes. */
   under?: DisplayPage['primitives'];
   /** Requests bold on the caret line through a regular face; `mixed` leaves its first run at that weight. */
-  syntheticBold?: boolean; mixed?: boolean };
+  syntheticBold?: boolean;
+  /** Requests italic on the caret line through an upright face; `mixed` leaves its first run unsheared. */
+  syntheticItalic?: boolean; mixed?: boolean };
 
 function glyphLine(options: GlyphLineOptions = {}) {
   const lines = options.lines ?? ['ab ', 'cd'];
@@ -241,13 +243,15 @@ function glyphLine(options: GlyphLineOptions = {}) {
     [...line].forEach((char, index) => {
       const kern = options.kerned && char === 'A' && line[index + 1] === 'V' ? -2 : 0;
       const synthetic = options.syntheticBold === true && lineIndex === caretLine && !(options.mixed && index === 0);
+      const italicSynthetic = options.syntheticItalic === true && lineIndex === caretLine && !(options.mixed && index === 0);
       runs.push({ kind: 'glyphRun', text: char, size: 13.333, fontId: 1, color: '#000000',
         echo: { x: 96, right: options.right ?? 720,
           kern: (options.kerning ?? 0) > 0 && (options.kerning ?? 0) <= 20,
           kerning: (options.kerning ?? 0) / 2, primaryFont: true },
-        fallbackFont: `${options.syntheticBold && lineIndex === caretLine ? 700 : 400} 13.333px Calibri, sans-serif`,
+        fallbackFont: `${options.syntheticItalic && lineIndex === caretLine ? 'italic ' : ''}${options.syntheticBold && lineIndex === caretLine ? 700 : 400} 13.333px Calibri, sans-serif`,
         docStart: doc, docEnd: doc + 1,
         ...(synthetic ? { syntheticBold: true } : {}),
+        ...(italicSynthetic ? { syntheticItalic: true } : {}),
         glyphs: [{ id: char.charCodeAt(0), cluster: 0, y: 120 + lineIndex * 20, advance: 10 + kern,
           x: x + (options.shiftX && lineIndex === 1 && index === 1 ? options.shiftX : 0) }] });
       x += (options.advance ?? 10) + kern;
@@ -368,6 +372,89 @@ test('echo bounds a synthetic-bold run above its line by the widened ink', () =>
   const source = glyphLine({ later: [above(true)] });
   expect(projectCommandEchoContext(source)).toBeUndefined();
   expect(source.inks).toContainEqual([1, 122, true]);
+});
+
+test('glyph line propagates syntheticItalic and widens dirty-band bounds for sheared overhang', () => {
+  const plain = projectCommandEchoContext(glyphLine())!;
+  expect(plain.glyphs?.syntheticItalic).toBeUndefined();
+  const source = glyphLine({ syntheticItalic: true });
+  const sheared = projectCommandEchoContext(source)!;
+  expect(sheared.glyphs).toMatchObject({ glyphSet: 'set', syntheticItalic: true });
+  // yMin = -200 shifts left by -0.21 * 200 / 1000 * 13.333 = -0.56 px (floor(96 - 0.56) - 1 = 94 < 95)
+  // yMax = 700 shifts right by +0.21 * 700 / 1000 * 13.333 = +1.96 px (floor(719 + 1.96) + 1 = 721 > 720)
+  expect(sheared.damage[0]!.rect.x).toBeLessThan(plain.damage[0]!.rect.x);
+  expect(sheared.damage[0]!.rect.x + sheared.damage[0]!.rect.width)
+    .toBeGreaterThan(plain.damage[0]!.rect.x + plain.damage[0]!.rect.width);
+  // existing glyph right overhang also includes shear
+  const longGlyph = glyphLine({ syntheticItalic: true });
+  const plainLongGlyph = glyphLine();
+  const tallInk = () => ({ upem: 1000, xMin: 0, xMax: 46_000, yMin: -200, yMax: 2_000 });
+  longGlyph.glyphs.glyphInk = (_, id) => id === 'd'.charCodeAt(0) ? tallInk() : { upem: 1000, xMin: 0, xMax: 500, yMin: -200, yMax: 700 };
+  plainLongGlyph.glyphs.glyphInk = longGlyph.glyphs.glyphInk;
+  const shearedLong = projectCommandEchoContext(longGlyph)!.glyphs!.device;
+  const plainLong = projectCommandEchoContext(plainLongGlyph)!.glyphs!.device;
+  expect(shearedLong.x + shearedLong.width).toBeGreaterThan(plainLong.x + plainLong.width);
+});
+
+test('glyph line declines a single-face line that mixes synthetic and real italic', () => {
+  expect(projectCommandEchoContext(glyphLine({ syntheticItalic: true, mixed: true }))).toBeUndefined();
+});
+
+test('routed italic mixes true-italic Latin and synthetic-italic CJK per face and gates unknown faces', () => {
+  const source = withEcho(glyphLine({ lines: ['c中'], caretLine: 0 }), () => ({ autoSpaceOff: 3 }));
+  const runs = source.layout.frame.pages[0]!.page.primitives as GlyphRunPrimitive[];
+  // Latin 'c' in true-italic face 1; CJK '中' in upright fallback face 2 (syntheticItalic: true)
+  Object.assign(runs[0]!, { fontId: 1, fallbackFont: 'italic 400 13.333px Calibri, sans-serif' });
+  Object.assign(runs[1]!, { fontId: 2, fallbackFont: 'italic 400 13.333px Calibri, sans-serif', syntheticItalic: true });
+  // Caret after '中' (offset 2)
+  source.selection = { anchor: { story: 'body', paraId: 'p', offset: 2 }, focus: { story: 'body', paraId: 'p', offset: 2 } };
+  Object.assign(source.engine, {
+    residentCaretSnapshot: () => ({ frameEpoch: 3, caretRect: { pageId: '1', pageIndex: 0, x: 116, y: 108, height: 16 } }),
+    echoFacesJson: (_position: number, alphabet: string, start: number, end: number) => JSON.stringify({
+      // 'e' routes to an unseen face 3 whose italic status is unknown, so typing declines 'e'
+      faces: [...alphabet].map((char) => char === '中' ? [2, 2, 1, 1] : char === 'e' ? [3, 3, 1, 0] : [1, 1, 1, 0]),
+      line: [[1, 1, 1, 0], [2, 2, 1, 1]].slice(0, end - start),
+      run: [start, end], latin: null, eastAsia: null,
+    }),
+  });
+  const shared = source.glyphs.glyphSet.bind(source.glyphs);
+  source.glyphs.glyphSet = (fontId, size, kern, syntheticBold, language, chars = '') => {
+    const base = shared(fontId, size, kern, syntheticBold, language, chars)!;
+    const alphabet = [...new Set(base.glyphs.set.alphabet + chars)].join('');
+    const set = { ...base.glyphs.set, key: `face-${fontId}`, fontId, alphabet,
+      glyphIds: [...alphabet].map((char) => char.charCodeAt(0)),
+      advances: [...alphabet].map(() => 1000) };
+    return { ...base, key: set.key, glyphs: { ...base.glyphs, set,
+      chars: new Map([...alphabet].map((char, index) => [char, index])) } };
+  };
+  const line = projectCommandEchoContext(source)?.glyphs;
+  expect(line?.syntheticItalic).toBeUndefined();
+  expect(line?.faces).toEqual([
+    { fontId: 1, glyphSet: 'face-1', metrics: 1 },
+    { fontId: 2, glyphSet: 'face-2', metrics: 1, syntheticItalic: true },
+  ]);
+  expect(line?.typed?.[0]).toContain('d');
+  expect(line?.typed?.[0]).not.toContain('e');
+  expect(line?.typed?.[1]).toContain('中');
+});
+
+test('echo paintedOver widens horizontal bounds for a later syntheticItalic glyphRun', () => {
+  // Echo band is x: [95, 720], y: [129, 144] (pixelRatio = 1, margin = 1).
+  // A tall glyph below the line (y = 154, outside |y - 140| < 13.333) with yMax = 1200 reaches up to y = 138.
+  // At x = 85: unsheared right = 85 + 500/1000 * 13.333 = 91.67 (+ margin 1 = 92.67 < 95 -> clear of band),
+  // sheared right = 85 + (500 + 0.21 * 1200)/1000 * 13.333 = 95.03 (+ margin 1 = 96.03 > 95 -> overlaps band!).
+  const below = (syntheticItalic?: true): GlyphRunPrimitive => ({ kind: 'glyphRun', text: 'z', size: 13.333, fontId: 1,
+    color: '#000000', ...(syntheticItalic ? { syntheticItalic } : {}), fallbackFont: 'italic 400 13.333px Calibri, sans-serif',
+    docStart: 100, docEnd: 101, glyphs: [{ id: 122, cluster: 0, x: 85, y: 154, advance: 10 }] });
+  const make = (syntheticItalic?: true) => {
+    const source = glyphLine({ later: [below(syntheticItalic)] });
+    source.glyphs.glyphInk = (_, id) => id === 122
+      ? { upem: 1000, xMin: 0, xMax: 500, yMin: -200, yMax: 1200 }
+      : { upem: 1000, xMin: 0, xMax: 500, yMin: -200, yMax: 700 };
+    return source;
+  };
+  expect(projectCommandEchoContext(make())?.glyphs).toBeDefined();
+  expect(projectCommandEchoContext(make(true))).toBeUndefined();
 });
 
 test('glyph line declines lines whose origin or stretch moves with their width', () => {

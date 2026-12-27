@@ -1,5 +1,11 @@
 # @betteroffice/xlsx-i18n
 
+## 0.8.0
+
+### Patch Changes
+
+- a147b43: Deleting rows or columns that would leave a picture or shape without height or width is now refused instead of making it disappear. The editor's alert now names charts, pictures and shapes as what can be in the way.
+
 ## 0.7.1
 
 ## 0.7.0

@@ -154,17 +154,18 @@ impl EditSessionCore {
         let invalid = || EngineError::message("invalid document seed metadata");
         let mut input: Value = serde_json::from_str(names_json).map_err(EngineError::message)?;
         let document_metadata = input.is_object();
-        let (names, spacing) = if let Some(fields) = input.as_object_mut() {
+        let (names, spacing, styles) = if let Some(fields) = input.as_object_mut() {
             let names = fields
                 .remove(crate::seed::OPAQUE_SEQUENCES)
                 .ok_or_else(invalid)?;
             let spacing = fields.remove(crate::seed::CELL_EDGE_CONTEXTUAL_SPACING);
+            let styles = fields.remove(crate::shape_styles::SHAPE_STYLES);
             if !fields.is_empty() {
                 return Err(invalid());
             }
-            (names, spacing)
+            (names, spacing, styles)
         } else {
-            (input, None)
+            (input, None, None)
         };
         let names: Vec<String> = serde_json::from_value(names).map_err(EngineError::message)?;
         let spacing = if let Some(value) = &spacing {
@@ -186,6 +187,9 @@ impl EditSessionCore {
             crate::seed::seed_opaque_sequences(doc, &names, None);
             if document_metadata {
                 crate::seed::seed_cell_edge_spacing(doc, spacing);
+                let styles = styles
+                    .map(|styles| crate::StyleResolver::new(Some(&styles)).for_shape_styles());
+                crate::shape_styles::seed(doc, styles.as_ref());
             }
         });
         Ok(())

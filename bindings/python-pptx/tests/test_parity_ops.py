@@ -6,7 +6,11 @@ from xml.etree import ElementTree as ET
 import pytest
 
 import betteroffice_pptx as bo
-from betteroffice_pptx.edits import PptxShapeAdjustStep, PptxSlideBackgroundStep
+from betteroffice_pptx.edits import (
+    PptxShapeAdjustStep,
+    PptxShapeRotationStep,
+    PptxSlideBackgroundStep,
+)
 
 
 PNG = base64.b64decode(
@@ -395,9 +399,15 @@ def test_png_shadow_budget_and_typed_steps(sample_bytes, font_bytes):
         "op": "setShapeAdjust", "target": {"slideId": deck[0].id, "shapeId": shape.shape_id},
         "adjustments": {"adj": 0.25},
     }
-    assert deck.apply_edits({"expectVersion": deck.version(), "steps": [background, adjust]})["applied"]
+    rotation: PptxShapeRotationStep = {
+        "op": "setShapeRotation", "target": {"slideId": deck[0].id, "shapeId": shape.shape_id},
+        "degrees": -45,
+    }
+    steps = [background, adjust, rotation]
+    assert deck.apply_edits({"expectVersion": deck.version(), "steps": steps})["applied"]
     assert _read_slide(deck)["background"] == background["background"]
-    assert next(item for item in deck[0].shapes if item.id == shape.shape_id).adjustments == {"adj": 0.25}
+    edited = next(item for item in deck[0].shapes if item.id == shape.shape_id)
+    assert (edited.adjustments, edited.rotation) == ({"adj": 0.25}, 315)
     with zipfile.ZipFile(io.BytesIO(deck.save())) as package:
         slide = ET.fromstring(package.read("ppt/slides/slide1.xml"))
     assert slide.find("p:cSld/p:bg/p:bgPr/a:solidFill/a:srgbClr", NS).attrib["val"] == "123456"

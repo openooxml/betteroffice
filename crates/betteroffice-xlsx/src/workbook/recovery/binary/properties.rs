@@ -4,8 +4,8 @@ use proptest::prelude::*;
 use xlsx_model::{
     Alignment, AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, AutoFilter, Border, BorderEdge,
     BorderStyle, ChartRef, ChartRefKind, ColStyle, Color, ConditionalFormatRule,
-    ConditionalFormatting, DefinedName, DifferentialFormat, Fill, Font, HAlign, PatternType,
-    Protection, RunUnderline, Table, TableStyleElement, TableStyleElementType, VAlign,
+    ConditionalFormatting, CreatedTable, DefinedName, DifferentialFormat, Fill, Font, HAlign,
+    PatternType, Protection, RunUnderline, Table, TableStyleElement, TableStyleElementType, VAlign,
 };
 
 use super::*;
@@ -506,7 +506,7 @@ fn defined_name() -> S<DefinedName> {
     })
 }
 
-fn table(style: std::ops::Range<usize>) -> S<Table> {
+fn table(style: std::ops::Range<usize>, created: S<Option<CreatedTable>>) -> S<Table> {
     record!(Table {
         name: text(),
         sheet: sheet(),
@@ -526,7 +526,8 @@ fn table(style: std::ops::Range<usize>) -> S<Table> {
                 format: differential()
             }),
             style
-        )
+        ),
+        created: created
     })
 }
 
@@ -722,7 +723,7 @@ fn op(tag: u8) -> S<Op> {
             formulas: prop::collection::vec((sheet(), at(), cell()), 0..4)
         }),
         37 => operation!(SetTables {
-            tables: prop::collection::vec(table(0..1), 0..3)
+            tables: prop::collection::vec(table(0..1, Just(None).boxed()), 0..3)
         }),
         38 => operation!(MoveCols {
             sheet: sheet(),
@@ -749,7 +750,29 @@ fn op(tag: u8) -> S<Op> {
             hidden: any::<bool>()
         }),
         44 => operation!(SetTables {
-            tables: prop::collection::vec(table(1..3), 1..3)
+            tables: prop::collection::vec(table(1..3, Just(None).boxed()), 1..3)
+        }),
+        45 => operation!(AddTable {
+            sheet: sheet(),
+            range: range(),
+            name: text(),
+            header_row: any::<bool>(),
+            totals_row: any::<bool>(),
+            style: opt(text())
+        }),
+        46 => operation!(SetTables {
+            tables: prop::collection::vec(
+                table(0..3, opt(record!(CreatedTable { style: opt(text()) }))),
+                1..3
+            )
+        }),
+        47 => operation!(RestoreTable {
+            name: text(),
+            index: any::<usize>(),
+            table: opt(table(
+                0..3,
+                opt(record!(CreatedTable { style: opt(text()) }))
+            ))
         }),
         _ => unreachable!(),
     }
@@ -767,7 +790,7 @@ fn all_ops() -> S<Vec<Op>> {
 }
 
 fn any_op() -> S<Op> {
-    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44)].boxed()
+    prop_oneof![40 => (0u8..40).prop_flat_map(op), 1 => op(44), 1 => op(45), 1 => op(46), 1 => op(47)].boxed()
 }
 
 fn history() -> S<Vec<Vec<Op>>> {

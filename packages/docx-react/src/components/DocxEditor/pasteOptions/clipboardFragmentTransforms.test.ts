@@ -55,8 +55,34 @@ describe('mergeFormattingFragment', () => {
       { text: 'Link', format: { other: { bold: true } }, href: 'https://example.test/', tooltip: 'Tip' },
     ] }] };
     expect(mergeFormattingFragment(linked).paragraphs[0]!.runs).toEqual([
-      { text: 'Link', format: { other: { bold: true } }, href: 'https://example.test/', tooltip: 'Tip' },
+      { text: 'Link', format: { other: {} }, href: 'https://example.test/', tooltip: 'Tip' },
     ]);
+  });
+
+  test('drops emphasis that covers the whole pasted text and keeps the kinds that mark a part', () => {
+    const run = (text: string, ...marks: string[]) => ({ text, format: { other: Object.fromEntries(marks.map(mark => [mark, true])) } });
+    const kept = (...paragraphs: ReturnType<typeof run>[][]) => mergeFormattingFragment({
+      paragraphs: paragraphs.map(runs => ({ text: runs.map(({ text }) => text).join(''), runs })),
+    }).paragraphs.map(({ runs }) => runs!.map(({ format }) => Object.keys(format!.other!)));
+    expect(kept([run('all', 'bold')])).toEqual([[[]]]);
+    expect(kept([run('all', 'bold'), run(' ')])).toEqual([[[], []]]);
+    expect(kept([run('a'), run(' ', 'bold'), run('b')])).toEqual([[[], [], []]]);
+    expect(kept([run('one', 'bold')], [run('two', 'bold')])).toEqual([[[]], [[]]]);
+    expect(kept([run('Title', 'bold')], [run('text')])).toEqual([[['bold']], [[]]]);
+    expect(kept([run('a ', 'italic'), run('b', 'italic', 'bold')])).toEqual([[[], ['bold']]]);
+    expect(kept([run('a', 'underline', 'strike'), run('b', 'underline')])).toEqual([[['strike'], []]]);
+  });
+
+  test('a paste with a table keeps its emphasis', () => {
+    const bold = { text: 'Title', format: { other: { bold: true } } };
+    const table = { tblPr: {}, grid: [1], rows: [{ trPr: {}, cells: [{ tcPr: {}, content: [
+      { kind: 'text' as const, text: 'A', attributes: { bold: true } }, { kind: 'pilcrow' as const },
+    ] }] }] };
+    const source: DocxClipboardFragment = { paragraphs: [{ text: 'Title', runs: [bold] }, { text: '', tables: [table] }] };
+    expect(validClipboardFragment(source)).toBe(true);
+    const merged = mergeFormattingFragment(source);
+    expect(merged.paragraphs[0]!.runs).toEqual([bold]);
+    expect(merged.paragraphs[1]!.tables![0]!.rows[0]!.cells[0]!.content).toEqual(table.rows[0]!.cells[0]!.content);
   });
 
   test('does not mutate the source fragment', () => {

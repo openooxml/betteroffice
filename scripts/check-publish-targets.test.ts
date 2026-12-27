@@ -9,6 +9,7 @@ import { releaseNotes, releaseTag } from './held-npm-packages.mjs';
 import { platformPackageVersions } from './native-bindings.mjs';
 import { publishedCrates, publishedPackageVersions, workspaceEntries } from './published-packages.mjs';
 import { RUST_PUBLISH_CRATES } from './rust-crates.mjs';
+import { scratchDirectory } from './test-scratch';
 
 const script = fileURLToPath(new URL('./check-publish-targets.mjs', import.meta.url));
 const releaseWorkflow = fileURLToPath(new URL('../.github/workflows/release.yml', import.meta.url));
@@ -1344,7 +1345,7 @@ describe('release wiring', () => {
 
     test.each(['full', 'shallow'])('compares the release SHA with current main in a %s checkout', (checkout) => {
       const gitDeadline = performance.now() + SPAWN_BUDGET_MS - 5_000;
-      const directory = mkdtempSync(join(tmpdir(), 'publisher-files-'));
+      const directory = scratchDirectory('publisher-files-');
       fixtureDirectories.push(directory);
       const origin = join(directory, 'origin');
       const repo = join(directory, 'release');

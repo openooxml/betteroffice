@@ -1781,7 +1781,7 @@ fn exported_paragraphs(doc: &EditingDoc) -> (DocumentVersion, Vec<(String, Strin
                         .inlines
                         .iter()
                         .filter_map(|inline| match &inline.content {
-                            InlineKind::Text { text } => Some(text.as_str()),
+                            InlineKind::Text { text, .. } => Some(text.as_str()),
                             _ => None,
                         })
                         .collect();

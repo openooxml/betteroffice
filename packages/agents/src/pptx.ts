@@ -4,7 +4,7 @@ import { bindEngine, boundEngine } from './handle-engine';
 import { imageSize } from 'image-size';
 import { pptxBatchSchema, pptxProposalEditSchema, type PptxAgentBatch, type PptxAgentEdit, type PptxProposalEdit } from './pptx-schema';
 import { loadPptxFonts, pptxFontFaces, pptxThemeFonts, renderPptxSlide, type PptxThemeFonts } from './pptx-render';
-import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
+import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
 import { DocumentToolError, unknownMatchError, type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { initialize, integer, plainText, PrototypeDocument, textWindow, unwrap, type PrototypeOptions, type AgentProposal } from './prototype';
 
@@ -416,9 +416,9 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     return renderPptxSlide(this.handle, deck.slides.findIndex(s => s.id === slide.id) + 1, options.scale, undefined, this.themeFonts);
   }
 
-  async exportMarkdown(options?: PptxExportOptions): Promise<MarkdownExport<'pptx'>> {
+  async exportMarkdown(options?: PptxExportOptions, markdownOptions?: PptxMarkdownOptions): Promise<MarkdownExport<'pptx'>> {
     this.alive();
-    return this.handle.exportMarkdown(options);
+    return this.handle.exportMarkdown(options, markdownOptions);
   }
 
   override async render(page?: number, proposal?: string): Promise<RenderedPage> {

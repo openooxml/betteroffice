@@ -78,6 +78,7 @@ pub struct PageFlowGeometry {
     /// Whether the continuous section in force frames its text horizontally,
     /// which depends on the sections before it.
     pub(crate) continuous_horizontal_frame: bool,
+    pub(crate) document_has_notes: Option<bool>,
 }
 
 /// Current state of a page being laid out.
@@ -344,6 +345,7 @@ pub struct Paginator {
     opening_margins: Vec<PageMargins>,
     opening_columns: Vec<ColumnLayout>,
     pub(crate) continuous_horizontal_frame: bool,
+    pub(crate) document_has_notes: Option<bool>,
     pending_page_size: Option<Size>,
     pending_margins: Option<PageMargins>,
     pending_columns: Option<ColumnLayout>,
@@ -420,6 +422,7 @@ impl Paginator {
             opening_margins: Vec::new(),
             opening_columns: Vec::new(),
             continuous_horizontal_frame: false,
+            document_has_notes: None,
             pending_page_size: None,
             pending_margins: None,
             pending_columns: None,
@@ -551,6 +554,7 @@ impl Paginator {
         paginator.section_page_float_bands = geometry.section_page_float_bands.clone();
         paginator.balanced_page = geometry.balanced_region.then_some(0);
         paginator.continuous_horizontal_frame = geometry.continuous_horizontal_frame;
+        paginator.document_has_notes = geometry.document_has_notes;
         Ok(paginator)
     }
 
@@ -634,6 +638,7 @@ impl Paginator {
                 .last()
                 .is_some_and(|state| self.balanced_page == Some(state.page_index)),
             continuous_horizontal_frame: self.continuous_horizontal_frame,
+            document_has_notes: self.document_has_notes,
         }
     }
 

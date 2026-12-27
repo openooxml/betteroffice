@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { CellClipboard, clipboardMarker, newClipboardMarker, parseCellClipboardText, readCellClipboard } from './clipboard';
+import { toTsv } from '@betteroffice/xlsx';
+import { CellClipboard, clipboardMarker, newClipboardMarker, parseCellClipboardText, readCellClipboard, readCellPaste } from './clipboard';
 
 const owner = {};
 const range = { top: 0, left: 2, bottom: 0, right: 2 };
@@ -26,6 +27,92 @@ async function withClipboard(clipboard: Partial<Clipboard>, operation: () => Pro
 }
 
 describe('cell clipboard', () => {
+  function transfer(data: Record<string, string>) {
+    return { types: Object.keys(data), getData: (type: string) => data[type] ?? '' };
+  }
+
+  test('missing, empty, HTML-only and image-only data paste like empty text', async () => {
+    for (const data of [null, transfer({}), transfer({ 'text/html': '<b>value</b>' }), transfer({ 'image/png': 'image' })]) {
+      const read = await readCellPaste(data);
+      expect(read).toEqual({ text: '', html: null });
+      expect(parseCellClipboardText(read.text)).toEqual([]);
+    }
+  });
+
+  test('bounds pasted text and HTML in UTF-8 bytes', async () => {
+    const large = '€'.repeat(6 * 1024 * 1024);
+    for (const type of ['text/plain', 'text/html']) {
+      await expect(readCellPaste(transfer({ 'text/plain': text, [type]: large }))).rejects.toThrow('Clipboard exceeds the 16 MiB limit');
+    }
+  });
+
+  for (const cut of [false, true]) {
+    test(`marked ${cut ? 'cut' : 'copy'} restores only negative numbers, even after Escape and another paste`, () => {
+      const clipboard = new CellClipboard();
+      const token = clipboard.begin();
+      const numbers = ['-5', '-0.5', '-12345678901234567890', '-0'];
+      const overflow = '-' + '9'.repeat(309);
+      const strings = ["'-5", "'=1+1", '+x', '@x', '-abc', "'+1", '-1e5x', overflow];
+      const guarded = ["'-5", "'=1+1", "'+x", "'@x", "'-abc", "'+1", "'-1e5x", "'" + overflow];
+      const row = [...[...numbers, ...strings].map((input) => ({ input, isFormula: false })), cells[0][0]];
+      const tsv = ["'-5", "'-0.5", "'-12345678901234567890", "'-0", ...guarded, text].join('\t');
+      expect(toTsv([row])).toBe(tsv);
+      clipboard.capture(token, { owner, sheet: 0, cut: false, cleared: cut, cells: [row],
+        range: { ...range, left: 0, right: row.length - 1 } }, true);
+      const target = { top: 2, left: 0, bottom: 3, right: row.length - 1 };
+      const inputs = [...numbers, ...guarded];
+      const block = (row: number) => [
+        ...inputs.map((input, col) => ({ row, col, input })),
+        { row, col: inputs.length, input: text, ...(cut ? {} : { copyFrom: { row: 0, col: inputs.length } }) },
+      ];
+      for (const sheet of [0, 1]) {
+        clipboard.changed();
+        const pasted = clipboard.paste(owner, tsv, target, token.marker, sheet)!;
+        expect(pasted.edits).toEqual(cut ? block(2) : [...block(2), ...block(3)]);
+        expect([pasted.bottom, pasted.right]).toEqual([cut ? 2 : 3, target.right]);
+        clipboard.consume(pasted, true);
+        clipboard.escape();
+        expect(clipboard.paste(owner, 'outside', target, token.marker)).toBeNull();
+      }
+      expect(clipboard.paste({}, tsv, target, token.marker)).toBeNull();
+      clipboard.begin();
+      expect(clipboard.paste(owner, tsv, target, token.marker)).toBeNull();
+    });
+
+    for (const [change, input, received] of [
+      ['CRLF', 'a\r\nb', '"a\nb"'],
+      ['lone CR', 'a\rb', '"a\nb"'],
+      ['no-break space', 'a\u00A0b', 'a b'],
+      ['leading BOM', '\uFEFFabc', 'abc'],
+    ]) {
+      test(`marked ${cut ? 'cut' : 'copy'} preserves inputs and formula coordinates after a browser changes ${change}`, () => {
+        const clipboard = new CellClipboard();
+        const token = clipboard.begin();
+        clipboard.capture(token, { owner, sheet: 0, cut, range: { ...range, left: 1 },
+          cells: [[{ input, isFormula: false }, cells[0][0]]] }, true);
+        const paste = clipboard.paste(owner, `${received}\t${text}`, { top: 4, left: 5, bottom: 4, right: 5 }, token.marker);
+        expect(paste?.cut).toBe(cut);
+        expect(paste?.edits).toEqual([
+          { row: 4, col: 5, input },
+          { row: 4, col: 6, input: text, copyFrom: { row: 0, col: 2 } },
+        ]);
+      });
+    }
+
+    test(`event and async reads recognize the same ${cut ? 'cut' : 'copy'} marker`, async () => {
+      const { clipboard, html } = captured(cut);
+      const data = transfer({ 'text/plain': text, 'text/html': html });
+      const item = { types: data.types, getType: async () => new Blob([html]) } as unknown as ClipboardItem;
+      await withClipboard({ readText: async () => text, read: async () => [item] }, async () => {
+        const event = await readCellPaste(data);
+        const asyncRead = await readCellClipboard();
+        const paste = clipboard.paste(owner, event.text, range, event.html);
+        expect(paste?.cut).toBe(cut);
+        expect(paste).toEqual(clipboard.paste(owner, asyncRead.text, range, asyncRead.html));
+      });
+    });
+  }
+
   test('copy retains source coordinates and tiles per destination cell', () => {
     const { paste } = captured();
     expect(paste({ top: 2, left: 2, bottom: 3, right: 3 })?.edits).toEqual([
@@ -70,8 +157,18 @@ describe('cell clipboard', () => {
 
   test('external text and replaced workbooks do not use internal copy metadata', () => {
     const { clipboard, html } = captured();
-    expect(clipboard.paste(owner, '=B1', range, html)).toBeNull();
+    for (const changed of ['=B1+$B$1', `${text} `, `${text}\r\nmore`]) {
+      expect(clipboard.paste(owner, changed, range, html)).toBeNull();
+    }
     expect(clipboard.paste({}, text, range, html)).toBeNull();
+  });
+
+  test('a marked paste stays external when a space replaces a tab', () => {
+    const clipboard = new CellClipboard();
+    const token = clipboard.begin();
+    clipboard.capture(token, { owner, sheet: 0, cut: false, range: { ...range, right: 3 },
+      cells: [[cells[0][0], { input: 'value', isFormula: false }]] }, true);
+    expect(clipboard.paste(owner, text + ' value', range, token.marker)).toBeNull();
   });
 
   test('an edit cancels a captured cut and a cut whose clipboard write is pending', () => {

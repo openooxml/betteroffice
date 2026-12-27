@@ -147,7 +147,8 @@ for session discovery, version-checked fills, and supported control types.
 
 ## Compare documents
 
-`compareDocx` compares two DOCX files and returns tracked text changes or diagnostics.
+`compareDocx` compares two DOCX files and returns tracked changes to body text and supported
+run formatting, or diagnostics if comparison is refused.
 See [DOCX comparison](https://docs.betteroffice.dev/docs/javascript#compare-docx-files-into-tracked-changes)
 for supported inputs, attribution, and refusal behavior.
 

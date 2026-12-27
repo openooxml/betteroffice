@@ -130,11 +130,7 @@ export function refusalCases(): Array<[Uint8Array, Uint8Array, DocxCompareDiagno
       fixture({ body: p(run('Keep '), run('new', '<w:shd w:val="pct20" w:color="auto" w:fill="FFFF00"/>')) }),
       'unsupported-formatting',
     ],
-    [
-      fixture({ body: text('the cat sat') }),
-      fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),
-      'formatting-change',
-    ],
+    [fixture({ body: text('One') }), fixture({ body: p('<w:pPr><w:keepNext/></w:pPr>', run('One')) }), 'formatting-change'],
   ];
 }
 
@@ -151,6 +147,10 @@ export const BOLD_CHAIN_OPTIONS: DocxCompareOptions = { author: 'QA', date: '202
 
 /** Pairs that compare into a redline. */
 export const redlines = {
+  sharedFormatting: (): ComparePair => [
+    fixture({ body: text('the cat sat') }),
+    fixture({ body: p(run('the '), run('car', '<w:b/><w:bCs/>'), run(' sat')) }),
+  ],
   properties: (field = ''): ComparePair => {
     const input = (word: string, title: string, creator: string) => {
       const parts = fixtureParts({ body: field + text(`${word} words`) });

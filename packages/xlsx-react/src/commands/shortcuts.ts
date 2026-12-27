@@ -38,11 +38,11 @@ type XlsxNullArgsCommandId = {
 export type XlsxShortcutId = XlsxNullArgsCommandId | XlsxPluginCommandId;
 
 /**
- * Host changes to the editor's shortcuts. An omitted id keeps its default; chords replace all of
- * its defaults; `null` disables it and leaves the keystroke to the host or browser. A chord taken
- * from another command's default wins over it. `cut`, `copy`, `paste` and `pastePlainText` read
- * and write the clipboard with the async Clipboard API, which browsers may gate behind a prompt.
- * Navigation and editing keys of the grid, and select all, cannot be bound.
+ * Omitted ids keep their defaults. Chords replace all defaults for an id and override other
+ * commands' defaults. `null` leaves the keys to the host or browser. Grid navigation, editing
+ * and select all cannot be bound. In the default editor, Ctrl/Cmd+V uses the browser's paste
+ * event without a prompt. Other `paste` chords and `pastePlainText` read via the async Clipboard
+ * API. `cut` and `copy` write via the same API.
  * @experimental
  */
 export type XlsxShortcuts = Readonly<Partial<Record<XlsxShortcutId, ShortcutBinding>>>;

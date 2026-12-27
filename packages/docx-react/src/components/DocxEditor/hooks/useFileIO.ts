@@ -1,4 +1,5 @@
 import { useCallback, useRef } from 'react';
+import { toast } from 'sonner';
 import type { Comment } from '@betteroffice/docx/types/content';
 import { readDocxFileFromInput, type DocxInput } from '@betteroffice/docx/utils';
 import {
@@ -16,6 +17,7 @@ import {
 } from '@betteroffice/docx/layout/render';
 import type { PagedEditorRef } from '../PagedEditor';
 import { flushedSession } from '../editorBatches';
+import { oversizedPicture } from '../internals/pictureSize';
 import {
   awaitWorkerOpenReplica,
   requestWorkerOpenReplica,
@@ -158,6 +160,7 @@ export interface DocxPrintJob {
  */
 export function useFileIO({
   pagedEditorRef,
+  shared = false,
   experimentalWorkerOpen = false,
   viewerSession,
   resolveImage,
@@ -176,6 +179,7 @@ export function useFileIO({
   focusActiveEditor,
 }: {
   pagedEditorRef: React.RefObject<PagedEditorRef | null>;
+  shared?: boolean;
   experimentalWorkerOpen?: boolean;
   viewerSession?: boolean;
   resolveImage: ImageResolver;
@@ -386,6 +390,10 @@ export function useFileIO({
       reader.onload = () => {
         const dataUrl = reader.result;
         if (typeof dataUrl !== 'string') return;
+        if (shared && oversizedPicture(dataUrl)) {
+          toast(t('commands.reasons.commandFailed'));
+          return;
+        }
         const image = new Image();
         image.onload = () => {
           let width = image.naturalWidth;
@@ -424,7 +432,7 @@ export function useFileIO({
       reader.onerror = () => onError?.(reader.error ?? new Error('Failed to read image'));
       reader.readAsDataURL(file);
     },
-    [focusActiveEditor, onError, pagedEditorRef]
+    [focusActiveEditor, onError, pagedEditorRef, shared, t]
   );
 
   return {

@@ -27,6 +27,7 @@
     "session.ts",
     "session.test.ts",
     "collaboration/createRoomTransport.ts",
+    "collaboration/createRoomTransport.test.ts",
     "collaboration/types.ts"
   ]
 }

@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use crate::column_balancing::section_has_own_page_break;
 use crate::footnotes::{
     AnchorPages, NoteContent, NoteKind, NoteRefLocation, NoteSeparatorHeights, OrderedMap,
     collect_note_refs, content_map, map_note_anchors_to_pages, note_item,
@@ -252,7 +253,7 @@ pub fn flow_endnotes(
         .map(|(index, _)| index)
         .collect();
     let document_end = match section_ends.last() {
-        Some(&last) if last + 1 == measured.len() => last,
+        Some(&i) if i + 1 == measured.len() && !section_has_own_page_break(measured, i) => i,
         _ => measured.len(),
     };
 
@@ -331,11 +332,9 @@ pub fn flow_endnotes(
             continue;
         }
         let at = match section {
-            Some(section) => section_ends
-                .get(section)
-                .copied()
-                .unwrap_or(document_end)
-                .min(document_end),
+            Some(section) => section_ends.get(section).map_or(document_end, |&index| {
+                index - usize::from(section_has_own_page_break(measured, index))
+            }),
             None => document_end,
         };
         insertions.push((at, blocks));

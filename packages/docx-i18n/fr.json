@@ -571,7 +571,8 @@
     "addComment": "Commenter",
     "resizeImage": "Redimensionner l’image",
     "moveImage": "Déplacer l’image",
-    "columnWidth": "Largeur de colonne"
+    "columnWidth": "Largeur de colonne",
+    "updatePageNumbers": "Mettre à jour les numéros de page"
   },
   "documentOutline": {
     "ariaLabel": "Plan du document",

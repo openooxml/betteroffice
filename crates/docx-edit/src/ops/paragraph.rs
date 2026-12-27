@@ -106,7 +106,7 @@ const INHERITED_PARA_ATTRS: [&str; 11] = [
 ];
 
 const BORDERS: &str = "borders";
-const TABS: &str = "tabs";
+pub(super) const TABS: &str = "tabs";
 const INDENT_LEFT: &str = "indentLeft";
 const DEFAULT_TEXT_FORMATTING: &str = "defaultTextFormatting";
 
@@ -205,43 +205,48 @@ fn all_targets<T: ReadTxn>(txn: &T) -> Vec<TargetPara> {
     let Some(stories) = txn.get_map(crate::STORIES) else {
         return Vec::new();
     };
-    let mut story_ids: Vec<String> = crate::live_stories(&stories, txn)
-        .map(|(id, _)| id.to_owned())
+    let mut story_ids: Vec<&str> = crate::live_stories(&stories, txn)
+        .map(|(id, _)| id)
         .collect();
-    story_ids.sort();
-    let mut result = Vec::new();
-    for story_id in story_ids {
-        let Some(Out::YText(story)) = stories.get(txn, &story_id) else {
-            continue;
-        };
-        let pilcrow_maps: HashMap<u32, MapRef> = crate::pilcrows(&story, txn).into_iter().collect();
-        for bounds in para_bounds(&story, txn) {
-            if let Some(map) = pilcrow_maps.get(&bounds.pilcrow) {
-                result.push(TargetPara {
-                    story_id: story_id.clone(),
-                    story: story.clone(),
-                    bounds,
-                    map: map.clone(),
-                });
-            }
-        }
-    }
-    result
+    story_ids.sort_unstable();
+    story_ids
+        .into_iter()
+        .flat_map(|story_id| story_targets(txn, story_id))
+        .collect()
+}
+
+/// The paragraphs of the live story `story_id`, in order.
+fn story_targets<T: ReadTxn>(txn: &T, story_id: &str) -> Vec<TargetPara> {
+    let Some(story) = crate::story_text(txn, story_id) else {
+        return Vec::new();
+    };
+    let mut pilcrow_maps: HashMap<u32, MapRef> = crate::pilcrows(&story, txn).into_iter().collect();
+    para_bounds(&story, txn)
+        .into_iter()
+        .filter_map(|bounds| {
+            let map = pilcrow_maps.remove(&bounds.pilcrow)?;
+            Some(TargetPara {
+                story_id: story_id.to_owned(),
+                story: story.clone(),
+                bounds,
+                map,
+            })
+        })
+        .collect()
 }
 
 /// Resolves a selector to pilcrow targets, validating BEFORE any mutation.
 fn resolve_selector<T: ReadTxn>(txn: &T, selector: &ParaSelector) -> OpResult<Vec<TargetPara>> {
-    let all = all_targets(txn);
     match selector {
         ParaSelector::One(id) => {
-            let target = all
+            let target = all_targets(txn)
                 .into_iter()
                 .find(|target| target.bounds.para_id == *id)
                 .ok_or_else(|| crate::empty_cells::unknown_paragraph(txn, id))?;
             Ok(vec![target])
         }
         ParaSelector::Many(ids) => {
-            let mut by_id: HashMap<String, TargetPara> = all
+            let mut by_id: HashMap<String, TargetPara> = all_targets(txn)
                 .into_iter()
                 .map(|target| (target.bounds.para_id.clone(), target))
                 .collect();
@@ -260,14 +265,10 @@ fn resolve_selector<T: ReadTxn>(txn: &T, selector: &ParaSelector) -> OpResult<Ve
                     end: range.end,
                 });
             }
-            let targets: Vec<TargetPara> = all
-                .into_iter()
-                .filter(|target| {
-                    target.story_id == range.story
-                        && target.bounds.start <= range.end
-                        && target.bounds.pilcrow >= range.start
-                })
-                .collect();
+            let mut targets = story_targets(txn, &range.story);
+            targets.retain(|target| {
+                target.bounds.start <= range.end && target.bounds.pilcrow >= range.start
+            });
             if targets.is_empty() {
                 return Err(match story_ref(txn, &range.story) {
                     Err(error @ crate::EditError::CellHasNoStory(_)) => error.into(),
@@ -632,9 +633,16 @@ impl EditingDoc {
                 }
             } else {
                 let (donor_id, mut donor_props) = capture_pilcrow(&boundary.map, &txn);
-                donor_props.retain(|(key, _)| !matches!(key.as_str(), PPR_INS | PPR_DEL));
+                let mark_revisions = [PPR_INS, PPR_DEL];
+                donor_props.retain(|(key, _)| !mark_revisions.contains(&key.as_str()));
                 story.remove_range(&mut txn, pilcrow_index, 1);
-                adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+                adopt_pilcrow(
+                    &mut txn,
+                    &survivor.map,
+                    &donor_id,
+                    &donor_props,
+                    &mark_revisions,
+                );
                 if let Some(carry) = carry {
                     carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
                 }
@@ -651,7 +659,7 @@ impl EditingDoc {
         } else if !needs_boundary {
             let (donor_id, donor_props) = capture_pilcrow(&boundary.map, &txn);
             story.remove_range(&mut txn, pilcrow_index, 1);
-            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props);
+            adopt_pilcrow(&mut txn, &survivor.map, &donor_id, &donor_props, &[]);
             if let Some(carry) = carry {
                 carry.removed(&mut txn, pilcrow_index, pilcrow_index + 1);
             }
@@ -816,6 +824,9 @@ impl EditingDoc {
                 }
             }
             apply_para_delta(&mut txn, &target.map, delta);
+            if delta.tabs != Patch::Keep {
+                self.clear_style_tab_stops(&mut txn, target, &previous);
+            }
             let current = paragraph_formatting(&target.map, &txn);
             if previous != current {
                 identity::promote(self, &mut txn, &target.map);
@@ -851,17 +862,16 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let targets = resolve_selector(&txn, selector)?;
         for target in &targets {
+            let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
             stops.retain(|existing| existing_pos(existing) != Some(stop.pos));
             stops.push(stop.to_any());
-            stops.sort_by(|a, b| {
-                existing_pos(a)
-                    .unwrap_or(f64::MAX)
-                    .total_cmp(&existing_pos(b).unwrap_or(f64::MAX))
-            });
+            sort_tab_stops(&mut stops);
             target
                 .map
                 .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
+            sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
+            self.clear_style_tab_stops(&mut txn, target, &previous);
         }
         Ok(Receipt::default())
     }
@@ -877,6 +887,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let targets = resolve_selector(&txn, selector)?;
         for target in &targets {
+            let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
             stops.retain(|existing| existing_pos(existing) != Some(pos));
             if stops.is_empty() {
@@ -886,8 +897,60 @@ impl EditingDoc {
                     .map
                     .insert(&mut txn, TABS, Any::Array(Arc::from(stops)));
             }
+            sync_original_formatting(&mut txn, &target.map, &[TABS], &[]);
+            self.clear_style_tab_stops(&mut txn, target, &previous);
         }
         Ok(Receipt::default())
+    }
+
+    /// Saves each tab stop of the paragraph's style that `previous` had and the paragraph no
+    /// longer has as cleared: without that entry the style brings the stop back.
+    fn clear_style_tab_stops(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        target: &TargetPara,
+        previous: &HashMap<String, Any>,
+    ) {
+        let Some(Out::Any(Any::Map(original))) = target.map.get(txn, "_originalFormatting") else {
+            return;
+        };
+        let mut stops = read_tab_stops(&target.map, txn);
+        let mut gone = tab_stop_positions(previous.get(TABS));
+        if let Some(Any::Map(saved)) = previous.get("_originalFormatting") {
+            gone.extend(tab_stop_positions(saved.get(TABS)));
+        }
+        gone.retain(|pos| !stops.iter().any(|stop| existing_pos(stop) == Some(*pos)));
+        let Some(source) = self.source_metadata().filter(|_| !gone.is_empty()) else {
+            return;
+        };
+        let style = match target.map.get(txn, "pStyle") {
+            Some(Out::Any(Any::String(style))) => Some(style),
+            _ => None,
+        };
+        let styled = source
+            .story_styles(&target.story_id)
+            .paragraph_defaults(style.as_deref(), None)
+            .remove(TABS)
+            .and_then(|tabs| crate::seed::any_from_value(tabs).ok());
+        let mut cleared = tab_stop_positions(styled.as_ref());
+        cleared.retain(|pos| gone.contains(pos));
+        if cleared.is_empty() {
+            return;
+        }
+        stops.extend(cleared.into_iter().map(|pos| {
+            TabStop {
+                pos,
+                alignment: "clear".to_owned(),
+                leader: None,
+            }
+            .to_any()
+        }));
+        sort_tab_stops(&mut stops);
+        let mut original = (*original).clone();
+        original.insert(TABS.to_owned(), Any::Array(Arc::from(stops)));
+        target
+            .map
+            .insert(txn, "_originalFormatting", Any::Map(Arc::new(original)));
     }
 
     /// Increases `indentLeft` by `step` twips, defaulting to
@@ -2128,8 +2191,11 @@ pub(crate) fn plan_paragraph_style<T: ReadTxn>(
         if chunk.start < node_start || chunk.end() > pilcrow {
             continue;
         }
-        let field_formatting = field_run_formatting(chunk, txn);
-        let formats_run = matches!(chunk.kind, ChunkKind::Text(_))
+        let text = chunk.is_run_text(txn);
+        let field_formatting = (direct_numbering || !text)
+            .then(|| field_run_formatting(chunk, txn))
+            .flatten();
+        let formats_run = text
             || field_formatting.is_some()
             || (direct_numbering && is_note_reference(chunk, txn));
         if !formats_run {
@@ -2497,11 +2563,15 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
         );
     }
     apply(txn, map, "bidi", &delta.bidi, |v| Any::Bool(*v));
+    let stops = map.get(txn, TABS);
     apply(txn, map, TABS, &delta.tabs, |stops| {
         Any::Array(Arc::from(
             stops.iter().map(TabStop::to_any).collect::<Vec<_>>(),
         ))
     });
+    if map.get(txn, TABS) != stops {
+        sync_original_formatting(txn, map, &[TABS], &[]);
+    }
     apply(
         txn,
         map,
@@ -2541,7 +2611,7 @@ fn list_keys(txn: &TransactionMut<'_>, map: &MapRef) -> BTreeMap<String, Any> {
 
 /// Mirrors the current values of `keys` into the pilcrow's `_originalFormatting`, the direct
 /// formatting a save writes, and drops `dropped` from it.
-fn sync_original_formatting(
+pub(super) fn sync_original_formatting(
     txn: &mut TransactionMut<'_>,
     map: &MapRef,
     keys: &[&str],
@@ -2627,6 +2697,21 @@ fn read_tab_stops<T: ReadTxn>(map: &MapRef, txn: &T) -> Vec<Any> {
                 Any::Map(Arc::new(values))
             })
             .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn sort_tab_stops(stops: &mut [Any]) {
+    stops.sort_by(|a, b| {
+        existing_pos(a)
+            .unwrap_or(f64::MAX)
+            .total_cmp(&existing_pos(b).unwrap_or(f64::MAX))
+    });
+}
+
+fn tab_stop_positions(tabs: Option<&Any>) -> Vec<f64> {
+    match tabs {
+        Some(Any::Array(stops)) => stops.iter().filter_map(existing_pos).collect(),
         _ => Vec::new(),
     }
 }
@@ -3218,5 +3303,67 @@ mod tests {
             assert_eq!(runs[1].0, "follow");
             assert_eq!(runs[1].1.get("italicCs"), None);
         }
+    }
+
+    #[test]
+    fn tab_stop_edits_keep_a_removed_stop_of_the_style_cleared_in_the_save() {
+        let stop = |pos| TabStop {
+            pos,
+            alignment: "left".to_owned(),
+            leader: None,
+        };
+        let bytes = crate::seed::fixture::Package::new(
+            r#"<w:p><w:pPr><w:pStyle w:val="Stops"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"#,
+        )
+        .styles(concat!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:style w:type="paragraph" w:styleId="Stops"><w:name w:val="Stops"/><w:pPr><w:tabs>"#,
+            r#"<w:tab w:val="left" w:pos="720"/><w:tab w:val="left" w:pos="1440"/>"#,
+            "</w:tabs></w:pPr></w:style></w:styles>",
+        ))
+        .bytes();
+        let doc = EditingDoc::new(74108);
+        seed_from_docx(&doc, &bytes).unwrap();
+        let paragraph = || doc.paragraphs("body").unwrap().remove(0);
+        let selector = ParaSelector::One(paragraph().para_id);
+        let ctx = EditCtx::local("Ann", "2026-01-01T00:00:00Z");
+        let saved = || {
+            let properties = paragraph().properties;
+            assert!(!properties.contains_key(PPR_CHANGE), "{properties:?}");
+            let Some(Any::Map(original)) = properties.get("_originalFormatting") else {
+                panic!("expected the formatting of the file: {properties:?}");
+            };
+            let Some(Any::Array(stops)) = original.get(TABS) else {
+                return Vec::new();
+            };
+            let entry = |stop: &Any| match stop {
+                Any::Map(stop) => (
+                    existing_pos(&Any::Map(stop.clone())),
+                    stop.get("alignment").cloned(),
+                ),
+                _ => panic!("expected a tab stop: {stop:?}"),
+            };
+            stops.iter().map(entry).collect::<Vec<_>>()
+        };
+        let entry = |pos, alignment: &str| (Some(pos), Some(Any::from(alignment)));
+
+        let unchanged = ParaAttrDelta {
+            tabs: Patch::Set(vec![stop(720.0), stop(1440.0)]),
+            ..Default::default()
+        };
+        doc.set_paragraph_attrs(&ctx.clone().suggesting(), &selector, &unchanged)
+            .unwrap();
+        assert_eq!(saved(), []);
+
+        doc.remove_tab_stop(&ctx, &selector, 720.0).unwrap();
+        doc.add_tab_stop(&ctx, &selector, &stop(2160.0)).unwrap();
+        assert_eq!(
+            saved(),
+            [
+                entry(720.0, "clear"),
+                entry(1440.0, "left"),
+                entry(2160.0, "left")
+            ]
+        );
     }
 }

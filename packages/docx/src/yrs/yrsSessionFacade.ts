@@ -1692,9 +1692,9 @@ export function wrapSession(
       JSON.parse(
         session.export_structured_json(JSON.stringify(options))
       ) as DocxExportResult<DocxStructuredContent>,
-    exportMarkdown: (options) =>
+    exportMarkdown: (options, markdownOptions = {}) =>
       JSON.parse(
-        session.export_markdown_json(JSON.stringify(options))
+        session.export_markdown_json(JSON.stringify(options), JSON.stringify(markdownOptions))
       ) as DocxExportResult<DocxMarkdownContent>,
     exportStructuredWithPages: (options) =>
       JSON.parse(

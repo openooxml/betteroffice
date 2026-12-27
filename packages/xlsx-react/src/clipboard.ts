@@ -6,10 +6,21 @@ const MAX_CLIPBOARD_CELLS = 100_000;
 const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
 
 type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean }[][];
-type Capture = { owner: object; sheet: number; range: CellRange; cells: ClipboardCells; cut: boolean };
+type Capture = { owner: object; sheet: number; range: CellRange; cells: ClipboardCells; cut: boolean; cleared?: boolean };
 type Token = { revision: number; cancellation: number; escapes: number; marker: string };
 export type CellCapture = Capture & { text: string; marker: string };
 export type CellPaste = Capture & { edits: CellInputEdit[]; bottom: number; right: number };
+
+// Firefox returns CRLF and CR as LF, WebKit returns no-break spaces as spaces,
+// and all browsers drop a leading byte order mark.
+function normalizeClipboardText(text: string): string {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ');
+}
+
+function pasteInput(cell: ClipboardCells[number][number] | undefined, input: string): string {
+  return cell && !cell.isFormula && /^-\d+(\.\d+)?$/.test(cell.input) && Number.isFinite(Number(cell.input))
+    ? cell.input : input;
+}
 
 export class CellClipboard {
   pending: Promise<unknown> = Promise.resolve();
@@ -63,11 +74,23 @@ export class CellClipboard {
     owner: object, text: string, target: CellRange, html?: string | null, sheet?: number, accepted?: CellCapture | null
   ): CellPaste | null {
     const matches = (capture: CellCapture | null | undefined): capture is CellCapture => Boolean(capture &&
-      capture.owner === owner && capture.text === text && capture.marker && html?.includes(capture.marker));
+      capture.owner === owner && capture.marker && html?.includes(capture.marker) &&
+      (capture.text === text || normalizeClipboardText(capture.text) === normalizeClipboardText(text)));
     const source = [accepted?.cut ? null : accepted, this.captured].find(matches);
     if (!source) {
       this.cancelCut();
       return null;
+    }
+    if (source.cleared) {
+      const inputs = parseCellClipboardText(text);
+      const edits: CellInputEdit[] = [];
+      let right = target.left;
+      inputs.forEach((row, dr) => {
+        right = Math.max(right, target.left + row.length - 1);
+        row.forEach((input, dc) => edits.push({ row: target.top + dr, col: target.left + dc,
+          input: pasteInput(source.cells[dr]?.[dc], input) }));
+      });
+      return { ...source, edits, bottom: target.top + Math.max(0, inputs.length - 1), right };
     }
     if (source.cut && sheet !== undefined && source.sheet !== sheet) {
       this.cancelCut();
@@ -81,15 +104,16 @@ export class CellClipboard {
     const height = source.cut ? rows : Math.max(rows, target.bottom - target.top + 1);
     const width = source.cut ? cols : Math.max(cols, target.right - target.left + 1);
     if (height * width > MAX_CLIPBOARD_CELLS) throw new WorkerInputRefusal('Paste exceeds the 100000-cell limit');
-    const inputs = parseCellClipboardText(text);
+    const inputs = parseCellClipboardText(source.text);
     const edits: CellInputEdit[] = [];
     for (let dr = 0; dr < height; dr++) {
       for (let dc = 0; dc < width; dc++) {
         const row = dr % rows;
         const col = dc % cols;
-        const input = inputs[row]?.[col] ?? '';
+        const cell = source.cells[row]?.[col];
+        const input = pasteInput(cell, inputs[row]?.[col] ?? '');
         edits.push({ row: target.top + dr, col: target.left + dc, input,
-          ...(source.cells[row]?.[col]?.isFormula ? {
+          ...(cell?.isFormula ? {
             copyFrom: { row: source.range.top + row, col: source.range.left + col },
           } : {}),
         });
@@ -145,6 +169,13 @@ export function parseCellClipboardText(text: string): string[][] {
     throw new WorkerInputRefusal('Paste exceeds the 100000-cell limit');
   }
   return rows;
+}
+
+export async function readCellPaste(data: Pick<DataTransfer, 'types' | 'getData'> | null) {
+  const text = validateClipboardText(data?.getData('text/plain') ?? '');
+  const html = data?.types.includes('text/plain') && data.types.includes('text/html')
+    ? validateClipboardText(data.getData('text/html')) : null;
+  return { text, html };
 }
 
 export async function readCellClipboard(): Promise<{ text: string; html?: string | null }> {

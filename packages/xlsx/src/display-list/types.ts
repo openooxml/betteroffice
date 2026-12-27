@@ -315,6 +315,7 @@ export type ChartA11yAttrs = ChartRegion;
  * hit-test and a11y builders treat its absence as "no addressable cells".
  */
 export interface DisplayList {
+  numberDecimal?: string;
   width: number;
   height: number;
   commands: DrawCmd[];

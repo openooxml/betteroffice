@@ -65,11 +65,33 @@ function docSaveWarnings(doc: object): SaveWarning[] {
   const fn = (doc as { saveWarningsJson?: () => string }).saveWarningsJson;
   return typeof fn === 'function' ? (JSON.parse(fn.call(doc)) as SaveWarning[]) : [];
 }
+
+export interface FormatConventions {
+  decimal: string;
+  group: string;
+  dates?: DateConventions;
+}
+
+/** Excel format codes and calendar names, starting with January and Sunday. */
+export interface DateConventions {
+  language: string;
+  shortDate: string;
+  longDate: string;
+  time: string;
+  months?: string[];
+  /** Month names beside a day, such as `grudnia`, where they differ from `months`. */
+  monthsGenitive?: string[];
+  monthsShort?: string[];
+  weekdays?: string[];
+  weekdaysShort?: string[];
+}
+
 /**
  * A scrolled window into a sheet. `x`/`y` are content-pixel offsets into the
  * non-frozen body. Mirrors the Rust `Viewport`.
  */
 export interface Viewport {
+  formatConventions?: FormatConventions;
   x: number;
   y: number;
   width: number;
@@ -629,7 +651,7 @@ export interface WorkbookHandle extends CollaborationReplica {
    * recalc its transitive dependents. one undo step; moved dependents come back
    * in `EditResult.changed`.
    */
-  editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult;
+  editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & { formatConventions?: FormatConventions }): EditResult;
   /** `editCell` with the facade's stage timings attached. */
   editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult;
   /** apply a batch of inputs (paste path) as one undo step; dependents recalc. */
@@ -674,8 +696,8 @@ export interface WorkbookHandle extends CollaborationReplica {
   /** Absolute sheet rectangle in unzoomed pixels. */
   cellRect(sheet: number, row: number, col: number): Rect;
   selectionData(sheet: number, row: number, col: number, direction?: Direction | 'usedRange' | 'rowEnd' | 'merge'): SelectionData;
-  /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). */
-  rangeCells(sheet: number, range: string): CellEdit[][];
+  /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+  rangeCells(sheet: number, range: string, formatConventions?: FormatConventions): CellEdit[][];
   patchRangeStyle(sheet: number, range: string, patch: RangeStylePatch, options?: XlsxWriteOptions): EditResult;
   setNumberFormat(sheet: number, range: string, format: NumberFormatMutation, options?: XlsxWriteOptions): EditResult;
   selectionFormatting(sheet: number, range: string): SelectionFormatting;
@@ -739,7 +761,7 @@ export interface WorkbookHandle extends CollaborationReplica {
   listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
   /** Cells with the version they were read at; empty `ranges` reads the sheet catalog. */
   readCells(request: XlsxReadRequest): XlsxReadResult;
-  /** Literal search over display text, one match per cell; ignores case unless `matchCase`. */
+  /** Literal search over formatted text, one match per cell; ignores case unless `matchCase`. */
   findText(request: XlsxFindRequest): XlsxFindResult;
   /** Resolves, stages and rehearses a batch like `applyEdits`, changing nothing. */
   validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -754,7 +776,7 @@ export interface WorkbookHandle extends CollaborationReplica {
    * flushed or published. Options it cannot honor refuse; malformed ones throw.
    */
   exportStructured(options?: XlsxExportOptions): XlsxExportResult<XlsxStructuredContent>;
-  /** {@link WorkbookHandle.exportStructured} rendered as Markdown from the same read. */
+  /** {@link WorkbookHandle.exportStructured} as Markdown; `maxBytes` then counts the Markdown. */
   exportMarkdown(
     options?: XlsxExportOptions,
     markdownOptions?: XlsxMarkdownOptions
@@ -1280,9 +1302,9 @@ function wrapWorkbookDocument(
     setActiveSheet(index: number): void {
       mutatingWasmCall(() => doc.setActiveSheet(index));
     },
-    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult {
+    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & { formatConventions?: FormatConventions }): EditResult {
       return parseJson(() => doc.editCellJson(JSON.stringify({
-        sheet, row, col, input, protectedSheets: options?.protectedSheets,
+        sheet, row, col, input, protectedSheets: options?.protectedSheets, formatConventions: options?.formatConventions,
       })), true);
     },
     editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult {
@@ -1371,9 +1393,9 @@ function wrapWorkbookDocument(
     cellRect(sheet: number, row: number, col: number): Rect {
       return parseJson(() => doc.cellRectJson(JSON.stringify({ sheet, row, col })));
     },
-    rangeCells(sheet: number, range: string): CellEdit[][] {
+    rangeCells(sheet: number, range: string, formatConventions?: FormatConventions): CellEdit[][] {
       const parsed = parseJson<{ cells: CellEdit[][] }>(() =>
-        doc.rangeCellsJson(JSON.stringify({ sheet, range }))
+        doc.rangeCellsJson(JSON.stringify({ sheet, range, formatConventions }))
       );
       return parsed.cells;
     },
@@ -1776,7 +1798,7 @@ export async function exportXlsxStructured(
   return exported(() => exportXlsxStructuredJson(bytes, JSON.stringify(options)));
 }
 
-/** {@link exportXlsxStructured} rendered as Markdown. */
+/** {@link exportXlsxStructured} as Markdown; `maxBytes` then counts the Markdown. */
 export async function exportXlsxMarkdown(
   bytes: Uint8Array,
   options: XlsxExportOptions = {},

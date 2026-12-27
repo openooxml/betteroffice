@@ -16,6 +16,7 @@ export type {
   PptxLegacyEditorProps,
   PptxWorkerViewerApi,
   PptxWorkerViewerProps,
+  PptxLink,
   PptxPointPosition,
   PptxTextSelection,
   PptxTextSelectionTarget,

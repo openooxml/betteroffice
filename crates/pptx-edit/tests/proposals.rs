@@ -70,6 +70,9 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
                 geometry: "roundRect".into(),
                 rect,
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();
@@ -117,6 +120,11 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
             shape_id: added.shape_id.clone(),
             adjustments: BTreeMap::from([("adj".into(), 0.2)]),
         },
+        ProposalEdit::SetShapeRotation {
+            slide_id: first.id.clone(),
+            shape_id: added.shape_id.clone(),
+            degrees: -30.0,
+        },
         ProposalEdit::SetSlideNotes {
             slide_id: first.id.clone(),
             text: "Review the metric card".into(),
@@ -140,6 +148,7 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
     assert_eq!(shape.resolved_fill_color.as_deref(), Some("#CCDDFF"));
     assert_eq!(shape.resolved_outline_color.as_deref(), Some("#2255AA"));
     assert_eq!(shape.adjust_values.get("adj"), Some(&0.2));
+    assert_eq!(shape.rotation_deg, 330.0);
 }
 
 #[test]
@@ -339,6 +348,7 @@ fn inline_diff_preserves_context_utf16_offsets_and_never_enters_the_document() {
                     font_size_pt: Some(24.0),
                     ..Default::default()
                 },
+                text_anchor: None,
                 autofit: None,
                 text_insets: None,
             },
@@ -1224,6 +1234,9 @@ fn created_shape_refs_do_not_capture_unrelated_live_shapes() {
                     height: 100000,
                 },
                 fill: None,
+                text: None,
+                style: None,
+                text_anchor: None,
             },
         )
         .unwrap();

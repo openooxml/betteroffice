@@ -32,7 +32,7 @@
 //! revisions (`pPrChange`) resolve alongside them: accepting drops the record,
 //! rejecting restores the properties it captured.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use yrs::types::Attrs;
@@ -41,6 +41,7 @@ use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, Transactio
 
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
+use crate::ops::paragraph::{TABS, sync_original_formatting};
 use crate::ops::table::resolve_table_row_revisions;
 use crate::ops::{
     After, Chunk, ChunkKind, inherit_block_revisions, is_move_pair, remove_units, snapshot,
@@ -213,10 +214,7 @@ fn resolve_run_property_changes(
     patch
 }
 
-fn property_map<'a>(
-    change: &'a Any,
-    key: &str,
-) -> Option<&'a std::collections::HashMap<String, Any>> {
+fn property_map<'a>(change: &'a Any, key: &str) -> Option<&'a HashMap<String, Any>> {
     let Any::Map(change) = change else {
         return None;
     };
@@ -266,6 +264,13 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
                 map.insert(txn, key.clone(), value.clone());
             }
         }
+    }
+    // A change read from a file does not hold the direct formatting that a save starts from.
+    let holds = |formatting: Option<&HashMap<String, Any>>, key: &str| {
+        formatting.is_some_and(|formatting| formatting.contains_key(key))
+    };
+    if !holds(previous, "_originalFormatting") && (holds(previous, TABS) || holds(current, TABS)) {
+        sync_original_formatting(txn, map, &[TABS], &[]);
     }
 }
 
@@ -679,12 +684,11 @@ impl EditingDoc {
                         .collect()
                 };
                 let original = revision_id.parse::<u32>().ok().and_then(|id| {
-                    self.saved_revision_ids
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .filter(|(version, _)| *version == self.version())
-                        .and_then(|(_, ids)| ids.get(&id).cloned())
+                    let saved = self.saved_revision_ids.lock().unwrap();
+                    if saved.held_version.as_ref()? != &self.version() {
+                        return None;
+                    }
+                    saved.ledger.get(&id)?.clone()
                 });
                 if original.is_some()
                     && stories

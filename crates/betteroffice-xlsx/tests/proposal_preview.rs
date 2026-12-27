@@ -50,6 +50,25 @@ fn propose(workbook: &mut Workbook) -> String {
         .id
 }
 
+#[test]
+fn preview_keeps_the_address_as_it_was_proposed() {
+    let mut workbook = workbook(false);
+    let request = ProposalRequest {
+        agent_id: "agent".into(),
+        note: None,
+        edits: vec![ProposalEditInput {
+            sheet: SheetId(0),
+            cell: cell("$A$1"),
+            input: "5".into(),
+            number_format: None,
+        }],
+    };
+    let id = workbook.propose(request, Default::default()).unwrap().id;
+    let preview = workbook.preview_proposal(&id, Default::default()).unwrap();
+    assert_eq!(preview.cells[0].a1, "$A$1");
+    assert_eq!(preview.cells[0].a1, preview.proposal.edits[0].a1);
+}
+
 fn value(workbook: &Workbook, at: &str) -> CellValue {
     workbook
         .sheet(SheetId(0))

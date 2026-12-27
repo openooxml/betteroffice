@@ -587,6 +587,93 @@ fn adjacent_glyph_runs_merge_into_one_run() {
 }
 
 #[cfg(feature = "base-latin")]
+fn slanted(mut run: serde_json::Value) -> serde_json::Value {
+    run["syntheticItalic"] = json!(true);
+    run
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn adjacent_slanted_runs_merge_under_one_balanced_transform() {
+    fn positions(page: &ooxml_pdf::Page) -> Vec<(f32, f32)> {
+        let [Op::FillPath { .. }, Op::PushState, body @ .., Op::PopState] = &page.ops[..] else {
+            panic!("expected one primitive");
+        };
+        let [
+            Op::PushState,
+            Op::Transform(matrix),
+            Op::GlyphRun(run),
+            Op::PopState,
+        ] = body
+        else {
+            panic!("expected one isolated slant");
+        };
+        let [a, b, c, d, e, f] = matrix.0;
+        run.glyphs
+            .iter()
+            .map(|glyph| {
+                let x = run.origin.x + glyph.x;
+                let y = run.origin.y + glyph.y;
+                (a * x + c * y + e, b * x + d * y + f)
+            })
+            .collect()
+    }
+
+    let first = slanted(glyph_word("ab", 0, 1.0));
+    let mut second = slanted(glyph_word("cd", 2, 7.0));
+    second["glyphs"][1]["y"] = json!(7);
+    let mut expected = positions(&painted(vec![first.clone()]));
+    expected.extend(positions(&painted(vec![second.clone()])));
+    let (page, _) = written_page(&display_page(vec![first, second]));
+    let actual = positions(&page);
+    assert_eq!(runs(&page.ops).next().unwrap().text, "abcd");
+    assert_eq!(actual.len(), expected.len());
+    for ((x, y), (px, py)) in actual.into_iter().zip(expected) {
+        assert!((x - px).abs() < 1e-4 && (y - py).abs() < 1e-4);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn merge_refused_between_slanted_and_upright_runs() {
+    let page = painted(vec![
+        slanted(glyph_word("ab", 0, 1.0)),
+        glyph_word("cd", 2, 7.0),
+    ]);
+    assert_eq!(runs(&page.ops).count(), 2);
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn merge_refused_for_matching_outer_transforms_around_a_slant() {
+    for (key, value) in [("rotationDeg", 45), ("horizontalScale", 80)] {
+        let mut first = slanted(glyph_word("a", 0, 1.0));
+        let mut second = slanted(glyph_word("b", 1, 1.0));
+        first[key] = json!(value);
+        second[key] = json!(value);
+        assert_eq!(runs(&painted(vec![first, second]).ops).count(), 2);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn slanted_rtl_runs_merge_in_reading_order() {
+    let mut left = slanted(rtl_word("ב", 1, 1.0));
+    let mut right = slanted(rtl_word("א", 0, 4.0));
+    left["docEnd"] = json!(2);
+    right["docEnd"] = json!(1);
+    let (page, _) = written_page(&display_page(vec![left, right]));
+    let placed: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(placed.len(), 1);
+    let run = placed[0];
+    assert_eq!(run.text, "אב");
+    assert_eq!(run.level, 1);
+    assert_eq!(run.reading_index, 0);
+    assert_eq!(run.clusters[0].text, 2..4);
+    assert_eq!(run.clusters[1].text, 0..2);
+}
+
+#[cfg(feature = "base-latin")]
 #[test]
 fn merge_refused_for_different_font() {
     let mut second = glyph_word("cd", 2, 7.0);
@@ -706,6 +793,53 @@ fn merge_refused_for_non_contiguous_source() {
     assert_eq!(
         runs(&painted(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 10, 7.0)]).ops).count(),
         2
+    );
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn touching_pieces_with_one_position_merge_and_a_repeated_header_does_not() {
+    let at = |start: i64, end: i64, mut run: serde_json::Value| {
+        run["docStart"] = json!(start);
+        run["docEnd"] = json!(end);
+        run
+    };
+    let texts = |primitives| {
+        let page = painted(primitives);
+        runs(&page.ops)
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |text: &str, x: f64| at(2, 3, glyph_word(text, 2, x));
+    assert_eq!(
+        texts(vec![
+            glyph_word("ab", 0, 1.0),
+            mark("1", 7.0),
+            mark("0", 10.0),
+            mark("4", 13.0),
+            glyph_word("cd", 3, 16.0),
+        ]),
+        ["ab104cd"]
+    );
+    assert_eq!(
+        texts(vec![
+            rtl_word("d", 3, 1.0),
+            at(2, 3, rtl_word("c", 2, 4.0)),
+            at(2, 3, rtl_word("b", 2, 7.0)),
+            rtl_word("a", 1, 10.0),
+        ]),
+        ["abcd"]
+    );
+    assert_eq!(
+        texts(vec![mark("1", 7.0), shape(10, 10), mark("0", 10.0)]),
+        ["1", "0"]
+    );
+    assert_eq!(
+        texts(vec![
+            glyph_word("Name", 3, 80.0),
+            glyph_word("Name", 3, 300.0)
+        ]),
+        ["Name", "Name"]
     );
 }
 
@@ -1283,6 +1417,149 @@ fn translucent_synthetic_bold_uses_an_isolated_round_stroke() {
         matches!(&run.mode, ooxml_pdf::TextMode::FillStroke(stroke) if stroke.join == ooxml_pdf::LineJoin::Round)
     );
     assert!(matches!(&run.paint, ooxml_pdf::Paint::Solid(color) if color.a == 255));
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn synthetic_italic_shears_pdf_glyph_run_about_its_baseline() {
+    let plain = glyph("a", 0);
+    let mut italic = plain.clone();
+    italic["syntheticItalic"] = json!(true);
+    let mut resources = Resources::new(None, None, None);
+    let plain_page = paint_display(&display_page(vec![plain]), &mut resources).unwrap();
+    assert!(
+        !plain_page
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::Transform(_)))
+    );
+
+    let italic_page = paint_display(&display_page(vec![italic]), &mut resources).unwrap();
+    let run = runs(&italic_page.ops).next().unwrap();
+    let transform = italic_page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("synthetic italic emits a shear transform");
+    assert_eq!(transform.0[0], 1.0);
+    assert_eq!(transform.0[1], 0.0);
+    assert_eq!(transform.0[2], -0.21);
+    assert_eq!(transform.0[3], 1.0);
+    assert!((transform.0[4] - 0.21 * run.origin.y).abs() < 1e-4);
+    assert_eq!(transform.0[5], 0.0);
+
+    resources.document.pages.push(italic_page);
+    let pdf = ooxml_pdf::write(&resources.document, &ooxml_pdf::WriteOptions::default())
+        .expect("sheared glyph run writes a valid PDF");
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn synthetic_italic_preserves_off_baseline_glyph_positions() {
+    let apply_affine = |affine: ooxml_pdf::Affine, x: f32, y: f32| {
+        let [a, b, c, d, e, f] = affine.0;
+        (a * x + c * y + e, b * x + d * y + f)
+    };
+
+    let mut run_prim = json!({
+        "kind": "glyphRun",
+        "fontId": ooxml_text::FontId::base_latin(false, false).to_u32(),
+        "size": 12,
+        "color": "#000000",
+        "text": "a\u{0301}",
+        "syntheticItalic": true,
+        "glyphs": [
+            {"id": 1, "x": 12.0, "y": 20.0, "cluster": 0, "advance": 6.0},
+            {"id": 2, "x": 15.0, "y": 12.0, "cluster": 0, "advance": 0.0}
+        ],
+    });
+    let mut resources = Resources::new(None, None, None);
+    let page = paint_display(&display_page(vec![run_prim.clone()]), &mut resources).unwrap();
+    let run = runs(&page.ops).next().unwrap();
+    let transform = page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("synthetic italic emits a shear transform");
+
+    let expected = [
+        (12.0_f32 * PT, 20.0_f32 * PT),
+        (15.0_f32 * PT, 12.0_f32 * PT),
+    ];
+    assert_eq!(run.glyphs.len(), expected.len());
+    for (glyph, (expected_x, expected_y)) in run.glyphs.iter().zip(expected) {
+        let (tx, ty) = apply_affine(transform, run.origin.x + glyph.x, run.origin.y + glyph.y);
+        assert!(
+            (tx - expected_x).abs() < 1e-4,
+            "transformed x {tx} != expected {expected_x}"
+        );
+        assert!(
+            (ty - expected_y).abs() < 1e-4,
+            "transformed y {ty} != expected {expected_y}"
+        );
+    }
+
+    resources.document.pages.push(page);
+    let pdf = ooxml_pdf::write(&resources.document, &ooxml_pdf::WriteOptions::default())
+        .expect("sheared glyph run with combining mark writes a valid PDF");
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let owner = fonts
+        .register_slice(ooxml_text::base_latin_face(false, false))
+        .unwrap();
+    let view = fonts
+        .register_named_substitute(owner, "Lucida Bright")
+        .unwrap();
+    assert_ne!(fonts.advance_scale(view).unwrap(), 1.0);
+    run_prim["fontId"] = json!(view.to_u32());
+    let mut scaled_resources = Resources::new(None, None, None);
+    let scaled_page = paint_page(
+        &display_page(vec![run_prim]),
+        0,
+        &fonts,
+        &Default::default(),
+        &mut scaled_resources,
+    )
+    .unwrap();
+    let scaled_run = runs(&scaled_page.ops).next().unwrap();
+    let scaled_transform = scaled_page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("scaled synthetic italic emits a combined transform");
+    for (glyph, (expected_x, expected_y)) in scaled_run.glyphs.iter().zip(expected) {
+        let (tx, ty) = apply_affine(
+            scaled_transform,
+            scaled_run.origin.x + glyph.x,
+            scaled_run.origin.y + glyph.y,
+        );
+        assert!(
+            (tx - expected_x).abs() < 1e-4,
+            "scaled transformed x {tx} != expected {expected_x}"
+        );
+        assert!(
+            (ty - expected_y).abs() < 1e-4,
+            "scaled transformed y {ty} != expected {expected_y}"
+        );
+    }
+    scaled_resources.document.pages.push(scaled_page);
+    let scaled_pdf = ooxml_pdf::write(
+        &scaled_resources.document,
+        &ooxml_pdf::WriteOptions::default(),
+    )
+    .expect("scaled sheared glyph run with combining mark writes a valid PDF");
+    assert!(scaled_pdf.bytes.starts_with(b"%PDF-"));
 }
 
 #[cfg(feature = "base-latin")]

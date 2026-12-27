@@ -17,7 +17,7 @@ export interface XlsxShortcutOptions {
   onShortcutIssue?: (issue: ShortcutIssue) => void;
 }
 
-function isTextField(target: EventTarget | null): boolean {
+export function isTextField(target: EventTarget | null): boolean {
   const element = target instanceof Element ? target : null;
   const field = element?.closest('input, textarea, select, [contenteditable]');
   return field != null && field.getAttribute('contenteditable') !== 'false';

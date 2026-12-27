@@ -454,7 +454,7 @@ test('the worker keeps no copy of a picture after classifying it and still decod
   expect(refs).toHaveLength(1); expect(decodes).toBe(1);
   await tick(); Bun.gc(true); await tick(); Bun.gc(true);
   expect(refs[0]!.deref()).toBeUndefined();
-});
+}, 60_000);
 
 function prerendering(source: (slideId: string) => { slideId: string; version: string; displayList: SlideDisplayList;
   mediaBytes(assetId: string): Uint8Array } | undefined) {

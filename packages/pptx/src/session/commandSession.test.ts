@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
+import * as Y from 'yjs';
 import { createSessionClient, type SessionClient } from '../../../../shared/office-session/client';
 import { createSessionHost } from '../../../../shared/office-session/host';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
@@ -501,8 +502,272 @@ test('activateSlide orders edits and navigation with covering frames', async () 
   } finally { await host.dispose(); }
 });
 
+const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7N8AAAAASUVORK5CYII=';
+const otherPixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+function picture(slideId: string, data = pixel): PresentationCommandIntent {
+  return { kind: 'insertPicture', payload: { ...input, slideId, name: 'Pixel', contentType: 'image/png',
+    rect: { x: 200000, y: 200000, width: 1500000, height: 900000 },
+    bytes: Uint8Array.from(atob(data), (value) => value.charCodeAt(0)).buffer } };
+}
+
+function recordChanges(transport: SessionTransport, intercept?: (
+  change: NonNullable<PresentationCommandAck['change']>, deliver: () => void, ack: { epoch: number }
+) => void) {
+  const wire: string[] = [];
+  const recording: SessionTransport = { ...transport, listen(listener) {
+    return transport.listen((message) => {
+      if (isHostMessage(message) && message.kind === 'reply' && message.ok) {
+        const ack = message.value as (PresentationCommandAck & { pptx?: PresentationCommandAck }) | null;
+        const change = ack?.pptx?.change ?? ack?.change;
+        if (ack && change) {
+          wire.push(JSON.stringify(change));
+          if (intercept) return intercept(change, () => listener(message), ack);
+        }
+      }
+      listener(message);
+    });
+  } };
+  const transfers = (data: string) => wire.join('').split(data).length - 1;
+  return { transport: recording, wire, transfers };
+}
+
+test('raw command RPC returns complete changes without client negotiation', async () => {
+  const host = await engineHost();
+  const rpc: Rpc = createSessionClient<PresentationCommandMethods, PresentationCommandEvents>(
+    host.transport, { methods: PRESENTATION_COMMAND_METHODS }
+  );
+  try {
+    const state = await rpc.call.openCommandEditor((await deck()).slice().buffer, { ...host.options, observeChanges: true });
+    const ack = await rpc.call.command(envelope(state, 1, picture(state.activeSlideId!)));
+    expect(ack.change?.snapshot).toEqual(host.handle().snapshot());
+    expect(ack.change?.snapshot.slides[0]!.shapes[1]!.pendingMedia?.base64).toBe(pixel);
+  } finally { await rpc.dispose(); host.dispose(); }
+});
+
 for (const [mode, createClient] of [['command', createPresentationCommandClient],
   ['shared', createSharedPresentationCommandClient]] as const) {
+  test(`change snapshots preserve pictures and send each text once while typing (${mode})`, async () => {
+    const host = await engineHost();
+    const { wire, transfers, transport } = recordChanges(host.transport);
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      let observed: PresentationCommandAck['change'];
+      client.subscribe((ack) => { observed = structuredClone(ack.change); });
+      const commit = async (intent: PresentationCommandIntent) => {
+        const ack = await client!.dispatch(intent);
+        expect(ack.outcomes[0]?.committed).toBe(true);
+        expect(observed).toEqual(ack.change);
+        expect(ack.change).toEqual({ ...identity, version: ack.version, throughSeq: ack.throughSeq,
+          snapshot: host.handle().snapshot() });
+        return ack;
+      };
+      const plain = await commit(insert(selection(story), 'a'));
+      expect(JSON.parse(wire[0]!)).toEqual(plain.change);
+      const first = await commit(picture(story.slideId));
+      for (const letter of 'bcd') {
+        const ack = await commit(insert(selection(story), letter));
+        const media = ack.change!.snapshot.slides[0]!.shapes[1]!.pendingMedia!;
+        expect(media.base64).toBe(pixel);
+        media.base64 = 'modified by listener';
+      }
+      expect(transfers(pixel)).toBe(1);
+      expect(first.change!.snapshot.slides[0]!.shapes[1]!.pendingMedia!.base64).toBe(pixel);
+      await commit(picture(story.slideId, otherPixel));
+      await commit(picture(story.slideId));
+      await commit(insert(selection(story), 'e'));
+      expect(transfers(pixel)).toBe(2);
+      expect(transfers(otherPixel)).toBe(1);
+      await commit({ kind: 'invoke', payload: { ...input, method: 'removeShape',
+        args: [story.slideId, first.creation!.shapeId] } });
+      await commit(picture(story.slideId, otherPixel));
+      for (const kind of ['undo', 'undo', 'redo', 'redo'] as const) await commit({ kind, payload: input });
+      expect(transfers(pixel)).toBe(3);
+      expect(transfers(otherPixel)).toBe(3);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`a grouped picture reaches observers intact after two letters (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport, transfers } = recordChanges(host.transport, (change, deliver) => {
+      const shapes = change.snapshot.slides[0]!.shapes;
+      const child = shapes[1]!;
+      shapes[1] = { ...child, id: 'group', kind: 'group', geometry: 'group', pendingMedia: null, children: [child] };
+      deliver();
+    });
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const observed: string[] = [];
+      client.subscribe((ack) => {
+        const child = ack.change?.snapshot.slides[0]!.shapes[1]!.children[0];
+        if (child?.pendingMedia) observed.push(child.pendingMedia.base64);
+      });
+      await client.dispatch(picture(story.slideId));
+      for (const letter of 'ab') {
+        const ack = await client.dispatch(insert(selection(story), letter));
+        expect(ack.change?.snapshot.slides[0]!.shapes[1]!.children[0]).toEqual(host.handle().snapshot().slides[0]!.shapes[1]);
+      }
+      expect(observed).toEqual([pixel, pixel, pixel]);
+      expect(transfers(pixel)).toBe(1);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`resuming observation publishes a picture replaced while unobserved (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport, wire, transfers } = recordChanges(host.transport);
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const first = await client.dispatch(picture(story.slideId));
+      expect(first.change?.snapshot).toEqual(host.handle().snapshot());
+      await client.dispatch({ kind: 'setChangeObserver', payload: { ...input, enabled: false } });
+      const removed = await client.dispatch({ kind: 'invoke', payload: { ...input, method: 'removeShape',
+        args: [story.slideId, first.creation!.shapeId] } });
+      expect(removed.outcomes[0]?.committed).toBe(true);
+      const replacement = await client.dispatch(picture(story.slideId, otherPixel));
+      expect(replacement.outcomes[0]?.committed).toBe(true);
+      expect(wire).toHaveLength(1);
+      await client.dispatch({ kind: 'setChangeObserver', payload: { ...input, enabled: true } });
+      const typed = await client.dispatch(insert(selection(story), 'a'));
+      expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(typed.change?.snapshot.slides[0]!.shapes[1]!.pendingMedia?.base64).toBe(otherPixel);
+      expect(transfers(pixel)).toBe(1);
+      expect(transfers(otherPixel)).toBe(1);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`a peer replaces picture data under the same shape id (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport, transfers } = recordChanges(host.transport);
+    const peer = new Y.Doc();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const first = await client.dispatch(picture(story.slideId));
+      const id = first.creation!.shapeId;
+      Y.applyUpdate(peer, host.handle().encodeStateAsUpdate());
+      const vector = Y.encodeStateVector(peer);
+      peer.getMap<Y.Map<unknown>>('pptx:shapes').get(id)!.set('pendingMediaBase64', otherPixel);
+      const bytes = Y.encodeStateAsUpdate(peer, vector).slice().buffer;
+      const remote = await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes } });
+      expect(remote.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(remote.change?.snapshot.slides[0]!.shapes[1]).toMatchObject({ id, pendingMedia: { base64: otherPixel } });
+      const typed = await client.dispatch(insert(selection(story), 'a'));
+      expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(typed.change?.snapshot.slides[0]!.shapes[1]).toMatchObject({ id, pendingMedia: { base64: otherPixel } });
+      expect(transfers(pixel)).toBe(1);
+      expect(transfers(otherPixel)).toBe(1);
+    } finally { peer.destroy(); await client?.dispose(); host.dispose(); }
+  });
+
+  const ignoredAcks = mode === 'command' ? ['old', 'another epoch'] : ['old'];
+  test.each(ignoredAcks)(`an ignored ack supplies the picture for the next change (${mode}, %s)`, async (reason) => {
+    const host = await engineHost();
+    let release!: () => void;
+    const recording = recordChanges(host.transport, (change, deliver, ack) => {
+      if (change.throughSeq === 1) {
+        if (reason === 'another epoch') ack.epoch++;
+        release = deliver;
+      } else deliver();
+    });
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, recording.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const observed: number[] = [];
+      client.subscribe((ack) => observed.push(ack.throughSeq));
+      const pending = client.dispatch(picture(story.slideId));
+      const next = await client.dispatch({ kind: 'setReadOnly', payload: { ...input, readOnly: false } });
+      expect(next.throughSeq).toBe(2);
+      release();
+      const ignored = await pending;
+      expect(ignored.epoch).toBe(next.epoch + (reason === 'another epoch' ? 1 : 0));
+      expect(ignored.change?.snapshot.slides[0]!.shapes[1]!.pendingMedia?.base64).toBe(pixel);
+      expect(client.state.throughSeq).toBe(2);
+      expect(observed).toEqual([2]);
+      const typed = await client.dispatch(insert(selection(story), 'z'));
+      expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+      expect(recording.wire[0]).toContain(pixel);
+      expect(recording.wire[1]).not.toContain(pixel);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`missing picture text reports a transport failure and settles the call (${mode})`, async () => {
+    const host = await engineHost();
+    const { transport } = recordChanges(host.transport, (change, deliver) => {
+      change.snapshot.slides[0]!.shapes[1]!.pendingMedia!.base64 = 'missing';
+      deliver();
+    });
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, transport);
+      const failures: PresentationCommandFailure[] = [];
+      client.subscribeFailure((error) => failures.push(error));
+      const result = await settle(client.dispatch(picture(client.state.activeSlideId!)));
+      expect(result).toEqual({ rejected: 'Missing presentation picture data' });
+      expect(failures).toMatchObject([{ code: 'message', message: 'Missing presentation picture data' }]);
+      expect(client.state.change).toBeUndefined();
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`a picture based on the version before a peer edit is refused before subsequent typing (${mode})`, async () => {
+    const host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createClient(await deck(), { ...host.options, observeChanges: true }, host.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      const before = await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story) } });
+      const peer = host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 9001);
+      let bytes: ArrayBuffer;
+      try {
+        const vector = peer.encodeStateVector();
+        peer.insertTextJson(JSON.stringify({ storyId: story.storyId, index: 1, text: 'peer', style: {} }));
+        bytes = peer.encodeDiff(vector).slice().buffer;
+      } finally { peer.free(); }
+      const remote = await client.dispatch({ kind: 'applyRemoteUpdate', payload: { ...input, bytes } });
+      expect(remote.outcomes[0]?.committed).toBe(true);
+      const order: number[] = [];
+      client.subscribe((ack) => order.push(ack.throughSeq));
+      const pending = client.dispatch(picture(story.slideId), { epoch: before.epoch, version: before.version });
+      const typing = client.dispatch(insert(selection(story), 'a'));
+      const refused = await pending;
+      expect(refused).toMatchObject({ epoch: remote.epoch, version: remote.version, throughSeq: 3,
+        selection: remote.selection, outcomes: [{ seq: 3, status: 'refused', reason: 'stale-basis', committed: false }] });
+      expect(refused.change).toBeUndefined();
+      expect((await typing).change?.snapshot).toEqual(host.handle().snapshot());
+      expect(order).toEqual([3, 4]);
+    } finally { await client?.dispose(); host.dispose(); }
+  });
+
+  test(`late observation and a recovered worker each start with complete pictures (${mode})`, async () => {
+    const bytes = await deck();
+    let initialUpdate: Uint8Array | undefined;
+    for (const incarnation of ['first', 'recovered']) {
+      const host = await engineHost();
+      const { wire, transport } = recordChanges(host.transport);
+      let client: PresentationCommandClient | undefined;
+      try {
+        client = await createClient(bytes, { ...host.options, incarnation, initialUpdate }, transport);
+        const story = content((await client.read()).result).stories[0]!;
+        if (!initialUpdate) expect((await client.dispatch(picture(story.slideId))).change).toBeUndefined();
+        await client.dispatch({ kind: 'setChangeObserver', payload: { ...input, enabled: true } });
+        for (const letter of 'xy') {
+          const typed = await client.dispatch(insert(selection(story), letter));
+          expect(typed.change?.snapshot).toEqual(host.handle().snapshot());
+        }
+        expect(wire[0]).toContain(pixel);
+        expect(wire[1]).not.toContain(pixel);
+        initialUpdate = host.handle().encodeStateAsUpdate();
+      } finally { await client?.dispose(); host.dispose(); }
+    }
+  });
+
   test(`stale_activation_ack_publishes_media_without_restoring_slide_${mode}`, async () => {
     const zip = await JSZip.loadAsync(await deck());
     const path = 'ppt/slides/slide2.xml';
@@ -1104,6 +1369,65 @@ test('p1_field_split_refuses_before_mutation_and_save_keeps_field', async () => 
   }
 });
 
+for (const scenario of ['star adjustment', 'Backspace after deleting a field', 'Backspace after splitting before a field']) {
+  test(`an engine refusal keeps editing and saving available for ${scenario}`, async () => {
+    const star = scenario === 'star adjustment';
+    const zip = await JSZip.loadAsync(star ? await deck(['Star']) : await fieldDeck('', '1', ''));
+    const path = 'ppt/slides/slide1.xml';
+    const source = await zip.file(path)!.async('string');
+    zip.file(path, star ? source.replace('prst="rect"><a:avLst/>', 'prst="star5"><a:avLst>' +
+      '<a:gd name="adj" fmla="val 19098"/><a:gd name="hf" fmla="val 105146"/><a:gd name="vf" fmla="val 110557"/></a:avLst>')
+      : source.replace('<a:p>', '<a:p><a:r><a:t>Top</a:t></a:r></a:p><a:p>'));
+    const host = await engineHost();
+    let client: PresentationCommandClient | undefined;
+    try {
+      client = await createSharedPresentationCommandClient(await zip.generateAsync({ type: 'uint8array' }), host.options, host.transport);
+      const story = content((await client.read()).result).stories[0]!;
+      let intent: PresentationCommandIntent;
+      if (star) {
+        const selected = await client.dispatch({ kind: 'selectObject', payload: { ...input,
+          frame: client.state.frame!, shapeId: story.shapeId } });
+        const adjustments = selected.editState.object!.adjustments;
+        expect(Object.keys(adjustments)).toContain('hf');
+        expect(Object.keys(adjustments)).toContain('vf');
+        intent = { kind: 'invoke', payload: { ...input, method: 'setShapeAdjust',
+          args: [story.slideId, story.shapeId, { ...adjustments, adj: 0.3, other: 1 }] } };
+      } else {
+        expect(story.text).toBe('Top\n1');
+        const remove = scenario === 'Backspace after deleting a field';
+        const at = { source: 'confirmed' as const, selection: selection(story, remove ? 5 : 4) };
+        const first = await client.dispatch(remove ? { kind: 'deleteBackward', payload: { ...input, at, unit: 'codePoint' } }
+          : { kind: 'paragraphBreak', payload: { ...input, at } });
+        expect(first.outcomes[0]?.committed).toBe(true);
+        expect(content((await client.read()).result).stories[0]!.text).toBe(remove ? 'Top\n' : 'Top\n\n1');
+        await client.dispatch({ kind: 'setSelection', payload: { ...input, selection: selection(story, 4) } });
+        intent = { kind: 'deleteBackward', payload: { ...input, unit: 'codePoint',
+          at: { source: 'confirmed', selection: selection(story, 4) } } };
+      }
+      const before = client.state;
+      const bytes = await client.save();
+      const text = content((await client.read()).result).stories[0]!.text;
+      const seq = before.throughSeq + 1;
+      const [refused, dependent] = await Promise.all([
+        client.dispatch(intent),
+        client.dispatch({ kind: 'insertText', payload: { ...input, at: { source: 'afterSeq', seq }, text: 'lost' } }),
+      ]);
+      expect(refused.outcomes).toEqual([{ seq, status: 'refused', reason: 'invalid-payload', committed: false }]);
+      expect(dependent.outcomes[0]).toMatchObject({ status: 'cancelled', reason: 'dependency-refused', committed: false });
+      expect(refused.selection).toEqual(before.selection);
+      expect(refused.version).toBe(before.version);
+      expect(refused.frame!.slideRevision).toBe(before.frame!.slideRevision);
+      expect(client.state.editState.readOnly).toBe(false);
+      expect(await client.save()).toEqual(bytes);
+      expect((await client.dispatch(insert(selection(story), 'X'))).outcomes[0]?.committed).toBe(true);
+      expect(content((await client.read()).result).stories[0]!.text).toBe('X' + text);
+      expect(await client.save()).not.toEqual(bytes);
+      expect((await client.dispatch({ kind: 'undo', payload: input })).outcomes[0]?.committed).toBe(true);
+      expect(content((await client.read()).result).stories[0]!.text).toBe(text);
+    } finally { try { await client?.dispose(); } finally { host.dispose(); } }
+  });
+}
+
 test('removed_field_history_allows_editing_another_paragraph', async () => {
   const zip = await JSZip.loadAsync(await fieldDeck('a', '12', 'z'));
   const path = 'ppt/slides/slide1.xml';
@@ -1199,6 +1523,46 @@ for (const scenario of [
 });
 
 for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) {
+  test(`linked selection ${kind}`, async () => {
+    const zip = await JSZip.loadAsync(await deck(['alpha']));
+    const path = 'ppt/slides/slide1.xml';
+    const action = 'ppaction://hlinkshowjump?jump=nextslide';
+    zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+      `$&<a:hlinkClick action="${action}" tooltip="keep"/>`));
+    const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const story = (await session.read()).stories[0]!;
+      const payload = { ...input, at: { source: 'confirmed' as const, selection: selection(story, 5, 0) },
+        compositionId: 'linked-ime' };
+      let state: PresentationCommandAck = session.state;
+      let seq = 1;
+      if (kind === 'compositionCommit') {
+        state = await session.rpc.call.command(envelope(state, seq++, { kind: 'compositionStart', payload }));
+      }
+      const text = { ...payload, text: 'one\ntwo' };
+      const intent: PresentationCommandIntent = kind === 'compositionCommit'
+        ? { kind: 'compositionCommit', payload: text }
+        : kind === 'replaceText' ? { kind: 'replaceText', payload: text }
+        : { kind: 'insertText', payload: text };
+      const ack = await session.rpc.call.command(envelope(state, seq, intent));
+      expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      expect((await session.read(seq)).stories[0]!.text).toBe(text.text);
+      const box = decode(covering(ack, story.slideId)).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing replacement text');
+      for (const paragraph of box.paragraphs) {
+        expect(paragraph.links).toMatchObject([{ start: 0, end: 3 }]);
+        expect(paragraph.runs.every((run) => run.underline)).toBe(true);
+      }
+      const saved = await JSZip.loadAsync(session.handle().save());
+      const xml = await saved.file(path)!.async('string');
+      const parts = xml.split(action);
+      expect(parts).toHaveLength(2);
+      expect(parts[0]).toContain('<a:t>one</a:t>');
+      expect(parts[1]).toContain('<a:t>two</a:t>');
+      expect(xml).not.toContain('hlinkClr');
+    } finally { await session.dispose(); }
+  });
+
   test(`p1_${kind}_without_style_keeps_effective_selection_formatting`, async () => {
     for (const item of [
       { fontSizePt: 42, anchor: 5, focus: 5, text: 'X', expectedText: 'alphaX' },
@@ -1237,6 +1601,80 @@ for (const kind of ['insertText', 'replaceText', 'compositionCommit'] as const) 
     }
   });
 }
+
+test('successive letters in a chosen colour stay in the link', async () => {
+  const zip = await JSZip.loadAsync(await deck(['docs']));
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+    '$&<a:hlinkClick action="ppaction://hlinkshowjump?jump=nextslide" tooltip="keep"/>'));
+  const session = await open(undefined, false, await zip.generateAsync({ type: 'uint8array' }));
+  try {
+    const story = (await session.read()).stories[0]!;
+    let state: PresentationCommandAck = session.state;
+    for (const [index, text] of [...'XYZ'].entries()) {
+      state = await session.rpc.call.command(envelope(state, index + 1, { kind: 'insertText', payload: {
+        ...input, at: { source: 'confirmed', selection: selection(story, index + 2) },
+        text, style: { color: '#008833' },
+      } }));
+      const box = decode(covering(state, story.slideId)).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing link text');
+      const paragraph = box.paragraphs[0]!;
+      expect(paragraph.links).toMatchObject([{ start: 0, end: 5 + index }]);
+      expect(paragraph.runs.filter((run) => run.color === '#008833').map((run) => run.text).join(''))
+        .toBe('XYZ'.slice(0, index + 1));
+    }
+    const saved = await JSZip.loadAsync(session.handle().save());
+    const xml = await saved.file(path)!.async('string');
+    expect(xml).toContain('<a:t>XYZ</a:t>');
+    expect(xml.match(/tooltip="keep"/g)).toHaveLength(3);
+  } finally { await session.dispose(); }
+});
+
+test('only a chosen typing colour sets hlinkClr', async () => {
+  const zip = await JSZip.loadAsync(await deck(['alpha']));
+  const path = 'ppt/slides/slide1.xml';
+  zip.file(path, (await zip.file(path)!.async('string')).replace(/<a:rPr[^>]*>/,
+    '$&<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=nextslide"/>'));
+  const bytes = await zip.generateAsync({ type: 'uint8array' });
+  for (const mode of ['inherited', 'caret', 'explicit', 'replace']) {
+    const style = { color: '#111827' };
+    const replace = mode === 'replace';
+    const check = (frame: PresentationCommandFrame) => {
+      const box = decode(frame).primitives.find((item) => item.kind === 'textBox');
+      if (box?.kind !== 'textBox') throw new Error('Missing link text');
+      const paragraph = box.paragraphs[0]!;
+      expect(paragraph.links).toMatchObject([{ start: 0, end: replace ? 1 : 6 }]);
+      const typed = paragraph.runs.find((run) => run.text.includes('X'))!;
+      expect(typed.underline).toBe(true);
+      expect(typed.color).toBe(mode === 'inherited' ? '#0563C1' : style.color);
+    };
+    let result: Uint8Array;
+    const session = await open(undefined, false, bytes);
+    try {
+      const story = (await session.read()).stories[0]!;
+      const at = { source: 'confirmed' as const, selection: replace ? selection(story, 0, 5) : selection(story, 2) };
+      let state: PresentationCommandAck = session.state;
+      let seq = 1;
+      if (mode === 'caret') {
+        state = await session.rpc.call.command(envelope(state, seq++, { kind: 'formatText', payload: {
+          ...input, at, patch: style,
+        } }));
+      }
+      const ack = await session.rpc.call.command(envelope(state, seq, { kind: 'insertText', payload: {
+        ...input, at, text: 'X', ...(mode === 'explicit' || replace ? { style } : {}),
+      } }));
+      expect(ack.outcomes).toEqual([{ seq, status: 'applied', committed: true }]);
+      check(covering(ack, story.slideId));
+      result = session.handle().save();
+      const saved = await JSZip.loadAsync(result);
+      const slide = await saved.file(path)!.async('string');
+      expect(slide).toContain('hlinkClick');
+      expect(slide.includes('hlinkClr')).toBe(mode !== 'inherited');
+    } finally { await session.dispose(); }
+    const reopened = await open(undefined, false, result);
+    try { check(reopened.state.frame); } finally { await reopened.dispose(); }
+  }
+});
 
 test('p1_payload_typing_style_expires_on_the_insert_caret_move', async () => {
   const session = await open(undefined, false, await styledDeck());
@@ -1617,7 +2055,79 @@ async function unknownOutcome(call: Promise<unknown>, seq: number, typed = true)
   }
 }
 
-test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements', async () => {
+test('a refused composition commit restores the caret and marks and allows another composition', async () => {
+  const session = await open(['alpha']);
+  const insertion = spyOn(session.handle(), 'insertText').mockImplementationOnce(() => { throw new Error('refused'); });
+  try {
+    const story = (await session.read()).stories[0]!;
+    const at = { source: 'confirmed' as const, selection: selection(story, 1) };
+    const marked = await session.rpc.call.command(envelope(session.state, 1, {
+      kind: 'formatText', payload: { ...input, at, patch: { bold: true } } }));
+    const payload = { ...input, at, compositionId: 'first' };
+    const started = await session.rpc.call.command(envelope(marked, 2, { kind: 'compositionStart', payload }));
+    const refused = await session.rpc.call.command(envelope(started, 3, { kind: 'compositionCommit',
+      payload: { ...payload, at: { source: 'confirmed', selection: selection(story, 2) }, text: 'X' } }));
+    expect(refused.outcomes[0]?.reason).toBe('invalid-payload');
+    expect(refused.selection).toEqual(started.selection);
+    expect(refused.editState.toolbar.storedMarks).toEqual({ bold: true });
+    const next = { ...payload, compositionId: 'next' };
+    const restarted = await session.rpc.call.command(envelope(refused, 4, { kind: 'compositionStart', payload: next }));
+    const committed = await session.rpc.call.command(envelope(restarted, 5, {
+      kind: 'compositionCommit', payload: { ...next, text: 'Y' } }));
+    expect(committed.outcomes[0]?.committed).toBe(true);
+    expect((await session.read(5)).stories[0]!.text).toBe('aYlpha');
+  } finally { insertion.mockRestore(); await session.dispose(); }
+});
+
+test('a proposal refusal is recoverable only before the proposal is stored', async () => {
+  const session = await open(['alpha']);
+  const handle = session.handle();
+  const slideId = session.state.activeSlideId;
+  handle.propose('Writer', null, [{ type: 'setSlideNotes', slideId, text: 'Already pending' }]);
+  const propose = handle.propose;
+  const failing = spyOn(handle, 'propose').mockImplementationOnce(() => { throw new Error('refused'); })
+    .mockImplementationOnce((...args) => { propose(...args); throw new Error('stored'); });
+  try {
+    const intent: PresentationCommandIntent = { kind: 'invoke', payload: { ...input, method: 'propose',
+      args: ['Writer', null, [{ type: 'setSlideNotes', slideId, text: 'Notes' }]] } };
+    const refused = await session.rpc.call.command(envelope(session.state, 1, intent));
+    expect(refused.outcomes[0]?.reason).toBe('invalid-payload');
+    expect(handle.listProposals()).toHaveLength(1);
+    await unknownOutcome(session.rpc.call.command(envelope(refused, 2, intent)), 2, false);
+    expect(handle.listProposals()).toHaveLength(2);
+    expect(handle.version()).toBe(session.state.version);
+    await unknownOutcome(session.rpc.call.saveCommandEditor(session.fence(2)), 2, false);
+  } finally { failing.mockRestore(); await session.dispose(); }
+});
+
+for (const failure of ['partial edit', 'trap']) test(`a ${failure} during insertion ends the command session`, async () => {
+  const session = await open(['alpha']);
+  const handle = session.handle();
+  const original = handle.insertText;
+  const failing = spyOn(handle, 'insertText').mockImplementationOnce((...args) => {
+    if (failure === 'trap') throw new WebAssembly.RuntimeError('unreachable');
+    original(...args);
+    throw new Error('after insertion');
+  });
+  try {
+    const story = (await session.read()).stories[0]!;
+    await unknownOutcome(session.rpc.call.command(envelope(session.state, 1, insert(selection(story), 'X'))), 1, false);
+    expect(handle.version() === session.state.version).toBe(failure === 'trap');
+    await unknownOutcome(session.rpc.call.saveCommandEditor(session.fence(1)), 1, false);
+  } finally { failing.mockRestore(); await session.dispose(); }
+});
+
+const replacementThrows: ['before' | 'after', string][] = [['before', 'alpha'], ['after', 'aXha']];
+
+function trapInsertion(document: PptxDocument, when: 'before' | 'after') {
+  const insert = document.insertTextJson.bind(document);
+  return spyOn(document, 'insertTextJson').mockImplementation((args) => {
+    if (when === 'after') insert(args);
+    throw when === 'after' ? new Error('insertion failed') : new WebAssembly.RuntimeError('insertion trapped');
+  });
+}
+
+test.each(replacementThrows)('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements (%s edit)', async (when, expected) => {
   const session = await open(['alpha']);
   let restore = () => {};
   try {
@@ -1625,12 +2135,12 @@ test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements
     const initial = session.state;
     const acknowledgements: PresentationCommandAck[] = [];
     session.rpc.on('ack', (ack) => acknowledgements.push(ack));
-    const insertion = spyOn(session.handle(), 'insertText').mockImplementation(() => { throw new Error('insertion trapped'); });
+    const insertion = trapInsertion(session.document(), when);
     restore = () => insertion.mockRestore();
     await unknownOutcome(session.rpc.call.command(envelope(initial, 1, { kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } })), 1, false);
     expect(insertion).toHaveBeenCalledTimes(1);
-    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
     await unknownOutcome(session.rpc.call.flushCommandEditor(session.fence(1)), 1, false);
     await unknownOutcome(session.rpc.call.saveCommandEditor(session.fence(1)), 1, false);
     await unknownOutcome(session.rpc.call.readEditor(session.fence(1)), 1, false);
@@ -1638,11 +2148,11 @@ test('p1_mid_replacement_throw_rejects_every_later_call_without_acknowledgements
     await unknownOutcome(session.rpc.call.command(envelope(initial, 1, insert(selection(story), 'retry'))), 1, false);
     await unknownOutcome(session.rpc.call.thumbnailFrame({ ...identity, slideId: story.slideId }), 1, false);
     expect(acknowledgements).toEqual([]);
-    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(session.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
   } finally { restore(); await session.dispose(); }
 });
 
-test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame', async () => {
+test.each(replacementThrows)('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame (%s edit)', async (when, expected) => {
   const host = await engineHost();
   let client: PresentationCommandClient | undefined;
   let restore = () => {};
@@ -1654,12 +2164,12 @@ test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame
     const failures: Error[] = [];
     client.subscribe((ack) => acknowledgements.push(ack));
     client.subscribeFailure((error) => failures.push(error));
-    const insertion = spyOn(host.handle(), 'insertText').mockImplementation(() => { throw new Error('insertion trapped'); });
+    const insertion = trapInsertion(host.document(), when);
     restore = () => insertion.mockRestore();
     await unknownOutcome(client.dispatch({ kind: 'replaceText', payload: { ...input,
       at: { source: 'confirmed', selection: selection(story, 1, 3) }, text: 'X' } }), 1);
     expect(insertion).toHaveBeenCalledTimes(1);
-    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
     await unknownOutcome(client.flush(), 1);
     await unknownOutcome(client.dispatch(insert(selection(story), 'later')), 1);
     await unknownOutcome(client.save(), 1);
@@ -1670,7 +2180,7 @@ test('p1_mid_replacement_throw_notifies_client_failure_once_and_keeps_last_frame
     expect(failures[0]).toBeInstanceOf(CommandOutcomeUnknown);
     expect(client.state.frame).toBe(initial.frame);
     expect(client.state).toMatchObject({ throughSeq: 0, editState: { readOnly: true, toolbar: { canEditText: false } } });
-    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe('aha');
+    expect(content(JSON.parse(host.document().readContentJson('{}')) as PptxReadResult).stories[0]!.text).toBe(expected);
   } finally { restore(); try { await client?.dispose(); } finally { host.dispose(); } }
 });
 

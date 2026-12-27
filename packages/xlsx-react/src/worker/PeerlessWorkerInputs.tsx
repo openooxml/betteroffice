@@ -1,3 +1,4 @@
+import type { FormatConventions } from '../formatLocale';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { Rect } from '@betteroffice/xlsx';
@@ -5,14 +6,16 @@ import { cellEditorColors } from '../viewer/cellEditorColors';
 import { xlsxCommandController } from '../commands/createXlsxCommandStore';
 import { XlsxCommandContext } from '../commands/XlsxCommandProvider';
 import { FormulaBarContext, presentInputValue, type FormulaBarBinding } from '../components/toolbar/FormulaBar';
+import { readWorkerCellInput } from './WorkerCellInputReader';
 import type { WorkerDraftController } from './WorkerDraftController';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 import { useTranslation } from '../i18n';
 import { ActiveCellInputContext } from './PeerlessWorkerAnnouncer';
 import type { WorkerPresentationStore } from './WorkerPresentationStore';
 
-export const PeerlessWorkerInputs = memo(function PeerlessWorkerInputs({ controller, presentation, run, active,
+export const PeerlessWorkerInputs = memo(function PeerlessWorkerInputs({ conventions, controller, presentation, run, active,
   selectedChart, error, readOnly, navigation, onNavigate, cellEditable, children }: {
+  conventions?: FormatConventions;
   controller: WorkerDraftController;
   presentation: WorkerPresentationStore;
   run: PeerlessWorkbookSession | null;
@@ -39,17 +42,16 @@ export const PeerlessWorkerInputs = memo(function PeerlessWorkerInputs({ control
     const draftIdentity = controller.focusedCellIdentity;
     const cell = `${active}:${cellAddress(selection.anchor)}`;
     let cancelled = false;
-    void run.session.call.cellInputs(active, cellAddress(selection.anchor)).then((result) => {
+    void readWorkerCellInput(run.session, active, cellAddress(selection.anchor), conventions).then((value) => {
       if (!cancelled && run.current && !run.failure && identity === `${run.generation}:${run.session.confirmedBasis.epoch}` &&
         navigation.current === at && controller.focusedCellIdentity === draftIdentity) {
-        const value = result.cells[0]?.[0]?.input ?? '';
         controller.focusedCellInput = { identity: draftIdentity, value };
         setFocusedInput({ at: cell, value, painted });
         controller.presented(inputRevision);
       }
     }).catch((failure) => { if (!cancelled && run.current) run.fail(failure); });
     return () => { cancelled = true; };
-  }, [run, active, selection, selectedChart, painted, inputRevision, controller, navigation]);
+  }, [run, active, selection, selectedChart, painted, inputRevision, controller, navigation, conventions]);
   useLayoutEffect(() => { setFocusedInput(null); }, [run]);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const handlers = useMemo<Omit<FormulaBarBinding, 'a1' | 'value' | 'disabled' | 'readOnly'>>(() => ({

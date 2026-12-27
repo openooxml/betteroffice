@@ -799,13 +799,17 @@ fn parse_shape_children(
         }
         let shape = match child.local_name() {
             "cxnSp" if elements == ShapeElements::WithoutConnectors => None,
-            "sp" | "cxnSp" => Some(ShapeNode::Shape(parse_shape(
-                child,
-                relationships,
-                part,
-                budget,
-                patterns,
-            )?)),
+            "sp" | "cxnSp" => {
+                let mut shape = parse_shape(child, relationships, part, budget, patterns)?;
+                // Only the drawing of a diagram is parsed without patterns.
+                let label = if patterns {
+                    None
+                } else {
+                    take_diagram_label(child, &mut shape)
+                };
+                shapes.push(ShapeNode::Shape(shape));
+                label.map(ShapeNode::Shape)
+            }
             "pic" => Some(ShapeNode::Picture(parse_picture(
                 child,
                 relationships,
@@ -835,6 +839,56 @@ fn parse_shape_children(
         }
     }
     Ok(shapes)
+}
+
+/// Moves the text of a `dsp:sp` into an unpainted shape at its `dsp:txXfrm`,
+/// whose rotation adds to the shape's own. A vertical flip turns text by 180°.
+fn take_diagram_label(element: &XmlElement, shape: &mut Shape) -> Option<Shape> {
+    let mut transform = parse_transform(Some(element.child("txXfrm")?));
+    if transform.width <= 0 || transform.height <= 0 {
+        return None;
+    }
+    // A label that draws nothing would still cover a link below it.
+    let has_text = |body: &mut TextBody| {
+        let mut runs = body.paragraphs.iter().flat_map(|para| &para.runs);
+        runs.any(|run| !run.text.trim().is_empty())
+    };
+    let text = shape.text.take_if(has_text)?;
+    let own = &shape.base.transform;
+    let flipped = if own.flip_v { 180.0 } else { 0.0 };
+    transform.rotation_deg = (transform.rotation_deg + own.rotation_deg + flipped) % 360.0;
+    Some(Shape {
+        base: ShapeBase {
+            id: shape.base.id,
+            name: shape.base.name.clone(),
+            title: None,
+            description: None,
+            decorative: false,
+            hidden: shape.base.hidden,
+            placeholder: None,
+            transform,
+        },
+        geometry: "rect".to_owned(),
+        has_preset_geometry: true,
+        paths: Vec::new(),
+        style: shape
+            .style
+            .as_ref()
+            .and_then(|style| style.font_color.clone())
+            .map(|color| {
+                Box::new(ShapeStyle {
+                    font_color: Some(color),
+                    ..ShapeStyle::default()
+                })
+            }),
+        adjust_values: BTreeMap::new(),
+        use_bg_fill: false,
+        fill: Some(ShapeFill::named("none")),
+        picture_fill: None,
+        outline: None,
+        effects: None,
+        text: Some(text),
+    })
 }
 
 fn parse_shape(
@@ -2239,6 +2293,7 @@ pub(crate) fn parse_run_properties(element: Option<&XmlElement>) -> RunPropertie
     let Some(element) = element else {
         return RunProperties::default();
     };
+    let link = element.child("hlinkClick");
     RunProperties {
         font_size_pt: element
             .attribute("sz")
@@ -2279,18 +2334,26 @@ pub(crate) fn parse_run_properties(element: Option<&XmlElement>) -> RunPropertie
             .and_then(parse_color_container)
             .or_else(|| run_gradient_color(element.child("gradFill")?)),
         language: element.attribute("lang").map(str::to_owned),
-        hyperlink_relationship_id: element
-            .child("hlinkClick")
+        hyperlink_relationship_id: link
             .and_then(|value| {
                 value
                     .attribute("r:id")
                     .or_else(|| value.attribute_local("id"))
             })
             .map(str::to_owned),
-        hyperlink_action: element
-            .child("hlinkClick")
+        hyperlink_action: link
             .and_then(|value| value.attribute("action"))
             .map(str::to_owned),
+        hyperlink_text_color: link.map(|link| {
+            link.child("extLst").is_some_and(|list| {
+                list.child_elements()
+                    .filter_map(|extension| extension.child("hlinkClr"))
+                    .any(|color| color.attribute("val") == Some("tx"))
+            })
+        }),
+        underline_no_fill: element
+            .child("uFill")
+            .is_some_and(|fill| fill.child("noFill").is_some()),
         effects: parse_effects(element),
     }
 }
@@ -2345,7 +2408,7 @@ fn integer_attribute(element: &XmlElement, name: &str) -> Option<i32> {
     element.attribute(name)?.parse().ok()
 }
 
-fn parse_bool(value: &str) -> bool {
+pub(crate) fn parse_bool(value: &str) -> bool {
     matches!(value, "1" | "true" | "on")
 }
 

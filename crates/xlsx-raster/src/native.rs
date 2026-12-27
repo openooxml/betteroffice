@@ -121,6 +121,14 @@ impl RasterFonts {
         (self.chain(family, bold, italic), &self.stack)
     }
 
+    /// The width in pixels at which the painter draws `text`.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn measure(&self, family: &str, bold: bool, italic: bool, text: &str, size: f32) -> f32 {
+        font::measure_text_with_fonts(self.chain(family, bold, italic), &self.stack, text, size)
+    }
+
     fn chain(&self, family: &str, bold: bool, italic: bool) -> &[font::FontFace] {
         self.faces
             .get(&(family.trim().to_lowercase(), bold, italic))

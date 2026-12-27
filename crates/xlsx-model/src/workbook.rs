@@ -112,6 +112,17 @@ pub struct Table {
     /// The style elements its `tableStyleInfo` turns on, lowest precedence first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub style: Vec<TableStyleElement>,
+    /// Set for a table no source part defines, which a save writes in full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<CreatedTable>,
+}
+
+/// What a created table's part holds beyond its [`Table`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CreatedTable {
+    /// The built-in style it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 /// A `tableStyleElement` type a table draws, declared in precedence order.
@@ -1690,6 +1701,7 @@ mod tests {
                 totals_rows: 0,
                 columns: vec!["a".into(), "b".into(), "c".into()],
                 style: Vec::new(),
+                created: None,
             });
         }
         if has(9) {

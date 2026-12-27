@@ -27,6 +27,7 @@ import {
 } from '../InlineHeaderFooterEditor';
 import { UnifiedSidebar } from '../UnifiedSidebar';
 import { CommentMarginMarkers } from '../CommentMarginMarkers';
+import { editorStyles } from './internals/editorStyles';
 import { useCanvasOverlayTarget } from './internals/useCanvasOverlayTarget';
 import { CanvasCellSelectionOverlay } from './overlays/CanvasCellSelectionOverlay';
 import { CanvasPartSelectionOverlay } from './overlays/CanvasPartSelectionOverlay';
@@ -479,7 +480,7 @@ export function DocxEditorPagedArea({
         reservations={reservations}
         reservationSets={reservationSets}
         collaboration={collaboration}
-        styles={document?.package.styles}
+        styles={editorStyles(document)}
         theme={document?.package.theme || theme}
         sectionProperties={initialSectionProperties}
         finalSectionProperties={finalSectionProperties}

@@ -281,6 +281,11 @@ describe('xlsx native/wasm package parity', () => {
       return [cells, workbook.sheetInfo()];
     });
     expect(await native.exportXlsxMarkdown(fixture)).toEqual(await wasm.exportXlsxMarkdown(fixture));
+    const options = { blockMarkers: false };
+    const plain = await native.exportXlsxMarkdown(fixture, {}, options);
+    expect(plain).toEqual(await wasm.exportXlsxMarkdown(fixture, {}, options));
+    expect(plain.anchors).toEqual([]);
+    expect(plain.markdown).not.toContain('<!-- xlsx-export:');
     expect(await native.exportXlsxStructured(fixture)).toEqual(await wasm.exportXlsxStructured(fixture));
   });
 
