@@ -1,3 +1,4 @@
+import { ENGINE_LOAD_FAILED, markEngineLoadError } from './engineLoad';
 import { hasOwn, isHostMessage, type ClientMessage, type HostMessage } from './protocol';
 import type { SessionTransport } from './transport';
 import { SessionFailure, type Promisified, type SessionEvents, type SessionMethods } from './types';
@@ -212,7 +213,8 @@ export function createSessionClient<M extends SessionMethods, E extends SessionE
       else {
         const error = new Error(message.error.message);
         error.name = message.error.name;
-        if (hasOwn(message.error, 'code')) Object.assign(error, { code: message.error.code });
+        if (message.error.code === ENGINE_LOAD_FAILED) markEngineLoadError(error);
+        else if (hasOwn(message.error, 'code')) Object.assign(error, { code: message.error.code });
         if (hasOwn(message.error, 'refusal')) {
           Object.assign(error, { refusal: message.error.refusal });
         }

@@ -7,6 +7,7 @@ import { createSessionWorker } from './sessionWorker';
 import { isHostMessage } from '../../../../shared/office-session/protocol';
 import { SessionFailure } from '../../../../shared/office-session/types';
 import { isWorkerEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineLoadError, markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { requestWasmCompile, supplyWasmFetch } from '../../../../shared/office-session/client';
 import { sessionWasmAssetUrl, shipsWasmAsset } from '../wasm/asset';
 import { fontMode, takePreparedPresentationFontWorker } from './preparedFontWorkers';
@@ -112,6 +113,7 @@ export function createPptxWorkerSession(
       cause instanceof PptxResourceLimitError ? cause
       : cause instanceof Error && cause.name === 'PptxResourceLimitError' ? new PptxResourceLimitError(cause.message)
       : new SessionFailure(isWorkerEngineTrap(cause) ? 'trap' : 'crash', message);
+    if (isEngineLoadError(cause)) markEngineLoadError(failure);
     if (client) failedState = { ...client.state, editState: { ...client.state.editState, readOnly: true,
       toolbar: { ...client.state.editState.toolbar, canEditText: false } } };
     rejectEnded(failure);

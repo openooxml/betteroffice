@@ -82,6 +82,7 @@ let failPreview = false;
 let refuseCut = false;
 let holdCut = false;
 let failWholeOpen = false;
+let failWarm: { error: string; terminal?: true; outOfMemory?: true } | null = null;
 let recoverSurface = false;
 let realSurface = false;
 let documentVersions = false;
@@ -158,7 +159,9 @@ class FakeWorker {
     requests.push(message);
     if (message.type === 'prepare-save') return;
     let response: DocxEngineWorkerResponse;
-    if (this.outOfMemory) {
+    if (message.type === 'warm' && failWarm) {
+      response = { id: message.id, ok: false, ...failWarm };
+    } else if (this.outOfMemory) {
       response = { id: message.id, ok: false, error: 'Worker heap limit exceeded', terminal: true, outOfMemory: true };
     } else if (message.type === 'checkpoint' && this.initial) {
       const { epoch, version, throughSeq } = this.initial;
@@ -398,6 +401,7 @@ beforeEach(() => {
   refuseCut = false;
   holdCut = false;
   failWholeOpen = false;
+  failWarm = null;
   recoverSurface = false;
   realSurface = false;
   documentVersions = false;
@@ -2838,6 +2842,31 @@ test('a failed open reaches the host without recoverable metadata', async () => 
   expect(failure.textContent).toContain('The file may be damaged');
   expect(failure.textContent).not.toContain('could not restore your recent changes');
   expect(onError.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringContaining('Whole source failed to open') })]]);
+});
+
+test('an engine that could not be loaded is not blamed on the file', async () => {
+  failWarm = { error: 'Load failed' };
+  surface.mockRestore();
+  realSurface = true;
+  const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+  const view = render(<DocxEditor {...peerlessProps} onError={onError} />);
+  const failure = await view.findByRole('alert');
+  expect(failure.textContent).toContain("The editor couldn't load");
+  expect(failure.textContent).toContain('Check your connection, then reload the page.');
+  expect(failure.textContent).not.toMatch(/The file may be damaged|Couldn't open this document/);
+  expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0]![0].message).toBe('Load failed');
+  expect(onError.mock.calls[0]![0]).not.toHaveProperty('code');
+});
+
+// The worker does not answer 'warm' with outOfMemory yet; this covers the editor's side only.
+test('an engine that ran out of memory while loading is not blamed on the connection', async () => {
+  failWarm = { error: 'Worker heap limit exceeded', terminal: true, outOfMemory: true };
+  surface.mockRestore();
+  realSurface = true;
+  const view = render(<DocxEditor {...peerlessProps} />);
+  expect((await view.findByRole('alert')).textContent).not.toContain('Check your connection');
 });
 
 test('a failed Blob read ends opening and reaches the shell error banner', async () => {

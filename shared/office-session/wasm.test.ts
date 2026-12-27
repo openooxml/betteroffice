@@ -1,6 +1,7 @@
 import { describe, expect, it, mock, spyOn } from 'bun:test';
 import { runInNewContext } from 'node:vm';
 import { createSessionClient, supplyWasmFetch } from './client';
+import { isEngineLoadError } from './engineLoad';
 import { isClientMessage, isHostMessage, type ClientMessage, type HostMessage } from './protocol';
 import { mainThreadWasmSpies } from './testing/wasmWorker';
 import type { SessionTransport } from './transport';
@@ -216,6 +217,7 @@ describe('worker wasm initialization', () => {
     const init = createWorkerWasmInitializer(t, URL_INPUT, initialize, compile);
     t.receive({ protocol: 1, kind: 'wasm-compile' });
     await expect(init()).rejects.toBe(error);
+    expect(isEngineLoadError(error)).toBe(true);
     expect(initialize).toHaveBeenCalledWith(module);
     expect(compile).toHaveBeenCalledTimes(1);
     expect(messages).toEqual([]);
@@ -239,6 +241,7 @@ describe('worker wasm initialization', () => {
     await Promise.resolve();
     expect(messages).toEqual([]);
     await expect(init()).rejects.toBe(error);
+    expect(isEngineLoadError(error)).toBe(true);
     expect(initialize).not.toHaveBeenCalled();
     expect(compile).toHaveBeenCalledTimes(1);
     await init();
@@ -379,6 +382,22 @@ describe('engine fetched by the client', () => {
     expect(late.compile).toHaveBeenCalledTimes(1);
     await settle();
     expect(stream.locked).toBe(false);
+  });
+
+  it('downloads the engine itself when the handed body breaks off, and not when the module is invalid', async () => {
+    for (const announced of [true, false]) {
+      const broken = workerSide();
+      if (announced) broken.wire.receive({ protocol: 1, kind: 'wasm-compile', pending: true });
+      broken.wire.receive({ protocol: 1, kind: 'wasm-compile',
+        stream: new ReadableStream({ start(controller) { controller.error(new TypeError('Load failed')); } }) });
+      await broken.init();
+      expect(broken.compile).toHaveBeenCalledTimes(1);
+      expect(isModule(broken.initialize.mock.calls[0]![0])).toBe(true);
+    }
+    const invalid = workerSide();
+    invalid.wire.receive({ protocol: 1, kind: 'wasm-compile', stream: new Response(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])).body });
+    await expect(invalid.init()).rejects.toThrow();
+    expect(invalid.compile).not.toHaveBeenCalled();
   });
 
   it('validates the new fields', () => {

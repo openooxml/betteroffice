@@ -20,6 +20,7 @@ import type { DisplayList, EditResult, Selection, WorkbookHandle, WorkbookSessio
 import type { RenderResult } from '@testing-library/react';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 import { SessionFailure } from '../../../../shared/office-session';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { workbookEditPeerInternals } from '../../../xlsx/src/session/editPeerInternals';
 import { applyWorkbookCommand, createWorkbookCommandState } from '../../../xlsx/src/session/commandHandlers';
 import { workbookSessionInternals, type WorkbookReplayEnvelope, type WorkbookReplayReply } from '../../../xlsx/src/session/replay';
@@ -3992,6 +3993,22 @@ describe('XlsxEditor async API', () => {
 });
 
 describe('worker editor open and empty states', () => {
+  it('does not blame the file for an engine that could not be loaded', async () => {
+    const cause = markEngineLoadError(new Error('Load failed'));
+    const open = spyOn(editableWorkbookSessionBackend, 'open').mockRejectedValue(cause);
+    restorers.push(() => open.mockRestore());
+    const onError = mock((_error: Error) => {});
+    const view = render(<XlsxWorkerEditor backend="peerless" file={file} onError={onError} />);
+    await waitFor(() => expect(view.queryByTestId('xlsx-error')).not.toBeNull());
+    const failure = view.getByTestId('xlsx-error');
+    expect(failure.getAttribute('data-failure')).toBe('load');
+    expect(failure.textContent).toContain("The editor couldn't load");
+    expect(failure.textContent).toContain('Check your connection, then reload the page.');
+    expect(within(failure).getByRole('button', { name: 'Reload page' })).toBeTruthy();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]![0]).toMatchObject({ name: 'XlsxWorkerSessionFailedError', cause });
+  });
+
   it('shows a styled, localized open failure with the technical details and reports it once', async () => {
     const open = spyOn(editableWorkbookSessionBackend, 'open').mockRejectedValue(new Error('Unsupported zip entry'));
     restorers.push(() => open.mockRestore());

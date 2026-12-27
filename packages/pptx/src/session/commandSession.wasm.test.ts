@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { engineKind } from '../wasm/engine';
 import { sessionWasmFactory, type WasmTestWorker } from '../../../../shared/office-session/testing/wasmWorker';
+import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import type { ClientMessage } from '../../../../shared/office-session/protocol';
 import type { FontPolicy } from '../../../../shared/pptxDefaultFonts';
 import type { PresentationCommandOpenOptions } from './commandProtocol';
@@ -140,10 +141,13 @@ describe.skipIf(engineKind === 'native')('peerless session wasm reuse', () => {
 
   for (const failure of ['compile', 'initialize'] as const) test(`retries after ${failure} fails`, async () => {
     const h = factory();
-    if (failure === 'compile') h.rejectCompile(new Error('Compile failed'));
+    if (failure === 'compile') h.rejectCompile(new WebAssembly.CompileError('Compile failed'));
     else h.rejectInitialize(new Error('Initialize failed'));
     const failed = h.client.createPptxWorkerSession(new Uint8Array());
-    await expect(failed.ready).rejects.toThrow();
+    const error = await failed.ready.then(() => undefined, (error: unknown) => error);
+    expect(error).toMatchObject({ name: 'SessionFailure', code: 'crash',
+      message: failure === 'compile' ? 'Compile failed' : 'Initialize failed' });
+    expect(isEngineLoadError(error)).toBe(true);
     await failed.dispose();
     expect(h.workers[0]!.modules).toEqual([]);
     const retry = h.client.createPptxWorkerSession(new Uint8Array());

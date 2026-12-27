@@ -9,6 +9,7 @@ import * as pptx from '@betteroffice/pptx';
 import * as pptxWorker from '@betteroffice/pptx/worker';
 import * as browserImage from '../../../pptx/src/render/browserImage';
 import { createSessionHost } from '../../../../shared/office-session/host';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
@@ -795,6 +796,21 @@ test('a file that never opens shows the open failure with details and no recover
   expect(alert.querySelector('pre')?.textContent).toContain('bad zip');
   expect(view.queryByRole('button', { name: 'Download recovered presentation' })).toBeNull();
   expect(view.queryByTestId('pptx-worker-status')).toBeNull();
+});
+
+test('an engine that could not be loaded is not blamed on the file', async () => {
+  const value = session(true);
+  const errors = mock((_error: Error) => {});
+  const view = render(<PptxEditor fonts={[]} file={file} onError={errors} />);
+  await act(async () => { value.refuse(markEngineLoadError(new Error('Load failed'))); });
+  await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+  expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed' });
+  const alert = view.getByTestId('pptx-error');
+  expect(alert.dataset.failure).toBe('load');
+  expect(alert.querySelector('strong')?.textContent).toBe("The editor couldn't load");
+  expect(alert.textContent).toContain('Check your connection, then reload the page.');
+  expect(alert.querySelector('pre')?.textContent).toContain('Load failed');
+  expect(view.getByRole('button', { name: 'Reload page' })).toBeDefined();
 });
 
 test('p2_worker_failure_goes_read_only_with_typed_onError', async () => {
