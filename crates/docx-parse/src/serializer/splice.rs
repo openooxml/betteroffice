@@ -6374,18 +6374,33 @@ mod tests {
                 },
             );
         }
-        assert_whole_part_fallback(
-            &source,
-            &[
-                (Some(0), first),
-                (None, new),
-                (None, new),
-                (Some(1), second),
-            ],
-            Edit {
-                inserted: &[S13SpliceAnchor::After(0), S13SpliceAnchor::Before(1)],
-                ..Edit::default()
-            },
+    }
+
+    #[test]
+    fn insertions_from_both_sides_of_a_gap_keep_their_order() {
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
+        let behind = "<w:p><w:r><w:t>behind A</w:t></w:r></w:p>";
+        let before = "<w:p><w:r><w:t>before B</w:t></w:r></w:p>";
+        let edit = Edit {
+            inserted: &[S13SpliceAnchor::After(0), S13SpliceAnchor::Before(1)],
+            ..Edit::default()
+        };
+        let written = [
+            (Some(0), first),
+            (None, behind),
+            (None, before),
+            (Some(1), second),
+        ];
+        assert_eq!(
+            splice_written(
+                &body(&format!("{first}\n{second}")),
+                &written,
+                edit,
+                &[],
+                ("", "")
+            ),
+            Some(body(&format!("{first}{behind}\n{before}{second}")))
         );
     }
 
