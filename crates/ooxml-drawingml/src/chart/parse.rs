@@ -221,8 +221,9 @@ fn outside_plot_area<'a, E: ChartXml>(element: &'a E, local: &str, depth: usize)
 }
 
 /// The title Office writes for a `c:title` without text: the name of the only
-/// series, or a placeholder where several share the chart. Without a `c:title`,
-/// `c:autoTitleDeleted` set to false still shows the name of the only series.
+/// series, or a placeholder where that series has no name or several share the
+/// chart. Without a `c:title`, `c:autoTitleDeleted` set to false still shows the
+/// name of the only series.
 fn automatic_title<E: ChartXml>(
     chart_space: &E,
     title: Option<&E>,
@@ -239,13 +240,14 @@ fn automatic_title<E: ChartXml>(
             }
         }
     }
-    if let [group] = groups {
-        match (group.chart_type.as_deref(), group.series.as_slice()) {
-            (_, [series]) | (Some("pie" | "ofPie"), [series, ..]) => return series.name.clone(),
-            _ => {}
-        }
-    }
-    title.map(|_| DEFAULT_CHART_TITLE.to_owned())
+    let name = match groups {
+        [group] => match (group.chart_type.as_deref(), group.series.as_slice()) {
+            (_, [series]) | (Some("pie" | "ofPie"), [series, ..]) => series.name.clone(),
+            _ => None,
+        },
+        _ => None,
+    };
+    name.or_else(|| title.map(|_| DEFAULT_CHART_TITLE.to_owned()))
 }
 
 /// `c:plotArea/c:layout/c:manualLayout`, read only when it places the inner
@@ -2547,6 +2549,11 @@ mod tests {
             title(Some("0"), None, vec![bars(&["A"]), bars(&["B"])]),
             None
         );
+        assert_eq!(
+            title(Some("0"), empty(), vec![bars(&[""])]).as_deref(),
+            Some("Chart Title")
+        );
+        assert_eq!(title(Some("0"), None, vec![bars(&[""])]), None);
         let pie = Node::el("c:pieChart", vec![named("Sales"), named("Hidden")]);
         assert_eq!(title(Some("0"), None, vec![pie]), sales);
     }
