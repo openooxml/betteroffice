@@ -1216,7 +1216,7 @@ test('both seeders keep the projection id after a same-paragraph raw end', async
   }
 }, 30_000);
 
-test('a tracked insertion in the opening unlinked title is dropped and its page reference survives', async () => {
+test('a tracked insertion in the opening unlinked title is kept and its page reference survives', async () => {
   const source = wordTocXml(wordToc({ code: 'TOC', unlinked: true }));
   const author: YrsAuthor = { name: 'Reviewer', date: '2000-01-01T00:00:00Z' };
   const xml = await editAndSave(source, session => {
@@ -1226,10 +1226,14 @@ test('a tracked insertion in the opening unlinked title is dropped and its page 
       session.insertText(at, 'ADDED', author);
     }
   }, true);
-  const { actual, expected, summary } = reportSpanningSave(xml, source, 'tracked_unlinked_title_insertion_is_dropped');
+  const inserted = source.replace('>ENTRYONE<', '>EADDEDNTRYONE<');
+  const { actual, expected, summary } = reportSpanningSave(xml, inserted, 'tracked_unlinked_title_insertion_is_kept');
   expect(actual.unpaired).toBe(0);
   expect(actual.story).toEqual(expected.story);
-  expect(summary).toBe('begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-');
+  expect(xml.match(/<w:ins [^>]*>[\s\S]*?<\/w:ins>/g)?.map(change => change.replace(/<[^>]*>/g, ''))).toEqual(['ADDED']);
+  expect(Number(/<w:ins w:id="(\d+)"/.exec(xml)?.[1])).toBeLessThan(2 ** 31);
+  expect(summary.replace(/ins:\d+/g, 'ins'))
+    .toBe('begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=ins@1,/ins@6');
 }, 30_000);
 
 const R5_DELETE_ROUTES = [
