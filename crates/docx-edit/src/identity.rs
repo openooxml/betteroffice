@@ -5488,6 +5488,28 @@ fn shaped_table_payload(
     })
 }
 
+/// Whether the blocks in front of the paragraph `was` stand in front of a new one of `live` that
+/// comes before `is`, what is left of it: a split before a section end gives them to its first part.
+fn blocks_went_ahead(
+    old: &[UnitState],
+    live: &[UnitState],
+    was: &UnitState,
+    is: &UnitState,
+) -> bool {
+    was.has_blocks()
+        && !is.has_blocks()
+        && live
+            .iter()
+            .position(|unit| unit.key == is.key)
+            .is_some_and(|at| {
+                live[..at]
+                    .iter()
+                    .rev()
+                    .take_while(|unit| old.iter().all(|other| other.key != unit.key))
+                    .any(|unit| unit.blocks == was.blocks)
+            })
+}
+
 fn admit_row_splices(
     was: &UnitState,
     now: &UnitState,
@@ -5805,6 +5827,9 @@ fn spliced_part<'a>(
                     rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
                     continue;
                 }
+                if blocks_went_ahead(&seed.units, &now.units, was, is) {
+                    continue;
+                }
                 admit_row_splices(
                     was,
                     is,
@@ -5922,7 +5947,7 @@ fn spliced_part<'a>(
         }
         let mut anchor = None;
         let mut pending = 0usize;
-        for is in is_units {
+        for (at, is) in is_units.iter().enumerate() {
             let key = is.key.as_deref()?;
             if is.has_blocks() {
                 anchor = None;
@@ -5954,8 +5979,21 @@ fn spliced_part<'a>(
                     anchor = Some(ordinal);
                     continue;
                 }
-                if is.has_blocks() || source.view_of(key).is_some() {
+                if source.view_of(key).is_some() {
                     return None;
+                }
+                if is.has_blocks() {
+                    let (rest, was) = is_units[at + 1..]
+                        .iter()
+                        .find_map(|next| Some((next, was_keys.get(next.key.as_deref()?)?)))?;
+                    if !blocks_went_ahead(was_units, is_units, was, rest) {
+                        return None;
+                    }
+                    let ordinal = last_block_paragraph(is, &before, source, index)?;
+                    inserted.push(SpliceAnchor::After(ordinal));
+                    anchor = Some(ordinal);
+                    only_cells = false;
+                    continue;
                 }
                 if synthetic(key) && !is.inline {
                     continue;

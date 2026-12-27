@@ -19,7 +19,7 @@ async function source(before = '', behind = ''): Promise<Uint8Array> {
   const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   zip.file('word/document.xml', `<w:document xmlns:w="${word}" xmlns:r="${relationships}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${
-    line(1, 'First')}${before}${line(2, 'Second', section(1300, 'rId7', 3))}${behind}${line(3, 'Third')}${line(4, 'Fourth')}${section(1700, 'rId8', 8)}</w:body></w:document>`);
+    line(1, 'First')}${before}${line(2, 'Second', section(1300, 'rId7', 3))}${behind}${line(3, 'Third')}${line(4, 'Fourth').replace('<w:r>', `${UNKNOWN}<w:r>`)}${section(1700, 'rId8', 8)}</w:body></w:document>`);
   zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${
     ['rId7', 'rId8'].map((id, at) => `<Relationship Id="${id}" Type="${relationships}/header" Target="header${at + 1}.xml"/>`).join('')}</Relationships>`);
   for (const at of [1, 2]) zip.file(`word/header${at}.xml`, `<w:hdr xmlns:w="${word}"><w:p><w:r><w:t>Header ${at}</w:t></w:r></w:p></w:hdr>`);
@@ -28,6 +28,8 @@ async function source(before = '', behind = ''): Promise<Uint8Array> {
   return zip.generateAsync({ type: 'uint8array' });
 }
 
+/** Markup the editor does not hold: it stays unless the whole body is written again. */
+const UNKNOWN = '<w:smartTag w:uri="urn:x" w:element="place"/>';
 const FIRST = '#1300 rId7 3';
 const LAST = '#1700 rId8 8';
 
@@ -48,6 +50,7 @@ async function check(session: YrsSession, bytes: Uint8Array, expected: string[])
   expect(session.listSections()).toHaveLength(closing.length);
   const saved = (await saveYrsDocx(session)).bytes;
   expect(await lines(saved)).toEqual(expected);
+  expect(await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string')).toContain(UNKNOWN);
   const base = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
   expect(await lines(new Uint8Array(await repackDocx(yrsToDocument(session, base))))).toEqual(expected);
   const reopened = await createYrsSession();
