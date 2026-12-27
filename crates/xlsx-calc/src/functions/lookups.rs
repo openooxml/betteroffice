@@ -30,7 +30,7 @@ fn table_lookup(args: &[Expr], ctx: &EvalContext<'_>, vertical: bool) -> CellVal
     if args.len() < 3 || args.len() > 4 {
         return err(ErrorValue::Value);
     }
-    let target = evaluate(&args[0], ctx);
+    let target = lookup_key(evaluate(&args[0], ctx));
     if let CellValue::Error { value } = target {
         return err(value);
     }
@@ -143,7 +143,7 @@ pub(crate) fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 || args.len() > 3 {
         return err(ErrorValue::Value);
     }
-    let target = evaluate(&args[0], ctx);
+    let target = lookup_key(evaluate(&args[0], ctx));
     if let CellValue::Error { value } = target {
         return err(value);
     }
@@ -594,6 +594,12 @@ fn blank(value: &CellValue) -> bool {
 /// an `Empty` there keeps comparing as before.
 pub(crate) fn exact_hit(value: &CellValue, target: &CellValue, reference: bool) -> bool {
     !(reference && blank(value)) && cmp_values(value, target) == Ordering::Equal
+}
+
+/// the key MATCH, VLOOKUP and HLOOKUP look for: a blank one is the number 0,
+/// neither FALSE nor an empty text.
+pub(crate) fn lookup_key(key: CellValue) -> CellValue {
+    if blank(&key) { num(0.0) } else { key }
 }
 
 /// the pattern MATCH, VLOOKUP and HLOOKUP read in a text they look up exactly;

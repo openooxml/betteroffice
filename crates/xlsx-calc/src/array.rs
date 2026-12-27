@@ -14,7 +14,7 @@ use crate::eval::{
     evaluate, normalize_provider_value, num, text, to_bool, to_text,
 };
 use crate::functions::Func;
-use crate::functions::lookups::{comparable, exact_hit, lookup_pattern, pattern_hit};
+use crate::functions::lookups::{comparable, exact_hit, lookup_key, lookup_pattern, pattern_hit};
 use crate::parser::Expr;
 
 #[cfg(test)]
@@ -2263,7 +2263,8 @@ fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
         let mut cells = Vec::with_capacity(count);
         for row in 0..rows {
             for col in 0..cols {
-                let (position, visits) = match_position(&data, &keys.broadcast(row, col), kind);
+                let key = lookup_key(keys.broadcast(row, col));
+                let (position, visits) = match_position(&data, &key, kind);
                 charge_search(ctx, &mut first, visits)?;
                 cells.push(match position {
                     Some(position) => num(position as f64),
