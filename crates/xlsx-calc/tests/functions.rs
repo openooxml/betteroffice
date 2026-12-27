@@ -389,6 +389,13 @@ fn math_functions() {
         ("SIGN(-5)", n(-1.0)),
         ("CEILING(2.1, 1)", n(3.0)),
         ("FLOOR(2.9, 1)", n(2.0)),
+        // a step of 0, as Excel stores it
+        ("FLOOR(23.5, 0)", e(ErrorValue::Div0)),
+        ("FLOOR(-23.5, 0)", e(ErrorValue::Div0)),
+        ("FLOOR(1, FALSE)", e(ErrorValue::Div0)),
+        ("FLOOR(0, 0)", n(0.0)),
+        ("CEILING(23.5, 0)", n(0.0)),
+        ("CEILING(-23.5, 0)", n(0.0)),
         ("CEILING(-2.5, -1)", n(-3.0)),
         ("ABS(-7)", n(7.0)),
         ("TANH(0)", n(0.0)),

@@ -52,7 +52,7 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `ROUND` | Half away from zero. |
 | `ROUNDUP` / `ROUNDDOWN` | Directional (away from / toward zero). |
 | `MROUND(n, m)` | Nearest multiple, half away from zero; opposite signs → `#NUM!`; `m=0` → 0. |
-| `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`; positive `n` with negative `s` → `#NUM!`; `s=0` → 0. |
+| `CEILING(n, s)` / `FLOOR(n, s)` | Multiple of `s`; positive `n` with negative `s` → `#NUM!`; `s=0` → 0, for `FLOOR` `#DIV/0!` unless `n` is 0. |
 | `INT` | Floor. |
 | `TRUNC(n, [digits])` | Toward zero. |
 | `MOD(n, d)` | Sign follows divisor; `d=0` → `#DIV/0!`. |

@@ -1764,20 +1764,27 @@ pub(crate) fn mround(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 /// CEILING(number, significance): away from zero to a multiple of significance.
 /// positive number with negative significance is #NUM!; significance 0 -> 0.
 pub(crate) fn ceiling(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    round_to_multiple(args, ctx, f64::ceil)
+    round_to_multiple(args, ctx, f64::ceil, num(0.0))
 }
 
 /// FLOOR(number, significance): toward zero to a multiple of significance.
+/// significance 0 is #DIV/0!, unless the number is 0 as well.
 pub(crate) fn floor(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    round_to_multiple(args, ctx, f64::floor)
+    round_to_multiple(args, ctx, f64::floor, err(ErrorValue::Div0))
 }
 
-fn round_to_multiple(args: &[Expr], ctx: &EvalContext<'_>, f: fn(f64) -> f64) -> CellValue {
+fn round_to_multiple(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    f: fn(f64) -> f64,
+    no_step: CellValue,
+) -> CellValue {
     if args.len() != 2 {
         return err(ErrorValue::Value);
     }
     match (nth_number(args, ctx, 0), nth_number(args, ctx, 1)) {
-        (Ok(_), Ok(0.0)) => num(0.0),
+        (Ok(0.0), Ok(0.0)) => num(0.0),
+        (Ok(_), Ok(0.0)) => no_step,
         (Ok(x), Ok(s)) if x > 0.0 && s < 0.0 => err(ErrorValue::Num),
         (Ok(x), Ok(s)) => num(f(x / s) * s),
         (Err(e), _) | (_, Err(e)) => err(e),
