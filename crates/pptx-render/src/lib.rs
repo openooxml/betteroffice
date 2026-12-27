@@ -6,6 +6,8 @@ mod fmath;
 mod geometry;
 mod image_effects;
 mod layout;
+#[cfg(feature = "pdf")]
+pub mod pdf;
 
 /// Entry points for the fuzz targets in `fuzz/`; not a stable API.
 #[cfg(feature = "fuzzing")]

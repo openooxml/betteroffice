@@ -34,6 +34,20 @@ use betteroffice_pptx::{RenderOptions, PngTarget};
 let png = presentation.render_png(PngTarget { slide: 0 }, &RenderOptions::default())?;
 ```
 
+With the opt-in `pdf` feature, `export_pdf` writes the deck as vector PDF pages
+through the shared `betteroffice-ooxml-pdf` writer: one page per slide at the
+slide size, with selectable text, embedded fonts, shapes, gradients, pictures
+and hyperlinks. `PdfOptions` narrows the export to a slide selection and decides
+whether hidden slides take part; `PdfExport::warnings` lists what the PDF could
+not keep, such as drop shadows and picture effects.
+
+```rust
+use betteroffice_pptx::PdfOptions;
+
+let pdf = presentation.export_pdf(&PdfOptions::default().slides([0, 2]))?;
+std::fs::write("deck.pdf", &pdf.bytes)?;
+```
+
 Display lists carry vector geometry, images, shaped text, caret data, and
 hit-test metadata. With no registered font face, `render_slide` and `render_png`
 fall back to a built-in face and list it (`font_substitutions` for display
