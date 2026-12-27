@@ -1,0 +1,125 @@
+import { expect, test } from 'bun:test';
+import JSZip from 'jszip';
+
+import { parseDocx } from '../docx';
+import { repackDocx } from '../docx/rezip';
+import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { sectionPackage } from './sectionTestPackage';
+import { yrsToDocument } from './yrsToDocument';
+
+const author = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
+const section = (left: number, header: string, start: number) =>
+  `<w:sectPr><w:headerReference w:type="default" r:id="${header}"/><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="${left}" w:header="720" w:footer="720" w:gutter="0"/><w:pgNumType w:start="${start}"/></w:sectPr>`;
+const line = (id: number, text: string, properties = '') =>
+  `<w:p w14:paraId="1000000${id}">${properties && `<w:pPr>${properties}</w:pPr>`}${text && `<w:r><w:t>${text}</w:t></w:r>`}</w:p>`;
+const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>${line(9, 'Cell')}</w:tc></w:tr></w:tbl>`;
+
+async function source(before = '', behind = ''): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(await sectionPackage());
+  const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  zip.file('word/document.xml', `<w:document xmlns:w="${word}" xmlns:r="${relationships}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>${
+    line(1, 'First')}${before}${line(2, 'Second', section(1300, 'rId7', 3))}${behind}${line(3, 'Third')}${line(4, 'Fourth')}${section(1700, 'rId8', 8)}</w:body></w:document>`);
+  zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${
+    ['rId7', 'rId8'].map((id, at) => `<Relationship Id="${id}" Type="${relationships}/header" Target="header${at + 1}.xml"/>`).join('')}</Relationships>`);
+  for (const at of [1, 2]) zip.file(`word/header${at}.xml`, `<w:hdr xmlns:w="${word}"><w:p><w:r><w:t>Header ${at}</w:t></w:r></w:p></w:hdr>`);
+  const types = await zip.file('[Content_Types].xml')!.async('string');
+  zip.file('[Content_Types].xml', types.replace('</Types>', `${[1, 2].map(at => `<Override PartName="/word/header${at}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>`).join('')}</Types>`));
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+const FIRST = '#1300 rId7 3';
+const LAST = '#1700 rId8 8';
+
+/** The body's own paragraphs and tables of a saved file, each section with its margin, header and first page number. */
+async function lines(bytes: Uint8Array): Promise<string[]> {
+  const xml = await (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string');
+  const described = (properties: string) => `#${/w:left="(\d+)"/.exec(properties)?.[1]} ${/r:id="(\w+)"/.exec(properties)?.[1]} ${/w:start="(\d+)"/.exec(properties)?.[1]}`;
+  return [...xml.matchAll(/<w:tbl>[\s\S]*?<\/w:tbl>|<w:p(?: [^>]*)?(?:\/>|>[\s\S]*?<\/w:p>)|<w:sectPr[\s\S]*?<\/w:sectPr>/g)].map(([part]) => {
+    if (part.startsWith('<w:tbl')) return 'table';
+    const text = [...part.matchAll(/<w:(?:t|delText)(?: [^>]*)?>([^<]*)</g)].map(([, value]) => value).join('');
+    const own = /<w:sectPr[\s\S]*?<\/w:sectPr>/.exec(part)?.[0];
+    return text + (own ? described(own) : '');
+  });
+}
+
+async function check(session: YrsSession, bytes: Uint8Array, expected: string[]): Promise<void> {
+  const closing = expected.map((entry, at) => entry.includes('#') ? at : -1).filter(at => at >= 0);
+  expect(session.listSections()).toHaveLength(closing.length);
+  const saved = (await saveYrsDocx(session)).bytes;
+  expect(await lines(saved)).toEqual(expected);
+  const base = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
+  expect(await lines(new Uint8Array(await repackDocx(yrsToDocument(session, base))))).toEqual(expected);
+  const reopened = await createYrsSession();
+  try {
+    reopened.seedFromDocx(saved);
+    expect(reopened.listSections()).toHaveLength(closing.length);
+  } finally { reopened.destroy(); }
+}
+
+const at = (offset: number, paraId = '10000002') => ({ story: 'body', paraId, offset });
+const id = (session: YrsSession, text: string) => session.paragraphs('body').find(paragraph => paragraph.text === text)!.paraId;
+type Edit = (session: YrsSession) => void;
+
+const rest = ['Third', 'Fourth', LAST];
+const rows: Array<[string, Edit, string[], [string, string]?]> = [
+  ['Enter in front of the closing line', s => { s.splitParagraph(at(0)); }, ['First', '', `Second${FIRST}`, ...rest]],
+  ['Enter inside the closing line', s => { s.splitParagraph(at(3)); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
+  ['Enter behind the closing line', s => { s.splitParagraph(at(6)); }, ['First', 'Second', FIRST, ...rest]],
+  ['Enter twice in the closing line', s => { const { firstParaId } = s.splitParagraph(at(4)); s.splitParagraph(at(2, firstParaId)); }, ['First', 'Se', 'co', `nd${FIRST}`, ...rest]],
+  ['Enter and Backspace', s => { s.mergeParagraphs('body', s.splitParagraph(at(3)).firstParaId); }, ['First', `Second${FIRST}`, ...rest]],
+  ['Enter behind the closing line and Backspace', s => { s.mergeParagraphs('body', s.splitParagraph(at(6)).firstParaId); }, ['First', `Second${FIRST}`, ...rest]],
+  ['Enter and undo', s => { s.splitParagraph(at(3)); expect(s.undo()).toBe(true); }, ['First', `Second${FIRST}`, ...rest]],
+  ['Enter, undo and redo', s => { s.splitParagraph(at(3)); s.undo(); expect(s.redo()).toBe(true); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
+  ['a suggested Enter accepted', s => { const { revisionId } = s.splitParagraph(at(3), author); s.acceptChange({ revisionId: revisionId! }); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
+  ['a suggested Enter rejected', s => { const { revisionId } = s.splitParagraph(at(3), author); s.rejectChange({ revisionId: revisionId! }); }, ['First', `Second${FIRST}`, ...rest]],
+  ['a suggested Enter left open', s => { s.splitParagraph(at(3), author); }, ['First', 'Sec', `ond${FIRST}`, ...rest]],
+  ['Delete behind the closing line', s => { s.mergeParagraphs('body', '10000002'); }, ['First', 'SecondThird', 'Fourth', LAST]],
+  ['Delete behind the closing line and undo', s => { s.mergeParagraphs('body', '10000002'); expect(s.undo()).toBe(true); }, ['First', `Second${FIRST}`, ...rest]],
+  ['a suggested Delete behind the closing line accepted', s => { const { revisionId } = s.mergeParagraphs('body', '10000002', author); s.acceptChange({ revisionId: revisionId! }); }, ['First', 'SecondThird', 'Fourth', LAST]],
+  ['a suggested Delete behind the closing line rejected', s => { const { revisionId } = s.mergeParagraphs('body', '10000002', author); s.rejectChange({ revisionId: revisionId! }); }, ['First', `Second${FIRST}`, ...rest]],
+  ['Backspace in front of the closing line', s => { s.mergeParagraphs('body', '10000001'); }, [`FirstSecond${FIRST}`, ...rest]],
+  ['a selection up to the end of the closing line deleted', s => { s.deleteRange({ story: 'body', start: at(2, '10000001'), end: at(6) }); }, [`Fi${FIRST}`, ...rest]],
+  ['a selection over the break deleted', s => { s.deleteRange({ story: 'body', start: at(2), end: at(2, '10000003') }); }, ['First', 'Seird', 'Fourth', LAST]],
+  ['two lines pasted over the closing line', s => { s.replaceRange({ story: 'body', start: at(0), end: at(6) }, 'NewText'); s.splitParagraph(at(3)); }, ['First', 'New', `Text${FIRST}`, ...rest]],
+  // A table counts as the first position of the paragraph behind it.
+  ['Enter behind a table', s => { s.splitParagraph(at(4)); }, ['First', 'table', 'Sec', `ond${FIRST}`, ...rest], [table, '']],
+  ['Enter in an empty section', s => { s.splitParagraph(at(0, '10000005')); }, ['First', `Second${FIRST}`, '', '#1500 rId7 5', ...rest], ['', line(5, '', section(1500, 'rId7', 5))]],
+  ['Delete in an empty section', s => { s.mergeParagraphs('body', '10000005'); }, ['First', `Second${FIRST}`, ...rest], ['', line(5, '', section(1500, 'rId7', 5))]],
+];
+
+for (const [name, edit, expected, around] of rows) test(`${name} leaves each section to its own line`, async () => {
+  const bytes = await source(...around ?? []);
+  const session = await createYrsSession();
+  try {
+    session.seedFromDocx(bytes);
+    edit(session);
+    await check(session, bytes, expected);
+  } finally { session.destroy(); }
+});
+
+const together: Array<[string, Edit, Edit, string[]]> = [
+  ['two people press Enter in the closing line', s => { s.splitParagraph(at(2)); }, s => { s.splitParagraph(at(4)); }, ['First', 'Se', 'co', `nd${FIRST}`, ...rest]],
+  ['one presses Enter while the other types behind the text', s => { s.splitParagraph(at(3)); }, s => { s.insertText(at(6), '!'); }, ['First', 'Sec', `ond!${FIRST}`, ...rest]],
+  ['one presses Enter while the other changes the margin', s => { s.splitParagraph(at(3)); }, s => { s.setSectionProperties('10000002', { margins: { left: 900 } }); }, ['First', 'Sec', 'ond#900 rId7 3', ...rest]],
+];
+for (const [name, first, second, expected] of together) test(`${name}: both see one break`, async () => {
+  const bytes = await source();
+  const a = await createYrsSession({ clientId: 71 });
+  const b = await createYrsSession({ clientId: 72 });
+  try {
+    a.seedFromDocx(bytes);
+    b.openDocx(bytes, false);
+    b.applyUpdate(a.encodeState());
+    first(a);
+    second(b);
+    const [fromA, fromB] = [a.encodeState(), b.encodeState()];
+    a.applyUpdate(fromB);
+    b.applyUpdate(fromA);
+    for (const session of [a, b]) {
+      expect(session.listSections()).toHaveLength(2);
+      expect(await lines((await saveYrsDocx(session)).bytes)).toEqual(expected);
+    }
+    expect(id(b, expected[2]!.split('#')[0]!)).toBe(id(a, expected[2]!.split('#')[0]!));
+  } finally { a.destroy(); b.destroy(); }
+});

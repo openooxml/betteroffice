@@ -676,7 +676,8 @@ fn alters_section(change: &Any) -> bool {
     previous != current
 }
 
-/// Adopts the donor's formatting while preserving a surviving section's identity.
+/// Adopts the donor's formatting while preserving a surviving section's identity. The section
+/// that the donor's mark closed goes with that mark.
 pub(crate) fn adopt_pilcrow(
     txn: &mut TransactionMut<'_>,
     survivor: &MapRef,
@@ -701,7 +702,7 @@ pub(crate) fn adopt_pilcrow(
         survivor.insert(txn, PARA_ID, donor_para_id);
     }
     for (key, value) in donor_props {
-        if keep_section && section_or_identity(key) {
+        if (keep_section && section_or_identity(key)) || SECTION_KEYS.contains(&key.as_str()) {
             continue;
         }
         survivor.insert(txn, key.clone(), value.clone());
