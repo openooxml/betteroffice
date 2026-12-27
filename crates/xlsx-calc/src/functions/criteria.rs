@@ -410,6 +410,7 @@ pub(crate) fn aligned(mut area: Area, rows: usize, cols: usize) -> Option<Area> 
 pub struct CountTable {
     numbers: HashMap<u64, u64>,
     texts: HashMap<String, u64>,
+    errors: HashMap<&'static str, u64>,
 }
 
 impl CountTable {
@@ -424,6 +425,9 @@ impl CountTable {
         let mut table = CountTable::default();
         for value in &values {
             let value = value.as_ref();
+            if let CellValue::Error { value } = value {
+                *table.errors.entry(value.as_str()).or_default() += 1;
+            }
             if let Some(number) = cell_number(value, ctx) {
                 *table.numbers.entry((number + 0.0).to_bits()).or_default() += 1;
             }
@@ -442,8 +446,11 @@ impl CountTable {
     /// print as.
     pub fn count(&self, criterion: &CellValue, ctx: &EvalContext<'_>) -> Option<u64> {
         let criterion = Criterion::from_value(criterion, ctx);
-        if criterion.op != Op::Eq || criterion.wildcard || criterion.error.is_some() {
+        if criterion.op != Op::Eq || criterion.wildcard {
             return None;
+        }
+        if let Some(error) = criterion.error {
+            return Some(self.errors.get(error.as_str()).copied().unwrap_or(0));
         }
         let numeric_text = criterion
             .text
