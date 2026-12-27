@@ -290,6 +290,8 @@ end to end with this app.
    (`occ richdocuments:activate-config --callback-url=...`), WOPISrc URLs
    use its origin, so list that origin in `wopiSrcOrigins` instead.
 2. Install and enable the Nextcloud Office app (`richdocuments`).
+   Nextcloud's `files_lock` app must be enabled too: without it, documents
+   do not open for editing.
 3. In Settings, Administration, Nextcloud Office, set the WOPI (Collabora
    Online) server URL to the public URL of this app, for example
    `https://office.example.com`. If Nextcloud reaches the app at a
