@@ -43,6 +43,8 @@ struct Budget {
     omitted_points: usize,
     /// Whether a limit left cached points unread since this was last cleared.
     cut: bool,
+    /// Whether what Office adds to a chart by itself stays out.
+    stated_only: bool,
 }
 
 impl Budget {
@@ -53,6 +55,7 @@ impl Budget {
             omitted_series: 0,
             omitted_points: 0,
             cut: false,
+            stated_only: false,
         }
     }
 
@@ -98,6 +101,22 @@ pub trait ChartXml: Sized {
 
 /// Parse a `c:chartSpace` root. `None` when it carries no recognized plot.
 pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+    read_chart_space(chart_space, Budget::new())
+}
+
+/// [`parse_chart_space`] without the title Office makes up and without the points of x values
+/// that are text. A shared Word document holds the chart as it was read, so two versions have
+/// to read the same from one part.
+#[doc(hidden)]
+pub fn parse_stated_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
+    let budget = Budget {
+        stated_only: true,
+        ..Budget::new()
+    };
+    read_chart_space(chart_space, budget)
+}
+
+fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<ChartSpace> {
     let plot_area = first_deep(chart_space, "plotArea", 0)?;
     let mut plots = plot_area
         .child_elements()
@@ -107,7 +126,7 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
         return None;
     }
     let plot_layout = parse_plot_layout(plot_area);
-    let budget = &mut Budget::new();
+    let budget = &mut budget;
     for chart in plots {
         for series in children(chart, "ser") {
             budget.omit_series(series);
@@ -189,8 +208,9 @@ pub fn parse_chart_space<E: ChartXml>(chart_space: &E) -> Option<ChartSpace> {
     let text = parse_text_properties(child(chart_space, "txPr"));
     Some(ChartSpace {
         chart_type,
-        title: text_from_rich_text(title)
-            .or_else(|| automatic_title(chart_space, title, &plot_groups)),
+        title: text_from_rich_text(title).or_else(|| {
+            automatic_title(chart_space, title, &plot_groups).filter(|_| !budget.stated_only)
+        }),
         legend: parse_legend(chart_space),
         series,
         axes,
@@ -566,7 +586,8 @@ fn parse_num_cache_with_strings<E: ChartXml>(
     };
     let Some(cache) = first_deep(parent, "numCache", 0).or_else(|| first_deep(parent, "numLit", 0))
     else {
-        return (parse_string_cache(Some(parent), budget), Vec::new());
+        let texts = (!budget.stated_only).then_some(parent);
+        return (parse_string_cache(texts, budget), Vec::new());
     };
     let mut next = 0;
     let entries = take_points(children(cache, "pt"), budget, |point| {
@@ -767,7 +788,7 @@ fn parse_series<E: ChartXml>(
                 x_values = parse_num_cache(x_value, budget);
             }
             // Office plots an x-y series whose x values are text at 1, 2, 3...
-            if x_values.is_empty() && x_value.is_some_and(has_text_cache) {
+            if x_values.is_empty() && !budget.stated_only && x_value.is_some_and(has_text_cache) {
                 x_values = (1..=values.len()).map(|index| index as f64).collect();
             }
             let bubble_sizes = child(series, "bubbleSize")
@@ -2642,6 +2663,41 @@ mod tests {
         let series = &space.plot_groups[0].series[0];
         assert_eq!(series.x_values.as_deref(), Some([1.0, 2.0, 3.0].as_ref()));
         assert_eq!(series.categories, ["1st Qtr", "", "3rd Qtr"]);
+    }
+
+    #[test]
+    fn a_stated_chart_holds_neither_a_made_title_nor_points_for_text_x_values() {
+        let texts = |wrap: &str| {
+            let point = Node::el("c:pt", vec![Node::text("c:v", "North")]).attr("idx", "0");
+            Node::el(wrap, vec![Node::el("c:strCache", vec![point])])
+        };
+        let ser = |mut nodes: Vec<Node>| {
+            nodes.push(num_cache("c:yVal", &[8.0]));
+            Node::el("c:ser", nodes)
+        };
+        let named = Node::el("c:tx", vec![Node::text("c:v", "Sales")]);
+        for nodes in [
+            vec![named.clone(), texts("c:xVal")],
+            vec![named, texts("c:cat"), texts("c:xVal")],
+        ] {
+            let categories = nodes.len() - 2;
+            let mut space = plot_area(Node::el("c:scatterChart", vec![ser(nodes)]));
+            let empty = Node::el("c:title", vec![Node::val("c:overlay", "0")]);
+            space.children[0].children.insert(0, empty);
+
+            let drawn = parse_chart_space(&space).unwrap();
+            assert_eq!(drawn.title.as_deref(), Some("Sales"));
+            let series = &drawn.plot_groups[0].series[0];
+            assert_eq!(series.x_values.as_deref(), Some([1.0].as_ref()));
+            assert_eq!(series.categories, ["North"]);
+
+            let stated = parse_stated_chart_space(&space).unwrap();
+            assert_eq!(stated.title, None);
+            let series = &stated.plot_groups[0].series[0];
+            assert_eq!(series.x_values, None);
+            assert_eq!(series.categories.len(), categories);
+            assert_eq!(stated.series[0].categories.len(), categories);
+        }
     }
 
     #[test]
