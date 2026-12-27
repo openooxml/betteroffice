@@ -745,6 +745,7 @@
     "cutRefused": "La selezione contiene oggetti che non possono essere tagliati. Non è stato modificato nulla.",
     "failedToSave": "Impossibile salvare il documento. Le modifiche sono ancora qui.",
     "documentInput": "Immissione documento",
+    "leaveDocument": "Per spostare lo stato attivo fuori dal documento, premi e rilascia Esc, poi premi Tab, o Maiuscole e Tab insieme per tornare indietro.",
     "documentPreview": "Anteprima documento",
     "closeNote": "Chiudi nota",
     "recoverableText": "Testo del documento recuperabile",

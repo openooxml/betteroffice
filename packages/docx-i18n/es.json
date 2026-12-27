@@ -745,6 +745,7 @@
     "cutRefused": "La selección contiene objetos que no se pueden cortar. No se ha cambiado nada.",
     "failedToSave": "No se pudo guardar el documento. Sus cambios siguen aquí.",
     "documentInput": "Entrada del documento",
+    "leaveDocument": "Para sacar el foco del documento, presione y suelte Esc y, después, presione Tab, o Mayúsculas y Tab a la vez para retroceder.",
     "documentPreview": "Vista previa del documento",
     "closeNote": "Cerrar nota",
     "recoverableText": "Texto del documento recuperable",
