@@ -1669,11 +1669,11 @@ fn seriessum_read(
     if args.len() != 4 {
         return err(ErrorValue::Value);
     }
-    let (x, n, m) = match (
-        nth_number(args, ctx, 0),
-        nth_number(args, ctx, 1),
-        nth_number(args, ctx, 2),
-    ) {
+    let number = |index: usize| match evaluate(&args[index], ctx) {
+        CellValue::Bool { .. } => Err(ErrorValue::Value),
+        value => super::coerce_number(&value, ctx),
+    };
+    let (x, n, m) = match (number(0), number(1), number(2)) {
         (Ok(x), Ok(n), Ok(m)) => (x, n, m),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return err(e),
     };
@@ -1685,7 +1685,11 @@ fn seriessum_read(
     };
     let mut total = 0.0;
     for (i, a) in coefficients.iter().enumerate() {
-        total += a * fmath::pow(x, n + (i as f64) * m);
+        let power = n + (i as f64) * m;
+        if x == 0.0 && power == 0.0 {
+            return err(ErrorValue::Num);
+        }
+        total += a * fmath::pow(x, power);
     }
     finite(total)
 }

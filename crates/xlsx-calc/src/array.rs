@@ -581,8 +581,8 @@ fn area_argument(area: Area, ctx: &EvalContext<'_>) -> Result<Array, ErrorValue>
     block_of(area_values(&used_extent(area, ctx), ctx))
 }
 
-/// `argument` for an exact lookup, with whether its value was read from a
-/// reference, whose blank cells the lookup passes by. the answer comes from
+/// `argument` with whether its value was read from a reference: an exact
+/// lookup passes its blank cells by, `MMULT` refuses them. the answer comes from
 /// that one evaluation, so a reference an argument computes resolves once.
 fn lookup_argument(
     args: &[Expr],
@@ -2674,8 +2674,6 @@ fn indices(args: &[Expr], ctx: &EvalContext<'_>, name: &str, by_row: bool) -> Va
     reserved(rows, cols, cells)
 }
 
-/// MMULT(a, b): matrix product; the inner dimensions must agree and every cell
-/// must be numeric.
 /// LINEST(known_y, [known_x], [const], [stats]): least squares over one or
 /// more predictors. coefficients come back in reverse column order with the
 /// intercept last, which is excel's layout; `stats` adds four more rows.
@@ -3120,13 +3118,21 @@ fn least_squares(ys: &[f64], xs: &[Vec<f64>], intercept: bool) -> Option<Fit> {
     })
 }
 
+/// MMULT(a, b): matrix product; the inner dimensions must agree. of cells it
+/// takes numbers only, not even a blank one; a computed block reads as numbers.
 fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
+    let number = |value: CellValue, cell: bool| match value {
+        CellValue::Empty | CellValue::Text { .. } | CellValue::Bool { .. } if cell => {
+            Err(ErrorValue::Value)
+        }
+        value => ctx.array_number(&value),
+    };
     result((|| {
         if args.len() != 2 {
             return Err(ErrorValue::Value);
         }
-        let left = argument(args, ctx, 0)?;
-        let right = argument(args, ctx, 1)?;
+        let (left, left_cells) = lookup_argument(args, ctx, 0)?;
+        let (right, right_cells) = lookup_argument(args, ctx, 1)?;
         if left.cols != right.rows {
             return Err(ErrorValue::Value);
         }
@@ -3137,8 +3143,8 @@ fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
             for col in 0..right.cols {
                 let mut total = 0.0;
                 for inner in 0..left.cols {
-                    total += ctx.array_number(&left.at(row, inner))?
-                        * ctx.array_number(&right.at(inner, col))?;
+                    total += number(left.at(row, inner), left_cells)?
+                        * number(right.at(inner, col), right_cells)?;
                 }
                 cells.push(num(total));
             }

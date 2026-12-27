@@ -367,6 +367,10 @@ fn math_functions() {
         ("SERIESSUM(2, 0, 1, C1:C5)", n(129.0)),
         ("SERIESSUM(2, 1, 2, C1:C3)", n(114.0)),
         ("SERIESSUM(2, 0, 1)", e(ErrorValue::Value)),
+        ("SERIESSUM(TRUE, 0, 1, C1:C5)", e(ErrorValue::Value)),
+        ("SERIESSUM(0, 0, 1, C1:C5)", e(ErrorValue::Num)),
+        ("SERIESSUM(0, 1, 1, C1:C5)", n(0.0)),
+        ("SERIESSUM(\"1900-01-02\", 1, 1, 3)", n(6.0)),
         ("ISEVEN(4)", b(true)),
         ("ISEVEN(3.9)", b(false)),
         ("ISEVEN(-4)", b(true)),
@@ -1002,6 +1006,25 @@ fn mmult_rejects_mismatched_and_non_numeric_operands() {
         "MMULT(M1:O1, M4:M6, M4:M6)",
     ] {
         assert_eq!(eval_matrix(src), e(ErrorValue::Value), "{src}");
+    }
+}
+
+/// excel stores #VALUE! for a blank, a text and a logical cell, in an array
+/// formula as well.
+#[test]
+fn array_mmult_takes_only_numbers_from_cells() {
+    let wb = matrix_fixture();
+    let ctx = EvalContext::new(&wb, SheetId(0));
+    let array = |src: &str| evaluate_array(&parse_formula(src).unwrap(), &ctx);
+    for (src, expected) in [
+        ("MMULT(M11:N11,M8:M9)", e(ErrorValue::Value)),
+        ("MMULT(M13:N13,M8:M9)", e(ErrorValue::Value)),
+        ("MMULT(M15:N15,M8:M9)", e(ErrorValue::Value)),
+        ("SUM(MMULT(M1:O2,M4:N6))", n(415.0)),
+        ("MMULT(--(M1:O1>1),M4:M6)", eval_matrix("M5+M6")),
+        ("MMULT(M13:N13+0,M8:M9)", eval_matrix("M8")),
+    ] {
+        assert_eq!(array(src).into_scalar(), expected, "{src}");
     }
 }
 
