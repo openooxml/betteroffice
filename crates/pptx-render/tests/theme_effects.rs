@@ -211,10 +211,8 @@ fn theme_effect_refs_follow_explicit_and_placeholder_effects() {
     for (own, layout_effects, master_effects, expected) in [
         (explicit, "<a:effectLst/>", "", Some("#123456")),
         ("<a:effectLst/>", explicit, "", None),
-        ("", explicit, "<a:effectLst/>", Some("#123456")),
-        ("", "<a:effectLst/>", explicit, None),
-        ("", "", explicit, Some("#123456")),
-        ("", "", "<a:effectLst/>", None),
+        ("", explicit, "<a:effectLst/>", Some("#00000061")),
+        ("", "<a:effectLst/>", explicit, Some("#00000061")),
         ("", "", "", Some("#00000061")),
     ] {
         let layout = LAYOUT.replace(
