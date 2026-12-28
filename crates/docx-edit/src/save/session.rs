@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
@@ -10,7 +11,7 @@ use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::paragraph_patch::{InsertedTextV1, PatchErrorCode, UnitV1};
+use docx_parse::paragraph_patch::{InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{self, update_core_properties};
@@ -341,14 +342,11 @@ impl BodySourceCheck {
     }
 
     pub(crate) fn verify(
-        mut self,
+        self,
         parts: Option<(&[u8], &[u8])>,
         report: &S13SaveReport,
     ) -> Result<(), SessionSaveError> {
-        let refusal = self.written.keeps_markup.values().next().cloned();
-        if !report.rewrote_paragraphs() {
-            self.written.keeps_markup.clear();
-        }
+        let refusal = self.written.exact.values().next().cloned();
         if report.kept_unchanged.contains_key(&self.part)
             || parts.and_then(|(before, saved)| {
                 keeps_body_source(
@@ -697,6 +695,7 @@ impl EditingDoc {
         }
         let prefix = if native && self.refuse_comment_edits(false).is_err() {
             self.refuse_comment_edits(true)?;
+            self.refuse_unseen_comment_edits()?;
             Some(source.before_first_comment().ok_or(Unsupported::Comments)?)
         } else {
             self.refuse_comment_edits(false)?;
@@ -720,8 +719,9 @@ impl EditingDoc {
                 return Err(Unsupported::Comments.into());
             }
             written.later_comments = true;
-            let ordinals = written.changed.iter().map(|key| written.seeded[key]);
-            written.keeps_markup = ordinals.map(|at| (at, Unsupported::Comments)).collect();
+            for key in &written.changed {
+                (written.exact).insert(written.seeded[key], Unsupported::Comments);
+            }
         }
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
@@ -758,9 +758,27 @@ impl EditingDoc {
             .collect();
         let section_edit = !closers.is_empty();
         if section_edit {
+            // A paragraph joined with or split from the one that ends a section moves its end.
+            if !written.inserted.is_empty() || !written.removed.is_empty() {
+                return Err(Unsupported::Sections.into());
+            }
+            let patches = plan
+                .spliced_parts
+                .iter()
+                .filter(|part| part.part == body_part);
+            let plain: BTreeSet<u32> = patches
+                .flat_map(|part| &part.paragraph_patches)
+                .filter(|patch| types_plain_text(patch))
+                .map(|patch| patch.ordinal)
+                .collect();
             for key in closers {
-                let ordinal = *written.seeded.get(key).ok_or(Unsupported::Sections)?;
-                written.keeps_markup.insert(ordinal, Unsupported::Sections);
+                (written.seeded.get(key))
+                    .filter(|ordinal| plain.contains(ordinal))
+                    .ok_or(Unsupported::Sections)?;
+            }
+            // Beside such a paragraph every other changed one keeps its bytes as well.
+            for key in &written.changed {
+                (written.exact).insert(written.seeded[key], Unsupported::Sections);
             }
             self.refuse_paragraph_section_edits(&source_body.content, &keys)?;
             let plain = written_body_paragraphs(&plan, &body_part, true)?.plain_text;
@@ -964,12 +982,8 @@ impl EditingDoc {
         let SelectiveBody {
             ordinals: source_ordinals,
             property_children,
-            comment_touches_selection,
         } = body;
         self.refuse_session_state(true)?;
-        if comment_touches_selection && self.refuse_comment_edits(false).is_err() {
-            return Err(Unsupported::Comments.into());
-        }
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -1128,6 +1142,15 @@ impl EditingDoc {
         Err(Unsupported::Comments)
     }
 
+    /// Refuses a session that loaded its comments from another one: a value written back to what an
+    /// unwritten comment holds does not show there.
+    fn refuse_unseen_comment_edits(&self) -> Result<(), Unsupported> {
+        let source = self.source_metadata().ok_or(Unsupported::Comments)?;
+        (source.read().comment_writes.complete())
+            .then_some(())
+            .ok_or(Unsupported::Comments)
+    }
+
     fn refuse_session_state(&self, selective: bool) -> Result<(), Unsupported> {
         if !selective {
             let source = self.source_metadata();
@@ -1208,7 +1231,6 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
-    comment_touches_selection: bool,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -1285,43 +1307,7 @@ fn validate_source_options(
             property_children.insert(ordinal, child as u32);
         }
     }
-    let mut selected_ordinals = BTreeSet::new();
-    for &index in &selected {
-        if let Some(ordinal) = blocks[index].1.paragraph_ordinal {
-            selected_ordinals.insert(ordinal);
-        }
-    }
-    let mut open_ranges = BTreeSet::new();
-    let mut pending = vec![(body, false)];
-    let mut comment_touches_selection = false;
-    while let Some((node, inside)) = pending.pop() {
-        let selected_node = inside
-            || node
-                .paragraph_ordinal
-                .is_some_and(|ordinal| selected_ordinals.contains(&ordinal));
-        if selected_node
-            && (!open_ranges.is_empty()
-                || matches!(
-                    node.local_name(),
-                    "commentRangeStart" | "commentRangeEnd" | "commentReference"
-                ))
-        {
-            comment_touches_selection = true;
-            break;
-        }
-        if let Some(id) = node.attribute(Some("w"), "id") {
-            if node.matches_name("w", "commentRangeStart") {
-                open_ranges.insert(id);
-            } else if node.matches_name("w", "commentRangeEnd") {
-                open_ranges.remove(id);
-            }
-        }
-        let offset = pending.len();
-        pending.extend(node.child_elements().map(|child| (child, selected_node)));
-        pending[offset..].reverse();
-    }
     Ok(SelectiveBody {
-        comment_touches_selection,
         ordinals: blocks
             .iter()
             .map(|(_, element)| element.paragraph_ordinal)
@@ -1988,8 +1974,8 @@ struct WrittenParagraphs {
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
     later_comments: bool,
-    /// Paragraphs whose write may drop no element, and the refusal where it does.
-    keeps_markup: BTreeMap<u32, Unsupported>,
+    /// Paragraphs whose write may change one text and no other byte, and the refusal where it does.
+    exact: BTreeMap<u32, Unsupported>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
 }
@@ -2032,9 +2018,228 @@ fn text_before_comments(
         && part.removed.is_empty()
         && part.legacy_paragraphs.is_empty()
         && part.table_patches.is_empty()
-        && patch.para_deltas.is_empty()
-        && patch.run_edits.is_empty()
-        && !patch.text_edits.is_empty()
+        && types_plain_text(patch)
+}
+
+/// Whether the patch changes nothing but the text at one place, typed like the text beside it.
+fn types_plain_text(patch: &ParagraphPatchV1) -> bool {
+    let units = &patch.seed.units;
+    let [edit] = patch.text_edits.as_slice() else {
+        return false;
+    };
+    let attrs_at = |at: u32| {
+        let mut end = 0;
+        for unit in units {
+            let (attrs, length) = match unit {
+                UnitV1::Text { text, attrs } => (Some(attrs), utf16_len(text)),
+                UnitV1::Atom { .. } => (None, 1),
+            };
+            end += length;
+            if at < end {
+                return attrs;
+            }
+        }
+        None
+    };
+    let beside = [edit.from.checked_sub(1), Some(edit.from), Some(edit.to)];
+    let mark = patch.seed.properties.get("defaultTextFormatting");
+    let plain = |text: &InsertedTextV1| {
+        if units.is_empty() {
+            typed_as_inherited(text, mark)
+        } else {
+            (beside.iter().flatten()).any(|at| attrs_at(*at) == Some(&text.attrs))
+        }
+    };
+    patch.para_deltas.is_empty() && patch.run_edits.is_empty() && edit.insert.iter().all(plain)
+}
+
+/// Whether `written` is the paragraph `source` with one stretch of text put in, taken out or
+/// replaced. New text may stand in runs of its own, also between the halves of a run.
+fn changes_one_text(source: &str, written: &str) -> bool {
+    if !keeps_spaces(source, written) {
+        return false;
+    }
+    let [source, written] =
+        [source, written].map(|xml| xml.replace(r#"<w:t xml:space="preserve">"#, "<w:t>"));
+    let mut start = (source.char_indices().zip(written.chars()))
+        .find(|((_, old), new)| old != new)
+        .map_or(source.len().min(written.len()), |((at, _), _)| at);
+    if let Some(tag) = source[..start].rfind('<')
+        && !source[tag..start].contains('>')
+    {
+        start = tag;
+    }
+    let (before, old) = source.split_at(start);
+    let new = &written[start..];
+    let end: usize = (old.chars().rev().zip(new.chars().rev()))
+        .take_while(|(old, new)| old == new)
+        .map(|(old, _)| old.len_utf8())
+        .sum();
+    let (gone, put) = (&old[..old.len() - end], &new[..new.len() - end]);
+    let in_text = (before.rsplit_once('<')).is_some_and(|(_, tag)| tag.starts_with("w:t>"));
+    if gone.contains('<') || !in_text && !(gone.is_empty() && put.contains('<')) {
+        return false;
+    }
+    let (run, beside) = around(&source, start);
+    // The session does not see how a run without text is formatted.
+    let empty = before.ends_with("<w:t>") && old.starts_with("</w:t>");
+    if !put.contains('<') {
+        return run.is_some_and(|run| !empty || look(&source, run).is_empty());
+    }
+    let Some(run) = run else {
+        // Text in a paragraph without runs looks like its mark.
+        let mark = || child(&source, child(&source, 0..source.len(), "w:pPr")?, "w:rPr");
+        let runs = ["<w:r>", "<w:r "].iter().any(|run| source.contains(run));
+        let beside = if runs {
+            beside
+        } else {
+            [mark().map(|mark| &source[mark]), None]
+        };
+        return plain_runs(put, &beside);
+    };
+    let (opened, own) = (&source[run.start..start], look(&source, run.clone()));
+    // The run after the new ones starts with the same bytes as the first of them.
+    if let Some(runs) = put.strip_suffix(opened) {
+        return plain_runs(&format!("{opened}{runs}"), &around(&source, run.start).1);
+    }
+    (put.strip_prefix("</w:t></w:r>"))
+        .and_then(|put| put.strip_suffix("<w:t>")?.strip_suffix(own))
+        .and_then(|put| Some(&put[..put.rfind("<w:r").filter(|at| put[*at..].ends_with('>'))?]))
+        .is_some_and(|runs| plain_runs(runs, &[(!empty).then_some(own)]))
+}
+
+/// The innermost run of the paragraph `xml` around `at`, and what the runs look like whose text
+/// ends and begins there.
+fn around(xml: &str, at: usize) -> (Option<Range<usize>>, [Option<&str>; 2]) {
+    let (mut run, mut holder) = (None, 0..xml.len());
+    loop {
+        let (mut beside, mut inner) = ([None, None], None);
+        for span in children(xml, holder) {
+            if span.start < at && at < span.end {
+                inner = Some(span);
+            } else if (span.end == at || span.start == at) && named(xml, &span, "w:r") {
+                let mut held = children(xml, span.clone());
+                let first = held.find(|held| !named(xml, held, "w:rPr"));
+                let behind = span.start == at;
+                let text = if behind { first } else { held.last().or(first) };
+                beside[usize::from(behind)] = text
+                    .filter(|text| has_text(xml, text))
+                    .map(|_| look(xml, span));
+            }
+        }
+        let Some(span) = inner else {
+            return (run, beside);
+        };
+        if named(xml, &span, "w:r") {
+            run = Some(span.clone());
+        }
+        holder = span;
+    }
+}
+
+/// The `w:rPr` of the run `run` in `xml`, empty where that says nothing.
+fn look(xml: &str, run: Range<usize>) -> &str {
+    let look = child(xml, run, "w:rPr");
+    let look = look.filter(|look| children(xml, look.clone()).next().is_some());
+    look.map_or("", |look| &xml[look])
+}
+
+fn has_text(xml: &str, element: &Range<usize>) -> bool {
+    named(xml, element, "w:t") && content(xml, element).is_some_and(|text| !text.is_empty())
+}
+
+fn named(xml: &str, element: &Range<usize>, name: &str) -> bool {
+    let tag = xml[element.clone()].strip_prefix('<');
+    let rest = tag.and_then(|tag| tag.strip_prefix(name));
+    rest.is_some_and(|rest| rest.starts_with(['>', '/', ' ', '\t', '\r', '\n']))
+}
+
+fn child(xml: &str, element: Range<usize>, name: &str) -> Option<Range<usize>> {
+    children(xml, element).find(|child| named(xml, child, name))
+}
+
+/// The elements directly in `element` of `xml`, in order.
+fn children(xml: &str, element: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let content = content(xml, &element).unwrap_or(0..0);
+    let mut cursor = content.start;
+    std::iter::from_fn(move || next_child_span(&xml[..content.end], &mut cursor))
+}
+
+/// What stands between the tags of `element` in `xml`, `None` where that is a single tag.
+fn content(xml: &str, element: &Range<usize>) -> Option<Range<usize>> {
+    let mut quote = None;
+    let tag = xml[element.clone()].find(|char| match quote {
+        Some(open) => {
+            quote = quote.filter(|_| char != open);
+            false
+        }
+        None if matches!(char, '"' | '\'') => {
+            quote = Some(char);
+            false
+        }
+        None => char == '>',
+    })?;
+    let start = element.start + tag + 1;
+    let end = start + xml[start..element.end].rfind("</")?;
+    (!xml[..start].ends_with("/>")).then_some(start..end)
+}
+
+/// Whether the texts of the paragraph `written` that begin or end with a space and do not say so are
+/// those of `source`. Word drops such a space, and shows it once the text says so.
+fn keeps_spaces(source: &str, written: &str) -> bool {
+    let space = |reference: &str| {
+        let code = reference.strip_prefix('#').and_then(|code| {
+            let hex = code
+                .strip_prefix('x')
+                .map(|hex| u32::from_str_radix(hex, 16));
+            hex.unwrap_or_else(|| code.parse()).ok()
+        });
+        matches!(code, Some(9 | 10 | 13 | 32))
+    };
+    let hides = |text: &str| {
+        let first = (text.strip_prefix('&')).and_then(|text| text.split_once(';'));
+        let last = (text.strip_suffix(';')).and_then(|text| text.rsplit_once('&'));
+        text.trim_matches([' ', '\t', '\r', '\n']) != text
+            || first.is_some_and(|(first, _)| space(first))
+            || last.is_some_and(|(_, last)| space(last))
+    };
+    let unmarked = |xml| {
+        let texts = str::split(xml, '<').filter_map(|part| {
+            let rest = (part.strip_prefix("w:t")).or_else(|| part.strip_prefix("w:delText"))?;
+            let (attributes, text) = rest.split_once('>')?;
+            let named = attributes.is_empty() || attributes.starts_with(' ');
+            (named && attributes != r#" xml:space="preserve""#).then_some(text)
+        });
+        texts.filter(move |text| hides(text))
+    };
+    unmarked(source).eq(unmarked(written))
+}
+
+/// Whether `xml` is runs that hold nothing but text and properties, which are none or those in
+/// `beside`: others are what a writer left of them that the session does not know.
+fn plain_runs(xml: &str, beside: &[Option<&str>]) -> bool {
+    let known = |held: &str| {
+        let written = |xml: &str| xml.replace(" />", "/>");
+        (beside.iter().flatten()).any(|look| written(look) == written(held))
+    };
+    let plain = |run: Range<usize>| {
+        let mut cursor = content(xml, &run).map(|content| content.start);
+        let held = children(xml, run.clone()).enumerate().all(|(at, held)| {
+            let whole = cursor.replace(held.end) == Some(held.start);
+            let look = at == 0 && named(xml, &held, "w:rPr") && known(&xml[held.clone()]);
+            whole && (look || xml[held].starts_with("<w:t>"))
+        });
+        held && named(xml, &run, "w:r") && cursor == content(xml, &run).map(|content| content.end)
+    };
+    let mut cursor = 0;
+    while cursor < xml.len() {
+        let start = cursor;
+        let run = next_child_span(xml, &mut cursor).filter(|run| run.start == start);
+        if !run.is_some_and(plain) {
+            return false;
+        }
+    }
+    true
 }
 
 fn written_body_paragraphs(
@@ -2665,7 +2870,7 @@ fn refuse_deferrals(
             });
         }
         match deferral.paragraph {
-            None if (selective || written.later_comments) && deferral.kind == "commentRanges" => {}
+            None if written.later_comments && deferral.kind == "commentRanges" => {}
             None if STORY_DEFERRALS_KEPT.contains(&deferral.kind.as_str()) => {}
             None => {
                 return Err(Unsupported::Story {
@@ -3256,13 +3461,18 @@ fn keeps_body_source(
             let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved_paragraph.ordinal);
-                if written.keeps_markup.contains_key(&ordinal) {
+                if written.exact.contains_key(&ordinal) {
                     let before = &original[paragraph.tag.start..];
+                    let before = &before[element_span(before, &[])?];
                     let after = &saved[saved_paragraph.tag.start..];
-                    if s13::drops_markup(
-                        &before[element_span(before, &[])?],
-                        &after[element_span(after, &[])?],
-                    ) {
+                    let mut after = after[element_span(after, &[])?].to_owned();
+                    if let (None, Some(id)) = (&paragraph.para_id, &saved_paragraph.para_id) {
+                        after = after.replacen(&format!(r#" w14:paraId="{id}""#), "", 1);
+                    }
+                    let ahead = &original[..paragraph.tag.start + before.len()];
+                    if !changes_one_text(before, &after)
+                        || written.later_comments && holds_comment_marks(ahead)
+                    {
                         return Some(false);
                     }
                 }
@@ -3351,6 +3561,12 @@ fn keeps_body_source(
     )
 }
 
+fn holds_comment_marks(xml: &str) -> bool {
+    ["commentRangeStart", "commentRangeEnd", "commentReference"]
+        .iter()
+        .any(|name| xml.contains(name))
+}
+
 fn unedited_body_slices<'a>(
     xml: &'a str,
     paragraphs: &[ParagraphOccurrence],
@@ -3378,6 +3594,179 @@ fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
     .pop()
     .map(|(_, bytes)| bytes)
     .ok_or_else(|| format!("source part {part} is missing"))
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::changes_one_text;
+
+    const BOLD: &str = "<w:rPr><w:b/></w:rPr>";
+
+    fn paragraph(runs: &str) -> String {
+        format!(
+            r#"<w:p><w:pPr><w:shd w:val="solid" w:themeColor="accent1"/></w:pPr>{runs}<w:permStart w:id="7"/><w:r><w:t>End</w:t></w:r></w:p>"#
+        )
+    }
+
+    fn run(text: &str) -> String {
+        format!(r#"<w:r w:rsidR="00000001">{BOLD}<w:t>{text}</w:t></w:r>"#)
+    }
+
+    #[test]
+    fn one_changed_text_keeps_every_other_byte() {
+        let source = paragraph(&run("Łódź"));
+        for runs in [
+            run("Łód"),
+            run("Łodź"),
+            run("ŁóXdź"),
+            run("Łódź ").replace("<w:t>", r#"<w:t xml:space="preserve">"#),
+            run("Łó") + &run("X") + &run("dź"),
+            run("X") + &run("Łódź"),
+            run("Łódź") + &run("X"),
+            run("Łódź") + "<w:r><w:t>X</w:t></w:r>",
+        ] {
+            assert!(changes_one_text(&source, &paragraph(&runs)), "{runs}");
+        }
+    }
+
+    #[test]
+    fn a_new_run_looks_like_one_beside_it() {
+        let typed = |look: &str| format!("<w:r>{look}<w:t>X</w:t></w:r>");
+        let plain = "<w:r><w:t>lantern</w:t></w:r>";
+        let left = ["<w:bCs/>", r#"<w:bdr w:val="single" w:sz="4"/>"#, "<w:i/>"];
+        let left = left.map(|look| format!("<w:rPr>{look}</w:rPr>"));
+        // Between a bold run and a plain one, between their halves, and in front of both.
+        for (before, after) in [
+            (run("Copper"), plain.to_owned()),
+            (run("Cop"), run("per") + plain),
+            (String::new(), run("Copper") + plain),
+        ] {
+            let source = paragraph(&(run("Copper") + plain));
+            let written = |look: &str| paragraph(&(before.clone() + &typed(look) + &after));
+            for look in ["", BOLD] {
+                assert!(changes_one_text(&source, &written(look)), "{before} {look}");
+            }
+            for look in &left {
+                assert!(
+                    !changes_one_text(&source, &written(look)),
+                    "{before} {look}"
+                );
+            }
+        }
+        // A run without text, or one in a link, is not beside it.
+        for other in [
+            "<w:r>{}<w:lastRenderedPageBreak/></w:r>",
+            "<w:r>{}<w:t></w:t></w:r>",
+            r#"<w:r>{}<w:t xml:space="default"></w:t></w:r>"#,
+            "<w:r>{}<w:t xml:space=\"default\"/>\n  </w:r>",
+            "<w:r><w:ruby><w:rubyBase><w:r>{}<w:t>a</w:t></w:r></w:rubyBase></w:ruby><w:t>z</w:t></w:r>",
+            r#"<w:r>{}<w:footnoteReference w:id="1"/></w:r>"#,
+            r#"<w:hyperlink w:anchor="a"><w:r>{}<w:t>link</w:t></w:r></w:hyperlink>"#,
+        ] {
+            let other = other.replace("{}", &left[1]);
+            for (before, after) in [
+                (run("Copper"), other.clone() + plain),
+                (run("Copper") + &other, plain.to_owned()),
+            ] {
+                let source = paragraph(&(before.clone() + &after));
+                let written = |look: &str| paragraph(&(before.clone() + &typed(look) + &after));
+                assert!(changes_one_text(&source, &written("")), "{source}");
+                assert!(!changes_one_text(&source, &written(&left[1])), "{source}");
+            }
+        }
+        // One whose text says something about its spaces is.
+        let bold = format!(r#"<w:r>{BOLD}<w:t xml:space="default">lantern</w:t></w:r>"#);
+        for (before, after) in [
+            (bold.clone(), plain.to_owned()),
+            (plain.to_owned(), bold.clone()),
+            (run("A>"), plain.to_owned()),
+            (plain.to_owned(), run(">")),
+        ] {
+            let source = paragraph(&(before.clone() + &after));
+            let written = paragraph(&(before + &typed(BOLD) + &after));
+            assert!(changes_one_text(&source, &written), "{source}");
+        }
+        let empty = |runs: &str| format!("<w:p><w:pPr>{BOLD}<w:sectPr/></w:pPr>{runs}</w:p>");
+        for (look, kept) in [("", true), (BOLD, true), (left[0].as_str(), false)] {
+            let written =
+                empty(&typed(look)).replace("<w:b/></w:rPr><w:t>", "<w:b /></w:rPr><w:t>");
+            assert_eq!(changes_one_text(&empty(""), &written), kept, "{look}");
+        }
+    }
+
+    #[test]
+    fn a_paragraph_written_from_the_model_is_not_one_changed_text() {
+        let source = paragraph(&(run("Copper") + &run("lantern")));
+        let typed = paragraph(&(run("CoXpper") + &run("lantern")));
+        assert!(changes_one_text(&source, &typed));
+        // Word drops the space of the second one.
+        let spaced = run(" Cop").replace("<w:t>", r#"<w:t xml:space="preserve">"#);
+        let grown = paragraph(&spaced.replace("Cop", "CoXp"));
+        let spaced = paragraph(&spaced);
+        assert!(changes_one_text(&spaced, &grown));
+        assert!(!changes_one_text(
+            &spaced,
+            &grown.replace(r#" xml:space="preserve""#, "")
+        ));
+        // Word does not show the space of the first one, or how the run of the empty one looks.
+        for (from, to) in [("Copper ", "CoXpper "), ("", "Amber")] {
+            let source = paragraph(&(run(from) + &run("lantern")));
+            let written = source.replacen(&format!("<w:t>{from}<"), &format!("<w:t>{to}<"), 1);
+            let marked = written.replacen(
+                &format!("<w:t>{to}<"),
+                &format!(r#"<w:t xml:space="preserve">{to}<"#),
+                1,
+            );
+            for written in [written, marked] {
+                assert!(!changes_one_text(&source, &written), "{written}");
+            }
+        }
+        for hidden in [
+            "<w:t>&#32;lantern<",
+            "<w:t>lantern&#x20;<",
+            "<w:t>&#10;lantern<",
+            "<w:t>&#x0A;lantern<",
+            r#"<w:t xml:space="default">lantern <"#,
+        ] {
+            let shown = hidden.replace(r#" xml:space="default""#, "");
+            let shown = shown.replace("&#32;", " ").replace("&#x20;", " ");
+            let shown = shown.replace("&#10;", "\n").replace("&#x0A;", "\n");
+            let shown = shown.replace("lantern", "lanXtern");
+            let shown = shown.replace("<w:t>", r#"<w:t xml:space="preserve">"#);
+            let source = source.replace("<w:t>lantern<", hidden);
+            let written = source.replace(hidden, &shown);
+            assert_ne!(source, written);
+            assert!(!changes_one_text(&source, &written), "{written}");
+        }
+        for quoted in ["&#8220;lantern&#x201D;", "&#160;lantern", "a&#32;b;"] {
+            let source = source.replace("lantern", quoted);
+            let written = source.replace("Copper", "CoXpper");
+            let typed = source.replace(quoted, &quoted.replacen(';', ";X", 1));
+            assert!(changes_one_text(&source, &written), "{written}");
+            assert!(changes_one_text(&source, &typed), "{typed}");
+        }
+        // The edit is not in the file.
+        assert!(!changes_one_text(&source, &source));
+        for (from, to) in [
+            (r#" w:themeColor="accent1""#, ""),
+            (r#"<w:permStart w:id="7"/>"#, ""),
+            (
+                r#"</w:t></w:r><w:r w:rsidR="00000001"><w:rPr><w:b/></w:rPr><w:t>"#,
+                "",
+            ),
+            (
+                "Xpper</w:t>",
+                "</w:t></w:r><w:r><w:t>X</w:t></w:r><w:r><w:t>pper</w:t>",
+            ),
+            ("Xpper</w:t>", "X</w:t><w:tab/><w:t>pper</w:t>"),
+            ("lantern", "lanterns"),
+            ("<w:b/></w:rPr><w:t>CoX", "<w:i/></w:rPr><w:t>CoX"),
+        ] {
+            let written = typed.replacen(from, to, 1);
+            assert_ne!(written, typed);
+            assert!(!changes_one_text(&source, &written), "{written}");
+        }
+    }
 }
 
 #[cfg(test)]

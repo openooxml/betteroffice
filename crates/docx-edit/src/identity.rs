@@ -7966,6 +7966,107 @@ mod tests {
     }
 
     #[test]
+    fn a_native_save_refuses_text_inside_a_comment_that_starts_in_a_table() {
+        use crate::save::session::{SessionSaveError, Unsupported};
+        use crate::seed::fixture::{para, run};
+        let table = |cell: &str| {
+            format!(
+                r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+                para("10000009", cell)
+            )
+        };
+        let end = |id: u32| {
+            format!(
+                r#"<w:commentRangeEnd w:id="{id}"/><w:r><w:commentReference w:id="{id}"/></w:r>"#
+            )
+        };
+        let start = |id: u32| format!(r#"<w:commentRangeStart w:id="{id}"/>"#);
+        let body = format!(
+            "{}{}{}",
+            table(&(start(1) + &run("Cell"))),
+            para("10000001", &run("Copper")),
+            para("10000002", &(start(2) + &run("Silver") + &end(1) + &end(2)))
+        );
+        let session = bytes_session(&commented_docx(&body, 2));
+        let doc = session.engine.doc();
+        // The table takes one place ahead of the line.
+        doc.insert_text(&ctx(), Position::new("body", 3), "X", FormatPolicy::Inherit)
+            .unwrap();
+        let lines = doc.paragraphs("body").unwrap();
+        assert!(lines.iter().any(|line| line.text.ends_with("CoXpper")));
+        assert!(matches!(
+            doc.save_docx(),
+            Err(SessionSaveError::Unsupported(Unsupported::Comments))
+        ));
+    }
+
+    #[test]
+    fn a_native_save_beside_comments_needs_a_session_that_saw_them_written() {
+        use crate::save::session::{SessionSaveError, Unsupported};
+        use crate::seed::fixture::{para, run};
+        let body = para("10000001", &run("Copper"))
+            + &para("10000002", &commented(1, "Silver"))
+            + &para("10000003", &commented(2, "Violet"));
+        let bytes = commented_docx(&body, 2);
+        let typed = |doc: &EditingDoc| {
+            doc.insert_text(&ctx(), Position::new("body", 3), "X", FormatPolicy::Inherit)
+                .unwrap();
+            doc.save_docx()
+        };
+        // The values a comment holds until somebody writes one, so nothing in the state tells.
+        for (key, value) in [("done", Any::from(false)), ("body", Any::Null)] {
+            let first = bytes_session(&bytes);
+            {
+                let mut txn = first.engine.doc().yrs_doc().transact_mut();
+                let comments = txn.get_map(crate::COMMENTS).unwrap();
+                let comment = comments.get(&txn, "1").unwrap().cast::<MapRef>().unwrap();
+                comment.insert(&mut txn, key, value);
+            }
+            let second =
+                crate::session::EditSessionCore::new(42, crate::session::Host::deterministic());
+            second.open_docx(&bytes, false, None, None).unwrap();
+            second
+                .load(&first.engine.doc().encode_state_as_update_v1())
+                .unwrap();
+            for doc in [first.engine.doc(), second.engine.doc()] {
+                assert!(
+                    matches!(
+                        typed(doc),
+                        Err(SessionSaveError::Unsupported(Unsupported::Comments))
+                    ),
+                    "{key}"
+                );
+            }
+        }
+        assert!(typed(bytes_session(&bytes).engine.doc()).is_ok());
+    }
+
+    #[test]
+    fn a_native_save_takes_a_letter_typed_like_the_text_beside_it() {
+        use crate::seed::fixture::para;
+        let bold = r#"<w:rPr><w:b/><w:color w:val="FF0000"/><w:sz w:val="28"/></w:rPr>"#;
+        let line = format!("<w:r>{bold}<w:t>Copper</w:t></w:r><w:r><w:t>lantern</w:t></w:r>");
+        let bytes = commented_docx(
+            &(para("10000001", &line) + &para("10000002", &commented(1, "Silver"))),
+            1,
+        );
+        for at in [0, 3, 6, 9, 13] {
+            for formatted in [false, true] {
+                let session = bytes_session(&bytes);
+                let doc = session.engine.doc();
+                let format = if formatted {
+                    FormatPolicy::Explicit([("italic".to_owned(), Any::from(true))].into())
+                } else {
+                    FormatPolicy::Inherit
+                };
+                doc.insert_text(&ctx(), Position::new("body", at), "X", format)
+                    .unwrap();
+                assert_eq!(doc.save_docx().is_ok(), !formatted, "{at}");
+            }
+        }
+    }
+
+    #[test]
     fn native_field_text_edit_retains_the_later_comment() {
         use crate::seed::fixture;
         let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> MERGEFIELD Silver </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Silver</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
