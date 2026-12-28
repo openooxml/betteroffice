@@ -516,9 +516,15 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let cellSelectionCache: { version: string; json: string } | null = null;
   const storyRevisions = new Map<string, number>();
   const projectionStories = new DirtyProjectionStories();
+  /** What a save writes. Page setup by a program lists only the last section: headers, footers and notes no list names are those of the opened file. */
+  const savedPartDocument = (): Document => {
+    const document = partDocument(), opened = partBase!.package, { headers, footers, footnotes, endnotes, relationships } = document.package;
+    return { ...document, package: { ...document.package, headers: headers ?? opened.headers, footers: footers ?? opened.footers,
+      footnotes: footnotes ?? opened.footnotes, endnotes: endnotes ?? opened.endnotes, relationships: relationships ?? opened.relationships } };
+  };
   const sourceProjectionHost = (host: Document | undefined) => {
     let projectedHost = partsTouched || session.part_metadata_json() !== '{}'
-      ? withPartMetadata(host ?? partDocument(), partMetadata(partDocument())) : host;
+      ? withPartMetadata(host ?? partDocument(), partMetadata(savedPartDocument())) : host;
     if (marginsTouched || sectionsTouched || session.section_margins_json() !== '{}') projectedHost = withSectionSnapshot(projectedHost ?? partDocument(), sectionProperties([]));
     return projectedHost;
   };
@@ -528,7 +534,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const pending = projectionStories.capture();
     const changed = storiesChangedSince(parsedStoryRevision);
     noteYrsStoriesDirty(facade, [...pending.stories, ...changed.stories]);
-    const document = yrsToDocument(facade, mergeDocxHostMetadata(base, host ?? partDocument()), { commentIds });
+    const document = yrsToDocument(facade, mergeDocxHostMetadata(base, host ?? savedPartDocument()), { commentIds });
     return { document, pending, revision: changed.revision };
   };
   let nativeStoryRevision = 0;

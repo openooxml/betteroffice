@@ -49,12 +49,11 @@ export function withPackageMetadata(document: Document, metadata: ResidentPackag
     if (watermark?.kind !== 'picture' || !watermark.data || watermark.data instanceof Uint8Array) return [id, value];
     return [id, { ...value, watermark: { ...watermark, data: Uint8Array.from(Object.values(watermark.data)) } }];
   });
-  const pkg = document.package;
-  return { ...document, package: { ...pkg,
-    document: { ...pkg.document, ...metadata.body },
-    headers: headers ? new Map(headers) : pkg.headers,
-    footers: metadata.footers ? new Map(metadata.footers) : pkg.footers,
-    relationships: metadata.relationships ? new Map(metadata.relationships) : pkg.relationships,
+  return { ...document, package: { ...document.package,
+    document: { ...document.package.document, ...metadata.body },
+    headers: headers ? new Map(headers) : undefined,
+    footers: metadata.footers ? new Map(metadata.footers) : undefined,
+    relationships: metadata.relationships ? new Map(metadata.relationships) : undefined,
   } };
 }
 
