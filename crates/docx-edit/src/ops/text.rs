@@ -8,7 +8,7 @@ use yrs::types::Attrs;
 use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
 use crate::content_controls::lock_state;
-use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS};
+use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS, STRUCTURAL_ATTRS};
 use crate::op::{LocRange, OpError, OpResult, Receipt, loc_in_bounds, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
@@ -20,6 +20,7 @@ use crate::ops::{
 };
 use crate::provenance::PendingSplice;
 use crate::segments::{ParagraphIndex, SegmentIndex, utf16_byte_offset};
+use crate::structured::symbols::Symbols;
 use crate::{
     BREAK_KIND, DEL, EditCtx, EditingDoc, INS, KIND_KEY, Position, StoryRange, StoryTextChange,
     check_position, check_range, revision_value, story_ref,
@@ -249,7 +250,12 @@ impl EditingDoc {
 }
 
 /// Resolves inherited, explicit, or plain insertion attributes.
-fn policy_attrs(chunks: &[Chunk], at: u32, policy: &FormatPolicy) -> Vec<(String, Any)> {
+fn policy_attrs<T: ReadTxn>(
+    chunks: &[Chunk],
+    at: u32,
+    policy: &FormatPolicy,
+    txn: &T,
+) -> Vec<(String, Any)> {
     match policy {
         FormatPolicy::Plain => Vec::new(),
         FormatPolicy::Explicit(map) => map
@@ -285,6 +291,25 @@ fn policy_attrs(chunks: &[Chunk], at: u32, policy: &FormatPolicy) -> Vec<(String
                 (None, None) => return Vec::new(),
             };
             let mut attrs = formatting_of(source);
+            // Behind a table, a control or a break the look is that of the paragraph, unless that
+            // starts hidden or in a symbol font, which shows letters as pictures. Whether the text
+            // belongs to a link, a field or a direction is still up to the unit in front.
+            if source.is_block_embed(txn)
+                && let Some(right) = right
+                && right.attrs.get("hidden") != Some(&Any::Bool(true))
+                && Symbols::from_attrs(|key| right.attrs.get(key)).is_none()
+            {
+                let belongs = |(key, _): &(String, Any)| {
+                    PROTECTED_ATTRS.contains(&key.as_str())
+                        || STRUCTURAL_ATTRS.contains(&key.as_str())
+                };
+                attrs.retain(belongs);
+                attrs.extend(
+                    formatting_of(right)
+                        .into_iter()
+                        .filter(|attr| !belongs(attr)),
+                );
+            }
             if let Some(index) = attrs.iter().position(|(key, _)| key == HYPERLINK) {
                 let same_on_other =
                     other.is_some_and(|other| other.attrs.get(HYPERLINK) == Some(&attrs[index].1));
@@ -327,7 +352,7 @@ fn insertion_attrs<T: ReadTxn>(
             return crate::seed::mark_run_attrs(&defaults);
         }
     }
-    policy_attrs(chunks, at, policy)
+    policy_attrs(chunks, at, policy, txn)
 }
 
 fn stamped_attrs(formatting: Vec<(String, Any)>, ins: Option<Any>) -> Attrs {
@@ -1535,7 +1560,7 @@ impl EditingDoc {
             adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
                 .unwrap_or_else(|| self.next_id(&txn))
         });
-        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit);
+        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit, &txn);
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
@@ -1581,7 +1606,7 @@ impl EditingDoc {
             adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
                 .unwrap_or_else(|| self.next_id(&txn))
         });
-        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit);
+        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit, &txn);
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
