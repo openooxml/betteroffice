@@ -877,7 +877,8 @@ fn repaired(xml: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 /// namespace inside a `w` element, and an unprefixed attribute on a WordprocessingML element. It is
 /// refused too where a `w:t`, `w:delText`, `w:instrText`, `w:delInstrText` or `m:t` holds an
 /// element or, without `xml:space="preserve"` in scope, a leading or trailing space, and where
-/// other text that is not only whitespace between tags holds a carriage return. Other whitespace
+/// other text, except in a `w:fldData`, that is not only whitespace between tags holds a carriage
+/// return. Other whitespace
 /// (tabs, line breaks and inner runs of spaces in text, attribute-value normalization) is left as
 /// written: kept bytes read in Word as they did before the save.
 pub fn reads_as_written(xml: &[u8]) -> bool {
@@ -1007,6 +1008,8 @@ struct OpenElement<'a> {
     preserve: bool,
     /// For a text element, where its content starts.
     text: Option<usize>,
+    /// Whether its content may hold a carriage return: in a text element and in a field's data.
+    returns: bool,
 }
 
 /// The scanner behind [`reads_as_written`].
@@ -1061,7 +1064,7 @@ impl<'a> PlainXml<'a> {
                 }
             } else if run.windows(3).any(|window| window == b"]]>")
                 || (run.contains(&b'\r')
-                    && self.open.last().is_some_and(|open| open.text.is_none())
+                    && self.open.last().is_some_and(|open| !open.returns)
                     && !(run.iter().all(is_xml_space)
                         && xml.get(self.at) == Some(&b'<')
                         && xml[..start].last() == Some(&b'>')))
@@ -1232,12 +1235,14 @@ impl<'a> PlainXml<'a> {
                 && matches!(local, b"t" | b"delText" | b"instrText" | b"delInstrText"))
                 || (namespace == namespaces::M.as_bytes() && local == b"t"))
                 .then_some(self.at);
+            let field_data = namespace == namespaces::W.as_bytes() && local == b"fldData";
             self.open.push(OpenElement {
                 name,
                 namespace,
                 mark,
                 preserve,
                 text,
+                returns: text.is_some() || field_data,
             });
         }
         true
@@ -2641,6 +2646,9 @@ mod tests {
             part("<w:p w:val=\"a\tb\r\nc\"/>"),
             part("<w:p>\r\n<w:r/>\r\n</w:p>"),
             part("<w:p><w:r><w:t>a\tb\r\nc&#10;d&#x9;e</w:t></w:r></w:p>"),
+            part(
+                "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"><w:fldData xml:space=\"preserve\">QUJD\r\nREVG\r\n</w:fldData></w:fldChar></w:r></w:p>",
+            ),
         ] {
             assert!(reads_as_written(xml.as_bytes()), "{xml}");
         }
@@ -2765,6 +2773,10 @@ mod tests {
                 ),
             ),
             ("carriage return in other text", part("<w:p>a\r</w:p>")),
+            (
+                "carriage return beside field data",
+                part("<w:r><w:fldChar><w:fldData>QUJD</w:fldData>a\r</w:fldChar></w:r>"),
+            ),
             ("unbound element", part("<x:p/>")),
             ("unbound attribute", part("<w:p x:a=\"1\"/>")),
             ("element with the xmlns prefix", part("<xmlns:p/>")),
