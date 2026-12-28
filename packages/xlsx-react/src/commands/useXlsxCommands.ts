@@ -12,7 +12,7 @@ import type {
   WorkbookHandle,
   XlsxSheetEntry,
 } from '@betteroffice/xlsx';
-import type { TFunction, Translations } from '@betteroffice/xlsx-i18n';
+import type { TFunction, TranslationKey, Translations } from '@betteroffice/xlsx-i18n';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import type { BorderStyle, MergeAction } from '../components/Toolbar';
 import type { XlsxCommandBinding, XlsxCommandController } from './createXlsxCommandStore';
@@ -542,10 +542,18 @@ export function useXlsxCommandBinding(
             return done(result.applied);
           });
         case 'save':
-          return attempt(() => {
+          try {
             current.deliver(handle.save());
             return done();
-          });
+          } catch (error) {
+            if (isEngineTrap(error)) {
+              current.fail(error);
+              return fail('command-failed');
+            }
+            const message = current.translate('editor.failedToSave' as string as TranslationKey);
+            current.refuse('command-failed', message);
+            return { ok: false, failure: { code: 'command-failed', message } };
+          }
         case 'exportPng': {
           const generation = current.generation();
           let exported: Promise<void>;
